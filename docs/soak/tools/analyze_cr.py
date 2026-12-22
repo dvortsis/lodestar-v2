@@ -651,17 +651,18 @@ def analyze_segment(root, winners=None, declaration=None):
     has_reference = any(r["row"]["public_ip"] == "reference" for r in ip_rows if bounds and r["e"] < bounds[0]["e"])
     # Round 1's later collectors record the machine's own address at each check, as a hash beside
     # the exit's (X-cr-qual-collect). A change of it is then recorded and doesn't void the window,
-    # as long as the exit stayed the same and was never the address read at the same check. Evidence
-    # without that record is judged as it always was.
+    # as long as the exit stayed the same and was never an address the machine is known to have had.
+    # Evidence without that record is judged as it always was; one that has it only in part is held
+    # to both rules, so an address that was read always counts.
     looks, recorded = exit_looks(span)
     read_at = [r["e"] for r in ip_rows if r["row"]["public_ip"] == "unchanged"]
-    if declaration is not None and recorded:
-        own = [u for _, _, u in looks if u]
-        report["uplink_changes"] = sum(a != b for a, b in zip(own, own[1:]))
+    own = [u for _, _, u in looks if u]
+    if declaration is not None and (recorded or own):
         checks.add("6.5", "exit_never_the_uplink",
                    not exit_is_the_uplink(looks, (run.get("network_identity") or {}).get("uplink_hash")))
+    if declaration is not None and recorded:
+        report["uplink_changes"] = sum(a != b for a, b in zip(own, own[1:]))
         changed = changed and len({exit_ for _, exit_, _ in looks if exit_}) != 1
-        read_at += [r["e"] for r in ip_rows if r["row"]["public_ip"] == "changed"]
         read_at += [span[0]["e"] + (t - span[0]["utc"]).total_seconds() for t, _, u in looks if t is not None and u]
     unchecked = [k for k in range(len(bounds)) if not any(
         ws + k * hour_s <= e <= ws + k * hour_s + BOUNDARY_LATE for e in read_at)]
@@ -849,10 +850,11 @@ def exit_looks(rows):
 
 
 def exit_is_the_uplink(looks, start):
-    """Whether an exit was the machine's own address: the one read beside it. Where that one
-    couldn't be read, any the machine is known to have had, `start` (the launch's) included."""
+    """Whether any exit was an address the machine is known to have had at any time: `start`
+    (the launch's) or one read beside any look. With two connections the one read beside an exit
+    isn't the only one a leak could leave by."""
     known = {start, *(u for _, _, u in looks)} - {None}
-    return any(e == u if u else e in known for _, e, u in looks if e)
+    return any(e in known for _, e, _ in looks if e)
 
 
 def binding(run, result):

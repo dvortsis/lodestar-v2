@@ -394,6 +394,48 @@ class PlacementAndIdentityTests(Round1Base):
         self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, "198.51.100.77", PUBLIC_IP))
         self.assertEqual(self.judge()["uplink_changes"], 2)
 
+    def test_a_change_isnt_waived_without_a_declaration(self):
+        self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, "198.51.100.77"))
+        self.assertEqual(self.checks("public_ip_unchanged", self.judge()), [True])
+        self.assertEqual(self.checks("public_ip_unchanged", analyze_cr.analyze_segment(self.root, None, None)), [False])
+
+    def test_an_address_recorded_in_part_still_finds_a_leak(self):
+        """The machine's address moved before bring-up, the exit is the new one, and one look lacks the record."""
+        self.round1_run(own=self.own_address(PUBLIC_IP, EXIT_IP["B"]))
+        self.assertEqual(self.checks("exit_never_the_uplink", self.judge()), [False])
+        path = self.root / "samples.jsonl"
+        rows = [json.loads(x) for x in path.read_text().splitlines()]
+        next(r for r in rows if r.get("boundary")).pop("uplink")
+        path.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        self.assertEqual(self.checks("exit_never_the_uplink", self.judge()), [False])
+
+    def test_an_hours_check_reads_the_machines_address_then_the_exit_then_the_settings(self):
+        order, api = [], FakeAPI()
+
+        def called(what, answer):
+            order.append((self.clock.t, what))
+            return answer
+
+        def settings(method, url, body, cookie):
+            if "/insights/events" in url:
+                order.append((self.clock.t, "api"))
+            return api(method, url, body, cookie)
+        self.round1_run(own=lambda url: called("own", PUBLIC_IP), egress=lambda: called("exit", EXIT_IP["B"]), api=settings)
+        hours = {t for t, what in order if what == "api"}
+        self.assertEqual(len(hours), 3)
+        for hour in hours:
+            self.assertEqual(list(dict.fromkeys(what for t, what in order if t == hour)), ["own", "exit", "api"])
+
+    def test_the_last_hour_is_always_tried_again_however_late_its_reading_was(self):
+        """The last scrape comes 59 s after the hour and its exit read hangs for 30 s: 90 s are gone."""
+        c, _ = self.round1_run()
+        self.clock.t += 89
+        started = self.clock.t - 1000
+        out = c.final_egress_retries(1000 - 89, started)
+        self.assertEqual([x["read"] for x in out], ["ok"])
+        c.egress.lookup = lambda pid, down=self.answers([OSError("down")]): down()
+        self.assertEqual(len(c.final_egress_retries(1000 - 89, self.clock.t - 1000)), 1)  # one, not three
+
     def test_a_partly_recorded_run_is_judged_by_the_older_rule(self):
         self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, "198.51.100.77"))
         path = self.root / "samples.jsonl"

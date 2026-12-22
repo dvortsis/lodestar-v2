@@ -465,19 +465,17 @@ def mismatched(evidence, rows):
 
 def exit_problems(rows, uplink):
     """The exit's salted hash: one value through the run, read within 90 s of every hour
-    boundary, and never the machine's own. Where the collector recorded the machine's address at
-    each look, an exit is compared with that one, and a look that couldn't read it doesn't count
-    as an hour's check; older evidence has the one address read at the start. An exit that was
-    read is never set aside: it still has to be the one exit, and no address of the machine's."""
+    boundary with the machine's own address beside it, and never an address the machine is known
+    to have had (`uplink` is the launch's). An exit or an address that was read is never set
+    aside. A look without the `uplink` field isn't this collector's evidence, so the exit counts
+    as not checked; a failed read is recorded as one, and costs only its own look."""
     looks, recorded = analyze_cr.exit_looks(rows)
     uplink = uplink if isinstance(uplink, str) and uplink else None
-    if not recorded:
-        looks = [(t, exit_, uplink) for t, exit_, _ in looks]
     bounds = [r["utc"] for r in rows if r["row"].get("boundary")]
     late = timedelta(seconds=analyze_cr.BOUNDARY_LATE)
     out = set()
-    if not bounds or not all(any(t is not None and exit_ and own and timedelta(0) <= t - b <= late for t, exit_, own in looks)
-                             for b in bounds):
+    if not (recorded and uplink and bounds) or not all(
+            any(t is not None and exit_ and own and timedelta(0) <= t - b <= late for t, exit_, own in looks) for b in bounds):
         out.add("exit_not_checked")
     if len({exit_ for _, exit_, _ in looks if exit_}) > 1:
         out.add("exit_changed")

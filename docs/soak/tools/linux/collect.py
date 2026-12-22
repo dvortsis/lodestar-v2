@@ -1506,7 +1506,8 @@ SALT_MIN_BYTES = 16
 # once, so a zero beside `off` is the steady state; this long settles the DHT's start.
 OFF_SETTLE_SECONDS = 60
 # A failed read at a round-1 check is tried again: this many times in all, this far apart, and no
-# new try once this long has passed since the scrape, so the next scrape stays on time.
+# new try once this long has passed since the scrape. A slow last try can still make the next
+# scrape some seconds late, far inside the 180 s gap limit.
 CHECK_TRIES, CHECK_GAP, CHECK_BUDGET = 3, 5, 30
 FINAL_EGRESS_TRIES, FINAL_EGRESS_GAP = 3, 20  # the final boundary's own retries (seconds apart)
 CLONE_NEWNET = 0x40000000
@@ -2573,7 +2574,7 @@ class Collector:
 
     def check_public_ip(self, row, scraped):
         """The machine's own address, once a row. A round-1 arm records its salted hash beside the
-        exit read at the same check, so an exit is never compared with an old address."""
+        exit read at the same check."""
         if "public_ip" in row:
             return
         for n in self.tries(scraped):
@@ -2590,13 +2591,14 @@ class Collector:
         return row["egress"]["read"] == "ok" and row["uplink"]["read"] == "ok"
 
     def final_egress_retries(self, boundary_elapsed, started):
-        """Up to FINAL_EGRESS_TRIES more egress reads, FINAL_EGRESS_GAP s apart, each starting
-        within BOUNDARY_SECONDS of the final boundary and stamped with its start (a read can
-        take a while; when it began is what the ± 90 s rule judges). The machine's own address is
-        read again just before each; stops at the first that reads both."""
+        """Up to FINAL_EGRESS_TRIES more egress reads, FINAL_EGRESS_GAP s apart, each stamped with
+        its start (a read can take a while; when it began is what the ± 90 s rule judges). The
+        first is always made, however late the last scrape was; the others only when their wait
+        ends within BOUNDARY_SECONDS of the final boundary. The machine's own address is read
+        again just before each; stops at the first that reads both."""
         out = []
         for _ in range(FINAL_EGRESS_TRIES):
-            if self.clock() - started + FINAL_EGRESS_GAP > boundary_elapsed + BOUNDARY_SECONDS:
+            if out and self.clock() - started + FINAL_EGRESS_GAP > boundary_elapsed + BOUNDARY_SECONDS:
                 break
             self.sleep(FINAL_EGRESS_GAP)
             self.ip.check()

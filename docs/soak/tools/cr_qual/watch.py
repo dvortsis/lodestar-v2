@@ -185,7 +185,8 @@ class Watch:
         self.sys, self.entry, self.since, self.zero = system, entry, system.now(), system.clock()
         self.stopped_by = None      # set by a signal
         self.pauses = []
-        self.sent_at = self.uplink = None
+        self.sent_at = None
+        self.own = set()  # every address the machine is known to have had, hashed
         self.silent_since = self.traffic = self.last_tick = None
         self.good_row = self.last_row = self.failing_since = self.exit = None
         self.unreadable = 0
@@ -268,12 +269,11 @@ class Watch:
                 if self.exit not in (None, egress.get("hash")):
                     raise Stop("exit_changed")
                 self.exit = egress.get("hash")
-                own = row.get("uplink")  # read at the same check; else the last one known, or the launch's
-                if isinstance(own, dict) and own.get("read") == "ok":
-                    self.uplink = own.get("hash")
-                else:
-                    self.uplink = self.uplink or self.sys.uplink()
-                if self.exit == self.uplink:
+            own = row.get("uplink")
+            if isinstance(own, dict) and own.get("read") == "ok":
+                self.own.add(own.get("hash"))
+            if self.exit is not None:
+                if self.exit in self.own | {self.sys.uplink()}:  # the launch's address too
                     raise Stop("exit_changed")  # the machine's own connection; the verdict says so
             self.good_row = self.good_row or good
             if self.good_row and not good and self.failing_since is None:
