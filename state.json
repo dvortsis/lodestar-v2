@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T09:40:10Z",
+  "updated_at": "2026-12-22T09:40:21Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,18 +11932,18 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T09:40:10Z",
+    "updated": "2026-12-22T09:40:21Z",
     "items": [
       {
         "slot": 1,
-        "slice": "",
+        "slice": "X-filter16-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "Kept free so the security release gets through testing faster",
-        "since": "2026-12-22T08:55:41Z",
-        "status": "idle",
+        "doing": "Checking which of the private content-filter fixes are still needed, then planning them",
+        "since": "2026-12-22T09:40:21Z",
+        "status": "active",
         "owner": "runner",
-        "session": ""
+        "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
       },
       {
         "slot": 2,
