@@ -2,8 +2,8 @@
 
 The rules that turn G-cr-qual's 24 h run into PASS, FAIL or NO VERDICT, fixed before the run (`docs/owner-decisions.md` §2.123 item 1, §2.115). The runner ruled on the step-0 table on 2026-12-22. Every rule here that refines an owner decision is flagged to the owner under §2.19.
 
-The slice lands in two parts:
-- **Part 1 (this file's first version):** the verdict tool, `docs/soak/tools/cr_qual/verdict.py`, and its tests, `docs/soak/tools/test_cr_qual.py`.
+The slice lands as one pull request in two parts, each reviewed on its own:
+- **Part 1:** the verdict tool, `docs/soak/tools/cr_qual/verdict.py`, and its tests, `docs/soak/tools/test_cr_qual.py`.
 - **Part 2:** the run's script (`qual.sh`), its watch (`watch.py`), the change list (`crawl_changes.py`) and the sheet, `docs/operations/crawler-qual/README.md`.
 
 ## What is judged
@@ -98,6 +98,7 @@ The memory row also covers a run that misses both the mean and memory, which ste
 
 ## How the run works (part 2)
 - **One script, two commands.** `qual.sh --check` is the dry run, before the owner's login: the same image and settings on a scratch folder, on a Docker network with no way out. `qual.sh` is the whole run. `--end` does the second leak test and the verdict alone, for a run that was cut off.
+- **The dry run comes a day ahead** (runner, 2026-12-22), with the real image and no login. Its result goes to the runner before the owner is asked for the login.
 - **The fleet's stack, leak test and guard are used as they are.** The script refuses files that differ from its own clone's, and a clone with any local change.
 - **Every crawler setting is explicit,** from `verdict.py`'s one list, and no `LODESTAR_` variable of the calling shell reaches Lodestar.
 - **The Legal Notice** is accepted only at the version the run entry names, as `start-block.sh` does. Any other version stops the run.

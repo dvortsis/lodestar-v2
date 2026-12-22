@@ -31,9 +31,11 @@
 
 ## Time and disk
 
+**Steps 1 to 3 run a day ahead,** with no login. The dry run is the script's first contact with this machine's Docker and the real image, so its result goes to the runner before the owner is asked for anything.
+
 | Part | Time |
 |---|---|
-| Steps 1 to 3: checks, clone, image build, dry run | 1 to 2 h |
+| The day before, steps 1 to 3: checks, clone, image build, dry run | 1 to 2 h, then testerbox goes back to its other work |
 | Step 4: the owner's login | a few minutes. Step 5 starts within 30 minutes of it |
 | Step 5: leak test, 60 min of warm-up, 24 h, leak test, verdict | about 26 h |
 | Step 6: the clean-up | 10 min |
@@ -67,35 +69,47 @@ free=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9); test "$free" -ge 60 &
 
 **Stop if** a line differs or is missing. Don't remove a container you find.
 
-**Pause the bench loop and the automatic updates.** An update can restart Docker, which would end the run.
+**Write the commands that pause testerbox and bring it back.** The pause stops the bench loop and the automatic updates (an update can restart Docker, which would end the run). It also sets a backstop, which brings testerbox back by itself if the session is lost.
 
 ```sh
-install -m 600 /dev/null /etc/lodestar-bench/paused
-docker ps -q --filter ancestor=lodestar-bench-runner                               # nothing, or wait for the job to end
 install -d -m 0700 -o root -g root "$R"
 declare -p ENTRY PRESET SHA NOTICE S R | sed 's/^declare -- //' > "$R/names"; cat "$R/names"   # the six values
 systemctl list-timers apt-daily.timer apt-daily-upgrade.timer --no-pager --no-legend | grep -o 'apt-daily[a-z-]*\.timer' | sort -u > "$R/timers"
-systemctl stop apt-daily.timer apt-daily-upgrade.timer
-systemctl is-active apt-daily.service apt-daily-upgrade.service                    # inactive, twice; or wait
-```
-
-If a bench job still runs after 60 minutes, stop: do step 6's "Bring testerbox back" and report.
-
-**Set the first backstop.** It brings testerbox back if the session is lost before step 5.
-
-```sh
+cat > "$R/back.sh" <<EOF
+#!/bin/sh
+systemctl stop cr-qual-backstop.timer 2>/dev/null
+systemctl start \$(cat "$R/timers")
+rm -f /etc/lodestar-bench/paused
+EOF
 cat > "$R/backstop.sh" <<EOF
 #!/bin/sh
 touch "$R/backstop-fired"
 systemctl stop cr-qual.service
 docker stop -t 60 lodestar
-rm -f /etc/lodestar-bench/paused
-systemctl start \$(cat "$R/timers")
+/bin/sh "$R/back.sh"
 EOF
-systemd-run --collect --on-active=8h --unit=cr-qual-backstop /bin/sh "$R/backstop.sh"
+cat > "$R/pause.sh" <<EOF
+#!/bin/sh
+# pause.sh HOURS: until back.sh runs, or the backstop after HOURS
+hours=\$1
+systemctl stop cr-qual-backstop.timer 2>/dev/null
+systemd-run --collect --on-active="\${hours}h" --unit=cr-qual-backstop /bin/sh "$R/backstop.sh" || exit 1
+install -m 600 /dev/null /etc/lodestar-bench/paused
+systemctl stop apt-daily.timer apt-daily-upgrade.timer
+EOF
 ```
 
-**If it fires before step 5** (`$R/backstop-fired` exists), testerbox is already back at work and this attempt is over. Tell the runner. To start again, do step 6's clean-up, remove `$S` and `$R` with `rm -rf /opt/lodestar-qual /opt/lodestar-qual-report`, and begin at step 1.
+**Pause testerbox:**
+
+```sh
+sh "$R/pause.sh" 8
+docker ps -q --filter ancestor=lodestar-bench-runner                               # nothing, or wait for the job to end
+systemctl is-active apt-daily.service apt-daily-upgrade.service                    # inactive, twice; or wait
+```
+
+If a bench job still runs after 60 minutes, stop: run `sh "$R/back.sh"` and report.
+
+**If the backstop fires before step 5** (`$R/backstop-fired` exists), testerbox is already back at work and this attempt is over. Tell the runner. To start again, do step 6's clean-up, remove `$S` and `$R` with `rm -rf /opt/lodestar-qual /opt/lodestar-qual-report`, and begin at step 1.
 
 ## Step 2: the root-only clone, the image and the stack's files
 
@@ -113,7 +127,7 @@ V=$S/src/infra/fleet/steps/vm
 install -m 0644 "$V/compose.yaml" "$V/block-lib.sh" "$S/"; install -m 0755 "$V/leak-test.sh" "$S/"
 ```
 
-## Step 3: the dry run
+## Step 3: the dry run, and its report
 
 It takes about 10 minutes and needs no VPN. It runs the same image with the same settings on a scratch folder, on a Docker network with no way out, and takes the collector and the verdict through a short rehearsal. It removes what it made, except its logs.
 
@@ -128,9 +142,30 @@ cat "$R/check.log"                                                              
 
 **Stop on any `fail` line** and report its name. If the runner allows a second try, first run `rm -rf "${R:?}/check"`.
 
-**Then message the runner that the login is ready, and wait.**
+**Bring testerbox back until the day of the run:**
 
-## Step 4: the owner's VPN login (once, the owner)
+```sh
+. /opt/lodestar-qual-report/names && echo loaded                                  # loaded
+sh "$R/back.sh"
+ls /etc/lodestar-bench/paused                                                      # No such file or directory
+```
+
+**Then report, and wait.** Send the runner `check.log`'s lines, the image id, the build's exit code and any step that differed. The runner reads them before asking the owner for the login, and says when step 4 starts. Leave `$S`, `$R` and the image as they are: the run uses exactly what the dry run tested.
+
+## Step 4: the pause again, then the owner's VPN login (once, the owner)
+
+**On the day, once the runner says so:**
+
+```sh
+. /opt/lodestar-qual-report/names && echo loaded                                  # loaded
+test ! -e "$R/backstop-fired" && test "$(tail -n 1 "$R/check.log")" = "ok check" && echo "still good"   # still good
+sh "$R/pause.sh" 8
+docker ps -q --filter ancestor=lodestar-bench-runner                               # nothing, or wait for the job to end
+systemctl is-active apt-daily.service apt-daily-upgrade.service                    # inactive, twice; or wait
+docker ps -a --format '{{.Names}}' | grep -Ex 'gluetun|lodestar|lodestar-docker-proxy' || echo "no stack containers"
+```
+
+**Then message the runner that the login is ready, and wait.**
 
 At testerbox's console:
 
@@ -151,14 +186,13 @@ stat -c '%U %a %s' "$S/secrets/wg0.conf"                                        
 
 ## Step 5: the run
 
-Set the second backstop, then start, within 30 minutes of the login:
+Set the backstop again, for 30 hours, then start, within 30 minutes of the login:
 
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
 Q="$S/src/docs/soak/tools/cr_qual/qual.sh"
-systemctl stop cr-qual-backstop.timer
 test ! -e "$R/backstop-fired" && echo "not fired"                                  # not fired
-systemd-run --collect --on-active=30h --unit=cr-qual-backstop2 /bin/sh "$R/backstop.sh"
+sh "$R/pause.sh" 30
 systemd-run --collect --unit=cr-qual -p TimeoutStopSec=600 -p ExecStopPost="-/bin/sh -c '$(command -v docker) stop -t 60 lodestar >/dev/null 2>&1'" -p StandardOutput=append:"$R/qual.log" \
   bash "$Q" "$S" "$R" "$ENTRY" "$PRESET" "$(cat "$R/image-id")" "$SHA" "$NOTICE"
 ```
@@ -199,9 +233,7 @@ systemd-run --collect --unit=cr-qual-end -p StandardOutput=truncate:"$R/end.log"
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
 docker inspect -f '{{.State.Running}}' lodestar                                    # false. Stop here on anything else, an error included
 iptables -S INPUT | grep -c lodestar-leak-host; iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host   # 0 and 0
-systemctl stop cr-qual-backstop.timer cr-qual-backstop2.timer 2>/dev/null
-systemctl start $(cat "$R/timers")
-rm -f /etc/lodestar-bench/paused
+sh "$R/back.sh"
 ```
 
 **Once the runner has the report,** remove the run's own library, its passwords and the VPN key:
