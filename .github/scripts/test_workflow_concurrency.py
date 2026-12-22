@@ -272,10 +272,13 @@ class CiOkTest(unittest.TestCase):
         names = {"changes": "changes", "openapi": "openapi.json drift", "test": "test (windows-latest, lib)",
                  "lint": "fmt + clippy", "windows-service-smoke": "windows service smoke (X-win-service-smoke)"}
 
+        def legs(need):
+            return [names[need].replace("lib", shard) for shard in ("lib", "bins", "tests-a", "tests-b")] if need == "test" else [names[need]]
+
         def run(needs, newest=12, started=False, jobs=None):
             """The check, with each need's one job ended as the need says."""
             if jobs is None:
-                jobs = [(names[k], r, started or r == "success") for k, r in needs.items()]
+                jobs = [(name, r, started or r == "success") for k, r in needs.items() for name in legs(k)]
             return test_ci_ok.run_check(code, needs, jobs, newest=newest)
 
         ok = {"changes": "success", "openapi": "success"}
@@ -300,7 +303,7 @@ class CiOkTest(unittest.TestCase):
         self.assertNotEqual(run({**ok, "test": "cancelled"}, started=True)[0], 0)
         # No replaced job in the listing.
         self.assertNotEqual(run({**ok, "test": "cancelled"}, jobs=())[0], 0)
-        done = [(n, "success", True) for n in names.values()]
+        done = [(n, "success", True) for need in names for n in legs(need)]
         self.assertNotEqual(run({**ok, "test": "cancelled"}, jobs=done)[0], 0)
         # Never a drift job.
         self.assertNotEqual(run({**ok, "windows-service-smoke": "cancelled"})[0], 0)

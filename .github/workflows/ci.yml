@@ -1471,6 +1471,7 @@ jobs:
       - env:
           MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           NEEDS: ${{ toJSON(needs) }}
           # The one list of heavy jobs (a test holds it to the jobs above). The runner's sweep reads these jobs' conclusions on main.
           HEAVY: lint test importer search-latency relevance filter-budget log-bench mmap-retention windows-gc-stress soak-collector-windows
@@ -1514,6 +1515,7 @@ jobs:
               "ci-ok": "ci-ok",
           }
           PASS = ("success", "skipped")
+          SHARDS = ("lib", "bins", "tests-a", "tests-b")
           # The output of `changes` that selects each job, as in its `if:` (a test holds
           # them together). A job it selected must not read `skipped`: that would be
           # green without the tests, whatever skipped it (X-ci-trim).
@@ -1566,6 +1568,16 @@ jobs:
                       raise ValueError(f"{len(found)} of {answer['total_count']} jobs listed")
                   page += 1
 
+          def legs(needed):
+              """Every matrix leg `changes` asked for: a shorter matrix ends as success too."""
+              want = set()
+              if needed.get("test", "skipped") != "skipped":
+                  systems = json.loads(chosen.get("test_os") or '["ubuntu-latest", "windows-latest"]')
+                  want |= {f"test ({system}, {shard})" for system in systems for shard in SHARDS}
+              if needed.get("fuzz", "skipped") != "skipped":
+                  want |= {f"fuzz (shard {s['shard']})" for s in json.loads(chosen["fuzz_shards"])}
+              return want
+
           def read_jobs(needed):
               """This run's jobs, as (id, name, conclusion, started)."""
               jobs = [(job_id(j["name"]), j["name"], j["conclusion"], bool(j["runner_name"]))
@@ -1577,6 +1589,9 @@ jobs:
                   # The listing can trail a job that has just ended.
                   if any(j[2] is None for j in mine):
                       raise ValueError(f"a job of {need} has no conclusion yet")
+              absent = legs(needed) - {j[1] for j in jobs}
+              if absent:
+                  raise ValueError(f"not listed: {', '.join(sorted(absent))}")
               return jobs
 
           def retried(read, what):
@@ -1629,9 +1644,9 @@ jobs:
                       fail(f"{need} was skipped, but this push to main has to run it")
               elif need == "fuzz" and os.environ["EVENT"] in ("push", "schedule"):
                   pass  # fuzz-nightly.yml fuzzes main
-              elif need == "windows-service-smoke" and os.environ["EVENT"] not in ("pull_request", "push"):
-                  pass  # a manual run on a release branch or a tag refuses it
-              elif chosen.get(output) not in ("false", "[]"):
+              elif need == "windows-service-smoke" and os.environ["REF"].startswith(("refs/tags/", "refs/heads/release/")):
+                  pass  # it refuses those refs
+              elif chosen.get(output) != ("[]" if output in ("test_os", "fuzz") else "false"):
                   fail(f"{need} was skipped, but the changes job selected it ({output})")
 
           jobs = retried(lambda: read_jobs(needs), "this run's jobs")

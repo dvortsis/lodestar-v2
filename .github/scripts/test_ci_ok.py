@@ -44,7 +44,7 @@ def bash(code, env, path="/usr/bin:/bin"):
 
 
 def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, broken=(), hidden=0, late=0,
-              newer=None, heavy_output=None, event=None, outputs=()):
+              newer=None, heavy_output=None, event=None, outputs=(), ref=None):
     """Runs ci-ok's jobs check. `jobs` are (name, conclusion, started). `per_page` is how
     many jobs the stand-in puts on a page; `broken` maps `jobs` or `runs` to what gh
     prints instead (None: gh fails); `hidden` jobs are counted but never listed; the
@@ -87,9 +87,15 @@ def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, bro
         idle = {out for n, out in selects(code).items() if needs.get(n) == "skipped"}
         chosen = {out: "true" if out not in idle else "[]" if out in ("test_os", "fuzz") else "false"
                   for out in selects(code).values()}
+        # The legs a matrix ran are the ones it was asked for, unless `outputs` says otherwise.
+        if chosen.get("test_os") == "true":
+            chosen["test_os"] = json.dumps(sorted({m[1] for n, _, _ in jobs if (m := re.match(r"test \((\S+), ", n))}))
+        shards = [m[1] for n, _, _ in jobs if (m := re.fullmatch(r"fuzz \(shard (\d+)\)", n))]
+        chosen["fuzz_shards"] = json.dumps([{"shard": s, "targets": []} for s in shards])
         said = {"changes": {**chosen, **dict(outputs)}, "untested": {"heavy": heavy_output} if heavy_output else {}}
         env = {
             "EVENT": event or ("push" if main_push else "pull_request"),
+            "REF": ref or ("refs/heads/main" if main_push else "refs/pull/1/merge"),
             "MAIN_PUSH": "true" if main_push else "false",
             "NEEDS": json.dumps({k: {"result": r, "outputs": said.get(k, {})}
                                  for k, r in needs.items()}),
@@ -290,7 +296,7 @@ class CiOkScriptTest(unittest.TestCase):
         block = json.loads(re.sub(r",\n\}", "\n}", re.search(r"^NAMES = (\{.*?^\})", self.code, re.M | re.S).group(1)))
         shown = tuple(block[n].rstrip("*") for n in needs)
         jobs = [(n, "skipped", False) if n.startswith(shown) else (n, c, s) for n, c, s in self.jobs]
-        return run_check(self.code, {**self.needs, **dict.fromkeys(needs, "skipped")}, jobs, main_push=False, **kw)
+        return run_check(self.code, {**self.needs, **dict.fromkeys(needs, "skipped")}, jobs, **{"main_push": False, **kw})
 
     def test_a_pull_request_with_rust_changes_fails_when_a_heavy_job_was_skipped(self):
         rust = {"rust": "true", "test_os": '["ubuntu-latest", "windows-latest"]'}
@@ -305,17 +311,56 @@ class CiOkScriptTest(unittest.TestCase):
 
     def test_any_job_changes_selected_fails_when_skipped(self):
         for name, output in selects(self.code).items():
-            for said in ("true", None, "", "nonsense"):
+            for said in ("true", None, "", "nonsense", "false" if output in ("test_os", "fuzz") else "[]"):
                 with self.subTest(job=name, said=said):
                     self.fails(self.skipped(name, outputs={output: said}), f"{name} was skipped, but the changes job selected it ({output})")
 
     def test_jobs_changes_didnt_select_may_be_skipped(self):
         self.passes(self.skipped(*selects(self.code)))
-        yes = {out: "true" for out in selects(self.code).values()}
-        for event in ("schedule", "workflow_dispatch"):
-            self.passes(self.skipped("windows-service-smoke", event=event, outputs=yes))
-        self.passes(self.skipped("fuzz", event="schedule", outputs=yes))
-        self.fails(self.skipped("fuzz", event="workflow_dispatch", outputs=yes), "fuzz was skipped")
+        # The smoke refuses release branches and tags, and nothing else.
+        for ref in ("refs/heads/release/1.0", "refs/tags/v1.0.0"):
+            self.passes(self.skipped("windows-service-smoke", event="workflow_dispatch", ref=ref, outputs={"windows_smoke": "true"}))
+        for event, ref in (("schedule", "refs/heads/main"), ("workflow_dispatch", "refs/heads/main"),
+                           ("workflow_dispatch", "refs/heads/feat"), ("pull_request", "refs/pull/1/merge")):
+            self.fails(self.skipped("windows-service-smoke", event=event, ref=ref, outputs={"windows_smoke": "true"}), "windows-service-smoke was skipped")
+        self.passes(self.skipped("fuzz", event="schedule", outputs={"fuzz": "true"}))
+        self.fails(self.skipped("fuzz", event="workflow_dispatch", outputs={"fuzz": "true"}), "fuzz was skipped")
+
+    def test_a_push_to_main_may_skip_only_fuzz_and_what_it_didnt_need(self):
+        yes = {**{out: "true" for out in selects(self.code).values()}, "test_os": '["ubuntu-latest", "windows-latest"]'}
+        push = {"main_push": True, "heavy_output": "true"}
+        green = [n for n in selects(self.code) if self.needs[n] == "skipped"]
+        self.needs.update(dict.fromkeys(green, "success"))
+        self.jobs = [(n, "success", True) for n, _, _ in self.jobs]
+        self.passes(self.skipped("fuzz", outputs=yes, **push))
+        self.passes(self.skipped("fuzz", "windows-service-smoke", outputs={**yes, "windows_smoke": "false"}, **push))
+        for name in set(selects(self.code)) - set(heavy().split()) - {"fuzz"}:
+            with self.subTest(job=name):
+                self.fails(self.skipped("fuzz", name, outputs=yes, **push), f"{name} was skipped, but the changes job selected it")
+
+    def test_a_missing_matrix_leg_fails(self):
+        both, six = '["ubuntu-latest", "windows-latest"]', json.dumps([{"shard": str(i + 1), "targets": []} for i in range(6)])
+        jobs = [j for j in self.jobs if not j[0].startswith(("test (", "fuzz ("))]
+        tests = [(f"test ({o}, {s})", "success", True) for o in json.loads(both) for s in ("lib", "bins", "tests-a", "tests-b")]
+        fuzz = [(f"fuzz (shard {i + 1})", "success", True) for i in range(6)]
+        for main_push in (False, True):
+            check = lambda legs: run_check(self.code, self.needs, [*jobs, *legs], main_push=main_push,  # noqa: E731, B023
+                                           outputs={"test_os": both, "fuzz_shards": six})
+            self.passes(check(tests + fuzz))
+            for i, leg in enumerate(tests + fuzz):
+                got = self.fails(check([x for x in tests + fuzz if x != leg]), "this run's jobs couldn't be read")
+                self.assertIn(f"not listed: {leg[0]}\n", got[1])
+                if main_push and i:
+                    break  # each leg above, one here
+            self.fails(check([t for t in tests if "ubuntu" in t[0]] + fuzz), "windows-latest, bins")
+        # What `changes` said can't be read.
+        for bad in ({"fuzz_shards": ""}, {"fuzz_shards": "x"}, {"test_os": "x"}):
+            self.fails(self.check(main_push=False, outputs=bad), "couldn't be read")
+
+    def test_the_shards_are_the_matrixs(self):
+        shards = re.search(r"^SHARDS = \((.*)\)$", self.code, re.M).group(1).replace('"', "")
+        self.assertIn(f"        shard: [{shards}]\n", job("ci.yml", "test"))
+        self.assertIn("          REF: ${{ github.ref }}\n", self.body)
 
     def test_the_selecting_outputs_match_each_jobs_condition(self):
         text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")

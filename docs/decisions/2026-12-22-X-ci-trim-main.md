@@ -24,7 +24,8 @@ CI only; the runner approved the plan and the rulings below on 2026-12-22. This 
 ## `ci-ok` asks for more
 - **A heavy job that never started is excused only if a newer push run has that same job** waiting, running or finished. One that was stopped before it finished doesn't count. Before, any newer run was enough, and now that run may have skipped the job.
 - **A heavy job that reads `skipped` on a push fails the check** unless `untested` said the heavy jobs aren't needed.
-- **On every event, a job that `changes` selected must not read `skipped`** (runner, for the heavy jobs; it covers every job `changes` selects). `ci-ok` accepts a skip, so whatever wrongly skipped the tests on a pull request would have read green. Two skips are allowed: the 60 s fuzz job on a push or the nightly, and the Windows service smoke on a manual run, which refuses release branches and tags.
+- **A job in `ci-ok`'s needs that `changes` selected must not read `skipped`,** on any event (runner, for the heavy jobs; this covers the others in its needs too). On a push the heavy jobs follow the rule above instead. `ci-ok` accepts a skip, so whatever wrongly skipped the tests on a pull request would have read green. Two more skips are allowed: the 60 s fuzz job on a push or the nightly, and the Windows service smoke on release branches and tags, which it refuses. `filter budget (§20.8)` stays outside `ci-ok`'s needs, so none of this covers it.
+- **Every matrix leg `changes` asked for must be there.** A matrix that lost its Windows shards, or a fuzz shard, would otherwise have ended as a success.
 - **A failed heavy job is never excused,** whatever a newer merge ran or skipped.
 - **When they were skipped, the log says so:** `ci-ok: heavy jobs skipped, nothing they test changed; this run says nothing about them`.
 
