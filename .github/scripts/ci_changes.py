@@ -2,9 +2,9 @@
 """Decide which CI jobs a pull request needs, from the files it changes.
 
 The nightly schedule and manual runs get everything. So does a push to main,
-except that one touching nothing the heavy jobs test (the pull request rules
-below, from the push's `before` to its head) skips all of those (`heavy`,
-X-ci-trim), and that none runs the 60 s fuzz job. A pull request gets:
+except the 60 s fuzz job, and except the heavy jobs when nothing they test has
+changed since main's newest tested commit (`heavy`, by the pull request rules
+below; ci.yml's `untested` job, X-ci-trim). A pull request gets:
 
 - the Rust jobs (fmt, clippy, openapi drift, Linux and Windows tests) only if
   it touches Rust: a crate, bench/, fuzz/, a Cargo manifest or lockfile, the
@@ -54,6 +54,8 @@ X-ci-trim), and that none runs the 60 s fuzz job. A pull request gets:
 Prints `key=value` lines for $GITHUB_OUTPUT. Usage:
     ci_changes.py <event> <base-sha> <head-sha> [<labels as JSON>]
 (on a push, <base-sha> is the push's `before` and <head-sha> its head).
+    ci_changes.py heavy <tested-sha> <head-sha>
+prints only `heavy`.
 """
 
 import json
@@ -114,6 +116,8 @@ RUST_ALSO = re.compile(
     # (sources-plugins safety.rs) is not here: see RUST_DOCS_ONLY.
     r"|^docs/(metrics|query-language)\.md$"
     r"|^docs/legal/legal-notice\.md$"
+    # Where shipped binaries are built (companions' gate.rs) and the portable README (config.rs).
+    r"|^\.github/workflows/release\.yml$|^packaging/docker/Dockerfile$|^packaging/windows/portable/README\.txt$"
     r"|^docs/operations/imports/bitmagnet-restore/reader-role\.sql$"
 )
 
@@ -297,11 +301,13 @@ def diff(base: str, head: str) -> list[str]:
 
 
 def push_changes(base: str, head: str) -> list[str] | None:
-    """What a push to main changed since `before`, or None if this can't tell
-    (no `before`, a new branch's zero SHA, a commit missing from the clone)."""
+    """What main changed from `base` to `head`, or None if this can't tell (no
+    `base`, a new branch's zero SHA, a commit missing from the clone, a `base`
+    that isn't in the head's history)."""
     if not base or not head or set(base) == {"0"}:
         return None
     try:
+        subprocess.run(["git", "merge-base", "--is-ancestor", base, head], cwd=ROOT, check=True, capture_output=True)
         return diff(base, head)
     except subprocess.CalledProcessError:
         return None
@@ -314,6 +320,12 @@ HEAVY_OUTPUTS = ("rust", "bench", "filter", "importer", "log_bench", "mmap_reten
 
 def main() -> None:
     event, base, head = sys.argv[1], sys.argv[2], sys.argv[3]
+    if event == "heavy":
+        # ci.yml's `untested` job: <base-sha> is the newest tested commit of main.
+        changed = push_changes(base, head)
+        heavy = changed is None or "true" in (select(changed)[k] for k in HEAVY_OUTPUTS)
+        emit({"heavy": str(heavy).lower()})
+        return
     try:
         labels = {str(l).lower() for l in json.loads(sys.argv[4]) or []} if len(sys.argv) > 4 else set()
     except (ValueError, TypeError):
@@ -341,15 +353,13 @@ def main() -> None:
         out["fuzz"] = json.dumps(FUZZ)
         out["fuzz_shards"] = json.dumps(fuzz_shards(FUZZ))
         out["test_os"] = json.dumps(["ubuntu-latest", "windows-latest"])
-        # A push to main that can't be told apart (None) runs it all.
+        # A push to main that can't be told apart (None) runs it.
         pushed = push_changes(base, head) if event == "push" else None
         out["windows_smoke"] = str(pushed is None or any(WINDOWS_SMOKE.match(f) for f in pushed)).lower()
-        heavy = pushed is None or "true" in (select(pushed)[k] for k in HEAVY_OUTPUTS)
-        out["heavy"] = str(heavy).lower()
         emit(out)
         return
 
-    emit({**select(diff(base, head)), "heavy": "true"})
+    emit(select(diff(base, head)))
 
 
 def select(changed: list[str]) -> dict[str, str]:

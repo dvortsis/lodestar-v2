@@ -50,7 +50,7 @@ def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, bro
     prints instead (None: gh fails); `hidden` jobs are counted but never listed; the
     first `late` listings show every job without a conclusion. `newer` maps main run
     numbers to (status, jobs as (name, conclusion, status, started)); by default run
-    `newest` ran every one of `jobs`. `heavy_output` is what `changes` said. Returns (exit code,
+    `newest` ran every one of `jobs`. `heavy_output` is what `untested` said. Returns (exit code,
     output, the paths gh was asked for)."""
     broken = dict(broken)
     listed = [{"id": i, "name": n, "conclusion": c, "runner_name": "GitHub Actions 7" if s else ("", None)[i % 2]}
@@ -85,7 +85,7 @@ def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, bro
         gh.chmod(0o755)
         env = {
             "MAIN_PUSH": "true" if main_push else "false",
-            "NEEDS": json.dumps({k: {"result": r, "outputs": {"heavy": heavy_output} if k == "changes" and heavy_output else {}}
+            "NEEDS": json.dumps({k: {"result": r, "outputs": {"heavy": heavy_output} if k == "untested" and heavy_output else {}}
                                  for k, r in needs.items()}),
             "RESULTS": json.dumps(list(needs.values())),
             "HEAVY": heavy(),
@@ -214,7 +214,7 @@ class CiOkScriptTest(unittest.TestCase):
             with self.subTest(need=word):
                 calls = self.passes(self.check(word, ends))[2]
                 self.assertEqual(calls[1:], [
-                    "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20",
+                    "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100",
                     "api repos/o/r/actions/runs/1012/jobs?per_page=100&page=1"])
                 # The runner's sweep re-runs on the first message, so a job that never got
                 # a runner has one of its own.
@@ -225,12 +225,13 @@ class CiOkScriptTest(unittest.TestCase):
                 self.fails(self.check(word, ends, newest=None), "the newer main runs couldn't be read")
                 self.fails(self.check(word, ends, main_push=False), f"test ended as {word}")
 
-    def test_a_newer_run_must_have_the_same_job_waiting_running_or_ended_after_it_started(self):
+    def test_a_newer_run_must_have_the_same_job_waiting_running_or_finished(self):
         ends = {WIN: ("cancelled", False)}
         skipped = [("test (${{ matrix.os }}, ${{ matrix.shard }})", "skipped", "completed", False)]
         for job, covers in (((WIN, None, "queued", False), True), ((WIN, None, "pending", False), True),
                             ((WIN, None, "in_progress", True), True), ((WIN, "success", "completed", True), True),
                             ((WIN, "failure", "completed", True), True),  # that run is red itself
+                            ((WIN, "cancelled", "completed", True), False),  # stopped before it finished
                             ((WIN, "cancelled", "completed", False), False), ((WIN, "skipped", "completed", False), False),
                             (("test (windows-latest, bins)", "success", "completed", True), False)):
             with self.subTest(job=job):
@@ -245,7 +246,7 @@ class CiOkScriptTest(unittest.TestCase):
 
     def test_a_newer_run_still_choosing_its_jobs_is_asked_again_then_fails(self):
         got = self.check("cancelled", {WIN: ("cancelled", False)}, newer={12: ("in_progress", [("changes", None, "in_progress", True)])})
-        self.assertEqual(sum("per_page=20" in c for c in self.fails(got, "no newer main run has")[2]), 6)
+        self.assertEqual(sum("event=push" in c for c in self.fails(got, "no newer main run has")[2]), 6)
 
     def test_an_older_failed_heavy_job_is_never_excused_by_a_newer_merge_that_skipped_it(self):
         skipped = {12: ("completed", [("test (${{ matrix.os }}, ${{ matrix.shard }})", "skipped", "completed", False)])}
@@ -254,14 +255,15 @@ class CiOkScriptTest(unittest.TestCase):
                 self.fails(self.check(word, {WIN: ("failure", True)}, newer=newer), "failure")
                 self.fails(self.check(word, {WIN: ("failure", True), LIN: ("cancelled", False)}, newer=newer), "failure")
 
-    def test_heavy_jobs_skip_on_main_only_when_changes_said_so(self):
+    def test_heavy_jobs_skip_on_main_only_when_the_lookup_said_so(self):
         line = "ci-ok: heavy jobs skipped, nothing they test changed; this run says nothing about them"
         names = [n for n in heavy().split() if n in self.needs]
         shown = {"test": "test ("}
         block = json.loads(re.sub(r",\n\}", "\n}", re.search(r"^NAMES = (\{.*?^\})", self.code, re.M | re.S).group(1)))
         jobs = [(n, "skipped", False) if any(n.startswith(shown.get(h, block[h])) for h in names) else (n, c, s)
                 for n, c, s in self.jobs]
-        needs = {**self.needs, **dict.fromkeys(names, "skipped")}
+        needs = {**self.needs, **dict.fromkeys(names, "skipped"), "untested": "success"}
+        jobs.append(("what main hasn't tested", "success", True))
         got = self.passes(run_check(self.code, needs, jobs, heavy_output="false"))
         self.assertIn(line, got[1])
         for said in (None, "true", "nonsense"):
@@ -273,6 +275,7 @@ class CiOkScriptTest(unittest.TestCase):
 
     def test_a_failed_changes_job_fails_the_check(self):
         self.fails(self.check(needs={"changes": "failure"}), "changes ended as failure")
+        self.fails(self.check(needs={"untested": "failure"}), "untested ended as failure")
 
     def test_only_cancelled_and_abandoned_can_be_excused(self):
         # A heavy need, with only an unstarted cancelled job and a newer main run.
@@ -325,6 +328,119 @@ class CiOkScriptTest(unittest.TestCase):
         self.fails(self.check(late=9), "this run's jobs couldn't be read")
 
 
+class UntestedTest(unittest.TestCase):
+    """The commit a push to main is compared with: `untested`'s lookup (X-ci-trim)."""
+
+    def setUp(self):
+        self.code = scripts(job("ci.yml", "untested"))[0]
+        block = re.search(r"^JOBS = \{\n(.*?)^\}", self.code, re.M | re.S).group(1)
+        self.names = [json.loads(line.strip().rstrip(",")) for line in block.splitlines()]
+
+    def run_of(self, **changes):
+        """A run's jobs: every heavy one passed, but `changes` ("test" is one Windows shard)."""
+        ends = {WIN if k == "test" else k: v for k, v in changes.items()}
+        jobs = [{"name": n, "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1", **ends.get(n, {})}
+                for n in self.names if ends.get(n) != "absent"]
+        return {"total_count": len(jobs), "jobs": jobs}
+
+    def lookup(self, runs, listed=None):
+        """What the job hands on. `runs` maps run numbers to their jobs' listing (None: gh fails)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            # This run (50) and a later one are listed too, and never count.
+            numbers = [*runs, 50, 51]
+            (tmp / "runs").write_text(json.dumps({"workflow_runs": [
+                {"id": 1000 + n, "run_number": n, "head_sha": f"{n:040x}"} for n in numbers]}) if listed is None else listed)
+            for n, jobs in {**runs, 50: self.run_of(), 51: self.run_of()}.items():
+                if jobs is not None:
+                    (tmp / f"jobs-{1000 + n}").write_text(json.dumps(jobs))
+            (tmp / "gh").write_text(f"#!/bin/bash\ncd {tmp}; echo \"$2\" >> calls\n"
+                                    'case "$2" in */jobs\\?per_page=100) id=${2#*/runs/}; cat "jobs-${id%%/*}" ;;\n'
+                                    '"repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100") cat runs ;; *) exit 1 ;; esac\n')
+            (tmp / "gh").chmod(0o755)
+            (tmp / "out").touch()
+            rc, out = bash(self.code, {"REPO": "o/r", "RUN_NUMBER": "50", "RETRY_SECONDS": "0", "GITHUB_OUTPUT": str(tmp / "out")},
+                           f"{tmp}:/usr/bin:/bin")
+            self.assertEqual(rc, 0, out)
+            got = (tmp / "out").read_text()
+            self.assertEqual("::warning::" in out, not got)
+            return int(got.removeprefix("sha="), 16) if got else None
+
+    LIGHT = {"total_count": 1, "jobs": [{"name": "test (${{ matrix.os }}, ${{ matrix.shard }})", "status": "completed",
+                                        "conclusion": "skipped", "runner_name": ""}]}
+    EMPTY = {"total_count": 1, "jobs": [{"name": "changes", "status": "completed", "conclusion": "cancelled", "runner_name": ""}]}
+
+    def test_the_newest_older_run_that_passed_everything(self):
+        self.assertEqual(self.lookup({49: self.run_of(), 48: self.run_of()}), 49)
+
+    def test_a_run_cancelled_before_changes_doesnt_count(self):
+        self.assertEqual(self.lookup({49: self.EMPTY, 48: self.run_of()}), 48)
+
+    def test_a_run_cancelled_halfway_through_a_heavy_job_doesnt_count(self):
+        self.assertEqual(self.lookup({49: self.run_of(test={"conclusion": "cancelled"}), 48: self.run_of()}), 48)
+
+    def test_a_waiting_heavy_job_doesnt_count(self):
+        for status in ("queued", "pending", "waiting"):
+            now = self.run_of(test={"status": status, "conclusion": None, "runner_name": ""})
+            self.assertEqual(self.lookup({49: now, 48: self.run_of()}), 48)
+        # Nor does one still being given a machine.
+        now = self.run_of(test={"status": "in_progress", "conclusion": None, "runner_name": ""})
+        self.assertEqual(self.lookup({49: now, 48: self.run_of()}), 48)
+
+    def test_a_running_heavy_job_counts(self):
+        self.assertEqual(self.lookup({49: self.run_of(test={"status": "in_progress", "conclusion": None}), 48: self.run_of()}), 49)
+
+    def test_a_failed_heavy_job_doesnt_count(self):
+        for word in ("failure", "timed_out", "skipped", "abandoned", "neutral", "a_new_word"):
+            for name in ("test", "filter budget (§20.8)"):
+                self.assertEqual(self.lookup({49: self.run_of(**{name: {"conclusion": word}}), 48: self.run_of()}), 48, word)
+
+    def test_two_docs_merges_in_a_row_after_a_cancelled_rust_merge(self):
+        self.assertEqual(self.lookup({49: self.LIGHT, 48: self.LIGHT, 47: self.EMPTY, 46: self.run_of()}), 46)
+
+    def test_a_run_missing_a_heavy_job_doesnt_count(self):
+        self.assertEqual(self.lookup({49: self.run_of(test="absent"), 48: self.run_of()}), 48)
+
+    def test_an_api_error_finds_nothing(self):
+        # Not even an older run that would do: the unread one says why it can't be trusted.
+        self.assertIsNone(self.lookup({49: None, 48: self.run_of()}))
+        for text in ("", "not json", "[]", "null", '{"message": "Server Error"}', '{"workflow_runs": [{}]}', '{"workflow_runs": []}'):
+            self.assertIsNone(self.lookup({49: self.run_of()}, listed=text), text)
+        self.assertIsNone(self.lookup({49: {"message": "Server Error"}, 48: self.run_of()}))
+
+    def test_a_page_that_ends_early_finds_nothing(self):
+        self.assertIsNone(self.lookup({49: {**self.run_of(), "total_count": 101}, 48: self.run_of()}))
+
+    def test_it_looks_back_twenty_runs_and_no_further(self):
+        self.assertEqual(self.lookup({**{n: self.EMPTY for n in range(31, 50)}, 30: self.run_of()}), 30)
+        self.assertIsNone(self.lookup({**{n: self.EMPTY for n in range(30, 50)}, 29: self.run_of()}))
+
+    def test_its_names_are_the_heavy_jobs(self):
+        want = []
+        for name in heavy().split():
+            shown = re.search(r"^    name: (.*)$", job("ci.yml", name), re.M).group(1)
+            if name == "test":
+                lists = {k: re.search(rf"^        {k}: \[(.*)\]$", job("ci.yml", name), re.M).group(1).split(", ") for k in ("os", "shard")}
+                want += [shown.replace("${{ matrix.os }}", o).replace("${{ matrix.shard }}", s) for o in lists["os"] for s in lists["shard"]]
+            else:
+                want.append(shown)
+        self.assertEqual(sorted(self.names), sorted(want))
+
+    def test_only_a_push_to_main_has_the_job_and_its_token(self):
+        body = job("ci.yml", "untested")
+        self.assertIn("    if: " + MAIN_PUSH + "\n", body)
+        self.assertIn("    permissions:\n      actions: read\n      contents: read\n", body)
+        self.assertNotIn("needs:", body)
+        # The token is on the first step alone, and the checkout doesn't keep one.
+        self.assertEqual(body.count("github.token"), 1)
+        self.assertLess(body.index("github.token"), body.index("uses:"))
+        self.assertEqual(body.count("uses:"), 1)
+        self.assertIn("persist-credentials: false", body)
+        self.assertIn('BASE: ${{ steps.base.outputs.sha }}\n          HEAD: ${{ github.sha }}\n', body)
+        self.assertIn('ci_changes.py heavy "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"', body)
+        self.assertNotIn("actions: read", job("ci.yml", "changes"))
+
+
 class OtherAggregatesTest(unittest.TestCase):
     WEB = {"CHANGES": "success", "APPLIES": "true", "WEB": "success"}
     E2E = {"CHANGES": "success", "APPLIES": "true", "E2E": "success", "UPDATED": "", "BASELINES": "skipped",
@@ -351,7 +467,7 @@ class OtherAggregatesTest(unittest.TestCase):
 
 class PinTest(unittest.TestCase):
     # ci-ok's needs, and each time limit (docs/decisions/2026-12-22-X-ci-ok-allowlist.md).
-    NEEDS = ("changes, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, "
+    NEEDS = ("changes, untested, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, "
              "mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, "
              "unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs")
     LIMITS = {"test": "${{ matrix.os == 'windows-latest' && 120 || 60 }}",

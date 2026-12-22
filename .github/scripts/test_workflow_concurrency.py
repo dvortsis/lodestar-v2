@@ -24,18 +24,19 @@ MAIN_RUN = MAIN_PUSH + " && format('main-{0}', github.run_id)"
 # The heavy jobs' group key: shared by main pushes only; any other event (the nightly
 # and a dispatch on main included) gets a group of its own.
 # One that won't run stays out of the shared group, so it can't replace a waiting one.
-HEAVY_SCOPE = "${{ " + MAIN_PUSH + " && needs.changes.outputs.heavy != 'false' && 'main' || github.run_id }}"
-# When a heavy job runs: on a push to main unless `changes` said "false" (so also when
-# it failed or said nothing); on any other event, as its own output says.
+HEAVY_SCOPE = "${{ " + MAIN_PUSH + " && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}"
+# When a heavy job runs: on a push to main unless `untested` said "false" (so also when
+# it failed or said nothing); on any other event, where `untested` is skipped, as its own
+# output of `changes` says.
 HEAVY_IF = re.compile(
-    r"^    if: " + re.escape("${{ github.event_name == 'push' && !cancelled() && needs.changes.outputs.heavy != 'false' "
-                             "|| github.event_name != 'push' && success() && ")
-    + r"needs\.changes\.outputs\.(\w+) (== 'true'|!= '\[\]') \}\}$", re.M)
+    r"^    if: " + re.escape("${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' "
+                             "|| github.event_name != 'push' && needs.changes.result == 'success' && ")
+    + r"needs\.changes\.outputs\.(\w+) (== 'true'|!= '\[\]')\) \}\}$", re.M)
 # The one list is ci-ok's HEAVY in ci.yml; the tests below hold the jobs to it.
 HEAVY = set(re.search(r"^          HEAVY: (.*)$", (WORKFLOWS / "ci.yml").read_text(), re.M).group(1).split())
 # Drift and other checks, and the fuzz job (never on a push): never in a shared group.
 ALWAYS = {
-    "changes", "openapi", "size-budget", "soak-tools", "unraid-templates", "companion-pins",
+    "changes", "untested", "openapi", "size-budget", "soak-tools", "unraid-templates", "companion-pins",
     "advisories", "infra", "update-manifest", "rust-docs", "windows-service-smoke", "ci-ok", "fuzz",
 }
 
@@ -106,15 +107,15 @@ def job_concurrency(lines):
     return None
 
 
-def evaluate(expression, heavy, failed):
-    """A GitHub expression of `&&`, `||`, `==` and `!=`, on a push to main (both languages
-    give the deciding operand, and `and` binds before `or`)."""
-    values = {"needs.changes.outputs.heavy": heavy, "github.event_name": "push",
+def evaluate(expression, heavy, changes, event="push", wanted=False):
+    """A GitHub expression of `&&`, `||`, `==` and `!=` (both languages give the deciding
+    operand, and `and` binds before `or`). `wanted`: `changes` selects the job."""
+    values = {"needs.untested.outputs.heavy": heavy, "needs.changes.result": changes, "github.event_name": event,
               "github.ref": "refs/heads/main", "github.run_id": "run"}
-    text = re.sub(r"needs\.changes\.outputs\.(?!heavy)\w+", "''", expression)
+    text = re.sub(r"needs\.changes\.outputs\.\w+ (== 'true'|!= '\[\]')", str(wanted), expression)
     for name, value in values.items():
         text = text.replace(name, repr(value))
-    text = text.replace("!cancelled()", "True").replace("success()", str(not failed))
+    text = text.replace("!cancelled()", "True")
     return eval(text.replace("&&", "and").replace("||", "or"), {"__builtins__": {}})
 
 
@@ -146,27 +147,44 @@ class MainPushTest(unittest.TestCase):
         all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
         for job in sorted(HEAVY):
             with self.subTest(job=job):
-                self.assertIn("needs.changes.outputs.heavy != 'false' && 'main'", job_concurrency(all_jobs[job])[0])
+                self.assertIn("needs.untested.outputs.heavy != 'false' && 'main'", job_concurrency(all_jobs[job])[0])
                 self.assertRegex("\n".join(all_jobs[job]), HEAVY_IF)
-                self.assertIn("    needs: changes", all_jobs[job])
-        self.assertIn("      heavy: ${{ steps.c.outputs.heavy }}", all_jobs["changes"])
+                self.assertIn("    needs: [changes, untested]", all_jobs[job])
+        self.assertIn("      heavy: ${{ steps.d.outputs.heavy }}", all_jobs["untested"])
 
-    def test_heavy_jobs_run_and_join_the_group_when_changes_fails_or_gives_no_answer(self):
+    def test_no_job_without_a_status_function_follows_the_lookup_job(self):
+        # `untested` is skipped off main, and a skip carries down the whole chain: one job
+        # more between it and the rest would skip every pull request's tests, all green.
+        all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
+        after = {job for job, lines in all_jobs.items() if any(re.match(r"    needs:.*\buntested\b", line) for line in lines)}
+        self.assertEqual(after, HEAVY | {"ci-ok"})
+        self.assertFalse([line for line in all_jobs["changes"] if line.startswith(("    needs:", "    if:"))])
+        self.assertIn("    if: always()", all_jobs["ci-ok"])
+        for job, lines in all_jobs.items():
+            needs = next((line for line in lines if line.startswith("    needs:")), "")
+            if job != "ci-ok":  # nothing follows a heavy job either
+                self.assertFalse(set(re.findall(r"[\w-]+", needs)) & HEAVY, job)
+
+    def test_heavy_jobs_run_and_join_the_group_when_the_lookup_or_changes_fails_or_gives_no_answer(self):
         # GitHub's `!cancelled()` holds after a failed need, and a missing output is ''.
-        # Both expressions, worked out for a push to main.
+        # Both expressions, worked out for a push to main and for a pull request.
         for job, lines in jobs((WORKFLOWS / "ci.yml").read_text()).items():
             if job not in HEAVY:
                 continue
             when = HEAVY_IF.search("\n".join(lines)).group(0).split("${{ ")[1].removesuffix(" }}")
+            for changes, wanted, runs in (("success", True, True), ("success", False, False), ("failure", True, False)):
+                got = evaluate(when, "", changes, "pull_request", wanted)
+                self.assertEqual(bool(got), runs, (job, changes, wanted))
             group = job_concurrency(lines)[0].rsplit("${{ ", 1)[1].removesuffix(" }}")
-            for heavy, failed, runs in (("", True, True), ("", False, True), ("true", False, True), ("false", False, False)):
-                with self.subTest(job=job, heavy=heavy, failed=failed):
-                    self.assertEqual(bool(evaluate(when, heavy, failed)), runs)
-                    self.assertEqual(evaluate(group, heavy, failed), "main" if runs else "run")
+            for heavy, changes, runs in (("", "failure", True), ("", "success", True), ("true", "success", True), ("false", "success", False)):
+                with self.subTest(job=job, heavy=heavy, changes=changes):
+                    self.assertEqual(bool(evaluate(when, heavy, changes)), runs)
+                    self.assertEqual(evaluate(group, heavy, changes), "main" if runs else "run")
 
     def test_the_heavy_list_is_every_job_with_a_shared_group(self):
         # A new heavy job without its name in HEAVY fails here.
-        shared = {j for j, lines in jobs((WORKFLOWS / "ci.yml").read_text()).items() if job_concurrency(lines)}
+        shared = {j for j, lines in jobs((WORKFLOWS / "ci.yml").read_text()).items()
+                  if job_concurrency(lines) or j != "untested" and any("outputs.heavy" in line for line in lines)}
         self.assertEqual(shared, HEAVY)
 
     def test_heavy_is_decided_by_every_output_that_selects_a_heavy_job(self):
@@ -268,7 +286,7 @@ class CiOkTest(unittest.TestCase):
         self.assertEqual(code_, 0, out)
         self.assertEqual(calls, [
             "api repos/o/r/actions/runs/99/jobs?per_page=100&page=1",
-            "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20",
+            "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100",
             "api repos/o/r/actions/runs/1012/jobs?per_page=100&page=1",
         ])
         # An older run's job replaced this run's: it fails with the message the

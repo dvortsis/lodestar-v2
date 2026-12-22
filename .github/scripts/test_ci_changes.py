@@ -114,7 +114,7 @@ class CompanionFiles(unittest.TestCase):
         for f in ["packaging/companions/gluetun-post-rules.txt", "packaging/companions/compose/gluetun.yml",
                   "packaging/companions/unraid/gluetun/my-gluetun.xml"]:
             self.assertTrue(ci_changes.RUST_ALSO.match(f), f)
-        for f in ["packaging/docker/Dockerfile", "packaging/companions-x/a", "packaging/companions/README.md",
+        for f in ["packaging/companions-x/a", "packaging/companions/README.md",
                   "packaging/companions/gluetun-post-rules.txt.bak"]:
             self.assertFalse(ci_changes.RUST_ALSO.match(f), f)
 
@@ -525,11 +525,28 @@ class WindowsSmoke(unittest.TestCase):
             self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"}, event=event)["windows_smoke"], "true", event)
 
 
-class HeavyOnMain(unittest.TestCase):
-    """`heavy`: a push to main skips the heavy jobs only if no file it changed selects one (X-ci-trim)."""
+class OutsideReaders(unittest.TestCase):
+    """A file outside the crates that Rust names by its path must run the Rust jobs."""
 
-    def heavy(self, files, event="push", **kw):
-        return EndToEnd.run_pr(self, files, event=event, **kw)["heavy"]
+    def test_every_file_rust_code_names_selects_the_rust_jobs(self):
+        named = re.compile(r'"(?:\.\./)*((?:\.github|packaging|docs|web|brand|infra|tools|runner)/[\w./ @-]+)"')
+        root, seen, missed = ci_changes.ROOT, set(), {}
+        for path in (p for top in ("crates", "bench", "fuzz") for p in (root / top).rglob("*.rs") if "target" not in p.parts):
+            for name in named.findall(path.read_text(encoding="utf-8", errors="replace")):
+                if (root / name).is_file() and not name.startswith("docs/user/"):  # UserGuideReaders
+                    seen.add(name)
+                    if ci_changes.select([name])["rust"] != "true":
+                        missed.setdefault(name, set()).add(path.relative_to(root).as_posix())
+        self.assertIn("docs/metrics.md", seen)
+        self.assertEqual(missed, {}, "add these to RUST_ALSO in ci_changes.py")
+
+
+class HeavyOnMain(unittest.TestCase):
+    """`ci_changes.py heavy`: main skips the heavy jobs only if no file changed since its
+    newest tested commit selects one (X-ci-trim)."""
+
+    def heavy(self, files, **kw):
+        return EndToEnd.run_pr(self, files, event="heavy", **kw)["heavy"]
 
     def test_a_push_that_touches_nothing_they_test_skips_them(self):
         for f in ("docs/x.md", "web/src/app.css", "runner/slices.yaml", "docs/user/x.md", ".github/workflows/web.yml"):
@@ -554,17 +571,27 @@ class HeavyOnMain(unittest.TestCase):
             with (unittest.mock.patch.object(ci_changes, "push_changes", return_value=[]),
                   unittest.mock.patch.object(ci_changes, "select", return_value=only),
                   unittest.mock.patch.object(ci_changes, "emit", printed.append),
-                  unittest.mock.patch.object(sys, "argv", ["ci_changes.py", "push", "a", "b"])):
+                  unittest.mock.patch.object(sys, "argv", ["ci_changes.py", "heavy", "a", "b"])):
                 ci_changes.main()
             self.assertEqual(printed[0]["heavy"], "true", key)
 
     def test_a_push_it_cant_tell_runs_them(self):
-        for base in ("0" * 40, "1" * 40):
-            self.assertEqual(self.heavy({"docs/x.md": "x"}, base=base), "true")
+        # The last: the lookup found no commit.
+        for base in ("0" * 40, "1" * 40, "-x", ""):
+            self.assertEqual(self.heavy({"docs/x.md": "x"}, base=base), "true", base)
 
-    def test_every_other_event_says_true(self):
-        for event in ("schedule", "workflow_dispatch", "pull_request"):
-            self.assertEqual(self.heavy({"docs/x.md": "x"}, event=event), "true", event)
+    def test_a_base_outside_the_heads_history_runs_them(self):
+        git = lambda *a: subprocess.run(["git", *a], cwd=ci_changes.ROOT, capture_output=True, text=True).stdout.strip()  # noqa: E731
+        head = git("rev-parse", "HEAD")
+        other = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", f"{head}^{{tree}}", "-m", "x"],
+                               cwd=ci_changes.ROOT, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(ci_changes.push_changes(head, head), [])
+        self.assertIsNone(ci_changes.push_changes(other, head))
+        self.assertEqual(ci_changes.push_changes(head, ""), None)
+
+    def test_no_event_prints_it_with_the_rest(self):
+        for event in ("push", "schedule", "workflow_dispatch", "pull_request"):
+            self.assertNotIn("heavy", EndToEnd.run_pr(self, {"docs/x.md": "x"}, event=event), event)
 
     def test_the_drift_jobs_still_run(self):
         kv = EndToEnd.run_pr(self, {"docs/x.md": "x"}, event="push")
