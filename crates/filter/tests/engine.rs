@@ -468,84 +468,139 @@ fn the_stricter_verdict_wins_and_the_newest_class_rule_decides() {
     assert_eq!(classified(&e, "Other Holiday Film", 900 << 20).1, None);
 }
 
-/// An exception by payload, on a small payload and on a large one.
+/// Held by a pack rule under this name ([`spam_rule`]).
+const SPAM: &str = "www.example-site.com - Some Movie 2019";
+
+fn spam_rule(paths: &[(&str, u64)]) -> RuleRef {
+    let by = rule(&engine(), SPAM, paths);
+    assert!(matches!(by, Some(RuleRef::Pack(_))), "{by:?}");
+    by.unwrap()
+}
+
+fn infos(paths: &[(&str, u64)]) -> Vec<FileInfo> {
+    paths
+        .iter()
+        .map(|(p, s)| FileInfo::new(vec![(*p).to_owned()], *s))
+        .collect()
+}
+
+/// An engine with one exception, to `rule`, by the payload of `paths`.
+fn by_payload(rule: RuleRef, paths: &[(&str, u64)]) -> Engine {
+    let mut e = engine();
+    e.exceptions.push(Exception {
+        id: 1,
+        rule,
+        what: Match::Payload(lodestar_filter::payload_sig(&infos(paths)).unwrap().sig),
+    });
+    e
+}
+
+/// An exception by payload, on a small payload and on a large one, to a
+/// pack rule and to a child-safety rule.
 #[test]
 fn exception_scope() {
-    let name = "Series rolea lexa";
-    let sig = |paths: &[(&str, u64)]| {
-        let f: Vec<FileInfo> = paths
-            .iter()
-            .map(|(p, s)| FileInfo::new(vec![(*p).to_owned()], *s))
-            .collect();
-        lodestar_filter::payload_sig(&f).unwrap()
-    };
-    let small: &[(&str, u64)] = &[("a.mkv", 10_000)];
-    assert!(!sig(small).specific);
-    assert!(sig(VIDEO).specific);
-    let held = Some(RuleRef::Core(CoreRule::Cs4a));
-    for (paths, released) in [(small, false), (VIDEO, true)] {
-        let mut e = engine();
-        assert_eq!(rule(&e, name, paths), held);
-        e.exceptions.push(Exception {
-            id: 1,
-            rule: RuleRef::Core(CoreRule::Cs4a),
-            what: Match::Payload(sig(paths).sig),
-        });
-        let want = if released { None } else { held };
-        assert_eq!(rule(&e, name, paths), want, "{paths:?}");
+    let small: &[(&str, u64)] = &[("Some.Movie.2019.mkv", 10_000)];
+    let large: &[(&str, u64)] = &[("Some.Movie.2019.mkv", 900 << 20)];
+    let specific = |p| lodestar_filter::payload_sig(&infos(p)).unwrap().specific;
+    assert!(!specific(small) && specific(large));
+    for (paths, released) in [(small, false), (large, true)] {
+        let by = spam_rule(paths);
+        let after = rule(&by_payload(by, paths), SPAM, paths);
+        assert_eq!(after == Some(by), !released, "{paths:?}: {after:?}");
+        let core = RuleRef::Core(CoreRule::Cs4a);
+        let e = by_payload(core, paths);
+        assert!(e.exceptions[0].validate().is_err());
+        assert_eq!(rule(&e, "Series rolea lexa", paths), Some(core));
     }
-    // The same for a pack rule.
-    let spam = "www.example-site.com - Some Movie 2019";
-    let renamed = |paths: &[(&str, u64)]| -> Vec<(&'static str, u64)> {
-        paths
-            .iter()
-            .map(|&(_, s)| ("Some.Movie.2019.mkv", s))
-            .collect()
-    };
-    for (paths, released) in [(renamed(small), false), (renamed(VIDEO), true)] {
+}
+
+/// No child-safety rule takes an exception by payload; each unlocked one
+/// takes it by the exact torrent and by query.
+#[test]
+fn core_exceptions_name_the_torrent() {
+    for r in CoreRule::ALL {
+        let valid = |what| {
+            let rule = RuleRef::Core(r);
+            Exception { id: 1, rule, what }.validate().is_ok()
+        };
+        assert!(!valid(Match::Payload(1)), "{r:?}");
+        assert_eq!(valid(Match::Hashes(vec![H])), !r.locked(), "{r:?}");
+        let q = lodestar_search::parse("alpha").unwrap();
+        assert_eq!(valid(Match::Query(q)), !r.locked(), "{r:?}");
+    }
+    let mut e = engine();
+    e.exceptions.push(Exception {
+        id: 1,
+        rule: RuleRef::Core(CoreRule::Cs4a),
+        what: Match::Hashes(vec![H]),
+    });
+    assert_eq!(rule(&e, "Series rolea lexa", VIDEO), None);
+}
+
+/// Exceptions as stored rows, loaded and judged: to a child-safety rule,
+/// the one by hash applies and the one by payload doesn't.
+#[test]
+fn stored_core_exceptions_name_the_torrent() {
+    use lodestar_filter::load::{KIND_HASHES, KIND_PAYLOAD};
+    let core = RuleRef::Core(CoreRule::Cs4a);
+    let sig = lodestar_filter::payload_sig(&infos(VIDEO)).unwrap().sig;
+    for (kind, value, want) in [
+        (KIND_PAYLOAD, sig.to_be_bytes().to_vec(), Some(core)),
+        (KIND_HASHES, H.to_vec(), None),
+    ] {
         let mut e = engine();
-        let by = rule(&e, spam, &paths);
-        assert!(matches!(by, Some(RuleRef::Pack(_))), "{by:?}");
-        e.exceptions.push(Exception {
-            id: 1,
-            rule: by.unwrap(),
-            what: Match::Payload(sig(&paths).sig),
+        e.load_rules(&lodestar_store::RuleSet {
+            exceptions: vec![lodestar_store::ExceptionRow {
+                id: 1,
+                rule: core.id(),
+                kind,
+                value,
+            }],
+            ..Default::default()
         });
-        let after = rule(&e, spam, &paths);
-        assert_eq!(after == by, !released, "{paths:?}: {after:?}");
+        assert_eq!(e.exceptions.len(), 1);
+        assert_eq!(rule(&e, "Series rolea lexa", VIDEO), want, "{kind}");
+    }
+}
+
+/// An override entry that names a payload releases nothing, however it
+/// was stored.
+#[test]
+fn an_override_never_matches_by_payload() {
+    for (name, paths) in [
+        ("Series rolea lexa", VIDEO),
+        (SPAM, &[("Some.Movie.2019.mkv", 900 << 20)][..]),
+    ] {
+        let held = rule(&engine(), name, paths);
+        assert!(held.is_some());
+        let mut e = engine();
+        e.overrides.push(Override {
+            id: 1,
+            what: Match::Payload(lodestar_filter::payload_sig(&infos(paths)).unwrap().sig),
+            strength: Strength::Override,
+            scope: None,
+            expires_at: None,
+            shadow_until: None,
+        });
+        assert_eq!(rule(&e, name, paths), held);
     }
 }
 
 /// An exception by payload, on a complete file list and on a partial one.
 #[test]
 fn exception_scope_lists() {
-    let name = "Series rolea lexa";
-    let f: Vec<FileInfo> = VIDEO
-        .iter()
-        .map(|(p, s)| FileInfo::new(vec![(*p).to_owned()], *s))
-        .collect();
-    let p = lodestar_filter::payload_sig(&f).unwrap();
-    assert!(p.specific);
-    let mut e = engine();
-    e.exceptions.push(Exception {
-        id: 1,
-        rule: RuleRef::Core(CoreRule::Cs4a),
-        what: Match::Payload(p.sig),
-    });
-    let class = classify(name, &f);
+    let paths: &[(&str, u64)] = &[("Some.Movie.2019.mkv", 900 << 20)];
+    let by = spam_rule(paths);
+    let e = by_payload(by, paths);
+    let f = infos(paths);
+    let class = classify(SPAM, &f);
     let item = Item {
         hashes: &[H],
-        name,
+        name: SPAM,
         files: &f,
         content_type: class.content_type,
     };
-    for (flags, want) in [
-        (0, None),
-        (
-            lodestar_store::flags::FILES_PARTIAL,
-            Some(RuleRef::Core(CoreRule::Cs4a)),
-        ),
-    ] {
+    for (flags, held) in [(0, false), (lodestar_store::flags::FILES_PARTIAL, true)] {
         let facts = Facts {
             class: &class,
             size: f.iter().map(|x| x.size).sum(),
@@ -555,7 +610,7 @@ fn exception_scope_lists() {
             now: 1000,
         };
         let v = e.judge(&item, Some(&facts), 1000);
-        assert_eq!(v.decision.map(|d| d.rule), want, "{flags:#x}");
+        assert_eq!(v.decision.map(|d| d.rule) == Some(by), held, "{flags:#x}");
     }
 }
 
@@ -566,7 +621,7 @@ mod exception_scope_props {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
-        /// An exception on a torrent's own payload, against CS-4a.
+        /// An exception on a torrent's own payload never reaches CS-4a.
         #[test]
         fn by_own_payload(
             sizes in proptest::collection::vec(
@@ -578,20 +633,9 @@ mod exception_scope_props {
             let names: Vec<String> = (0..sizes.len()).map(|i| format!("f{i}.mkv")).collect();
             let paths: Vec<(&str, u64)> =
                 names.iter().map(String::as_str).zip(sizes.iter().copied()).collect();
-            let f: Vec<FileInfo> = paths
-                .iter()
-                .map(|(p, s)| FileInfo::new(vec![(*p).to_owned()], *s))
-                .collect();
-            let p = lodestar_filter::payload_sig(&f).unwrap();
-            let mut e = engine();
-            prop_assume!(rule(&e, name, &paths) == Some(RuleRef::Core(CoreRule::Cs4a)));
-            e.exceptions.push(Exception {
-                id: 1,
-                rule: RuleRef::Core(CoreRule::Cs4a),
-                what: Match::Payload(p.sig),
-            });
-            let released = rule(&e, name, &paths).is_none();
-            prop_assert_eq!(released, p.specific);
+            let core = RuleRef::Core(CoreRule::Cs4a);
+            prop_assume!(rule(&engine(), name, &paths) == Some(core));
+            prop_assert_eq!(rule(&by_payload(core, &paths), name, &paths), Some(core));
         }
     }
 }
