@@ -102,7 +102,7 @@ grep -c '^ok ' "$R/check.log"; grep '^fail ' "$R/check.log" || echo "no fails"  
 tail -n 1 "$R/check.log"                                                           # ok check
 ```
 
-**Stop on any `fail` line,** and report its name. If the runner allows a second try, first remove the check's scratch folder (`rm -rf "$R/check"`), or it stops at `fail check_fresh`. The owner isn't asked to log in until this ends in `ok check`.
+**Stop on any `fail` line,** and report its name. Raw error text goes to `$R/check-errors.log`, which stays on the machine: it can name paths and addresses. If the runner allows a second try, first remove the check's scratch folder (`rm -rf "$R/check"`), or it stops at `fail check_fresh`. The owner isn't asked to log in until this ends in `ok check`.
 
 **Then message the runner that the login is ready, and wait.** The first leak test has to follow within 30 minutes of the login.
 
@@ -145,7 +145,7 @@ Then start the soak:
 ```sh
 systemd-run --unit=v060-soak -p TimeoutStopSec=180 -p StandardOutput=truncate:"$R/soak.log" -p StandardError=append:"$R/soak.log" \
   bash "$S/src/docs/soak/runsheets/v060-soak.sh" "$S" "$R" "$(cat "$R/image-id")" "$SHA" "$S/src/docs/soak/tools"
-cat "$R/soak.log"                                                                  # ok guard_held, ok lodestar_started, ok lodestar_healthy
+cat "$R/soak.log"                                                                  # ok leak1_passed, ok guard_held, ok lodestar_started, ok lodestar_healthy
 docker logs lodestar 2>&1 | grep -c 'search.swapped'                               # 1, within a few minutes: the upgraded index is in use
 jq -r '.phase' "$R/run/status.json"                                                # the warm-up, then the baseline
 ```

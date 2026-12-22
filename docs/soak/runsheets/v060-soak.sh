@@ -30,12 +30,16 @@ BLOCK=$REPORT/block # block-lib.sh's folder; nothing called here uses it
 
 if [[ -n $check ]]; then
   bad=0
+  # Raw errors can name paths and addresses: kept beside the log, never in it.
+  exec 2>"$REPORT/check-errors.log"
+  # Its own container and network, so it never touches one it didn't create.
+  name=lodestar-check-$$
   ok() { if "${@:2}" >/dev/null 2>&1; then echo "ok $1"; else echo "fail $1"; bad=1; fi; }
   scratch=$REPORT/check
   # shellcheck disable=SC2329 # run by the trap
   clean() {
-    docker rm -f lodestar-check >/dev/null 2>&1
-    docker network rm lodestar-check >/dev/null 2>&1
+    docker rm -f "$name" >/dev/null 2>&1
+    docker network rm "$name" >/dev/null 2>&1
     rm -rf "$scratch/data"
   }
   [[ ! -e $scratch ]] || { echo "fail check_fresh"; exit 2; }
@@ -60,20 +64,20 @@ if [[ -n $check ]]; then
   mkdir -p "$scratch" && cp -a "$STACK/data" "$scratch/data" &&
     printf '[dht]\nbind = ["127.0.0.1:0"]\nbootstrap = []\n' >"$scratch/data/config.toml" &&
     chown 65532:65532 "$scratch/data/config.toml" &&
-    docker network create --internal lodestar-check >/dev/null &&
-    docker run -d --name lodestar-check --pull never --network lodestar-check \
+    docker network create --internal "$name" >/dev/null &&
+    docker run -d --name "$name" --pull never --network "$name" \
       -e LODESTAR_SCRAPE_ENABLED=false \
       -v "$scratch/data:/data" "$IMAGE_ID" >/dev/null
-  address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' lodestar-check 2>/dev/null)
+  address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name" 2>/dev/null)
   until [[ $(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://$address:8090/healthz" 2>/dev/null) == 200 ]]; do
-    if ! running lodestar-check || ((SECONDS > 180)); then echo "fail check_healthy"; exit 1; fi
+    if ! running "$name" || ((SECONDS > 180)); then echo "fail check_healthy"; exit 1; fi
     sleep 2
   done
   echo "ok check_healthy"
   # Four minutes of the collector itself, marked as a rehearsal, then the analyzer on it. With
   # nobody to sample the clock must stay shut, and the result must say what it waits for.
   (sleep 240; touch "$scratch/run/stop.request") &
-  timeout 540 python3 -I "$TOOLS/linux/collect.py" --mode docker --container lodestar-check \
+  timeout 540 python3 -I "$TOOLS/linux/collect.py" --mode docker --container "$name" \
     --url "http://$address:8090" --root "$scratch/run" --commit "$COMMIT" --intensity balanced --leg main \
     --rehearsal --warmup-minutes 1 --baseline-hours 0.05 --storage-path "$STACK" \
     --screen-thresholds "$TOOLS/../screen-thresholds.json" --stop >"$scratch/collector.log" 2>&1
@@ -82,7 +86,7 @@ r = json.load(open(sys.argv[1] + "/result.json"))
 rows = [json.loads(x) for x in open(sys.argv[1] + "/samples.jsonl")]
 sys.exit(not (r["reason"] == "operator_stop" and r["waiting_for"] == "first_sample"
               and len(rows) >= 3 and all(x["metrics_ok"] for x in rows)))' "$scratch/run"
-  ok check_clean_stop test "$(docker inspect -f '{{.State.ExitCode}}' lodestar-check 2>/dev/null)" = 0
+  ok check_clean_stop test "$(docker inspect -f '{{.State.ExitCode}}' "$name" 2>/dev/null)" = 0
   ok check_analyzer python3 -I "$TOOLS/analyze_cr0.py" "$scratch/run" --format json --c-allocator mimalloc \
     --output "$scratch/report.json"
   if ((bad)); then echo "fail check"; else echo "ok check"; fi
@@ -109,6 +113,9 @@ release() {
 trap release EXIT
 trap 'exit 143' HUP INT TERM
 
+# The first leak test (step 5) must have passed: nothing crawls before that.
+[[ $(tail -n 1 "$REPORT/leak1.log" 2>/dev/null) == "ok leak_test" ]] || { echo "fail leak1_passed"; exit 1; }
+echo "ok leak1_passed"
 endpoint_read "$STACK/secrets/wg0.conf" || { echo "fail endpoint_valid"; exit 1; }
 host_guard_rule
 held=1
