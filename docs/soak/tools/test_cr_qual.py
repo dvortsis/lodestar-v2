@@ -422,6 +422,40 @@ class ExitTests(RunBase):
         report = self.judged(sim)
         self.assertEqual((report["verdict"], report["security_findings"]), ("NO VERDICT", ["exit_is_the_uplink"]))
 
+    def with_own(self, own, egress=lambda k: {"read": "ok", "hash": EXIT}):
+        """A run whose collector recorded the machine's own address at each check, `own(k)`."""
+        sim = Sim()
+        sim.egress = egress
+
+        def add(row, lines):
+            for k in row.get("boundary") or []:
+                row["uplink"] = {"read": "ok", "hash": own(k)} if own(k) else {"read": "failed"}
+                row["public_ip"] = "failed" if own(k) is None else "unchanged" if own(k) == UPLINK else "changed"
+        sim.edits.append((lambda e, i: True, add))
+        return self.judged(sim)
+
+    def test_a_change_of_the_machines_own_address_is_recorded_and_voids_nothing(self):
+        self.assertEqual(self.with_own(lambda k: UPLINK if k < 13 else OTHER)["verdict"], "PASS")
+
+    def test_with_the_address_at_each_check_the_conditions_still_hold(self):
+        moved = lambda k: UPLINK if k < 13 else OTHER
+        report = self.with_own(moved, lambda k: {"read": "ok", "hash": EXIT if k < 13 else OTHER})  # out by the new address
+        self.assertEqual((report["verdict"], report["security_findings"]), ("NO VERDICT", ["exit_is_the_uplink"]))
+        report = self.with_own(moved, lambda k: {"read": "ok", "hash": EXIT if k < 13 else "4" * 64})
+        self.assertIn("exit_changed", report["invalid"])
+        self.assertIn("exit_not_checked", self.with_own(lambda k: None if k == 5 else UPLINK)["invalid"])
+
+    def test_an_exit_is_never_compared_with_an_old_address(self):
+        """The VPN's exit may one day be an address the machine once had: only the current one counts."""
+        self.assertEqual(self.with_own(lambda k: OTHER, lambda k: {"read": "ok", "hash": UPLINK})["security_findings"], [])
+
+    def test_older_evidence_is_judged_as_it_was(self):
+        sim = Sim()
+        sim.ip = {13: "changed"}
+        report = self.judged(sim)
+        self.assertEqual((report["verdict"], report["invalid"]), ("NO VERDICT", ["segment_invalid"]))
+        self.assertIn("public_ip_unchanged", report["failed_checks"])
+
     def test_an_hour_without_a_reading_gives_no_verdict_and_a_retry_counts(self):
         sim = Sim()
         sim.egress = lambda k: {"read": "failed"} if k == 5 else {"read": "ok", "hash": EXIT}
@@ -1261,6 +1295,12 @@ class RealWatchTests(unittest.TestCase):
         row = {"metrics_ok": True, "health": 200, "egress": {"read": "ok", "hash": UPLINK}}
         self.assertEqual(self.watch(row=row)["stop"], "exit_changed")
         self.assertLess(self.machine.t, 70)
+
+    def test_the_exit_is_compared_with_the_address_read_beside_it(self):
+        row = {"metrics_ok": True, "health": 200, "egress": {"read": "ok", "hash": EXIT}, "uplink": {"read": "ok", "hash": EXIT}}
+        self.assertEqual(self.watch(row=row)["stop"], "exit_changed")
+        row = {**row, "egress": {"read": "ok", "hash": UPLINK}, "uplink": {"read": "ok", "hash": OTHER}}
+        self.assertIsNone(self.watch(row=row)["stop"])
 
     def test_the_disk_limit(self):
         self.assertEqual(self.watch(space=10 * 2 ** 30 - 1)["stop"], "disk_low")

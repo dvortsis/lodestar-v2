@@ -649,8 +649,19 @@ def analyze_segment(root, winners=None, declaration=None):
     ip_rows = [r for r in span if "public_ip" in r["row"]]
     changed = any(r["row"]["public_ip"] == "changed" for r in ip_rows)
     has_reference = any(r["row"]["public_ip"] == "reference" for r in ip_rows if bounds and r["e"] < bounds[0]["e"])
+    # Round 1's later collectors record the machine's own address at each check, as a hash beside
+    # the exit's (X-cr-qual-collect). A change of it is then recorded and doesn't void the window,
+    # as long as the exit stayed the same and was never the address read at the same check. Evidence
+    # without that record is judged as it always was.
+    paired = exit_pairs(span) if declaration is not None else None
+    passing = ("unchanged",) if paired is None else ("unchanged", "changed")
+    if paired is not None:
+        own = {u for _, u in paired}
+        report["uplink_changes"] = max(0, len(own) - 1)
+        checks.add("6.5", "exit_never_the_uplink", all(exit_ != uplink for exit_, uplink in paired))
+        changed = changed and len({exit_ for exit_, _ in paired}) != 1
     unchecked = [k for k in range(len(bounds)) if not any(
-        r["row"]["public_ip"] == "unchanged" and ws + k * hour_s <= r["e"] <= ws + k * hour_s + BOUNDARY_LATE
+        r["row"]["public_ip"] in passing and ws + k * hour_s <= r["e"] <= ws + k * hour_s + BOUNDARY_LATE
         for r in ip_rows)]
     checks.add("6.5", "public_ip_unchanged", not changed)
     checks.add("6.5", "public_ip_checked_each_boundary", has_reference and not unchecked, "missing",
@@ -819,6 +830,16 @@ def fresh_store(rows):
     if start is None or first is None or first["e"] - start["e"] > collect.SAMPLE_SECONDS:
         return None
     return first["values"]["torrents"] == 0
+
+
+def exit_pairs(rows):
+    """(exit hash, the machine's own hash read at the same check) for every check that read both;
+    None when any exit was read without a record of the machine's own address beside it."""
+    checks = [(r["row"]["egress"], r["row"].get("uplink")) for r in rows if isinstance(r["row"].get("egress"), dict)]
+    checks += [(x, x.get("uplink")) for r in rows for x in r["row"].get("egress_retries") or [] if isinstance(x, dict)]
+    if not checks or not all(isinstance(uplink, dict) for _, uplink in checks):
+        return None
+    return [(e.get("hash"), u.get("hash")) for e, u in checks if e.get("read") == "ok" and u.get("read") == "ok"]
 
 
 def binding(run, result):

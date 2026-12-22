@@ -95,7 +95,7 @@ class Round1Base(SpecBase):
             argv += ["--repeat", str(repeat)]
         return argv + list(extra)
 
-    def round1_run(self, *extra, sim=None, gauge=ALL_ON, env=None, egress=None, api=None, hours=2,
+    def round1_run(self, *extra, sim=None, gauge=ALL_ON, env=None, egress=None, api=None, hours=2, own=None,
                    hour_seconds=300, warmup=2, intensity=None, host_id=lambda: MACHINE_ID, **kw):
         write_cgroup(self.cgroup)
         write_net(self.tmp / "proc")
@@ -115,7 +115,7 @@ class Round1Base(SpecBase):
             return (egress or (lambda: EXIT_IP[self.arm]))()
         self.egress_lookups = lookups
         c = collect.Collector(args, instance, clock=self.clock.clock, sleep=self.clock.sleep, now=self.clock.now,
-                              volumes=fixed_volumes(), ip_lookup=lambda url: PUBLIC_IP, api_call=self.fake_api,
+                              volumes=fixed_volumes(), ip_lookup=own or (lambda url: PUBLIC_IP), api_call=self.fake_api,
                               run_command=lambda argv: CHRONY if argv[0] == "chronyc" else None,
                               egress_lookup=lookup, host_id=host_id)
         return c, c.run()
@@ -292,6 +292,95 @@ class PlacementAndIdentityTests(Round1Base):
         began = (collect.datetime.fromisoformat(retry["utc"].replace("Z", "+00:00"))
                  - collect.datetime.fromisoformat(final["time"].replace("Z", "+00:00"))).total_seconds()
         self.assertEqual((retry["read"], began), ("ok", collect.FINAL_EGRESS_GAP))
+
+    def own_address(self, *answers):
+        """A lookup of the machine's own address: these answers in turn, then the last for good.
+        The first is the launch's; an exception is raised."""
+        left = list(answers)
+
+        def lookup(url):
+            answer = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return lookup
+
+    def checks(self, name, report):
+        return [c["ok"] for c in report["checks"] if c["check"] == name]
+
+    def test_the_machines_own_address_is_hashed_beside_every_exit(self):
+        self.round1_run()
+        want = {"read": "ok", "hash": collect.salted_hash(SALT, "ip", PUBLIC_IP)}
+        read = [r for r in self.rows() if "egress" in r]
+        self.assertEqual([r["uplink"] for r in read], [want] * len(read))
+        self.assertNotIn("public_ip_tries", json.dumps(read))
+        self.assertEqual(self.checks("exit_never_the_uplink", self.judge()), [True])
+
+    def test_a_change_of_the_machines_own_address_is_recorded_and_the_window_stands(self):
+        self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, "198.51.100.77"))
+        self.assertIn("changed", [r.get("public_ip") for r in self.rows()])
+        self.assertNotIn("198.51.100.77", self.evidence_text())
+        report = self.judge()
+        self.assertEqual((report["verdict"], report["uplink_changes"]), ("valid", 1), report["verdict_reasons"])
+
+    def test_an_exit_by_the_machines_new_address_is_a_leak(self):
+        self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, EXIT_IP["B"]))
+        report = self.judge()
+        self.assertEqual((report["verdict"], self.checks("exit_never_the_uplink", report)), ("invalid", [False]))
+
+    def test_the_same_change_without_the_record_still_voids_an_older_run(self):
+        """The old fixture: the same run as a collector before X-cr-qual-collect wrote it."""
+        self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, "198.51.100.77"))
+        path = self.root / "samples.jsonl"
+        rows = [json.loads(x) for x in path.read_text().splitlines()]
+        for row in rows:
+            row.pop("uplink", None)
+        path.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        report = self.judge()
+        self.assertEqual((report["verdict"], report["verdict_reasons"]),
+                         ("invalid", ["public_ip_checked_each_boundary", "public_ip_unchanged"]))
+        self.assertNotIn("uplink_changes", report)
+
+    def test_a_failed_read_of_the_machines_address_is_tried_again_at_every_check(self):
+        hiccup = OSError("echo service hiccup")
+        # the launch, bring-up, the two first checks, then two failures at the final one
+        self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, hiccup, hiccup, PUBLIC_IP))
+        final = [r for r in self.rows() if 2 in (r.get("boundary") or [])][0]
+        self.assertEqual((final["public_ip"], final["public_ip_tries"], final["uplink"]["read"]), ("unchanged", 3, "ok"))
+        self.assertEqual(self.judge()["verdict"], "valid")
+
+    def test_a_machine_address_that_stays_unreadable_fails_the_check_as_before(self):
+        self.round1_run(own=self.own_address(PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, PUBLIC_IP, OSError("down")))
+        final = [r for r in self.rows() if 2 in (r.get("boundary") or [])][0]
+        self.assertEqual((final["public_ip"], final["public_ip_tries"], final["uplink"]), ("failed", 3, {"read": "failed"}))
+        self.assertEqual(self.judge()["verdict_reasons"], ["public_ip_checked_each_boundary"])
+
+    def test_a_failed_settings_read_is_tried_again_and_the_tries_are_recorded(self):
+        api = FakeAPI()
+        real, calls = api.__call__, []
+
+        def flaky(method, url, body, cookie):
+            if "/insights/events" in url:
+                calls.append(1)
+                if len(calls) <= 2:
+                    return 500, {}, b""
+            return real(method, url, body, cookie)
+        self.round1_run(api=flaky)
+        marks = [r for r in self.rows() if r.get("boundary")]
+        self.assertEqual([r["api"].get("tries") for r in marks], [3, None, None])
+        self.assertEqual(self.judge()["verdict"], "valid")
+
+    def test_no_new_try_starts_once_the_budget_is_spent(self):
+        def slow(url):
+            self.clock.t += 20 if self.asked else 0
+            self.asked += 1
+            if self.asked > 4:
+                raise OSError("slow and down")
+            return PUBLIC_IP
+        self.asked = 0
+        self.round1_run(own=slow)
+        final = [r for r in self.rows() if 2 in (r.get("boundary") or [])][0]
+        self.assertEqual((final["public_ip"], final.get("public_ip_tries")), ("failed", 2))
 
     def test_boundaries_carry_the_gauge_even_when_the_api_fails(self):
         api = FakeAPI()

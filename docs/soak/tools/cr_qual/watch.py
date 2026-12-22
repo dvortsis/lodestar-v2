@@ -255,7 +255,11 @@ class Watch:
                 if self.exit not in (None, egress.get("hash")):
                     raise Stop("exit_changed")
                 self.exit = egress.get("hash")
-                self.uplink = self.uplink or self.sys.uplink()
+                own = row.get("uplink")  # read at the same check; older collectors read it once, at the start
+                if isinstance(own, dict):
+                    self.uplink = own.get("hash")
+                else:
+                    self.uplink = self.uplink or self.sys.uplink()
                 if self.exit == self.uplink:
                     raise Stop("exit_changed")  # the machine's own connection; the verdict says so
             self.good_row = self.good_row or good

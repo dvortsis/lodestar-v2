@@ -451,25 +451,30 @@ def mismatched(evidence, rows):
 
 def exit_problems(rows, uplink):
     """The exit's salted hash: one value through the run, read within 90 s of every hour
-    boundary, and never the machine's own."""
+    boundary, and never the machine's own. Where the collector recorded the machine's address at
+    each check, an exit is compared with that one only, and a check that couldn't read it has
+    failed; older evidence has the one address read at the start."""
     reads, bounds = [], []
+    paired = analyze_cr.exit_pairs(rows) is not None
     for r in rows:
         row = r["row"]
-        tries = [(r["utc"], row.get("egress"))]
-        tries += [(utc(x.get("utc")), x) for x in row.get("egress_retries") or [] if isinstance(x, dict)]
-        reads += [(t, x["hash"]) for t, x in tries if t is not None and isinstance(x, dict)
-                  and x.get("read") == "ok" and isinstance(x.get("hash"), str)]
+        tries = [(r["utc"], row.get("egress"), row.get("uplink"))]
+        tries += [(utc(x.get("utc")), x, x.get("uplink")) for x in row.get("egress_retries") or [] if isinstance(x, dict)]
+        for t, x, own in tries:
+            if t is None or not isinstance(x, dict) or x.get("read") != "ok" or not isinstance(x.get("hash"), str):
+                continue
+            own = (own.get("hash") if own.get("read") == "ok" else None) if paired else uplink
+            if isinstance(own, str) and own:
+                reads.append((t, x["hash"], own))
         if row.get("boundary"):
             bounds.append(r["utc"])
     out = []
     late = timedelta(seconds=analyze_cr.BOUNDARY_LATE)
-    if not bounds or not all(any(timedelta(0) <= t - b <= late for t, _ in reads) for b in bounds):
+    if not bounds or not all(any(timedelta(0) <= t - b <= late for t, _, _ in reads) for b in bounds):
         out.append("exit_not_checked")
-    if len({h for _, h in reads}) > 1:
+    if len({h for _, h, _ in reads}) > 1:
         out.append("exit_changed")
-    if not isinstance(uplink, str) or not uplink:
-        out.append("exit_not_checked")
-    elif any(h == uplink for _, h in reads):
+    if any(h == own for _, h, own in reads):
         out.append("exit_is_the_uplink")
     return sorted(set(out))
 

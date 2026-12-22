@@ -137,7 +137,8 @@ The runner asked for every field (2026-12-22), after its review found some that 
 | | `timezone`, `utc_offset_seconds`, `user_timezone`, `os`, `kernel`, `python` | Not used: they describe the machine |
 | each row | `sequence`, `time`, `elapsed_seconds`, `metrics_ok`, `values`, `process_identity`, `series_capped` | Judged by the analyzer: gaps, clock drift, resets, one process |
 | | `network_parent_identity`, `network_parent_running` | Judged: one VPN container. The collector repeats its last good reading when Docker can't answer, so a removed gluetun can still read as running; the watch, the hourly exit and exit code 75 cover that |
-| | `egress`, `egress_retries`, `boundary` | Judged: the exit at every hour |
+| | `egress`, `egress_retries`, `boundary`, `uplink` | Judged: the exit at every hour, against the machine's own address read at the same check |
+| | `public_ip_tries` | Not used: how many tries a reading took |
 | | `api`, `public_ip` | Judged by the analyzer: settings and imports at every hour, and the machine's own address |
 | | `private_bytes`, `cpu_seconds`, `working_set_bytes` | Judged: the memory line, and that they were read. CPU is reported |
 | | `health` | Noted, with the share that failed. Three in a row end the run |

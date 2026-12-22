@@ -1463,13 +1463,15 @@ class PublicIP:
     """Keeps the reference address in memory only; evidence gets the verdict."""
 
     def __init__(self, url, lookup=ip_echo):
-        self.url, self.lookup, self.reference = url, lookup, None
+        self.url, self.lookup, self.reference, self.last = url, lookup, None, None
 
     def check(self):
         try:
             address = self.lookup(self.url)
         except (OSError, ValueError, UnicodeError, http.client.HTTPException):
+            self.last = None
             return "failed"
+        self.last = address  # in memory only, like the reference: a round-1 arm records its salted hash
         if self.reference is None:
             self.reference = address
             return "reference"
@@ -1503,6 +1505,9 @@ SALT_MIN_BYTES = 16
 # CR-0w (2512c5dc): with dht.safe_restart off no restart check runs and sampling starts at
 # once, so a zero beside `off` is the steady state; this long settles the DHT's start.
 OFF_SETTLE_SECONDS = 60
+# A failed read at a round-1 check is tried again: this many times in all, this far apart, and no
+# new try once this long has passed since the scrape, so the next scrape stays on time.
+CHECK_TRIES, CHECK_GAP, CHECK_BUDGET = 3, 5, 30
 FINAL_EGRESS_TRIES, FINAL_EGRESS_GAP = 3, 20  # the final boundary's own retries (seconds apart)
 CLONE_NEWNET = 0x40000000
 MACHINE_ID_PATHS = ("/etc/machine-id", "/var/lib/dbus/machine-id")
@@ -2423,7 +2428,7 @@ class Collector:
                     if net is not None:
                         row["net"] = net
                     if self.ip.reference is None or ip_retry is not None:  # the reference, or a boundary retry
-                        row["public_ip"] = self.ip.check()
+                        self.check_public_ip(row, elapsed + started)
                         if row["public_ip"] != "failed" or (ip_retry is not None and elapsed > ip_retry):
                             ip_retry = None
                     passed = []
@@ -2440,17 +2445,17 @@ class Collector:
                                 http.client.HTTPException):
                             pass
                     if self.egress is not None and (self.sample == 0 or egress_retry is not None):
+                        self.check_public_ip(row, elapsed + started)  # the machine's own address, at the same check
                         row["egress"] = self.egress.check(self.instance.process_id)  # bring-up, or a retry
                         if row["egress"]["read"] == "ok" or (egress_retry is not None and elapsed > egress_retry):
                             egress_retry = None
                     if passed:  # rule 1.4's boundary scrape: public IP, imports, settings
                         row["boundary"] = passed
-                        if "public_ip" not in row:
-                            row["public_ip"] = self.ip.check()
+                        self.check_public_ip(row, elapsed + started)
                         ip_retry = (baseline_at + passed[-1] * hour_seconds + BOUNDARY_SECONDS
                                     if row["public_ip"] == "failed" else None)
                         if self.kind != "comparator":
-                            row["api"] = self.api_checks(values["start_time_seconds"], stamp)
+                            row["api"] = self.api_checks(values["start_time_seconds"], stamp, elapsed + started)
                         if self.egress is not None:  # §5.2 item 4: every boundary, inside the namespace
                             if "egress" not in row:
                                 row["egress"] = self.egress.check(self.instance.process_id)
@@ -2548,6 +2553,37 @@ class Collector:
                       + ("; thresholds file changed since start" if result["thresholds_changed"] else "")
                       + ("; stop and investigate" if result["status"] == "trip" else ""))
 
+    def tries(self, scraped):
+        """Counts a round-1 check's tries, waiting between them; one try for every other run.
+        `scraped` is when the reading began, by the collector's clock; now, when not given."""
+        scraped = self.clock() if scraped is None else scraped
+        for n in range(1, (CHECK_TRIES if self.round1 is not None else 1) + 1):
+            if n > 1:
+                if self.clock() - scraped + CHECK_GAP > CHECK_BUDGET:
+                    return
+                self.sleep(CHECK_GAP)
+            yield n
+
+    def uplink_reading(self):
+        """The machine's own public address as just read, as the hash an exit is compared with."""
+        if self.ip.last is None:
+            return {"read": "failed"}
+        return {"read": "ok", "hash": salted_hash(self.egress.salt, "ip", self.ip.last)}
+
+    def check_public_ip(self, row, scraped):
+        """The machine's own address, once a row. A round-1 arm records its salted hash beside the
+        exit read at the same check, so an exit is never compared with an old address."""
+        if "public_ip" in row:
+            return
+        for n in self.tries(scraped):
+            row["public_ip"] = self.ip.check()
+            if n > 1:
+                row["public_ip_tries"] = n
+            if row["public_ip"] != "failed":
+                break
+        if self.egress is not None:
+            row["uplink"] = self.uplink_reading()
+
     def final_egress_retries(self, boundary_elapsed, started):
         """Up to FINAL_EGRESS_TRIES more egress reads, FINAL_EGRESS_GAP s apart, each starting
         within BOUNDARY_SECONDS of the final boundary and stamped with its start (a read can
@@ -2558,7 +2594,8 @@ class Collector:
                 break
             self.sleep(FINAL_EGRESS_GAP)
             stamp = iso(self.now())
-            reading = dict(self.egress.check(self.instance.process_id), utc=stamp)
+            self.ip.check()
+            reading = dict(self.egress.check(self.instance.process_id), utc=stamp, uplink=self.uplink_reading())
             out.append(reading)
             if reading["read"] == "ok":
                 break
@@ -2591,15 +2628,22 @@ class Collector:
         self.save(self.run, self.root / "run.json")
         self.note(f"effective switches read from the gauge at elapsed {round(elapsed, 1)} s")
 
-    def api_checks(self, start_time, stamp):
+    def api_checks(self, start_time, stamp, scraped=None):
         """Rule 5.5: imports and preset changes since the process started, and the
         settings now. A failure is recorded as unavailable, never as a pass."""
-        try:
-            return {"imports": self.api.imports(start_time - 60, stamp.timestamp() + 60),
-                    "settings": self.api.settings()}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
-            self.note("settings or Insights API unavailable at a boundary")
-            return {"error": "unavailable"}
+        out = {}
+        for n in self.tries(scraped):
+            try:
+                out = {"imports": self.api.imports(start_time - 60, stamp.timestamp() + 60),
+                       "settings": self.api.settings()}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
+                self.note("settings or Insights API unavailable at a boundary")
+                out = {"error": "unavailable"}
+            if n > 1:
+                out["tries"] = n
+            if "error" not in out:
+                break
+        return out
 
     def probe(self, path):
         try:
