@@ -5,9 +5,11 @@
 use std::collections::{HashMap, HashSet};
 
 use lodestar_cluster::WorkerId;
+use lodestar_cluster::proto::MINOR_ENDED;
 use lodestar_metainfo::InfoHash;
 
 use super::chaos::check::{FetchRecord, Funnel};
+use super::plan::Skew;
 
 pub type Hash = [u8; 20];
 /// Each leased key's holder and token.
@@ -84,6 +86,12 @@ impl Ledger {
             )),
             _ => Ok(()),
         }
+    }
+
+    /// Whether a worker of `minor` may still hold this ended lease: it's too
+    /// old to be told which ended, and the lease's end is recorded.
+    pub fn untold(&self, minor: u16, token: u64) -> bool {
+        minor < MINOR_ENDED && self.why(token).is_some_and(|y| y != Why::Stored)
     }
 
     /// Whether `holder` fetches `key` under a lease it still has; `false`
@@ -322,6 +330,82 @@ pub fn stranded(
     }
 }
 
+/// What the coordinator shows of itself around a refused `Hello`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub leases: Table,
+    pub waiting: usize,
+    pub counts: Funnel,
+    pub sessions: u64,
+    pub version_refused: u64,
+    /// Every worker as the coordinator describes it: its session, when it
+    /// was last heard, and the rest.
+    pub workers: String,
+}
+
+/// Version skew: `n` refusals changed nothing but their own count.
+pub fn refused_cleanly(before: &Shown, after: &Shown, n: u64) -> Result<(), String> {
+    let expected = Shown {
+        version_refused: before.version_refused + n,
+        ..before.clone()
+    };
+    if *after != expected {
+        return Err(format!(
+            "version skew: {n} refusals left {after:x?}, not {expected:x?}"
+        ));
+    }
+    Ok(())
+}
+
+/// A worker below minor 4 is told only how many of the leases it listed
+/// have ended. That must be true: as many as it no longer held before its
+/// list went out, or up to as many as after it (a commit may end one in
+/// between). None may be `named` to it.
+pub fn told_right(
+    worker: WorkerId,
+    listed: &HashSet<(Hash, u64)>,
+    before: &Table,
+    after: &Table,
+    told: u64,
+    named: u64,
+) -> Result<(), String> {
+    if named > 0 {
+        return Err(format!(
+            "version skew: {named} ended leases named to {worker:?}, too old for `Ended`"
+        ));
+    }
+    let gone = |t: &Table| {
+        (listed.iter())
+            .filter(|(k, token)| t.get(k) != Some(&(worker, *token)))
+            .count() as u64
+    };
+    let (least, most) = (gone(before), gone(after));
+    if !(least..=most).contains(&told) {
+        return Err(format!(
+            "version skew: {worker:?} was told {told} of its leases ended; {least} to {most} had"
+        ));
+    }
+    Ok(())
+}
+
+/// What became of a lease its worker held when a `Hello` of another major
+/// was refused. Silent for a TTL, it must have lost it. Otherwise it still
+/// has it, unless the key was stored, or the lease was one a crash left it
+/// with (`lost`), which a reconnect gives back.
+pub fn after_refusal(skew: Skew, kept: bool, why: Option<Why>, lost: bool) -> Result<(), String> {
+    let right = match (skew, why) {
+        (Skew::Silent, _) => !kept && matches!(why, Some(Why::Expired | Why::Stored)),
+        (Skew::Away, Some(Why::Returned)) => lost,
+        _ => kept || why == Some(Why::Stored),
+    };
+    if !right {
+        return Err(format!(
+            "version skew: after {skew:?}, a lease is kept: {kept}, ended: {why:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// How each key found must have ended: stored if it fetches, and only then.
 pub fn ended_right(keys: &[(Hash, bool)], stored: &HashSet<Hash>) -> Result<(), String> {
     match keys
@@ -360,11 +444,12 @@ pub fn counted_once(f: &Funnel, m: &Made) -> bool {
 }
 
 /// Fencing: every report and record sent under a token that isn't current
-/// was counted stale, and nothing else was.
-pub fn all_stale(sent: (u64, u64), counted: (u64, u64)) -> Result<(), String> {
-    if sent != counted {
+/// was counted stale, nothing else was, and none was committed.
+pub fn all_stale(sent: (u64, u64), counted: (u64, u64), committed: u64) -> Result<(), String> {
+    if sent != counted || committed > 0 {
         return Err(format!(
-            "fencing: {sent:?} stale reports and records sent, {counted:?} counted stale"
+            "fencing: {sent:?} stale reports and records sent, {counted:?} counted stale, \
+             {committed} committed"
         ));
     }
     Ok(())
@@ -590,6 +675,80 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_that_changes_anything_fails() {
+        let before = Shown {
+            leases: leased(A, 1),
+            waiting: 1,
+            counts: Funnel::default(),
+            sessions: 3,
+            version_refused: 0,
+            workers: "a, up, heard at 5".into(),
+        };
+        let after = Shown {
+            version_refused: 2,
+            ..before.clone()
+        };
+        assert!(refused_cleanly(&before, &after, 2).is_ok());
+        assert!(refused_cleanly(&before, &after, 1).is_err(), "miscounted");
+        let bad = |change: fn(&mut Shown)| {
+            let mut s = after.clone();
+            change(&mut s);
+            assert!(refused_cleanly(&before, &s, 2).is_err(), "{s:?}");
+        };
+        bad(|s| s.leases = Table::new());
+        bad(|s| s.leases = leased(A, 2));
+        bad(|s| s.waiting = 0);
+        bad(|s| s.counts.lost = 1);
+        bad(|s| s.sessions = 4);
+        bad(|s| s.counts.stored = 1);
+        bad(|s| s.counts.harvested = 1);
+        bad(|s| s.workers = "a, up, heard at 6".into());
+    }
+
+    #[test]
+    fn an_older_worker_told_a_wrong_count_fails() {
+        let listed = HashSet::from([(K, 1), ([2; 20], 2)]);
+        let both = Table::from([(K, (A, 1)), ([2; 20], (A, 2))]);
+        let one = leased(A, 1);
+        let told = |worker, before, after, n| told_right(worker, &listed, before, after, n, 0);
+        assert!(told(A, &both, &both, 0).is_ok());
+        assert!(told(A, &one, &one, 1).is_ok());
+        assert!(told(A, &both, &one, 1).is_ok(), "ended meanwhile");
+        assert!(told(A, &both, &one, 2).is_err(), "more than had");
+        assert!(told(A, &one, &one, 0).is_err(), "not told");
+        assert!(told(A, &both, &both, 1).is_err(), "none had");
+        assert!(told(B, &both, &both, 0).is_err(), "another's");
+        assert!(told_right(A, &listed, &one, &one, 1, 1).is_err(), "named");
+    }
+
+    #[test]
+    fn a_refusal_that_costs_a_lease_fails() {
+        let ok = |skew, kept, why, lost| after_refusal(skew, kept, why, lost).is_ok();
+        for skew in [Skew::Live, Skew::Away] {
+            assert!(ok(skew, true, None, false));
+            assert!(ok(skew, false, Some(Why::Stored), false));
+            assert!(!ok(skew, false, Some(Why::Expired), false));
+            assert!(!ok(skew, false, None, false));
+        }
+        assert!(!ok(Skew::Away, false, Some(Why::Returned), false));
+        assert!(ok(Skew::Away, false, Some(Why::Returned), true));
+        assert!(!ok(Skew::Live, false, Some(Why::Returned), true));
+        assert!(ok(Skew::Silent, false, Some(Why::Expired), false));
+        assert!(!ok(Skew::Silent, true, None, false), "renewed");
+    }
+
+    #[test]
+    fn only_an_older_worker_is_excused_for_an_ended_lease() {
+        let (l, _) = after(leased(B, 2), false, &returned()).expect("a return");
+        assert!(l.untold(MINOR_ENDED - 1, 1));
+        assert!(!l.untold(MINOR_ENDED, 1), "it was told");
+        assert!(!l.untold(MINOR_ENDED - 1, 2), "a live lease");
+        assert!(!l.untold(MINOR_ENDED - 1, 3), "no end on record");
+        let (l, _) = after(Table::new(), true, &Cause::Nothing).expect("a commit");
+        assert!(!l.untold(MINOR_ENDED - 1, 1), "stored");
+    }
+
+    #[test]
     fn a_key_that_ended_wrong_fails() {
         let stored = HashSet::from([K]);
         assert!(ended_right(&[(K, true), ([2; 20], false)], &stored).is_ok());
@@ -683,10 +842,11 @@ mod tests {
 
     #[test]
     fn a_stale_message_that_counts_fails() {
-        assert!(all_stale((3, 2), (3, 2)).is_ok());
-        assert!(all_stale((3, 2), (2, 2)).is_err(), "a report taken");
-        assert!(all_stale((3, 2), (3, 1)).is_err(), "a record taken");
-        assert!(all_stale((3, 2), (4, 2)).is_err(), "a live one refused");
+        assert!(all_stale((3, 2), (3, 2), 0).is_ok());
+        assert!(all_stale((3, 2), (2, 2), 0).is_err(), "a report taken");
+        assert!(all_stale((3, 2), (3, 1), 0).is_err(), "a record taken");
+        assert!(all_stale((3, 2), (4, 2), 0).is_err(), "a live one refused");
+        assert!(all_stale((3, 2), (3, 2), 1).is_err(), "counted and stored");
     }
 
     #[test]

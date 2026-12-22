@@ -1,6 +1,7 @@
-//! M8-CHAOS-2 (architecture §19.8): exactly-once, fencing and spool replay
-//! under worker kills, partitions, and clean and crashed coordinator
-//! restarts, on M8-CHAOS-1's harness. `chaos_x2/mod.rs` describes it.
+//! M8-CHAOS-2 and -2b (architecture §19.8): exactly-once, fencing, spool
+//! replay and version skew under worker kills, partitions, and clean and
+//! crashed coordinator restarts, on M8-CHAOS-1's harness.
+//! `chaos_x2/mod.rs` describes it.
 //!
 //! Long seeds: `LODESTAR_CHAOS_SEEDS=<first>..<end>` (hexadecimal or
 //! decimal, end exclusive) with `cargo test -p lodestar-crawler-sim --test
@@ -13,14 +14,16 @@ mod chaos_x2;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use lodestar_cluster::proto::{MINOR_ENDED, PROTOCOL_MINOR};
+
 use chaos::plan::Shape;
 use chaos_x2::Report;
 use chaos_x2::plan::Plan;
 
-/// The smoke set, chosen so together they interrupt a batch at
-/// every kill point and cover lease expiries, and crashes with leases unsaved and
-/// with saved leases that ended since.
-const SMOKE_SEEDS: [u64; 7] = [0x5, 0x7, 0xd, 0x13, 0x15, 0x16, 0x1b];
+/// The smoke set, chosen so together they interrupt a batch at every kill
+/// point and cover version skew, lease expiries, and crashes with leases
+/// unsaved and with saved leases that ended since.
+const SMOKE_SEEDS: [u64; 6] = [0x16, 0x35, 0x36, 0x4e, 0x89, 0xa2];
 
 /// This target's part of CI's 60 s for both chaos smoke sets.
 const SMOKE_BUDGET: Duration = Duration::from_secs(40);
@@ -30,7 +33,9 @@ fn line(seed: u64, r: &Report) -> String {
     format!(
         "seed {seed:#x}: CRASHES {} UNSAVED {} ENDED_SINCE {} UNCOUNTED_ROWS {} \
          UNCOUNTED_LOSSES {} UNCOUNTED_FINDS {} STRANDED {} REPLAYED {} SEGMENTS {} SKIPPED {} \
-         AT_END {} STALE {} STALE_AT_END {} STALE_SKIPPED {} kills {:?} ends {:?} in {:?}",
+         AT_END {} STALE {} STALE_AT_END {} STALE_SKIPPED {} \
+         MINOR {:?} OVERLAP_RESULTS {} OVERLAP_LOSSES {} UNNAMED {} \
+         refused {:?} kills {:?} ends {:?} in {:?}",
         r.crashes,
         r.unsaved,
         r.ended_since,
@@ -45,6 +50,11 @@ fn line(seed: u64, r: &Report) -> String {
         r.stale_sent,
         r.stale_at_end,
         r.stale_skipped,
+        r.minor,
+        r.overlap_results,
+        r.overlap_losses,
+        r.unnamed,
+        r.refused,
         r.kills,
         r.ends,
         r.elapsed,
@@ -56,6 +66,9 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
     let start = Instant::now();
     let (mut segments, mut stale, mut expired) = (0, 0, 0);
     let mut kills: HashMap<&str, u64> = HashMap::new();
+    let mut refused: HashMap<&str, u64> = HashMap::new();
+    let (mut results, mut losses, mut unnamed) = (0, 0, 0);
+    let mut minors = Vec::new();
     let (mut unsaved, mut ended_since) = (0, 0);
     for seed in SMOKE_SEEDS {
         let r = (chaos_x2::run(seed, Shape::SMOKE).await).unwrap_or_else(|e| panic!("{e}"));
@@ -66,6 +79,13 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
         for (at, n) in &r.kills {
             *kills.entry(at).or_default() += n;
         }
+        for (at, n) in &r.refused {
+            *refused.entry(at).or_default() += n;
+        }
+        results += r.overlap_results;
+        losses += r.overlap_losses;
+        minors.extend(r.minor);
+        unnamed += r.unnamed;
         stale += r.stale_sent;
         segments += r.segments_replayed;
         unsaved += r.unsaved;
@@ -75,9 +95,21 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
     for at in ["spooled", "sent", "answered", "torn"] {
         assert!(kills.contains_key(at), "no kill interrupted a batch: {at}");
     }
+    for at in ["live", "away", "silent"] {
+        assert!(refused.contains_key(at), "no other major refused: {at}");
+    }
+    assert!(unnamed > 0, "no older worker had a lease end meanwhile");
+    assert!(results > 0, "no older worker's stale result was sent");
+    assert!(losses > 0, "no older worker's stale loss was sent");
+    // The newest that isn't sent `Ended`, and one newer than this build.
+    for minor in [MINOR_ENDED - 1, PROTOCOL_MINOR + 1] {
+        assert!(minors.contains(&minor), "no worker of minor {minor}");
+    }
     assert!(stale > 0, "no plan's own step fenced anything");
     assert!(segments > 0, "no smoke seed replayed a stored segment");
     assert!(expired > 0, "no smoke seed expired a lease");
+    // A coordinator that loses nothing in a crash leaves neither: these go
+    // when `ledger::crash_gap` returns 0.
     assert!(unsaved > 0, "no crash found a lease unsaved");
     assert!(ended_since > 0, "no crash brought a lost key's lease back");
     let took = start.elapsed();

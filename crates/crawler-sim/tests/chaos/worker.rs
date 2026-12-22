@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use lodestar_cluster::proto::{
-    Capabilities, ClaimItem, GrantItem, HeldLease, Hello, Outcome, OutcomeItem, Payload,
-    ReconcileAnswer, ToCoordinator,
+    Capabilities, ClaimItem, GrantItem, HeldLease, Hello, MINOR_ENDED, Outcome, OutcomeItem,
+    PROTOCOL_MINOR, Payload, ReconcileAnswer, ToCoordinator,
 };
 use lodestar_cluster::{
     Clock, Credentials, JoinToken, Joining, SessionHandle, Token, WorkerConfig, WorkerEvent,
@@ -94,6 +94,9 @@ pub struct State {
     pub listed: std::collections::HashMap<([u8; 20], u64), u64>,
     /// Held leases dropped because an `Ended` named them.
     pub leases_ended: u64,
+    /// Listed leases the coordinator only counted as ended, naming none: a
+    /// worker below minor 4 isn't told which.
+    pub unnamed: u64,
 }
 
 fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -128,6 +131,7 @@ async fn own(
     mut session: WorkerSession,
     state: Arc<Mutex<State>>,
     clock: Arc<dyn Clock>,
+    minor: u16,
     mut asks: mpsc::Receiver<Ask>,
 ) {
     let handle = session.handle();
@@ -154,6 +158,10 @@ async fn own(
                         Ok(Some(ReconcileAnswer::Done { unknown, .. })) => unknown as usize,
                         _ => 0,
                     };
+                    if minor < MINOR_ENDED {
+                        lock(&state).unnamed += due as u64;
+                        due = 0;
+                    }
                     while due > 0 {
                         let Ok(Some(e)) = tokio::time::timeout(WITHIN, session.next_event()).await
                         else {
@@ -182,6 +190,8 @@ pub struct Worker {
     live: Option<Live>,
     /// Killed and not restarted.
     pub dead: bool,
+    /// The protocol minor its next `Hello` says.
+    pub minor: u16,
 }
 
 impl Worker {
@@ -206,6 +216,7 @@ impl Worker {
             state: Arc::default(),
             live: None,
             dead: false,
+            minor: PROTOCOL_MINOR,
         };
         w.state().next_batch = 1;
         w.connect().await?;
@@ -214,6 +225,10 @@ impl Worker {
 
     pub fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    pub fn creds(&self) -> &Credentials {
+        &self.creds
     }
 
     pub fn connected(&self) -> bool {
@@ -237,7 +252,10 @@ impl Worker {
         };
         let session = WorkerSession::start(
             link,
-            Hello::new(self.id.0, Capabilities::default()),
+            Hello {
+                minor: self.minor,
+                ..Hello::new(self.id.0, Capabilities::default())
+            },
             self.clock.clone(),
             config,
         )
@@ -276,7 +294,13 @@ impl Worker {
             }
         }
         let (asks, rx) = mpsc::channel(4);
-        let events = tokio::spawn(own(session, self.state.clone(), self.clock.clone(), rx));
+        let events = tokio::spawn(own(
+            session,
+            self.state.clone(),
+            self.clock.clone(),
+            self.minor,
+            rx,
+        ));
         let live = Live {
             handle,
             asks,
