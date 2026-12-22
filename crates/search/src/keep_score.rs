@@ -15,12 +15,14 @@ use tantivy::query::{AllScorer, ConstScorer, EnableScoring, Explanation, Query, 
 use tantivy::{DocId, Score, SeekDangerResult, SegmentReader, Term};
 
 /// A query whose scorer is never a bare [`AllScorer`]: it matches and
-/// scores as the query it holds.
+/// scores as the query it holds, which never holds a `/…/` clause: the
+/// passes over those ([`crate::regex_verify::seal`]) don't look in here.
 #[derive(Debug, Clone)]
 pub(crate) struct KeepScore(Arc<dyn Query>);
 
 impl KeepScore {
     pub(crate) fn new(query: Box<dyn Query>) -> KeepScore {
+        debug_assert!(!crate::regex_verify::holds_regex(query.as_ref()));
         KeepScore(Arc::from(query))
     }
 }

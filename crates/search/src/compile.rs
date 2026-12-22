@@ -697,7 +697,13 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
 fn conjunction(clauses: Vec<(Occur, Q)>) -> Q {
     let mut clauses = pair_regexes(clauses);
     if clauses.iter().all(|(o, _)| *o == Occur::MustNot) {
-        clauses.push((Occur::Must, everything_but(&clauses)));
+        clauses.push((Occur::Must, Box::new(AllQuery)));
+    }
+    if clauses
+        .iter()
+        .any(|(o, q)| *o == Occur::MustNot && holds_regex(q.as_ref()))
+    {
+        clauses = keep_scores(clauses);
     }
     if let [(Occur::Must, _)] = clauses.as_slice() {
         return clauses.pop().expect("one").1;
@@ -705,31 +711,20 @@ fn conjunction(clauses: Vec<(Occur, Q)>) -> Q {
     Box::new(BooleanQuery::new(clauses))
 }
 
-/// Everything, for `excluded` to be left out of. When one holds a `/…/`
-/// clause it keeps its score of 1 ([`KeepScore`], X-regex-tie-order):
-/// Tantivy drops an exclusion that matches nothing in a segment, and
-/// everything left bare then adds nothing, so the score would tell
-/// whether the clause had verified a match there.
-fn everything_but(excluded: &[(Occur, Q)]) -> Q {
-    if excluded.iter().any(|(_, q)| holds_regex(q.as_ref())) {
-        Box::new(KeepScore::new(Box::new(AllQuery)))
-    } else {
-        Box::new(AllQuery)
-    }
-}
-
-/// A `|`'s alternatives. Beside one that holds a `/…/` clause, each of the
-/// others keeps its score where it matches everything ([`KeepScore`],
-/// X-regex-tie-order): left bare, it would make the whole `|` a clause
-/// that adds nothing wherever the `/…/` clause verified no match.
-fn alternatives(clauses: Vec<(Occur, Q)>) -> Vec<(Occur, Q)> {
-    if !clauses.iter().any(|(_, q)| holds_regex(q.as_ref())) {
-        return clauses;
-    }
+/// Clauses beside a `/…/` clause that Tantivy may drop (an exclusion, or
+/// an alternative of a `|`) where it verified no match in a segment: each
+/// one without a `/…/` keeps its score where it matches everything
+/// ([`KeepScore`], X-regex-tie-order). Left bare, it would make the whole
+/// query everything too, which adds nothing to a query around it, so the
+/// score would tell whether the `/…/` clause had verified a match there.
+/// So no query that holds a `/…/` clause is ever a bare "everything": the
+/// ones kept here aren't, a required `/…/` clause isn't, and nor is a
+/// query built of those.
+fn keep_scores(clauses: Vec<(Occur, Q)>) -> Vec<(Occur, Q)> {
     clauses
         .into_iter()
         .map(|(o, q)| {
-            if holds_regex(q.as_ref()) {
+            if o == Occur::MustNot || holds_regex(q.as_ref()) {
                 (o, q)
             } else {
                 (o, Box::new(KeepScore::new(q)) as Q)
@@ -1255,7 +1250,10 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             if clauses.is_empty() {
                 return None;
             }
-            Box::new(BooleanQuery::new(alternatives(clauses)))
+            if clauses.iter().any(|(_, q)| holds_regex(q.as_ref())) {
+                return Some(Box::new(BooleanQuery::new(keep_scores(clauses))));
+            }
+            Box::new(BooleanQuery::new(clauses))
         }
         Node::Not { of } => {
             let q = compile_in(of, &f.exact(), now, scope)?;

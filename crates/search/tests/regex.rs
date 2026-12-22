@@ -998,9 +998,17 @@ fn relevance_scores_and_ties_do_not_depend_on_the_verify_path() {
         })
         .collect();
     let indexes = [1, 3].map(|commits| Arc::new(index_in(&names, commits, false)));
-    for q in [
-        "alpha beta /./",
-        "alpha beta show /./",
+    // Which sums round apart depends on the scores, so every pair and
+    // triple of words is tried beside a pattern.
+    let words = ["show", "alpha", "beta", "movie", "2019"];
+    let mut sums = Vec::new();
+    for (i, a) in words.iter().enumerate() {
+        for (j, b) in words.iter().enumerate().skip(i + 1) {
+            sums.push(format!("{a} {b} /./"));
+            sums.extend(words[j + 1..].iter().map(|c| format!("{a} {b} {c} /./")));
+        }
+    }
+    let shapes = [
         "alpha (seeders:>5 | movie) /./",
         "alpha beta /./ /show/",
         "movie | (alpha beta /./)",
@@ -1019,7 +1027,15 @@ fn relevance_scores_and_ties_do_not_depend_on_the_verify_path() {
         "alpha (-nowhere | /gamma/)",
         "alpha (beta | -nowhere | /gamma/ | movie)",
         "alpha (size:>1 | /gamma/)",
-    ] {
+        // Left out of a clause that matches everything.
+        "alpha (size:>1 -/gamma/)",
+        "alpha (nowhere | (size:>1 -/gamma/))",
+        "alpha (beta | (size:>1 -/gamma/) | movie)",
+        "alpha ((size:>1 | movie) -/gamma/)",
+    ];
+    let shapes = shapes.map(String::from);
+    let mut ties = 0;
+    for q in sums.iter().chain(&shapes) {
         let node = parse(q).unwrap();
         for (ix, one_segment) in indexes.iter().zip([true, false]) {
             let hits = |eager: bool| -> [Vec<(u64, f32)>; 2] {
@@ -1043,7 +1059,7 @@ fn relevance_scores_and_ties_do_not_depend_on_the_verify_path() {
                 };
                 assert_eq!(bits(lazy), bits(eager), "{q}");
                 let tied: Vec<_> = lazy.windows(2).filter(|w| w[0].1 == w[1].1).collect();
-                assert!(!tied.is_empty(), "{q}: nothing ties");
+                ties += tied.len();
                 // One segment, indexed in id order: address order is id
                 // order.
                 if one_segment {
@@ -1052,6 +1068,7 @@ fn relevance_scores_and_ties_do_not_depend_on_the_verify_path() {
             }
         }
     }
+    assert!(ties > 1000, "only {ties} hits tie");
 }
 
 fn arb_words_name() -> impl Strategy<Value = String> {
