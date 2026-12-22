@@ -6,7 +6,7 @@ The runner is one long-lived **Opus session**. It works through `docs/build-plan
 - it merges what passes;
 - it moves on.
 
-The owner approved this on 2026-10-22. Merging green, reviewed PRs and creating branches as needed are both allowed. If a direct merge is refused, the runner turns on GitHub auto-merge instead, still only after green CI and a passing review.
+The owner approved this on 2026-10-22. Merging green, reviewed PRs and creating branches as needed are both allowed. If a direct merge is refused, the runner turns on GitHub auto-merge instead, still only after green CI, a passing review and the unsafe-code check on the merge tree. If `main` moves before auto-merge fires, the runner repeats that check on `main` right after the merge.
 
 **`runner/standards.md` is the single bar** for every slice and every review: the checks, the code and UI rules, and the review checklist with severities. Every brief and every reviewer prompt points to it.
 
@@ -170,8 +170,8 @@ A scheduled task, **"Lodestar runner watchdog"** (`trig_0172BngAUoA4NRaRWBYiRWVf
 - **Disable the hourly scheduled task and the watchdog, or tell the runner to stop.** Running slices finish their current turn, and nothing new launches.
 - **`max_launches_per_day`** is a backstop against runaway loops. Hitting it stops launches and notifies the owner.
 
-**Green means every check run on the head finished `success`, `skipped` or `neutral`.** Since #90, CI skips the jobs a PR's files don't need, so a docs-only PR shows skipped Rust jobs; those count as passing. So does a red check that isn't the PR's (next paragraph), outside `ci-ok`.
+**Green means every check run on the head finished `success`, `skipped` or `neutral`.** Since #90, CI skips the jobs a PR's files don't need, so a docs-only PR shows skipped Rust jobs; those count as passing. So does a red check that isn't the PR's (next paragraph), outside the four required checks.
 
 **A red check that isn't the PR's doesn't block** (owner, 2026-10-22, `docs/owner-decisions.md` §2.18). That means a check that's also red on `main`, or a known flake with a fix PR open, failing in code the PR doesn't touch. The runner counts it as passing and says so on the PR, naming the check, the evidence (the same check red on `main`, or the fix PR) and the fix PR if there is one. Anything else red is the PR's to fix.
 
-**`ci-ok` is required, so §2.18 can't wave its jobs through** (§2.22). For a job inside `ci-ok` that is red for a reason outside the PR: if it's red on `main` too, fix `main` first (step 2 above), then bring `main` into the PR; if it's a flake, re-run the failed jobs once (`actions_run_trigger`, `rerun_failed_jobs`), and treat a second failure as real. §2.18 applies unchanged to checks outside `ci-ok`.
+**`ci-ok`, `web-ok`, `e2e-ok` and `runner-guard` are required, so §2.18 can't wave them or their jobs through** (§2.22). For a job inside one of them that is red for a reason outside the PR: if it's red on `main` too, fix `main` first (step 2 above), then bring `main` into the PR; if it's a flake, re-run the failed jobs once (`actions_run_trigger`, `rerun_failed_jobs`), and treat a second failure as real. §2.18 applies unchanged to checks outside the four.

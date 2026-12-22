@@ -41,7 +41,7 @@ Covers the owner's decisions from 2026-12-19 to 2026-12-22 (`docs/owner-decision
   - if both are under 85, the owner chooses between shipping and holding before the cut.
 - **No CPU steal limit on testerbox,** because it's a physical machine. CPU contention is recorded.
 - **The torrent cache isn't part of the answer on Prowlarr and Jackett.** The runner's question said "two small pieces of work", but the second, X-consent-gate-lift-external, opens the External class, the torrent cache. It stays off R-v1-cut, and the owner is asked separately.
-- **The scorecard's other rows still gate 1.0** (§2.123, item 4).
+- **The scorecard's other rows still gate 1.0** (§2.123, item 4): disk per torrent and search latency. Memory against bitmagnet no longer gates, because the scorecard only measures it at crawl rate. The question didn't name memory, so the runner tells the owner.
 
 ## §2.26 calls (performance and UX; the runner's)
 - **X-files-si-floors (#1628): accepted before 1.0.** During the one-time index walk after an upgrade (about 4 h at 47M torrents), file-size clauses use the file index, so they can be slow or answer 503 while it's cold.
