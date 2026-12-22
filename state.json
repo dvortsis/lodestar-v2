@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T16:07:28Z",
+  "updated_at": "2026-12-22T16:12:20Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -13184,7 +13184,7 @@
     ]
   },
   "next_pick": {
-    "note": "2026-12-22T04:15:32Z: next free slots, in order: the held important-fix chain (one slot until done); M8-DR; M8-CI; X-aud-soak-screen-main; X-cr-qual-sheet (its run follows testerbox's current one); M8-CHAOS-3; M8-CHAOS-4; M8-PERF-2; X-consent-gate-lift-account; M8-DOC-3a. PR 1633 (X-index-bytes) stays on hold until testerbox's index-stats. Small slices after the cut's deps.",
+    "note": "2026-12-22T16:12:20Z: next free slots, in order: X-index-bytes (#1633, once M8-CHAOS-2b merges; brief written); the held important-fix chain (running); M8-DR; M8-CI; X-aud-soak-screen-main; M8-CHAOS-3; M8-CHAOS-4; M8-PERF-2; X-consent-gate-lift-account; M8-DOC-3a. Small slices after the cut's deps.",
     "unheld": true
   },
   "merge_order": [],
