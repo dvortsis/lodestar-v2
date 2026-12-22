@@ -66,10 +66,10 @@ pub fn routes() -> Router<ApiState> {
             .route("/jobs/{id}/pause", post(pause_job))
             .route("/jobs/{id}/resume", post(resume_job))
             .route("/jobs/{id}/cancel", post(cancel_job))
-            .merge(export::routes())
             .merge(crate::ops::purge_routes())
             .merge(crate::workers::purge_routes()),
     )
+    .merge(auth::downloads(export::routes()))
     .layer(middleware::from_fn(move |mut req: Request, next: Next| {
         // The server's registry if it gave one, else this router's own.
         if req.extensions().get::<Arc<Jobs>>().is_none() {

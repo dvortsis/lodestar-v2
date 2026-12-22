@@ -3,7 +3,8 @@ import {
 	ApiError,
 	errorFromResponse,
 	handleUnauthorized,
-	sessionOk
+	sessionOk,
+	pageFetch
 } from '$lib/api/client';
 
 /** The backend owns export redaction and the portable-file format. Never serialize form values. */
@@ -13,7 +14,7 @@ export async function requestSettingsExport(
 ): Promise<Blob> {
 	if (signal.aborted) throw abortError();
 	const path = '/settings/export';
-	const response = await fetch(`/api/v1${path}?preferences=${preferences}`, {
+	const response = await pageFetch(`/api/v1${path}?preferences=${preferences}`, {
 		credentials: 'same-origin',
 		headers: { Accept: 'application/toml' },
 		signal

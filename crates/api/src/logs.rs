@@ -69,10 +69,13 @@ pub fn routes() -> Router<ApiState> {
             .route("/logs", get(history))
             .route("/logs/stream", get(stream::stream))
             .route("/logs/catalog", get(catalog))
-            .route("/logs/files", get(files).delete(delete_files))
+            .route("/logs/files", get(files).delete(delete_files)),
+    )
+    .merge(auth::downloads(
+        Router::new()
             .route("/logs/files/{name}", get(download))
             .route("/logs/archive.zip", get(archive)),
-    )
+    ))
 }
 
 /// What the ring buffer holds after a cursor, through a filter.

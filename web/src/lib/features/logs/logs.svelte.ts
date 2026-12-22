@@ -16,7 +16,14 @@
 //   from the newest line). Start-overs that repeat before a line arrives back off. While paused
 //   a start-over waits for resume, so the frozen view stays as it is.
 import { SvelteURLSearchParams } from 'svelte/reactivity';
-import { ApiError, api, errorFromResponse, handleUnauthorized, isAbort } from '$lib/api/client';
+import {
+	ApiError,
+	api,
+	errorFromResponse,
+	handleUnauthorized,
+	isAbort,
+	pageFetch
+} from '$lib/api/client';
 import { SseParser } from '$lib/state/sse';
 import { normalize, purge, type LogLevel, type LogLine } from './text';
 
@@ -244,7 +251,7 @@ export function createLogView(deps: Partial<LogViewDeps> = {}) {
 			c.abort();
 		}, CONNECT_TIMEOUT_MS);
 		try {
-			const res = await fetch(`${URL_PATH}${q.size ? `?${q}` : ''}`, {
+			const res = await pageFetch(`${URL_PATH}${q.size ? `?${q}` : ''}`, {
 				headers,
 				credentials: 'same-origin',
 				signal: c.signal

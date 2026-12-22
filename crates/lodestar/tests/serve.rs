@@ -233,7 +233,7 @@ fn serves_status_and_stops_cleanly() {
         status_page.contains("script-src 'unsafe-inline'"),
         "{status_page}"
     );
-    assert!(status_page.contains("fetch(\"/api/status\")"));
+    assert!(status_page.contains("get(\"/api/status\")"));
     // The UI never shadows the API: unknown paths keep the envelope.
     for path in ["/api/v1/nope", "/api/nope"] {
         let r = get(port, path).unwrap();

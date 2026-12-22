@@ -7,7 +7,8 @@ import {
 	errorFromResponse,
 	handleUnauthorized,
 	isAbort,
-	sessionOk
+	sessionOk,
+	pageFetch
 } from '$lib/api/client';
 
 /** The largest file the server takes: 8 MiB (`upload::MAX_BYTES`, plan §5). */
@@ -130,7 +131,7 @@ export function refused(e: ApiError): Outcome {
 export async function send(file: Blob, signal?: AbortSignal): Promise<Outcome> {
 	let res: Response;
 	try {
-		res = await fetch(PATH, {
+		res = await pageFetch(PATH, {
 			method: 'POST',
 			headers: { 'Content-Type': CONTENT_TYPE, Accept: 'application/json' },
 			body: file,

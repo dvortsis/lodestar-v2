@@ -345,7 +345,7 @@ async fn golden_blanking(f: &Fixture, name: &str, mut req: Request<Body>, blank:
         .await
         .unwrap();
     let body = String::from_utf8(bytes.to_vec()).unwrap();
-    let mut shown = normalize(&strip_swarm(&body));
+    let mut shown = blank_page_value(&normalize(&strip_swarm(&body)));
     if !blank.is_empty() {
         shown = blank_keys(&shown, blank);
     }
@@ -364,6 +364,17 @@ async fn golden_blanking(f: &Fixture, name: &str, mut req: Request<Body>, blank:
         assert_eq!(got, want, "{name}: the response bytes changed");
     }
     serde_json::from_str(&body).unwrap_or(Value::Null)
+}
+
+/// A sign-in's `page_value`, which is new each time: 64 hex digits.
+fn blank_page_value(body: &str) -> String {
+    const FIELD: &str = "\"page_value\":\"";
+    let Some((before, after)) = body.split_once(FIELD) else {
+        return body.to_owned();
+    };
+    let (value, rest) = after.split_at(64);
+    assert!(value.bytes().all(|b| b.is_ascii_hexdigit()), "{value}");
+    format!("{before}{FIELD}<page value>{rest}")
 }
 
 /// The keys/tokens cases' volatile values: `blank`'s strings and the

@@ -3029,6 +3029,65 @@
         ]
       }
     },
+    "/download-ticket": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The address to open for a download: with a ticket good for one minute,\nfor this address and this session only, as its last parameter.",
+        "operationId": "createDownloadTicket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadTicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadTicket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a download's address (`bad_download_path`, `field: \"path\"`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session (`login_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/events": {
       "get": {
         "tags": [
@@ -5571,7 +5630,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
+                  "$ref": "#/components/schemas/SignedInResponse"
                 }
               }
             }
@@ -6474,7 +6533,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
+                  "$ref": "#/components/schemas/SignedInResponse"
                 }
               }
             }
@@ -7537,7 +7596,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
+                  "$ref": "#/components/schemas/SignedInResponse"
                 }
               }
             }
@@ -8419,7 +8478,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
+                  "$ref": "#/components/schemas/SignedInResponse"
                 }
               }
             }
@@ -16639,6 +16698,33 @@
           "rtorrent",
           "aria2"
         ]
+      },
+      "DownloadTicket": {
+        "type": "object",
+        "description": "`Debug` redacts the address: it may hold a ticket.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The address to open within a minute, by GET, in the same browser."
+          }
+        }
+      },
+      "DownloadTicketRequest": {
+        "type": "object",
+        "description": "`POST /download-ticket`.",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The download's address on this server: its path and query, exactly\nas it will be opened. A log file, the log archive, an Insights CSV\nor `GET /export`.",
+            "example": "/api/v1/logs/archive.zip?format=text"
+          }
+        }
       },
       "EgressSetting": {
         "type": "object",
@@ -25879,6 +25965,24 @@
           "similar_payload_partial": {
             "type": "boolean",
             "description": "The index is still filling in the similarity terms, so some\ntorrents may be missing from `similar_payload`."
+          }
+        }
+      },
+      "SignedInResponse": {
+        "type": "object",
+        "description": "A new session: `/login`, `/setup`, `/password` and\n`/sessions/revoke-others`. `Debug` redacts the value.",
+        "required": [
+          "ok",
+          "page_value"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Always `true`."
+          },
+          "page_value": {
+            "type": "string",
+            "description": "This session's own value for the page: keep it, and send it as\n`X-Lodestar-Page` with every request that sends the cookie."
           }
         }
       },

@@ -7,8 +7,8 @@
 // It uses Playwright's own `test` (no OpenAPI mock) and the real server's CSP, so the tree worker
 // is checked under `script-src 'self'`.
 import { readFileSync } from 'node:fs';
-import { expect, test, type BrowserContext } from '@playwright/test';
-import { fixtureCookies } from './support/fixture-session';
+import { expect, test } from '@playwright/test';
+import { fixtureSignIn } from './support/fixture-session';
 
 const URL_ = process.env.E2E_FIXTURE_URL;
 const DIR = process.env.E2E_FIXTURE_DIR ?? '';
@@ -29,12 +29,8 @@ const manifest = () =>
 	JSON.parse(readFileSync(`${DIR}/fixture.json`, 'utf8')) as { torrents: Entry[] };
 
 // The project's global setup signs in once (support/fixture-session.ts): the server rate-limits logins.
-let cookies: Awaited<ReturnType<BrowserContext['cookies']>> = [];
-test.beforeAll(() => {
-	cookies = fixtureCookies() as typeof cookies;
-});
 test.beforeEach(async ({ context }) => {
-	await context.addCookies(cookies);
+	await fixtureSignIn(context);
 });
 
 test("the 1,200-file pack loads every page (main-thread path, under the server's CSP)", async ({
