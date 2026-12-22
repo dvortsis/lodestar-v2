@@ -409,8 +409,8 @@ fn calibrate(name: &str, files: &[FileInfo], common: &[u64]) -> usize {
 /// it was 10.7 µs from four jobs on 2026-10-22). The budget holds on
 /// hardware like users run, not only on the fastest runners (owner,
 /// 2026-10-23: "Go with whatever makes for the best user experience"); a
-/// runner as fast as the Xeon 6973P-C (7.2 µs) reads its times about 1.5×
-/// higher.
+/// runner that calibrates at 7.2 µs and isn't in [`ENGINE_SPEED`] reads its
+/// times about 1.5× higher.
 ///
 /// To derive it for a runner type, run the budget test on a runner of
 /// that type (the log's CPU line names it) and take the `calibration:`
@@ -611,12 +611,15 @@ const ENGINE_SPEED: &[EngineSpeed] = &[
         dates: "2026-11-04..11-05",
         code: "38fd9309..7e02eacd",
     },
-    // The two below are divided by the 7763's median at the same code, 4.140
-    // over its 43 jobs of 2026-12-17..12-22, not by REFERENCE_RATIO.
-    // 1.066-1.228 over its jobs.
+    // The two below come from later jobs than the rest, on rustc 1.100.1,
+    // where the 7763's 43 jobs of 2026-12-17..12-22 give 4.140 and calibrate
+    // at 11.07 µs (medians). Each job's ratio is divided by that 4.140, and
+    // the median times 10.59 ÷ 11.07, because `scaling` divides by the older
+    // CALIB_TYPICAL_NS; without it they'd read 4% too low.
+    // 1.091 × 10.59 ÷ 11.07; 1.066-1.228 over its jobs before that factor.
     EngineSpeed {
         model: "6973P",
-        skew: 1.091,
+        skew: 1.044,
         runs: &[
             51174987234,
             51066261518,
@@ -630,10 +633,10 @@ const ENGINE_SPEED: &[EngineSpeed] = &[
         dates: "2026-12-17..12-22",
         code: "772e09f1..a8442e78",
     },
-    // 1.047-1.104 over its jobs.
+    // 1.076 × 10.59 ÷ 11.07; 1.047-1.104 over its jobs before that factor.
     EngineSpeed {
         model: "6975P",
-        skew: 1.076,
+        skew: 1.030,
         runs: &[
             51098210167,
             50962933275,
@@ -1655,16 +1658,16 @@ fn a_listed_model_scales_by_its_calibration_and_skew() {
 }
 
 /// #1658's job, on a 6973P-C with calibration 7.15 µs and mixed 32.8 µs.
-/// 7.15 ÷ 10.59 × 1.091 = 0.736605.
+/// 7.15 ÷ 10.59 × 1.044 = 0.704873.
 #[test]
 fn the_xeon_6973p_and_6975p_are_told_apart() {
     let s = scaling("Intel(R) Xeon(R) 6973P-C", 7.15, 32.8);
-    assert!((s.speed - 0.736605).abs() < 1e-6, "{}", s.speed);
+    assert!((s.speed - 0.704873).abs() < 1e-6, "{}", s.speed);
     assert!(s.how.contains("6973P's skew"), "{}", s.how);
     assert!(s.notes.iter().all(|n| !n.starts_with("::warning::")));
-    // 7.47 ÷ 10.59 × 1.076 = 0.758991.
+    // 7.47 ÷ 10.59 × 1.030 = 0.726544.
     let s = scaling("Intel(R) Xeon(R) 6975P-C", 7.47, 33.5);
-    assert!((s.speed - 0.758991).abs() < 1e-6, "{}", s.speed);
+    assert!((s.speed - 0.726544).abs() < 1e-6, "{}", s.speed);
     assert!(s.how.contains("6975P's skew"), "{}", s.how);
     assert!(s.notes.iter().all(|n| !n.starts_with("::warning::")));
 }
