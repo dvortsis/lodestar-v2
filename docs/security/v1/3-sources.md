@@ -86,18 +86,18 @@ The Surface column names the part of this review's surface a finding is in.
 
 | Id | Severity | Status | Surface | Summary |
 |---|---|---|---|---|
-| S3-06 | blocking | held | importers | held until a release with the fix (§5) |
-| S3-01 | important | held | source credentials, consent | held until a release with the fix (§5) |
-| S3-02 | important | held | IRC sources | held until a release with the fix (§5) |
-| S3-03 | important | held | plugin egress | held until a release with the fix (§5) |
-| S3-04 | important | held | plugin egress | held until a release with the fix (§5) |
-| S3-05 | important | held | enrichment plugins | held until a release with the fix (§5) |
-| S3-07 | important | held | importers | held until a release with the fix (§5) |
-| S3-08 | important | held | consent | held until a release with the fix (§5) |
-| S3-19 | important | held | importers, settings | held until a release with the fix (§5) |
-| S3-20 | important | held | importers | held until a release with the fix (§5) |
-| S3-09 | polish | held | IRC sources | held until a release with the fix (§5) |
-| S3-10 | polish | held | IRC sources | held until a release with the fix (§5) |
+| S3-06 | blocking | fixed on main, held | importers | held until a release with the fix (§5) |
+| S3-01 | important | fixed on main, held | source credentials, consent | held until a release with the fix (§5) |
+| S3-02 | important | fixed on main, held | IRC sources | held until a release with the fix (§5) |
+| S3-03 | important | fixed on main, held | plugin egress | held until a release with the fix (§5) |
+| S3-04 | important | fixed on main, held | plugin egress | held until a release with the fix (§5) |
+| S3-05 | important | fixed on main, held | enrichment plugins | held until a release with the fix (§5) |
+| S3-07 | important | fixed on main, held | importers | held until a release with the fix (§5) |
+| S3-08 | important | fixed on main, held | consent | held until a release with the fix (§5) |
+| S3-19 | important | fixed on main, held | importers, settings | held until a release with the fix (§5) |
+| S3-20 | important | fixed on main, held | importers | held until a release with the fix (§5) |
+| S3-09 | polish | fixed on main, held | IRC sources | held until a release with the fix (§5) |
+| S3-10 | polish | fixed on main, held | IRC sources | held until a release with the fix (§5) |
 | S3-11 | polish | backlog | IRC sources | **A plaintext IRC connection is allowed when it carries no credentials.** `crates/sources-irc/src/client.rs` allows `Transport::Plaintext` whenever no secret is configured, which is right for credentials. A network attacker on such a connection can inject any line. **Fix:** IRC-2 and IRC-3 refuse plaintext for `private_source` definitions, or warn. |
 | S3-12 | polish | backlog | IRC sources | **One shared event queue for all IRC traffic.** `client.rs` drops events when its 256-entry queue is full, with no priority for channel messages. Users flooding the bot with private messages or notices, within the server's own flood limits, can push channel lines out. The drops are counted. **Fix:** drop non-channel traffic before it's queued, or give channel messages their own queue. |
 | S3-13 | polish | backlog | plugin egress | **Two redirect-following helpers with different rules.** `sources::egress::send_following` (`crates/sources/src/egress.rs`) follows 301 to 303 as well as 307 and 308, and allows 5 hops (`MAX_REDIRECTS`), where `GuardedClient::send_following` (`crates/integrations/src/net.rs`) follows 307 and 308 only, with 3. The sources one has no production caller. **Fix:** one redirect policy and one hop limit for both. |
@@ -106,7 +106,7 @@ The Surface column names the part of this review's surface a finding is in.
 | S3-16 | polish | backlog | feeds | **Nostr keeps claimed trackers after a shape check only.** `tracker_ok` (`crates/sources-feeds/src/nostr.rs`) accepts any host, `wss`, LAN and loopback included. The pipeline later drops every claimed tracker that `public_tracker_url` doesn't return unchanged (`docs/decisions/2026-11-05-X-claim-trackers.md`), and nothing dials claimed trackers. The other paths filter at intake. **Fix:** NOS-3 applies `public_tracker_url` in the parser too. |
 | S3-17 | polish | backlog | feeds | **Nostr `created_at` has no range check.** Any `u64` is accepted, while the RSS, Torznab and archive.org paths clamp dates between `MIN_PUBLISHED` and one day ahead. **Fix:** NOS-3 clamps it the same way before it becomes a published time. |
 | S3-18 | polish | backlog | feeds | **The indexer manager's concurrent pages aren't under one memory budget.** Up to 8 pages (`MAX_AGENTS`) of up to 16 MiB each (`http::MAX_BODY`) can be buffered at once, about 128 MiB transient, from the user's own manager. Each part is capped. **Fix:** charge buffered pages to the parse pool's budget. |
-| S3-21 | polish | held | importers | held until a release with the fix (§5) |
+| S3-21 | polish | fixed on main, held | importers | held until a release with the fix (§5) |
 
 ## 5. Cross-surface notes
 S3-07 also belongs to M8-SEC-4.
