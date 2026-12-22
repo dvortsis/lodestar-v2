@@ -226,7 +226,7 @@ impl Driver {
         });
         let run = Running::start(&dir.0, clock.clone(), swarm.clone()).await;
         let n = plan.shape.workers;
-        let mut d = Driver {
+        Ok(Driver {
             plan,
             dir,
             clock,
@@ -249,27 +249,33 @@ impl Driver {
             gap: 0,
             report: Report::default(),
             trace: Vec::new(),
-        };
+        })
+    }
+
+    /// Every worker joins, and one says its other minor. Part of the run,
+    /// so a failure here is reported like any step's.
+    async fn join(&mut self) -> Result<(), String> {
+        let n = self.plan.shape.workers;
         for i in 0..n {
-            let server = d.run().coord.server.clone();
-            let token = d
+            let server = self.run().coord.server.clone();
+            let token = self
                 .run()
                 .on(async move { server.create_join_token(&format!("chaos-{i}")).await })
                 .await
                 .expect("a join token");
             let token = JoinToken::parse(&token.expose()).expect("its text");
-            let relay = Relay::start(d.run().coord.addr).await;
-            let w = Worker::join(i, token, relay, d.clock.clone()).await?;
-            d.heard.insert(w.id, d.clock.now_ms());
-            let w = Spooled::new(w, &d.dir.0)?;
-            d.workers.push(w);
+            let relay = Relay::start(self.run().coord.addr).await;
+            let w = Worker::join(i, token, relay, self.clock.clone()).await?;
+            self.heard.insert(w.id, self.clock.now_ms());
+            let w = Spooled::new(w, &self.dir.0)?;
+            self.workers.push(w);
             // Its joining session said this build's minor.
-            if let Some((_, minor)) = d.plan.other_minor.filter(|o| o.0 == i) {
-                d.workers[i].w.minor = minor;
-                d.sever(i).await?;
+            if let Some((_, minor)) = self.plan.other_minor.filter(|o| o.0 == i) {
+                self.workers[i].w.minor = minor;
+                self.sever(i).await?;
             }
         }
-        Ok(d)
+        Ok(())
     }
 
     fn run(&self) -> &Running {
@@ -665,8 +671,10 @@ impl Driver {
     /// `false` if there was no such segment.
     async fn replay_segment(&mut self, w: usize) -> Result<bool, String> {
         // Everything it has goes out first, so what's replayed is the
-        // segment alone.
+        // segment alone. Committed too: an accepted batch isn't stored yet,
+        // and the look below would skip this step by luck.
         self.work(w).await?;
+        self.wait_commits().await?;
         let Some(removed) = self.workers[w].removed.clone() else {
             return Ok(false);
         };
@@ -712,6 +720,7 @@ impl Driver {
     /// is counted stale, exactly, and changes no lease.
     async fn stale(&mut self, w: usize) -> Result<u64, String> {
         self.send(w).await?;
+        self.wait_commits().await?;
         let history = self.workers[w].w.state().history.clone();
         let stored = self.stored();
         let mut sent: Vec<Stale> = Vec::new();
@@ -943,6 +952,8 @@ impl Driver {
         };
         self.ensure_connected(w).await?;
         self.find(w, &c.before, &[]).await?;
+        // Earlier steps' commits aren't this crash's to lose.
+        self.wait_commits().await?;
         self.wait_counted().await?;
         self.save_queue().await;
         let (finds, rows, losses) = (self.finds, self.stored().len() as i64, self.losses);
@@ -1299,6 +1310,7 @@ impl Driver {
     }
 
     async fn run_plan(&mut self) -> Result<(), String> {
+        self.join().await.map_err(|e| format!("joining: {e}"))?;
         for (i, step) in self.plan.steps.clone().iter().enumerate() {
             self.trace.push(format!("{i}: {step:?}"));
             let at = |e| format!("step {i} {step:?}: {e}");

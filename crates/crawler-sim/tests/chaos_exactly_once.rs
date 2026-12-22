@@ -1,7 +1,7 @@
 //! M8-CHAOS-2 and -2b (architecture §19.8): exactly-once, fencing, spool
-//! replay and version skew under worker kills, partitions, and clean and
-//! crashed coordinator restarts, on M8-CHAOS-1's harness.
-//! `chaos_x2/mod.rs` describes it.
+//! replay and version skew under worker kills, partitions and coordinator
+//! crashes, on M8-CHAOS-1's harness. `chaos_x2/mod.rs` describes it. Clean
+//! coordinator restarts are in the long seeds, not the smoke set.
 //!
 //! Long seeds: `LODESTAR_CHAOS_SEEDS=<first>..<end>` (hexadecimal or
 //! decimal, end exclusive) with `cargo test -p lodestar-crawler-sim --test
@@ -11,19 +11,19 @@
 mod chaos;
 mod chaos_x2;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use lodestar_cluster::proto::{MINOR_ENDED, PROTOCOL_MINOR};
 
-use chaos::plan::Shape;
+use chaos::plan::{Cut, Shape, Step as BaseStep};
 use chaos_x2::Report;
-use chaos_x2::plan::Plan;
+use chaos_x2::plan::{During, KillAt, Plan, Skew, Step};
 
 /// The smoke set, chosen so together they interrupt a batch at every kill
 /// point and cover version skew, lease expiries, and crashes with leases
 /// unsaved and with saved leases that ended since.
-const SMOKE_SEEDS: [u64; 6] = [0x16, 0x35, 0x36, 0x4e, 0x89, 0xa2];
+const SMOKE_SEEDS: [u64; 5] = [0x12, 0x16, 0x36, 0x4e, 0x9a];
 
 /// This target's part of CI's 60 s for both chaos smoke sets.
 const SMOKE_BUDGET: Duration = Duration::from_secs(40);
@@ -96,7 +96,10 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
         assert!(kills.contains_key(at), "no kill interrupted a batch: {at}");
     }
     for at in ["live", "away", "silent"] {
-        assert!(refused.contains_key(at), "no other major refused: {at}");
+        assert!(
+            refused.get(at).is_some_and(|n| *n > 0),
+            "no other major refused: {at}"
+        );
     }
     assert!(unnamed > 0, "no older worker had a lease end meanwhile");
     assert!(results > 0, "no older worker's stale result was sent");
@@ -127,6 +130,62 @@ fn a_seed_always_gives_the_same_plan() {
         }
     }
     assert_ne!(Plan::new(1, Shape::SMOKE), Plan::new(2, Shape::SMOKE));
+}
+
+/// Every fault a plan can hold is in some smoke plan, so changing the seeds
+/// can't quietly drop one.
+#[test]
+fn the_smoke_seeds_hold_every_kind_of_fault() {
+    let mut seen = HashSet::new();
+    for seed in SMOKE_SEEDS {
+        for step in Plan::new(seed, Shape::SMOKE).steps {
+            match step {
+                Step::Base(BaseStep::Partition { cut, .. }) => {
+                    seen.insert(format!("cut {cut:?}"));
+                }
+                Step::WorkKilled { at, .. } => {
+                    seen.insert(format!("kill {at:?}"));
+                }
+                Step::Crash(c) => {
+                    seen.insert(format!("crash {:?}", c.work));
+                    if c.after.is_some() {
+                        seen.insert(format!("unsaved lease, counted {}", c.counted));
+                    }
+                }
+                Step::Refused { skew, .. } => {
+                    seen.insert(format!("refused {skew:?}"));
+                }
+                Step::ReplaySegment { .. } => {
+                    seen.insert("replay".into());
+                }
+                Step::Base(_) => {}
+            }
+        }
+    }
+    let mut want = vec!["replay".to_string()];
+    want.extend([Cut::Up, Cut::Down, Cut::Both].map(|c| format!("cut {c:?}")));
+    want.extend(
+        [
+            KillAt::Spooled,
+            KillAt::Sent,
+            KillAt::Answered,
+            KillAt::Torn,
+        ]
+        .map(|k| format!("kill {k:?}")),
+    );
+    want.extend(
+        [
+            None,
+            Some(During::Settled),
+            Some(During::Stored),
+            Some(During::Read),
+        ]
+        .map(|d| format!("crash {d:?}")),
+    );
+    want.extend([true, false].map(|c| format!("unsaved lease, counted {c}")));
+    want.extend([Skew::Live, Skew::Away, Skew::Silent].map(|k| format!("refused {k:?}")));
+    let missing: Vec<_> = want.iter().filter(|k| !seen.contains(*k)).collect();
+    assert!(missing.is_empty(), "no smoke seed has: {missing:?}");
 }
 
 /// The seeds in `LODESTAR_CHAOS_SEEDS` (`a..b`). Unset, it refuses rather

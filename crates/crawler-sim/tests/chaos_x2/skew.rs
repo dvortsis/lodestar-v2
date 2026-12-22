@@ -189,6 +189,7 @@ impl Driver {
         };
         // Its leases are its own under the same tokens, and it finishes
         // them; or, silent for a TTL, it has lost them all.
+        let any = !held.is_empty();
         for (key, token) in held {
             let kept = self.ledger.table().get(&key) == Some(&(id, token));
             let why = self.ledger.why(token);
@@ -196,7 +197,8 @@ impl Driver {
             ledger::after_refusal(skew, kept, why, lost)?;
         }
         self.work(w).await?;
-        *self.report.refused.entry(name).or_default() += 1;
+        // With no lease held, there was nothing for a refusal to cost.
+        *self.report.refused.entry(name).or_default() += u64::from(any);
         Ok(())
     }
 
