@@ -3699,7 +3699,7 @@ The pack hides names that follow the conventions of unauthorised copies; it cann
 - **CSX-5:**
   - entries are exact torrents, keywords (normalized the same way the core normalizes, so evasion doesn't help) or queries, with an optional scope, an expiry and a shadow period;
   - *Neutralize term* takes one word. It removes that word's evidence from the core and from query rules.
-- **Exceptions** are per rule, by exact torrents, payload or query. The floor takes none. *Always allow* skips your rules and the packs.
+- **Exceptions** are per rule, by exact torrents, payload (packs and your rules only) or query. The floor takes none. *Always allow* skips your rules and the packs.
 - **Packs:** MW-1–6, LU-1–4, FK-1/2/4/5, SP-1/2, SC-1/2 and UC-1–3 are built (MW-6 and UC-1–3 by RP-UC, `docs/decisions/2026-11-05-RP-UC.md`), reading the junk reasons and structure fingerprints. **Packs are on by default** (owner, 2026-11-04, §2.39, superseding "off until chosen"): a fresh store (created on this start, marked `packs.fresh` by the migration from schema version 0) gets an explicit on row for every pack in the build and every rule seeded at its current version at the first pack start; `pack_switches` keeps reading no row as off, so an existing store, an Undo to an older snapshot, or a pack the build didn't know stays off. The first-run wizard shows all of them checked for review; unchecking a pack there goes through the weakening flow inline (effect warning plus the password just set), and per-rule opt-out is in Settings through the filters API. Not yet built:
   - FK-3, which needs TMDB release dates;
   - SP-3, which needs per-publisher rates;
@@ -3930,7 +3930,7 @@ Exceptions are how you correct false positives without switching rules off. Like
 
 | Exception | Created from | Applies to | Reaches the core? |
 |---|---|---|---|
-| **False positive (item)** | the review queue, or "Not junk" on a hidden result | **that exact torrent** (its hashes, optionally its payload signature), for **that rule only** | Yes, for non-floor core rules. Floor items are never released (§20.5.5) |
+| **False positive (item)** | the review queue, or "Not junk" on a hidden result | **that exact torrent** (its hashes; for a pack or one of your rules, optionally its payload signature), for **that rule only** | Yes, for non-floor core rules: an exception to a child-safety rule names the exact torrent. Floor items are never released (§20.5.5) |
 | **`unless` clause (rule-level)** | the review queue's "fix this rule" suggestion, or the rule editor | everything the clause matches, for **that rule only** | Yes, as a core rule edit (intent fixtures still apply, §20.5.6) |
 | **Always allow** | Filters & Safety → Exceptions, or "Always allow this uploader / group / source" | everything it matches, for **packs and your rules** | No. Use CSX-5 (§20.5.5) to reach the core |
 | **Built-in CSX-1 to CSX-4** | shipped; editable | the evidence each one declares (§20.5.4) | Yes; widening edits warn and need the password |
@@ -3943,7 +3943,7 @@ Exceptions are how you correct false positives without switching rules off. Like
   > **Everything from this uploader will skip your rules and the rule packs** (malware, lures, fakes, spam, scams), including torrents with executables hidden in video. Core rules still apply. In the last 30 days this would have released 58 items, about 2 per day. **Safer:** allow only their video releases (`type:movie | type:tv`), which would have released 51.
   >
   > Enter your password to apply. [Shadow for 7 days] [Cancel]
-- **The narrowest option is suggested first**, as with blocking: this torrent → this payload → this uploader → a phrase.
+- **The narrowest option is suggested first**, as with blocking: this torrent → this payload (never for a child-safety rule) → this uploader → a phrase.
 - **What's stored per exception:** the match, its scope, and the rule it applies to. Nothing else: no name of the torrent that prompted it (false-positive examples become **hashed** must-not-match fixtures), no author, no reason, no history.
 - **Tests (§20.8):**
   - every exception-widening API call is refused without a fresh password, and returns its warning text first;

@@ -1256,6 +1256,15 @@ fn exception_entry(rule: &str, what: &MatchInput) -> ApiResult<Exception> {
         rule,
         what: what.to_match()?,
     };
+    // A locked rule takes no exception at all: `validate` says so.
+    if e.names_core_payload() && !matches!(e.rule, RuleRef::Core(r) if r.locked()) {
+        return Err(bad(
+            "exception_needs_hash",
+            "An exception to a child-safety rule names the exact torrent. Allow the torrent by its \
+             hash instead.",
+        )
+        .field("payload"));
+    }
     e.validate()
         .map_err(|e| bad("invalid_exception", e.to_string()))?;
     Ok(e)
@@ -3093,7 +3102,8 @@ impl FiltersApi {
         n.map_err(internal)
     }
 
-    /// The saved payload exceptions whose payload a stored torrent shows
+    /// The saved payload exceptions that never apply: those to a
+    /// child-safety rule, and those whose payload a stored torrent shows
     /// isn't specific. One whose payload no stored torrent has isn't
     /// listed. Best effort: a lookup that fails leaves its exception
     /// unmarked, so the overview never depends on the search index. At
@@ -3108,6 +3118,10 @@ impl FiltersApi {
             let Some(Match::Payload(sig)) = decode_match(e.kind, &e.value) else {
                 continue;
             };
+            if RuleRef::from_id(&e.rule).is_some_and(|r| matches!(r, RuleRef::Core(_))) {
+                out.insert(e.id);
+                continue;
+            }
             let specific = match known.get(&sig) {
                 Some(&s) => s,
                 None if known.len() >= MAX_PAYLOAD_LOOKUPS => None,
@@ -6444,7 +6458,7 @@ mod tests {
         let assessments: Vec<serde_json::Value> = cases
             .iter()
             .map(|&(sig, _)| {
-                let a = api.assess(&payload_exception("CS-4a", sig), 1_000).unwrap();
+                let a = api.assess(&payload_exception("SP-2", sig), 1_000).unwrap();
                 assert!(a.weakening && a.confirm, "{sig:016x}");
                 serde_json::to_value(&a).unwrap()
             })
@@ -6453,7 +6467,7 @@ mod tests {
         let mut saved = 0;
         for (sig, code) in cases {
             let applied = api.apply(
-                &payload_exception("CS-4a", sig),
+                &payload_exception("SP-2", sig),
                 Assessment::default(),
                 1_000,
             );
@@ -6467,11 +6481,22 @@ mod tests {
             let rows = api.store().rule_set().unwrap().exceptions.len();
             assert_eq!(rows, saved, "{sig:016x}");
         }
+        // To a child-safety rule: refused, whatever is stored, before the
+        // password is asked for.
+        for (sig, _) in cases {
+            let change = payload_exception("CS-4a", sig);
+            let assessed = api.assess(&change, 1_000).unwrap_err();
+            assert_eq!(assessed.code(), "exception_needs_hash");
+            let applied = api.apply(&change, Assessment::default(), 1_000);
+            assert_eq!(applied.unwrap_err().code(), "exception_needs_hash");
+        }
+        let locked = api.assess(&payload_exception("CS-8a", 1), 1_000);
+        assert_eq!(locked.unwrap_err().code(), "invalid_exception");
         // With no search index nothing can be found: refused.
         api.index = None;
         let err = api
             .apply(
-                &payload_exception("CS-4a", big.sig),
+                &payload_exception("SP-2", big.sig),
                 Assessment::default(),
                 1_000,
             )
@@ -6567,13 +6592,18 @@ mod tests {
         let ids: Vec<i64> = {
             let mut store = api.store();
             [
-                (KIND_PAYLOAD, sigs[0].sig.to_be_bytes().to_vec()),
-                (KIND_PAYLOAD, sigs[1].sig.to_be_bytes().to_vec()),
-                (KIND_PAYLOAD, (sigs[1].sig ^ 1).to_be_bytes().to_vec()),
-                (KIND_HASHES, vec![9; 20]),
+                ("SP-2", KIND_PAYLOAD, sigs[0].sig.to_be_bytes().to_vec()),
+                ("SP-2", KIND_PAYLOAD, sigs[1].sig.to_be_bytes().to_vec()),
+                (
+                    "SP-2",
+                    KIND_PAYLOAD,
+                    (sigs[1].sig ^ 1).to_be_bytes().to_vec(),
+                ),
+                ("CS-4a", KIND_HASHES, vec![9; 20]),
+                ("CS-4a", KIND_PAYLOAD, sigs[1].sig.to_be_bytes().to_vec()),
             ]
             .iter()
-            .map(|(k, v)| store.add_exception("CS-4a", *k, v).unwrap())
+            .map(|(rule, k, v)| store.add_exception(rule, *k, v).unwrap())
             .collect()
         };
         let marked = |api: &FiltersApi| -> Vec<(i64, bool)> {
@@ -6583,7 +6613,10 @@ mod tests {
                 .map(|e| (e.id, e.never_applies))
                 .collect()
         };
-        let want: Vec<(i64, bool)> = ids.iter().map(|&id| (id, id == ids[0])).collect();
+        let want: Vec<(i64, bool)> = ids
+            .iter()
+            .map(|&id| (id, id == ids[0] || id == ids[4]))
+            .collect();
         assert_eq!(marked(&api), want);
         let o = api.overview().unwrap();
         let json = serde_json::to_value(&o.exceptions).unwrap();
@@ -6593,10 +6626,10 @@ mod tests {
             .iter()
             .map(|e| e.get("never_applies").is_some())
             .collect();
-        assert_eq!(fields, vec![true, false, false, false]);
-        assert_eq!(api.store().rule_set().unwrap().exceptions.len(), 4, "kept");
+        assert_eq!(fields, vec![true, false, false, false, true]);
+        assert_eq!(api.store().rule_set().unwrap().exceptions.len(), 5, "kept");
         api.index = None;
-        let none: Vec<(i64, bool)> = ids.iter().map(|&id| (id, false)).collect();
+        let none: Vec<(i64, bool)> = ids.iter().map(|&id| (id, id == ids[4])).collect();
         assert_eq!(marked(&api), none);
     }
 

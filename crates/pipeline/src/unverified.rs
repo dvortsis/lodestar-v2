@@ -1754,9 +1754,7 @@ mod tests {
     /// An exception by payload on claimed files.
     #[test]
     fn exception_scope_on_claims() {
-        use lodestar_filter::{
-            Core, CoreRule, CsList, Exception, Lists, Match, RuleRef, Switches, TermSet,
-        };
+        use lodestar_filter::{Core, CsList, Exception, Lists, Match, RuleRef, Switches, TermSet};
         let files = [("d/f0", 100_001u64), ("d/f1", 200_003u64)];
         let infos: Vec<FileInfo> = files
             .iter()
@@ -1773,13 +1771,24 @@ mod tests {
             CsList::default(),
             Switches::default(),
         ));
+        engine.load_rules(&lodestar_store::RuleSet {
+            rules: vec![lodestar_store::RuleRow {
+                id: 1,
+                query: "alpha".into(),
+                action: Action::Quarantine.code(),
+                enabled: true,
+                shadow_until: None,
+                unless_query: None,
+            }],
+            ..Default::default()
+        });
         engine.exceptions.push(Exception {
             id: 1,
-            rule: RuleRef::Core(CoreRule::Cs4a),
+            rule: RuleRef::User(1),
             what: Match::Payload(sig.sig),
         });
         let c = Claims {
-            name: Some("Series rolea lexa".into()),
+            name: Some("alpha beta".into()),
             files: files
                 .iter()
                 .map(|(p, s)| claims::ClaimedFile {
@@ -1790,7 +1799,7 @@ mod tests {
             ..Default::default()
         };
         let hold = judge(&engine, [3; 20], &c, None, false, 1_700_000_000).expect("held");
-        assert_eq!(hold.rule, "CS-4a");
+        assert_eq!(hold.rule, "U-1");
     }
 
     #[test]
