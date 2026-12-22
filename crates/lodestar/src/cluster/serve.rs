@@ -5149,6 +5149,22 @@ mod tests {
         assert_eq!(w.authority.remote_source(), Some(id));
     }
 
+    /// With every source id in use and none of them the DHT's, the cluster
+    /// doesn't open.
+    #[test]
+    fn the_cluster_doesnt_open_without_an_id_for_the_dht_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = wiring(dir.path(), true, any_port());
+        let mut store = Store::open(&w.db, StoreConfig::default()).unwrap();
+        for n in 0..lodestar_store::MAX_SOURCES {
+            store.register_source(&format!("s{n}"), "1", 0).unwrap();
+        }
+        drop(store);
+        let opened = open_pki(&w, Arc::new(AtomicU64::new(0)), Arc::default());
+        assert!(opened.is_err());
+        assert_eq!(w.authority.remote_source(), None);
+    }
+
     /// A remote worker's claims count under the coordinator's own DHT
     /// source, for a new key and for one the built-in worker holds.
     #[tokio::test]

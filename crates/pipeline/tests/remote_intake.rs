@@ -455,7 +455,7 @@ async fn every_remote_counter_counts_as_dht() {
     let rig = Rig::new(&[], 0).await;
     rig.authority().set_remote_source(src(3));
     let hour = now().div_euclid(3600);
-    let counters = [metric::REDISCOVERED, metric::DROPPED]
+    let mut counters = [metric::REDISCOVERED, metric::DROPPED]
         .into_iter()
         .flat_map(|metric| {
             (0..u32::from(lodestar_store::MAX_SOURCES)).map(move |dim| Counter {
@@ -467,6 +467,15 @@ async fn every_remote_counter_counts_as_dht() {
             })
         })
         .collect::<Vec<_>>();
+    // Not by source: it keeps its own.
+    let scraped = metric::SCRAPED;
+    counters.push(Counter {
+        hour,
+        metric: scraped,
+        dim: 1,
+        key: 0,
+        value: 1,
+    });
     let n = counters.len() as u64;
     let bytes = CountersBatch { batch: 1, counters }.encode().unwrap();
     assert!(rig.remote().counters(W, &bytes, 0, now()));
@@ -480,18 +489,18 @@ async fn every_remote_counter_counts_as_dht() {
         rows.collect::<Result<_, _>>().unwrap()
     };
     let (seen, dropped) = (metric::REDISCOVERED, metric::DROPPED);
-    let mut want = vec![(seen, 3), (dropped, 3)];
+    let mut want = vec![(seen, 3), (dropped, 3), (scraped, 1)];
     want.sort_unstable();
     assert_eq!(
         rows(&format!(
             "SELECT DISTINCT metric, dim FROM rollup_hour
-             WHERE metric IN ({seen}, {dropped}) ORDER BY 1, 2"
+             WHERE metric IN ({seen}, {dropped}, {scraped}) ORDER BY 1, 2"
         )),
         want
     );
     // And the worker's own rows.
-    let mut own: Vec<(u32, i64)> = [seen, dropped]
-        .map(|m| (W.0, metric::by_worker_key(m, 3, 0)))
+    let mut own: Vec<(u32, i64)> = [(seen, 3), (dropped, 3), (scraped, 1)]
+        .map(|(m, dim)| (W.0, metric::by_worker_key(m, dim, 0)))
         .to_vec();
     own.sort_unstable();
     assert_eq!(

@@ -2324,6 +2324,23 @@ mod tests {
         assert_eq!(a.pending(), 0);
     }
 
+    /// A remote worker's claim of a key waiting for a re-grant adds the
+    /// coordinator's own source for remote finds, whatever id it names.
+    #[test]
+    fn a_remote_claim_of_a_waiting_key_adds_the_coordinators_source() {
+        let a = LeaseAuthority::new(1, 10, Arc::new(NoEvents));
+        a.set_remote_source(src(3));
+        for n in 0..lodestar_store::MAX_SOURCES {
+            let Claimed::Granted(t) = a.claim(WorkerId::LOCAL, claim(n, 0), 0) else {
+                panic!("granted")
+            };
+            let key = InfoHash([n; 20]);
+            assert!(a.requeue(&key, t));
+            assert!(matches!(a.claim(A, claim(n, n), 1), Claimed::Granted(_)));
+            assert_eq!(a.get(&key).unwrap().sources, 0b1001, "id {n}");
+        }
+    }
+
     #[test]
     fn a_pending_key_is_taken_over_by_a_claim_without_a_new_harvest() {
         let (a, ev) = counted();
