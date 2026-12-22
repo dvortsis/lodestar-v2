@@ -126,7 +126,7 @@ test.describe('keyboard: Settings → Workers', () => {
 		await expect(dialog.getByTestId('add-token')).toHaveCount(0);
 	});
 
-	test('says workers are off and how to turn them on', async ({ page, go }) => {
+	test('says workers come with a later version', async ({ page, go }) => {
 		current = list([], { allowed: false });
 		await go('/settings/workers');
 		await expect(page.getByTestId('workers-off')).toContainText('Workers come with Lodestar 1.0.');

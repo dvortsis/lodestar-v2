@@ -1260,19 +1260,18 @@ def open_eligible(values, process_age, safe_restart=None):
 def cr0_opening(suppression, reason, sent, suppression_seen):
     """The rule a release soak's clock opens by, and what it still waits for (one is None).
 
-    `suppression_ended`: the six-hour wait was seen, and is over. `no_wait`: a build without
-    that wait (CR-0w) reads above zero for about a second, which a scrape a minute misses, so
-    zero opens the run once the restart check has reported (a reason other than `off`) and
-    the crawler has sent its first BEP 51 sample. A run that never samples never opens."""
+    `suppression_ended`: a wait was seen, and is over. `no_wait`: a build without the six-hour
+    wait (CR-0w) reads above zero for about a second, which a scrape a minute mostly misses.
+    Either way the restart check must have reported (a reason other than `off`) and the
+    crawler sent its first BEP 51 sample, so a run that never samples never opens. A build
+    too old to export those two opens only by a wait it was seen to finish."""
     if suppression != 0:
         return None, "suppression"
-    if suppression_seen:
-        return "suppression_ended", None
-    if reason in (None, "off"):
+    if reason == "off" or (reason is None and not suppression_seen):
         return None, "restart_check"
-    if not sent:
+    if sent == 0 or (sent is None and not suppression_seen):
         return None, "first_sample"
-    return "no_wait", None
+    return "suppression_ended" if suppression_seen else "no_wait", None
 
 
 def samples_sent(text):

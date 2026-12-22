@@ -259,6 +259,9 @@
     <CustomAction Id="WrongInstallFolder" Error="Lodestar installs to C:\Program Files\Lodestar only. Choose the default folder." />
 
     <InstallExecuteSequence>
+      <!-- Ahead of join.wxs's own checks, which would send a worker to the setup wizard. Its
+           place is after AppSearch, which the condition above needs (LODESTAR_MODE_PREV). -->
+      <LaunchConditions Before="WorkerNeedsWizard" />
       <Custom Action="SetDefaultInstallDir" After="CostFinalize" />
       <!-- A condition does not expand [Property] inside a quoted string, hence the property above. -->
       <Custom Action="WrongInstallFolder" After="SetDefaultInstallDir">NOT Installed AND NOT (INSTALLFOLDER = DEFAULTINSTALLDIR)</Custom>

@@ -18,7 +18,18 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// A source file's code up to its unit tests, with `/` in its path.
+/// The text up to its inline test module. A declaration of a test-only file
+/// (`#[cfg(test)]\nmod test_log;`) doesn't end it.
+fn before_tests(text: &str) -> &str {
+    let mark = "\n#[cfg(test)]\n";
+    let end = text.match_indices(mark).find(|(at, _)| {
+        let line = text[at + mark.len()..].lines().next().unwrap_or("");
+        line.contains("mod ") && line.ends_with('{')
+    });
+    end.map_or(text, |(at, _)| &text[..at])
+}
+
+/// Every source file's code up to its unit tests, with `/` in its path.
 fn code() -> Vec<(String, String)> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
@@ -29,12 +40,7 @@ fn code() -> Vec<(String, String)> {
         .map(|f| {
             let name = f.strip_prefix(&root).unwrap().to_string_lossy();
             let text = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
-            let end = ["#[cfg(test)]\nmod ", "#[cfg(test)]\npub(crate) mod "]
-                .iter()
-                .filter_map(|m| text.find(m))
-                .min()
-                .unwrap_or(text.len());
-            (name.replace('\\', "/"), text[..end].to_owned())
+            (name.replace('\\', "/"), before_tests(&text).to_owned())
         })
         .collect()
 }
@@ -63,6 +69,11 @@ fn every_way_in_goes_through_the_refusal() {
             .unwrap_or_else(|| panic!("no src/{name}"))
             .1
     };
+
+    assert!(
+        text("main.rs").contains("\nfn main()"),
+        "main.rs is read whole"
+    );
 
     // A worker joins and runs only in `cli/worker.rs`, whose one body
     // refuses before anything else.
@@ -95,8 +106,24 @@ fn every_way_in_goes_through_the_refusal() {
     // `[cluster] enabled` is refused at load, by every command that reads it.
     let config = text("config.rs");
     let check = &config[config.find("impl Cluster {").expect("impl Cluster")..];
-    assert!(
-        check.find("if self.enabled && !crate::later::LATER {") < check.find("let range = "),
-        "Cluster::check doesn't refuse first"
-    );
+    let refuses = check
+        .find("if self.enabled && !crate::later::LATER {")
+        .expect("the config's refusal");
+    let checks = check.find("let range = ").expect("its first other check");
+    assert!(refuses < checks, "Cluster::check doesn't refuse first");
+
+    // The commands: `cli::run` refuses both before it runs either.
+    assert_eq!(holding(&code, "companion::run("), ["cli/mod.rs"]);
+    let cli = text("cli/mod.rs");
+    let run = &cli[cli.find("\npub fn run(").expect("cli::run")..];
+    let refuses = run
+        .find("if !crate::later::LATER {")
+        .expect("the commands' refusal");
+    let gate = &run[refuses..run.find("let install = ").expect("what follows it")];
+    for (command, why) in [("Worker", "WORKERS"), ("Companion", "COMPANIONS")] {
+        let arm = format!("Command::{command}(_) => Some(crate::later::{why}),");
+        assert!(gate.contains(&arm), "`{arm}` isn't in the refusal");
+    }
+    assert!(gate.contains("return report("), "the refusal doesn't stop");
+    assert_eq!(cli.matches("companion::run(").count(), 1);
 }

@@ -102,7 +102,7 @@ grep -c '^ok ' "$R/check.log"; grep '^fail ' "$R/check.log" || echo "no fails"  
 tail -n 1 "$R/check.log"                                                           # ok check
 ```
 
-**Stop on any `fail` line,** and report its name. The owner isn't asked to log in until this ends in `ok check`.
+**Stop on any `fail` line,** and report its name. If the runner allows a second try, first remove the check's scratch folder (`rm -rf "$R/check"`), or it stops at `fail check_fresh`. The owner isn't asked to log in until this ends in `ok check`.
 
 **Then message the runner that the login is ready, and wait.** The first leak test has to follow within 30 minutes of the login.
 

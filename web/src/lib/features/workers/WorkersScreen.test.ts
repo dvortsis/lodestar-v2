@@ -85,7 +85,7 @@ describe('Workers screen: the list', () => {
 		expect(screen.queryByTestId('workers-table')).toBeNull();
 	});
 
-	it('says workers are off and how to turn them on, with no Add button', async () => {
+	it('says workers come with a later version, with no Add button', async () => {
 		setup(list([], { allowed: false }));
 		const off = await screen.findByTestId('workers-off');
 		expect(text(off)).toContain('Workers come with Lodestar 1.0.');

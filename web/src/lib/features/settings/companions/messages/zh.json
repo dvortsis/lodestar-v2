@@ -4,7 +4,7 @@
 	"settings_companions_purpose": "下载并管理 Lodestar 可在旁边运行的辅助程序：qBittorrent、Prowlarr 和 FlareSolverr。",
 	"settings_companions_heading": "配套组件",
 	"settings_companions_intro": "配套组件是 Lodestar 可以为你下载、启动和停止的独立程序。在你确认之前不会下载任何内容。",
-	"settings_companions_off": "此 Lodestar 已关闭配套组件。",
+	"settings_companions_off": "配套组件将随 Lodestar 1.0 推出。",
 	"settings_companions_load_failed": "无法加载配套组件列表。",
 	"settings_companions_stale": "无法刷新列表。显示的是服务器最近一次返回的内容。",
 	"settings_companions_retry": "重试",

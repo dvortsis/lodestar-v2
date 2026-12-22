@@ -685,6 +685,22 @@ class InterruptionTests(Base):
         self.assertIsNone(result["baseline_started"])
         self.assertEqual((result["opened_by"], result["waiting_for"]), (None, "first_sample"))
 
+    def test_a_wait_that_ends_without_a_sample_never_opens(self):
+        """One scrape can catch 0.6.0's second of suppression: that alone opens nothing."""
+        result, first = self.opening(lambda t: "first_start", suppression_until=90, stop_at=600)
+        self.assertIsNone(first)
+        self.assertEqual((result["opened_by"], result["waiting_for"]), (None, "first_sample"))
+
+    def test_the_opening_rule(self):
+        rule = collect.cr0_opening
+        self.assertEqual(rule(0, "off", 5, True), (None, "restart_check"))
+        self.assertEqual(rule(0, "first_start", 0, True), (None, "first_sample"))
+        self.assertEqual(rule(9, "first_start", 5, True), (None, "suppression"))
+        # A build that exports neither opens only by a wait it was seen to finish.
+        self.assertEqual(rule(0, None, None, True), ("suppression_ended", None))
+        self.assertEqual(rule(0, None, 5, False), (None, "restart_check"))
+        self.assertEqual(rule(0, "first_start", None, False), (None, "first_sample"))
+
     def test_a_restart_check_that_never_reports_never_opens(self):
         result, first = self.opening(lambda t: "off", lambda t: 5, stop_at=600)
         self.assertIsNone(first)
