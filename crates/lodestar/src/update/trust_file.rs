@@ -48,6 +48,12 @@ impl Loaded {
     pub fn damaged(&self) -> bool {
         matches!(self, Loaded::Damaged(_))
     }
+
+    /// Whether a manifest for `channel` was accepted before. The mark's
+    /// digest says so, not its time: a key rotation sets a time alone.
+    pub fn accepted(&self, channel: lodestar_update::Channel) -> bool {
+        self.state().marks(channel).hwm_sha256.is_some()
+    }
 }
 
 /// Reads `<dir>/trust.json`, raised to the floor (§12.2): the embedded
@@ -176,6 +182,24 @@ mod tests {
         let t = TestTrust::default();
         let e = t.embedded(vec![]);
         (t, e)
+    }
+
+    /// The mark's digest says a manifest was accepted; a time alone, as a
+    /// key rotation leaves, doesn't.
+    #[test]
+    fn a_mark_with_a_digest_is_an_accepted_manifest() {
+        let mut state = TrustState::default();
+        let accepted = |s: &TrustState, c| Loaded::Found(s.clone()).accepted(c);
+        assert!(!accepted(&state, Channel::Stable));
+        state.channels.entry(Channel::Stable).or_default().hwm_ts = 100;
+        assert!(!accepted(&state, Channel::Stable));
+        state
+            .channels
+            .entry(Channel::Stable)
+            .or_default()
+            .hwm_sha256 = Some(Sha256::of(b"m"));
+        assert!(accepted(&state, Channel::Stable));
+        assert!(!accepted(&state, Channel::Beta));
     }
 
     #[test]
