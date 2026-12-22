@@ -737,14 +737,16 @@ To restore on Unraid:
     rm -f /mnt/cache/appdata/lodestar/lodestar.db-wal /mnt/cache/appdata/lodestar/lodestar.db-shm
     ```
 
-3. Copy the files from the backup. Replace `<share>` and `<backup-folder>` as before. Add `config.toml` to the list only if the backup has one:
+3. Copy the files from the backup, then give them to Lodestar's user. Lodestar can't open files that belong to someone else, and won't start. Replace `<share>` and `<backup-folder>` as before. If you changed **PUID** and **PGID**, use your numbers in place of `99:100`:
 
     ```bash
     cd /mnt/user/<share>/<backup-folder>
-    cp -a lodestar.db seal.key auth.json /mnt/cache/appdata/lodestar/
+    cp lodestar.db seal.key auth.json /mnt/cache/appdata/lodestar/
+    cd /mnt/cache/appdata/lodestar
+    chown 99:100 lodestar.db seal.key auth.json
     ```
 
-   The `-a` keeps the files' owner and permissions. If the backup came from another server, also run `chown 99:100 /mnt/cache/appdata/lodestar/lodestar.db /mnt/cache/appdata/lodestar/seal.key /mnt/cache/appdata/lodestar/auth.json`. If you changed **PUID** and **PGID**, use your numbers in place of `99:100`.
+   Add `config.toml` to the `cp` and `chown` lines only if the backup has one.
 4. Mark the search index for rebuild. The old index doesn't match the restored database and would show the wrong torrents. In the same terminal, run:
 
     ```bash
@@ -760,7 +762,7 @@ To restore on Unraid:
    **Result:** Lodestar rebuilds the search index from the database. Results fill in while it runs.
 6. Sign out the other sessions and replace your API keys. A restored `auth.json` brings back the sessions and keys that existed when the backup was taken, including any you revoked since. Open the web UI, go to **Settings**, then **Security**, and select **Sign out other sessions…**. Revoke every API key listed there, including any you had revoked before, because the restore brings those back live. Then create new keys and paste them into the apps that use them. Changing the admin password on the same page also signs out every other browser.
 
-You can also copy the whole data folder while Lodestar is stopped. That copy includes a matching index, so step 4 doesn't apply when you restore it.
+You can also copy the whole data folder while Lodestar is stopped. That copy includes a matching index, so step 4 doesn't apply when you restore it. After you put it back, give everything in it to Lodestar's user: `chown -R 99:100 /mnt/cache/appdata/lodestar`.
 
 ### Write backups straight to another disk or share
 
@@ -868,7 +870,7 @@ To restore, with the backup folder in the current folder:
     docker run --rm -v lodestar_lodestar-data:/data busybox:1.36 chown 65532:65532 /data/lodestar.db /data/seal.key /data/auth.json
     ```
 
-   **Result:** Both commands print nothing. Add `/backup/config.toml` to the first command only if the backup has one.
+   **Result:** Both commands print nothing. If the backup has a `config.toml`, add `/backup/config.toml` to the first command, before `/data/`, and `/data/config.toml` to the end of the second.
 4. Mark the search index for rebuild:
 
     ```bash
