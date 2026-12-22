@@ -17,12 +17,13 @@ use tantivy::schema::{Field, IndexRecordOption};
 
 use crate::files::{IdSet, IdsQuery};
 use crate::filter::{CheckQuery, FastRange};
+use crate::keep_score::KeepScore;
 use crate::prefix::PrefixQuery;
 use crate::query::{
     DateField, MAX_PHRASE_POSITIONS, MAX_QUERY_PHRASE_POSITIONS, Network, Node, NumField, ShareBy,
     TagKey, TextField, Verified, When,
 };
-use crate::regex_verify::{Kept, ScopeItem};
+use crate::regex_verify::{Kept, ScopeItem, holds_regex};
 use crate::schema::{Fields, NAME_BOOST, PATH_BOOST, STEM_SCORE, TITLE_BOOST, share_field};
 use crate::seek_guard::SeekGuard;
 use crate::tokenizer::{self, Tok, TokKind};
@@ -696,12 +697,45 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
 fn conjunction(clauses: Vec<(Occur, Q)>) -> Q {
     let mut clauses = pair_regexes(clauses);
     if clauses.iter().all(|(o, _)| *o == Occur::MustNot) {
-        clauses.push((Occur::Must, Box::new(AllQuery)));
+        clauses.push((Occur::Must, everything_but(&clauses)));
     }
     if let [(Occur::Must, _)] = clauses.as_slice() {
         return clauses.pop().expect("one").1;
     }
     Box::new(BooleanQuery::new(clauses))
+}
+
+/// Everything, for `excluded` to be left out of. When one holds a `/…/`
+/// clause it keeps its score of 1 ([`KeepScore`], X-regex-tie-order):
+/// Tantivy drops an exclusion that matches nothing in a segment, and
+/// everything left bare then adds nothing, so the score would tell
+/// whether the clause had verified a match there.
+fn everything_but(excluded: &[(Occur, Q)]) -> Q {
+    if excluded.iter().any(|(_, q)| holds_regex(q.as_ref())) {
+        Box::new(KeepScore::new(Box::new(AllQuery)))
+    } else {
+        Box::new(AllQuery)
+    }
+}
+
+/// A `|`'s alternatives. Beside one that holds a `/…/` clause, each of the
+/// others keeps its score where it matches everything ([`KeepScore`],
+/// X-regex-tie-order): left bare, it would make the whole `|` a clause
+/// that adds nothing wherever the `/…/` clause verified no match.
+fn alternatives(clauses: Vec<(Occur, Q)>) -> Vec<(Occur, Q)> {
+    if !clauses.iter().any(|(_, q)| holds_regex(q.as_ref())) {
+        return clauses;
+    }
+    clauses
+        .into_iter()
+        .map(|(o, q)| {
+            if holds_regex(q.as_ref()) {
+                (o, q)
+            } else {
+                (o, Box::new(KeepScore::new(q)) as Q)
+            }
+        })
+        .collect()
 }
 
 /// Nests a conjunction's required clauses so that no `/…/` clause decides
@@ -738,7 +772,7 @@ fn pair_regexes(clauses: Vec<(Occur, Q)>) -> Vec<(Occur, Q)> {
 /// Whether a clause is a required one that holds a `/…/` clause
 /// ([`pair_regexes`]).
 fn pairs(occur: Occur, q: &Q) -> bool {
-    occur == Occur::Must && crate::regex_verify::holds_regex(q.as_ref())
+    occur == Occur::Must && holds_regex(q.as_ref())
 }
 
 /// An unfielded word: required on `text` (or by its stem in the title),
@@ -1221,14 +1255,11 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             if clauses.is_empty() {
                 return None;
             }
-            Box::new(BooleanQuery::new(clauses))
+            Box::new(BooleanQuery::new(alternatives(clauses)))
         }
         Node::Not { of } => {
             let q = compile_in(of, &f.exact(), now, scope)?;
-            Box::new(BooleanQuery::new(vec![
-                (Occur::Must, Box::new(AllQuery) as Q),
-                (Occur::MustNot, q),
-            ]))
+            conjunction(vec![(Occur::MustNot, q)])
         }
         // Nested (under `|` or `-`): the boost stays inline.
         Node::Word {
