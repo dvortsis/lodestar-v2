@@ -23,15 +23,20 @@ MAIN_PUSH = "(github.event_name == 'push' && github.ref == 'refs/heads/main')"
 MAIN_RUN = MAIN_PUSH + " && format('main-{0}', github.run_id)"
 # The heavy jobs' group key: shared by main pushes only; any other event (the nightly
 # and a dispatch on main included) gets a group of its own.
-HEAVY_SCOPE = "${{ " + MAIN_PUSH + " && 'main' || github.run_id }}"
-HEAVY = {
-    "lint", "test", "fuzz", "importer", "search-latency", "relevance", "filter-budget",
-    "log-bench", "mmap-retention", "windows-gc-stress", "soak-collector-windows",
-}
-# Drift and other checks that run on every merge: never in a shared group.
+# One that won't run stays out of the shared group, so it can't replace a waiting one.
+HEAVY_SCOPE = "${{ " + MAIN_PUSH + " && needs.changes.outputs.heavy != 'false' && 'main' || github.run_id }}"
+# When a heavy job runs: on a push to main unless `changes` said "false" (so also when
+# it failed or said nothing); on any other event, as its own output says.
+HEAVY_IF = re.compile(
+    r"^    if: " + re.escape("${{ github.event_name == 'push' && !cancelled() && needs.changes.outputs.heavy != 'false' "
+                             "|| github.event_name != 'push' && success() && ")
+    + r"needs\.changes\.outputs\.(\w+) (== 'true'|!= '\[\]') \}\}$", re.M)
+# The one list is ci-ok's HEAVY in ci.yml; the tests below hold the jobs to it.
+HEAVY = set(re.search(r"^          HEAVY: (.*)$", (WORKFLOWS / "ci.yml").read_text(), re.M).group(1).split())
+# Drift and other checks, and the fuzz job (never on a push): never in a shared group.
 ALWAYS = {
     "changes", "openapi", "size-budget", "soak-tools", "unraid-templates", "companion-pins",
-    "advisories", "infra", "update-manifest", "rust-docs", "windows-service-smoke", "ci-ok",
+    "advisories", "infra", "update-manifest", "rust-docs", "windows-service-smoke", "ci-ok", "fuzz",
 }
 
 
@@ -101,6 +106,18 @@ def job_concurrency(lines):
     return None
 
 
+def evaluate(expression, heavy, failed):
+    """A GitHub expression of `&&`, `||`, `==` and `!=`, on a push to main (both languages
+    give the deciding operand, and `and` binds before `or`)."""
+    values = {"needs.changes.outputs.heavy": heavy, "github.event_name": "push",
+              "github.ref": "refs/heads/main", "github.run_id": "run"}
+    text = re.sub(r"needs\.changes\.outputs\.(?!heavy)\w+", "''", expression)
+    for name, value in values.items():
+        text = text.replace(name, repr(value))
+    text = text.replace("!cancelled()", "True").replace("success()", str(not failed))
+    return eval(text.replace("&&", "and").replace("||", "or"), {"__builtins__": {}})
+
+
 class MainPushTest(unittest.TestCase):
     def test_each_main_push_gets_its_own_run(self):
         for name in ("ci.yml", "web.yml"):
@@ -124,6 +141,46 @@ class MainPushTest(unittest.TestCase):
                 self.assertTrue(group.startswith("${{ github.workflow }}-heavy-" + job), group)
                 self.assertTrue(group.endswith("-" + HEAVY_SCOPE), group)
 
+    def test_a_heavy_job_that_wont_run_never_joins_the_shared_group(self):
+        # Its group and its `if:` ask the same question of `changes`.
+        all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
+        for job in sorted(HEAVY):
+            with self.subTest(job=job):
+                self.assertIn("needs.changes.outputs.heavy != 'false' && 'main'", job_concurrency(all_jobs[job])[0])
+                self.assertRegex("\n".join(all_jobs[job]), HEAVY_IF)
+                self.assertIn("    needs: changes", all_jobs[job])
+        self.assertIn("      heavy: ${{ steps.c.outputs.heavy }}", all_jobs["changes"])
+
+    def test_heavy_jobs_run_and_join_the_group_when_changes_fails_or_gives_no_answer(self):
+        # GitHub's `!cancelled()` holds after a failed need, and a missing output is ''.
+        # Both expressions, worked out for a push to main.
+        for job, lines in jobs((WORKFLOWS / "ci.yml").read_text()).items():
+            if job not in HEAVY:
+                continue
+            when = HEAVY_IF.search("\n".join(lines)).group(0).split("${{ ")[1].removesuffix(" }}")
+            group = job_concurrency(lines)[0].rsplit("${{ ", 1)[1].removesuffix(" }}")
+            for heavy, failed, runs in (("", True, True), ("", False, True), ("true", False, True), ("false", False, False)):
+                with self.subTest(job=job, heavy=heavy, failed=failed):
+                    self.assertEqual(bool(evaluate(when, heavy, failed)), runs)
+                    self.assertEqual(evaluate(group, heavy, failed), "main" if runs else "run")
+
+    def test_the_heavy_list_is_every_job_with_a_shared_group(self):
+        # A new heavy job without its name in HEAVY fails here.
+        shared = {j for j, lines in jobs((WORKFLOWS / "ci.yml").read_text()).items() if job_concurrency(lines)}
+        self.assertEqual(shared, HEAVY)
+
+    def test_heavy_is_decided_by_every_output_that_selects_a_heavy_job(self):
+        source = (WORKFLOWS.parent / "scripts/ci_changes.py").read_text()
+        decided = set(re.findall(r'"(\w+)"', re.search(r"^HEAVY_OUTPUTS = \((.*?)\)", source, re.M | re.S).group(1)))
+        all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
+        used = {HEAVY_IF.search("\n".join(all_jobs[j])).group(1) for j in HEAVY}
+        # test_os is set exactly when rust is (ci_changes.select).
+        self.assertEqual(used - {"test_os"}, decided)
+
+    def test_the_60_s_fuzz_job_never_runs_on_a_push(self):
+        fuzz = "\n".join(jobs((WORKFLOWS / "ci.yml").read_text())["fuzz"])
+        self.assertIn("    if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule' && github.event_name != 'push'\n", fuzz)
+
     def test_every_other_job_runs_on_every_merge(self):
         all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
         self.assertTrue(ALWAYS <= set(all_jobs), ALWAYS - set(all_jobs))
@@ -133,7 +190,7 @@ class MainPushTest(unittest.TestCase):
 
     def test_each_matrix_leg_has_a_group_of_its_own(self):
         all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
-        for job, keys in (("test", ("matrix.os", "matrix.shard")), ("fuzz", ("matrix.shard",))):
+        for job, keys in (("test", ("matrix.os", "matrix.shard")),):
             group, _ = job_concurrency(all_jobs[job])
             for key in keys:
                 with self.subTest(job=job, key=key):
@@ -194,8 +251,8 @@ class CiOkTest(unittest.TestCase):
         heavy = next(line for line in step if line.strip().startswith("HEAVY:"))
         self.assertEqual(set(heavy.split(":", 1)[1].split()), HEAVY)
         code = script(step)
-        names = {"changes": "changes", "openapi": "openapi.json drift", "test": "test (macos-latest, lib)",
-                 "fuzz": "fuzz (shard 1)", "windows-service-smoke": "windows service smoke (X-win-service-smoke)"}
+        names = {"changes": "changes", "openapi": "openapi.json drift", "test": "test (windows-latest, lib)",
+                 "lint": "fmt + clippy", "windows-service-smoke": "windows service smoke (X-win-service-smoke)"}
 
         def run(needs, newest=12, started=False, jobs=None):
             """The check, with each need's one job ended as the need says."""
@@ -204,15 +261,15 @@ class CiOkTest(unittest.TestCase):
             return test_ci_ok.run_check(code, needs, jobs, newest=newest)
 
         ok = {"changes": "success", "openapi": "success"}
-        self.assertEqual(run({**ok, "test": "skipped"})[0], 0)
         self.assertNotEqual(run({**ok, "test": "failure"})[0], 0)
         # A heavy job a newer merge replaced while pending passes, and the queries
         # ask for this workflow's newest main push run and this run's jobs.
-        code_, out, calls = run({**ok, "test": "cancelled", "fuzz": "cancelled"})
+        code_, out, calls = run({**ok, "test": "cancelled", "lint": "cancelled"})
         self.assertEqual(code_, 0, out)
         self.assertEqual(calls, [
             "api repos/o/r/actions/runs/99/jobs?per_page=100&page=1",
-            "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1",
+            "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20",
+            "api repos/o/r/actions/runs/1012/jobs?per_page=100&page=1",
         ])
         # An older run's job replaced this run's: it fails with the message the
         # runner's sweep re-runs on.

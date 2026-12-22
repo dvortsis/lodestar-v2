@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -524,6 +525,53 @@ class WindowsSmoke(unittest.TestCase):
             self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"}, event=event)["windows_smoke"], "true", event)
 
 
+class HeavyOnMain(unittest.TestCase):
+    """`heavy`: a push to main skips the heavy jobs only if no file it changed selects one (X-ci-trim)."""
+
+    def heavy(self, files, event="push", **kw):
+        return EndToEnd.run_pr(self, files, event=event, **kw)["heavy"]
+
+    def test_a_push_that_touches_nothing_they_test_skips_them(self):
+        for f in ("docs/x.md", "web/src/app.css", "runner/slices.yaml", "docs/user/x.md", ".github/workflows/web.yml"):
+            with self.subTest(f):
+                self.assertEqual(self.heavy({f: "x"}), "false")
+
+    def test_any_file_that_selects_a_heavy_job_on_a_pull_request_runs_them_all(self):
+        for f in ("crates/store/src/x.rs", "Cargo.lock", ".github/workflows/ci.yml",
+                  ".github/scripts/ci_changes.py", ".github/scripts/test_shards.py", "docs/metrics.md",
+                  "docs/soak/tools/x.py", "web/src/lib/api/openapi.json"):
+            with self.subTest(f):
+                self.assertEqual(self.heavy({f: "x", "docs/x.md": "x"}), "true")
+
+        # Outside a crate, these are only in the real tree.
+        for f in ("bench/x", "fuzz/x"):
+            self.assertEqual(ci_changes.select([f])["rust"], "true")
+
+    def test_each_output_that_selects_a_heavy_job_is_enough_alone(self):
+        for key in ci_changes.HEAVY_OUTPUTS:
+            only = {k: str(k == key).lower() for k in ci_changes.HEAVY_OUTPUTS}
+            printed = []
+            with (unittest.mock.patch.object(ci_changes, "push_changes", return_value=[]),
+                  unittest.mock.patch.object(ci_changes, "select", return_value=only),
+                  unittest.mock.patch.object(ci_changes, "emit", printed.append),
+                  unittest.mock.patch.object(sys, "argv", ["ci_changes.py", "push", "a", "b"])):
+                ci_changes.main()
+            self.assertEqual(printed[0]["heavy"], "true", key)
+
+    def test_a_push_it_cant_tell_runs_them(self):
+        for base in ("0" * 40, "1" * 40):
+            self.assertEqual(self.heavy({"docs/x.md": "x"}, base=base), "true")
+
+    def test_every_other_event_says_true(self):
+        for event in ("schedule", "workflow_dispatch", "pull_request"):
+            self.assertEqual(self.heavy({"docs/x.md": "x"}, event=event), "true", event)
+
+    def test_the_drift_jobs_still_run(self):
+        kv = EndToEnd.run_pr(self, {"docs/x.md": "x"}, event="push")
+        for key in ("rust", "bench", "infra", "advisories", "companion_pins", "update_manifest", "unraid", "soak_tools"):
+            self.assertEqual(kv[key], "true", key)
+
+
 class FuzzShards(unittest.TestCase):
     """The fuzz job's matrix (X-ci-fuzz-pack): at most FUZZ_SHARDS jobs, every target in exactly one."""
 
@@ -596,7 +644,7 @@ class FuzzJob(unittest.TestCase):
         body = self.job("fuzz")
         for line in ("    name: fuzz (shard ${{ matrix.shard }})\n",
                      # fuzz-nightly.yml is the scheduled run (TEST-04).
-                     "    if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule'\n",
+                     "    if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule' && github.event_name != 'push'\n",
                      "    timeout-minutes: 60\n",
                      "      fail-fast: false\n",
                      "        include: ${{ fromJSON(needs.changes.outputs.fuzz_shards) }}\n",
