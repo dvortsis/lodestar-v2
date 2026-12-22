@@ -98,8 +98,8 @@ The Surface column names the part of this review's surface a finding is in. S6-0
 |---|---|---|---|---|
 | S6-02 | blocking | fixed on main, held | cluster | held until a release with the fix (§5) |
 | S6-03 | blocking | fixed on main, held | cluster | held until a release with the fix (§5) |
-| S6-10 | blocking | held | cluster | held until a release with the fix (§5) |
-| S6-11 | blocking | held | cluster | held until a release with the fix (§5) |
+| S6-10 | blocking | fixed on main, held | cluster | held until a release with the fix (§5) |
+| S6-11 | blocking | fixed on main, held | cluster | held until a release with the fix (§5) |
 | S6-01 | important | held | cluster | held until a release with the fix (§5) |
 | S6-04 | important | held | companions | held until a release with the fix (§5) |
 | S6-05 | important | held | companions | held until a release with the fix (§5) |
@@ -107,19 +107,19 @@ The Surface column names the part of this review's surface a finding is in. S6-0
 | S6-07 | important | held | companions | held until a release with the fix (§5) |
 | S6-08 | important | fixed on main, held | cluster | held until a release with the fix (§5) |
 | S6-09 | important | held | cluster | held until a release with the fix (§5) |
-| S6-12 | important | held | cluster | held until a release with the fix (§5) |
-| S6-13 | important | held | cluster | held until a release with the fix (§5) |
-| S6-14 | important | held | cluster | held until a release with the fix (§5) |
-| S6-15 | important | held | worker mode | held until a release with the fix (§5) |
-| S6-16 | important | held | companions | held until a release with the fix (§5) |
-| S6-17 | important | held | companions | held until a release with the fix (§5) |
-| S6-18 | important | held | companions | held until a release with the fix (§5) |
-| S6-24 | important | held | companions | held until a release with the fix (§5) |
+| S6-12 | important | fixed on main, held | cluster | held until a release with the fix (§5) |
+| S6-13 | important | fixed on main, held | cluster | held until a release with the fix (§5) |
+| S6-14 | important | fixed on main, held | cluster | held until a release with the fix (§5) |
+| S6-15 | important | fixed on main, held | worker mode | held until a release with the fix (§5) |
+| S6-16 | important | fixed on main, held | companions | held until a release with the fix (§5) |
+| S6-17 | important | fixed on main, held | companions | held until a release with the fix (§5) |
+| S6-18 | important | fixed on main, held | companions | held until a release with the fix (§5) |
+| S6-24 | important | fixed on main, held | companions | held until a release with the fix (§5) |
 | S6-19 | polish | backlog | worker mode | **Some files in the worker's data folder follow the umask and symlinks.** `<data>/cluster` is made with `create_dir_all` (the default mode). `coordinator.tmp` is written with `fs::File::create`, which follows a link and truncates (`crates/lodestar/src/worker/mod.rs`), and `worker.lock` is opened with `create(true)`. The DHT state is written with `File::create` plus a rename (`crates/dht/src/state.rs`), so with a loose umask other local users can read `dht-state.bin` (the routing table's node addresses). Each case needs a data folder another user can write to or read. The spool, the credentials file and `secrets.key` are already created private and without following links. **Fix:** create `cluster/` at 0700, as `create_private_dir` does, and open the temp, lock and DHT state files with `create_new` (or `O_NOFOLLOW`) at 0600. |
 | S6-20 | polish | backlog | cluster, purge | **Purge leaves a worker's counter contributions in the fleet totals.** `purge_worker_rollups` (`crates/store/src/workers.rs`) deletes only the per-worker metrics (17 and 18). The fleet rows the same counters fed (rediscovered, dropped, scraped, DHT scrapes) and the grant-time "harvested" counts for that worker's keys stay. The code says so, and WK-13 lists only 17 and 18. **Fix:** since the per-worker rows mirror the fleet rows one to one, subtract them from the fleet rows during the purge, or say in the purge preview that fleet totals are kept. |
 | S6-21 | polish | backlog | cluster | **No test pins down that revocation evicts a worker's leases before its session ends.** `ClusterServer::outcome` relies on that order, as its doc comment explains, and `report` and `fetched` check the holder and the token. A later change to the revocation path could reorder the two without any test failing. **Fix:** assert, or test, that revoking a worker evicts its leases before its session ends. |
 | S6-22 | polish | backlog | cluster, worker mode | **The join token can linger in memory or in a future log line.** `JoinRequest` (`crates/cluster/src/proto.rs`) derives `Debug` with the token in clear; nothing formats it today. On the worker, `frame::encode` builds an intermediate postcard buffer holding the token and frees it without zeroing. **Fix:** a redacting `Debug` for `JoinRequest`, and a zeroizing buffer for the join frame. |
-| S6-23 | polish | held | cluster | held until a release with the fix (§5) |
+| S6-23 | polish | fixed on main, held | cluster | held until a release with the fix (§5) |
 
 ## 5. Cross-surface notes
 - **S6-20** touches the store (`crates/store/src/workers.rs`), M8-SEC-8's surface.

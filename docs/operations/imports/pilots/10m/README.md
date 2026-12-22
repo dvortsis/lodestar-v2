@@ -709,7 +709,8 @@ Under r61, a row over its line that is bound by disk speed goes to the runner as
   - the index readers.
 
   Cold phases drop the page cache before the restart; warm ones don't.
-- **Then the prelude:** login and the mix's first 50 queries, as R3 had.
+- **A refused cold-start search** is recorded (`cold.first_file_search_error`, `second_same_error`: status and code), and the run goes on.
+- **Then the prelude:** login and the mix's first 50 queries, as R3 had. An HTTP error in one of those queries doesn't end the run (one in the login does): it's recorded and the next query runs. The phase's `prelude` holds `queries`, `errors` (each with `index`, the query's place in the mix, `status` and `code`; never the query). `code` is the server's `error.code` from its own error shape, `other` for any other error body or an answer that isn't JSON, `no_answer` for a timeout or reset from a server still running (`status` null), or null when the body names no error. The phase's `prelude` also holds `by_code` (counts by code, or `http_<status>` when there's none) and `failed`. With more than 10 % of the queries in error, `failed` is true, the phase isn't measured (its entry holds only `failed: "prelude"`, `prelude` and `restart`), its rows read "unsettled", and the run goes on. After every phase has run and the report is written, such a run has `result` `"failed"` and `failed_phases`, and **exits non-zero**. A 401 or 403 (a broken login), a server that has exited, the time running out or a stop signal stops the run at once; `prelude_at_stop` holds what was recorded.
 - **Then a quiet check:** the server's own CPU over 5 s windows, until it's under 0.05 cores, waiting up to 10 minutes. That catches index merges left after the drain, and a restart's own clean-up. A phase that wasn't quiet in time is recorded as such and still runs, but the rule gives its rows "unsettled".
 
 **What each phase samples,** from `/proc` only, every second (`--interval`, never under 1 s; runner):
@@ -813,7 +814,10 @@ The defaults are R3's (`--limit 10000000`, `--pause-at 4000000`, `--load-secs 20
 **Expected:** exit 0, an empty `run.err`, and in `run.json`:
 - no `stopped` key, and `withheld` 0;
 - `import.read` 10,000,000, and `drain.stored` equal to `drain.searchable`;
-- each measured phase with `quiet.quiet` true;
+- each measured phase with `quiet.quiet` true, and `prelude.errors` empty (anything there is a finding);
+- `cold.first_file_search_error` and `cold.second_same_error` null, and `warmup.errors` 0 (anything else is a finding: neither ends the run or changes its exit code);
+- no `errors_<status>` key in any load phase: a phase's p95 covers only its successful queries, so with one there, its p95 can't be read as the row's figure;
+- **no phase has `failed`,** and there's no `result` or `failed_phases` key;
 - a `classification` with a verdict for each of `keyword_1`, `keyword_4` and `file_4`.
 
 **Step 5.** R3's checker again, into `$R/check-after.json`, and the comparison.
@@ -828,6 +832,7 @@ Started / paused / resumed (UTC):     …Z / …Z / …Z
 Run (UTC):                            …Z to …Z
 Sheet commit / binary:                <40 hex> / reused c0e13a60 | rebuilt <sha> (no: <check>)
 Checker before / after:               pass / pass; torrents <n> / <n>; samples same|CHANGED
+Prelude errors, by code:              <none|phase: code n>; phases failed: <none|the names>
 Run:                                  exit <n>; withheld <n>; stopped: <none|the stopped line>
   read / write / drain:               <n> / <s> / <s>
   classification:                     keyword_1 <disk|cpu|unsettled>; keyword_4 <…>; file_4 <…>
@@ -1010,7 +1015,7 @@ R3's and R3b's watch items stand, with two changes:
 
 - **`pilot10m.py`:** the driver. It imports `../1m/pilot.py` (and through it `../smoke/smoke.py`) and `../1m/overlap.py`, and reuses their safety and measuring parts unchanged. It sets the 10M limits and floors on the 1M module, and adds its own step sequence, the RSS split, the idle points, the names sample, the removal snapshot and its checks, and the file-list mix. Its `--as-user` reads run through this file.
 - **`diag10m.py`:** R3b's driver ("R3b: the diagnostics run"). It imports `pilot10m.py` and adds the cold, warm-up, warm and nice phases, the `/proc` sampling and the decision rule (`classify`).
-- **`test_diag10m.py`:** its tests: the `/proc` readers (a process name with spaces and parentheses included), a phase's cost in cores, shares and faults, the sampler (its 1 s floor, a sample each interval with a fake clock, and the short tail left out), the nice variant (inherited by the client's threads, and the driver's own put back after a stop), each verdict of the rule at its edges with the cold-read condition, `main()`'s sequence with every heavy step faked (nothing skipped runs, and the phases come cold, warm-up, warm, then nice), the arguments and the limits. Run them with `python3 -m unittest test_diag10m`.
+- **`test_diag10m.py`:** its tests: the `/proc` readers (a process name with spaces and parentheses included), a phase's cost in cores, shares and faults, the sampler (its 1 s floor, a sample each interval with a fake clock, and the short tail left out), the nice variant (inherited by the client's threads, and the driver's own put back after a stop), each verdict of the rule at its edges with the cold-read condition, the prelude (a 503 counted and passed over, the 10 % line, codes and the scrub, a failed phase), the stops at the run's end (in a prelude, a server's stop, the quiet wait and the warm-up), a refused cold search, `main()`'s sequence with every heavy step faked (nothing skipped runs, and the phases come cold, warm-up, warm, then nice), the arguments and the limits. Run them with `python3 -m unittest test_diag10m`.
 - **`test_pilot10m.py`:** the tests. They cover:
   - the 10M limits and floors as the 1M functions see them, and `--until` still capping each step;
   - `main()`'s wiring up to the 1M preflight: `--until` already past, the 150 GiB preflight as root, and `--min-free-gib` reaching the 1M module's check;

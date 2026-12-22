@@ -57,6 +57,8 @@ Each rule cites the owner message or messages it comes from. Where a decision wa
 
 The owner asked "Which model/ effort level is best for this build?" ([15], 20:03:25) and "Can you automatically select the appropriate model for the job?" ([16], 20:03:58). He then accepted the recommendations with "Your recommendations on everything." ([18], 20:05:30):
 
+*Since 2026-12-22, new slices use the newest version in each family (§2.122); the versions below are history.*
+
 1. **This main session runs Opus 5.5 at high effort for core work.** That covers M0–M2: torrent-data parsing, storage, the DHT crawler, the peer protocol, search and ranking. It also does all reviews.
 2. **Sonnet 5.5 helpers** do:
    - UI components and screens (M5);
@@ -329,6 +331,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **Recovery key:** an accepted risk. The offline, password-protected key isn't rotated; if it's lost or compromised, the remedy is a new build installed by hand. No rotation statement is designed.
     - **Merging stays with the runner.** Sessions don't merge their own PRs. Branch protection was later added by the owner's own decision, §2.22.
 22. **Only the runner merges; sessions drive their own PRs** (owner, 2026-10-23: "Yes, I approve this change"). The owner asked for less risk, better throughput and minimal handholding.
+    - *Loosened for Duet's builder from 2026-12-20 to 2026-12-22T01:49Z; only the runner merges again since then (§2.121).*
     - **Merging:** only the build runner merges, enables auto-merge or writes to `main`. A hook (`.claude/hooks/merge-guard.sh`) refuses those calls in every other session.
     - **Branch protection:** `main` requires a PR and the `ci-ok` check, with no bypass. `ci-ok` covers the correctness jobs, so §2.18 no longer waves a red `ci-ok` job through: the runner re-runs it once if it's a flake, or fixes `main` first if it's red there. The performance budgets, `web.yml`, `e2e.yml` and `release.yml` stay outside `ci-ok`, under §2.18.
     - **Registration:** every session that writes code on the repository is a runner slice or registered with the runner, including sessions the owner starts.
@@ -823,7 +826,9 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
       - 100/min stays the 1.0 crawl gate;
       - search, storage, memory and latency must beat bitmagnet at 1.0, measured side by side (a new 1.0 gate, G-v1-vs-bitmagnet, on the RC);
       - crawl-rate parity with bitmagnet is the 1.1 target.
+      - *Refined by §2.123 (2026-12-22): the worst hour, discovery to searchable, and memory and CPU per stored torrent at the crawl rate are published but don't gate 1.0. Memory under search load still does.*
     - **Every other recommendation** (21:42:45Z): "yes to all recommendations", for D1 to D12 of the plan, each as its Recommendation column says. The plan is build-plan r6. Its §4 crawler sequence is replaced by §2.86.
+      - *D5's condition is settled by §2.123 (2026-12-22): the 50M import doesn't gate 1.0.*
       - **D2 and D10:** `lodestar-host`, the VM on the owner's new Unraid server, is the experiment host of record for G-v06-crawler, G-v1-crawler and G-v1-soak-linux. It was resized to 8 vCPU (cores 4–7) and 32 GiB, as the owner's root agent reported. That report gave the CPU package as capped at 45 W until a new cooler is fitted; §2.84 records "no longer throttled at 45w".
       - **D3 and D4 change rules the owner set:** CR-SPEC's host design (parallel arms on separate VPN exits, swapped daily; mover runs and parity checks don't void a VM segment), and the politeness part of G-v1-audits (a bounded-load check for 1.0, the full audit in 1.1). The blanket yes approved both, and the owner then confirmed both explicitly in the runner session (2026-11-27T18:11Z): "I'm OK with changing those rules".
       - **D6, sessions:** four build sessions and two test sessions at once. This replaces §2.81's "as many additional sessions for testing as needed" (`limits.extra_shared` 2).
@@ -996,6 +1001,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **Unchanged:** §2.89's night hours, §2.99, §2.100 and the held-findings rule. §2.91's six slots stay the limit; four run.
 
 107. **The runner's recommendations on the audit's questions** (owner, 2026-12-12, about 07:00Z, in the runner session, answering owner queue items 66 to 71: "Go with your recommendations for all").
+     - *Item 66 is replaced by §2.123 (2026-12-22): the crawler's defaults are qualified before the cut, and the second round on the better arm is dropped. G-v1-crawler on the release candidate stands.*
      - **Item 66, the crawler gate:** the 1.0 cut no longer waits on round 1 (R-v1-cut drops G-v06-crawler). The crawler is re-measured on the release candidate (G-v1-crawler), which must still pass at G-v06-crawler's thresholds. If day 2 is invalid, day 2 is repeated once under CR-SPEC-R1's repeat rule. If neither arm reaches 100 a minute, a second round runs on the better arm while the cut proceeds; then the owner chooses between shipping 1.0 at the measured rate (100 a minute moves to 1.1) and holding 1.0. Cloud results stay provisional (§2.82), and lodestar-host stays the host of record (§2.85 D2).
      - **Item 67, v0.5.1 users** (the runner's summary that the owner answered put option (a) as "a cut from current main once the still-open blocking fixes merge"): a short public notice now, in `README.md` and chapter 2 of the guide, with no detail: v0.5.1 has unreleased security fixes, and its web page stays on the home network. Then one security release, cut from `main` once the still-open blocking fixes merge (R-sec-cut). This reverses §2.93's "no v0.5.2" for that one release; the next feature release is still 1.0. The version is chosen at the cut (§2.98). **Runner's reading:** for this one release, the owner's bar (every blocking held fix merged) refines §2.98's "no open held findings": important held fixes still open at the cut ship in 1.0. A release with more fixes than v0.5.1 is safer than none.
      - **Item 68, alerts:** 1.0 ships alert delivery only if X-notify-dispatch merges before the cut. Otherwise the alert channels and Start here's "Get alerts on your phone" step are hidden until 1.1.
@@ -1014,6 +1020,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **What stays, as the runner reads it:** §2.89's uplink point. The test VM shares the owner's internet connection, so the X-test-vm Aggressive screen still never runs during a measured window on the box (round 1's days, the drills). That rule comes from the shared uplink, not the night hours. Flagged to the owner under §2.19.
 
 110. **The runner session builds again, with four slots** (owner, 2026-12-13, about 16:25Z, in the runner session: "Continue as the orchestrator with up to 4 slots"; as the runner reads it, flagged to the owner under §2.19).
+     - *Six slots run since 2026-12-19 (§2.120).*
      - **The runner session is "the runner" for building** wherever §2.106 named the Duet builder: slot assignments, launches, step-0 rulings, reviews, merges of slice PRs, and runner-state's `pause` and `slots`. Slots 1 to 4 run; slots 5 and 6 stay paused.
      - **It keeps what §2.106 left with it:** round 1 on lodestar-host and the crawler run path, the X-test-vm inbox, the owner desk, the blocker sweep and the unsafe-code guard on `main`, its records PRs, and custody of held detail.
      - **Unchanged:** §2.99, §2.100, §2.109 and the held-findings rule. §2.91's six slots stay the limit; four run.
@@ -1080,6 +1087,40 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
        - if testerbox is ever suspected of compromise, the owner revokes the key in GitHub first;
        - to retire it, the owner stops and disables the service, deletes the key's folder, and revokes the key.
      - The loop pauses while testerbox does other heavy work, such as an import pilot. Steps and scripts: `docs/operations/bench-runner.md`, "Optional: automatic restarts". Runner records r61; owner queue item 52 becomes the rotation.
+
+120. **Six slots again** (owner, 2026-12-19, in the runner session: "Raise to six slots").
+     - **What changes:** all six build slots run, in place of §2.110's four. That is §2.91's limit, so `limits.phase_total` in `runner/slices.yaml` stays at 6.
+     - **Unchanged:** the rest of §2.110.
+
+121. **Duet merges its own build PRs and takes the six slots, then hands them back** (owner, 2026-12-20 to 2026-12-22, three decisions).
+     - **Merging** (2026-12-20T19:40Z, in the Duet coordinator's chat): "Switch to Duet merging". Duet's builder merged its own reviewed, green build PRs. The runner kept PRs with held detail, PRs with a red required check, and changes to `.claude/hooks/`, `.github/` or `runner/`. This loosened §2.22 while it held. Record: `docs/decisions/2026-12-20-X-duet-merges.md`.
+     - **Slots** (2026-12-20, through the Duet session): "As build slices finish, go ahead and take control of them here. Duet can run up to 6 sessions." Each slot went to Duet as the runner's slice in it finished.
+     - **Back to the runner** (2026-12-22, in the runner session): "Start transferring control of the 6 sessions back to agent runner from duet, as the existing slices wrap up". It was done at 2026-12-22T01:49Z, when Duet handed back the queue, all six slots and three open PRs (#1628, #1632 and #1633).
+     - **Duet's merge permission ended with the hand-back.** Only the runner merges again, as §2.22 says.
+
+122. **New slices use the newest model versions** (owner, 2026-12-22, in the runner session: "Automatically upgrade new slices to the most recent versions.").
+     - **What changes:** new slices, and the reviewers the runner starts, launch by family name (Opus, Sonnet or Haiku), never by a pinned version. Each gets the newest release in its family. The version numbers in §1.4 are history.
+     - **Unchanged:** which family does which work (§1.4, §1b.3 and `CLAUDE.md`).
+
+123. **The four plan questions from the 2026-12-22 audit** (owner, 2026-12-22, about 02:59Z, in the runner session, answering the runner's four questions, each with its recommendation: "Go with all four").
+     - **1. The crawler's 1.0 defaults:** plan on the faster settings, round 1's all-on set at Balanced. They are qualified for 24 h before the release is cut, on testerbox through the VPN, after the current run there (G-import-50M entry 3). The owner logs in to the VPN once.
+       - **What the owner was told:** the faster settings are off today, so 1.0 would ship far below 100 a minute.
+       - **What it changes:** §2.107 item 66 had the crawler first re-measured on the release candidate. Now the defaults are qualified first, and the cut waits for them. G-v1-crawler on the release candidate still stands.
+       - **A second DHT run on testerbox:** it comes beside the one recovery-rate run the owner allowed on 2026-12-19 (`docs/decisions/2026-12-19-X-import-recovery-sheet.md`).
+       - **Runner's reading:**
+         - G-cr-qual is the run, and CR-COMB makes the preset it qualifies the default.
+         - The run passes with a net mean of at least 100 a minute, no hour under 70, §2.115's two latency lines, and a memory slope whose upper bound is at most 2.0 MiB/h.
+         - If the mean is 85 to 100, Aggressive runs alone for 24 h. If both are under 85, the choice to ship or hold comes to the owner before the cut.
+         - testerbox is a physical machine, so round 1's CPU steal limit doesn't apply. CPU contention is recorded instead.
+     - **2. The 50M import doesn't gate 1.0.** Its full-size goals stay in 1.0.x. Problems users would notice are still fixed before the cut. This settles the condition in §2.85 D5 ("unless the host has spare time in weeks 2–4").
+     - **3. Prowlarr and Jackett are in 1.0.** X-consent-gate-lift-account, which lets them through, joins the cut's dependencies. The runner approved the notice wording on the owner's delegation (§2.69), on condition that the slice adds the dialog's password field.
+       - **Not covered: the torrent cache.** The runner's question called this "two small pieces of work" and named only Prowlarr and Jackett, but the second piece, X-consent-gate-lift-external, opens the torrent cache instead. The runner asked about it on its own, together with the source and identification add-ons that are built but not connected to the server.
+       - **The torrent cache and those add-ons wait for 1.1** (owner, 2026-12-22, about 03:20Z, in the runner session). The first answer was "Add some to 1.0". Asked which, the owner said: "I changed my mind. Let's save them for 1.1".
+         - **What it changes, as the runner reads it:** X-consent-gate-lift-external leaves 1.0's plan, and X-plugins-connect connects the add-ons in 1.1. The Sonarr and Radarr webhooks, already connected, and Prowlarr and Jackett stay in 1.0.
+         - **The runner's correction:** it had told the owner that AnimeTosho was one of the built add-ons. It isn't: the runner dropped that slice (SRC-10b) on 2026-11-04, under §2.33, because the site had stopped. The built ones are listed in X-plugins-connect's notes (`runner/slices.yaml`).
+     - **4. The bitmagnet comparison:** the three measures that depend on crawl speed are published but don't gate 1.0. The runner's question didn't name them. They are the worst hour, discovery to searchable, and memory and CPU per stored torrent at the crawl rate. This refines §2.85 D13 B.
+       - **Runner's reading:** search, storage, memory and latency must still beat bitmagnet, as §2.85 D13 B says. Memory gates on the run sheet's own figure, the resident peak under search load (`docs/soak/runsheets/vs-bitmagnet-runsheet.md` §1), which doesn't depend on crawl speed. G-v1-crawler still gates discovery to searchable on its own lines (§2.115).
+     - Runner records r63 and r64.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

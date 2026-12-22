@@ -69,20 +69,20 @@ The Surface column uses surface 8's parts (store, host, Windows host, packaging,
 
 | Id | Severity | Status | Surface | Summary |
 |---|---|---|---|---|
-| S8-28 | blocking | held | store | held until a release with the fix (§5) |
-| S8-29 | blocking | held | store | held until a release with the fix (§5) |
-| S8-30 | blocking | held | store | held until a release with the fix (§5) |
-| S8-31 | blocking | held | store | held until a release with the fix (§5) |
-| S8-32 | blocking | held | Windows host | held until a release with the fix (§5) |
-| S8-33 | important | held | store | held until a release with the fix (§5) |
-| S8-34 | important | held | host | held until a release with the fix (§5) |
-| S8-35 | important | held | host | held until a release with the fix (§5) |
-| S8-36 | important | held | host | held until a release with the fix (§5) |
-| S8-37 | important | held; open: the owner decides | store | held until a release with the fix (§5) |
-| S8-38 | important | held | store | held until a release with the fix (§5) |
-| S8-39 | important | held; open: the owner decides | content safety (M8-SEC-4) | held until a release with the fix (§5) |
-| S8-40 | important | held | packaging | held until a release with the fix (§5) |
-| S8-41 | important | held; open: the owner decides | packaging | held until a release with the fix (§5) |
+| S8-28 | blocking | fixed on main, held | store | held until a release with the fix (§5) |
+| S8-29 | blocking | fixed on main, held | store | held until a release with the fix (§5) |
+| S8-30 | blocking | fixed on main, held | store | held until a release with the fix (§5) |
+| S8-31 | blocking | fixed on main, held | store | held until a release with the fix (§5) |
+| S8-32 | blocking | fixed on main, held | Windows host | held until a release with the fix (§5) |
+| S8-33 | important | fixed on main, held | store | held until a release with the fix (§5) |
+| S8-34 | important | fixed on main, held | host | held until a release with the fix (§5) |
+| S8-35 | important | fixed on main, held | host | held until a release with the fix (§5) |
+| S8-36 | important | fixed on main, held | host | held until a release with the fix (§5) |
+| S8-37 | important | fixed on main, held | store | held until a release with the fix (§5) |
+| S8-38 | important | fixed on main, held | store | held until a release with the fix (§5) |
+| S8-39 | important | fixed on main, held | content safety (M8-SEC-4) | held until a release with the fix (§5) |
+| S8-40 | important | fixed on main, held | packaging | held until a release with the fix (§5) |
+| S8-41 | important | fixed on main, held | packaging | held until a release with the fix (§5) |
 | S8-42 | important | held | CI | held until a release with the fix (§5) |
 | S8-43 | polish | backlog | Windows host | **The temporary service log.** A standard user can create `C:\Windows\Temp\lodestar-service.log` first. The service refuses links and reparse points there, but accepts a regular file that anyone owns. That user can then read the refusal reasons appended to it (paths, SIDs, account names), or deny the service write access. The log holds no secret and no setup token. This row only adds the impact assessment: the fix is already specified as follow-up X-win-temp-log-owner (`docs/decisions/2026-11-07-X-win-refusal-ux.md`), which has no `runner/slices.yaml` entry yet. |
 | S8-44 | polish | backlog | Windows host | **ACL checks.** A reinstall over a data folder that's already private checks only the top-level owners (`packaging/windows/secure-datadir.ps1`). An explicit entry set further down survives the reinstall. Setting one needs a trusted account first. This is the open follow-up X-win-deep-check-reinstall. Separately, the service reads ACLs through `Get-Acl .Sddl` (`windows/acl.rs`), while `dacl-check.ps1` reads the raw descriptor. No exploitable difference was found, but one reader would be simpler. |

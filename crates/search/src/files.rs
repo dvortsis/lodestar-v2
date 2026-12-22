@@ -333,26 +333,49 @@ pub fn covered_buckets(tree: &FileTree) -> (Vec<u64>, Vec<String>) {
 
 /// The smallest sizes of the torrent's size codes, sorted and distinct:
 /// [`size_bucket`]'s floors (each power of two and one and a half times
-/// it, so a binary bound such as `size:>1GB` falls on one), and 5, 10,
-/// 20, 50, 100, 200 and 500 of each binary unit (B, KB, MB, GB, TB, PB,
-/// EB), so a decimal-looking bound such as `size:>100MB` (100 × 2^20)
-/// falls on one too (X-search-files-6). 1 and 2 of a unit are powers of
-/// two already.
+/// it, so a binary bound such as `size:>1GiB` falls on one); 5, 10, 20,
+/// 50, 100, 200 and 500 of each binary unit (B, KiB, MiB, GiB, TiB, PiB,
+/// EiB), so a decimal-looking binary bound such as `size:>100MiB` falls
+/// on one too (X-search-files-6); and 1, 2, 5, 10, 20, 50, 100, 200 and
+/// 500 of each power of 1,000 that fits in a `u64`, so a bound typed in
+/// decimal units (`size:>50MB` is 50,000,000 bytes, X-units-typed) falls
+/// on one as well (X-files-si-floors). 1 and 2 of a binary unit are
+/// powers of two already.
 fn code_floors() -> &'static [u64] {
-    static FLOORS: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
-    FLOORS.get_or_init(|| {
-        let mut f: Vec<u64> = (0..128).map(bucket_floor).collect();
-        for unit in (0..64).step_by(10) {
-            for m in [5u64, 10, 20, 50, 100, 200, 500] {
-                if let Some(v) = m.checked_mul(1 << unit) {
-                    f.push(v);
-                }
+    #[cfg(test)]
+    if si_floor_tests::GENERATION_2_FLOORS.get() {
+        static OLD: OnceLock<Vec<u64>> = OnceLock::new();
+        return OLD.get_or_init(|| floors(false));
+    }
+    static FLOORS: OnceLock<Vec<u64>> = OnceLock::new();
+    FLOORS.get_or_init(|| floors(true))
+}
+
+/// The multiples of each power of 1,000 that are code floors
+/// ([`code_floors`]): the 1-2-5 series, as a typed bound most often is.
+pub const SI_MULTIPLES: [u64; 9] = [1, 2, 5, 10, 20, 50, 100, 200, 500];
+
+/// [`code_floors`]' list; without `si`, as X-search-files-6 had it (the
+/// file-bucket generation 2 codes), which tests compare with.
+fn floors(si: bool) -> Vec<u64> {
+    let mut f: Vec<u64> = (0..128).map(bucket_floor).collect();
+    for unit in (0..64).step_by(10) {
+        for m in [5u64, 10, 20, 50, 100, 200, 500] {
+            if let Some(v) = m.checked_mul(1 << unit) {
+                f.push(v);
             }
         }
-        f.sort_unstable();
-        f.dedup();
-        f
-    })
+    }
+    if si {
+        let mut unit = Some(1u64);
+        while let Some(u) = unit {
+            f.extend(SI_MULTIPLES.iter().filter_map(|m| m.checked_mul(u)));
+            unit = u.checked_mul(1_000);
+        }
+    }
+    f.sort_unstable();
+    f.dedup();
+    f
 }
 
 /// The floor of each [`size_code`] pair, for tests that probe their
@@ -370,16 +393,20 @@ pub fn code_floor_count() -> usize {
 /// the index of the largest [`code_floors`] entry at or below its size,
 /// twice, plus one when it's above that floor. Splitting at each floor
 /// makes a range with a strict lower bound on a floor (`size:>1GiB`,
-/// `size:>100MB`) or an upper bound on one (`size:<=1GiB`) whole codes,
-/// where it would otherwise check every file of the edge code in the
-/// file index (X-search-files-5). Sizes exactly on a floor are rare, so
-/// the split costs almost no terms. Monotonic: a larger size never has
-/// a smaller code.
+/// `size:>50MB`) or an upper bound on one (`size:<=1GiB`, `size:<1GB`)
+/// whole codes, where it would otherwise check every file of the edge
+/// code in the file index (X-search-files-5). Sizes exactly on a floor
+/// are rare, so the split costs almost no terms. Monotonic: a larger
+/// size never has a smaller code.
 ///
 /// Changing it changes what `file_bucket` and `file_ext_bucket` hold:
 /// bump both in [`crate::population::GENERATIONS`].
 pub fn size_code(size: u64) -> u64 {
-    let floors = code_floors();
+    code_in(code_floors(), size)
+}
+
+/// [`size_code`] over `floors`.
+fn code_in(floors: &[u64], size: u64) -> u64 {
     // `floors[0]` is 0, so there is always one at or below.
     let i = floors.partition_point(|&f| f <= size) - 1;
     i as u64 * 2 + u64::from(size > floors[i])
@@ -387,8 +414,13 @@ pub fn size_code(size: u64) -> u64 {
 
 /// The sizes a [`size_code`] holds, as a closed range; `None` for the
 /// upper code of two adjacent floors, which holds none.
+#[cfg(test)]
 fn code_range(code: u64) -> Option<(u64, u64)> {
-    let floors = code_floors();
+    range_in(code_floors(), code)
+}
+
+/// [`code_range`] over `floors`.
+fn range_in(floors: &[u64], code: u64) -> Option<(u64, u64)> {
     let i = (code / 2) as usize;
     let floor = *floors.get(i)?;
     if code.is_multiple_of(2) {
@@ -410,12 +442,17 @@ pub fn ext_bucket_term(ext: &str, code: u64) -> String {
 /// most two, the first and last codes it touches, each within one code
 /// and not all of it).
 pub(crate) fn code_plan(lo: u64, hi: u64) -> (Vec<u64>, Vec<(u64, u64)>) {
+    plan_in(code_floors(), lo, hi)
+}
+
+/// [`code_plan`] over `floors`.
+fn plan_in(floors: &[u64], lo: u64, hi: u64) -> (Vec<u64>, Vec<(u64, u64)>) {
     let (mut codes, mut left) = (Vec::new(), Vec::new());
     if lo > hi {
         return (codes, left);
     }
-    for c in size_code(lo)..=size_code(hi) {
-        let Some((a, b)) = code_range(c) else {
+    for c in code_in(floors, lo)..=code_in(floors, hi) {
+        let Some((a, b)) = range_in(floors, c) else {
             continue;
         };
         if lo <= a && b <= hi {
@@ -5031,6 +5068,325 @@ mod negated_props {
                 bad_torrents_at(&searcher, &f, &neg, &FileSetCache::default(), &stopped, OPEN),
                 Err(crate::index::Error::Cancelled)
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod si_floor_tests {
+    use super::*;
+    use crate::query::{Units, parse_with};
+    use crate::{Availability, Generations, SearchIndex};
+    use proptest::prelude::*;
+
+    thread_local! {
+        /// While set, [`code_floors`] on this thread is X-search-files-6's
+        /// list, so an index written here holds the generation-2 codes an
+        /// index built before X-files-si-floors holds.
+        pub(super) static GENERATION_2_FLOORS: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// One torrent per size, `f{i}.flac` or `f{i}.mkv` in turn; ids from 1.
+    fn store_of(sizes: &[u64]) -> lodestar_store::Store {
+        use lodestar_bencode::{OwnedValue, to_vec};
+        let d = |e: Vec<(&str, OwnedValue)>| {
+            OwnedValue::Dict(
+                e.into_iter()
+                    .map(|(k, v)| (k.as_bytes().to_vec(), v))
+                    .collect(),
+            )
+        };
+        let b = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
+        let raws: Vec<Vec<u8>> = sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &size)| {
+                let ext = if i % 2 == 0 { "flac" } else { "mkv" };
+                let file = d(vec![
+                    ("length", OwnedValue::Int(size as i64)),
+                    ("path", OwnedValue::List(vec![b(&format!("f{i}.{ext}"))])),
+                ]);
+                to_vec(&d(vec![
+                    ("files", OwnedValue::List(vec![file])),
+                    ("name", b(&format!("torrent {i}"))),
+                    ("piece length", OwnedValue::Int(1 << 16)),
+                    ("pieces", OwnedValue::Bytes(vec![0; 20])),
+                ]))
+            })
+            .collect();
+        let infos: Vec<lodestar_metainfo::Info> = raws
+            .iter()
+            .map(|r| lodestar_metainfo::Info::parse(r).unwrap())
+            .collect();
+        let batch: Vec<lodestar_store::NewTorrent<'_>> = infos
+            .iter()
+            .zip(&raws)
+            .map(|(info, raw)| lodestar_store::NewTorrent {
+                info,
+                raw_info: Some(raw),
+                discovered_at: 1_700_000_000,
+                metadata_at: 1_700_000_001,
+                extra_flags: 0,
+                source: lodestar_store::SourceId::new(0).unwrap(),
+            })
+            .collect();
+        let mut store =
+            lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        store.insert(&batch).unwrap();
+        store
+    }
+
+    /// The torrent ids `q` finds, sorted.
+    fn found_ids(index: &SearchIndex, q: &Node) -> Vec<u64> {
+        let mut ids: Vec<u64> = index
+            .search(&index.query(q, 0), 10_000)
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Writes everything `store` holds into `index`, with the
+    /// generation-2 codes when `old`.
+    fn write_all(index: &SearchIndex, store: &mut lodestar_store::Store, old: bool) {
+        GENERATION_2_FLOORS.set(old);
+        let mut w = index.writer(30 << 20).unwrap();
+        while w.catch_up(store, 100_000).unwrap() > 0 {}
+        w.commit().unwrap();
+        GENERATION_2_FLOORS.set(false);
+    }
+
+    /// An index that really holds the generation-2 codes, opened by this
+    /// build: the old terms read with the new codes would give wrong
+    /// answers (an index made to record this build's generation over
+    /// them shows it), so until the walk has rewritten every torrent the
+    /// file index answers; after it, the rewritten terms do. Typed bounds
+    /// find a scan's torrents before, during and after.
+    #[test]
+    fn a_backfill_rewrites_real_generation_2_codes() {
+        let sizes: Vec<u64> = SI_MULTIPLES
+            .iter()
+            .flat_map(|m| [1_000, 1_000_000, 1_000_000_000, 1_000_000_000_000].map(|u| m * u))
+            .flat_map(|f| [f - 1, f, f + 1])
+            .collect();
+        let queries: Vec<(Node, Vec<u64>)> = ["KB", "MB", "GB"]
+            .iter()
+            .flat_map(|unit| {
+                SI_MULTIPLES.iter().flat_map(move |m| {
+                    [
+                        format!("file:(size:>{m}{unit})"),
+                        format!("file:(ext:flac size:<{m}{unit})"),
+                    ]
+                })
+            })
+            .map(|q| {
+                let node = parse_with(&q, Units::Typed).unwrap();
+                let Node::File { of } = &node else {
+                    panic!("{q}")
+                };
+                let b = crate::compile::bucket_clause(of).unwrap();
+                let want = sizes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, s)| (b.lo..=b.hi).contains(*s) && (b.exts.is_none() || i % 2 == 0))
+                    .map(|(i, _)| i as u64 + 1)
+                    .collect();
+                (node, want)
+            })
+            .collect();
+        let check = |index: &SearchIndex, when: &str| {
+            for (q, want) in &queries {
+                assert_eq!(&found_ids(index, q), want, "{when}: {q:?}");
+            }
+        };
+        let current = Generations::current();
+        let old = ["file_bucket", "file_ext_bucket"]
+            .iter()
+            .fold(current.clone(), |g, f| g.with(f, 2));
+
+        // The old codes under this build's generation: terms read wrongly.
+        let mut store = store_of(&sizes);
+        let stale = SearchIndex::in_memory().unwrap();
+        write_all(&stale, &mut store, true);
+        assert!(stale.bucket_terms_ready(None));
+        let wrong = queries
+            .iter()
+            .filter(|(q, want)| &found_ids(&stale, q) != want)
+            .count();
+        assert!(wrong > 0, "the old codes read as new ones answered right");
+
+        // An index built before this change, opened by this build.
+        let index = SearchIndex::in_memory()
+            .unwrap()
+            .with_generations(old)
+            .unwrap();
+        write_all(&index, &mut store, true);
+        let index = index.with_generations(current).unwrap();
+        assert!(!index.bucket_terms_ready(None));
+        check(&index, "before the walk");
+        let mut w = index.writer(30 << 20).unwrap();
+        w.catch_up(&mut store, sizes.len() / 3).unwrap();
+        w.commit().unwrap();
+        assert!(matches!(
+            index.availability("file_bucket"),
+            Availability::Backfilling { .. }
+        ));
+        check(&index, "mid-walk");
+        while w.catch_up(&mut store, 100_000).unwrap() > 0 {}
+        w.commit().unwrap();
+        assert!(index.bucket_terms_ready(None));
+        check(&index, "after the walk");
+        let cancel = crate::CancelToken::new();
+        let key = index
+            .compile_at(&queries[0].0, 0, 0, false, &cancel, None)
+            .unwrap()
+            .key;
+        assert!(
+            key.contains("@buckets"),
+            "the rewritten terms answer: {key}"
+        );
+    }
+
+    /// The inner clause of a typed `file:(…)` query.
+    fn inner(q: &str) -> Node {
+        match parse_with(q, Units::Typed).unwrap() {
+            Node::File { of } => *of,
+            n => panic!("{q}: {n:?}"),
+        }
+    }
+
+    /// Every bound typed in decimal units on the 1-2-5 series (`>`, `>=`,
+    /// `<`, `<=`, a span), bare or beside an extension, is whole codes:
+    /// no edge is left for the file index (X-files-si-floors). With
+    /// X-search-files-6's floors, `size:>50MB` had one.
+    #[test]
+    fn typed_decimal_bounds_are_whole_codes() {
+        let mut checked = 0;
+        for unit in ["KB", "MB", "GB", "TB"] {
+            for (i, m) in SI_MULTIPLES.iter().enumerate() {
+                let next = SI_MULTIPLES.get(i + 1).copied().unwrap_or(1_000);
+                for bound in [
+                    format!("size:>{m}{unit}"),
+                    format!("size:>={m}{unit}"),
+                    format!("size:<{m}{unit}"),
+                    format!("size:<={m}{unit}"),
+                    format!("size:{m}{unit}..{next}{unit}"),
+                    format!("size:{m}{unit}..<{next}{unit}"),
+                ] {
+                    for ext in ["", "ext:flac,mp3 "] {
+                        let q = format!("file:({ext}{bound})");
+                        let of = inner(&q);
+                        assert!(crate::compile::bucket_clause(&of).is_some(), "{q}");
+                        assert_eq!(crate::compile::bucket_edges(&of), None, "{q}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 4 * 9 * 6 * 2);
+        // The gap this closes.
+        let old = floors(false);
+        assert_eq!(
+            plan_in(&old, 50_000_001, u64::MAX).1,
+            [(50_000_001, (48 << 20) - 1)]
+        );
+        assert!(code_plan(50_000_001, u64::MAX).1.is_empty());
+        // Off the series, or a fraction, still has its edge.
+        for q in ["file:(size:>700MB)", "file:(size:<1.5GB)"] {
+            assert!(crate::compile::bucket_edges(&inner(q)).is_some(), "{q}");
+        }
+    }
+
+    /// The floors are X-search-files-6's (binary bounds stay whole codes)
+    /// plus each SI multiple of every power of 1,000 that fits a `u64`,
+    /// up to 5 × 10^18 and 10^19.
+    #[test]
+    fn the_floors_add_the_si_series() {
+        let (old, new) = (floors(false), floors(true));
+        assert!(old.iter().all(|f| new.binary_search(f).is_ok()));
+        assert_eq!(new, code_floors());
+        let mut si = Vec::new();
+        for k in 0..=6u32 {
+            for m in SI_MULTIPLES {
+                if let Some(v) = m.checked_mul(1_000u64.pow(k)) {
+                    assert!(new.binary_search(&v).is_ok(), "{m} × 1000^{k}");
+                    si.push(v);
+                }
+            }
+        }
+        assert_eq!(si.iter().max(), Some(&10_000_000_000_000_000_000));
+        let added: Vec<u64> = new
+            .iter()
+            .copied()
+            .filter(|f| old.binary_search(f).is_err())
+            .collect();
+        assert!(added.iter().all(|f| si.contains(f)));
+        // 1 to 500 of 1,000^0 were floors already (powers of two, or
+        // binary-unit multiples of a byte).
+        assert_eq!(added.len(), si.len() - 9);
+    }
+
+    /// A size on, beside or near a floor of either list, or anything.
+    fn size() -> impl Strategy<Value = u64> {
+        let all = floors(true);
+        let n = all.len();
+        prop_oneof![
+            (0..n, -2i64..=2).prop_map(move |(i, d)| all[i].saturating_add_signed(d)),
+            Just(0u64),
+            Just(u64::MAX),
+            0u64..10_000,
+            any::<u64>(),
+        ]
+    }
+
+    /// The sizes a plan over `floors` finds among `sizes`: those whose
+    /// code it holds whole, or inside one of its edges (which the file
+    /// index checks by size).
+    fn found(floors: &[u64], lo: u64, hi: u64, sizes: &[u64]) -> Vec<u64> {
+        let (codes, edges) = plan_in(floors, lo, hi);
+        sizes
+            .iter()
+            .copied()
+            .filter(|&s| {
+                codes.binary_search(&code_in(floors, s)).is_ok()
+                    || edges.iter().any(|&(a, b)| (a..=b).contains(&s))
+            })
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1024))]
+
+        /// Every bound finds the same files with the new floors as with
+        /// X-search-files-6's, and both exactly the files in range: the
+        /// change moves work from the file index to whole codes, never
+        /// the answer. Edges only shrink: none is wider than before.
+        #[test]
+        fn every_bound_finds_the_same_files_before_and_after(
+            a in size(),
+            b in size(),
+            sizes in prop::collection::vec(size(), 0..64),
+        ) {
+            let (lo, hi) = (a.min(b), a.max(b));
+            let (old, new) = (floors(false), floors(true));
+            let near = |x: u64| [x.saturating_sub(1), x, x.saturating_add(1)];
+            let mut sizes = sizes;
+            sizes.extend(near(lo).into_iter().chain(near(hi)));
+            let want: Vec<u64> = sizes.iter().copied().filter(|s| (lo..=hi).contains(s)).collect();
+            for (lo, hi, want) in [
+                (lo, hi, want),
+                (lo, u64::MAX, sizes.iter().copied().filter(|&s| s >= lo).collect()),
+                (0, hi, sizes.iter().copied().filter(|&s| s <= hi).collect()),
+            ] {
+                prop_assert_eq!(&found(&old, lo, hi, &sizes), &want, "before, {}..={}", lo, hi);
+                prop_assert_eq!(&found(&new, lo, hi, &sizes), &want, "after, {}..={}", lo, hi);
+                let width = |e: &[(u64, u64)]| e.iter().map(|(a, b)| u128::from(b - a) + 1).sum::<u128>();
+                prop_assert!(width(&plan_in(&new, lo, hi).1) <= width(&plan_in(&old, lo, hi).1));
+            }
         }
     }
 }
