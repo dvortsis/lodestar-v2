@@ -94,3 +94,5 @@ Answering the runner's four questions from the audit, each with its recommendati
 - #1635 (r63) merged by the runner as 6d182769, 2026-12-22T03:27Z.
 - 2026-12-22T03:35Z, for r65 (r64 is being written without these): M8-CHAOS-2 reproduced the crash gaps A, B and C (long seeds 0x0..0x100, 433 crashes) and a stranded lease (a live worker keeps a lease whose results were lost in the crash until its next session after the 180 s grace). Both go to X-funnel-crash-reconcile. M8-CHAOS-2b gains a grant for one wrong-major join test in crates/cluster's tests. M8-CHAOS-2 is about 2,200 lines of tests in one PR, by the runner's ruling.
 - M8-CHAOS-2b's join test checks the plain Refused (JoinReply names no major, by design), that no certificate is issued, and that the token still joins on the right major.
+- 2026-12-22T04:10Z: #1638 (r64) merged as 72f95f34; #1628 X-files-si-floors merged as 1e07ba1a. R-sec-cut launched (Opus, slot 3), step 0 first.
+- X-index-bytes (#1633) will conflict with #1628 in crates/search: its session needs main merged before review.

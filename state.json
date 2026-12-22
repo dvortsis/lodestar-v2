@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T03:39:16Z",
+  "updated_at": "2026-12-22T04:15:32Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T03:39:16Z",
+    "updated": "2026-12-22T04:15:32Z",
     "items": [
       {
         "slot": 1,
@@ -11958,14 +11958,14 @@
       },
       {
         "slot": 3,
-        "slice": "X-files-si-floors",
+        "slice": "R-sec-cut",
         "role": "build",
         "agent": "claude",
-        "doing": "Finishing faster file-size searches (PR 1628) under the runner's ruling",
-        "since": "2026-12-22T01:51:35Z",
+        "doing": "Preparing the security release for v0.5.1 users: checks, plan and steps first",
+        "since": "2026-12-22T04:15:32Z",
         "status": "active",
         "owner": "runner",
-        "session": "session_01MMjhn9JSgnDQ73BfqUJzZo"
+        "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
       },
       {
         "slot": 4,
@@ -13184,7 +13184,7 @@
     ]
   },
   "next_pick": {
-    "note": "2026-12-22T02:57:15Z: next free slots, in order: R-sec-cut preparation; the held important-fix chain (one slot until done); M8-DR; M8-CI; X-aud-soak-screen-main; M8-CHAOS-3; M8-CHAOS-4; M8-PERF-2; M8-DOC-3a. PR 1633 (X-index-bytes) stays on hold outside the slots until testerbox's index-stats. Small slices after the cut's deps.",
+    "note": "2026-12-22T04:15:32Z: next free slots, in order: the held important-fix chain (one slot until done); M8-DR; M8-CI; X-aud-soak-screen-main; X-cr-qual-sheet (its run follows testerbox's current one); M8-CHAOS-3; M8-CHAOS-4; M8-PERF-2; X-consent-gate-lift-account; M8-DOC-3a. PR 1633 (X-index-bytes) stays on hold until testerbox's index-stats. Small slices after the cut's deps.",
     "unheld": true
   },
   "merge_order": [],
