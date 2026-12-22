@@ -75,6 +75,15 @@ pub fn is_https(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "https")
 }
 
+/// A list's server as the log names it: scheme, host and port, nothing
+/// else of its address. The list's id beside it says which list.
+fn server(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(u) if u.has_host() => u.origin().ascii_serialization(),
+        _ => "?".to_owned(),
+    }
+}
+
 /// Adds the configured lists to the store (existing ones are kept as they
 /// are; removing a list is a weakening change made through the API). The
 /// lists stored and configured together are at most [`MAX_SUBSCRIPTIONS`].
@@ -153,10 +162,11 @@ pub fn sync_config(store: &mut Store, c: &Subscriptions) -> Result<(), String> {
         // as part of the floor: that's done in the app, with the password.
         if l.floor {
             let existing = store.subscriptions().map_err(|e| e.to_string())?;
-            if existing.iter().any(|s| s.url == l.url && !s.floor) {
-                lodestar_log::log_event!(
+            if let Some(s) = existing.iter().find(|s| s.url == l.url && !s.floor) {
+                log_event!(
                     events::FILTERS_SUBSCRIPTION_FLOOR_IGNORED,
-                    url = Url::new(&l.url)
+                    list = Count(s.id as u64),
+                    url = Url::new(&server(&l.url))
                 );
             }
         }
@@ -553,7 +563,7 @@ fn record(store: &mut Store, asked: &Subscription, fetched: Fetched, now: i64) -
             log_event!(
                 events::FILTERS_SUBSCRIPTION_REFRESH_FAILED,
                 list = Count(sub.id as u64),
-                url = Url::new(&sub.url)
+                url = Url::new(&server(&sub.url))
             );
             (Refresh::Failed(why), false)
         }
@@ -571,7 +581,7 @@ fn record(store: &mut Store, asked: &Subscription, fetched: Fetched, now: i64) -
                     log_event!(
                         events::FILTERS_SUBSCRIPTION_HELD,
                         list = Count(sub.id as u64),
-                        url = Url::new(&sub.url)
+                        url = Url::new(&server(&sub.url))
                     );
                     let r = Refresh::Held {
                         data: &parsed.data,
@@ -1391,6 +1401,80 @@ mod tests {
         assert!(sub.error.unwrap().contains("isn't text"));
         server.join().unwrap();
         assert!(ips.current().is_empty());
+    }
+
+    /// With every kind of value shown, a list's events name its server and
+    /// its id, and nothing else of its address. The log's outputs are the
+    /// process's, so this runs again in one of its own.
+    #[test]
+    fn the_log_names_a_lists_server_alone() {
+        const OWN: &str = "LODESTAR_TEST_LIST_EVENTS";
+        if std::env::var_os(OWN).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("subscriptions::tests::the_log_names_a_lists_server_alone")
+                .env(OWN, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        struct Shown;
+        static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        impl lodestar_log::Sink for Shown {
+            fn record(&self, r: &lodestar_log::Record<'_>) {
+                let line = r.text(lodestar_log::Mask(u32::MAX), None);
+                LINES.lock().unwrap().push(format!("{} {line}", r.event.id));
+            }
+        }
+        lodestar_log::set_sink(&Shown).unwrap();
+        let v1 = b"8.0.0.0/8\n172.32.0.0/12\n193.168.0.0/16\n".to_vec();
+        let (base, server) = serve(vec![
+            (200, v1),
+            (200, b"193.168.0.0/16\n".to_vec()),
+            (404, Vec::new()),
+        ]);
+        // A random word in every part after the server.
+        let mut raw = [0u8; 12];
+        getrandom::fill(&mut raw).unwrap();
+        let word: String = raw.iter().map(|b| char::from(b'g' + b % 16)).collect();
+        let rest = format!("/{word}?{word}={word}#{word}");
+        let url = format!("{base}{rest}");
+        let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for day in 0..3 {
+                let now = 10 + day * 86_400;
+                refresh_due(&store, &loopback(), &limits, &filter, &ips, now).await;
+            }
+        });
+        server.join().unwrap();
+        let https = format!("https://lists.example:8443{rest}");
+        for floor in [false, true] {
+            let config = Subscriptions {
+                lists: vec![list(&https, ListKind::Content, floor)],
+                ..Subscriptions::default()
+            };
+            sync_config(&mut store.lock().unwrap(), &config).unwrap();
+        }
+        let lines = LINES.lock().unwrap();
+        let host = base.strip_suffix("/list").unwrap();
+        for (event, id, at) in [
+            ("held", 1, host),
+            ("refresh_failed", 1, host),
+            ("floor_ignored", 2, "https://lists.example:8443"),
+        ] {
+            let line = lines
+                .iter()
+                .find(|l| l.starts_with(&format!("filters.subscription_{event} ")))
+                .unwrap_or_else(|| panic!("no {event} in {lines:?}"));
+            assert!(line.ends_with(&format!(" list={id} url={at}")), "{line}");
+        }
+        assert!(lines.iter().all(|l| !l.contains(&word)), "{lines:?}");
     }
 
     /// The §16 SSRF guard holds for list fetches: a literal private or
