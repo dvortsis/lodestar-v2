@@ -11,7 +11,9 @@
 //!   stopped since the fetch queue's last save;
 //! - **the ledger** ([`ledger`]): every lease the coordinator ends is
 //!   recorded with what ended it, and only a recorded end excuses a second
-//!   fetch.
+//!   fetch;
+//! - **version skew** ([`skew`]): a worker of another protocol minor, and
+//!   `Hello`s of another major.
 //!
 //! After every step the store's counts equal the run's own: finds,
 //! committed rows and losses. The funnel then reconciles but for the gap
@@ -20,6 +22,7 @@
 pub mod coord;
 pub mod ledger;
 pub mod plan;
+pub mod skew;
 pub mod spool;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -36,6 +39,7 @@ use lodestar_cluster::{
 };
 use lodestar_metainfo::{Info, InfoHash};
 use lodestar_pipeline::event;
+use lodestar_pipeline::remote::INTAKE_SHARE;
 use lodestar_pipeline::wire::ResultRecord;
 use lodestar_sources::Loss;
 use lodestar_store::{Prepared, Store, StoreConfig};
@@ -82,6 +86,15 @@ impl Drop for Folder {
     }
 }
 
+/// A message under a token that isn't current: a loss reported, a result
+/// sent, or both.
+struct Stale {
+    key: Hash,
+    token: u64,
+    report: bool,
+    record: bool,
+}
+
 struct Key {
     hash: Hash,
     torrent: Prepared,
@@ -108,6 +121,16 @@ pub struct Report {
     pub segments_skipped: u64,
     pub torn: u64,
     pub crashes: u64,
+    /// Refused `Hello`s, by the worker's state.
+    pub refused: HashMap<&'static str, u64>,
+    /// Keys an older worker fetched under a lease that had ended, because
+    /// nobody told it which: each result or loss was stale.
+    pub overlap_results: usize,
+    pub overlap_losses: usize,
+    /// The other minor a worker said, if one did.
+    pub minor: Option<u16>,
+    /// Ended leases an older worker was only told the number of.
+    pub unnamed: u64,
     /// The crashes' views, counted and summed.
     pub unsaved: usize,
     pub ended_since: usize,
@@ -136,6 +159,9 @@ pub struct Driver {
     heard: HashMap<WorkerId, i64>,
     /// Leases accepted before the coordinator's last start, by worker.
     accepted_before: Vec<usize>,
+    /// Records read since the coordinator's last start that no worker knows
+    /// were accepted: sent outside any outbox, or the answer lost to a kill.
+    unanswered: u64,
     /// Leases accepted before a crash, whose results it may have lost.
     lost_accepted: HashSet<(Hash, u64)>,
     /// Keys found so far, and what the store should count: finds that were
@@ -200,7 +226,7 @@ impl Driver {
         });
         let run = Running::start(&dir.0, clock.clone(), swarm.clone()).await;
         let n = plan.shape.workers;
-        let mut d = Driver {
+        Ok(Driver {
             plan,
             dir,
             clock,
@@ -214,6 +240,7 @@ impl Driver {
             ledger: Ledger::default(),
             heard: HashMap::new(),
             accepted_before: vec![0; n],
+            unanswered: 0,
             lost_accepted: HashSet::new(),
             found: BTreeSet::new(),
             finds: 0,
@@ -222,22 +249,33 @@ impl Driver {
             gap: 0,
             report: Report::default(),
             trace: Vec::new(),
-        };
+        })
+    }
+
+    /// Every worker joins, and one says its other minor. Part of the run,
+    /// so a failure here is reported like any step's.
+    async fn join(&mut self) -> Result<(), String> {
+        let n = self.plan.shape.workers;
         for i in 0..n {
-            let server = d.run().coord.server.clone();
-            let token = d
+            let server = self.run().coord.server.clone();
+            let token = self
                 .run()
                 .on(async move { server.create_join_token(&format!("chaos-{i}")).await })
                 .await
                 .expect("a join token");
             let token = JoinToken::parse(&token.expose()).expect("its text");
-            let relay = Relay::start(d.run().coord.addr).await;
-            let w = Worker::join(i, token, relay, d.clock.clone()).await?;
-            d.heard.insert(w.id, d.clock.now_ms());
-            let w = Spooled::new(w, &d.dir.0)?;
-            d.workers.push(w);
+            let relay = Relay::start(self.run().coord.addr).await;
+            let w = Worker::join(i, token, relay, self.clock.clone()).await?;
+            self.heard.insert(w.id, self.clock.now_ms());
+            let w = Spooled::new(w, &self.dir.0)?;
+            self.workers.push(w);
+            // Its joining session said this build's minor.
+            if let Some((_, minor)) = self.plan.other_minor.filter(|o| o.0 == i) {
+                self.workers[i].w.minor = minor;
+                self.sever(i).await?;
+            }
         }
-        Ok(d)
+        Ok(())
     }
 
     fn run(&self) -> &Running {
@@ -333,6 +371,7 @@ impl Driver {
 
     /// A new session: it lists its leases, then sends what its spool holds.
     async fn connect(&mut self, w: usize) -> Result<(), String> {
+        let before = self.told_before(w);
         let worker = &mut self.workers[w].w;
         worker.forget_session();
         worker.connect().await?;
@@ -352,6 +391,7 @@ impl Driver {
             listed: &listed,
         };
         self.observe(&cause)?;
+        self.told(w, &before, &listed)?;
         self.answered(w).await
     }
 
@@ -424,11 +464,17 @@ impl Driver {
         // Taken first, so the look covers every lease it had.
         let held = self.workers[w].w.take_held();
         self.observe(&Cause::Nothing)?;
-        let id = self.workers[w].w.id;
-        let (mut fetched, mut lost) = (Vec::new(), Vec::new());
+        let (id, minor) = (self.workers[w].w.id, self.workers[w].w.minor);
+        let (mut fetched, mut lost, mut overlap) = (Vec::new(), Vec::new(), Vec::new());
         for (key, token) in held {
-            if !self.ledger.may_fetch(&key, id, token)? {
-                continue;
+            match self.ledger.may_fetch(&key, id, token) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) if self.ledger.untold(minor, token) => {
+                    overlap.push((key, token));
+                    continue;
+                }
+                Err(e) => return Err(e),
             }
             let k = &self.keys[self.by_hash[&key]];
             lock(&self.log).push(FetchRecord {
@@ -443,6 +489,9 @@ impl Driver {
                 Fate::Fetches => fetched.push((key, token, k.torrent.clone())),
                 Fate::Lost => lost.push((key, token)),
             }
+        }
+        if !overlap.is_empty() {
+            self.overlapped(w, overlap).await?;
         }
         let leases = fetched.iter().map(|f| (f.0, f.1)).collect();
         let worker = &self.workers[w].w;
@@ -460,6 +509,28 @@ impl Driver {
     fn unreported(&self, w: usize) -> HashSet<(Hash, u64)> {
         let s = self.workers[w].w.state();
         s.reports.iter().map(|r| (r.key, r.token)).collect()
+    }
+
+    /// Waits until the intake has read every record sent to this run of the
+    /// coordinator, and the commits under way are done, so what it counts
+    /// next is only what's sent next. More read than sent means this count
+    /// is wrong, and a wait on it could end early.
+    async fn wait_read(&mut self) -> Result<(), String> {
+        let accepted: usize = (self.workers.iter().zip(&self.accepted_before))
+            .map(|(w, &from)| w.w.state().accepted_leases.len() - from)
+            .sum();
+        let sent = accepted as u64 + self.unanswered;
+        let read = wait_until("every record sent to be read", DEADLINE, || {
+            let n = self.records_read();
+            (n >= sent, n)
+        })
+        .await?;
+        if read > sent {
+            return Err(format!(
+                "the harness sent {sent} records, yet {read} were read"
+            ));
+        }
+        self.wait_commits().await
     }
 
     fn records_read(&self) -> u64 {
@@ -499,18 +570,45 @@ impl Driver {
         self.observe(&Cause::Losses(&lost)).map(drop)
     }
 
-    /// Sends what's queued until one batch is accepted, sending those
-    /// refused for now again.
+    /// Sends what's queued with the answers held back, and waits until all
+    /// of it is read. At most [`INTAKE_SHARE`] batches go out, which an idle
+    /// intake always takes: how much was read is then known exactly.
+    async fn send_unanswered(&mut self, w: usize) -> Result<(), String> {
+        self.wait_read().await?;
+        let lost = self.unreported(w);
+        let before = self.records_read();
+        self.workers[w].w.relay.cut(Cut::Down);
+        let records: usize = {
+            let mut s = self.workers[w].w.state();
+            // Marked as sent, the rest stay behind, in the spool.
+            for p in s.outbox.values_mut().skip(INTAKE_SHARE) {
+                p.sent = true;
+            }
+            let sent = s.outbox.values().take(INTAKE_SHARE);
+            sent.map(|p| p.leases.len()).sum()
+        };
+        self.workers[w].w.resend().await;
+        wait_until("the results to be read", DEADLINE, || {
+            let n = self.records_read() - before;
+            (n >= records as u64, n)
+        })
+        .await?;
+        self.unanswered += records as u64;
+        self.observe(&Cause::Losses(&lost)).map(drop)
+    }
+
+    /// Sends what's queued until one batch is accepted and none waits for
+    /// its answer, sending those refused for now again.
     async fn an_answer(&mut self, w: usize) -> Result<(), String> {
         let start = Instant::now();
         let state = self.workers[w].w.state.clone();
         let before = lock(&state).accepted.len();
         loop {
             self.workers[w].w.resend().await;
-            let accepted = wait_until("an answer", DEADLINE, || {
+            let accepted = wait_until("every answer", DEADLINE, || {
                 let s = lock(&state);
-                let refused = s.outbox.values().any(|p| !p.sent);
-                (s.accepted.len() > before || refused, s.accepted.len())
+                let waiting = s.outbox.values().filter(|p| p.sent).count();
+                (waiting == 0 && s.reporting == 0, s.accepted.len())
             })
             .await?;
             if accepted > before {
@@ -527,13 +625,8 @@ impl Driver {
         let spooled = self.workers[w].w.state().outbox.len();
         match at {
             KillAt::Spooled | KillAt::Torn => {}
-            KillAt::Sent => {
-                // With losses alone there's no answer to hold back.
-                if spooled > 0 {
-                    self.workers[w].w.relay.cut(Cut::Down);
-                }
-                self.send_until_read(w).await?;
-            }
+            KillAt::Sent if spooled > 0 => self.send_unanswered(w).await?,
+            KillAt::Sent => self.send_until_read(w).await?,
             KillAt::Answered => {
                 let lost = self.unreported(w);
                 if spooled > 0 {
@@ -578,8 +671,10 @@ impl Driver {
     /// `false` if there was no such segment.
     async fn replay_segment(&mut self, w: usize) -> Result<bool, String> {
         // Everything it has goes out first, so what's replayed is the
-        // segment alone.
+        // segment alone. Committed too: an accepted batch isn't stored yet,
+        // and the look below would skip this step by luck.
         self.work(w).await?;
+        self.wait_commits().await?;
         let Some(removed) = self.workers[w].removed.clone() else {
             return Ok(false);
         };
@@ -604,6 +699,7 @@ impl Driver {
         }
         self.workers[w].kill();
         self.workers[w].put_back()?;
+        self.wait_read().await?;
         let stats = self.run().coord.remote().stats.clone();
         let read =
             || [&stats.records, &stats.committed, &stats.stale].map(|n| n.load(Ordering::Acquire));
@@ -624,19 +720,22 @@ impl Driver {
     /// is counted stale, exactly, and changes no lease.
     async fn stale(&mut self, w: usize) -> Result<u64, String> {
         self.send(w).await?;
+        self.wait_commits().await?;
         let history = self.workers[w].w.state().history.clone();
         let stored = self.stored();
-        let lost = Outcome::Lost {
-            reason: Loss::TimedOut as u8,
-        };
-        let mut sent: Vec<(Hash, u64, bool)> = Vec::new();
+        let mut sent: Vec<Stale> = Vec::new();
         for (i, &(key, token)) in history.iter().enumerate() {
             let later = |&(k, t): &(Hash, u64)| k == key && t != token;
             if history[i + 1..].iter().any(later) {
                 // A result too, for a key that's stored or held under
                 // another token now.
                 let held = self.ledger.table().contains_key(&key);
-                sent.push((key, token, held || stored.contains(&key)));
+                sent.push(Stale {
+                    key,
+                    token,
+                    report: true,
+                    record: held || stored.contains(&key),
+                });
             }
         }
         let epoch = u64::from(self.authority().epoch());
@@ -645,26 +744,41 @@ impl Driver {
         let mut seen = HashSet::new();
         guessed.retain(|k| seen.insert(*k));
         for (n, key) in guessed.into_iter().take(3).enumerate() {
-            sent.push((key, (epoch << 32) | (1 << 31) | n as u64, true));
+            sent.push(Stale {
+                key,
+                token: (epoch << 32) | (1 << 31) | n as u64,
+                report: true,
+                record: true,
+            });
         }
+        self.send_stale(w, &sent).await
+    }
+
+    /// Sends these, all under tokens that aren't current, and checks that
+    /// each was counted stale, exactly, and changed no lease. Nothing else
+    /// of this worker's may be on its way.
+    async fn send_stale(&mut self, w: usize, sent: &[Stale]) -> Result<u64, String> {
         if sent.is_empty() {
             return Ok(0);
         }
         let reports: Vec<OutcomeItem> = (sent.iter())
-            .map(|&(key, token, _)| OutcomeItem {
-                key,
-                token,
-                outcome: lost,
+            .filter(|s| s.report)
+            .map(|s| OutcomeItem {
+                key: s.key,
+                token: s.token,
+                outcome: Outcome::Lost {
+                    reason: Loss::TimedOut as u8,
+                },
             })
             .collect();
         // A batch carries a key once.
         let mut once = HashSet::new();
         let records: Vec<ResultRecord> = (sent.iter())
-            .filter(|s| s.2 && once.insert(s.0))
-            .map(|&(key, token, _)| ResultRecord {
-                key: InfoHash(key),
-                token: Token(token),
-                torrent: self.keys[self.by_hash[&key]].torrent.clone(),
+            .filter(|s| s.record && once.insert(s.key))
+            .map(|s| ResultRecord {
+                key: InfoHash(s.key),
+                token: Token(s.token),
+                torrent: self.keys[self.by_hash[&s.key]].torrent.clone(),
                 sources: 0,
                 metadata_at: self.clock.now_secs(),
                 action: None,
@@ -674,11 +788,13 @@ impl Driver {
                 source_adult: false,
             })
             .collect();
+        self.wait_read().await?;
         let server = self.run().coord.server.clone();
         let stats = self.run().coord.remote().stats.clone();
         let before = (
             server.snapshot().stale_reports,
             stats.stale.load(Ordering::Acquire),
+            stats.committed.load(Ordering::Acquire),
         );
         let worker = &self.workers[w].w;
         let batch = {
@@ -687,19 +803,19 @@ impl Driver {
             s.next_batch - 1
         };
         let (n_reports, n_records) = (reports.len() as u64, records.len() as u64);
-        let payload = worker.seal(batch, &records);
-        worker.send_raw(Some(payload), reports).await;
+        let payload = (!records.is_empty()).then(|| worker.seal(batch, &records));
+        worker.send_raw(payload, reports).await;
         if !self.heartbeat(w).await {
             return Err(format!("worker {w}'s session ended on stale tokens"));
         }
         let reported = server.snapshot().stale_reports - before.0;
-        let counted = wait_until("the stale records to be counted", DEADLINE, || {
-            let n = stats.stale.load(Ordering::Acquire) - before.1;
-            (n >= n_records, n)
-        })
-        .await
-        .map_err(|e| format!("fencing: {e}"))?;
-        ledger::all_stale((n_reports, n_records), (reported, counted))?;
+        self.unanswered += n_records;
+        // Read, whatever became of them: a record's outcome is counted
+        // before the record is.
+        self.wait_read().await?;
+        let counted = stats.stale.load(Ordering::Acquire) - before.1;
+        let committed = stats.committed.load(Ordering::Acquire) - before.2;
+        ledger::all_stale((n_reports, n_records), (reported, counted), committed)?;
         self.observe(&Cause::Nothing)?;
         Ok(n_reports + n_records)
     }
@@ -763,6 +879,7 @@ impl Driver {
         revived: &HashSet<Hash>,
     ) -> Result<(), String> {
         self.generation += 1;
+        self.unanswered = 0;
         (self.swarm.generation).store(self.generation, Ordering::Release);
         // A restored lease's TTL starts at the pipeline's start, by the
         // wall clock, which base time may be ahead of.
@@ -786,6 +903,8 @@ impl Driver {
                 (ended, ended)
             })
             .await?;
+            // An answer of the last run may have come since.
+            self.accepted_before[w] = self.workers[w].w.state().accepted_leases.len();
             self.connect(w).await?;
         }
         Ok(())
@@ -833,6 +952,8 @@ impl Driver {
         };
         self.ensure_connected(w).await?;
         self.find(w, &c.before, &[]).await?;
+        // Earlier steps' commits aren't this crash's to lose.
+        self.wait_commits().await?;
         self.wait_counted().await?;
         self.save_queue().await;
         let (finds, rows, losses) = (self.finds, self.stored().len() as i64, self.losses);
@@ -952,6 +1073,7 @@ impl Driver {
                 Ok(())
             }
             Step::Crash(c) => self.crash(c).await,
+            &Step::Refused { worker, skew } => self.refused(worker, skew).await,
         }
     }
 
@@ -1012,14 +1134,19 @@ impl Driver {
     }
 
     async fn sever(&mut self, w: usize) -> Result<(), String> {
+        self.end_session(w).await?;
+        self.connect(w).await
+    }
+
+    async fn end_session(&mut self, w: usize) -> Result<(), String> {
         self.workers[w].w.relay.sever();
         let state = self.workers[w].w.state.clone();
         wait_until("the severed session to end", DEADLINE, || {
             let ended = lock(&state).ended;
             (ended, ended)
         })
-        .await?;
-        self.connect(w).await
+        .await
+        .map(drop)
     }
 
     /// Every worker back, then rounds of work, finds of what a crash lost
@@ -1183,6 +1310,7 @@ impl Driver {
     }
 
     async fn run_plan(&mut self) -> Result<(), String> {
+        self.join().await.map_err(|e| format!("joining: {e}"))?;
         for (i, step) in self.plan.steps.clone().iter().enumerate() {
             self.trace.push(format!("{i}: {step:?}"));
             let at = |e| format!("step {i} {step:?}: {e}");
@@ -1190,6 +1318,8 @@ impl Driver {
             self.wait_counted().await.map_err(at)?;
         }
         self.drain().await.map_err(|e| format!("drain: {e}"))?;
+        self.report.minor = self.plan.other_minor.map(|o| o.1);
+        self.never_named()?;
         self.end_checks()
     }
 
