@@ -307,7 +307,11 @@ Do not use `network_mode: host` unless you need it. It skips Docker's network tr
 
 Use `ghcr.io/dvortsis/lodestar-v2:0.6.0` in the `image:` field to update only when you decide.
 
-For an exact image that a moved tag cannot change, use `ghcr.io/dvortsis/lodestar-v2@sha256:2ffce5cb9988b3173a46aeafb2a62e24cf66962da39d3286da0adbbd5d864c17` instead. A digest identifies the image content; a tag can be moved.
+For an exact image that a moved tag cannot change, use its digest instead of the tag. A digest identifies the image content; a tag can be moved. Once you have pulled the image, this prints the whole line to put in the `image:` field:
+
+```bash
+docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/dvortsis/lodestar-v2:0.6.0
+```
 
 ### Add a watch folder (optional)
 
