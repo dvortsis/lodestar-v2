@@ -45,3 +45,7 @@ CI only; the runner approved the plan and the rulings below on 2026-12-22. This 
 ## What it saves
 - **Replayed over the push runs from 2026-12-15 to 2026-12-22:** 4,638 machine minutes of fuzz, and 2,337 of other heavy jobs on 11 runs. Before the lookup rule, the estimate was 9,249 in all.
 - In 100 of that week's 158 push runs `changes` never ran, many of them under the rules before X-ci-main-concurrency, so a normal week will differ.
+
+## Follow-ups from the review of #1652
+- **A hung macOS shard fails.** The nightly's test step stops after 70 minutes, before the job's 80. A job that hits its limit ends `cancelled`, which could mark the whole nightly cancelled, and the runner's sweep skips those.
+- **Tests now hold** the exact systems `ci_changes.py` names for each kind of run, the nightly's triggers, and that its tests run on every pull request.

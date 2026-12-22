@@ -313,6 +313,12 @@ class ConcurrencyCheckRunsOnEveryPullRequest(unittest.TestCase):
         self.assertFalse(following.startswith("        "), following)  # no step-level `if:` or `env:` under it
         self.assertFalse([line for line in block if re.match(r"    if:", line)])
 
+    def test_the_macos_nightlys_tests_run_on_every_pull_request_too(self):
+        text, line = self.ci_text(), "      - run: python3 -I .github/scripts/test_macos_nightly.py"
+        self.assertEqual(text.splitlines().count(line), 1)
+        block = self.job_block(text, "changes")
+        self.assertFalse(block[block.index(line) + 1].startswith("        "))
+
     def test_the_rust_gated_lint_job_no_longer_carries_it(self):
         self.assertFalse([line for line in self.job_block(self.ci_text(), "lint") if "test_workflow_concurrency" in line])
 
@@ -523,6 +529,22 @@ class WindowsSmoke(unittest.TestCase):
     def test_the_nightly_and_a_manual_run_always_run_it(self):
         for event in ["schedule", "workflow_dispatch"]:
             self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"}, event=event)["windows_smoke"], "true", event)
+
+
+class TestSystems(unittest.TestCase):
+    """`test_os`: a system dropped from it takes its tests out of CI, and an empty list skips them all."""
+
+    BOTH = '["ubuntu-latest", "windows-latest"]'
+
+    def test_every_run_with_rust_tests_names_linux_and_windows(self):
+        for event in ("push", "schedule", "workflow_dispatch"):
+            self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"}, event=event)["test_os"], self.BOTH, event)
+        self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"}, labels='["full-ci"]')["test_os"], self.BOTH)
+        for f in ("crates/store/src/x.rs", "Cargo.lock", ".github/workflows/ci.yml", "docs/metrics.md"):
+            self.assertEqual(EndToEnd.run_pr(self, {f: "x"})["test_os"], self.BOTH, f)
+
+    def test_a_pull_request_without_rust_names_none(self):
+        self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"})["test_os"], "[]")
 
 
 class OutsideReaders(unittest.TestCase):

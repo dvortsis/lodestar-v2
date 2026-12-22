@@ -215,6 +215,16 @@ class Workflow(unittest.TestCase):
             self.assertIn(examples, job(name) + "\n")
             self.assertEqual(re.findall(r"^      CARGO_PROFILE_\w+: .*$", job(name), re.M), profile)
 
+    def test_it_starts_on_the_schedule_and_by_hand_only(self):
+        block = re.search(r"^on:\n(.*?)^(?=\S)", TEXT, re.M | re.S).group(1)
+        self.assertEqual(block, '  schedule:\n    - cron: "23 5 * * *"\n  workflow_dispatch:\n\n')
+
+    def test_a_hung_shard_fails_its_step_before_the_jobs_limit(self):
+        for name in ("test", "again"):
+            step = re.search(r"      - name: cargo test --workspace .*\n((?:        .*\n)+)", job(name)).group(1)
+            self.assertEqual(re.findall(r"^        timeout-minutes: (\d+)$", step, re.M), ["70"])
+            self.assertEqual(re.findall(r"^    timeout-minutes: (\d+)$", job(name), re.M), ["80"])
+
     def test_the_jobs_are_wired_as_the_scripts_expect(self):
         def has(where, *lines):
             for line in lines:
