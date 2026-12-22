@@ -60,7 +60,7 @@ stat -c '%U %a' / /opt                                                          
 docker ps -a --format '{{.Names}}' | grep -Ex 'gluetun|lodestar|lodestar-docker-proxy' || echo "no stack containers"
 pgrep -x lodestar || echo none                                                     # none
 test -f /sys/fs/cgroup/cgroup.controllers && echo "cgroup v2"                      # cgroup v2
-command -v curl iptables python3 tcpdump jq git                                    # six paths
+command -v curl iptables python3 tcpdump jq git flock                              # seven paths
 python3 -c 'import sys; print(sys.version_info >= (3, 12))'                        # True
 v=$(docker compose version --short); printf '%s\n' 2.23.1 "$v" | sort -V -C && echo "compose $v"
 timedatectl show -p NTPSynchronized --value                                        # yes
@@ -129,7 +129,7 @@ install -m 0644 "$V/compose.yaml" "$V/block-lib.sh" "$S/"; install -m 0755 "$V/l
 
 ## Step 3: the dry run, and its report
 
-It takes about 10 minutes and needs no VPN. It runs the same image with the same settings on a scratch folder, on a Docker network with no way out, and takes the collector and the verdict through a short rehearsal. It removes what it made, except its logs.
+It takes about 10 minutes and needs no VPN. It creates the run's own containers with Compose, without starting them, to show that Compose takes the image by its id. Then it runs the same image with the same settings on a scratch folder, on a Docker network with no way out, and takes the collector and the verdict through a short rehearsal. It removes what it made, except its logs.
 
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
@@ -140,7 +140,14 @@ systemctl is-active cr-qual-check                                               
 cat "$R/check.log"                                                                 # the last line: ok check
 ```
 
-**Stop on any `fail` line** and report its name. If the runner allows a second try, first run `rm -rf "${R:?}/check"`.
+**Stop on any `fail` line** and report its name. If the runner allows a second try, first remove what the last one left. A dry run that was killed can leave containers and networks too:
+
+```sh
+. /opt/lodestar-qual-report/names && echo loaded                                  # loaded
+rm -rf "${R:?}/check"; rm -f "${R:?}/checked"
+docker ps -a --format '{{.Names}}' | grep -Ex 'cr-qual-check-[0-9]+|lodestar-check|gluetun-check' | xargs -r docker rm -f
+docker network ls --format '{{.Name}}' | grep -E '^cr-qual-check-[0-9]+' | xargs -r docker network rm
+```
 
 **Bring testerbox back until the day of the run:**
 
@@ -208,16 +215,23 @@ cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_heal
 - **To stop early:** `touch "$R/run/stop.request"`. The end still runs, and the result is NO VERDICT.
 - **When it ends,** `cat "$R/qual.log"`: `ok lodestar_stopped`, `ok guard_released`, `ok leak2`, then the verdict.
 
-**If it ended without a verdict** (it was cut off, or the backstop fired), check that nothing crawls, then run the end alone. It does the second leak test and the verdict:
+- **Read the verdict's own words, not the exit code:** the first line of `verdict.md` and `next` in `verdict.json`. A PASS can still wait for the runner: `next` is then `runner_confirms`, for example when Lodestar had to be killed at the end.
+
+**If it stopped before anything was measured,** there's no `$R/run` folder: for example a failed check, `fail leak1` or `fail lodestar_started`. There is no verdict, so don't run the end alone. Report `qual.log`'s lines, and `leak1.log`'s if there is one (it holds only fixed names and counts). Then go to step 6.
+
+**After a restart of the machine,** nothing crawls: no container of the run starts by itself. But the backstop is gone too, so testerbox doesn't come back by itself. If `$R/run` exists, run the end alone, below. Then go to step 6.
+
+**If it ended without a verdict and `$R/run` exists** (it was cut off, or the backstop fired), check that nothing crawls, then run the end alone. It does the second leak test and the verdict:
 
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
 Q="$S/src/docs/soak/tools/cr_qual/qual.sh"
-docker inspect -f '{{.State.Running}}' lodestar                                    # false; if true: docker stop -t 60 lodestar
+docker inspect --type container -f '{{.State.Running}}' lodestar                   # false; if true: docker stop -t 60 lodestar
 systemd-run --collect --unit=cr-qual-end -p StandardOutput=truncate:"$R/end.log" \
   bash "$Q" --end "$S" "$R" "$ENTRY" "$PRESET" "$(cat "$R/image-id")" "$SHA" "$NOTICE"
 ```
 
+- **`fail already_running`:** the last one is still ending. Wait until `systemctl is-active cr-qual` no longer reads `active` or `deactivating` (up to about 10 minutes), then run the end again. Never delete the lock file.
 - **`fail guard_released` is a finding.** Report it, then run `bash -c 'BLOCK=/nonexistent; . "$1/block-lib.sh"; host_guard_release' _ "$S"`, and check that `iptables -S INPUT | grep -c lodestar-leak-host` and `iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host` both print 0.
 - **`fail lodestar_stopped` means it may still be crawling,** inside the tunnel, with the guard left on. Tell the runner at once. Try `docker stop -t 60 lodestar`, then `docker kill lodestar`. Once the check above reads `false`, run the end alone: it also takes the guard off. Don't start step 6 before that.
 - **`{"withheld": <n>}` in place of a verdict:** the report held something it may not carry. Send only the number.
@@ -227,12 +241,12 @@ systemd-run --collect --unit=cr-qual-end -p StandardOutput=truncate:"$R/end.log"
 
 **Send the runner** `qual.log`'s lines (`end.log`'s too, if there is one), `verdict.md`, `verdict.json`, the image id, the UTC time of the login, and any step that differed.
 
-**Bring testerbox back** straight away. First, nothing may be crawling:
+**Bring testerbox back** straight away. First, nothing may be crawling. `Error response from daemon: No such container: lodestar` is fine: the run ended before it made one. `failed to connect to the docker API` isn't: Docker didn't answer, so nothing is known.
 
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
-docker inspect -f '{{.State.Running}}' lodestar                                    # false. Stop here on anything else, an error included
-iptables -S INPUT | grep -c lodestar-leak-host; iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host   # 0 and 0
+docker inspect --type container -f '{{.State.Running}}' lodestar                   # false, or "No such container: lodestar" if none was made. Stop here on anything else
+iptables -S INPUT | grep -c lodestar-leak-host; iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host   # 0 and 0. If not, take the guard off as in step 5, then check again
 sh "$R/back.sh"
 ```
 

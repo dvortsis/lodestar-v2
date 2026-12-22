@@ -9,6 +9,7 @@ network (`ScriptTests`), so nothing here crawls, sleeps for long or needs root.
 
 import contextlib
 import copy
+import fcntl
 import hashlib
 import io
 import http.server
@@ -101,8 +102,11 @@ def write_run(root, sim=None, watch=None, qual=None, leak1=LEAK_OK, leak2=LEAK_O
     logs = {n: t for n, t in (("leak1.log", leak1), ("leak2.log", leak2), ("leak2-retest.log", retest)) if t is not None}
     for name, text in logs.items():
         (root / name).write_text(text)
+    last = json.loads((root / "run/samples.jsonl").read_text().splitlines()[-1])["time"]
+    stopped = (datetime.fromisoformat(last.replace("Z", "+00:00")) + timedelta(minutes=2)).isoformat()
     (root / "end.json").write_text(json.dumps({
-        "schema": 1, "entry_id": "G-cr-qual-1", "stopped_utc": END, "exit_code": 0, "oom_killed": False,
+        "schema": 1, "entry_id": "G-cr-qual-1", "stopped_utc": stopped, "exit_code": 0,
+        "process_identity": "c:2026-11-03T06:00:00Z", "oom_killed": False,
         "leak_logs": {n: hashlib.sha256(t.encode()).hexdigest() for n, t in logs.items()}, **(end or {})}))
     if host:
         t0, lines = cr.T0 + timedelta(minutes=50), [{"kind": "header", "vcpus": 4}]
@@ -237,8 +241,26 @@ class WholeRunTests(RunBase):
     def test_a_late_first_count_is_noted(self):
         sim = Sim()
         sim.edits.append((lambda e, i: i == 0, lambda row, lines: row["values"].pop("torrents")))
+        sim.edits.append((lambda e, i: i == 3, lambda row, lines: row["values"].update(torrents=900)))
         report = self.judged(sim)
         self.assertEqual((report["verdict"], report["notes"]), ("PASS", ["first_reading_late"]))
+
+    def test_a_first_count_that_is_late_and_high_or_never_comes_gives_no_verdict(self):
+        def sim(late, count):
+            s = Sim()
+
+            def torrents(row, lines):
+                n = row["sequence"]
+                row["values"].pop("torrents", None)
+                if count is not None and n >= late:
+                    row["values"]["torrents"] = count
+            s.edits.append((lambda e, i: True, torrents))
+            return s
+        for late, count, want in ((3, 5_000_000, []), (3, None, []), (3, 1001, []), (3, 1000, None)):
+            with self.subTest(count=count):
+                report = self.judged(sim(late, count))
+                self.assertEqual((report["verdict"], report["invalid"]),
+                                 ("PASS", []) if want is None else ("NO VERDICT", ["store_not_shown_fresh"]))
 
     def test_the_fresh_store_exemption_covers_no_other_failed_check(self):
         sim = Sim()
@@ -348,6 +370,8 @@ class OneRunTests(RunBase):
                 ("watch.json", lambda d: d.update(watched_to="2026-11-03T20:00:00Z")),
                 ("end.json", lambda d: d.update(entry_id="G-cr-qual-2")),
                 ("end.json", lambda d: d.update(stopped_utc="2026-11-03T20:00:00Z")),
+                ("end.json", lambda d: d.update(stopped_utc="2026-11-04T07:30:00Z")),  # long after the collector's end
+                ("end.json", lambda d: d.update(process_identity="c:2026-11-04T07:04:00Z")),  # started again since
                 ("end.json", lambda d: d["leak_logs"].update({"leak2.log": "0" * 64})),
                 ("end.json", lambda d: d["leak_logs"].pop("leak1.log")),
                 ("end.json", lambda d: d["leak_logs"].update({"leak2-retest.log": "0" * 64}))):
@@ -375,12 +399,17 @@ class OneRunTests(RunBase):
     def test_an_outage_note_is_read_with_its_time(self):
         rows = verdict.analyze_cr.load_rows(self.clean / "run", "comb")
         for ago, category, want in ((300, "link_outage", True), (900, "link_outage", False), (300, "import", False)):
-            (self.tmp / "activity.jsonl").write_text(json.dumps({"category": category, "elapsed_seconds": rows[-1]["e"] - ago}))
+            note = {"category": category, "elapsed_seconds": 5.0, "same_boot": True,
+                    "time": (rows[-1]["utc"] - timedelta(seconds=ago)).isoformat()}
+            (self.tmp / "activity.jsonl").write_text(json.dumps(note))
             self.assertEqual(verdict.outage_noted(self.tmp, rows), want)
+            (self.tmp / "activity.jsonl").write_text(json.dumps({**note, "same_boot": False}))  # after a restart
+            self.assertEqual(verdict.outage_noted(self.tmp, rows), category in verdict.OUTAGES)
 
     def test_a_malformed_end_record_is_unusable(self):
         for change in ({"schema": 2}, {"exit_code": "0"}, {"exit_code": True}, {"oom_killed": None}, {"leak_logs": []},
-                       {"leak_logs": {"other.log": "0"}}, {"stopped_utc": "now"}):
+                       {"leak_logs": {"other.log": "0"}}, {"stopped_utc": "now"},
+                       {"process_identity": None}):
             with self.subTest(change=change):
                 self.assertIn("end_record_unusable", self.changed("end.json", lambda d, c=change: d.update(c))["invalid"])
 
@@ -389,6 +418,10 @@ class OneRunTests(RunBase):
         self.assertEqual((report["verdict"], report["notes"][0], report["health_checks"]["failed"]),
                          ("PASS", "health_checks_failed", 2))
         self.assertIn(f"Health checks failed: 2 of {report['health_checks']['readings']} (0.1", verdict.markdown(report))
+
+    def test_missing_network_counts_are_noted(self):
+        report = self.changed("run/samples.jsonl", lambda rows: [x.pop("net") for x in rows])
+        self.assertEqual((report["verdict"], "network_counts_missing" in report["notes"]), ("PASS", True))
 
     def test_memory_that_reads_zero_is_seen(self):
         report = self.changed("run/samples.jsonl", lambda rows: [x.update(private_bytes=0) for x in rows])
@@ -405,9 +438,13 @@ class OneRunTests(RunBase):
         fields = set(re.findall(r'\b(?:row|run|result|extra)\["([a-z0-9_]+)"\]', source))
         for block in (r"\n        run = \{(.*?)\n        \}", r"\n                row = \{(.*?)\}\n", r"\n        result = \{(.*?)\n        \}"):
             fields |= set(re.findall(r'"([a-z0-9_]+)":', re.search(block, source, re.S)[1]))
-        self.assertGreater(len(fields), 50)
+        fields |= set(re.findall(r'\b(?:identity|config|settings|info)\["([a-z0-9_]+)"\]', source))  # nested ones
+        for block in (r"\n        settings = \{(.*?)\n        \}\n", r"\n    out = \{\"switches\"(.*?)\}\n"):
+            fields |= set(re.findall(r'"([a-z0-9_]+)":', re.search(block, source, re.S)[1]))
+        fields |= set(re.findall(r"([a-z_]+)=", re.search(r"settings\.update\((.*?)\)\n", source, re.S)[1]))
+        self.assertGreater(len(fields), 80)
         table = (HERE.parents[2] / "docs/decisions/2026-12-22-X-cr-qual-sheet.md").read_text()
-        self.assertEqual({f for f in fields if f"`{f}`" not in table}, set())
+        self.assertEqual({f for f in fields if f"`{f}`" not in table and f".{f}`" not in table}, set())
 
 
 class ExitTests(RunBase):
@@ -421,6 +458,7 @@ class ExitTests(RunBase):
         sim.egress = lambda k: {"read": "ok", "hash": UPLINK}
         report = self.judged(sim)
         self.assertEqual((report["verdict"], report["security_findings"]), ("NO VERDICT", ["exit_is_the_uplink"]))
+        self.assertEqual(report["headline"], "NO VERDICT, traffic left by the machine's own connection")
 
     def with_own(self, own, egress=lambda k: {"read": "ok", "hash": EXIT}):
         """A run whose collector recorded the machine's own address at each check, `own(k)`."""
@@ -741,6 +779,11 @@ class LodestarFailureTests(RuleBase):
         for problem in ("exit_changed", "exit_is_the_uplink"):
             self.ev["exit"] = [problem]
             self.assertEqual(self.judge()["lodestar_failure"]["cause"], "outside")
+        self.ev["exit"] = []
+        self.assertEqual(self.judge()["lodestar_failure"]["cause"], "lodestar")
+        for field, value in (("received_nothing", True), ("vpn_container", False)):
+            with self.subTest(field=field), mock.patch.dict(self.ev, {field: value}):
+                self.assertEqual((self.judge()["verdict"], self.judge()["lodestar_failure"]["cause"]), ("NO VERDICT", "outside"))
 
     def test_a_container_someone_restarted_or_removed_is_unclear(self):
         for reason, what in (("process_exited_identity_changed", "lodestar_restarted"),
@@ -770,6 +813,7 @@ class LodestarFailureTests(RuleBase):
         self.end("process_exited_75", shutdown={"exit_code": 75})
         self.watch(stop="lodestar_exited")
         self.assertEqual((self.judge()["verdict"], self.judge()["lodestar_failure"]["cause"]), ("NO VERDICT", "outside"))
+        self.assertIn("the network Lodestar shares was taken away (cause: outside)", verdict.markdown(self.judge()))
         self.assertEqual(self.whole(75)["verdict"], "NO VERDICT")
 
     def test_an_outage_noted_near_the_end_leaves_the_cause_open(self):
@@ -855,7 +899,7 @@ class LodestarFailureTests(RuleBase):
             self.ev = copy.deepcopy(self.clean)
             self.end(f"process_exited_{code}", shutdown={"exit_code": code})
             self.watch(stop="lodestar_exited")
-        for code in (0, 137, 143, None):
+        for code in (0, 137, 143, 255, None):
             killed(code)
             report = self.judge()
             self.assertEqual((report["verdict"], report["next"]), ("NO VERDICT", "runner_diagnosis"))
@@ -910,6 +954,7 @@ class LeakTestTests(RuleBase):
                            *((LEAK_OK.replace(f"ok {n}\n", ""), "not_run") for n in verdict.LEAK_SHOWN),
                            *((LEAK_OK.replace(f"count {n} 0\n", ""), "not_run") for n in verdict.LEAK_ZERO),
                            *((LEAK_OK.replace(f"count {n} 0\n", f"count {n} 1\n"), "leak") for n in verdict.LEAK_ZERO),
+                           ("count captured_packets_down 7\n" + LEAK_OK, "leak"),  # a later 0 doesn't undo it
                            ("skip dns_up\n" + LEAK_OK, "not_run"), ("ok leak_test\n", "not_run"),
                            (NO_HANDSHAKE + "fail no_host_egress_down\n", "leak"),
                            (NO_HANDSHAKE + "fail a_check_added_later\n", "leak"), ("fail leak_test\n", "leak"),
@@ -1076,7 +1121,7 @@ class ReportTests(RunBase):
                     self.assertFalse(out.exists())
 
     def test_a_long_number_is_withheld(self):
-        self.assertEqual(verdict.problems({"x": 123456789012}), ["x"])
+        self.assertEqual(verdict.problems({"x": 999988887777}), ["x"])
         self.assertEqual(verdict.problems({"x": float("nan")}), ["x"])
 
     def test_text_planted_in_the_evidence_never_reaches_the_report(self):
@@ -1112,7 +1157,7 @@ class Machine:
     change of the machine, made once when the clock passes it."""
 
     def __init__(self, end=600, at=None):
-        self.t, self.end, self.at = 0.0, end, sorted((at or {}).items())
+        self.t, self.end, self.at, self.corrected = 0.0, end, sorted((at or {}).items()), 0
         self.boxes = {n: {"id": n, "started": "s", "running": True, "restarts": "0", "health": h, "pid": "7"}
                       for n, h in (("gluetun", "healthy"), ("lodestar", ""))}
         self.happened, self.daemon, self.space, self.healthy = [], "1", 2 ** 40, True
@@ -1123,7 +1168,10 @@ class Machine:
         self.reason, self.sampled = "baseline_window_complete", 0.0
 
     def now(self):
-        return self.t + cr.T0.timestamp()
+        return self.t + cr.T0.timestamp() + self.corrected
+
+    def clock(self):
+        return self.t
 
     def sleep(self, seconds):
         self.t += seconds
@@ -1301,6 +1349,71 @@ class RealWatchTests(unittest.TestCase):
         self.assertEqual(self.watch(row=row)["stop"], "exit_changed")
         row = {**row, "egress": {"read": "ok", "hash": UPLINK}, "uplink": {"read": "ok", "hash": OTHER}}
         self.assertIsNone(self.watch(row=row)["stop"])
+
+    def test_a_watch_that_couldnt_look_for_over_30_s_ends_the_run(self):
+        def later(seconds):
+            def change(m):
+                m.t += seconds
+            return change
+        self.assertEqual(self.watch(at={100: later(110)})["stop"], "watch_error")  # frozen
+        self.assertIsNone(self.watch(at={100: later(25)})["stop"])
+        for calls, seconds in ((2, 20), (3, 11)):  # failed Docker reads, or slow ones, that hide a silence
+            machine = Machine(at={100: self.set(receiving=False)})
+            w, left, real = watching.Watch(machine, "G-cr-qual-1"), [calls], machine.container
+
+            def slow(name, m=machine, left=left, real=real, calls=calls, seconds=seconds):
+                if m.t >= 100 and left[0]:
+                    left[0] -= 1
+                    m.t += seconds
+                    if calls == 2:
+                        raise watching.Unreadable
+                return real(name)
+            machine.container = slow
+            with self.subTest(calls=calls):
+                self.assertIn(w.loop(), ("watch_error", "vpn_silent"))
+                self.assertLess(machine.t, 160)
+
+    def test_the_gap_between_two_looks_counts_not_the_one_between_two_rounds(self):
+        machine = Machine()
+        slow, looks = {"lodestar": 18, "gluetun": 9, "events": 9}, []
+        container, events, tunnel = machine.container, machine.events, machine.tunnel
+
+        def late(what):  # one slow round after its look, then one slow round before its look
+            if machine.t >= 100 and (what == "lodestar" or "lodestar" not in slow):
+                machine.t += slow.pop(what, 0)
+
+        def slow_container(name):
+            late(name)
+            return container(name)
+
+        def slow_events(*args):
+            late("events")
+            return events(*args)
+
+        def look(pid):
+            looks.append(machine.t)
+            return tunnel(pid)
+        machine.container, machine.events, machine.tunnel = slow_container, slow_events, look
+        self.assertEqual(watching.Watch(machine, "G-cr-qual-1").loop(), "watch_error")
+        self.assertLess(looks[-1], 145)
+
+    def test_a_corrected_time_of_day_changes_no_span(self):
+        doc = self.watch(at={100: self.set(corrected=3600)})
+        self.assertEqual((doc["stop"], doc["pauses"]), (None, []))
+
+    def test_an_unread_docker_ends_the_run_at_the_third_try(self):
+        self.assertEqual(watching.DOCKER_TRIES, 3)
+        for failures, want in ((2, None), (3, "watch_error")):
+            machine = Machine()
+            left, real = [failures], machine.container
+
+            def container(name, m=machine, left=left, real=real):
+                if m.t >= 100 and left[0]:
+                    left[0] -= 1
+                    raise watching.Unreadable
+                return real(name)
+            machine.container = container
+            self.assertEqual(watching.Watch(machine, "G-cr-qual-1").loop(), want)
 
     def test_the_disk_limit(self):
         self.assertEqual(self.watch(space=10 * 2 ** 30 - 1)["stop"], "disk_low")
@@ -1484,10 +1597,14 @@ class ChangeListTests(unittest.TestCase):
 
     def test_every_crate_the_crawl_path_is_built_from_is_listed(self):
         crates = {p.name for p in (HERE.parents[2] / "crates").iterdir()}
-        for crate in ("dht", "peer-wire", "utp", "pipeline", "store", "search"):
-            text = (HERE.parents[2] / "crates" / crate / "Cargo.toml").read_text().split("[dev-dependencies]")[0]
-            used = {n for n in re.findall(r"^(?:lodestar-)?([a-z-]+)(?:\.workspace)? *=", text, re.M)} & crates
-            self.assertLessEqual({"crates/" + n for n in used | {crate}}, set(crawl_changes.PATHS), crate)
+        found, left = set(), {"dht", "peer-wire", "utp", "pipeline", "store", "search"}
+        while left:  # what they use, and what that uses
+            crate = left.pop()
+            found.add(crate)
+            text = (HERE.parents[2] / "crates" / crate / "Cargo.toml").read_text().split("\n[dev-dependencies]")[0]
+            left |= ({n for n in re.findall(r"^(?:lodestar-)?([a-z-]+)(?:\.workspace)? *=", text, re.M)} & crates) - found
+        self.assertIn("sources-feeds", found)
+        self.assertEqual({"crates/" + n for n in found} - set(crawl_changes.PATHS), set())
 
     def test_every_listed_path_exists(self):
         for path in crawl_changes.PATHS:
@@ -1504,12 +1621,14 @@ case "$*" in
   *"{{.Id}} {{.State.Health.Status}}"*) [ -e "$S/up" ] && echo "${GLUETUN_AFTER:-gid} healthy" || echo "gid ${GLUETUN:-healthy}" ;;
   "run -d"*) echo "$*" | grep -o 'LODESTAR_[A-Z_]*=[a-z:0-9]*' | sort >"$S/env"; : >"$S/up" ;;
   *IPAddress*) echo 192.0.2.77 ;;
-  *ExitCode*OOMKilled*) echo "${ENDED:-0|false|2026-11-04T07:05:00.123456789Z}" ;;
+  *ExitCode*OOMKilled*) echo "${ENDED:-0|false|2026-11-04T07:05:00.123456789Z|$(printf 'a%.0s' {1..64}):2026-11-03T06:00:00.5Z}" ;;
   *ExitCode*) echo 0 ;;
   *"{{.State.Running}}"*) [ -e "$S/up" ] && echo true || echo false ;;
   *"{{.State.Pid}}"*) echo 7 ;;
+  *"{{.Image}} {{.HostConfig.NetworkMode}}"*) echo "${COMPOSED:-$IMAGE} container:gid" ;;
   *NetworkMode*) echo "container:${PARENT:-gid}" ;;
   *"{{.Id}}"*) echo gid ;;
+  *"--no-start"*) [ -z "$NO_COMPOSE" ] ;exit ;;
   compose*up*) env | grep '^LODESTAR_' | sort >"$S/env"; ls -A "$STACK/data" >"$S/data-at-start"; : >"$S/up" ;;
   "stop -t"*lodestar) [ -n "$WONT_STOP" ] || rm -f "$S/up" ;;
   "kill lodestar") [ -n "$WONT_DIE" ] || rm -f "$S/up" ;;
@@ -1522,16 +1641,16 @@ f=$S/ipt-$t-$2; touch "$f"; op=$1; chain=$2; shift 2
 case $op in
   -S) sed "s/^/-A $chain /" "$f" ;;
   -I) shift; { echo "$*"; cat "$f"; } >"$f.n"; mv "$f.n" "$f"; echo "guard on" >>"$S/log" ;;
-  -C) grep -Fxq -- "$*" "$f" ;;
+  -C) [ -z "$GUARD_LOST" ] && grep -Fxq -- "$*" "$f" ;;
   -D) [ -n "$GUARD_STUCK" ] && [ -e "$S/collect-args" ] && exit 1; n=$(grep -Fxn -- "$*" "$f" | head -n 1 | cut -d: -f1); [ -n "$n" ] && sed -i "${n}d" "$f"; echo "guard off" >>"$S/log" ;;
 esac""",
     "curl": r"""
 case "$*" in
-  *healthz*) [ -e "$S/up" ] && printf 200 || printf 000 ;;
-  *legal/notice*) printf '{"version":%s}' "${SERVED:-3}" ;;
+  *healthz*) [ -z "$NEVER_WELL" ] && [ -e "$S/up" ] && printf 200 || printf 000 ;;
+  *legal/notice*) sleep "${SLOW_SETUP:-0}"; printf '{"version":%s}' "${SERVED:-3}" ;;
   *api/v1/setup*) cat >"$S/setup"; echo setup >>"$S/log"; printf 200 ;;
 esac""",
-    "systemctl": 'echo "${TIMERS:-inactive}"', "timedatectl": 'echo "${CLOCK:-yes}"',
+    "systemctl": 'case "$*" in *cr-qual-backstop*) echo "${BACKSTOP:-active}" ;; *) echo "${TIMERS:-inactive}" ;; esac', "timedatectl": 'echo "${CLOCK:-yes}"',
     "ip": 'echo "1.1.1.1 via 192.0.2.1 dev eth9 src 192.0.2.2 uid 0"',
     "df": 'case "$*" in *avail*) printf "Avail\n%sG\n" "${FREE:-500}" ;; *) printf "Filesystem\n/dev/sdz1\n" ;; esac',
     "stat": 'case "$*" in *"%U %a"*) echo "root ${WG_MODE:-600}" ;; *) exec "$REAL_STAT" "$@" ;; esac',
@@ -1551,6 +1670,10 @@ json.dump({"network": {"gluetun_network_parent": os.environ.get("PARENTED", "yes
            "clock": {"ntp_start": {"synchronized": True, "offset_seconds": 0.01}}}, open(root + "/run.json", "w"))
 open(root + "/samples.jsonl", "w").write("{}\n")
 open(s + "/log", "a").write("collector\n")
+if os.environ.get("HUNG_COLLECTOR"):
+    import signal
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(100)
 end = time.monotonic() + 60
 while time.monotonic() < end and not os.path.exists(root + "/stop.request") and os.environ.get("STOP", "none") != "none" \
         and not (os.environ["STOP"].startswith("lodestar") or not os.path.exists(s + "/up")):
@@ -1626,18 +1749,23 @@ class ScriptTests(unittest.TestCase):
             (self.tmp / "bin" / name).write_text("#!/usr/bin/env bash\n" + body + "\n")
             (self.tmp / "bin" / name).chmod(0o755)
         (self.tmp / "paused").write_text("")
-        (self.report / "check.log").write_text("ok check\n")
+        tools = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.checked = f"G-cr-qual-1 balanced sha256:{IMAGE} {SHA} 3 {tools}\n"
+        (self.report / "checked").write_text(self.checked)
 
     def environment(self, env):
         return {"PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "HOME": str(self.tmp), "S": str(self.s), "SHA": SHA,
                 "STACK": str(self.stack), "REAL_STAT": shutil.which("stat"), "DATA_UID": str(os.getuid()),
                 "PROC_ROOT": str(self.tmp / "proc"), "QUAL_PAUSED": str(self.tmp / "paused"), "REAL": str(HERE / "cr_qual"),
-                "PYTHONDONTWRITEBYTECODE": "1", "QUAL_STOP_WAIT": "4", "LODESTAR_DHT_UTP": "false", **env}
+                "PYTHONDONTWRITEBYTECODE": "1", "QUAL_STOP_WAIT": "4",
+                "QUAL_TERM_WAIT": "1", "QUAL_COLLECTOR_WAIT": "2", "IMAGE": "sha256:" + IMAGE, "LODESTAR_DHT_UTP": "false", **env}
 
     def argv(self, *mode, entry="G-cr-qual-1", preset="balanced"):
         return ["bash", str(self.script), *mode, str(self.stack), str(self.report), entry, preset, "sha256:" + IMAGE, SHA, "3"]
 
     def run_it(self, *mode, entry="G-cr-qual-1", preset="balanced", **env):
+        if preset == "aggressive":
+            (self.report / "checked").write_text(self.checked.replace("balanced", preset))
         done = subprocess.run(self.argv(*mode, entry=entry, preset=preset), env=self.environment(env), capture_output=True,
                               text=True, timeout=100)
         self.log = (self.s / "log").read_text().splitlines() if (self.s / "log").exists() else []
@@ -1760,6 +1888,54 @@ class ScriptTests(unittest.TestCase):
             at[path[-1]] = value
             self.assertFalse(good(changed), path)
 
+    def test_a_hung_collector_never_keeps_lodestar_crawling(self):
+        code, _ = self.run_it(HUNG_COLLECTOR="1", STOP="collector_lost", VERDICT="4")
+        self.assertEqual(code, 4)
+        self.order("docker stop -t 60 lodestar", "leak test 2", "verdict")
+        self.assertNotIn("collector ended", " ".join(self.log))
+        self.assertCleanedUp()
+
+    def test_the_end_and_the_run_never_work_at_once(self):
+        (self.report / "qual.json").write_text("{}")
+        with (self.report / "lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            for mode in ("--end", "--check"):
+                self.assertEqual(self.run_it(mode), (1, ["fail already_running"]))
+            self.assertEqual(self.run_it(), (1, ["fail already_running"]))
+        self.assertEqual(self.log, [])
+
+    def test_the_end_alone_needs_a_run(self):
+        self.assertEqual(self.run_it("--end"), (1, ["fail run_started"]))
+
+    def test_a_guard_that_doesnt_hold_stops_it_before_the_crawl(self):
+        code, out = self.run_it(GUARD_LOST="1")
+        self.assertEqual((code, "fail guard_held" in out), (1, True))
+        self.assertFalse(any("up -d" in l for l in self.log))
+        self.assertCleanedUp()
+
+    def test_a_folder_that_isnt_empty_when_its_made_stops_it(self):
+        lib = self.root / "infra/fleet/steps/vm/block-lib.sh"
+        lib.write_text(lib.read_text() + '\ndata_dirs_ready() { mkdir -p "$STACK/data" "$STACK/witness" && : >"$STACK/data/old.db"; }\n')
+        shutil.copy(lib, self.stack / "block-lib.sh")
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
+                        "-qa", "--no-gpg-sign", "-m", "t"], check=True)
+        tools = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
+        (self.report / "checked").write_text(self.checked.rsplit(" ", 1)[0] + " " + tools.stdout)
+        code, out = self.run_it()
+        self.assertEqual((code, "fail folder_empty" in out), (1, True), out)
+        self.assertFalse(any("up -d" in l for l in self.log))
+        self.assertCleanedUp()
+
+    def test_a_start_too_slow_for_the_first_reading_ends_the_run(self):
+        code, out = self.run_it(QUAL_START_LIMIT="2", SLOW_SETUP="3")
+        self.assertEqual((code, "fail started_in_time" in out), (1, True), out)
+        self.assertNotIn("collector", self.log)
+        self.assertCleanedUp()
+        self.setUp()
+        code, out = self.run_it(QUAL_START_LIMIT="3", NEVER_WELL="1")
+        self.assertEqual((code, "fail lodestar_healthy" in out), (1, True), out)
+        self.assertCleanedUp()
+
     def test_a_guard_left_on_is_reported(self):
         _, out = self.run_it(GUARD_STUCK="1")
         self.assertIn("fail guard_released", out)
@@ -1792,9 +1968,10 @@ class ScriptTests(unittest.TestCase):
         end = json.loads((self.report / "end.json").read_text())
         self.assertIsNotNone(verdict.check_end(end))
         self.assertEqual((end["exit_code"], end["oom_killed"], end["entry_id"]), (0, False, "G-cr-qual-1"))
+        self.assertEqual(end["process_identity"], "a" * 64 + ":2026-11-03T06:00:00.5Z")
         self.assertEqual(end["leak_logs"], {n: hashlib.sha256((self.report / n).read_bytes()).hexdigest()
                                             for n in ("leak1.log", "leak2.log", "leak2-retest.log")})
-        for said, want in (("137|true|2026-11-04T07:05:00Z", (137, True)), ("nonsense", (None, False))):
+        for said, want in (("137|true|2026-11-04T07:05:00Z|" + "b" * 64 + ":2026-11-03T06:00:00Z", (137, True)), ("nonsense", (None, False))):
             self.setUp()
             _, out = self.run_it(ENDED=said)
             end = verdict.check_end(json.loads((self.report / "end.json").read_text()))
@@ -1837,9 +2014,17 @@ class ScriptTests(unittest.TestCase):
         cases = (({"FREE": "59"}, None, "disk_free"), ({"LABEL": "b" * 40}, None, "image_commit"),
                  ({"TIMERS": "active"}, None, "updates_paused"), ({"CLOCK": "no"}, None, "clock_synchronized"),
                  ({}, lambda: (self.tmp / "paused").unlink(), "bench_paused"),
-                 ({}, lambda: (self.report / "check.log").write_text("fail check\n"), "check_passed"),
+                 ({"BACKSTOP": "inactive"}, None, "backstop_set"),
+                 ({}, lambda: (self.report / "checked").unlink(), "check_passed"),
+                 ({}, lambda: (self.report / "checked").write_text(self.checked.replace("fff", "eee")), "check_passed"),
+                 ({}, lambda: (self.report / "checked").write_text(self.checked.replace("balanced", "aggressive")), "check_passed"),
+                 ({}, lambda: (self.report / "checked").write_text(self.checked.replace("qual-1", "qual-2")), "check_passed"),
+                 ({}, lambda: (self.report / "leak1.log").write_text(LEAK_OK), "run_fresh"),
                  ({}, lambda: (self.report / "backstop-fired").write_text(""), "backstop_not_fired"),
                  ({}, lambda: (self.stack / "data").mkdir(), "run_fresh"),
+                 ({}, lambda: (self.report / "leak2.log").write_text(LEAK_OK), "run_fresh"),
+                 ({}, lambda: (self.report / "leak2-retest.log").write_text(LEAK_OK), "run_fresh"),
+                 ({}, lambda: (self.report / "end.json").write_text("{}"), "run_fresh"),
                  ({}, lambda: (self.stack / "leak-test.sh").write_text("exit 0"), "same_leak-test"),
                  ({}, lambda: (self.root / "docs/soak/tools/linux/collect.py").write_text(""), "tools_unchanged"),
                  ({}, lambda: (self.s / "up").write_text(""), "nothing_crawls"))
@@ -1855,13 +2040,18 @@ class ScriptTests(unittest.TestCase):
     REPORTED = {"invalid": ["rehearsal", "segment_void"], "failed_checks": ["utp_evidence"], "lines": {}}
 
     def check(self, reported=None, **env):
-        (self.report / "check.log").unlink()
+        (self.report / "checked").unlink()
         return self.run_it("--check", VERDICT="4", REPORTED=json.dumps(reported or self.REPORTED), **env)
 
     def test_the_dry_run_touches_no_vpn_no_guard_and_no_stack_data_and_cleans_up(self):
         code, out = self.check()
         self.assertEqual((code, out[-1]), (0, "ok check"), (self.report / "errors.log").read_text())
-        self.assertFalse(any("leak test" in l or "guard on" in l or "compose" in l and " up " in l for l in self.log))
+        self.assertFalse(any("leak test" in l or "guard on" in l for l in self.log))
+        self.assertEqual((self.report / "checked").read_text(), self.checked)
+        ups = [l for l in self.log if "compose" in l and " up " in l]
+        self.assertEqual([l.split(" up ")[1] for l in ups], ["--no-start gluetun", "--no-start --pull never --no-deps lodestar"])
+        self.assertTrue(all("-p cr-qual-check-" in l and str(self.report / "check/compose") in l for l in ups))
+        self.assertTrue(any(l.endswith(" down") for l in self.log))
         self.assertFalse((self.stack / "data").exists() or (self.report / "qual.json").exists())
         self.assertTrue(any("network create --internal" in l for l in self.log))
         self.assertTrue(any(l.startswith("docker rm -f cr-qual-check-") for l in self.log))
@@ -1880,8 +2070,11 @@ class ScriptTests(unittest.TestCase):
                 self.assertEqual(self.check({**self.REPORTED, **change})[1][-1], "fail check_verdict")
         self.setUp()
         self.assertEqual(self.check(SERVED="4")[0], 1)
-        self.setUp()
-        self.assertEqual(self.check(PROBE="1")[1][-1], "fail check_watch")
+        for env, want in (({"PROBE": "1"}, "check_watch"), ({"NO_COMPOSE": "1"}, "check_compose"),
+                          ({"COMPOSED": "sha256:other"}, "check_compose")):
+            self.setUp()
+            self.assertEqual(self.check(**env)[1][-1], "fail " + want)
+            self.assertFalse((self.report / "checked").exists())
 
     def test_the_dry_runs_question_fits_a_real_rehearsals_verdict(self):
         """With no network nothing is found or sent, and every setting still shows as in effect."""

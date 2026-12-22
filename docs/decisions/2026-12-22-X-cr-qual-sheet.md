@@ -49,28 +49,29 @@ Values are compared unrounded. A near miss is shown rounded away from passing, s
   - A leak check that fails in the second is a security finding, whatever the figures or a retest say.
   - When only the second test's VPN handshake failed, one retest on the same file counts if it passes in full.
   - A test that couldn't do its work (a missing tool, a tunnel that never became healthy) is NO VERDICT, but not a security finding. A failed check the tool doesn't know is read as a leak check, and so is `tunnel_recovers`, which also fails when traffic comes back by another address.
-  - The verdict's first line says when a leak test found a leak or didn't run in full, so silence is never read as "no leak".
+  - The verdict's first line says when a leak test found a leak or didn't run in full, and when traffic left by the machine's own connection, so silence is never read as "no leak".
   - CI compares the tool's list with `leak-test.sh` only when `docs/soak/tools/` changes. A new name still reads as a leak, so that fails safe.
 - **The machine:** a restart, Docker restarting, or the disk running short.
 - **The build:** another image or commit, a switch or preset not in effect, or a data folder that wasn't empty.
 - **Contradictory or unreadable records.** A watch record that says nothing stopped the run, yet doesn't say the VPN and the machine were healthy, is unusable. Evidence of a shape the tool doesn't expect is NO VERDICT too, never a crash of the tool.
-- **The analyzer's fresh-store check can fail on a fresh store,** when the first torrents land before the first reading. If the script saw the folder empty before the start and the first count is at most 1,000, that alone doesn't void the run, and the report notes it. A first count that came too late to check is noted the same way.
+- **The analyzer's fresh-store check can fail on a fresh store,** when the first torrents land before the first reading. If the script saw the folder empty before the start, that alone doesn't void the run, and the report notes it, also when the first count came too late for the check.
+- **The first count of torrents has to come, and be at most 1,000,** however late it is. A big old library takes longest to count, so a missing or late count is no excuse.
 
 ## Lodestar's own failures
 - **A crash, a restart, a hang, a broken design bound, or over 1 GiB held for five readings is a FAIL** when the VPN and the machine are both known to have been healthy.
 - **If either was unhealthy,** the run is invalid instead. A VPN pause over the limit or a changed exit in the evidence counts as unhealthy, whatever the watch recorded.
 - **A symptom isn't a cause.** A failed reading, a gap or a lost collector is also what a crash looks like from the watch. When the collector shows Lodestar failed, that decides, not the symptom. After a stop on purpose (by hand, or by the time limit), only an exit code of Lodestar's own does: taking the stack down can look like a hang, so a hang is unclear, unless the watch had already recorded it before the stop.
-- **The exit code is read whatever stopped the run.** Any code but 0, 75, 137 and 143 is Lodestar's own, even after a complete window. 75 is its word for a network that was taken away, so the VPN container went: always an outside cause. No code, or two that differ, after a complete window is NO VERDICT.
-- **The watch's word alone is no clear cause,** except for a hang, which it tested for 3 minutes. And no word of the watch outweighs a complete window, unless Lodestar's own exit code or a memory kill backs it. An outage someone noted in the last 10 minutes leaves the cause open too.
+- **The exit code is read whatever stopped the run.** Any code but 0, 75, 137, 143 and 255 is Lodestar's own, even after a complete window. Docker gives 255 to a container that was running when Docker or the machine died, so it's unclear. 75 is its word for a network that was taken away, so the VPN container went: always an outside cause. No code, or two that differ, after a complete window is NO VERDICT.
+- **The watch's word alone is no clear cause,** except for a hang, which it tested for 3 minutes. And no word of the watch outweighs a complete window, unless Lodestar's own exit code or a memory kill backs it. An outage someone noted in the last 10 minutes, or after the machine restarted, leaves the cause open too.
 - **Killed after a complete window** (137) isn't a FAIL. The verdict's first line says "didn't stop in time, was killed", and the runner looks at it before the result counts.
 - **A failure beside a VPN or machine cause** is still named in the report, with the cause "outside".
 - **A crash and a leak** together are a FAIL, with the leak on the first line.
-- **An unclear cause is NO VERDICT until the runner diagnoses it** (`--diagnosed`). Unclear means the VPN's or the machine's state is unknown, the process was stopped or killed from outside (exit codes 0, 137 and 143), its container was restarted or removed (it never restarts by itself), it was killed for memory while holding at most 1 GiB, or the 1 GiB was read from the collector's fallback, which counts page cache. A diagnosis never overrides clear evidence.
+- **An unclear cause is NO VERDICT until the runner diagnoses it** (`--diagnosed`). Unclear means the VPN's or the machine's state is unknown, the process was stopped or killed from outside (exit codes 0, 137, 143 and 255), its container was restarted or removed (it never restarts by itself), it was killed for memory while holding at most 1 GiB, or the 1 GiB was read from the collector's fallback, which counts page cache. A diagnosis never overrides clear evidence.
 
 ## The run's three records
 - **`qual.json`** (from the run script): the run entry's id (`G-cr-qual-<n>`), the preset, the commit, the image id, the commit of the tools, the Legal Notice version accepted, whether the data folder was empty, and when it was written.
 - **`watch.json`** (from the watch): the entry's id, when it watched from and to, the first thing that stopped the run, whether the VPN and the machine were healthy then, whether Lodestar had already hung, and every VPN pause. It's written whole and then renamed.
-- **`end.json`** (from the run script, after the last leak test): the entry's id, when Lodestar was seen stopped, its exit code, whether it was killed for memory, and the SHA-256 of each leak-test log.
+- **`end.json`** (from the run script, after the last leak test): the entry's id, which process it was (the container and its start), when it stopped, its exit code, whether it was killed for memory, and the SHA-256 of each leak-test log.
 - **Each carries a format number,** and the tool refuses one it doesn't know. A missing or broken record is NO VERDICT, never "healthy".
 
 ## Recorded, never judged
@@ -111,6 +112,11 @@ The memory row also covers a run that misses both the mean and memory, which ste
 - **Lodestar counts as stopped only when Docker says so.** If Docker doesn't answer, the script tries to stop and then kill it for 2.5 minutes. If it still can't tell, it says `fail lodestar_stopped`, stops gluetun if it can, keeps the guard on, and gives no verdict.
 - **`end.json` is Docker's own word** on the exit code, the memory kill and the time, read once Lodestar is down.
 - **An exit code of 0 from `verdict.py` counts only with a new `verdict.json` that says PASS.** The other codes are checked the same way.
+- **The watch ends the run when it couldn't look at the tunnel for over 30 s,** because a silence that long could have gone unseen. Its spans use the monotonic clock.
+- **Lodestar stops before a hung helper is dealt with.** The collector and the sampler are asked to end, then made to, each within a limit.
+- **One at a time.** The run, the dry run and `--end` share a lock, which the leak test keeps too.
+- **The run needs the dry run of the same entry, preset, image, commit, notice and tools,** and a backstop that is set.
+- **The dry run also takes the run's Compose step up to creating the containers,** under other names and never started. It showed on a real Docker 29.10.1 that Compose takes a local image by its id, once gluetun's container exists.
 - **A cut-off second leak test is run again by `--end`,** with its log kept, unless a check in it had already failed.
 - **No tunnel watcher.** A lost VPN key ends the run (runner, 2026-12-22): the owner chose not to keep a login on the machine.
 - **Automatic updates are off during the run,** because one could restart Docker. The sheet brings them back.
@@ -124,13 +130,18 @@ The runner asked for every field (2026-12-22), after its review found some that 
 
 | Where | Fields | What happens |
 |---|---|---|
-| `run.json` | `commit`, `sha256`, `sha256_kind`, `image_digest` | Judged: the build under test |
+| `run.json` | `commit`, `sha256`, `sha256_kind` | Judged: the build under test |
+| | `image_digest` | Not judged: a local image has none, so it's only compared with itself. The image id decides |
 | | `process_identity`, `started` | Judged: one run |
-| | `network` | Judged: gluetun is the network parent. The rest of it (host class, port, proxy) isn't used |
+| | `network.gluetun_network_parent` | Judged: gluetun is the network parent |
+| | `network_parent_container_id` and the rest of `network` (host class, port, proxy) | Not used: every row names the network parent itself |
 | | `network_identity` | Judged: the machine's own exit, as a salted hash |
 | | `settings`, `config`, `round1`, `clock`, `checklist` | Judged by the analyzer: window, preset, switches, witness, clock, updates and backups |
 | | `settings.intensity`, `config.unknown_switch_env` | Judged: the preset the collector took its own limits from, and no crawler variable it doesn't know |
-| | `effective_switches`, `switches`, `switch_sources`, `settings_api`, `config.config_file` | Judged by the analyzer: the settings in effect |
+| | `effective_switches`, `switches`, `switch_sources`, `settings_api`, `config.config_file`, `config.env_preset`, `config.witness` with `configured`, `host_mounted` and `outside_data_dir` | Judged by the analyzer: the settings in effect |
+| | `config.switch_env` | Not used: what the environment said. The switches in effect decide |
+| | `settings.mode`, `run_kind`, `rehearsal`, `baseline_hours`, `warmup_minutes`, `hour_seconds`, `spec_commit` | Judged by the analyzer: the kind of run and its window |
+| | `leg`, `treatment`, `sample_seconds`, `spec`, `storage_guardrails`, `start_free_bytes`, `warn_free_bytes`, `stop_free_bytes`, `check_seconds`, `stop_instance_at_end`, `memory_stop_basis` | Not used: how the collector was set up. Gaps between readings are judged themselves |
 | | `effective_switches_read_at_elapsed`, `settings.round1`, `settings_api.restart_pending` | Not used: the hourly readings check the settings again, and the limits follow from the preset |
 | | `logical_cpus` | Reported |
 | | `run_id`, `host_identity`, `container_id`, `image_id`, `restart_count`, `process_id`, `collector_process_id`, `collector_sha256`, `build_target`, `cgroup_version`, `schema_version`, `screen_thresholds_sha256`, `comparator`, `process_started_utc` | Not used: they repeat a field above, or belong to another kind of run |
@@ -142,7 +153,7 @@ The runner asked for every field (2026-12-22), after its review found some that 
 | | `api`, `public_ip` | Judged by the analyzer: settings and imports at every hour, and the machine's own address |
 | | `private_bytes`, `cpu_seconds`, `working_set_bytes` | Judged: the memory line, and that they were read. CPU is reported |
 | | `health` | Noted, with the share that failed. Three in a row end the run |
-| | `net` | Judged one way: no byte received between two readings is a silent VPN. A rise proves nothing, because the readings raise it too |
+| | `net` | Judged one way: no byte received between two readings is a silent VPN. A rise proves nothing, because the readings raise it too. Noted when it's missing from every row |
 | | `phase`, `suppression_reason`, `schema_version`, `process_id`, `threads`, `volumes`, `ip_family_counters`, `container_health` | Not used: progress and resources. The collector itself stops on low disk |
 | `result.json` | `reason`, `shutdown`, `oom_killed`, `network_parent_changes` | Judged: how the run and Lodestar ended |
 | | `process_identity`, `samples`, `ended` | Judged: one run |

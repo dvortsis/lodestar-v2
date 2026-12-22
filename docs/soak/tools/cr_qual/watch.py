@@ -77,7 +77,12 @@ class System:
         self.offset, self.last = 0, None
 
     def now(self):
+        """The time of day, for what's written down and for Docker's events."""
         return time.time()
+
+    def clock(self):
+        """For every span: a corrected time of day never makes one longer or shorter."""
+        return time.monotonic()
 
     def sleep(self, seconds):
         time.sleep(seconds)
@@ -177,7 +182,7 @@ class System:
 
 class Watch:
     def __init__(self, system, entry):
-        self.sys, self.entry, self.since = system, entry, system.now()
+        self.sys, self.entry, self.since, self.zero = system, entry, system.now(), system.clock()
         self.stopped_by = None      # set by a signal
         self.pauses = []
         self.sent_at = self.uplink = None
@@ -187,8 +192,15 @@ class Watch:
         self.hung = False
         self.vpn_ok = self.host_ok = None
 
+    def at(self, clock):
+        """The time of day of a moment on the monotonic clock."""
+        return stamp(self.since + clock - self.zero)
+
     # -- the VPN
-    def check_tunnel(self, now):
+    def check_tunnel(self):
+        now = self.sys.clock()  # when the counters are read, not when a round with slow calls began
+        if self.last_tick is not None and now - self.last_tick > verdict.PAUSE_MAX_SECONDS:
+            raise Stop("watch_error")  # a silence as long as the limit could have gone unseen
         seen = self.sys.tunnel(self.gluetun["pid"])
         if seen is None or self.traffic and (seen[0] < self.traffic[0] or seen[1] < self.traffic[1]):
             raise Stop("vpn_interface_replaced")  # gluetun rebuilds wg0 when it reconnects
@@ -207,7 +219,7 @@ class Watch:
     def end_pause(self, now):
         since, self.silent_since = self.silent_since, None
         if since is not None and now - since >= PAUSE_RECORDED:
-            self.pauses.append((stamp(since), round(now - since, 1)))
+            self.pauses.append((self.at(since), round(now - since, 1)))
             stop = verdict.pause_stop(sorted(self.pauses))
             if stop:
                 raise Stop(stop)
@@ -228,8 +240,9 @@ class Watch:
 
     def check_gluetun(self, now):
         gluetun = self.sys.container("gluetun")
-        self.events = self.sys.events([self.gluetun["id"], self.lodestar["id"]], self.checked, now)
-        self.checked = now
+        until = self.sys.now()
+        self.events = self.sys.events([self.gluetun["id"], self.lodestar["id"]], self.checked, until)
+        self.checked = until
         own = {e.split(":")[0] for i, e in self.events if i == self.gluetun["id"]}
         if any(gluetun[k] != self.gluetun[k] for k in FIXED) or own - {"health_status"}:
             raise Stop("gluetun_restarted")
@@ -291,23 +304,23 @@ class Watch:
 
     # -- the loop
     def start(self):
-        now = self.sys.now()
+        now = self.sys.clock()
         self.docker = self.sys.docker_identity()
         self.gluetun, self.lodestar = self.sys.container("gluetun"), self.sys.container("lodestar")
-        self.checked = self.last_row = now
+        self.checked, self.last_row = self.sys.now(), now
         if self.docker is None:
             raise Stop("watch_error")
         if not self.gluetun["running"] or self.gluetun["health"] != "healthy":
             raise Stop("gluetun_unhealthy")
-        self.check_tunnel(now)
+        self.check_tunnel()
 
     def tick(self, full):
-        now = self.sys.now()
+        now = self.sys.clock()
         try:
             if full:
                 self.check_machine(now)
                 self.check_gluetun(now)
-            self.check_tunnel(now)
+            self.check_tunnel()
             if full:
                 self.check_lodestar(now)
             self.unreadable = 0 if full else self.unreadable
@@ -325,14 +338,14 @@ class Watch:
 
     def loop(self):
         """The stop code, or None when the collector finished its window."""
-        next_full = 0.0
+        next_full = self.sys.clock()
         try:
             self.start()
             while True:
                 if self.stopped_by:
                     return self.stopped_by
                 ended = not self.sys.collector_running()  # read first, so its last rows are in
-                now = self.sys.now()
+                now = self.sys.clock()
                 full = ended or self.unreadable > 0 or now >= next_full
                 if full:
                     next_full = now + CHECK_EVERY
@@ -354,7 +367,7 @@ class Watch:
             self.vpn_ok = False
         pauses = list(self.pauses)
         if self.pausing():
-            pauses.append((stamp(self.silent_since), round(self.sent_at - self.silent_since, 1)))
+            pauses.append((self.at(self.silent_since), round(self.sent_at - self.silent_since, 1)))
         return {"schema": 1, "entry_id": self.entry, "watched_from": iso(stamp(self.since)), "watched_to": iso(stamp(now)), "stop": stop, "vpn_ok": self.vpn_ok, "host_ok": self.host_ok,
                 "hung_before_stop": self.hung if stop is not None else False,
                 "pauses": [{"utc": iso(t), "seconds": s} for t, s in pauses]}

@@ -2,7 +2,7 @@
 """ci.yml, web.yml and e2e.yml cancel superseded runs for pull requests only.
 
 A push to main must not cancel the main run already in progress, or the slow
-Windows and macOS jobs never finish there (docs/decisions/2026-11-12-X-ci-main-signal.md).
+Windows jobs never finish there (docs/decisions/2026-11-12-X-ci-main-signal.md).
 Each push to main gets a run of its own in ci.yml and web.yml, so every merge's drift
 checks run; ci.yml's heavy jobs share one group per job across main pushes, so a newer
 merge replaces only a pending one (docs/decisions/2026-12-20-X-ci-main-concurrency.md).
