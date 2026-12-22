@@ -784,6 +784,79 @@ async fn a_mismatch_or_failed_replan_keeps_the_temporary_password() {
     assert_eq!(f.row(&guided::origin_key(&qbt())), None);
     assert!(f.sink.0.lock().unwrap().is_empty());
     assert!(f.added.borrow().is_empty());
+
+    // The restored password still works there.
+    q.lock().unwrap().banned = false;
+    f.a_minute_passes();
+    g.plan(id(), None).await.unwrap();
+}
+
+/// A pasted password is used only at the address it was pasted for: the
+/// same address keeps it, and any other needs its own.
+#[tokio::test]
+async fn a_pasted_password_belongs_to_its_address() {
+    let (addr, q) = qbittorrent(TEMPORARY).await;
+    let (second, other) = qbittorrent(TEMPORARY).await;
+    let f = fixture();
+    let g = &f.guided;
+    let id = || "qbittorrent".to_owned();
+    let no_password = "no_temporary_password";
+    let pasted_for = guided::pasted_for_key(&qbt());
+    let row = |a: SocketAddr| Some(format!(r#"{{"kind":"url","url":"http://{a}"}}"#));
+
+    g.set_target(id(), url(addr)).await.unwrap();
+    g.paste(id(), TEMPORARY.into()).await.unwrap();
+    assert_eq!(f.row(&pasted_for), row(addr));
+    // The same address again keeps it.
+    g.set_target(id(), url(addr)).await.unwrap();
+    assert_eq!(f.credential().as_deref(), Some(TEMPORARY));
+    let plan = g.plan(id(), None).await.unwrap();
+
+    // Another address: nothing of it is left, and no step signs in.
+    g.set_target(id(), url(second)).await.unwrap();
+    assert_eq!(f.credential(), None);
+    assert_eq!(f.provenance(), None);
+    assert_eq!(f.row(&pasted_for), None);
+    f.a_minute_passes();
+    assert_eq!(refused(g.plan(id(), None).await.unwrap_err()), no_password);
+    *g.planned.lock().unwrap() = Some(plan.clone());
+    assert_eq!(
+        refused(g.confirm(id(), plan.clone()).await.unwrap_err()),
+        no_password
+    );
+
+    // The steps check it themselves: whatever the target and pasted-for
+    // rows hold, a password without a matching record isn't used.
+    g.paste(id(), TEMPORARY.into()).await.unwrap();
+    for stored in [row(addr), None] {
+        {
+            let mut s = f.store.lock().unwrap();
+            match &stored {
+                Some(r) => s.set_settings_text(&[(&pasted_for, r)]).unwrap(),
+                None => s.update_settings_text(&[], &[&pasted_for]).unwrap(),
+            }
+        }
+        f.a_minute_passes();
+        assert_eq!(refused(g.plan(id(), None).await.unwrap_err()), no_password);
+        *g.planned.lock().unwrap() = Some(plan.clone());
+        assert_eq!(
+            refused(g.confirm(id(), plan.clone()).await.unwrap_err()),
+            no_password
+        );
+    }
+    assert_eq!(other.lock().unwrap().logins, 0);
+
+    // Pasted again, it works there.
+    g.paste(id(), TEMPORARY.into()).await.unwrap();
+    f.a_minute_passes();
+    let plan = g.plan(id(), None).await.unwrap();
+    g.confirm(id(), plan).await.unwrap();
+    assert_eq!(f.credential(), Some(other.lock().unwrap().password.clone()));
+    assert_eq!(
+        q.lock().unwrap().password,
+        TEMPORARY,
+        "the first is as it was"
+    );
 }
 
 /// Answers each first probe `403` once all `n` are in flight at once, and
@@ -1120,6 +1193,52 @@ async fn a_dropped_confirmation_keeps_the_lock_until_its_save_lands() {
         install().await,
         Err(CompanionsError::Refused("already_added"))
     );
+}
+
+/// A paste, a new address and a forget keep the lock until their writes
+/// are done, even when the request is dropped part way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_step_keeps_the_lock_until_its_writes_land() {
+    let (addr, _q) = qbittorrent(TEMPORARY).await;
+    let (second, _other) = qbittorrent(TEMPORARY).await;
+    let f = fixture();
+    let id = || "qbittorrent".to_owned();
+    f.guided.set_target(id(), url(addr)).await.unwrap();
+    for step in ["paste", "address", "forget"] {
+        let (here, reached) = std::sync::mpsc::channel();
+        let (go_on, told) = std::sync::mpsc::channel();
+        *f.guided.parked.lock().unwrap() = Some((here, told));
+        let g = f.guided.clone();
+        let request = tokio::spawn(async move {
+            match step {
+                "paste" => g.paste(id(), TEMPORARY.into()).await,
+                "address" => g.set_target(id(), url(second)).await.map(drop),
+                _ => g.forget(id()).await.map(drop),
+            }
+        });
+        tokio::task::spawn_blocking(move || reached.recv_timeout(Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .expect("the write never began");
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        let other = f.guided.paste(id(), "another-password".into()).await;
+        assert_eq!(refused(other.unwrap_err()), "busy", "{step}");
+        go_on.send(()).unwrap();
+        let free = tokio::time::timeout(Duration::from_secs(10), f.guided.changing.lock());
+        drop(free.await.expect("the lock was never let go"));
+        // The rows are the whole step's.
+        let pasted = step == "paste";
+        assert_eq!(f.credential().is_some(), pasted, "{step}");
+        assert_eq!(f.provenance().is_some(), pasted, "{step}");
+        assert_eq!(
+            f.row(&guided::pasted_for_key(&qbt())).is_some(),
+            pasted,
+            "{step}"
+        );
+        let target = f.row(&guided::target_key(&qbt()));
+        assert_eq!(target.is_some(), step != "forget", "{step}");
+    }
 }
 
 /// Once the apply has started the generated password stays, marked

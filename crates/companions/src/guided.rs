@@ -2,8 +2,8 @@
 //! detection or by a URL, and confirmed or guided (plan
 //! 2026-11-06-v06-companions CMP-5g, Q12, Q19; architecture §18.10).
 //!
-//! **Where it's kept** (runner, 2026-11-09): four kinds of `settings`
-//! rows, no migration, and nothing under `<data>/companions/<id>/`, which
+//! **Where it's kept** (runner, 2026-11-09): `settings` rows, no
+//! migration, and nothing under `<data>/companions/<id>/`, which
 //! CMP-5's recovery treats as Lodestar's own:
 //!
 //! - `companions.<id>.target`: where it is, as JSON of [`StoredTarget`]:
@@ -15,6 +15,8 @@
 //! - `companions.<id>.applied`: the target row a generated credential was
 //!   set on, written with its `generated` provenance; a retry signs in
 //!   only there.
+//! - `companions.<id>.pasted_for`: the target row a pasted password was
+//!   given for; it's used only there.
 //! - `companions.<id>.listener`: the listener you approved on the
 //!   target's loopback port ([`StoredListener`], [`crate::loopback`]), as
 //!   JSON: `{"port":N,"kind":"account","id":"…"}` or
@@ -233,6 +235,12 @@ pub fn applied_key(id: &CompanionId) -> String {
     format!("{ROW_PREFIX}{id}.applied")
 }
 
+/// `companions.<id>.pasted_for`: the target, as its row holds it, that a
+/// pasted temporary password was given for. It's used only there.
+pub fn pasted_for_key(id: &CompanionId) -> String {
+    format!("{ROW_PREFIX}{id}.pasted_for")
+}
+
 /// `companions.<id>.provenance.<field>`, for the companion's own field
 /// only.
 pub fn provenance_key(id: &CompanionId, field: Field) -> Option<String> {
@@ -265,6 +273,7 @@ pub fn row_keys(id: &CompanionId) -> Vec<String> {
         target_key(id),
         origin_key(id),
         applied_key(id),
+        pasted_for_key(id),
         folders_key(id),
         listener_key(id),
     ];
@@ -342,6 +351,7 @@ mod tests {
         }
         let g = CompanionId::parse("gluetun").unwrap();
         assert_eq!(applied_key(&q), "companions.qbittorrent.applied");
+        assert_eq!(pasted_for_key(&q), "companions.qbittorrent.pasted_for");
         assert_eq!(folders_key(&q), "companions.qbittorrent.folders");
         assert_eq!(
             row_keys(&g),
@@ -349,6 +359,7 @@ mod tests {
                 target_key(&g),
                 origin_key(&g),
                 applied_key(&g),
+                pasted_for_key(&g),
                 folders_key(&g),
                 listener_key(&g)
             ]
