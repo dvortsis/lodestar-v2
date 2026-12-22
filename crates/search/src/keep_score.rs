@@ -3,11 +3,12 @@
 //!
 //! Tantivy's boolean query takes an [`AllScorer`] for no clause at all:
 //! beside a required clause it adds nothing, and under `|` several add 1
-//! between them, last. Which clauses are one varies by segment: `-x` is
-//! where no document has `x`, and a whole `|` is where its other
-//! alternatives match nothing. With a `/…/` clause in that place, it also
-//! varies by how much the clause verified, and so would the score. A
-//! clause wrapped here is never taken for one.
+//! between them, last. Which clauses are one varies by segment: a range
+//! that covers it, `-x` where no document has `x`, and any query left with
+//! only such a clause once its others match nothing there. With a `/…/`
+//! clause among those others, it also varies by how much that clause
+//! verified, and so would the score. A clause wrapped here is never taken
+//! for one.
 
 use std::sync::Arc;
 
