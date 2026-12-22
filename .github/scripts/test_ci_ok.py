@@ -294,7 +294,7 @@ class PinTest(unittest.TestCase):
     NEEDS = ("changes, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, "
              "mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, "
              "unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs")
-    LIMITS = {"test": "${{ matrix.os == 'windows-latest' && 120 || matrix.os == 'macos-latest' && 80 || 60 }}",
+    LIMITS = {"test": "${{ matrix.os == 'windows-latest' && 120 || 60 }}",
               "lint": "30", "importer": "30", "log-bench": "30", "mmap-retention": "30", "relevance": "20",
               "filter-budget": "20", "soak-collector-windows": "10", "ci-ok": "15"}
 
