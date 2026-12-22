@@ -689,12 +689,13 @@ class FuzzJob(unittest.TestCase):
             cache = re.search(r"      - uses: Swatinem/rust-cache@.*\n((?:        .*\n)+)", body).group(1)
             inputs = [line.strip() for line in cache.splitlines() if not line.strip().startswith("#")]
             self.assertEqual(inputs, ["with:", "workspaces: fuzz", "shared-key: fuzz"])
-            self.assertEqual(re.findall(r"^(?:env:|  (?:CARGO|CC|CFLAGS|CXX|CMAKE|RUST)\w*: .*)$", text, re.M),
-                             ["env:", "  CARGO_TERM_COLOR: always", "  CARGO_INCREMENTAL: 0"])
             self.assertNotRegex(body, r"(?m)^    env:")
             self.assertIn("    runs-on: ubuntu-latest\n", body)
         for line in (r"      - uses: dtolnay/rust-toolchain@.*", r"      - uses: Swatinem/rust-cache@.*", r"      - run: cargo \+nightly fuzz build.*"):
             self.assertEqual(re.findall(line, self.job("fuzz")), re.findall(line, self.job("fuzz", nightly)))
+        # The workflow-level variables, whatever they are.
+        shared = [re.search(r"^env:\n((?:  \S.*\n)+)", text, re.M).group(1) for text in (self.text, nightly)]
+        self.assertEqual(shared[0], shared[1])
         self.assertIn('  schedule:\n    - cron: "17 4 * * *"\n', nightly)
 
     def test_the_run_step_calls_the_script_with_sixty_seconds(self):

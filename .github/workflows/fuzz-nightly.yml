@@ -3,7 +3,8 @@ name: Fuzz nightly
 # Every fuzz target for ten minutes a night (TEST-04, X-crfix-ci-tests), from
 # the corpora the last night grew. ci.yml's fuzz job gives each target 60 s
 # on pull requests only, so this is the deep run. It also saves, from main, the
-# build cache those jobs start from (shared-key: fuzz). Each target runs with its fuzz/options.tsv row (fuzz/run-shard.sh).
+# build cache those jobs start from (shared-key: fuzz). Each target runs with
+# its fuzz/options.tsv row (fuzz/run-shard.sh).
 #
 # The grown corpora are cached as fuzz-corpus-v1-<run id>. Only a scheduled
 # run (always on main) saves it; a manual run fuzzes but saves nothing, and
