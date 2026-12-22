@@ -9,7 +9,7 @@
 ### 0.0 Current state (2026-12-12, runner records r50)
 This block is dated. Where the r4 text below disagrees with it, this block and the owner decisions it cites win. The live view is still the roadmap dashboard.
 - **Releases:** v0.5.1 (2026-11-07) is the only public release. v0.5.2 is not released, and `release/v0.5.2` is frozen (`docs/owner-decisions.md` §2.93). One security release for v0.5.1 users is cut from `main` once the open blocking fixes merge (R-sec-cut, §2.107); until then a notice in the README and the guide says to keep the web page on the home network. The next feature release is 1.0. Rung 2 of the ladder ("Ship v0.5.2") and §0.4's v0.5.2 text are history.
-- **Who builds:** the Duet builder runs the build slots and merges slice PRs (§2.106). The runner session keeps round 1 on lodestar-host, the crawler run path, main's health checks and custody of held security detail.
+- **Who builds:** the runner session runs all six build slots and is the only one that merges (§2.120, §2.121). It also keeps the crawler run path, testerbox, main's health checks and custody of held security detail.
 - **Crawler:** performance first, politeness second (§2.85). The lines below that say politeness guardrails are never relaxed are superseded; 1.0 takes a bounded-load politeness check and the full audit moves to 1.1 (§2.85 D4). The safety rules are unchanged: private infohashes never reach `get_peers`, the VPN leak protection and the content filters stay, no fake node identities, and one crawler per public IP (§2.85, §2.86). Round 1 (§2.86) is under way: day 1 counts, day 2 ends about 2026-12-12T16:20Z. If it misses 100 a minute, the 1.0 cut goes ahead and the crawler is re-measured on the release candidate (G-v1-crawler), which must still pass (§2.107).
 - **Supply chain:** RustSec advisories are checked inside `ci-ok` and nightly; none has been open since #1395 (2026-12-11T01:28Z). The image publish runs in the `release` environment, so INFRA-01 is done.
 - **The 2026-12-12 audit** of `main` is placed in `docs/decisions/2026-12-12-runner-records-r50.md`: 15 `X-aud-*` slices, most of them dependencies of R-v1-cut, and owner queue items 66 to 71, answered in §2.107. The low-resource mode, scheduled backups and the file-index modes move to 1.1.
@@ -539,7 +539,7 @@ In ladder order, as slots allow (§0.2; no two with overlapping `owns`):
 
 ### 1.1 Who does what (CLAUDE.md policy, made operational)
 
-**Main session (Opus 5.5, high effort): the integrator.** It owns:
+**Main session (Opus, high effort): the integrator.** It owns:
 - **Rust: search.** Leases, rebuild, facets, suggest, percolator, regex prefilter.
 - **Rust: store.** Migrations and on-disk formats.
 - **Rust: API.** Contracts, auth and keys, SSE, insights queries.
