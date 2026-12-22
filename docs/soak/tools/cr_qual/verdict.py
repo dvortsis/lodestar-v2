@@ -465,27 +465,23 @@ def mismatched(evidence, rows):
 
 def exit_problems(rows, uplink):
     """The exit's salted hash: one value through the run, read within 90 s of every hour
-    boundary, and never the machine's own."""
-    reads, bounds = [], []
-    for r in rows:
-        row = r["row"]
-        tries = [(r["utc"], row.get("egress"))]
-        tries += [(utc(x.get("utc")), x) for x in row.get("egress_retries") or [] if isinstance(x, dict)]
-        reads += [(t, x["hash"]) for t, x in tries if t is not None and isinstance(x, dict)
-                  and x.get("read") == "ok" and isinstance(x.get("hash"), str)]
-        if row.get("boundary"):
-            bounds.append(r["utc"])
-    out = []
+    boundary with the machine's own address beside it, and never an address the machine is known
+    to have had (`uplink` is the launch's). An exit or an address that was read is never set
+    aside. A look without the `uplink` field isn't this collector's evidence, so the exit counts
+    as not checked; a failed read is recorded as one, and costs only its own look."""
+    looks, recorded = analyze_cr.exit_looks(rows)
+    uplink = uplink if isinstance(uplink, str) and uplink else None
+    bounds = [r["utc"] for r in rows if r["row"].get("boundary")]
     late = timedelta(seconds=analyze_cr.BOUNDARY_LATE)
-    if not bounds or not all(any(timedelta(0) <= t - b <= late for t, _ in reads) for b in bounds):
-        out.append("exit_not_checked")
-    if len({h for _, h in reads}) > 1:
-        out.append("exit_changed")
-    if not isinstance(uplink, str) or not uplink:
-        out.append("exit_not_checked")
-    elif any(h == uplink for _, h in reads):
-        out.append("exit_is_the_uplink")
-    return sorted(set(out))
+    out = set()
+    if not (recorded and uplink and bounds) or not all(
+            any(t is not None and exit_ and own and timedelta(0) <= t - b <= late for t, exit_, own in looks) for b in bounds):
+        out.add("exit_not_checked")
+    if len({exit_ for _, exit_, _ in looks if exit_}) > 1:
+        out.add("exit_changed")
+    if analyze_cr.exit_is_the_uplink(looks, uplink):
+        out.add("exit_is_the_uplink")
+    return sorted(out)
 
 
 def arm_entry(preset, digest):

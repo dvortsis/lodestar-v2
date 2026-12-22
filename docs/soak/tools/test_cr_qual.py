@@ -61,6 +61,7 @@ class Sim(rounds.Round1Sim, regimes.RegimeSim):
                                    backlog_share=0.3), **kw})
         self.egress = lambda k: {"read": "ok", "hash": EXIT}
         self.run_extra, self.result_extra, self.with_digest = {}, {}, False
+        self.no_uplink = ()  # hours whose look lacks the field for the machine's own address
 
     def write(self, root, extra_seconds=120):
         self.edits.append((lambda e, i: True, self.add_egress))
@@ -87,6 +88,8 @@ class Sim(rounds.Round1Sim, regimes.RegimeSim):
         row.setdefault("network_parent_running", True)
         for k in row.get("boundary") or []:
             row["egress"] = self.egress(k)
+            if k not in self.no_uplink:
+                row.setdefault("uplink", {"read": "ok", "hash": UPLINK})
 
 
 def write_run(root, sim=None, watch=None, qual=None, leak1=LEAK_OK, leak2=LEAK_OK, retest=None, host=True, end=None):
@@ -460,13 +463,114 @@ class ExitTests(RunBase):
         self.assertEqual((report["verdict"], report["security_findings"]), ("NO VERDICT", ["exit_is_the_uplink"]))
         self.assertEqual(report["headline"], "NO VERDICT, traffic left by the machine's own connection")
 
+    def with_own(self, own, egress=lambda k: {"read": "ok", "hash": EXIT}):
+        """A run whose collector recorded the machine's own address at each check, `own(k)`."""
+        sim = Sim()
+        sim.egress = egress
+
+        def add(row, lines):
+            for k in row.get("boundary") or []:
+                row["uplink"] = {"read": "ok", "hash": own(k)} if own(k) else {"read": "failed"}
+                row["public_ip"] = "failed" if own(k) is None else "unchanged" if own(k) == UPLINK else "changed"
+        sim.edits.append((lambda e, i: True, add))
+        return self.judged(sim)
+
+    def test_a_change_of_the_machines_own_address_is_recorded_and_voids_nothing(self):
+        self.assertEqual(self.with_own(lambda k: UPLINK if k < 13 else OTHER)["verdict"], "PASS")
+
+    def test_with_the_address_at_each_check_the_conditions_still_hold(self):
+        moved = lambda k: UPLINK if k < 13 else OTHER
+        report = self.with_own(moved, lambda k: {"read": "ok", "hash": EXIT if k < 13 else OTHER})  # out by the new address
+        self.assertEqual((report["verdict"], report["security_findings"]), ("NO VERDICT", ["exit_is_the_uplink"]))
+        report = self.with_own(moved, lambda k: {"read": "ok", "hash": EXIT if k < 13 else "4" * 64})
+        self.assertIn("exit_changed", report["invalid"])
+        self.assertIn("exit_not_checked", self.with_own(lambda k: None if k == 5 else UPLINK)["invalid"])
+
+    def test_an_exit_equal_to_any_address_the_machine_has_had_is_the_finding(self):
+        """The launch's, one it had before and one it got later: with two connections, each could be a leak."""
+        out = lambda h: lambda k: {"read": "ok", "hash": h}
+        for own, exit_ in ((lambda k: OTHER, UPLINK), (lambda k: OTHER if k < 3 else "4" * 64, OTHER),
+                           (lambda k: UPLINK if k < 20 else OTHER, OTHER)):
+            report = self.with_own(own, out(exit_))
+            self.assertEqual((report["verdict"], report["security_findings"]), ("NO VERDICT", ["exit_is_the_uplink"]))
+
+    def test_a_look_without_the_uplink_field_gives_no_verdict_and_hides_nothing(self):
+        """The review's case: the machine's address moved before bring-up and the exit is the new one."""
+        for own, exit_, findings in ((UPLINK, EXIT, []), (OTHER, OTHER, ["exit_is_the_uplink"])):
+            sim = Sim()
+            sim.no_uplink, sim.egress = (5,), lambda k, exit_=exit_: {"read": "ok", "hash": exit_}
+            sim.edits.append((lambda e, i: True, lambda row, lines, own=own: row.update(uplink={"read": "ok", "hash": own})
+                              if row.get("boundary") not in (None, [5]) else None))
+            report = self.judged(sim)
+            self.assertEqual((report["verdict"], report["security_findings"]), ("NO VERDICT", findings))
+            self.assertIn("exit_not_checked", report["invalid"])
+        row = {"boundary": [0], "egress": {"read": "ok", "hash": EXIT}, "uplink": {"read": "ok", "hash": UPLINK}}
+        t0 = datetime(2026, 11, 3, tzinfo=timezone.utc)
+        for bad in ({}, {"uplink": None}):  # beside a look that isn't an hour's
+            rows = [{"utc": t0 - timedelta(hours=1), "row": {"egress": row["egress"], **bad}}, {"utc": t0, "row": row}]
+            self.assertEqual(verdict.exit_problems(rows, UPLINK), ["exit_not_checked"])
+        rows[0]["row"]["uplink"] = {"read": "failed"}  # a recorded failure costs only its own look
+        self.assertEqual(verdict.exit_problems(rows, UPLINK), [])
+
+    def test_an_exit_read_without_the_machines_address_is_never_set_aside(self):
+        """The review's case: at bring-up the exit reads, the machine's own address doesn't."""
+        for exit_, own, want in ((UPLINK, UPLINK, {"exit_changed", "exit_is_the_uplink"}), ("4" * 64, UPLINK, {"exit_changed"}),
+                                 (UPLINK, OTHER, {"exit_changed", "exit_is_the_uplink"}),  # the launch's address
+                                 (OTHER, OTHER, {"exit_changed", "exit_is_the_uplink"}), (EXIT, UPLINK, set())):
+            sim = Sim()
+            sim.edits.append((lambda e, i: True, lambda row, lines, own=own: row.update(
+                uplink={"read": "ok", "hash": own}) if row.get("boundary") else None))
+            sim.edits.append((lambda e, i: i == 0, lambda row, lines, exit_=exit_: row.update(
+                egress={"read": "ok", "hash": exit_}, uplink={"read": "failed"})))
+            report = self.judged(sim)
+            with self.subTest(exit=exit_[:4], own=own[:4]):
+                self.assertEqual({p for p in ("exit_changed", "exit_is_the_uplink", "exit_not_checked")
+                                  if p in report["invalid"] + report["security_findings"]}, want)
+                self.assertEqual(report["verdict"], "NO VERDICT" if want else "PASS")
+
+    def test_a_leak_at_an_hour_whose_own_address_didnt_read_is_named(self):
+        report = self.with_own(lambda k: None if k == 5 else UPLINK, lambda k: {"read": "ok", "hash": UPLINK if k == 5 else EXIT})
+        self.assertEqual(report["security_findings"], ["exit_is_the_uplink"])
+        self.assertLessEqual({"exit_changed", "exit_not_checked"}, set(report["invalid"]))
+
+    def test_a_run_without_the_start_address_still_names_a_changed_exit(self):
+        t0 = datetime(2026, 11, 3, tzinfo=timezone.utc)
+        rows = [{"utc": t0 + timedelta(hours=k), "row": {"boundary": [k], "egress": {"read": "ok", "hash": h}}}
+                for k, h in enumerate((EXIT, OTHER))]
+        self.assertEqual(verdict.exit_problems(rows, None), ["exit_changed", "exit_not_checked"])
+
+    def test_an_address_read_without_an_exit_beside_it_counts_too(self):
+        """A scrape after bring-up can read the machine's address alone. It's no missed check either."""
+        for own, want in ((EXIT, ("NO VERDICT", ["exit_is_the_uplink"])), (UPLINK, ("PASS", []))):
+            sim = Sim()
+            sim.edits.append((lambda e, i: i == 1, lambda row, lines, own=own: row.update(uplink={"read": "ok", "hash": own})))
+            report = self.judged(sim)
+            self.assertEqual((report["verdict"], report["security_findings"]), want)
+
+    def test_an_address_read_at_a_retry_counts_too(self):
+        t0 = datetime(2026, 11, 3, tzinfo=timezone.utc)
+        retry = {"read": "ok", "hash": EXIT, "utc": "2026-11-03T00:00:20Z", "uplink": {"read": "ok", "hash": EXIT}}
+        rows = [{"utc": t0, "row": {"boundary": [0], "egress": {"read": "failed"}, "uplink": {"read": "ok", "hash": UPLINK},
+                                    "egress_retries": [retry]}}]
+        self.assertEqual(verdict.exit_problems(rows, UPLINK), ["exit_is_the_uplink"])
+        retry["uplink"] = {"read": "ok", "hash": UPLINK}
+        self.assertEqual(verdict.exit_problems(rows, UPLINK), [])
+
+    def test_a_change_without_the_record_beside_it_gives_no_verdict(self):
+        sim = Sim()
+        sim.ip, sim.no_uplink = {13: "changed"}, range(25)
+        report = self.judged(sim)
+        self.assertEqual((report["verdict"], report["invalid"]), ("NO VERDICT", ["exit_not_checked", "segment_invalid"]))
+        self.assertIn("public_ip_unchanged", report["failed_checks"])
+
     def test_an_hour_without_a_reading_gives_no_verdict_and_a_retry_counts(self):
         sim = Sim()
         sim.egress = lambda k: {"read": "failed"} if k == 5 else {"read": "ok", "hash": EXIT}
         self.assertEqual(self.judged(sim)["invalid"], ["exit_not_checked"])
         t = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        row = lambda s, **kw: {"utc": t + timedelta(seconds=s), "row": kw}
+        row = lambda s, **kw: {"utc": t + timedelta(seconds=s), "row": {**kw, **own}}
         good, bad = {"read": "ok", "hash": EXIT}, {"read": "failed"}
+        own = {"uplink": {"read": "ok", "hash": UPLINK}}
         self.assertEqual(verdict.exit_problems([row(0, boundary=[0], egress=bad), row(60, egress=good)], UPLINK), [])
         self.assertEqual(verdict.exit_problems([row(0, boundary=[0], egress=bad), row(90, egress=good)], UPLINK), [])
         self.assertEqual(verdict.exit_problems([row(0, boundary=[0], egress=bad), row(91, egress=good)], UPLINK),
@@ -474,7 +578,7 @@ class ExitTests(RunBase):
         self.assertEqual(verdict.exit_problems([row(0, egress=good), row(60, boundary=[0], egress=bad)], UPLINK),
                          ["exit_not_checked"])  # a reading before the hour doesn't cover it
         self.assertEqual(verdict.exit_problems([row(0, boundary=[0], egress=good)], None), ["exit_not_checked"])
-        retries = [dict(good, utc="2026-01-01T00:00:40Z")]
+        retries = [dict(good, utc="2026-01-01T00:00:40Z", **own)]
         self.assertEqual(verdict.exit_problems([row(0, boundary=[24], egress=bad, egress_retries=retries)], UPLINK), [])
 
 
@@ -1309,6 +1413,27 @@ class RealWatchTests(unittest.TestCase):
         row = {"metrics_ok": True, "health": 200, "egress": {"read": "ok", "hash": UPLINK}}
         self.assertEqual(self.watch(row=row)["stop"], "exit_changed")
         self.assertLess(self.machine.t, 70)
+
+    def test_the_exit_is_compared_with_the_address_read_beside_it(self):
+        row = {"metrics_ok": True, "health": 200, "egress": {"read": "ok", "hash": EXIT}, "uplink": {"read": "ok", "hash": EXIT}}
+        self.assertEqual(self.watch(row=row)["stop"], "exit_changed")
+        for exit_, own in ((UPLINK, {"read": "ok", "hash": OTHER}), (UPLINK, {"read": "failed"}), (EXIT, {"read": "failed"}),
+                           (EXIT, {"read": "ok", "hash": OTHER})):  # the launch's address always counts
+            row = {**row, "egress": {"read": "ok", "hash": exit_}, "uplink": own}
+            self.assertEqual(self.watch(row=row)["stop"], "exit_changed" if exit_ == UPLINK else None)
+
+    def test_the_watch_remembers_every_address_the_machine_had(self):
+        """Known at one check, gone at the next, and still the machine's when the exit is read later."""
+        base = {"metrics_ok": True, "health": 200}
+        first = {**base, "egress": {"read": "failed"}, "uplink": {"read": "ok", "hash": OTHER}}
+        for later in ({"read": "failed"}, {"read": "ok", "hash": "4" * 64}):
+            then = {**base, "egress": {"read": "ok", "hash": OTHER}, "uplink": later}
+            w = watching.Watch(Machine(), "G-cr-qual-1")
+            with mock.patch.object(w.sys, "rows", side_effect=[[first], [then]]):
+                w.check_samples(0)
+                with self.assertRaises(watching.Stop) as stop:
+                    w.check_samples(60)
+            self.assertEqual(stop.exception.args, ("exit_changed",))
 
     def test_a_watch_that_couldnt_look_for_over_30_s_ends_the_run(self):
         def later(seconds):
