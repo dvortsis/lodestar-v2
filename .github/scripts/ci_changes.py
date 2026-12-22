@@ -15,8 +15,7 @@ request gets:
   the small `rust-docs` job (`rust_docs` below), so a guide edit doesn't pay
   for the whole workspace's tests, and a PR that turns the Rust jobs on for
   another reason covers it already;
-- macOS tests only with the `full-ci` label (they run on every push to main
-  and nightly);
+- never the macOS tests, which run nightly in macos-nightly.yml (X-ci-trim);
 - a benchmark gate, the importer test or a fuzz target only if it touches a
   crate that job builds, following the workspace's path dependencies (the
   logging bench: `lodestar-log` or the binary's `logging/` runtime). The
@@ -336,7 +335,7 @@ def main() -> None:
         )
         out["fuzz"] = json.dumps(FUZZ)
         out["fuzz_shards"] = json.dumps(fuzz_shards(FUZZ))
-        out["test_os"] = json.dumps(["ubuntu-latest", "windows-latest", "macos-latest"])
+        out["test_os"] = json.dumps(["ubuntu-latest", "windows-latest"])
         smoke = event != "push" or windows_smoke_on_push(base, head)
         out["windows_smoke"] = str(smoke).lower()
         emit(out)
