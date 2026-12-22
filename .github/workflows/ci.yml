@@ -287,7 +287,8 @@ jobs:
           - os: ${{ !contains(fromJSON(needs.changes.outputs.test_os), 'macos-latest') && 'macos-latest' || 'none' }}
     runs-on: ${{ matrix.os }}
     # A hang fails here, not after six hours. At least twice the slowest green
-    # shard per OS over 2026-12-12 to 2026-12-22: Windows 57 min, macOS 38, Linux 28.
+    # shard per OS over 2026-12-12 to 2026-12-22: Windows 57 min, macOS 38, Linux 28
+    # (one Linux outlier of 91 min left out: X-ci-ok-allowlist).
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || matrix.os == 'macos-latest' && 80 || 60 }}
     env:
       # Debug info is most of target/ (the Linux job filled 41 GB free on
@@ -1260,9 +1261,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # An allow-list, here and below: only `success` and `skipped` pass. A matrix
-      # with failed, timed-out or never-started shards has read `abandoned`, and a
-      # list of bad words lets a word it doesn't know through (X-ci-ok-allowlist).
+      # An allow-list, here and below: only `success` and `skipped` pass. A need
+      # reads `abandoned` when GitHub found no runner for one of its jobs, even if
+      # another of them failed, and a list of bad words lets a word it doesn't know
+      # through (X-ci-ok-allowlist).
       - if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
@@ -1272,8 +1274,9 @@ jobs:
             echo "A required job didn't end as success or skipped."; exit 1
           fi
       # Every event: each need's own jobs too, whatever the need's summary says.
-      # On a push to main, a heavy job a newer merge replaced while pending ends
-      # `cancelled`, and its need reads `cancelled` or `abandoned`. That passes
+      # On a push to main, a heavy job that a newer merge replaced while pending
+      # ends `cancelled`, and so does one that never got a runner; the need reads
+      # `cancelled` for the first and `abandoned` for the second. That passes
       # only for a HEAVY job that never started (no runner: a job that timed out
       # or was stopped by hand after it started had one), and only when a newer
       # main push run exists. Anything that can't be read fails.
@@ -1382,7 +1385,7 @@ jobs:
 
           jobs = retried(lambda: read_jobs(needs), "this run's jobs")
           print(f"{len(jobs)} jobs read")
-          replaced = set()
+          unstarted = set()
           for need, name, conclusion, started in jobs:
               if need is None:
                   fail(f"job {name!r} isn't in NAMES")
@@ -1392,12 +1395,12 @@ jobs:
                   fail(f"job {name!r} ended as {conclusion}")
               if started:
                   fail(f"job {name!r} was cancelled after it started (timed out or stopped by hand)")
-              print(f"{name}: replaced while pending")
-              replaced.add(need)
+              print(f"{name}: never started (replaced while pending, or no runner)")
+              unstarted.add(need)
           for need, result in needs.items():
-              if result not in PASS and need not in replaced:
-                  fail(f"{need} ended as {result}, but none of its jobs was replaced")
-          if not replaced:
+              if result not in PASS and need not in unstarted:
+                  fail(f"{need} ended as {result}, but every job of it started")
+          if not unstarted:
               print("ci-ok: every need and each of its jobs ended as success or skipped.")
               sys.exit(0)
           # As before: any job of the run cancelled after it started rules the
@@ -1410,8 +1413,11 @@ jobs:
                                        ["workflow_runs"][0]["run_number"]), "the newest main run")
           print(f"this run: {os.environ['RUN_NUMBER']}; newest main push run: {newest}")
           if newest <= int(os.environ["RUN_NUMBER"]):
+              if "abandoned" in needs.values():
+                  # Not the message below: the runner's sweep re-runs on that one unflagged.
+                  fail("a heavy job never got a runner, and no newer main run covers it")
               # A heavy job joins its group when `changes` ends, not in run order, so
               # an older run's job can replace a newer one's (X-ci-main-concurrency).
               fail("a heavy job was replaced by an older main run's job; re-run failed jobs")
-          print(f"Superseded by main run {newest}: its replaced heavy jobs pass.")
+          print(f"Superseded by main run {newest}: its heavy jobs that never started pass.")
           EOF

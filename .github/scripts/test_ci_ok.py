@@ -50,7 +50,7 @@ def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, bro
     first `late` listings show every job without a conclusion. Returns (exit code,
     output, the paths gh was asked for)."""
     broken = dict(broken)
-    listed = [{"id": i, "name": n, "conclusion": c, "runner_name": "GitHub Actions 7" if s else ""}
+    listed = [{"id": i, "name": n, "conclusion": c, "runner_name": "GitHub Actions 7" if s else ("", None)[i % 2]}
               for i, (n, c, s) in enumerate(jobs)]
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -205,10 +205,12 @@ class CiOkScriptTest(unittest.TestCase):
                 calls = self.passes(self.check(word, ends))[2]
                 self.assertEqual(
                     calls[-1], "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1")
+                # The runner's sweep re-runs on the first message, so a job that never got
+                # a runner has one of its own.
+                why = {"cancelled": "ci-ok: a heavy job was replaced by an older main run's job; re-run failed jobs\n",
+                       "abandoned": "ci-ok: a heavy job never got a runner, and no newer main run covers it\n"}
                 for newest in (10, 9):
-                    # The message the runner's sweep re-runs on.
-                    self.fails(self.check(word, ends, newest=newest),
-                               "ci-ok: a heavy job was replaced by an older main run's job; re-run failed jobs\n")
+                    self.fails(self.check(word, ends, newest=newest), why[word])
                 self.fails(self.check(word, ends, newest=None), "the newest main run couldn't be read")
                 self.fails(self.check(word, ends, main_push=False), f"test ended as {word}")
 
@@ -216,8 +218,8 @@ class CiOkScriptTest(unittest.TestCase):
         gone, stopped = ("cancelled", False), ("cancelled", True)
         self.fails(self.check("cancelled", {WIN: gone, MAC: stopped}), "after it started")
         # Another need's replaced job is no proof for this one.
-        self.fails(self.check("cancelled", {"fmt + clippy": gone}), "none of its jobs was replaced")
-        self.fails(self.check("abandoned"), "none of its jobs was replaced")
+        self.fails(self.check("cancelled", {"fmt + clippy": gone}), "every job of it started")
+        self.fails(self.check("abandoned"), "every job of it started")
         self.fails(self.check("cancelled", {WIN: gone, "openapi.json drift": gone}), "openapi.json drift")
         # A started, cancelled job outside ci-ok's needs rules the exception out, as before.
         self.fails(self.check("cancelled", {WIN: gone, "filter budget (§20.8)": stopped}), "after it started")
@@ -280,7 +282,25 @@ class OtherAggregatesTest(unittest.TestCase):
         self.assertEqual(bash(code, {**self.E2E, "FIXTURE": "success"})[0], 0)
 
 
-class TimeoutTest(unittest.TestCase):
+class PinTest(unittest.TestCase):
+    # ci-ok's needs, and each time limit (docs/decisions/2026-12-22-X-ci-ok-allowlist.md).
+    NEEDS = ("changes, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, "
+             "mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, "
+             "unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs")
+    LIMITS = {"test": "${{ matrix.os == 'windows-latest' && 120 || matrix.os == 'macos-latest' && 80 || 60 }}",
+              "lint": "30", "importer": "30", "log-bench": "30", "mmap-retention": "30", "relevance": "20",
+              "filter-budget": "20", "soak-collector-windows": "10", "ci-ok": "15"}
+
+    def test_ci_ok_keeps_its_needs_and_its_retries(self):
+        body = job("ci.yml", "ci-ok")
+        self.assertIn(f"    needs: [{self.NEEDS}]\n", body)
+        self.assertIn('          RETRY_SECONDS: "10"\n', body)
+
+    def test_the_time_limits(self):
+        for name, limit in self.LIMITS.items():
+            with self.subTest(job=name):
+                self.assertIn(f"    timeout-minutes: {limit}\n", job("ci.yml", name))
+
     def test_every_heavy_job_has_a_time_limit(self):
         for name in heavy().split():
             with self.subTest(job=name):
