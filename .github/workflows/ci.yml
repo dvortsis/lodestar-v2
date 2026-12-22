@@ -1388,7 +1388,7 @@ jobs:
           unstarted = set()
           for need, name, conclusion, started in jobs:
               if need is None:
-                  fail(f"job {name!r} isn't in NAMES")
+                  fail(f"job {name!r} isn't in NAMES: add its id and name to NAMES in ci.yml's ci-ok job")
               if need not in needs or conclusion in PASS:
                   continue
               if conclusion != "cancelled" or need not in heavy:

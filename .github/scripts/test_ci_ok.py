@@ -214,6 +214,13 @@ class CiOkScriptTest(unittest.TestCase):
                 self.fails(self.check(word, ends, newest=None), "the newest main run couldn't be read")
                 self.fails(self.check(word, ends, main_push=False), f"test ended as {word}")
 
+    def test_only_cancelled_and_abandoned_can_be_excused(self):
+        # A heavy need, with only an unstarted cancelled job and a newer main run.
+        for word in BAD_WORDS:
+            if word not in ("cancelled", "abandoned"):
+                with self.subTest(need=word):
+                    self.fails(self.check(word, {WIN: ("cancelled", False)}), f"test ended as {word}\n")
+
     def test_a_replaced_job_must_be_heavy_unstarted_and_its_needs_own(self):
         gone, stopped = ("cancelled", False), ("cancelled", True)
         self.fails(self.check("cancelled", {WIN: gone, MAC: stopped}), "after it started")
@@ -250,7 +257,7 @@ class CiOkScriptTest(unittest.TestCase):
                 self.fails(self.check("cancelled", ends, broken={"runs": text}), "the newest main run couldn't be read")
         # A need with no job listed, and a job this file doesn't know.
         self.fails(run_check(self.code, self.needs, [j for j in self.jobs if j[0] != "infra"]), why)
-        self.fails(run_check(self.code, self.needs, [*self.jobs, ("new", "success", True)]), "isn't in NAMES")
+        self.fails(run_check(self.code, self.needs, [*self.jobs, ("new", "success", True)]), "isn't in NAMES: add its id and name to NAMES")
         self.fails(run_check(self.code, {}, self.jobs), "no needs to check")
 
     def test_a_listing_that_trails_is_read_again(self):
