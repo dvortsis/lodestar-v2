@@ -523,6 +523,8 @@ Roll back is offered only for the last update the update helper installed, while
 
 The portable ZIP has no **Roll back** yet. To go back to an older version on purpose, install that version's ZIP or MSI by hand. If the newer version changed your library's format, the older one can't open it. Restore the backup you took before the update ([section 3.7](03-keep-lodestar-safe.md#37-back-up-and-restore)).
 
+**After any rollback, check your settings.** If you use **VPN interface**, open **Settings → Crawler** and check that it still names your VPN. If it's empty, set it again, then restart Lodestar.
+
 An administrator can ask for the same rollback from a command prompt opened with **Run as administrator**: `"C:\Program Files\Lodestar\lodestar.exe" rollback --update`. It says what it would do and asks before it goes ahead.
 
 **If the update helper won't roll back,** **Settings → Updates** says why. The helper also writes a **Warning**, event ID 901, to the Application log, with a short code. Its source is **Lodestar update helper**. The full reason is in `updates\result.json` in Lodestar's data folder. Nothing was changed, and the service keeps running.

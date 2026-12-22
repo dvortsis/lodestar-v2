@@ -1006,8 +1006,9 @@ Before it changed your library, v0.6.0 saved a copy in the data folder, as `lode
      ```
 
    **Result:** It prints `Restored lodestar.pre-v13.db.` and the name of the copy it keeps of the newer library.
-3. Take the name you added in `config.toml` out again, if you added one there: v0.5.1 won't start with it.
-4. Install v0.5.1 again. On Unraid, set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.5.1`, then **Apply**. With Compose, set `image:` to the same, then run `docker compose up -d`. On Windows, install the [v0.5.1 MSI](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1) over the newer one.
+3. If you added `allowed_hosts` or `interface` to `config.toml` for v0.6.0, take those lines out: v0.5.1 won't start with them.
+4. **Do you use VPN interface?** v0.5.1 doesn't have that setting. Before you start v0.5.1, turn on the kill switch in your VPN app. On Docker and Unraid, you can run Lodestar through a VPN container instead ([route A](#route-a-run-lodestar-through-gluetun-or-another-vpn-container)).
+5. Install v0.5.1 again. On Unraid, set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.5.1`, then **Apply**. With Compose, set `image:` to the same, then run `docker compose up -d`. On Windows, install the [v0.5.1 MSI](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1) over the newer one.
    **Result:** Your old password works. Lodestar rebuilds the search index, so results fill in while it runs.
 
 #### On the Windows portable ZIP or the Linux service
@@ -1022,8 +1023,13 @@ Use the copy you made before the update. What you deleted or blocked since then 
     sudo cp -a /mnt/backup/lodestar-v0.5.1 /var/lib/private/lodestar
     ```
 
-3. Install the [v0.5.1 download](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1) the way you installed v0.6.0, and start it.
+3. **Do you use VPN interface?** v0.5.1 doesn't have that setting. Before you start v0.5.1, turn on the kill switch in your VPN app.
+4. Install the [v0.5.1 download](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1) the way you installed v0.6.0, and start it.
    **Result:** Lodestar runs v0.5.1 with your library from before the update.
+
+#### If you update to v0.6.0 again later
+
+Going back removed the settings you made in v0.6.0. If you used **VPN interface**, set it again in **Settings → Crawler**, then restart Lodestar.
 
 ### Rebuild the search index
 <!-- index: reindex; rebuild index; lodestar reindex -->
