@@ -1686,7 +1686,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1744,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-api"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "axum",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-bench"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "dhat",
@@ -1811,14 +1811,14 @@ dependencies = [
 
 [[package]]
 name = "lodestar-bencode"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "lodestar-classify"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "lodestar-metainfo",
  "lodestar-release-parser",
@@ -1827,7 +1827,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-cluster"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "futures-util",
  "lodestar-integrations",
@@ -1850,7 +1850,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-companions"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "getrandom 0.3.4",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-crawler-sim"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "lodestar-api",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-dht"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "lodestar-bencode",
  "lodestar-log",
@@ -1920,7 +1920,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-filter"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chacha20poly1305",
  "flate2",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-integrations"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "chacha20poly1305",
@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-log"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "proptest",
  "tracing",
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-metainfo"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-network-policy"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "if-addrs",
  "socket2",
@@ -2004,7 +2004,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-peer-wire"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "lodestar-bencode",
  "lodestar-log",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-pipeline"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "libc",
  "lodestar-bencode",
@@ -2051,14 +2051,14 @@ dependencies = [
 
 [[package]]
 name = "lodestar-release-parser"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "lodestar-search"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "crc32fast",
  "fs4",
@@ -2082,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-sources"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "futures-util",
  "lodestar-integrations",
@@ -2100,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-sources-feeds"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "k256",
@@ -2113,7 +2113,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-sources-importers"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "futures-core",
  "lodestar-classify",
@@ -2137,7 +2137,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-sources-irc"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "lodestar-integrations",
  "proptest",
@@ -2150,7 +2150,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-sources-plugins"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "lodestar-classify",
  "lodestar-dht",
@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-store"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "encoding_rs",
  "fs4",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-tracker-scrape"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "lodestar-bencode",
  "lodestar-integrations",
@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-update"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -2226,7 +2226,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-utp"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "proptest",
  "rand 0.10.3",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "lodestar-winfs"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "proptest",
  "tempfile",
