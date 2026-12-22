@@ -27,6 +27,8 @@ What this file adds (README "What the driver does"):
   the report;
 - the file-list mix read from the store, and the fields the server reports
   unpopulated or unavailable (`/api/v1/search/state`);
+- each leg's drain and the restore's sampled for the server's CPU seconds
+  and progress, one JSON line per `--interval` in WORK/drain-samples.jsonl;
 - shared memory added to the RSS split's total, so the 1 GB line reads anon
   plus shmem (the G-rebuild-10M ruling), with file-backed beside it;
 - removal of the last leg's job, whose torrents mostly another job also
@@ -63,6 +65,8 @@ import pilot10m  # noqa: E402  (it puts ../1m and ../smoke on the path)
 import diag10m  # noqa: E402
 import pilot  # noqa: E402
 import smoke  # noqa: E402
+sys.path.insert(0, os.path.join(HERE, "..", "rebuild-10m"))
+import rebuild10m  # noqa: E402  (its drain's progress sampler)
 from pilot import Stop, now  # noqa: E402
 
 # Seconds each step may take (README "Time limits"). The whole run is 40 h
@@ -88,6 +92,7 @@ SAMPLE_ONLY, SAMPLE_SHARED = 50, 50  # the removal check's search samples
 SEEDS = {"only": 7, "shared": 8, "merged": 9}
 MERGED_CANDIDATES, MERGED_SAMPLE = 500, 50
 WAL_VERSION = 2  # SQLite header bytes 18 and 19: 1 rollback journal, 2 WAL
+DRAIN_SAMPLES = "drain-samples.jsonl"  # in WORK: each drain's CPU and progress
 FREE_SEEN = []  # (step, free bytes) at each floor check and watch sample
 WATCH = []  # the run's DiskWatch, stopped at the end
 
@@ -117,13 +122,36 @@ def check_free(path, step, minimum=None):
     return free
 
 
+CHECK_DEADLINE1, CAPPED1 = pilot.check_deadline, pilot.capped
+
+
+def check_deadline(step):
+    """The 1M driver's time check, and a stop once the disk watch has
+    tripped. `configure` puts it in `pilot`'s place, so every check in the
+    imported drivers (before each phase, each prelude query, a query with
+    no answer, the warm-up) reads the trip too."""
+    if tripped():
+        raise Stop(tripped())
+    CHECK_DEADLINE1(step)
+
+
+def capped(limit):
+    """The 1M driver's `capped`, and a stop once the disk watch has tripped:
+    no command, read or drain begins after that."""
+    if tripped():
+        raise Stop(tripped())
+    return CAPPED1(limit)
+
+
 def configure():
-    """The 10M driver's settings, then the 50M limits, floor and split."""
+    """The 10M driver's settings, then the 50M limits, floor, split and
+    stop checks."""
     pilot10m.configure()
     pilot.LIMITS.clear()
     pilot.LIMITS.update(LIMITS)
     pilot.MIN_FREE = pilot10m.MIN_FREE = MIN_FREE
     pilot.check_free = pilot10m.check_free = check_free
+    pilot.check_deadline, pilot.capped = check_deadline, capped
     pilot10m.split = split  # SplitSampler and rss_split look it up at call time
     pilot.DEADLINE[0] = pilot.STARTED + LIMITS["run"]
 
@@ -138,8 +166,10 @@ class DiskWatch:
     **It also enforces the floor inside long steps** (runner's review): a
     sample under MIN_FREE (read at each sample) sets `tripped` to the stop
     line and calls `on_trip`, which by default SIGTERMs every process group
-    the driver started and every process the pilot user runs. The step in
-    progress then fails, and `run()` reports `tripped` as the stop."""
+    the driver started and every process the pilot user runs, and again at
+    each tick until `stop()`: a command launched just as it tripped may not
+    have been the pilot user's yet. The step in progress then fails, and
+    `run()` reports `tripped` as the stop."""
 
     def __init__(self, path, every=5.0, free=None, on_trip=None):
         self.path, self.every = path, every
@@ -152,16 +182,18 @@ class DiskWatch:
 
     def run(self):
         while not self.done.wait(self.every):
+            if self.tripped:
+                self.on_trip()
+                continue
             try:
                 f = self.free(self.path)
             except OSError:
                 continue
             step = (FREE_SEEN[-1][0] if FREE_SEEN else "start").replace("during ", "")
             FREE_SEEN.append(("during " + step, f))
-            if f < MIN_FREE and self.tripped is None:
+            if f < MIN_FREE:
                 self.tripped = "STOP: free space under %d GiB during %s" % (MIN_FREE // GIB, step)
                 self.on_trip()
-                return
 
     def stop(self):
         self.done.set()
@@ -170,9 +202,11 @@ class DiskWatch:
 
 def terminate():
     """SIGTERM to every process group the driver started (each its group's
-    leader) and to every process the pilot user runs: the step in progress
+    leader; one that has exited is skipped, as its pid may be reused) and to every process the pilot user runs: the step in progress
     fails at once. The clean-up's SIGKILL follows as at any stop."""
     for p in pilot.RUNNING:
+        if p.returncode is not None:
+            continue
         try:
             if os.getpgid(p.pid) == p.pid:
                 os.killpg(p.pid, signal.SIGTERM)
@@ -498,6 +532,7 @@ def merged_source(ls, sample, want=None):
     for h, plugins in sample:
         if out["shown"] == want:
             break
+        pilot.check_deadline("merged source")  # errors here are only counted
         try:
             if not ls.search("hash:" + h)[1]["hits"]:
                 continue
@@ -551,8 +586,9 @@ OPS = dict(pilot10m.OPS, c_access=op_c_access, file_mix=op_file_mix, snapshot=op
            candidates=op_candidates, removal_check=op_removal_check, rmtree=op_rmtree)
 
 
-class Pilot50(pilot10m.Pilot10):
-    """The 10M driver's Pilot, with `--as-user` reads run through this file."""
+class Pilot50(diag10m.DiagPilot):
+    """The 10M driver's Pilot, with `--as-user` reads run through this file,
+    and no server started once the run must end (`DiagPilot`)."""
 
     def as_user(self, op, *args, limit=None):
         lim = pilot.capped(limit or pilot.LIMITS["cli"])
@@ -692,13 +728,15 @@ def cold_search(ls, q):
     error label or None, the body or None). A refusal (a 503, any HTTP
     error), a 200 whose body isn't a JSON object (`other`), or no answer
     from a server still running, is recorded, not a stop. A server that
-    has gone is a stop, checked before the search and on no answer."""
+    has gone is a stop, checked before the search and on no answer, and so
+    is a 401 or 403."""
     check_server(ls)
     t = now()
     try:
         _, body = ls.search(q)
     except urllib.error.HTTPError as e:
         ms = round((now() - t) * 1000, 1)
+        diag10m.check_login(e, "cold step")
         return e.code, ms, error_code(e), None
     except OSError:  # no answer: refused, reset or the client's timeout
         ms = round((now() - t) * 1000, 1)
@@ -782,7 +820,84 @@ def args(argv=None):
     return a
 
 
-def run_leg(ls, name, src, work, last, prev_stored):
+def tree_cpu_s(pid, proc="/proc"):
+    """CPU seconds (user and system) of `pid` and every process under it,
+    from /proc: `serve` is a supervisor with the server as its child. Reads
+    one `stat` per process, nothing else."""
+    kids = {}
+    for d in os.listdir(proc):
+        if d.isdigit():
+            try:
+                with open(os.path.join(proc, d, "stat")) as f:
+                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            kids.setdefault(ppid, []).append(int(d))
+    ticks, todo = 0, [pid]
+    while todo:
+        p = todo.pop()
+        try:
+            s = diag10m.pid_stat(p, proc)
+        except (OSError, ValueError, IndexError):
+            if p == pid:
+                raise  # the server is gone: no figure, not a zero
+            continue
+        ticks += s["utime"] + s["stime"]
+        todo += kids.get(p, [])
+    return ticks / diag10m.CLK_TCK
+
+
+class DrainSampler(rebuild10m.Progress):
+    """A drain's CPU and progress every `every` s, one JSON line each,
+    appended to `path` as it is taken, so a stop keeps what was seen:
+    `drain` (which), `utc`, `t_s` since the server's launch, `cpu_s` (the
+    server's process tree) and, from `/api/v1/stats` (no table is counted),
+    `stored`, `searchable`, `lag_s` and `per_s`. A part that can't be read
+    is null or left out, and counted in `errors`."""
+
+    def __init__(self, ls, name, path, every, proc="/proc"):
+        super().__init__(ls, [], ls.launched, every)
+        self.drain_name, self.path, self.proc, self.samples = name, path, proc, 0
+
+    def sample(self):
+        row = {"drain": self.drain_name, "cpu_s": None}
+        try:
+            super().sample()
+            row.update(self.series[-1])
+            del self.series[:-1]  # only the last is needed, for the rate
+        except Exception:
+            self.errors += 1
+        # CPU and the time are read together, after the stats answer: a slow
+        # one would otherwise set them up to PROGRESS_TIMEOUT apart.
+        try:
+            row["cpu_s"] = round(tree_cpu_s(self.ls.proc.pid, self.proc), 2)
+        except (OSError, ValueError, IndexError, AttributeError):
+            self.errors += 1
+        row["t_s"] = round(now() - self.t0, 1)
+        row["utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(self.path, "a") as f:
+            f.write(json.dumps(row, sort_keys=True) + "\n")
+        self.samples += 1
+
+
+def sampled_drain(ls, name, work, every, run_drain):
+    """`run_drain()` with a DrainSampler beside it, and one sample more at
+    its end, a stop included. Returns what it returned, and the samples'
+    summary for the report."""
+    s = DrainSampler(ls, name, os.path.join(work, DRAIN_SAMPLES), every)
+    s.start()
+    try:
+        out = run_drain()
+    finally:
+        s.stop()
+        try:
+            s.sample()
+        except Exception:  # not a Stop: a signal mid-request still stops the run
+            s.errors += 1
+    return out, {"file": DRAIN_SAMPLES, "samples": s.samples, "errors": s.errors}
+
+
+def run_leg(ls, name, src, work, last, prev_stored, interval=diag10m.INTERVAL):
     """One leg: the import with the server stopped, then a start and the
     drain, with the RSS split sampled to 40 s past searchable. The server is
     left running after the last leg (the idle points follow) and stopped
@@ -803,11 +918,17 @@ def run_leg(ls, name, src, work, last, prev_stored):
     t0 = ls.start()
     ls.login()
     sampler = pilot10m.SplitSampler(ls)
-    searchable, stats, peak = pilot.drain(ls, pilot.LIMITS["drain"], sampler)
-    t_searchable = now()
+    done = []  # when it was searchable: before the sampler's last sample
+    def run_drain():
+        out = pilot.drain(ls, pilot.LIMITS["drain"], sampler)
+        done.append(now())
+        return out
+    (searchable, stats, peak), series = sampled_drain(ls, name, work, interval, run_drain)
+    t_searchable = done[0]
     drain = {"server_start_s": round(t0, 3), "searchable_s": round(searchable, 3),
              "stored": stats["stored_torrents"], "searchable": stats["searchable_torrents"],
-             "indexed": stats["stored_torrents"] - prev_stored, "rss": peak}
+             "indexed": stats["stored_torrents"] - prev_stored, "rss": peak,
+             "samples": series}
     time.sleep(max(0, pilot.POST_DRAIN_S - (now() - t_searchable)))
     drain["rss_to_40s_after"] = sampler.stop()
     check_free(work, "after drain %s" % name)
@@ -830,7 +951,7 @@ def own_commit(run=subprocess.run):
     return out if r.returncode == 0 and len(out) == 40 else None
 
 
-def run_legs(ls, legs, srcs, work, R):
+def run_legs(ls, legs, srcs, work, R, interval=diag10m.INTERVAL):
     """Every leg in order into R["legs"], each added to R["legs_done"] once
     it has drained, so a stop in a later leg leaves the finished ones in the
     partial report. Returns when the last became searchable."""
@@ -838,7 +959,7 @@ def run_legs(ls, legs, srcs, work, R):
     t_searchable, stored = None, 0
     for i, leg in enumerate(legs):
         last = i == len(legs) - 1
-        R["legs"][leg], t_searchable = run_leg(ls, leg, srcs[leg], work, last, stored)
+        R["legs"][leg], t_searchable = run_leg(ls, leg, srcs[leg], work, last, stored, interval)
         stored = R["legs"][leg]["drain"]["stored"]
         R["legs"][leg]["free_gib_after"] = round(pilot.free_bytes(work) / GIB)
         R["legs_done"].append(leg)
@@ -905,7 +1026,7 @@ def main(argv=None):
     R["backup_pre"] = {"s": round(dt, 3), "bytes": ls.as_user("du", b0)}
 
     # the legs, each a job of its own; a stop keeps the legs done
-    t_searchable = run_legs(ls, a.legs, srcs, work, R)
+    t_searchable = run_legs(ls, a.legs, srcs, work, R, a.interval)
 
     # idle: nothing runs but the server until the last point
     R["rss_idle_points"] = pilot10m.idle_points(ls, t_searchable, a.idle_at)
@@ -972,12 +1093,18 @@ def main(argv=None):
     st = rl.start()
     rl.login()
     rs = pilot10m.SplitSampler(rl)
-    searchable, rstats, _ = pilot.drain(rl, left(), rs)
+    done = []
+    def restore_drain():
+        out = pilot.drain(rl, left(), rs)
+        done.append(now())
+        return out
+    (searchable, rstats, _), series = sampled_drain(rl, "restore", work, a.interval,
+                                                    restore_drain)
     check_free(work, "restore peak")  # data, backup and restore copy all present
     R["restore"] = {"copy_s": round(copy_s, 3), "start_s": round(st, 3),
-                    "total_to_searchable_s": round(now() - t, 3),
+                    "total_to_searchable_s": round(done[0] - t, 3),
                     "searchable": rstats["searchable_torrents"], "stored": rstats["stored_torrents"],
-                    "rss": rs.stop()}
+                    "rss": rs.stop(), "samples": series}
     rl.stop()
     R["restore"]["deleted_bytes"] = ls.as_user("rmtree", rdata) + ls.as_user("rmtree", b1)
 
@@ -1070,6 +1197,8 @@ def run(argv=None, out=None):
         pilot.PARTIAL["free_low"] = free_low()
         pilot.finish(gib_bigs(pilot.PARTIAL), pilot.SECRETS, out)
         raise
+    else:
+        diag10m.exit_if_failed(R)
     finally:
         for w in WATCH:
             w.stop()
