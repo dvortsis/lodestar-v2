@@ -14345,6 +14345,7 @@
           "available",
           "credentials",
           "egress",
+          "failure",
           "health",
           "id",
           "interface",
@@ -14373,7 +14374,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The stored credentials, by field (`webui_password`, `api_key`):\nnames only, never values. What `…/reveal` can show."
+            "description": "The stored credentials, by field (`webui_password`, `api_key`):\nnames only, never values. What `…/reveal` can show. Also the one\nLodestar signs in with, for a companion it installed, when it's gone:\n`…/regenerate` makes a new one."
           },
           "egress": {
             "oneOf": [
@@ -14383,6 +14384,17 @@
               {
                 "$ref": "#/components/schemas/CompanionEgress",
                 "description": "Its route (Q18), read from its saved row as its start reads it.\nNull unless `runs` is `lodestar` (elsewhere whatever runs it sets\nits route), and for a companion that takes no route (gluetun).\nRead-only here: `PUT /companions/{id}/egress` changes it."
+              }
+            ]
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CompanionFailure",
+                "description": "Why its last start failed, where the row can say what to do. Null\notherwise."
               }
             ]
           },
@@ -14630,6 +14642,35 @@
           }
         },
         "additionalProperties": false
+      },
+      "CompanionFailure": {
+        "type": "object",
+        "description": "Why the last start of a companion Lodestar installed failed, where\nthere's something you can do about it. It's stopped.",
+        "required": [
+          "code",
+          "file",
+          "setting"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "`host_settings_refused` (it refused its own settings) or\n`login_not_asked` (its web page opened without a login)."
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The settings file that holds `setting`, on this computer; null when\n`setting` is."
+          },
+          "setting": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The element to delete from `file`, which puts that setting back to\nits default: a name, never its value. Null when the companion named\nnone that can be fixed there."
+          }
+        }
       },
       "CompanionForgetRequest": {
         "type": "object",

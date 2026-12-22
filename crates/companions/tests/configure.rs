@@ -975,7 +975,7 @@ fn prowlarr_state() -> Prow {
 fn prowlarr_handler(state: Prow) -> Handler {
     Arc::new(move |seen: &Seen| {
         let mut s = state.lock().unwrap();
-        // The `UI` policy: open unless a login is asked of everyone.
+        // Its web page: to its login once that's asked of everyone.
         if (seen.method.as_str(), seen.path.as_str()) == ("GET", "/") {
             let asked = matches!(
                 s.host["authenticationMethod"].as_str(),
@@ -1116,7 +1116,7 @@ async fn prowlarr_first_configuration_then_an_empty_plan() {
 /// API key keeps working throughout.
 #[tokio::test]
 async fn a_managed_prowlarr_asks_everyone_for_a_login() {
-    use lodestar_companions::configure::prowlarr::{self, LoginState, LoginUser};
+    use lodestar_companions::configure::prowlarr::{self, LoginUser};
     capture();
     let creds = Creds(HashMap::from([("api_key", API_KEY)]));
     let http = http();
@@ -1148,11 +1148,9 @@ async fn a_managed_prowlarr_asks_everyone_for_a_login() {
                 "" => LoginUser::Nobody,
                 _ => LoginUser::Yours,
             };
-            assert_eq!(
-                was,
-                LoginState { user: whose, asked },
-                "{method} {required}"
-            );
+            assert_eq!((was.user, was.asked), (whose, asked), "{method} {required}");
+            // Nobody has no password to go by.
+            assert_eq!(was.mark.is_some(), !user.is_empty());
             assert_eq!(prowlarr::asks_for_login(&http, &target).await, Ok(asked));
             let before = state.lock().unwrap().host.clone();
             let new = user.is_empty().then_some(&password);
@@ -1162,6 +1160,7 @@ async fn a_managed_prowlarr_asks_everyone_for_a_login() {
             assert_eq!(prowlarr::asks_for_login(&http, &target).await, Ok(true));
             let now = prowlarr::login(&http, &target, &input).await.unwrap();
             assert!(now.asked);
+            assert_eq!(now.mark == was.mark, new.is_none());
             let host = state.lock().unwrap().host.clone();
             if user.is_empty() {
                 assert_eq!(now.user, LoginUser::Lodestar);

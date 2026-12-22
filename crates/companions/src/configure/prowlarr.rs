@@ -31,6 +31,7 @@
 use std::time::Duration;
 
 use lodestar_sources_feeds::json::{self, Walk};
+use sha2::{Digest as _, Sha256};
 
 use crate::adapter::{
     AdapterError, BoxFuture, CheckedPlan, ConfigPlan, Configure, ConfigureInput, GuardedHttp,
@@ -49,6 +50,42 @@ use super::{
 /// The refusal when Prowlarr's validation refused its host settings.
 pub const HOST_SETTINGS_REFUSED: &str = "host_settings_refused";
 
+/// Settings Prowlarr checks before it takes any, that its own settings file
+/// holds: the name it gives when it refuses one, the refusal's code, and the
+/// element of `config.xml` that, once deleted, falls back to a default it
+/// accepts. Never a login's.
+const IN_ITS_FILE: [(&str, &str, &str); 6] = [
+    ("LogSizeLimit", "host_setting_log_size", "LogSizeLimit"),
+    ("Branch", "host_setting_branch", "Branch"),
+    ("UrlBase", "host_setting_url_base", "UrlBase"),
+    // Both are checked only while SSL is on, which is off by default.
+    ("SslPort", "host_setting_ssl", "EnableSsl"),
+    ("SslCertPath", "host_setting_ssl", "EnableSsl"),
+    // Checked only for updates by a script, which isn't the default.
+    ("UpdateScriptPath", "host_setting_update", "UpdateMechanism"),
+];
+
+/// Whether `code` says Prowlarr refused its own settings, and the element
+/// of its `config.xml` to delete, where that helps.
+pub fn settings_refused(code: &str) -> Option<Option<&'static str>> {
+    if code == HOST_SETTINGS_REFUSED {
+        return Some(None);
+    }
+    (IN_ITS_FILE.iter())
+        .find(|(_, c, _)| *c == code)
+        .map(|(_, _, element)| Some(*element))
+}
+
+/// The code for a refusal: only the names in [`IN_ITS_FILE`] are read out
+/// of the answer, which repeats the values it refused.
+fn refusal(body: &[u8]) -> &'static str {
+    let all: Vec<serde_json::Value> = serde_json::from_slice(body).unwrap_or_default();
+    (all.iter())
+        .filter_map(|e| e.get("propertyName")?.as_str())
+        .find_map(|n| IN_ITS_FILE.iter().find(|f| f.0.eq_ignore_ascii_case(n)))
+        .map_or(HOST_SETTINGS_REFUSED, |f| f.1)
+}
+
 /// A companion you confirmed or guided rather than one Lodestar installed.
 fn yours(input: &ConfigureInput<'_>) -> bool {
     !matches!(input.origin, Origin::Installed(_))
@@ -63,8 +100,7 @@ pub const LOGIN_USER: &str = "lodestar";
 pub const LOGIN_NOT_ASKED: &str = "login_not_asked";
 
 const HOST: &str = "/api/v1/config/host";
-/// Its web page, served only to someone signed in once a login is asked
-/// (`StaticResourceController`, the `UI` policy).
+/// Its web page.
 const PAGE: &str = "/";
 const HOST_PUT: &str = "/api/v1/config/host/1";
 const API_KEY: HeaderName = header("X-Api-Key");
@@ -302,6 +338,19 @@ pub struct LoginState {
     pub user: LoginUser,
     /// A login is asked of everyone.
     pub asked: bool,
+    /// Changes whenever its password is set: a digest of the salted hash
+    /// the settings give for it. `None` if they give none.
+    pub mark: Option<Mark>,
+}
+
+/// [`LoginState::mark`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Mark(pub [u8; 32]);
+
+impl std::fmt::Debug for Mark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Mark(..)")
+    }
 }
 
 fn installed(input: &ConfigureInput<'_>, target: &Target) -> Result<(), AdapterError> {
@@ -341,6 +390,12 @@ pub async fn login(
         },
         asked: matches!(text("authenticationMethod")?.as_str(), "forms" | "basic")
             && text("authenticationRequired")? == "enabled",
+        mark: match host.get("password") {
+            Some(serde_json::Value::String(p)) if !p.is_empty() => {
+                Some(Mark(Sha256::digest(p.as_bytes()).into()))
+            }
+            _ => None,
+        },
     })
 }
 
@@ -379,7 +434,9 @@ pub async fn asks_for_login(http: &dyn GuardedHttp, target: &Target) -> Result<b
         .await?;
     match r.status() {
         200..=299 => Ok(false),
-        301 | 302 | 303 | 307 | 308 | 401 | 403 => Ok(true),
+        // To its login page, or a refusal. It redirects with 307 for its
+        // own URL base, whether or not a login is asked.
+        302 | 401 | 403 => Ok(true),
         _ => Err(AdapterError::Protocol("HTTP status")),
     }
 }
@@ -401,11 +458,7 @@ async fn put_host(
     match r.status() {
         200 | 202 => Ok(()),
         401 => Err(failed(ID, step, AdapterError::Unauthorized)),
-        400 => Err(failed(
-            ID,
-            step,
-            AdapterError::Refused(HOST_SETTINGS_REFUSED),
-        )),
+        400 => Err(failed(ID, step, AdapterError::Refused(refusal(r.body())))),
         _ => Err(failed(ID, step, AdapterError::Protocol("HTTP status"))),
     }
 }
@@ -539,6 +592,39 @@ impl Configure for Prowlarr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal names a setting Prowlarr's own file holds by a fixed code,
+    /// and nothing else of the answer. A login's is never among them.
+    #[test]
+    fn a_refusal_names_only_settings_it_knows() {
+        let answer = |names: &[&str]| {
+            let all: Vec<_> = (names.iter())
+                .map(|n| {
+                    serde_json::json!({
+                        "propertyName": n,
+                        "errorMessage": "a message",
+                        "attemptedValue": "a value",
+                        "severity": "error",
+                    })
+                })
+                .collect();
+            refusal(&serde_json::to_vec(&all).unwrap())
+        };
+        assert_eq!(answer(&["LogSizeLimit"]), "host_setting_log_size");
+        assert_eq!(answer(&["BackupInterval", "Branch"]), "host_setting_branch");
+        for other in ["BackupInterval", "Username", "Password", "ApiKey", "x"] {
+            assert_eq!(answer(&[other]), HOST_SETTINGS_REFUSED);
+        }
+        for bad in ["", "[]", "{}", "[1]", r#"[{"propertyName":1}]"#, "no"] {
+            assert_eq!(refusal(bad.as_bytes()), HOST_SETTINGS_REFUSED);
+        }
+        for (_, code, element) in IN_ITS_FILE {
+            assert_eq!(settings_refused(code), Some(Some(element)));
+            assert!(!element.starts_with("Auth") && element != "ApiKey");
+        }
+        assert_eq!(settings_refused(HOST_SETTINGS_REFUSED), Some(None));
+        assert_eq!(settings_refused(LOGIN_NOT_ASKED), None);
+    }
     use proptest::prelude::*;
 
     const HOST_JSON: &str = r#"{"bindAddress":"*","port":9696,"apiKey":"k","proxyEnabled":false,"proxyType":"http","proxyHostname":null,"proxyPort":8080,"proxyUsername":null,"proxyBypassFilter":null,"id":1}"#;

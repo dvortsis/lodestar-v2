@@ -119,6 +119,24 @@ pub struct CompanionLogin {
     pub user: Option<String>,
 }
 
+/// Why the last start of a companion Lodestar installed failed, where
+/// there's something you can do about it. It's stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionFailure {
+    /// `host_settings_refused` (it refused its own settings) or
+    /// `login_not_asked` (its web page opened without a login).
+    pub code: String,
+    /// The settings file that holds `setting`, on this computer; null when
+    /// `setting` is.
+    #[schema(required = true)]
+    pub file: Option<String>,
+    /// The element to delete from `file`, which puts that setting back to
+    /// its default: a name, never its value. Null when the companion named
+    /// none that can be fixed there.
+    #[schema(required = true)]
+    pub setting: Option<String>,
+}
+
 /// One companion: the list's row and the detail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Companion {
@@ -127,7 +145,9 @@ pub struct Companion {
     #[schema(required = true)]
     pub available: Option<String>,
     /// The stored credentials, by field (`webui_password`, `api_key`):
-    /// names only, never values. What `…/reveal` can show.
+    /// names only, never values. What `…/reveal` can show. Also the one
+    /// Lodestar signs in with, for a companion it installed, when it's gone:
+    /// `…/regenerate` makes a new one.
     pub credentials: Vec<String>,
     /// Its route (Q18), read from its saved row as its start reads it.
     /// Null unless `runs` is `lodestar` (elsewhere whatever runs it sets
@@ -135,6 +155,10 @@ pub struct Companion {
     /// Read-only here: `PUT /companions/{id}/egress` changes it.
     #[schema(required = true)]
     pub egress: Option<CompanionEgress>,
+    /// Why its last start failed, where the row can say what to do. Null
+    /// otherwise.
+    #[schema(required = true)]
+    pub failure: Option<CompanionFailure>,
     /// Null when Lodestar didn't install it.
     #[schema(required = true, inline)]
     pub health: Option<CompanionHealth>,

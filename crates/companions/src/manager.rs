@@ -38,6 +38,7 @@ use std::time::Duration;
 
 use lodestar_integrations::secret::{SealedSecret, Secret, SecretStore};
 use lodestar_sources::egress::{DownReason, PluginEgress, RouteKind, RouteState};
+use sha2::Digest as _;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -45,8 +46,8 @@ use crate::adapter::CredentialError;
 use crate::adapter::{AdapterError, BoxFuture, Credentials, GuardedHttp, HealthStatus, Target};
 use crate::catalogue::{Arch, ArchiveKind, Artifact, Catalogue, Entry, NotAvailable, Pin};
 use crate::catalogue::{Platform, RelPath, Sha256};
-use crate::config_files::{self, ConfigError, OpenLogin, Username};
-use crate::configure::prowlarr::{LoginState, LoginUser};
+use crate::config_files::{self, ConfigError, ReplacedLogin, Username};
+use crate::configure::prowlarr::{LoginState, LoginUser, Mark};
 use crate::configure::{self, InstallReceipt};
 use crate::credentials::{self, CredentialKey, Field, SealedRow};
 use crate::fetch::{self, FetchError, Guarded, Verified};
@@ -307,6 +308,10 @@ pub trait Rows: Send + Sync {
     fn note(&self, _key: &str, _value: Option<&str>) -> Result<(), RowError> {
         Ok(())
     }
+    /// What [`note`](Self::note) stored.
+    fn noted(&self, _key: &str) -> Result<Option<String>, RowError> {
+        Ok(None)
+    }
     /// Deletes the companion's credential rows: one per
     /// [`Field`], exactly what [`Removal::rows`] lists.
     fn forget(&self, id: &CompanionId) -> Result<(), RowError>;
@@ -541,6 +546,9 @@ struct Inner {
     /// Each companion's run, counted up on every start and stop the
     /// manager makes: a follower publishes only for the run it follows.
     runs: Mutex<HashMap<CompanionId, u64>>,
+    /// Why each companion's last configuration failed: the error's code.
+    /// None once one works, or a new start begins.
+    unset: Mutex<HashMap<CompanionId, &'static str>>,
     /// [`LIVE_DEADLINE`]; shorter only in tests.
     deadline: Mutex<Duration>,
     /// Companions whose first install a crash undid after its hand-over
@@ -784,6 +792,15 @@ impl Inner {
         });
     }
 
+    /// Why its last configuration failed, if it did.
+    fn set_unset(&self, id: &CompanionId, e: Option<&ManagerError>) {
+        let mut unset = self.unset.lock().unwrap_or_else(|e| e.into_inner());
+        match e {
+            Some(e) => unset.insert(id.clone(), e.code()),
+            None => unset.remove(id),
+        };
+    }
+
     /// A new run of `id`: any follower of an earlier one stops publishing.
     fn next_run(&self, id: &CompanionId) -> u64 {
         let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
@@ -972,6 +989,7 @@ impl Inner {
                     crate::guided::downloads_key(id),
                     login_key(id),
                     login_changed_key(id),
+                    login_set_key(id),
                 ])
                 .collect(),
         })
@@ -1173,19 +1191,16 @@ impl Inner {
             Field::WebUiPassword => {
                 config_files::write_qbittorrent(&dir, name, &Username::default(), secret)
             }
-            Field::ApiKey => config_files::prowlarr_open(&dir, name).and_then(|open| {
-                // Said on its row; stored before the file says otherwise.
-                if let Some(open) = open {
-                    let said = login_changed(open, unix_now());
-                    self.p
-                        .rows
-                        .note(&login_changed_key(id), Some(&said))
-                        .map_err(|_| ConfigError::Io {
-                            op: "note",
-                            kind: std::io::ErrorKind::Other,
-                        })?;
-                }
-                config_files::write_prowlarr(&dir, name, secret)
+            // Said on its row; stored before the file says otherwise.
+            Field::ApiKey => config_files::write_prowlarr(&dir, name, secret, |was| {
+                let said = login_changed(was, unix_now());
+                self.p
+                    .rows
+                    .note(&login_changed_key(id), Some(&said))
+                    .map_err(|_| ConfigError::Io {
+                        op: "note",
+                        kind: std::io::ErrorKind::Other,
+                    })
             }),
         };
         written.map_err(|_| failed("files")("write"))
@@ -1216,7 +1231,8 @@ impl Inner {
                 key: key.row_key(),
                 value,
             }),
-            None => self.p.rows.forget(id),
+            // This one only: a login's password may be stored beside it.
+            None => self.p.rows.note(&key.row_key(), None),
         };
         if restored.is_err() {
             lodestar_log::log_event!(
@@ -1249,6 +1265,27 @@ impl Inner {
         (Stored { m: self, id })
             .get(Field::WebUiPassword.as_str())
             .map_err(|_| failed("credentials")("open"))
+    }
+
+    /// A digest of the stored password and of the companion's `mark` for
+    /// the one it has: a change on either side changes it. `None` with no
+    /// password stored.
+    fn login_pair(&self, id: &CompanionId, mark: Mark) -> Result<Option<String>, ManagerError> {
+        Ok(self.stored_login(id)?.map(|password| {
+            let mut both = sha2::Sha256::new();
+            both.update(mark.0);
+            both.update(password.expose().as_bytes());
+            credentials::hex(&both.finalize())
+        }))
+    }
+
+    /// Whether the companion still has the password that's stored, by the
+    /// pair noted when it was set. A note that's missing or can't be read
+    /// says no.
+    fn login_unchanged(&self, id: &CompanionId, mark: Mark) -> Result<bool, ManagerError> {
+        let now = self.login_pair(id, mark)?;
+        let noted = self.p.rows.noted(&login_set_key(id)).ok().flatten();
+        Ok(now.is_some() && now == noted)
     }
 
     /// The password for the login Lodestar looks after: the stored one, or
@@ -1503,6 +1540,7 @@ impl Manager {
             sandbox: Mutex::new(host_sandbox()),
             snapshot: watch::channel(Snapshot::default()).0,
             runs: Mutex::new(HashMap::new()),
+            unset: Mutex::new(HashMap::new()),
             deadline: Mutex::new(LIVE_DEADLINE),
             pending: Mutex::new(Vec::new()),
             #[cfg(any(test, feature = "testing"))]
@@ -1543,6 +1581,17 @@ impl Manager {
     #[cfg(any(test, feature = "testing"))]
     pub fn crash_at(&self, fault: Option<Fault>) {
         *self.0.fault.lock().unwrap_or_else(|e| e.into_inner()) = fault;
+    }
+
+    /// The folder with `id`'s own settings.
+    pub fn home(&self, id: &CompanionId) -> PathBuf {
+        crate::supervise::process::home_dir(&self.0.p.data, id)
+    }
+
+    /// Why `id` couldn't be configured at its last start, as a code.
+    pub fn not_configured(&self, id: &CompanionId) -> Option<&'static str> {
+        let unset = self.0.unset.lock().unwrap_or_else(|e| e.into_inner());
+        unset.get(id).copied()
     }
 
     /// The installed companions and their health (CMP-10).
@@ -1727,11 +1776,6 @@ impl Manager {
             })
             .await?;
 
-        // An update's file too, now that it's stopped, as every start's.
-        if !fresh {
-            self.off(move |m| m.write_settings(id)).await?;
-        }
-
         // Start and health.
         fault!(m, Before(Step::Healthy));
         self.launch(entry, v, &exe, &target, secrets.into_iter().collect())
@@ -1816,6 +1860,7 @@ impl Manager {
     ) -> Result<(), ManagerError> {
         let m = &self.0;
         let id = &entry.id;
+        m.set_unset(id, None);
         let home = crate::supervise::process::home_dir(&m.p.data, id);
         let Target::Loopback(port) = target else {
             return Err(Refusal::NoProfile.into());
@@ -1882,13 +1927,7 @@ impl Manager {
             Ok(Some(prev)) => {
                 lodestar_log::log_event!(ROLLED_BACK, companion = m.label(id));
                 let restarted = self.start_installed(entry, &prev).await;
-                let health = if restarted.is_ok() {
-                    Health::Healthy
-                } else {
-                    Health::Unhealthy
-                };
-                m.publish(id, Some((Some(prev.clone()), health)));
-                self.follow_from(entry, &prev, health);
+                self.started(entry, &prev, &restarted).await;
             }
             Ok(None) => {
                 // A first install undone: what its hand-over saved goes
@@ -1965,9 +2004,12 @@ impl Manager {
                 .await
                 .map_err(|e| failed("configure")(configure::code(&e)))
         };
-        tokio::time::timeout(self.0.deadline(), configured)
-            .await
-            .map_err(|_| failed("configure")("timed_out"))??;
+        let done = match tokio::time::timeout(self.0.deadline(), configured).await {
+            Ok(done) => done,
+            Err(_) => Err(failed("configure")("timed_out")),
+        };
+        self.0.set_unset(id, done.as_ref().err());
+        done?;
         self.recheck(id, target).await
     }
 
@@ -1993,20 +2035,30 @@ impl Manager {
         else {
             return Ok(());
         };
-        let password = match state.user {
-            LoginUser::Nobody | LoginUser::Lodestar => {
-                Some(self.off(move |m| m.login_password(id)).await?)
+        // Only what changed is sent: the companion checks all its settings
+        // then, and refuses them for any it doesn't like.
+        let unchanged = match (state.user, state.mark) {
+            (LoginUser::Yours, _) => state.asked,
+            (LoginUser::Lodestar, Some(mark)) if state.asked => {
+                self.off(move |m| m.login_unchanged(id, mark)).await?
             }
-            LoginUser::Yours => None,
+            _ => false,
         };
-        if password.is_some() || !state.asked {
+        if !unchanged {
+            let password = match state.user {
+                LoginUser::Yours => None,
+                _ => Some(self.off(move |m| m.login_password(id)).await?),
+            };
             api.set_login(id, target, receipt(), opened, password.as_ref())
                 .await
                 .map_err(bad)?;
+            if password.is_some() {
+                self.note_login(id, target, opened).await;
+            }
         }
         let whose = match state.user {
             LoginUser::Yours => "yours",
-            _ => "lodestar",
+            _ => configure::prowlarr::LOGIN_USER,
         };
         self.off(move |m| {
             // A password Lodestar made before yours stays stored: if you
@@ -2020,6 +2072,27 @@ impl Manager {
             true => Ok(()),
             false => Err(failed("configure")(configure::prowlarr::LOGIN_NOT_ASKED)),
         }
+    }
+
+    /// Notes the password the companion was just given. If that
+    /// fails, the next start gives it again.
+    async fn note_login(&self, id: &'static CompanionId, target: &Target, opened: &Opened) {
+        let receipt = InstallReceipt::new(target.clone());
+        let Ok(Some(LoginState {
+            user: LoginUser::Lodestar,
+            mark: Some(mark),
+            ..
+        })) = self.0.p.api.login(id, target, receipt, opened).await
+        else {
+            return;
+        };
+        let _ = self
+            .off(move |m| {
+                let pair = m.login_pair(id, mark)?;
+                (m.p.rows.note(&login_set_key(id), pair.as_deref()))
+                    .map_err(|_| failed("credentials")("store"))
+            })
+            .await;
     }
 
     /// Replaces the login Lodestar looks after in a running companion. The
@@ -2072,6 +2145,7 @@ impl Manager {
             unanswered = true;
         }
         let Err(e) = set else {
+            self.note_login(id, target, &opened).await;
             return Ok(());
         };
         if let Some(value) = old.filter(|_| !unanswered) {
@@ -2290,6 +2364,9 @@ pub const LIVE_DEADLINE: Duration = Duration::from_secs(5 * 60);
 /// slot while an operation holds it.
 const SLOT_POLL: Duration = Duration::from_millis(250);
 
+/// How long until a configuration that failed in passing is tried again.
+const CONFIGURE_AGAIN: Duration = Duration::from_secs(2);
+
 /// A restart or regenerate under way, in a task of its own that holds the
 /// companion's slot until it's done (as [`Manager::install`]). Dropping it
 /// leaves the operation running.
@@ -2489,16 +2566,8 @@ impl Manager {
             .unwrap_or_else(|_| Err(failed(op.step())("timed_out")));
         // Its health is the start's: a failed rotation still started it,
         // on the old credential.
-        let health = if started.is_ok() {
-            Health::Healthy
-        } else {
-            Health::Unhealthy
-        };
+        self.started(entry, version, &started).await;
         let result = rotated.and(handed).and(started);
-        m.publish(id, Some((Some(version.clone()), health)));
-        // Followed even after a failed health check: a companion held for
-        // its route is still supervised, and starts when the route is up.
-        self.follow_from(entry, version, health);
         if let Err(e) = &result
             && e.code() != "shutting_down"
             && !logged_at_bound(e)
@@ -2579,6 +2648,64 @@ impl Manager {
         }
     }
 
+    /// Publishes how a start went. One with a web login whose settings or
+    /// page were refused is stopped first, never left running as it is.
+    /// Any other is followed, even after a failed health check: a companion
+    /// held for its route is still supervised, and starts when the route is
+    /// up.
+    async fn started(
+        &self,
+        entry: &'static Entry,
+        version: &Version,
+        started: &Result<(), ManagerError>,
+    ) {
+        let health = match started {
+            Ok(()) => Health::Healthy,
+            Err(_) => Health::Unhealthy,
+        };
+        // Who listens on its port is the follower's to look at again.
+        let refused = has_login(&entry.id)
+            && matches!(started, Err(e @ ManagerError::Step { step: "configure", code })
+                if !passing(e) && !code.starts_with("listener_"));
+        if refused {
+            self.halt(&entry.id).await;
+        }
+        self.0
+            .publish(&entry.id, Some((Some(version.clone()), health)));
+        if !refused {
+            self.follow_from(entry, version, health);
+        }
+    }
+
+    /// [`configure_now`](Self::configure_now) for run `run`, tried again
+    /// while it only fails in passing, up to the deadline. `None` once the
+    /// process has stopped meanwhile: its next run is configured instead.
+    async fn configure_run(
+        &self,
+        id: &'static CompanionId,
+        run: u64,
+        target: &Target,
+        status: &watch::Receiver<Status>,
+    ) -> Option<Result<(), ManagerError>> {
+        let give_up = tokio::time::Instant::now() + self.0.deadline();
+        loop {
+            // It may have stopped running while it waited (held for its
+            // route): then it's configured when it runs again, never while
+            // it's down.
+            if status.borrow().state != State::Running {
+                return None;
+            }
+            let done = self.configure_now(id, target).await;
+            let again = matches!(&done, Err(e) if passing(e))
+                && self.0.is_run(id, run)
+                && tokio::time::Instant::now() < give_up;
+            if !again {
+                return Some(done);
+            }
+            tokio::time::sleep(CONFIGURE_AGAIN).await;
+        }
+    }
+
     /// Stops `id`, ending the run any follower publishes for.
     async fn halt(&self, id: &CompanionId) {
         self.0.next_run(id);
@@ -2654,12 +2781,8 @@ impl Manager {
                                     None => return,
                                 },
                             };
-                            // It may have stopped running while it waited
-                            // (held for its route): then it's configured
-                            // when it runs again, never while it's down.
                             let outcome = match outcome {
-                                Ok(()) if status.borrow().state != State::Running => None,
-                                Ok(()) => Some(me.configure_now(id, &target).await),
+                                Ok(()) => me.configure_run(id, run, &target, &status).await,
                                 Err(e) => Some(Err(e)),
                             };
                             match outcome {
@@ -2763,21 +2886,46 @@ pub fn login_changed_key(id: &CompanionId) -> String {
     format!("{}{id}.login_changed", credentials::ROW_PREFIX)
 }
 
+/// `companions.<id>.login_set`: a digest of the password Lodestar last gave
+/// a managed companion and of the [`Mark`] it showed for it. A start that
+/// finds both as they were has no password to send.
+pub fn login_set_key(id: &CompanionId) -> String {
+    format!("{}{id}.login_set", credentials::ROW_PREFIX)
+}
+
 /// `<setting> <Unix seconds>`.
-pub fn login_changed(was: OpenLogin, at: i64) -> String {
+pub fn login_changed(was: ReplacedLogin, at: i64) -> String {
     format!("{} {at}", was.as_str())
 }
 
 /// What [`login_changed`] wrote.
-pub fn login_changed_parse(s: &str) -> Option<(OpenLogin, i64)> {
+pub fn login_changed_parse(s: &str) -> Option<(ReplacedLogin, i64)> {
     let (was, at) = s.split_once(' ')?;
-    Some((OpenLogin::parse(was)?, at.parse().ok()?))
+    Some((ReplacedLogin::parse(was)?, at.parse().ok()?))
 }
 
 /// Whether a companion has a web login beside the credential Lodestar
 /// signs in with.
 fn has_login(id: &CompanionId) -> bool {
     field_of(id) != Some(Field::WebUiPassword) && fields_of(id).contains(&Field::WebUiPassword)
+}
+
+/// Whether a configuration failed in a way that may pass: no answer, or
+/// one from a companion that's still busy, not a refusal.
+fn passing(e: &ManagerError) -> bool {
+    matches!(
+        e,
+        ManagerError::Step {
+            step: "configure",
+            code: "timeout"
+                | "timed_out"
+                | "unreachable"
+                | "not_ready"
+                | "starting"
+                | "unhealthy"
+                | "HTTP status",
+        }
+    )
 }
 
 /// Whether the companion answered, and took nothing.

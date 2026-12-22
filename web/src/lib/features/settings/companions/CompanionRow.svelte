@@ -205,10 +205,9 @@
 			})}
 		</p>
 	{/if}
-	{#if c.login}
-		{@const login = c.login}
+	{#if c.login || c.failure}
 		{#await import('./Login.svelte') then { default: Login }}
-			<Login name={c.name} {login} />
+			<Login {c} />
 		{/await}
 	{/if}
 

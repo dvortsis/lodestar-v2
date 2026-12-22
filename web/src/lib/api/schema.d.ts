@@ -4321,10 +4321,13 @@ export interface components {
             available: string | null;
             /**
              * @description The stored credentials, by field (`webui_password`, `api_key`):
-             *     names only, never values. What `…/reveal` can show.
+             *     names only, never values. What `…/reveal` can show. Also the one
+             *     Lodestar signs in with, for a companion it installed, when it's gone:
+             *     `…/regenerate` makes a new one.
              */
             credentials: string[];
             egress: null | components["schemas"]["CompanionEgress"];
+            failure: null | components["schemas"]["CompanionFailure"];
             /** @description Null when Lodestar didn't install it. */
             health: null | ("unknown" | "healthy" | "unhealthy");
             /**
@@ -4423,6 +4426,28 @@ export interface components {
         CompanionEgressRequest: {
             egress: components["schemas"]["EgressSetting"];
             password?: string | null;
+        };
+        /**
+         * @description Why the last start of a companion Lodestar installed failed, where
+         *     there's something you can do about it. It's stopped.
+         */
+        CompanionFailure: {
+            /**
+             * @description `host_settings_refused` (it refused its own settings) or
+             *     `login_not_asked` (its web page opened without a login).
+             */
+            code: string;
+            /**
+             * @description The settings file that holds `setting`, on this computer; null when
+             *     `setting` is.
+             */
+            file: string | null;
+            /**
+             * @description The element to delete from `file`, which puts that setting back to
+             *     its default: a name, never its value. Null when the companion named
+             *     none that can be fixed there.
+             */
+            setting: string | null;
         };
         /** @description `POST /companions/{id}/guided/forget`: `confirm` is the companion's id. */
         CompanionForgetRequest: {

@@ -449,6 +449,8 @@ To undo step 5, run `certutil -delstore Root "<name>"` with the certificate's na
 
 If Lodestar had to turn the login on, the row says what changed and why. If you change this setting in Prowlarr, or the password of `lodestar`, it goes back at the next start. To use a login of your own, change both its user name and its password in Prowlarr. If you change only the user name, the password stays the one under **Passwords and keys**. Apps that use Prowlarr's API key keep working.
 
+If Prowlarr doesn't start because it refuses one of its own settings, its row says so. For a setting kept in Prowlarr's file, the row gives the file and the line to delete. Deleting it puts that setting back to normal and changes nothing else.
+
 ## 8.7 Add a companion you already run
 <!-- index: Companions you already run; Look for companions; hand-over; guided; temporary password -->
 

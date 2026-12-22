@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 
 use lodestar_companions::CompanionId;
 use lodestar_companions::config_files::{
-    ConfigDir, ConfigError, OpenLogin, PasswordHash, Username, prowlarr_config, write_prowlarr,
+    ConfigDir, ConfigError, PasswordHash, ReplacedLogin, Username, prowlarr_config, write_prowlarr,
     write_qbittorrent,
 };
 use lodestar_companions::credentials::{
@@ -273,7 +273,7 @@ fn prowlarr_updates_only_its_keys() {
         .replace(">None<", ">Forms<")
         .replace("\n</Config>", &format!("\n{rest}\n</Config>"));
     assert_eq!(out.expose(), want);
-    assert_eq!(open, Some(OpenLogin::None));
+    assert_eq!(open, Some(ReplacedLogin::None));
     let (again, open) = prowlarr_config(Some(out.expose()), &Secret::new(KEY)).unwrap();
     assert_eq!(again.expose(), want);
     assert_eq!(open, None);
@@ -309,9 +309,9 @@ fn prowlarr_always_asks_for_a_login() {
     let req = |v: &str| format!("<AuthenticationRequired>{v}</AuthenticationRequired>");
     let on = "<AuthenticationEnabled>True</AuthenticationEnabled>";
     let (none, external, local) = (
-        Some(OpenLogin::None),
-        Some(OpenLogin::External),
-        Some(OpenLogin::Local),
+        Some(ReplacedLogin::None),
+        Some(ReplacedLogin::External),
+        Some(ReplacedLogin::Local),
     );
     for (was, open, basic) in [
         (String::new(), none, false),
@@ -414,7 +414,7 @@ fn files_are_written_atomically_and_privately() {
     assert!(!text.contains(PASSWORD));
 
     let prowlarr = dir.path().join("config.xml");
-    write_prowlarr(&d, "config.xml", &Secret::new(KEY)).unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())).unwrap();
     assert!(std::fs::read_to_string(&prowlarr).unwrap().contains(KEY));
 
     // No temporary file is left behind.
@@ -470,7 +470,7 @@ fn a_bad_existing_file_is_left_alone() {
     let dir = TestDir::new();
     let p = dir.path().join("config.xml");
     let d = opened(&dir);
-    let write = |name: &str| write_prowlarr(&d, name, &Secret::new(KEY));
+    let write = |name: &str| write_prowlarr(&d, name, &Secret::new(KEY), |_| Ok(()));
     std::fs::write(&p, "<Config><Port>1</Port>").unwrap();
     assert!(matches!(
         write("config.xml"),
@@ -508,7 +508,7 @@ fn a_symlink_is_refused() {
     std::os::unix::fs::symlink(&target, &link).unwrap();
     let d = opened(&dir);
     assert_eq!(
-        write_prowlarr(&d, "config.xml", &Secret::new(KEY)),
+        write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())),
         Err(ConfigError::NotAFile)
     );
     assert_eq!(
@@ -520,7 +520,7 @@ fn a_symlink_is_refused() {
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&gone, &link).unwrap();
     assert_eq!(
-        write_prowlarr(&d, "config.xml", &Secret::new(KEY)),
+        write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())),
         Err(ConfigError::NotAFile)
     );
     assert!(!gone.exists());
@@ -569,7 +569,7 @@ fn a_link_at_any_folder_is_refused() {
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     // All missing: made, private, and the write lands at the end.
     let d = ConfigDir::open(root.path(), &below).unwrap();
-    write_prowlarr(&d, "config.xml", &Secret::new(KEY)).unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())).unwrap();
     let mut end = root.path().to_path_buf();
     end.extend(below);
     assert!(end.join("config.xml").is_file());
@@ -587,7 +587,7 @@ fn the_data_folder_itself_may_be_a_link() {
     let data = holder.path().join("data");
     std::os::unix::fs::symlink(real.path(), &data).unwrap();
     let d = ConfigDir::open(&data, &["companions", "prowlarr", "home"]).unwrap();
-    write_prowlarr(&d, "config.xml", &Secret::new(KEY)).unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())).unwrap();
     assert!(
         real.path()
             .join("companions/prowlarr/home/config.xml")
@@ -759,7 +759,7 @@ fn no_plaintext_reaches_logs_or_debug_output() {
         &change.next.secret,
     )
     .unwrap();
-    write_prowlarr(&d, "config.xml", &again.secret).unwrap();
+    write_prowlarr(&d, "config.xml", &again.secret, |_| Ok(())).unwrap();
     let bad_xml = prowlarr_config(
         Some(&format!(
             "<Config><ApiKey>{}</ApiKey>",

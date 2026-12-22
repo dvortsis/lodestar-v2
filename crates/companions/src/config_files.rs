@@ -566,30 +566,34 @@ const PROWLARR_KEYS: [&str; 5] = [
     "AuthenticationEnabled",
 ];
 
-/// The login setting a `config.xml` had, where it wasn't asked of everyone.
+/// The login setting of a `config.xml` that Lodestar replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpenLogin {
+pub enum ReplacedLogin {
     /// No login set.
     None,
-    /// Left to something in front of it (`External`).
+    /// `External`.
     External,
-    /// Local addresses (`DisabledForLocalAddresses`).
+    /// `DisabledForLocalAddresses`.
     Local,
 }
 
-impl OpenLogin {
+impl ReplacedLogin {
     pub fn as_str(self) -> &'static str {
         match self {
-            OpenLogin::None => "none",
-            OpenLogin::External => "external",
-            OpenLogin::Local => "local",
+            ReplacedLogin::None => "none",
+            ReplacedLogin::External => "external",
+            ReplacedLogin::Local => "local",
         }
     }
 
-    pub fn parse(s: &str) -> Option<OpenLogin> {
-        [OpenLogin::None, OpenLogin::External, OpenLogin::Local]
-            .into_iter()
-            .find(|o| o.as_str() == s)
+    pub fn parse(s: &str) -> Option<ReplacedLogin> {
+        [
+            ReplacedLogin::None,
+            ReplacedLogin::External,
+            ReplacedLogin::Local,
+        ]
+        .into_iter()
+        .find(|o| o.as_str() == s)
     }
 }
 
@@ -598,7 +602,7 @@ impl OpenLogin {
 /// one, names in any case, and numbers for names (`Enum.Parse`).
 struct LoginWas {
     basic: bool,
-    open: Option<OpenLogin>,
+    open: Option<ReplacedLogin>,
 }
 
 fn login_was(text: &str) -> Result<LoginWas, ConfigError> {
@@ -649,24 +653,24 @@ fn login_was(text: &str) -> Result<LoginWas, ConfigError> {
     let open = match method.as_str() {
         _ if basic => None,
         "forms" | "2" => None,
-        "external" | "3" => Some(OpenLogin::External),
-        _ => Some(OpenLogin::None),
+        "external" | "3" => Some(ReplacedLogin::External),
+        _ => Some(ReplacedLogin::None),
     };
     let local = matches!(required.as_str(), "disabledforlocaladdresses" | "1");
     Ok(LoginWas {
         basic,
-        open: open.or(local.then_some(OpenLogin::Local)),
+        open: open.or(local.then_some(ReplacedLogin::Local)),
     })
 }
 
 /// `config.xml` with `BindAddress` and `ApiKey` set and a login asked of
-/// everyone, from the existing file's text if there is one, and who that
-/// file let in without a login. The text holds the key, so it's a
+/// everyone, from the existing file's text if there is one, and the login
+/// setting that replaces. The text holds the key, so it's a
 /// [`Secret`].
 pub fn prowlarr_config(
     existing: Option<&str>,
     api_key: &Secret,
-) -> Result<(Secret, Option<OpenLogin>), ConfigError> {
+) -> Result<(Secret, Option<ReplacedLogin>), ConfigError> {
     validate_api_key(api_key.expose()).map_err(ConfigError::Rejected)?;
     let was = existing.map(login_was).transpose()?;
     // A browser's own login prompt asks everyone too, so it's kept.
@@ -865,20 +869,19 @@ fn into_secret(mut bytes: Zeroizing<Vec<u8>>) -> Result<Secret, ConfigError> {
     }
 }
 
-/// The login setting [`write_prowlarr`] would replace in Prowlarr's
-/// `config.xml`, if it isn't a login asked of everyone.
-pub fn prowlarr_open(dir: &ConfigDir, name: &str) -> Result<Option<OpenLogin>, ConfigError> {
-    let was = read_existing(dir, name)?
-        .map(|t| login_was(&t))
-        .transpose()?;
-    Ok(was.and_then(|w| w.open))
-}
-
 /// Writes Prowlarr's `config.xml`, named `name`, in `dir`: an existing
 /// file is updated, a missing one created. A login is asked of everyone.
-pub fn write_prowlarr(dir: &ConfigDir, name: &str, api_key: &Secret) -> Result<(), ConfigError> {
+/// The login setting that replaces, if it does, goes to `replaced` before
+/// anything is written; an error from it writes nothing.
+pub fn write_prowlarr(
+    dir: &ConfigDir,
+    name: &str,
+    api_key: &Secret,
+    replaced: impl FnOnce(ReplacedLogin) -> Result<(), ConfigError>,
+) -> Result<(), ConfigError> {
     let existing = read_existing(dir, name)?;
-    let (text, _) = prowlarr_config(existing.as_deref().map(String::as_str), api_key)?;
+    let (text, was) = prowlarr_config(existing.as_deref().map(String::as_str), api_key)?;
+    was.map(replaced).transpose()?;
     write_atomic(dir, name, text.expose().as_bytes())
 }
 

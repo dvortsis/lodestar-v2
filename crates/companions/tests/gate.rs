@@ -53,14 +53,15 @@ use lodestar_companions::compose::{
     self, Bind, DataFolders, Paths, Publish, Route as ComposeRoute, ServiceInput, TemplateError,
 };
 use lodestar_companions::config_files::{self, PasswordHash, Username};
-use lodestar_companions::configure::prowlarr::{LoginState, LoginUser};
+use lodestar_companions::configure::prowlarr::{LoginState, LoginUser, Mark};
 use lodestar_companions::configure::{InstallReceipt, Socks5Proxy};
 use lodestar_companions::credentials::{self, CredentialKey, Field, SealedRow};
 use lodestar_companions::fetch::{self, Chunks, FetchError, Opened, Source};
 use lodestar_companions::inputs::{NetworkName, Pgid, PortNumber, Puid};
 use lodestar_companions::manager::{
     ApiConfigure, Downloader, Health, Host, InstallToken, Launch, Manager, ManagerError, Parts,
-    Prelaunch, Routes, RowError, Rows, Run, Supervised, launch_env, reads_proxy_env,
+    Prelaunch, Routes, RowError, Rows, Run, Supervised, launch_env, login_changed_key, login_key,
+    login_set_key, reads_proxy_env,
 };
 use lodestar_companions::requires;
 use lodestar_companions::supervise::egress::{self, Decision, Follows, GateError, Route};
@@ -389,7 +390,10 @@ impl Source for Net {
 
 /// Credential rows in `settings`.
 #[derive(Default)]
-struct Memory(Mutex<HashMap<String, SealedSecret>>);
+struct Memory(
+    Mutex<HashMap<String, SealedSecret>>,
+    Mutex<HashMap<String, String>>,
+);
 
 impl Rows for Memory {
     fn put(&self, row: &SealedRow) -> Result<(), RowError> {
@@ -406,6 +410,23 @@ impl Rows for Memory {
             .unwrap_or_else(|e| e.into_inner())
             .get(key)
             .cloned())
+    }
+    fn note(&self, key: &str, value: Option<&str>) -> Result<(), RowError> {
+        let mut notes = self.1.lock().unwrap();
+        match value {
+            Some(v) => notes.insert(key.to_owned(), v.to_owned()),
+            None => {
+                self.0.lock().unwrap().remove(key);
+                notes.remove(key)
+            }
+        };
+        Ok(())
+    }
+    fn noted(&self, key: &str) -> Result<Option<String>, RowError> {
+        match self.1.lock().unwrap().get(key) {
+            Some(v) if v == "unreadable" => Err(RowError),
+            v => Ok(v.cloned()),
+        }
     }
     fn forget(&self, id: &CompanionId) -> Result<(), RowError> {
         let prefix = format!("companions.{id}.secret.");
@@ -531,8 +552,14 @@ struct Api {
     /// What the next `set_login`s answer, first to last; past
     /// them, it takes what it's given.
     answers: std::sync::Mutex<Vec<AdapterError>>,
-    /// Its page answers without a login whatever its settings say.
-    open_page: AtomicBool,
+    /// How often it was given settings.
+    sent: AtomicUsize,
+    /// Its settings say nothing of its password.
+    no_mark: AtomicBool,
+    /// What `login` answers first, first to last.
+    busy: std::sync::Mutex<Vec<AdapterError>>,
+    /// Its page says it asked for no login.
+    not_asked: AtomicBool,
 }
 
 impl ApiConfigure for Api {
@@ -563,7 +590,18 @@ impl ApiConfigure for Api {
         credentials: &'a dyn Credentials,
     ) -> BoxFuture<'a, Result<Option<LoginState>, AdapterError>> {
         assert!(credentials.get("api_key").unwrap().is_some());
-        let state = self.login.lock().unwrap().as_ref().map(|l| l.0);
+        let mut busy = self.busy.lock().unwrap();
+        if !busy.is_empty() {
+            let e = busy.remove(0);
+            return Box::pin(async move { Err(e) });
+        }
+        let state = self.login.lock().unwrap().as_ref().map(|(s, took)| {
+            let mark = took.as_ref().map(|p| Mark(sha2::Sha256::digest(p).into()));
+            LoginState {
+                mark: mark.filter(|_| !self.no_mark.load(Ordering::SeqCst)),
+                ..*s
+            }
+        });
         Box::pin(async move { Ok(state) })
     }
     fn set_login<'a>(
@@ -574,6 +612,7 @@ impl ApiConfigure for Api {
         _: &'a dyn Credentials,
         password: Option<&'a Secret>,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
+        self.sent.fetch_add(1, Ordering::SeqCst);
         let mut answers = self.answers.lock().unwrap();
         if !answers.is_empty() {
             let e = answers.remove(0);
@@ -594,7 +633,7 @@ impl ApiConfigure for Api {
         _: &'a Target,
     ) -> BoxFuture<'a, Result<bool, AdapterError>> {
         let asked = self.login.lock().unwrap().as_ref().unwrap().0.asked
-            && !self.open_page.load(Ordering::SeqCst);
+            && !self.not_asked.load(Ordering::SeqCst);
         Box::pin(async move { Ok(asked) })
     }
     fn hands_over(&self, _: &CompanionId) -> bool {
@@ -1115,7 +1154,8 @@ fn took(w: &World) -> Option<String> {
 }
 
 fn state(user: LoginUser, asked: bool) -> Option<(LoginState, Option<String>)> {
-    Some((LoginState { user, asked }, None))
+    let mark = None;
+    Some((LoginState { user, asked, mark }, None))
 }
 
 /// Every run finds the login asked of everyone, a run the supervisor began
@@ -1136,11 +1176,29 @@ async fn every_run_finds_the_login_asked() {
         .map(|p| w.data().join(p))
         .expect("its settings");
     let was = std::fs::read_to_string(&file).unwrap();
-    let open = was.replace(">Forms<", ">None<");
-    assert_ne!(open, was);
-    std::fs::write(&file, open).unwrap();
+    let changed = login_changed_key(&prowlarr());
+    assert_eq!(
+        w.rows.noted(&changed).unwrap(),
+        None,
+        "nothing replaced yet"
+    );
     assert!(prepare());
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), was);
+    assert_eq!(w.rows.noted(&changed).unwrap(), None);
+    for (from, to, note) in [
+        (">Forms<", ">None<", "none "),
+        (">Forms<", ">External<", "external "),
+        (">Enabled<", ">DisabledForLocalAddresses<", "local "),
+    ] {
+        let edited = was.replace(from, to);
+        assert_ne!(edited, was);
+        std::fs::write(&file, edited).unwrap();
+        assert!(prepare());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), was);
+        let noted = w.rows.noted(&changed).unwrap().unwrap();
+        assert!(noted.starts_with(note), "{noted}");
+    }
+    let login = login_key(&prowlarr());
+    assert_eq!(w.rows.noted(&login).unwrap().as_deref(), Some("lodestar"));
 
     // And its login, once the new run is up.
     let first = stored(&w).unwrap();
@@ -1172,6 +1230,133 @@ async fn every_run_finds_the_login_asked() {
     assert!(!prepare());
 }
 
+/// A start with nothing to change sends Prowlarr nothing, and still looks at
+/// its page. One whose password was changed or restored, or whose note is
+/// gone, unreadable or can't be made, sends it once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_with_nothing_changed_sends_nothing() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let sent = async || {
+        let before = w.api.sent.load(Ordering::SeqCst);
+        let pending = m.restart(&prowlarr()).await.unwrap();
+        pending.finished().await.unwrap();
+        assert_eq!(took(&w), stored(&w));
+        w.api.sent.load(Ordering::SeqCst) - before
+    };
+    assert_eq!(sent().await, 0);
+
+    // Made anew by Lodestar, which notes that too.
+    let pending = m.regenerate_login(&prowlarr()).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!(sent().await, 0);
+
+    w.api.login.lock().unwrap().as_mut().unwrap().1 = Some("restored".into());
+    assert_eq!((sent().await, sent().await), (1, 0));
+    w.api.login.lock().unwrap().as_mut().unwrap().0.asked = false;
+    assert_eq!((sent().await, sent().await), (1, 0));
+    w.rows.drop_one(&prowlarr(), Field::WebUiPassword);
+    assert_eq!((sent().await, sent().await), (1, 0));
+    // Lodestar's own side changed: another password stored.
+    let own = CredentialKey::new(prowlarr(), Field::WebUiPassword);
+    let another = credentials::generate(&w.secrets, &own).unwrap();
+    w.rows.put(&another.row).unwrap();
+    assert_eq!((sent().await, sent().await), (1, 0));
+    // Its password is kept out of its log.
+    let secrets = w.run.launched().secrets;
+    let password = stored(&w).unwrap();
+    assert!(secrets.iter().any(|s| s.expose() == password));
+
+    let key = login_set_key(&prowlarr());
+    for note in [None, Some("unreadable"), Some("another")] {
+        w.rows.note(&key, note).unwrap();
+        assert_eq!((sent().await, sent().await), (1, 0), "{note:?}");
+    }
+    w.api.no_mark.store(true, Ordering::SeqCst);
+    assert_eq!((sent().await, sent().await), (1, 1), "nothing to compare");
+    w.api.no_mark.store(false, Ordering::SeqCst);
+    sent().await;
+
+    // Nothing to send, and its page opens without a login: it fails.
+    let before = w.api.sent.load(Ordering::SeqCst);
+    w.api.not_asked.store(true, Ordering::SeqCst);
+    let pending = m.restart(&prowlarr()).await.unwrap();
+    assert_eq!(
+        pending.finished().await.unwrap_err().code(),
+        "login_not_asked"
+    );
+    assert_eq!(w.api.sent.load(Ordering::SeqCst), before);
+    // It's stopped by the time the start answers, and the reason stays.
+    assert!(w.run.status.lock().unwrap().is_none());
+    assert_eq!(m.not_configured(&prowlarr()), Some("login_not_asked"));
+    w.api.not_asked.store(false, Ordering::SeqCst);
+    sent().await;
+    assert_eq!(m.not_configured(&prowlarr()), None);
+}
+
+/// A new run whose settings can't be read or set yet is tried again, and
+/// stays supervised. A refusal stops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passing_failure_is_tried_again() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let new_run = |n: u64| {
+        w.api.configured.store(false, Ordering::SeqCst);
+        let status = w.run.status.lock().unwrap();
+        status.as_ref().unwrap().send_modify(|s| s.run = n);
+    };
+    let until = async |what: &str, f: &dyn Fn() -> bool| {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !f() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("waited for {what}"));
+    };
+    let passing = [AdapterError::Timeout, AdapterError::Unreachable];
+    *w.api.busy.lock().unwrap() = passing.to_vec();
+    new_run(1);
+    until("the run to be configured", &|| {
+        w.api.configured.load(Ordering::SeqCst)
+    })
+    .await;
+    assert!(w.api.busy.lock().unwrap().is_empty());
+    assert!(w.run.status.lock().unwrap().is_some());
+    until("no failure", &|| m.not_configured(&prowlarr()).is_none()).await;
+
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Unauthorized];
+    new_run(2);
+    until("it to stop", &|| w.run.status.lock().unwrap().is_none()).await;
+    assert_eq!(m.not_configured(&prowlarr()), Some("unauthorized"));
+}
+
+/// With no API key stored it isn't started; making a new one starts it,
+/// and leaves its login's password as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_api_key_starts_one_whose_key_is_gone() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let password = stored(&w);
+    w.rows.drop_one(&prowlarr(), Field::ApiKey);
+    let starts = || w.run.starts.load(Ordering::SeqCst);
+    let before = starts();
+    let pending = m.restart(&prowlarr()).await.unwrap();
+    assert!(pending.finished().await.is_err());
+    assert_eq!(starts(), before);
+    let pending = m.regenerate(&prowlarr()).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!(starts(), before + 1);
+    assert!(!w.api_key().expose().is_empty());
+    assert_eq!(stored(&w), password);
+}
+
 /// A page that answers without a login fails the start, whatever the
 /// settings say.
 #[tokio::test(flavor = "multi_thread")]
@@ -1179,7 +1364,7 @@ async fn a_page_that_asks_for_no_login_fails_the_start() {
     let _g = SERIAL.lock().await;
     let w = World::new();
     *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
-    w.api.open_page.store(true, Ordering::SeqCst);
+    w.api.not_asked.store(true, Ordering::SeqCst);
     let m = w.manager(Net::serving(artifact().to_vec()));
     assert_eq!(
         m.install(&token()).await.unwrap_err().code(),
@@ -1973,8 +2158,9 @@ async fn an_orphan_is_killed_at_start_and_an_uninstall_leaves_nothing() {
             .all(|r| r.starts_with("companions.prowlarr.secret.")
                 || *r == lodestar_companions::guided::folders_key(&prowlarr())
                 || *r == lodestar_companions::guided::downloads_key(&prowlarr())
-                || *r == lodestar_companions::manager::login_key(&prowlarr())
-                || *r == lodestar_companions::manager::login_changed_key(&prowlarr())),
+                || *r == login_key(&prowlarr())
+                || *r == login_changed_key(&prowlarr())
+                || *r == login_set_key(&prowlarr())),
         "{:?}",
         removal.rows
     );

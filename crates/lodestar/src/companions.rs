@@ -24,17 +24,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
-    Companion, CompanionEgress, CompanionEgressChanged, CompanionHealth, CompanionInterface,
-    CompanionLogin, CompanionRuns, CompanionSandbox, CompanionTemplate, EgressFrom, InstallOffer,
-    LoginWas, RemovalItem, RemovalItemKind, RemovalPlan, SandboxLevel, SandboxReason, TemplateKind,
-    TemplateRequest, TemplateRoute, UnraidField, UnraidFile,
+    Companion, CompanionEgress, CompanionEgressChanged, CompanionFailure, CompanionHealth,
+    CompanionInterface, CompanionLogin, CompanionRuns, CompanionSandbox, CompanionTemplate,
+    EgressFrom, InstallOffer, LoginWas, RemovalItem, RemovalItemKind, RemovalPlan, SandboxLevel,
+    SandboxReason, TemplateKind, TemplateRequest, TemplateRoute, UnraidField, UnraidFile,
 };
 use lodestar_companions::adapter::{AdapterError, BoxFuture, Credentials, Target};
 use lodestar_companions::catalogue::{Sha256, TemplateId};
 use lodestar_companions::compose::{
     self, DataFolder, DataFolders, GluetunPaths, MountRole, Paths, ServiceInput, TemplateError,
 };
-use lodestar_companions::config_files::OpenLogin;
+use lodestar_companions::config_files::ReplacedLogin;
 use lodestar_companions::configure::prowlarr::LoginState;
 use lodestar_companions::configure::{self, InstallReceipt, Socks5Proxy};
 use lodestar_companions::credentials::{self, CredentialKey, Field, SealedRow};
@@ -99,6 +99,11 @@ impl Rows for StoreRows {
         .map_err(|_| RowError)
     }
 
+    fn noted(&self, key: &str) -> Result<Option<String>, RowError> {
+        let s = self.0.lock().map_err(|_| RowError)?;
+        s.setting_text(key).map_err(|_| RowError)
+    }
+
     fn forget(&self, id: &CompanionId) -> Result<(), RowError> {
         // The credentials, and the folders its template mounted (CMP-03).
         let keys: Vec<String> = Field::ALL
@@ -109,12 +114,19 @@ impl Rows for StoreRows {
                 lodestar_companions::guided::downloads_key(id),
                 lodestar_companions::manager::login_key(id),
                 lodestar_companions::manager::login_changed_key(id),
+                lodestar_companions::manager::login_set_key(id),
             ])
             .collect();
         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         let mut s = self.0.lock().map_err(|_| RowError)?;
         s.update_settings_raw(&[], &keys).map_err(|_| RowError)
     }
+}
+
+/// A path as you'd type it: on Windows, without the verbatim form's prefix.
+fn shown_path(p: &Path) -> String {
+    let p = p.display().to_string();
+    p.strip_prefix(r"\\?\").map_or(p.clone(), str::to_owned)
 }
 
 /// This platform, and whether it's a container. Stricter than the About
@@ -1532,6 +1544,17 @@ impl Service {
         Ok(out)
     }
 
+    /// The fields its row lists: those stored, and for a companion Lodestar
+    /// installed (`ours`) the one Lodestar signs in with, which it can make
+    /// again when it's gone (an older backup of Lodestar restored, say).
+    fn listed(&self, id: &CompanionId, ours: bool) -> Result<Vec<Field>, CompanionsError> {
+        let mut all = self.stored(id)?;
+        if let Some(own) = field_of(id).filter(|f| ours && !all.contains(f)) {
+            all.push(own);
+        }
+        Ok(all)
+    }
+
     /// Opens a stored credential. Blocking.
     fn open(&self, id: &CompanionId, f: Field) -> Result<Option<Secret>, CompanionsError> {
         let key = CredentialKey::new(id.clone(), f);
@@ -1602,7 +1625,7 @@ impl Service {
         Ok(Companion {
             available,
             credentials: self
-                .stored(&e.id)?
+                .listed(&e.id, ours)?
                 .into_iter()
                 .map(|f| f.as_str().to_owned())
                 .collect(),
@@ -1611,6 +1634,7 @@ impl Service {
                 .and(present.as_ref())
                 .map(|p| health(p.health)),
             egress,
+            failure: ours.then(|| self.failure(&e.id)).flatten(),
             id: e.id.as_str().to_owned(),
             installed: installed.map(|v| v.as_str().to_owned()),
             interface,
@@ -1787,6 +1811,26 @@ impl Service {
             .map_err(|_| CompanionsError::Internal("store"))
     }
 
+    /// Why its last start failed, where the row can say what to do.
+    fn failure(&self, id: &CompanionId) -> Option<CompanionFailure> {
+        use lodestar_companions::configure::prowlarr;
+        let code = self.manager.not_configured(id)?;
+        if code == prowlarr::LOGIN_NOT_ASKED {
+            return Some(CompanionFailure {
+                code: code.to_owned(),
+                file: None,
+                setting: None,
+            });
+        }
+        let setting = prowlarr::settings_refused(code)?;
+        let file = self.manager.home(id).join("config.xml");
+        Some(CompanionFailure {
+            code: prowlarr::HOST_SETTINGS_REFUSED.to_owned(),
+            file: setting.map(|_| shown_path(&file)),
+            setting: setting.map(str::to_owned),
+        })
+    }
+
     /// The web login of a companion Lodestar installed, as its last start
     /// left it. Blocking.
     fn login(&self, id: &CompanionId) -> Result<Option<CompanionLogin>, CompanionsError> {
@@ -1801,7 +1845,9 @@ impl Service {
                 .map_err(|_| CompanionsError::Internal("store"))
         };
         let user = match text(lodestar_companions::manager::login_key(id))?.as_deref() {
-            Some("lodestar") => Some(configure::prowlarr::LOGIN_USER.to_owned()),
+            Some(configure::prowlarr::LOGIN_USER) => {
+                Some(configure::prowlarr::LOGIN_USER.to_owned())
+            }
             Some(_) => None,
             None => return Ok(None),
         };
@@ -1813,9 +1859,9 @@ impl Service {
                 user.is_some() || crate::logging::unix_now().saturating_sub(*at) < LOGIN_NOTICE_SECS
             })
             .map(|(o, _)| match o {
-                OpenLogin::None => LoginWas::None,
-                OpenLogin::External => LoginWas::External,
-                OpenLogin::Local => LoginWas::Local,
+                ReplacedLogin::None => LoginWas::None,
+                ReplacedLogin::External => LoginWas::External,
+                ReplacedLogin::Local => LoginWas::Local,
             });
         Ok(Some(CompanionLogin { changed, user }))
     }
@@ -2701,7 +2747,7 @@ impl CompanionsApi for Service {
             // saving it in Integrations in the same step would leave the
             // stored password matching neither.
             self.ours(e).await?;
-            if !self.off(move |s| s.stored(&e.id)).await?.contains(&f) {
+            if !self.off(move |s| s.listed(&e.id, true)).await?.contains(&f) {
                 return Err(CompanionsError::NoCredential);
             }
             self.live.regenerate(&e.id, f).await
@@ -4126,6 +4172,28 @@ mod tests {
         // Removed with its other rows.
         s.rows.forget(&pid).unwrap();
         assert_eq!(s.get(id()).await.unwrap().login, None);
+    }
+
+    /// One Lodestar installed lists the credential it signs in with even
+    /// when it's gone, so a new one can be made. Any other isn't offered.
+    #[tokio::test]
+    async fn a_credential_thats_gone_can_be_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Calls::default());
+        let s = service(dir.path(), pinned(), NATIVE, calls.clone());
+        let id = || "prowlarr".to_owned();
+        assert!(s.get(id()).await.unwrap().credentials.is_empty());
+        installed(&s, dir.path(), "prowlarr").await;
+        assert_eq!(s.get(id()).await.unwrap().credentials, ["api_key"]);
+        s.regenerate(id(), "api_key".into()).await.unwrap();
+        assert_eq!(calls.n(), 1);
+        assert_eq!(
+            s.regenerate(id(), "webui_password".into()).await,
+            Err(CompanionsError::NoCredential)
+        );
+        assert_eq!(calls.n(), 1);
+        stored(&s, "prowlarr", Field::ApiKey);
+        assert_eq!(s.get(id()).await.unwrap().credentials, ["api_key"]);
     }
 
     /// Restart and logs are for a companion Lodestar installed, and need

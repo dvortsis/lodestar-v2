@@ -416,6 +416,35 @@ describe('the sandbox (owner cq3)', () => {
 	});
 });
 
+describe('a start that failed', () => {
+	const failed = (failure: unknown) =>
+		row({ id: 'prowlarr', name: 'Prowlarr', installed: '1.28.2', health: 'unhealthy', failure });
+	const text = () => document.body.textContent ?? '';
+
+	it('names the file and the line to delete', async () => {
+		companions[1] = failed({
+			code: 'host_settings_refused',
+			file: '/data/companions/prowlarr/home/config.xml',
+			setting: 'LogSizeLimit'
+		});
+		await open();
+		await until(() => expect(text()).toContain("Prowlarr didn't start"));
+		expect(text()).toContain('/data/companions/prowlarr/home/config.xml');
+		expect(text()).toContain('<LogSizeLimit>');
+		expect(text()).toContain('choose Restart');
+	});
+	it('points to the log when no setting is known', async () => {
+		companions[1] = failed({ code: 'host_settings_refused', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain("Prowlarr's log names the setting"));
+	});
+	it('says it was stopped when its page asked for no login', async () => {
+		companions[1] = failed({ code: 'login_not_asked', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain('its web page opened without a login'));
+	});
+});
+
 describe('the web login', () => {
 	const prowlarr = (login: unknown) =>
 		row({ id: 'prowlarr', name: 'Prowlarr', installed: '1.28.2', health: 'healthy', login });
@@ -445,9 +474,28 @@ describe('the web login', () => {
 		expect(text()).toContain('it goes back at the next start');
 		expect(text()).toContain('as lodestar');
 	});
-	it('says why a new password was not set', () => {
-		expect(wordsFor('login_yours')).toContain('change its password there');
-		expect(wordsFor('login_not_set')).toContain("didn't confirm the new password");
+	it.each([
+		['login_yours', "Lodestar can't change its password"],
+		['login_not_set', "didn't confirm the new password"]
+	])('says why a new password was not set: %s', async (code, words) => {
+		companions[1] = row({
+			id: 'prowlarr',
+			name: 'Prowlarr',
+			installed: '1.28.2',
+			health: 'healthy',
+			credentials: ['webui_password']
+		});
+		answers['POST /companions/prowlarr/credentials/webui_password/regenerate'] = () =>
+			fail(409, code);
+		await open();
+		const its = within(document.querySelector<HTMLElement>('[data-companion="prowlarr"]')!);
+		await fireEvent.click(its.getByRole('button', { name: 'Passwords and keys' }));
+		await fireEvent.click(
+			await its.findByRole('button', { name: 'Make a new one' }, { timeout: 10_000 })
+		);
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Make a new one' }));
+		await until(() => expect(text()).toContain(words));
 	});
 	it('drops the notice once the password is shown', async () => {
 		companions[1] = prowlarr({ user: 'lodestar', changed: 'none' });
