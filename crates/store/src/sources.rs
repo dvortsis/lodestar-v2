@@ -245,6 +245,18 @@ pub(crate) fn drop_records(conn: &Connection, plugin: &str) -> rusqlite::Result<
     Ok(())
 }
 
+/// Changes a row, so the commit has something to write: one that changes
+/// nothing writes nothing to the log, and syncs none of the commits before
+/// it either.
+fn synced(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "INSERT INTO settings (key, value) VALUES ('fetch_queue_writes', 1)
+         ON CONFLICT (key) DO UPDATE SET value = value + 1",
+        [],
+    )?;
+    Ok(())
+}
+
 impl Store {
     /// Returns `plugin`'s id, registering it as enabled on first sight, and
     /// records the running version. For importers and tests: the
@@ -611,7 +623,44 @@ impl Store {
     /// Replaces the persisted fetch queue (called on shutdown and
     /// periodically, so a crash loses little). Keys of a disabled or
     /// purged source are left out: the writer would refuse their fetches.
+    /// Durable once it returns, a power loss included.
     pub fn save_fetch_queue(&mut self, keys: &[QueuedKey]) -> Result<()> {
+        self.durably(|s| s.replace_fetch_queue(keys))
+    }
+
+    /// Takes the holder, whoever it is, off the saved rows of `keys`, in one
+    /// transaction: they go to the built-in worker at the next start.
+    /// Durable once it returns, a power loss included.
+    pub fn clear_queue_holders(&mut self, keys: &[InfoHash]) -> Result<()> {
+        self.durably(|s| {
+            let tx = crate::begin_write(&mut s.conn)?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE fetch_queue SET holder = NULL, token = NULL
+                     WHERE info_hash = ?1",
+                )?;
+                for key in keys {
+                    stmt.execute([&key.0[..]])?;
+                }
+            }
+            synced(&tx)?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Runs `write` with its commit synced to the disk (`synchronous=FULL`),
+    /// which the store's other commits aren't. `write` calls [`synced`]
+    /// before it commits.
+    fn durably<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.conn.pragma_update(None, "synchronous", "FULL")?;
+        let done = write(self);
+        // Left at FULL, the next commits are slower, not wrong.
+        let _ = self.conn.pragma_update(None, "synchronous", "NORMAL");
+        done
+    }
+
+    fn replace_fetch_queue(&mut self, keys: &[QueuedKey]) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM fetch_queue", [])?;
         // A disabled or purged source's keys aren't saved (SRC-14b): a
@@ -642,6 +691,7 @@ impl Store {
                 ])?;
             }
         }
+        synced(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -800,6 +850,73 @@ mod tests {
                 .unwrap();
             assert_eq!(s.load_fetch_queue().unwrap()[0].held, None, "{half}");
         }
+    }
+
+    /// Only the rows named lose their holder. Both writes to the queue are
+    /// synced, whether or not they change a row of it, and the store's other
+    /// commits keep their own setting.
+    #[test]
+    fn queue_writes_are_durable_and_clear_only_their_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+        let row = |n: u8| QueuedKey {
+            info_hash: InfoHash([n; 20]),
+            source: SourceId(0),
+            cohort: 470_000,
+            strategy: 2,
+            priority: 0,
+            attempts: 0,
+            private_source: false,
+            held: Some(QueueHolder {
+                worker: 3,
+                token: u64::MAX - u64::from(n),
+            }),
+        };
+        let sync = |s: &Store| -> i64 {
+            s.connection()
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap()
+        };
+        let changes = |s: &Store| -> i64 {
+            s.connection()
+                .query_row("SELECT total_changes()", [], |r| r.get(0))
+                .unwrap()
+        };
+        s.save_fetch_queue(&[row(1), row(2), row(3)]).unwrap();
+        s.clear_queue_holders(&[InfoHash([1; 20]), InfoHash([9; 20])])
+            .unwrap();
+        let mut left = s.load_fetch_queue().unwrap();
+        left.sort_by_key(|q| q.info_hash.0);
+        let held: Vec<bool> = left.iter().map(|q| q.held.is_some()).collect();
+        assert_eq!(held, [false, true, true]);
+        // Each write, as it runs, sees its commit set to sync.
+        s.connection()
+            .execute_batch(
+                "CREATE TEMP TABLE seen (sync INTEGER);
+                 CREATE TEMP TRIGGER t1 AFTER INSERT ON main.settings
+                     WHEN new.key = 'fetch_queue_writes'
+                     BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;
+                 CREATE TEMP TRIGGER t2 AFTER UPDATE ON main.settings
+                     WHEN new.key = 'fetch_queue_writes'
+                     BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;",
+            )
+            .unwrap();
+        // Nothing of the queue to change: the commit still writes.
+        s.save_fetch_queue(&[]).unwrap();
+        for write in [
+            |s: &mut Store| s.save_fetch_queue(&[]),
+            |s: &mut Store| s.clear_queue_holders(&[InfoHash([9; 20])]),
+        ] {
+            let before = changes(&s);
+            write(&mut s).unwrap();
+            assert!(changes(&s) > before);
+        }
+        let seen: String = s
+            .connection()
+            .query_row("SELECT group_concat(sync) FROM seen", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seen, "2,2,2", "FULL");
+        assert_eq!(sync(&s), 1, "NORMAL");
     }
 
     #[test]

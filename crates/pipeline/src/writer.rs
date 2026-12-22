@@ -191,13 +191,27 @@ impl WriteFailures {
     }
 }
 
+/// A write to the saved fetch queue. `done` hears whether it's durable.
+pub(crate) enum QueueWrite {
+    /// The periodic save: these rows replace the saved ones.
+    Save {
+        rows: Vec<QueuedKey>,
+        done: oneshot::Sender<bool>,
+    },
+    /// Leases of these keys ended: their rows name no holder any more.
+    Ended {
+        keys: Vec<lodestar_metainfo::InfoHash>,
+        done: oneshot::Sender<bool>,
+    },
+}
+
 pub(crate) struct WriterIo {
     /// Prepared results, byte-capped ([`crate::stages::RESULTS_BYTES`]):
     /// each one's bytes stay counted until the batch it's in is committed.
     pub results: crate::stages::ByteReceiver<Results>,
     pub touches: mpsc::Receiver<Discovery>,
-    /// Periodic snapshots of the fetch queue, to persist.
-    pub queues: mpsc::Receiver<Vec<QueuedKey>>,
+    /// Writes to the saved fetch queue.
+    pub queues: mpsc::Receiver<QueueWrite>,
     /// Have-filter false positives go back to intake, to be claimed.
     pub retry: mpsc::Sender<Discovery>,
     /// The pool's queue at shutdown.
@@ -804,9 +818,14 @@ impl Writer {
                     }
                     self.commit_cache(batch, &io.retry).await;
                 }
-                Some(queue) = io.queues.recv() => {
-                    self.save_queue(queue).await;
-                }
+                Some(write) = io.queues.recv() => match write {
+                    QueueWrite::Save { rows, done } => {
+                        let _ = done.send(self.save_queue(rows).await);
+                    }
+                    QueueWrite::Ended { keys, done } => {
+                        let _ = done.send(self.clear_holders(keys).await);
+                    }
+                },
                 // Always ready until done; the unbiased select gives it a
                 // fair share between ingest batches.
                 () = std::future::ready(()), if self.backfill_ready() => self.backfill().await,
@@ -3091,9 +3110,23 @@ impl Writer {
 
     /// Whether the queue is saved.
     async fn save_queue(&mut self, queue: Vec<QueuedKey>) -> bool {
+        self.write_queue(move |store| store.save_fetch_queue(&queue))
+            .await
+    }
+
+    /// Whether these keys' saved rows name no holder now.
+    async fn clear_holders(&mut self, keys: Vec<lodestar_metainfo::InfoHash>) -> bool {
+        self.write_queue(move |store| store.clear_queue_holders(&keys))
+            .await
+    }
+
+    async fn write_queue(
+        &mut self,
+        write: impl FnOnce(&mut Store) -> lodestar_store::Result<()> + Send + 'static,
+    ) -> bool {
         let mut store = self.store.take().expect("store");
         let (store, result) = tokio::task::spawn_blocking(move || {
-            let result = store.save_fetch_queue(&queue);
+            let result = write(&mut store);
             (store, result)
         })
         .await
@@ -10089,7 +10122,7 @@ mod tests {
         struct Io {
             results: crate::stages::ByteSender<Results>,
             touches: mpsc::Sender<Discovery>,
-            queues: mpsc::Sender<Vec<QueuedKey>>,
+            queues: mpsc::Sender<QueueWrite>,
             swarm: mpsc::Sender<Vec<SwarmUpdate>>,
             claims: mpsc::Sender<unverified::Claimed>,
             finish: oneshot::Sender<Vec<QueuedKey>>,

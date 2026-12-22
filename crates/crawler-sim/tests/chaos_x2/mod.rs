@@ -1203,6 +1203,7 @@ impl Driver {
             }
             self.advance(Duration::from_secs(TTL_SECS as u64 + 1))
                 .await?;
+            self.regrants().await?;
             // A result the coordinator accepted and lost in a crash leaves
             // its lease with a worker that's done with it: past the grace,
             // its next session no longer lists it.
@@ -1211,6 +1212,19 @@ impl Driver {
             }
         }
         Err("still in flight after 8 rounds of work and expiry".into())
+    }
+
+    /// Lets the keys an expiry ended be granted again. Their saved rows are
+    /// updated first, which takes real time, however fast base time moves.
+    async fn regrants(&mut self) -> Result<(), String> {
+        let authority = self.authority();
+        wait_until("the saved rows of keys to grant again", DEADLINE, || {
+            let left = authority.regrants_unsaved();
+            (left.is_empty(), left)
+        })
+        .await?;
+        drop(authority);
+        self.tick().await
     }
 
     /// Every lease reaches its holder, but for those a crash left with a
