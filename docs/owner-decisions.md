@@ -1121,6 +1121,10 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - **4. The bitmagnet comparison:** the three measures that depend on crawl speed are published but don't gate 1.0. The runner's question didn't name them. They are the worst hour, discovery to searchable, and memory and CPU per stored torrent at the crawl rate. This refines §2.85 D13 B.
        - **Runner's reading:** search, storage, memory and latency must still beat bitmagnet, as §2.85 D13 B says. Memory gates on the run sheet's own figure, the resident peak under search load (`docs/soak/runsheets/vs-bitmagnet-runsheet.md` §1), which doesn't depend on crawl speed. G-v1-crawler still gates discovery to searchable on its own lines (§2.115).
      - Runner records r63 and r64.
+124. **The runner may push release 0.6.0's branch and tags** (owner, 2026-12-22, in the runner session: "You take care of everything", then, about the rule that no session pushes a release tag, "You can update the rule").
+    - **Only three pushes,** all of commit `0bb1099cd6f353cdc62d7af0c7844babb44108ad`: `release/v0.6.0`, `v0.6.0-rc.1` and, once the release candidate has passed its soak, `v0.6.0`. The merge-guard hook lets exactly these through, for the runner's session only.
+    - **Unchanged:** every other release line and tag, creating or editing releases, the release workflow, environments and rulesets stay the owner's, and so does the approval in GitHub's `release` environment, which every publishing step waits for.
+    - **It ends with 0.6.0.** The runner removes the exception from the hook once 0.6.0 is out. 1.0's tags need a new decision.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

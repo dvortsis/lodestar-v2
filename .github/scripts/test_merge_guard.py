@@ -20,6 +20,40 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / ".claude" / "hooks" / "merge-guard.sh"
 
+# The owner's grant for release 0.6.0 (docs/owner-decisions.md §2.124): these
+# three commands, whole and unchanged, in the runner's session only.
+GRANT_SHA = "0bb1099cd6f353cdc62d7af0c7844babb44108ad"
+GRANT_PUSH = f"git push https://github.com/dvortsis/lodestar-v2.git {GRANT_SHA}:"
+GRANTED = [GRANT_PUSH + ref for ref in
+           ("refs/heads/release/v0.6.0", "refs/tags/v0.6.0-rc.1", "refs/tags/v0.6.0")]
+# One change away from a granted command: refused for the runner too.
+NEAR_GRANT = [
+    GRANT_PUSH + "refs/tags/v0.6.0-rc.2",
+    GRANT_PUSH + "refs/tags/v0.6.1",
+    GRANT_PUSH + "refs/heads/release/v0.6.1",
+    GRANT_PUSH + "refs/heads/release/v1.0",
+    GRANTED[1].replace(GRANT_SHA, "HEAD"),
+    GRANTED[1].replace(GRANT_SHA, GRANT_SHA[:12]),
+    GRANTED[1].replace(GRANT_SHA, "1" * 40),
+    GRANTED[1].replace(GRANT_SHA, "+" + GRANT_SHA),
+    GRANTED[1].replace(GRANT_SHA, ""),
+    GRANTED[1].replace("https://github.com/dvortsis/lodestar-v2.git", "origin"),
+    GRANTED[1].replace("git push", "git push --force"),
+    GRANTED[1].replace("git push", "git -C /tmp/repo push"),
+    GRANTED[1] + " refs/tags/v0.6.0",
+    GRANTED[1] + " --tags",
+    GRANTED[1] + " && " + GRANTED[2],
+    GRANTED[1] + "\n" + GRANTED[2],
+    GRANTED[1] + "; git push origin v1.0.0",
+    "cd /tmp/repo && " + GRANTED[1],
+    "sh -c '" + GRANTED[1] + "'",
+    "git push origin v0.6.0",
+    "git push origin release/v0.6.0",
+    "gh release create v0.6.0",
+    "gh release edit v0.6.0 --draft=false",
+    "gh api -X POST repos/dvortsis/lodestar-v2/actions/runs/1/pending_deployments --input approve.json",
+]
+
 # Refused for every session, the runner included.
 TAG_OR_RELEASE = [
     "git push origin v1.2.3",
@@ -528,6 +562,15 @@ class MergeGuard(unittest.TestCase):
                     "cargo test --workspace"]:
             with self.subTest(cmd=cmd):
                 self.assertEqual(run(cmd).returncode, 0)
+
+    def test_the_owners_grant_is_three_exact_commands_for_the_runner(self):
+        for cmd in GRANTED:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run_hook(self.runner, bash_call(cmd)).returncode, 0)
+                self.assertEqual(run_hook(self.session, bash_call(cmd)).returncode, 2)
+        for cmd in NEAR_GRANT:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run_hook(self.runner, bash_call(cmd)).returncode, 2)
 
     def test_unparseable_input_lets_the_call_through(self):
         got = subprocess.run(["bash", str(HOOK)], input="not json", capture_output=True, text=True,

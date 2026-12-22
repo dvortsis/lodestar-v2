@@ -12,9 +12,11 @@
 # workflow and approving a workflow run are refused for every session, the
 # runner included: only the owner tags, releases, cuts release lines and
 # approves runs, by hand (X-sec-S5-05-07, X-sec-S5-08-09). That check runs
-# before the runner's exemption. A comment holding an operator instruction
-# is refused for every session but the runner (X-sec-S5-08-09). It reads the
-# command as shell words
+# before the runner's exemption. One exception, for release 0.6.0 only: the
+# runner may run the three pushes in OWNER_GRANT (docs/owner-decisions.md
+# §2.124), each written out in full with its commit. A comment holding an
+# operator instruction is refused for every session but the runner
+# (X-sec-S5-08-09). It reads the command as shell words
 # (TAG_CHECK, Python's shlex, including the commands inside `sh -c "..."`);
 # without python3 it lets the call through, like any other failure here.
 
@@ -30,6 +32,14 @@ refuse_tag() {
 # session but the runner. The reason is printed.
 TAG_CHECK=$(cat <<'PY'
 import json, os, re, shlex, sys, urllib.parse
+
+# The owner let the runner push 0.6.0's release line and tags (2026-12-22,
+# docs/owner-decisions.md §2.124). The whole command must equal one of these,
+# character for character, so no other ref, commit, remote, option or second
+# command gets through. Remove this once 0.6.0 is out.
+OWNER_GRANT = tuple(
+    "git push https://github.com/dvortsis/lodestar-v2.git 0bb1099cd6f353cdc62d7af0c7844babb44108ad:" + ref
+    for ref in ("refs/heads/release/v0.6.0", "refs/tags/v0.6.0-rc.1", "refs/tags/v0.6.0"))
 
 OPS = ";&|()<>"
 WORD_OR_OP = re.compile(r"[;&|()<>]+|[^\s;&|()<>]+")
@@ -516,7 +526,10 @@ def check_gh(args, whole):
 
 
 def main():
-    whole = re.sub(r"\\\n", " ", sys.stdin.read())
+    raw = sys.stdin.read()
+    if raw in OWNER_GRANT and os.path.isfile(os.path.join(os.environ.get("HOME", ""), ".lodestar-runner")):
+        return 0
+    whole = re.sub(r"\\\n", " ", raw)
     # Read twice: as a whole, with quotes running across lines and comments
     # removed, and line by line with nothing removed, so neither an
     # apostrophe in a heredoc nor a quote the reading gets wrong can hide a
