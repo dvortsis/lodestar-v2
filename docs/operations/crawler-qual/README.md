@@ -226,11 +226,12 @@ cat "$R/qual.log"      # ok preflight, ok leak1, ok guard_held, ok lodestar_heal
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
 Q="$S/src/docs/soak/tools/cr_qual/qual.sh"
-docker inspect -f '{{.State.Running}}' lodestar                                    # false; if true: docker stop -t 60 lodestar
+docker inspect --type container -f '{{.State.Running}}' lodestar                   # false; if true: docker stop -t 60 lodestar
 systemd-run --collect --unit=cr-qual-end -p StandardOutput=truncate:"$R/end.log" \
   bash "$Q" --end "$S" "$R" "$ENTRY" "$PRESET" "$(cat "$R/image-id")" "$SHA" "$NOTICE"
 ```
 
+- **`fail already_running`:** the last one is still ending. Wait until `systemctl is-active cr-qual` no longer reads `active` or `deactivating` (up to about 10 minutes), then run the end again. Never delete the lock file.
 - **`fail guard_released` is a finding.** Report it, then run `bash -c 'BLOCK=/nonexistent; . "$1/block-lib.sh"; host_guard_release' _ "$S"`, and check that `iptables -S INPUT | grep -c lodestar-leak-host` and `iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host` both print 0.
 - **`fail lodestar_stopped` means it may still be crawling,** inside the tunnel, with the guard left on. Tell the runner at once. Try `docker stop -t 60 lodestar`, then `docker kill lodestar`. Once the check above reads `false`, run the end alone: it also takes the guard off. Don't start step 6 before that.
 - **`{"withheld": <n>}` in place of a verdict:** the report held something it may not carry. Send only the number.
@@ -240,11 +241,11 @@ systemd-run --collect --unit=cr-qual-end -p StandardOutput=truncate:"$R/end.log"
 
 **Send the runner** `qual.log`'s lines (`end.log`'s too, if there is one), `verdict.md`, `verdict.json`, the image id, the UTC time of the login, and any step that differed.
 
-**Bring testerbox back** straight away. First, nothing may be crawling. `No such container` is fine: the run ended before it made one. An answer about the Docker API or the daemon isn't: Docker didn't answer, so nothing is known.
+**Bring testerbox back** straight away. First, nothing may be crawling. `Error response from daemon: No such container: lodestar` is fine: the run ended before it made one. `failed to connect to the docker API` isn't: Docker didn't answer, so nothing is known.
 
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
-docker inspect -f '{{.State.Running}}' lodestar                                    # false, or "No such container" if none was made. Stop here on anything else
+docker inspect --type container -f '{{.State.Running}}' lodestar                   # false, or "No such container: lodestar" if none was made. Stop here on anything else
 iptables -S INPUT | grep -c lodestar-leak-host; iptables -t mangle -S POSTROUTING | grep -c lodestar-leak-host   # 0 and 0. If not, take the guard off as in step 5, then check again
 sh "$R/back.sh"
 ```

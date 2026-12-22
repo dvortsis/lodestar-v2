@@ -1333,6 +1333,30 @@ class RealWatchTests(unittest.TestCase):
                 self.assertIn(w.loop(), ("watch_error", "vpn_silent"))
                 self.assertLess(machine.t, 160)
 
+    def test_the_gap_between_two_looks_counts_not_the_one_between_two_rounds(self):
+        machine = Machine()
+        slow, looks = {"lodestar": 18, "gluetun": 9, "events": 9}, []
+        container, events, tunnel = machine.container, machine.events, machine.tunnel
+
+        def late(what):  # one slow round after its look, then one slow round before its look
+            if machine.t >= 100 and (what == "lodestar" or "lodestar" not in slow):
+                machine.t += slow.pop(what, 0)
+
+        def slow_container(name):
+            late(name)
+            return container(name)
+
+        def slow_events(*args):
+            late("events")
+            return events(*args)
+
+        def look(pid):
+            looks.append(machine.t)
+            return tunnel(pid)
+        machine.container, machine.events, machine.tunnel = slow_container, slow_events, look
+        self.assertEqual(watching.Watch(machine, "G-cr-qual-1").loop(), "watch_error")
+        self.assertLess(looks[-1], 145)
+
     def test_a_corrected_time_of_day_changes_no_span(self):
         doc = self.watch(at={100: self.set(corrected=3600)})
         self.assertEqual((doc["stop"], doc["pauses"]), (None, []))

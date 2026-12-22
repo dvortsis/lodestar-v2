@@ -197,7 +197,8 @@ class Watch:
         return stamp(self.since + clock - self.zero)
 
     # -- the VPN
-    def check_tunnel(self, now):
+    def check_tunnel(self):
+        now = self.sys.clock()  # when the counters are read, not when a round with slow calls began
         if self.last_tick is not None and now - self.last_tick > verdict.PAUSE_MAX_SECONDS:
             raise Stop("watch_error")  # a silence as long as the limit could have gone unseen
         seen = self.sys.tunnel(self.gluetun["pid"])
@@ -307,7 +308,7 @@ class Watch:
             raise Stop("watch_error")
         if not self.gluetun["running"] or self.gluetun["health"] != "healthy":
             raise Stop("gluetun_unhealthy")
-        self.check_tunnel(now)
+        self.check_tunnel()
 
     def tick(self, full):
         now = self.sys.clock()
@@ -315,7 +316,7 @@ class Watch:
             if full:
                 self.check_machine(now)
                 self.check_gluetun(now)
-            self.check_tunnel(now)
+            self.check_tunnel()
             if full:
                 self.check_lodestar(now)
             self.unreadable = 0 if full else self.unreadable
