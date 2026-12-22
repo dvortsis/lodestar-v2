@@ -23,7 +23,7 @@ HOOK = ROOT / ".claude" / "hooks" / "merge-guard.sh"
 # The owner's grant for release 0.6.0 (docs/owner-decisions.md §2.124): these
 # three commands, whole and unchanged, in the runner's session only.
 GRANT_SHA = "0bb1099cd6f353cdc62d7af0c7844babb44108ad"
-GRANT_PUSH = f"git push https://github.com/dvortsis/lodestar-v2.git {GRANT_SHA}:"
+GRANT_PUSH = f"git push https://github.com/dvortsis/lodestar-v2.git {GRANT_SHA}^0:"
 GRANTED = [GRANT_PUSH + ref for ref in
            ("refs/heads/release/v0.6.0", "refs/tags/v0.6.0-rc.1", "refs/tags/v0.6.0")]
 # One change away from a granted command: refused for the runner too.
@@ -32,6 +32,8 @@ NEAR_GRANT = [
     GRANT_PUSH + "refs/tags/v0.6.1",
     GRANT_PUSH + "refs/heads/release/v0.6.1",
     GRANT_PUSH + "refs/heads/release/v1.0",
+    GRANTED[1].replace("^0", ""),
+    GRANTED[1].replace("^0", "~1"),
     GRANTED[1].replace(GRANT_SHA, "HEAD"),
     GRANTED[1].replace(GRANT_SHA, GRANT_SHA[:12]),
     GRANTED[1].replace(GRANT_SHA, "1" * 40),

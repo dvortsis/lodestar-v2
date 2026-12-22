@@ -1123,7 +1123,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - Runner records r63 and r64.
 124. **The runner may push release 0.6.0's branch and tags** (owner, 2026-12-22, in the runner session: "You take care of everything", then, about the rule that no session pushes a release tag, "You can update the rule").
     - **Only three pushes,** all of commit `0bb1099cd6f353cdc62d7af0c7844babb44108ad`: `release/v0.6.0`, `v0.6.0-rc.1` and, once the release candidate has passed its soak, `v0.6.0`. The merge-guard hook lets exactly these through, for the runner's session only.
-    - **Unchanged:** every other release line and tag, creating or editing releases, the release workflow, environments and rulesets stay the owner's, and so does the approval in GitHub's `release` environment, which every publishing step waits for.
+    - **Unchanged:** every other release line and tag, creating or editing releases, the release workflow, environments and rulesets stay the owner's, and so does the approval in GitHub's `release` environment, which every step that publishes an image, a package or an update waits for.
     - **It ends with 0.6.0.** The runner removes the exception from the hook once 0.6.0 is out. 1.0's tags need a new decision.
 
 ## 3. Points still open (not decided by the owner)

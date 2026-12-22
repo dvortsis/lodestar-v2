@@ -36,9 +36,11 @@ import json, os, re, shlex, sys, urllib.parse
 # The owner let the runner push 0.6.0's release line and tags (2026-12-22,
 # docs/owner-decisions.md §2.124). The whole command must equal one of these,
 # character for character, so no other ref, commit, remote, option or second
-# command gets through. Remove this once 0.6.0 is out.
+# command gets through. `^0` makes git read the number as a commit: a plain
+# one would push a local branch or tag of that name instead, if one existed.
+# Remove this once 0.6.0 is out.
 OWNER_GRANT = tuple(
-    "git push https://github.com/dvortsis/lodestar-v2.git 0bb1099cd6f353cdc62d7af0c7844babb44108ad:" + ref
+    "git push https://github.com/dvortsis/lodestar-v2.git 0bb1099cd6f353cdc62d7af0c7844babb44108ad^0:" + ref
     for ref in ("refs/heads/release/v0.6.0", "refs/tags/v0.6.0-rc.1", "refs/tags/v0.6.0"))
 
 OPS = ";&|()<>"
@@ -527,7 +529,8 @@ def check_gh(args, whole):
 
 def main():
     raw = sys.stdin.read()
-    if raw in OWNER_GRANT and os.path.isfile(os.path.join(os.environ.get("HOME", ""), ".lodestar-runner")):
+    home = os.environ.get("HOME", "")
+    if raw in OWNER_GRANT and home and os.path.isfile(os.path.join(home, ".lodestar-runner")):
         return 0
     whole = re.sub(r"\\\n", " ", raw)
     # Read twice: as a whole, with quotes running across lines and comments
