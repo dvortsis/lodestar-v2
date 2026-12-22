@@ -68,6 +68,16 @@ for later in "worker --join 127.0.0.1:8091" "companion list"; do
   fi
 done
 
+mkdir "$work/later"
+printf '[cluster]\nenabled = true\n' >"$work/later/config.toml"
+later_status=0
+later_out=$(LODESTAR_DATA_DIR="$work/later" timeout 60 "$dir/lodestar" serve 2>&1) || later_status=$?
+if [ "$later_status" -ne 1 ] || ! printf '%s\n' "$later_out" | grep -qF "$later_refusal"; then
+  printf '%s\n' "$later_out" >&2
+  echo "::error::[cluster] enabled = true didn't stop the start (got $later_status)" >&2
+  exit 1
+fi
+
 mkdir "$work/data"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 flow="$here/../smoke/flow.py"

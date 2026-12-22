@@ -6,8 +6,8 @@
 #   v060-soak.sh --check STACK REPORT IMAGE_ID COMMIT TOOLS
 #
 # --check is the dry run (step 4), before the VPN login: it checks everything below that needs no
-# tunnel, then runs the same image on a scratch copy of the folder with crawling and tracker
-# scraping off, and the collector and analyzer on it for a few minutes. It touches neither the
+# tunnel, then runs the same image on a scratch copy of the folder, with nobody to crawl and
+# tracker scraping off, and the collector and analyzer on it for a few minutes. It touches neither the
 # guard nor the stack's own data.
 #
 # It holds the host guard (block-lib.sh, the fleet's reviewed functions), starts Lodestar in
@@ -54,11 +54,15 @@ if [[ -n $check ]]; then
   ok image_commit test "$label" = "$COMMIT"
   ok stack_data test -s "$STACK/data/lodestar.db"
   ok port_free bash -c '! (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null'
-  # The same image on a copy of the folder. An internal network has no way out of the machine.
+  # The same image on a copy of the folder. The collector needs the DHT's metrics, so the DHT is
+  # on, but bound to the container's loopback with nobody to ask; and an internal network has no
+  # way out of the machine.
   mkdir -p "$scratch" && cp -a "$STACK/data" "$scratch/data" &&
+    printf '[dht]\nbind = ["127.0.0.1:0"]\nbootstrap = []\n' >"$scratch/data/config.toml" &&
+    chown 65532:65532 "$scratch/data/config.toml" &&
     docker network create --internal lodestar-check >/dev/null &&
     docker run -d --name lodestar-check --pull never --network lodestar-check \
-      -e LODESTAR_DHT_ENABLED=false -e LODESTAR_SCRAPE_ENABLED=false \
+      -e LODESTAR_SCRAPE_ENABLED=false \
       -v "$scratch/data:/data" "$IMAGE_ID" >/dev/null
   address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' lodestar-check 2>/dev/null)
   until [[ $(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://$address:8090/healthz" 2>/dev/null) == 200 ]]; do
@@ -66,11 +70,18 @@ if [[ -n $check ]]; then
     sleep 2
   done
   echo "ok check_healthy"
-  # A few minutes of the collector itself, marked as a rehearsal, then the analyzer on it.
-  ok check_collector timeout 540 python3 -I "$TOOLS/linux/collect.py" --mode docker --container lodestar-check \
+  # Four minutes of the collector itself, marked as a rehearsal, then the analyzer on it. With
+  # nobody to sample the clock must stay shut, and the result must say what it waits for.
+  (sleep 240; touch "$scratch/run/stop.request") &
+  timeout 540 python3 -I "$TOOLS/linux/collect.py" --mode docker --container lodestar-check \
     --url "http://$address:8090" --root "$scratch/run" --commit "$COMMIT" --intensity balanced --leg main \
     --rehearsal --warmup-minutes 1 --baseline-hours 0.05 --storage-path "$STACK" \
-    --screen-thresholds "$TOOLS/../screen-thresholds.json" --stop
+    --screen-thresholds "$TOOLS/../screen-thresholds.json" --stop >"$scratch/collector.log" 2>&1
+  ok check_collector python3 -I -c 'import json, sys
+r = json.load(open(sys.argv[1] + "/result.json"))
+rows = [json.loads(x) for x in open(sys.argv[1] + "/samples.jsonl")]
+sys.exit(not (r["reason"] == "operator_stop" and r["waiting_for"] == "first_sample"
+              and len(rows) >= 3 and all(x["metrics_ok"] for x in rows)))' "$scratch/run"
   ok check_clean_stop test "$(docker inspect -f '{{.State.ExitCode}}' lodestar-check 2>/dev/null)" = 0
   ok check_analyzer python3 -I "$TOOLS/analyze_cr0.py" "$scratch/run" --format json --c-allocator mimalloc \
     --output "$scratch/report.json"

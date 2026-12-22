@@ -40,6 +40,12 @@ Invoke-WebRequest -UseBasicParsing -OutFile $old 'https://github.com/dvortsis/lo
 $hash = (Get-FileHash $old -Algorithm SHA256).Hash.ToLower()
 Assert ($hash -eq 'a942f6344c0ad8a4189bcbf514ebfd905d4bdf8c51b03750a0ba9bfd8c8c4072') "the v0.5.1 MSI's checksum is $hash"
 
+Write-Host '--- the installer refuses worker mode'
+$p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/i', "`"$Msi`"", '/qn', '/norestart', 'LODESTAR_MODE=worker', '/l*v', "`"$logs\msi-v051-worker.log`"")
+Assert ($p.ExitCode -eq 1603) "installing in worker mode exited with $($p.ExitCode), not 1603"
+Assert ($null -eq (Get-Service Lodestar -ErrorAction SilentlyContinue)) 'the refused install left a service'
+Assert ($null -ne (Select-String -LiteralPath "$logs\msi-v051-worker.log" -SimpleMatch 'Workers come with a later version' | Select-Object -First 1)) 'the installer did not say why it refused'
+
 Write-Host '--- v0.5.1'
 Install $old 'first'
 Stop-Service Lodestar -ErrorAction SilentlyContinue

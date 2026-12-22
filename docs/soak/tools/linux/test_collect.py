@@ -652,6 +652,44 @@ class InterruptionTests(Base):
         self.assertEqual(report["issues"], {})
         self.assertEqual(len(self.api.posts()), 1)
 
+    def opening(self, reason_at, sent_at=lambda t: 0, suppression_until=0, stop_at=None):
+        """A run whose restart check reads `reason_at(t)` and whose crawler has sent
+        `sent_at(t)` samples: its result and the first row past the startup."""
+        self.lodestar.metrics = lambda t: (200, metrics_text(t, suppression_until=suppression_until, extra=(
+            f'lodestar_dht_sample_suppression_reason{{reason="{reason_at(t)}"}} 1\n'
+            f"lodestar_dht_sample_sent_total {sent_at(t)}\n")).encode())
+        c = self.collector(self.docker())
+        if stop_at:
+            self.clock.at(stop_at, lambda: c.request_stop("SIGINT"))
+        c.run()
+        rows = [json.loads(x) for x in (self.root / "samples.jsonl").read_text().splitlines()]
+        return self.result(), next((r["elapsed_seconds"] for r in rows if r["phase"] != "startup"), None)
+
+    def test_a_build_without_the_six_hour_wait_opens_on_its_first_sample(self):
+        """CR-0w: suppression reads zero at every scrape. The clock waits for the restart
+        check's report (`off` is the moment before it), then for a sample sent."""
+        result, first = self.opening(lambda t: "off" if t < 30 else "first_start", lambda t: 5 if t >= 90 else 0)
+        self.assertGreaterEqual(first, 90)
+        self.assertEqual((result["opened_by"], result["waiting_for"]), ("no_wait", None))
+        self.assertEqual(self.report()["baseline_status"], "collector_window_complete_review_required")
+        self.assertIn("the clock opens by rule no_wait", (self.root / "events.log").read_text())
+
+    def test_a_build_with_the_six_hour_wait_still_waits(self):
+        result, first = self.opening(lambda t: "first_start", lambda t: 5, suppression_until=200)
+        self.assertGreaterEqual(first, 200)
+        self.assertEqual(result["opened_by"], "suppression_ended")
+
+    def test_a_crawler_that_never_samples_never_opens(self):
+        result, first = self.opening(lambda t: "first_start", stop_at=600)
+        self.assertIsNone(first)
+        self.assertIsNone(result["baseline_started"])
+        self.assertEqual((result["opened_by"], result["waiting_for"]), (None, "first_sample"))
+
+    def test_a_restart_check_that_never_reports_never_opens(self):
+        result, first = self.opening(lambda t: "off", lambda t: 5, stop_at=600)
+        self.assertIsNone(first)
+        self.assertEqual((result["opened_by"], result["waiting_for"]), (None, "restart_check"))
+
     def test_stop_request_file(self):
         c = self.collector(self.docker())
         self.clock.at(60, lambda: (self.root / "stop.request").write_text(""))

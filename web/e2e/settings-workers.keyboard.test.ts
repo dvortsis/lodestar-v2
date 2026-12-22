@@ -129,9 +129,7 @@ test.describe('keyboard: Settings → Workers', () => {
 	test('says workers are off and how to turn them on', async ({ page, go }) => {
 		current = list([], { allowed: false });
 		await go('/settings/workers');
-		await expect(page.getByTestId('workers-off')).toContainText(
-			'Workers come with a later version, Lodestar 1.0.'
-		);
+		await expect(page.getByTestId('workers-off')).toContainText('Workers come with Lodestar 1.0.');
 		await expect(page.getByTestId('workers-add')).toHaveCount(0);
 		await expectNoA11yViolations(page);
 	});

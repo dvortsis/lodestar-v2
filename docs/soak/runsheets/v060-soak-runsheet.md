@@ -92,7 +92,7 @@ for f in compose.yaml block-lib.sh leak-test.sh; do cmp -s "$S/$f" "$V/$f" && ec
 
 ## Step 4: the dry run, then the owner's VPN login
 
-**First, the script's own checks, about 10 minutes.** Nothing crawls and no VPN is needed: it runs the same image on a scratch copy of the folder, on a Docker network with no way out, with crawling and tracker scraping off. It then tries the collector and the analyzer for a few minutes.
+**First, the script's own checks, about 10 minutes.** Nothing crawls and no VPN is needed: it runs the same image on a scratch copy of the folder, on a Docker network with no way out, with no nodes to contact and tracker scraping off. It then tries the collector and the analyzer for a few minutes.
 
 ```sh
 systemd-run --unit=v060-check -p StandardOutput=truncate:"$R/check.log" -p StandardError=append:"$R/check.log" \

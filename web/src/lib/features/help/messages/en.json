@@ -77,7 +77,7 @@
 	"help_ch_connect_1": "Make one key per app and name it for the app.",
 	"help_ch_connect_2": "A key's secret is shown once. If a key leaks, regenerate it.",
 	"help_ch_companions_title": "Companions",
-	"help_ch_companions_lead": "Companions come with Lodestar 1.0. A companion is a separate program, such as qBittorrent or gluetun, that Lodestar works with.",
+	"help_ch_companions_lead": "Companions come with 1.0. They're separate programs, such as qBittorrent or gluetun, that Lodestar works with.",
 	"help_ch_companions_1": "Lodestar finds a companion, sets it up and checks it.",
 	"help_ch_companions_2": "The guide shows how to add one with Docker Compose, on Unraid, or by hand.",
 	"help_ch_problem_title": "Something's wrong",

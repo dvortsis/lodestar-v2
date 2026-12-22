@@ -77,7 +77,7 @@
 	"help_ch_connect_1": "每个应用一个密钥，并以应用命名。",
 	"help_ch_connect_2": "密钥的内容只显示一次。密钥泄露后，请重新生成。",
 	"help_ch_companions_title": "伴侣应用",
-	"help_ch_companions_lead": "伴侣应用将随 Lodestar 1.0 推出。伴侣应用是 Lodestar 配合使用的独立程序，例如 qBittorrent 或 gluetun。",
+	"help_ch_companions_lead": "伴侣应用将随 1.0 推出。它们是独立程序，例如 qBittorrent 或 gluetun。",
 	"help_ch_companions_1": "Lodestar 会发现伴侣应用、配置并检查它。",
 	"help_ch_companions_2": "指南介绍了如何用 Docker Compose、在 Unraid 上或手动添加。",
 	"help_ch_problem_title": "出问题了",
