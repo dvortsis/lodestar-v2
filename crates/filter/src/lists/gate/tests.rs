@@ -788,3 +788,41 @@ proptest! {
         }
     }
 }
+
+/// How a version read, against how the applied one did.
+#[test]
+fn reading_is_judged_against_the_applied_version() {
+    let c = |lines, invalid, truncated| ListCounts {
+        lines,
+        invalid,
+        truncated,
+    };
+    let whole = c(100, 0, 0);
+    // The first version applies.
+    for next in [whole, c(100, 90, 0), c(100, 0, 7)] {
+        assert_eq!(judge_reading(None, next), None);
+    }
+    assert_eq!(
+        judge_reading(Some(whole), c(100, 0, 7)),
+        Some(Hold::Cut { n: 7 })
+    );
+    // Cut before too: it applies, as the applied one did.
+    assert_eq!(judge_reading(Some(c(100, 0, 3)), c(100, 0, 7)), None);
+    let held = |pct, from| Some(Hold::Unreadable { pct, from });
+    for (from, to, want) in [
+        (0, 10, None),
+        (0, 11, held(11, 0)),
+        (5, 11, held(11, 5)),
+        (6, 12, None),
+        (40, 80, None),
+        (40, 81, held(81, 40)),
+        (50, 20, None),
+    ] {
+        assert_eq!(
+            judge_reading(Some(c(100, from, 0)), c(100, to, 0)),
+            want,
+            "{from} {to}"
+        );
+    }
+    assert_eq!(judge_reading(Some(c(0, 0, 0)), c(0, 0, 0)), None);
+}

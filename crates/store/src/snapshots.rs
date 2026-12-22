@@ -407,7 +407,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 26;
+    pub(crate) const KNOWN_THROUGH: i64 = 27;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -530,6 +530,8 @@ impl Plan {
             // V26 (X-pair-keys) keeps the pairs in a keyed format
             // (`swarm_pair_keys`), read with the install's key: a snapshot
             // loses what's under a held hash's partner.
+            // V27 (X-filter06-07-09-fix) adds counts to each list version, no
+            // hashes or names: nothing more to purge.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -2641,6 +2643,7 @@ fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         }
         return Ok(());
     }
+    let reads = has_table(live, "subscription_reads")? && has_table(tx, "subscription_reads")?;
     let mut stmt = live.prepare(
         "SELECT id, url, name, kind, format, action, floor, enabled, interval_secs, etag,
              last_modified, checked_at, updated_at, entries, status, error
@@ -2704,6 +2707,22 @@ fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
                     rusqlite::params_from_iter(cols),
                 )?;
                 let id = tx.last_insert_rowid();
+                if reads {
+                    let mut stmt = live.prepare(
+                        "SELECT pending, lines, invalid, truncated FROM subscription_reads
+                         WHERE sub_id = ?1",
+                    )?;
+                    let mut rows = stmt.query([live_id])?;
+                    while let Some(c) = rows.next()? {
+                        let n = |i| c.get::<_, Option<i64>>(i);
+                        tx.execute(
+                            "INSERT INTO subscription_reads
+                                 (sub_id, pending, lines, invalid, truncated)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![id, n(0)?, n(1)?, n(2)?, n(3)?],
+                        )?;
+                    }
+                }
                 let mut parts = data.query([live_id])?;
                 while let Some(d) = parts.next()? {
                     let (pending, entries, blob): (i64, i64, Vec<u8>) =
@@ -4362,7 +4381,7 @@ mod tests {
         const STORED: u32 = 1_000_000;
         let dir = tempfile::tempdir().unwrap();
         let (mut store, db) = live(dir.path());
-        let snap = crate::schema::snapshot_path(&db, 26);
+        let snap = crate::schema::snapshot_path(&db, 27);
         let h = |tag: u8, i: u32| {
             let mut out = [tag; 20];
             out[..4].copy_from_slice(&i.to_be_bytes());
@@ -5366,6 +5385,12 @@ mod tests {
             params![format!("floor.pending:list:{new}"), &[21u8; 20][..]],
         )
         .unwrap();
+        c.execute(
+            "INSERT INTO subscription_reads (sub_id, pending, lines, invalid, truncated)
+             VALUES (?1, 0, 5, 3, 1)",
+            [new],
+        )
+        .unwrap();
         assert_eq!((both, new), (1, 2));
         // Refreshed since the snapshot: [23] is new.
         c.execute(
@@ -5417,6 +5442,11 @@ mod tests {
                 ["1 0 h22", "3 0 h20"],
                 "v{version}"
             );
+            if version >= 27 {
+                let sql = "SELECT sub_id, pending, lines, invalid, truncated
+                           FROM subscription_reads";
+                assert_eq!(rows(&copy, sql), ["3 0 5 3 1"], "v{version}");
+            }
             // What the store's version of the shared floor list holds and
             // the copy's doesn't waits as a pending removal: blocked.
             assert_eq!(

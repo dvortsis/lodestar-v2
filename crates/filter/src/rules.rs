@@ -324,7 +324,7 @@ impl FromIterator<Override> for OverrideList {
 }
 
 /// Why a payload exception to a child-safety rule is refused.
-const CORE_BY_HASH: &str = "an exception to a child-safety rule names the exact torrent: \
+const CORE_BY_HASH: &str = "an exception to a child-safety rule names the exact torrent or is a query: \
                                 allow the torrent by its hash instead";
 
 impl Exception {

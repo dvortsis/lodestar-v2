@@ -43,6 +43,8 @@
 //! ([`State::encode`]); one that doesn't decode opens a new window at the
 //! applied version.
 
+use lodestar_store::ListCounts;
+
 use super::IpSet;
 
 /// The share of what the applied version, or a window's sample, holds
@@ -669,6 +671,17 @@ impl Kept {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Hold {
     Empty,
+    /// It holds more entries than a list keeps, where the applied version
+    /// was whole: this many don't fit.
+    Cut {
+        n: u64,
+    },
+    /// This share of its lines doesn't read, against the applied
+    /// version's.
+    Unreadable {
+        pct: u64,
+        from: u64,
+    },
     /// A content list's version drops this share of the applied entries.
     Drops {
         pct: u64,
@@ -720,6 +733,14 @@ impl std::fmt::Display for Hold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Hold::Empty => f.write_str("the list is empty"),
+            Hold::Cut { n } => write!(
+                f,
+                "it's too long: {n} entries past the {} a list can hold",
+                super::MAX_ENTRIES
+            ),
+            Hold::Unreadable { pct, from } => {
+                write!(f, "{pct}% of its lines couldn't be read, up from {from}%")
+            }
             Hold::Drops { pct, n, of } => {
                 write!(f, "it drops {pct}% of its entries ({n} of {of})")
             }
@@ -870,6 +891,34 @@ pub struct Verdict {
     /// It adds to the locked floor past [`MAX_FLOOR_GROWTH`] (a floor list
     /// only): accepting it takes the effect warning and the password.
     pub floor_growth: bool,
+}
+
+/// The share of a version's lines that may not read before it can wait.
+pub const MAX_UNREADABLE: f64 = 0.10;
+
+/// Judges how `next` read against how the applied version did (`None`
+/// before the first): a version that's cut short waits when the applied
+/// one wasn't, and so does one with more than [`MAX_UNREADABLE`] of its
+/// lines unreadable and more than twice the applied version's share.
+pub fn judge_reading(applied: Option<ListCounts>, next: ListCounts) -> Option<Hold> {
+    let applied = applied?;
+    if next.truncated > 0 && applied.truncated == 0 {
+        return Some(Hold::Cut {
+            n: next.truncated.unsigned_abs(),
+        });
+    }
+    let unread = |c: ListCounts| {
+        if c.lines > 0 {
+            c.invalid as f64 / c.lines as f64
+        } else {
+            0.0
+        }
+    };
+    let (from, to) = (unread(applied), unread(next));
+    (to > MAX_UNREADABLE && to > 2.0 * from).then(|| Hold::Unreadable {
+        pct: pct(to),
+        from: pct(from),
+    })
 }
 
 /// Judges `next` against the applied version `applied` (`None` before the
