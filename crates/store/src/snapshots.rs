@@ -530,8 +530,8 @@ impl Plan {
             // V26 (X-pair-keys) keeps the pairs in a keyed format
             // (`swarm_pair_keys`), read with the install's key: a snapshot
             // loses what's under a held hash's partner.
-            // V27 (X-filter06-07-09-fix) adds counts to each list version, no
-            // hashes or names: nothing more to purge.
+            // V27 (X-filter06-07-09-fix) adds counts to each list version and
+            // a mark to each list, no hashes or names: nothing more to purge.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,

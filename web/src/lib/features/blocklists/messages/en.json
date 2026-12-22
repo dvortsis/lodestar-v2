@@ -3,6 +3,7 @@
 	"blocklists_title": "Blocklist subscriptions",
 	"blocklists_purpose": "Public lists of torrents and addresses to block. None are connected until you choose them. A list can be strict: it may block far more than you expect.",
 	"blocklists_loading": "Loading your blocklists…",
+	"blocklists_part_failed": "Part of this list's details couldn't load.",
 	"blocklists_load_failed": "Couldn't load the blocklists. Nothing was changed.",
 	"blocklists_retry": "Try again",
 	"blocklists_stale": "Couldn't refresh. What you see may be out of date.",

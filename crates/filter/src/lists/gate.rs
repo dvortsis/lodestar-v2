@@ -677,10 +677,10 @@ pub enum Hold {
         n: u64,
     },
     /// This share of its lines doesn't read, against the applied
-    /// version's.
+    /// version's, where that's known.
     Unreadable {
         pct: u64,
-        from: u64,
+        from: Option<u64>,
     },
     /// A content list's version drops this share of the applied entries.
     Drops {
@@ -735,13 +735,19 @@ impl std::fmt::Display for Hold {
             Hold::Empty => f.write_str("the list is empty"),
             Hold::Cut { n } => write!(
                 f,
-                "it's too long: {n} entries past the {} a list can hold",
-                super::MAX_ENTRIES
+                "it's too long: {} entries past the {} a list can hold",
+                thousands(*n),
+                thousands(super::MAX_ENTRIES as u64)
             ),
             Hold::Unreadable { pct, from } => {
-                write!(f, "{pct}% of its lines couldn't be read, up from {from}%")
+                write!(f, "{pct}% of its lines couldn't be read")?;
+                match from {
+                    Some(from) => write!(f, ", up from {from}%"),
+                    None => Ok(()),
+                }
             }
             Hold::Drops { pct, n, of } => {
+                let (n, of) = (thousands(*n), thousands(*of));
                 write!(f, "it drops {pct}% of its entries ({n} of {of})")
             }
             Hold::Unblocks { pct } => {
@@ -751,9 +757,10 @@ impl std::fmt::Display for Hold {
                 write!(f, "it stops blocking {pct}% of the ranges it blocked")
             }
             Hold::Grew { k, from, to } => {
+                let (k, from, to) = (thousands(*k), thousands(*from), thousands(*to));
                 write!(f, "it grew {k}-fold ({from} to {to} entries)")
             }
-            Hold::Wider { k } => write!(f, "it blocks {k} times as many addresses"),
+            Hold::Wider { k } => write!(f, "it blocks {} times as many addresses", thousands(*k)),
             Hold::V4Coverage { from, to } => write!(
                 f,
                 "it would block {} of public IPv4, up from {}",
@@ -772,10 +779,25 @@ impl std::fmt::Display for Hold {
             ),
             Hold::FloorGrowth { n, of } => write!(
                 f,
-                "it adds {n} entries to the locked floor, more than a quarter of the {of} it had"
+                "it adds {} entries to the locked floor, more than a quarter of the {} it had",
+                thousands(*n),
+                thousands(*of)
             ),
         }
     }
+}
+
+/// `4000000` as `4,000,000`.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A share as a percentage with one decimal.
@@ -917,7 +939,8 @@ pub fn judge_reading(applied: Option<ListCounts>, next: ListCounts) -> Option<Ho
     let (from, to) = (unread(applied), unread(next));
     (to > MAX_UNREADABLE && to > 2.0 * from).then(|| Hold::Unreadable {
         pct: pct(to),
-        from: pct(from),
+        // No lines: its counts aren't known.
+        from: (applied.lines > 0).then(|| pct(from)),
     })
 }
 

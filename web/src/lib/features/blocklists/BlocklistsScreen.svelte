@@ -159,9 +159,11 @@
 								</p>
 							{/if}
 							{#if c.held || s.cut_entries || s.skipped_lines}
-								{#await import('./ListReading.svelte') then R}<R.default
-										{c}
-									/>{:catch}{s.error}{/await}
+								{#await import('./ListReading.svelte') then R}<R.default {c} />{:catch}<p
+										class="text-small"
+									>
+										{m.blocklists_part_failed()}
+									</p>{/await}
 							{/if}
 							<div class="flex flex-wrap gap-2">
 								{#if c.held}

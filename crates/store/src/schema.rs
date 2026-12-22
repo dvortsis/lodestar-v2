@@ -60,7 +60,8 @@ ALTER TABLE fetch_queue ADD COLUMN token INTEGER;
 /// most a list keeps. A table of its own, so reading them doesn't read the
 /// list. All or none are set: a row of NULLs is a version whose counts
 /// can't be had any more. A version without a row was read before this
-/// migration, and its list is fetched whole at its next refresh. Additive
+/// migration, and its list is fetched whole at its next refresh. And
+/// whether a list's last refresh was cut off before it finished. Additive
 /// only: an older build refuses the newer store, and a rollback to a copy
 /// from before V27 only forgets the counts.
 const V27: &str = "
@@ -72,6 +73,7 @@ CREATE TABLE subscription_reads (
     truncated INTEGER,
     PRIMARY KEY (sub_id, pending)
 ) STRICT, WITHOUT ROWID;
+ALTER TABLE subscriptions ADD COLUMN unfinished INTEGER NOT NULL DEFAULT 0;
 ";
 
 /// X-pair-keys (`docs/decisions/2026-12-19-X-pair-keys.md`): the hybrid

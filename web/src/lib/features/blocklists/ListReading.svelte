@@ -20,12 +20,12 @@
 		{m.blocklists_held_why({ reason: s.error })}
 	</p>
 {/if}
-{#if c.held_cut_entries}
+{#if c.held && c.held_cut_entries}
 	<p class="text-small" data-testid="list-{s.id}-held-cut">
 		{m.blocklists_held_cut(n(c.held_cut_entries))}
 	</p>
 {/if}
-{#if c.held_skipped_lines}
+{#if c.held && c.held_skipped_lines}
 	<p class="text-small" data-testid="list-{s.id}-held-skipped">
 		{m.blocklists_held_skipped(n(c.held_skipped_lines))}
 	</p>
