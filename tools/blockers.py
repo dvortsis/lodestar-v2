@@ -16,6 +16,11 @@ Each signal line is: <level> <kind> <key> | <evidence>. Level P1 stops work or
 risks main; P2 slows it; P3 is worth a look. A signal whose key is in the
 register with status `known`, `fixing` or `parked` is printed as KNOWN, so a review only
 spends time on new ones and on known ones whose fix is overdue.
+
+`main tested:` names the newest main commit whose heavy CI jobs all passed, and how
+many newer commits no run has proved yet. A main run may skip its heavy jobs (a merge
+with no Rust change, X-ci-trim) or lose them to a cancel, so its own green or cancelled
+result says nothing about the code. `--selftest` checks the rules on made-up runs.
 """
 import json, re, subprocess, sys
 from collections import defaultdict
@@ -23,6 +28,9 @@ from datetime import datetime, timezone, timedelta
 
 REPO = "dvortsis/lodestar-v2"
 API = "https://api.github.com/repos/" + REPO
+SELFTEST = "--selftest" in sys.argv
+if SELFTEST:
+    sys.argv.remove("--selftest")
 H = float(sys.argv[1]) if len(sys.argv) > 1 else 8.0
 STATE = sys.argv[2] if len(sys.argv) > 2 else "state.json"
 REGISTER = sys.argv[3] if len(sys.argv) > 3 else "reviews/blockers-register.md"
@@ -30,6 +38,71 @@ NOW = datetime.now(timezone.utc)
 SINCE = NOW - timedelta(hours=H)
 SKIP_PRS = {632, 821, 920}  # long-parked PRs (owner context); others go in the register as parked
 BAD = {"failure", "startup_failure", "timed_out", "action_required"}
+
+
+# The heavy jobs of ci.yml, by name. A name that disappears from every run is reported.
+HEAVY = {
+    "fmt + clippy",
+    "test (ubuntu-latest, lib)", "test (ubuntu-latest, bins)",
+    "test (ubuntu-latest, tests-a)", "test (ubuntu-latest, tests-b)",
+    "test (windows-latest, lib)", "test (windows-latest, bins)",
+    "test (windows-latest, tests-a)", "test (windows-latest, tests-b)",
+    "bitmagnet importer (PostgreSQL)", "search latency (§3)", "relevance (§8)",
+    "filter budget (§20.8)", "logging hot path (B-log1b)",
+    "mmap cache retention (X-mmap-cache-prune)",
+    "windows GC stress (PK-win-soak-ci)", "soak collector (Windows)",
+}
+
+
+def heavy_state(jobs):
+    """One main run's heavy jobs: (state, names). `jobs` maps a name to its conclusion,
+    or None while it waits or runs. States: failed, passed, running, partial, untested.
+    A cancelled or skipped job is not a run: only a success proves anything."""
+    got = {n: jobs.get(n, "missing") for n in HEAVY}
+    bad = sorted(n for n, c in got.items() if c in BAD)
+    if bad:
+        return "failed", bad
+    if any(c is None for c in got.values()):
+        return "running", sorted(n for n, c in got.items() if c is None)
+    lost = sorted(n for n, c in got.items() if c != "success")
+    if not lost:
+        return "passed", []
+    return ("untested" if len(lost) == len(HEAVY) else "partial"), lost
+
+
+def judge_main(states):
+    """`states`: newest first, (commit, state, names). Returns (tested commit or None,
+    commits newer than it, the newest red one not followed by a pass)."""
+    red = None
+    for i, (commit, state, names) in enumerate(states):
+        if state == "passed":
+            return commit, i, red
+        if state == "failed" and red is None:
+            red = (commit, names)
+    return None, len(states), red
+
+
+def selftest():
+    ok = {n: "success" for n in HEAVY}
+    one = sorted(HEAVY)[0]
+    assert heavy_state(ok) == ("passed", [])
+    assert heavy_state({}) [0] == "untested"
+    assert heavy_state({n: "skipped" for n in HEAVY})[0] == "untested"
+    assert heavy_state({n: "cancelled" for n in HEAVY})[0] == "untested"
+    assert heavy_state({**ok, one: "cancelled"}) == ("partial", [one])
+    assert heavy_state({**ok, one: "skipped"}) == ("partial", [one])
+    assert heavy_state({**ok, one: None}) == ("running", [one])
+    assert heavy_state({**ok, one: "failure"}) == ("failed", [one])
+    assert heavy_state({**{n: "cancelled" for n in HEAVY}, one: "timed_out"}) == ("failed", [one])
+    P, F, U, R = ("passed", []), ("failed", [one]), ("untested", []), ("running", [])
+    j = lambda *xs: judge_main([(str(i), *x) for i, x in enumerate(xs)])
+    assert j(P) == ("0", 0, None)
+    assert j(U, P) == ("1", 1, None)                  # a docs merge or a cancelled Rust merge
+    assert j(U, F, P) == ("2", 2, ("1", [one]))       # a green docs run can't hide a red one
+    assert j(P, F) == ("0", 0, None)                  # a later pass clears it
+    assert j(R, F, U) == (None, 3, ("1", [one]))
+    assert j() == (None, 0, None)
+    print("selftest ok")
 
 
 errors = []
@@ -59,6 +132,10 @@ def p90(xs):
     xs = sorted(xs)
     return xs[min(len(xs) - 1, int(0.9 * len(xs)))] if xs else None
 
+
+if SELFTEST:
+    selftest()
+    sys.exit(0)
 
 signals = []
 
@@ -109,6 +186,25 @@ for r in runs:
 for name, r in sorted(main_latest.items()):
     if r["conclusion"] in BAD:
         sig("P1", "main-red", f"main:{name}", f"latest {r['event']} run on main {r['conclusion']} at {r['created_at']}")
+
+# 1a-2. Which main commit the heavy jobs really proved: walk CI's runs on main, newest
+# first, whatever their own conclusion, up to 12 (so it can reach past the window).
+d = get("/actions/workflows/ci.yml/runs?branch=main&per_page=30") or {}
+states, seen_names = [], set()
+for r in [r for r in d.get("workflow_runs", []) if r["event"] in ("push", "schedule", "workflow_dispatch")][:12]:
+    jd = get(f"/actions/runs/{r['id']}/jobs?per_page=100") or {}
+    jobs = {j["name"]: j["conclusion"] for j in jd.get("jobs", [])}
+    seen_names |= set(jobs)
+    states.append((r["head_sha"][:8], *heavy_state(jobs)))
+    if states[-1][1] == "passed":
+        break
+tested, newer, red = judge_main(states)
+if red and not any(k == "main:CI" for _, _, k, _ in signals):
+    sig("P1", "main-red", "main:CI", f"heavy job failed at {red[0]}, not passed since: {', '.join(red[1][:3])}")
+if states and HEAVY - seen_names and any(s[1] in ("passed", "partial", "failed") for s in states):
+    sig("P3", "sweep-names", "sweep:heavy-names", "in no recent main run: " + ", ".join(sorted(HEAVY - seen_names)[:4]))
+if states and not tested:
+    sig("P2", "main-untested", "main:untested", f"none of the last {len(states)} main runs passed every heavy job")
 
 # 1b. A workflow failing on several branches: systemic, not one PR's bug.
 fails = defaultdict(set)
@@ -195,6 +291,8 @@ new = [x for x in signals if known.get(x[2]) not in ("known", "fixing", "parked"
 old = [x for x in signals if known.get(x[2]) in ("known", "fixing", "parked")]
 print(f"blocker sweep {NOW:%Y-%m-%dT%H:%MZ} window {H:g} h: {len(runs)} runs, {len(prs)} open PRs; "
       f"{len(new)} new, {len(old)} known" + (" (run list capped at 1000; shorten the window)" if len(runs) >= 1000 else ""))
+print(f"main tested: {tested or 'none found'}; {newer} newer main runs not proved: "
+      + (", ".join(f"{c} {st}" for c, st, _ in states[:newer]) or "none"))
 for lvl, kind, key, ev in sorted(new, key=lambda x: (order[x[0]], x[1], x[2])):
     print(f"{lvl} {kind} {key} | {ev}")
 for lvl, kind, key, ev in sorted(old, key=lambda x: (order[x[0]], x[1], x[2])):

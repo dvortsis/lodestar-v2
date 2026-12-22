@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T15:38:29Z",
+  "updated_at": "2026-12-22T16:07:28Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,14 +11932,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T15:38:29Z",
+    "updated": "2026-12-22T16:07:28Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-filter16-fix",
+        "slice": "X-filter06-07-09-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "Private content-filter fixes: the first is merged, two more are nearly ready",
+        "doing": "Private content-filter fixes: the second is being reviewed, the third is in its final checks",
         "since": "2026-12-22T09:40:21Z",
         "status": "active",
         "owner": "runner",
@@ -11980,11 +11980,11 @@
       },
       {
         "slot": 5,
-        "slice": "M8-CHAOS-2",
+        "slice": "M8-CHAOS-2b",
         "role": "build",
         "agent": "claude",
-        "doing": "Crash and network-failure tests: the first set is merged, the second is being finished",
-        "since": "2026-12-22T02:39:22Z",
+        "doing": "Crash and network-failure tests: the second set is finished and being reviewed",
+        "since": "2026-12-22T16:07:28Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn94KP7RndJVWyRNsJ8"
