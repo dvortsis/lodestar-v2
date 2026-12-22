@@ -1,4 +1,4 @@
-# X-regex-tie-order decisions
+# X-regex-tie-order decisions (#1642)
 
 `lazy_verify_answers_as_eager_verify_did` found one query whose relevance order depended on how its `/…/` clause was verified: `movie (seeders:>5 | 2019) /movies?/` gave `[30, 5, 46]` when every candidate was verified and `[30, 46, 5]` when only the names the other clauses keep were (X-regex-lazy-verify).
 
