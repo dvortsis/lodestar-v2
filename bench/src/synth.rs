@@ -15,27 +15,28 @@
 //!
 //! **Open vocabulary** ([`Generator::open_vocab`], opt-in). The title words
 //! above come from closed lists, so rare words are under-represented and the
-//! sizes can't show what rare file-name words cost. The open
-//! profile replaces [`OPEN_LIST_SHARE`] of the rows with a torrent carrying a
-//! full file list ([`Kind::OpenList`]) whose torrent, folder and file names
-//! draw from a very large Zipf-like word space, mixed with episode codes,
-//! years, resolutions, codecs and extensions. The other rows are exactly the
-//! default stream's rows at the same positions.
+//! sizes can't show what rare file-name words cost. The open profile has its
+//! own rows: [`OPEN_LIST_SHARE`] of them carry a full file list
+//! ([`Kind::OpenList`]), the rest a short one ([`Kind::OpenShort`]), and
+//! torrent, folder and file names draw from a very large Zipf-like word
+//! space, mixed with episode codes, years, resolutions, codecs and
+//! extensions.
 //!
 //! Where the defaults come from:
-//! - [`OPEN_LIST_SHARE`] (62 %) and [`OPEN_FILES_MEAN`] (about 37 files):
-//!   measured on the real 47M-torrent store (X-index-bytes step 0).
-//! - **Calibrated**, not measured: [`OPEN_ZIPF`] and [`OPEN_TITLED_SHARE`]
-//!   were picked so the torrent index at 200,000 torrents grows over the
-//!   default corpus by about what step 0 found the real one holds over the
-//!   synthetic projection (about 140 B a torrent). It measured 146 B at
-//!   50,000 and 148 B at 200,000; beyond that is unknown, and the real
-//!   figure compares a different scale.
-//! - **Assumed**: the file count's log-normal shape and spread
-//!   ([`OPEN_FILES_SIGMA`], cap [`OPEN_FILES_MAX`]); the word space
-//!   ([`OPEN_WORDS`]); how names, folders and tokens are laid out; and that
-//!   the other 38 % of rows look like the default mix. A real run is needed
-//!   to check them.
+//! - [`OPEN_LIST_SHARE`] (62 %), [`OPEN_FILES_MEAN`] (about 37 files) and
+//!   [`OPEN_SHORT_MEAN`] (about 6): measured on the real 47M-torrent store
+//!   (X-index-bytes step 0).
+//! - **Calibrated**, not measured: [`OPEN_ZIPF`], [`OPEN_TITLED_SHARE`],
+//!   [`OPEN_TAIL_SHARE`] and the name lengths were picked so that three
+//!   sizes at 200,000 torrents come within 15 % of that run's (bytes per
+//!   torrent; torrent index 658.6, file index 625.3, SQLite 721.4). The
+//!   match says nothing about the profile's accuracy elsewhere, sizes move
+//!   with scale, and the run is at 47M.
+//! - **Assumed**: the full lists' log-normal shape and spread
+//!   ([`OPEN_FILES_SIGMA`], cap [`OPEN_FILES_MAX`]); the short rows' shape
+//!   ([`OPEN_SINGLE_SHARE`]); the word space ([`OPEN_WORDS`]); and how
+//!   names, folders and tokens are laid out. A real run is needed to check
+//!   them.
 //!
 //! The stream depends only on the seed: [`rand_chacha`] is portable and
 //! nothing here reads the clock or the environment.
@@ -68,6 +69,8 @@ pub enum Kind {
     HybridV2,
     /// A full file list with open-vocabulary names (the opt-in profile).
     OpenList,
+    /// The open profile's other rows: a few files, often one.
+    OpenShort,
 }
 
 /// The share of rows the open profile gives a full file list: about 62 % of
@@ -79,15 +82,22 @@ pub const OPEN_FILES_MEAN: f64 = 37.0;
 /// Assumed: the log-normal file count's σ, a heavy tail with a median of
 /// about 12 files.
 pub const OPEN_FILES_SIGMA: f64 = 1.5;
+/// The other rows' mean file count: the real store's other sources average
+/// about 6 files a torrent (X-index-bytes step 0).
+pub const OPEN_SHORT_MEAN: f64 = 6.0;
+/// Assumed: the share of those rows with one file.
+pub const OPEN_SINGLE_SHARE: f64 = 0.5;
 /// Assumed: the longest list, which takes under 1 % off the mean.
 pub const OPEN_FILES_MAX: u32 = 5000;
 /// Assumed: the number of distinct word ranks.
 pub const OPEN_WORDS: f64 = 1e8;
 /// Calibrated: the Zipf exponent; rank `r` is drawn about ∝ `r^-s`.
-pub const OPEN_ZIPF: f64 = 1.25;
+pub const OPEN_ZIPF: f64 = 1.17;
 /// Calibrated: the share of an open list's files that have title words of
 /// their own; the rest repeat the torrent's stem and a number.
-pub const OPEN_TITLED_SHARE: f64 = 0.5;
+pub const OPEN_TITLED_SHARE: f64 = 0.2;
+/// Calibrated: the share of series whose file names repeat the release tail.
+pub const OPEN_TAIL_SHARE: f64 = 0.1;
 
 /// `mix` streams of the open profile, clear of the swarm and answer ones.
 const OPEN_PICK_STREAM: u64 = 32;
@@ -186,10 +196,10 @@ impl Generator {
             .map(|(k, _)| *k)
             .expect("weights cover the range");
         let discovered_at = EPOCH - self.rng.random_range(0..365 * 86_400);
-        // Built even when the open profile replaces it, so the rows it keeps
-        // are the default stream's.
-        let info = self.build(kind);
-        let (kind, info) = self.open_row().unwrap_or((kind, info));
+        let (kind, info) = match self.open_row() {
+            Some(row) => row,
+            None => (kind, self.build(kind)),
+        };
         SynthTorrent {
             kind,
             info,
@@ -238,27 +248,43 @@ impl Generator {
             Kind::MegaPack => self.mega_pack(),
             Kind::CjkSeason => self.cjk_season(),
             Kind::HybridV2 => self.hybrid(),
-            Kind::OpenList => unreachable!("not in the mix"),
+            Kind::OpenList | Kind::OpenShort => unreachable!("not in the mix"),
         }
     }
 
     // ---- open vocabulary --------------------------------------------------
 
-    /// The open profile's replacement for the current row, if it takes it.
-    /// It draws from a generator of its own, so the default stream doesn't
-    /// move.
+    /// The open profile's row, `None` for the default one: a full file list
+    /// for [`OPEN_LIST_SHARE`] of them, a short one for the rest. It draws
+    /// from a generator of its own.
     fn open_row(&mut self) -> Option<(Kind, Vec<u8>)> {
         let open = self.open.as_mut()?;
         let (seed, row) = (open.seed, open.row);
         open.row += 1;
-        if unit(seed, row, OPEN_PICK_STREAM) >= OPEN_LIST_SHARE {
-            return None;
-        }
+        let full = unit(seed, row, OPEN_PICK_STREAM) < OPEN_LIST_SHARE;
         let own = ChaCha8Rng::seed_from_u64(mix(seed, row, OPEN_ROW_STREAM));
         let stream = std::mem::replace(&mut self.rng, own);
-        let info = self.open_list(seed);
+        let built = if full {
+            let n = self.open_file_count();
+            (Kind::OpenList, self.open_torrent(seed, n))
+        } else {
+            let n = self.open_short_count();
+            (Kind::OpenShort, self.open_torrent(seed, n))
+        };
         self.rng = stream;
-        Some((Kind::OpenList, info))
+        Some(built)
+    }
+
+    /// One file for [`OPEN_SINGLE_SHARE`] of the short rows, else two plus
+    /// an exponential tail: a mean of about [`OPEN_SHORT_MEAN`].
+    fn open_short_count(&mut self) -> u32 {
+        if self.rng.random_bool(OPEN_SINGLE_SHARE) {
+            return 1;
+        }
+        // Flooring takes about half a file off the exponential's mean.
+        let mean = (OPEN_SHORT_MEAN - OPEN_SINGLE_SHARE) / (1.0 - OPEN_SINGLE_SHARE) - 1.5;
+        let u: f64 = self.rng.random();
+        2 + (-(1.0 - u).ln() * mean) as u32
     }
 
     /// One word from the open vocabulary, capitalized.
@@ -289,14 +315,23 @@ impl Generator {
     /// A full file list: a series (a shared stem and episode codes) or a
     /// collection (numbered files with their own titles), in folders when
     /// long.
-    fn open_list(&mut self, seed: u64) -> Vec<u8> {
-        let n = self.open_file_count();
+    fn open_torrent(&mut self, seed: u64, n: u32) -> Vec<u8> {
         let sep = *[".", " ", "_"].choose(&mut self.rng).unwrap();
-        let stem = self.open_words(seed, 1..5, sep);
+        let stem = self.open_words(seed, 1..4, sep);
         let year = self.rng.random_range(1950..2026);
         let tail = self.release_tail();
         let series = self.rng.random_bool(0.5);
+        let file_tail = if self.rng.random_bool(OPEN_TAIL_SHARE) {
+            format!("{sep}{tail}")
+        } else {
+            String::new()
+        };
         let name = format!("{stem}{sep}{year}{sep}{tail}");
+        if n == 1 {
+            let ext = if series { "mkv" } else { "zip" };
+            let size = self.size(10 << 10, 2 << 30);
+            return self.single(format!("{name}.{ext}"), size);
+        }
         let dirs: Vec<String> = (0..n / 20)
             .map(|_| self.open_words(seed, 1..4, sep))
             .collect();
@@ -334,11 +369,17 @@ impl Generator {
                     } else {
                         format!("{title}{sep}")
                     };
-                    format!("{stem}{sep}S{season:02}E{ep:02}{sep}{title}{tail}.{ext}")
+                    let title = title.strip_suffix(sep).unwrap_or(&title);
+                    let title = if title.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{sep}{title}")
+                    };
+                    format!("{stem}{sep}S{season:02}E{ep:02}{title}{file_tail}.{ext}")
                 } else if !has_title {
                     format!("{stem}{sep}{i:02}.{ext}")
                 } else {
-                    let title = self.open_words(seed, 1..5, sep);
+                    let title = self.open_words(seed, 1..4, sep);
                     if self.rng.random_bool(0.2) {
                         let year = self.rng.random_range(1950..2026);
                         format!("{i:02}{sep}{title}{sep}({year}).{ext}")
