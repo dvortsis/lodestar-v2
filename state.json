@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T01:47:30Z",
+  "updated_at": "2026-12-22T01:51:35Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T01:47:30Z",
+    "updated": "2026-12-22T01:51:35Z",
     "items": [
       {
         "slot": 1,
@@ -11947,46 +11947,58 @@
       },
       {
         "slot": 2,
-        "slice": "",
+        "slice": "X-flake-snapshot-clock",
         "role": "build",
         "agent": "claude",
-        "doing": "Duet finishing its last slices; returns to the runner",
-        "since": "2026-12-21T00:38:52Z",
-        "status": "idle"
+        "doing": "Fixing a store test that fails now and then on Windows, so main goes green",
+        "since": "2026-12-22T01:51:35Z",
+        "status": "active",
+        "owner": "runner",
+        "session": "session_01MMjhnBi3Ji2t25KJpUuq1e"
       },
       {
         "slot": 3,
-        "slice": "",
+        "slice": "X-files-si-floors",
         "role": "build",
         "agent": "claude",
-        "doing": "Duet finishing its last slices; returns to the runner",
-        "since": "2026-12-20T07:50:56Z",
-        "status": "idle"
+        "doing": "Finishing faster file-size searches (PR 1628) under the runner's ruling",
+        "since": "2026-12-22T01:51:35Z",
+        "status": "active",
+        "owner": "runner",
+        "session": "session_01MMjhn9JSgnDQ73BfqUJzZo"
       },
       {
         "slot": 4,
-        "slice": "",
+        "slice": "X-bench-open-vocab",
         "role": "build",
         "agent": "claude",
-        "doing": "Duet finishing its last slices; returns to the runner",
-        "status": "idle"
+        "doing": "Teaching the size benchmark realistic file names, so CI sees real index growth",
+        "status": "active",
+        "owner": "runner",
+        "session": "session_01MMjhn9Fd2ZVhRRn981AFQj",
+        "since": "2026-12-22T01:51:35Z"
       },
       {
         "slot": 5,
-        "slice": "",
+        "slice": "X-pilot-diag",
         "role": "build",
         "agent": "claude",
-        "doing": "Duet finishing its last slices; returns to the runner",
-        "since": "2026-12-20T07:32:02Z",
-        "status": "idle"
+        "doing": "Making the import test drivers survive one search error and record CPU during indexing",
+        "since": "2026-12-22T01:51:35Z",
+        "status": "active",
+        "owner": "runner",
+        "session": "session_01MMjhn93ndbBr1v6GkxNvvV"
       },
       {
         "slot": 6,
-        "slice": "",
+        "slice": "X-index-bytes",
         "role": "build",
         "agent": "claude",
-        "doing": "Duet finishing its last slices; returns to the runner",
-        "status": "idle"
+        "doing": "Smaller search index (PR 1633), on hold for the test machine's measurement",
+        "status": "idle",
+        "owner": "runner",
+        "session": "",
+        "since": "2026-12-22T01:51:35Z"
       }
     ]
   },
