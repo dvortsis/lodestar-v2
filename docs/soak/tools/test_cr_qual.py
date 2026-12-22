@@ -1507,6 +1507,9 @@ COLLECT_STUB = r"""import json, os, sys, time
 s, root = os.environ["S"], sys.argv[sys.argv.index("--root") + 1]
 open(s + "/collect-args", "w").write("\n".join(sys.argv[1:]))
 os.mkdir(root)
+json.dump({"network": {"gluetun_network_parent": os.environ.get("PARENTED", "yes") == "yes"}, "config": {"config_file": "absent"},
+           "clock": {"ntp_start": {"synchronized": True, "offset_seconds": 0.01}}}, open(root + "/run.json", "w"))
+open(root + "/samples.jsonl", "w").write("{}\n")
 open(s + "/log", "a").write("collector\n")
 end = time.monotonic() + 60
 while time.monotonic() < end and not os.path.exists(root + "/stop.request") and os.environ.get("STOP", "none") != "none" \
@@ -1692,6 +1695,30 @@ class ScriptTests(unittest.TestCase):
         self.setUp()
         code, out = self.run_it(WONT_STOP="1", WONT_DIE="1", STOP="lodestar_hung")
         self.assertEqual((code, out[-2:]), (1, ["fail lodestar_stopped", "fail guard_kept"]))
+
+    def test_a_start_that_would_void_the_run_ends_it_at_once(self):
+        code, out = self.run_it(PARENTED="no")
+        self.assertEqual((code, "fail good_start" in out, "ok crawling" in out), (1, True, False))
+        self.assertCleanedUp()
+        self.assertNotIn("verdict", self.log)
+
+    def test_what_a_good_start_needs_is_what_the_verdict_reads(self):
+        program = re.search(r"^GOOD_START='(.*?)'$", (HERE / "cr_qual/qual.sh").read_text(), re.S | re.M)[1]
+        Sim(hours=1, hour_s=120, warm_min=1, rehearsal=True).write(self.tmp / "run")
+        doc = json.loads((self.tmp / "run/run.json").read_text())
+
+        def good(d):
+            return subprocess.run(["jq", "-e", program], input=json.dumps(d), text=True, capture_output=True).returncode == 0
+        self.assertTrue(good(doc))
+        for path, value in ((("clock", "ntp_start", "synchronized"), False), (("clock", "ntp_start", "offset_seconds"), None),
+                            (("network", "gluetun_network_parent"), False), (("config", "config_file"), "unknown"),
+                            (("config", "unknown_switch_env"), ["LODESTAR_DHT_NEW"])):
+            changed = copy.deepcopy(doc)
+            at = changed
+            for key in path[:-1]:
+                at = at[key]
+            at[path[-1]] = value
+            self.assertFalse(good(changed), path)
 
     def test_a_guard_left_on_is_reported(self):
         _, out = self.run_it(GUARD_STUCK="1")

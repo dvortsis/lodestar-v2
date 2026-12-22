@@ -101,6 +101,7 @@ The memory row also covers a run that misses both the mean and memory, which ste
 - **The fleet's stack, leak test and guard are used as they are.** The script refuses files that differ from its own clone's, and a clone with any local change.
 - **Every crawler setting is explicit,** from `verdict.py`'s one list, and no `LODESTAR_` variable of the calling shell reaches Lodestar.
 - **The Legal Notice** is accepted only at the version the run entry names, as `start-block.sh` does. Any other version stops the run.
+- **A start that would void the run ends it at once.** The first reading has to come in time, with the clock synchronised, gluetun as the network parent and no setting the collector doesn't know.
 - **What ends first.** On a VPN or machine stop, Lodestar stops at once, then the collector. On a symptom or a stop on purpose, the collector ends first, so taking the stack down can't look like a hang. On Lodestar's own failure, the collector gets up to 4 minutes to record it.
 - **The watch reads the VPN and the machine before Lodestar,** so the cause is what gets recorded.
   - A pause is a crawl's worth of bytes going out (at least 1,000 in 2 s) with none coming back. It's recorded from 10 s, and it lasts until something comes back, so sending that stops and starts can't split it. What WireGuard and gluetun send by themselves is far less, so a Lodestar that hangs isn't read as a pause.

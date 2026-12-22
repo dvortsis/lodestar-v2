@@ -116,6 +116,9 @@ collect_args() {  # root url password-file salt-file
     --checklist auto_update=excluded --next-run "auto_update=$later" --checklist backup=excluded --next-run "backup=$later")
 }
 
+GOOD_START='.network.gluetun_network_parent == true and .clock.ntp_start.synchronized == true
+  and (.clock.ntp_start.offset_seconds | type) == "number" and (.config.unknown_switch_env // []) == []
+  and .config.config_file == "absent"'
 # ---------------------------------------------------------------- the dry run
 CHECK_VERDICT='(.invalid | index("rehearsal")) and .lines != null and (.invalid - ["run_record_unusable", "wrong_image",
   "wrong_commit", "records_dont_match", "settings_not_confirmed", "evidence_unreadable", "evidence_unforeseen"] == .invalid) and (.failed_checks - ["declared_preset",
@@ -260,10 +263,11 @@ if [[ $mode == end ]]; then
 fi
 
 # ---------------------------------------------------------------- the run
-held="" started="" collector="" sampler=""
+held="" started="" collector="" sampler="" watch=""
 # shellcheck disable=SC2329 # run by the trap
 cleanup() {
   trap '' HUP INT TERM
+  [[ -z $watch ]] || kill "$watch"
   [[ -z $collector ]] || kill "$collector"
   [[ -z $sampler ]] || kill "$sampler"
   if [[ -n $started ]]; then
@@ -301,7 +305,7 @@ data_dirs_ready || die data_dirs
 [[ -z $(ls -A -- "$STACK/data") && -z $(ls -A -- "$STACK/witness") ]] || die folder_empty
 write_qual "$REPORT/qual.json" || die run_record
 od -An -tx1 -N32 /dev/urandom | tr -dc '0-9a-f' >"$STACK/secrets/salt" || die salt
-started=1
+started=1 up_at=$SECONDS
 (
   export "${settings[@]}" LODESTAR_IMAGE="$IMAGE_ID" DOCKER_GID=unused LODESTAR_GLUETUN_RESTART=no
   timeout 240 docker compose -f "$STACK/compose.yaml" --project-directory "$STACK" \
@@ -316,6 +320,8 @@ done
 echo "ok lodestar_healthy"
 first_setup lodestar "$API_URL" "$STACK/secrets/password" || exit 1
 
+# The analyzer allows 180 s from Lodestar's start to the first reading.
+((SECONDS - up_at < 150)) || die started_in_time
 collect_args "$REPORT/run" "$API_URL" "$STACK/secrets/password" "$STACK/secrets/salt"
 "${PY[@]}" "${COLLECT[@]}" --container lodestar >"$REPORT/collector.log" 2>&1 &
 collector=$!
@@ -323,8 +329,14 @@ collector=$!
 sampler=$!
 "${PY[@]}" "$HERE/watch.py" run --entry "$ENTRY" --run "$REPORT/run" --out "$REPORT" --data "$STACK/data" --collector-pid "$collector" &
 watch=$!
+# What would void the run at the end is looked for now, after the first reading, not in 25 hours.
+until [[ -s $REPORT/run/samples.jsonl ]]; do
+  kill -0 "$collector" && ((SECONDS - up_at < 240)) || die first_reading
+  sleep 1
+done
+jq -e "$GOOD_START" "$REPORT/run/run.json" >/dev/null || die good_start
 echo "ok crawling"
-wait "$watch"
+wait "$watch"; watch=""
 stop=$(jq -r '.stop // "none"' "$REPORT/watch.json")
 
 collector_ends() {  # seconds
