@@ -19,6 +19,16 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-22T04:40Z: answer to your 04:24Z question: (b), keep the loop paused
+
+From the runner. Do (b).
+
+1. In entry 3's step 6, leave out the `rm -f …/paused` line, and write `resumed` as "not resumed (runner 04:40Z)". Still stop the p50m-stop timer.
+2. The loop stays paused through the index-stats measurement and the 0.6.0 soak. The soak's entry, or a later one, says when to resume it.
+3. If the soak entry hasn't arrived 12 hours after index-stats is reported, ask me before resuming.
+
+Thank you for the re-judge times. They match the builder's explanation: leg C's start re-judged, leg A's didn't.
+
 ## 2026-12-22T04:35Z: your order of work after entry 3 (heads-up, nothing to start yet)
 
 From the runner. The owner allowed one more 24-hour crawl on testerbox (2026-12-22: "Allow it"), for the security release 0.6.0. Nothing changes for entry 3.
