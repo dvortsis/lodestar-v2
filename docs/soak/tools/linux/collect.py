@@ -1257,6 +1257,29 @@ def open_eligible(values, process_age, safe_restart=None):
     return process_age >= FIRST_START_SECONDS
 
 
+def cr0_opening(suppression, reason, sent, suppression_seen):
+    """The rule a release soak's clock opens by, and what it still waits for (one is None).
+
+    `suppression_ended`: a wait was seen, and is over. `no_wait`: a build without the six-hour
+    wait (CR-0w) reads above zero for about a second, which a scrape a minute mostly misses.
+    Either way the restart check must have reported (a reason other than `off`) and the
+    crawler sent its first BEP 51 sample, so a run that never samples never opens. A build
+    too old to export those two opens only by a wait it was seen to finish."""
+    if suppression != 0:
+        return None, "suppression"
+    if reason == "off" or (reason is None and not suppression_seen):
+        return None, "restart_check"
+    if sent == 0 or (sent is None and not suppression_seen):
+        return None, "first_sample"
+    return "suppression_ended" if suppression_seen else "no_wait", None
+
+
+def samples_sent(text):
+    """BEP 51 samples sent since the start, or None on a build that doesn't say."""
+    found = re.findall(r"(?m)^lodestar_dht_sample_sent_total (\d+)\r?$", text)
+    return int(found[0]) if len(found) == 1 else None
+
+
 def suppression_reason(text):
     """The one reason label set to 1, or None when it isn't exactly one known reason."""
     found = [m[1] for m in re.finditer(r'(?m)^lodestar_dht_sample_suppression_reason\{reason="([a-z_]+)"\} 1\r?$', text)]
@@ -2193,6 +2216,8 @@ class Collector:
         self.sample = 0
         suppression_seen = False
         self.suppression_end_at = self.baseline_start = baseline_at = end_at = None
+        # A release soak's opening rule (cr0_opening), and what it waits for until then.
+        self.opened_by = self.waiting_for = self.window_rule = None
         bad_health = bad_metrics = bad_bounds = bad_memory = disk_failures = 0
         self.working_set_over_gib = 0
         anon_basis, memory_reason, fallback_noted = MEMORY_STOP_BASIS[self.instance.kind] == "anon", None, False
@@ -2326,8 +2351,13 @@ class Collector:
                                                stamp.timestamp() - values["start_time_seconds"],
                                                (self.gauge or {}).get("safe_restart"))
                     else:
-                        opened = suppression_seen and values["dht_sample_suppression_seconds"] == 0
+                        self.opened_by, self.waiting_for = cr0_opening(
+                            values["dht_sample_suppression_seconds"], reason, samples_sent(text), suppression_seen)
+                        opened = self.opened_by is not None
                     if opened and baseline_at is None:
+                        if not self.spec:
+                            self.window_rule = self.opened_by
+                            self.note(f"the clock opens by rule {self.opened_by}")
                         self.suppression_end_at = iso(stamp)
                         baseline_at = elapsed + a.warmup_minutes * 60
                         end_at = baseline_at + a.baseline_hours * hour_seconds
@@ -2599,6 +2629,7 @@ class Collector:
             "shutdown": self.shutdown, "process_identity": self.instance.identity,
             "ended": iso(self.now()), "suppression_ended": self.suppression_end_at,
             "baseline_started": self.baseline_start, "elapsed_seconds": self.clock() - started,
+            "opened_by": self.window_rule, "waiting_for": None if self.window_rule else self.waiting_for,
             "assessment": "Evidence collected; review required before any acceptance or performance claim.",
         }
         result.update(self.memory_evidence())
