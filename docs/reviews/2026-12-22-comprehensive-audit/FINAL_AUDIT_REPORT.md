@@ -500,3 +500,13 @@ The runner put four of these to the owner at 02:57Z with its recommendations. It
 - **Release assessment:** 1.0 not ready, as expected. The security release can be prepared now.
 - **Remediation:** not implemented by this audit. The plan changes were sent to the build runner on 2026-12-22 as numbered steps; it accepted all but one and had started on them by 03:00Z (section 11).
 - **Changes made by the audit:** none to the application. This folder only.
+
+## 13. Visual audit (added 2026-12-22)
+
+The owner then asked for a full visual audit of every screen, menu and layer, judged against the `ui-design-skills` with Lodestar 1 as inspiration. It is a separate record in this folder:
+
+- `VISUAL_AUDIT.md`: 125 findings (3 blocking, 37 important, 66 polish, 19 notes), 22 opportunities, proposed plan changes and the owner's decisions.
+- `VISUAL_FINDINGS.csv`: the same findings as a list.
+- `visual-scripts/`: the capture scripts.
+
+Its three blocking findings are all on Search (the results list, a clipped row on phones, a clipped row with the "Suspect seeders" badge). They bear on the `G-v1-design` gate, which needs no blocking design findings. They do not change this report's 58-area coverage or its findings F-101 to F-137.
