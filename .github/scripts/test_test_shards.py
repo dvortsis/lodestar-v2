@@ -211,14 +211,14 @@ class Workflow(unittest.TestCase):
 
     def test_matrix_is_literal_and_lists_every_shard(self):
         body = self.job("test")
-        for line in ("os: [ubuntu-latest, windows-latest, macos-latest]",
+        for line in ("os: [ubuntu-latest, windows-latest]",
                      f"shard: [{', '.join(test_shards.SHARDS)}]",
                      "runs-on: ${{ matrix.os }}", "fail-fast: false"):
             self.assertTrue(line in body, line)
 
     def test_exclude_drops_exactly_the_operating_systems_changes_left_out(self):
         body = self.job("test")
-        oses = ["ubuntu-latest", "windows-latest", "macos-latest"]
+        oses = ["ubuntu-latest", "windows-latest"]
         block = re.search(r"\n        exclude:\n((?:          .*\n)+)", body)
         self.assertIsNotNone(block, "no exclude block")
         want = "".join(f"          - os: ${{{{ !contains(fromJSON(needs.changes.outputs.test_os), '{o}') "
@@ -232,7 +232,7 @@ class Workflow(unittest.TestCase):
         picked = set()
         for line in lines:
             picked |= set(re.findall(r'"([a-z]+-latest)"', line))
-        self.assertEqual(picked, {"ubuntu-latest", "windows-latest", "macos-latest"})
+        self.assertEqual(picked, {"ubuntu-latest", "windows-latest"})
 
     def test_windows_runs_cargo_from_pwsh_not_git_bash(self):
         # Git bash makes the user the default owner of new folders, which the
