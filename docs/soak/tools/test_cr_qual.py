@@ -1087,7 +1087,7 @@ class ReportTests(RunBase):
                     self.assertFalse(out.exists())
 
     def test_a_long_number_is_withheld(self):
-        self.assertEqual(verdict.problems({"x": 123456789012}), ["x"])
+        self.assertEqual(verdict.problems({"x": 999988887777}), ["x"])
         self.assertEqual(verdict.problems({"x": float("nan")}), ["x"])
 
     def test_text_planted_in_the_evidence_never_reaches_the_report(self):
