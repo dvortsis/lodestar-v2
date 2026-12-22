@@ -1068,7 +1068,13 @@ impl Serving {
         };
         // Only a head start for the first searches: a start goes on
         // without it.
-        let warmer = spawn_warmer(&shared).ok();
+        let warmer = match spawn_warmer(&shared) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                crate::warm::failed("start", "none", lodestar_log::Error::io(&e));
+                None
+            }
+        };
         Ok(Serving {
             shared,
             background: Mutex::new(Some(background)),
@@ -1210,14 +1216,16 @@ fn spawn_sweeper(shared: &Arc<Shared>, every: Duration) -> Result<JoinHandle<()>
 /// start don't fault them in at random (X-cold-search-503). It ends at
 /// [`WARM_AT_MOST`], when the handle stops, or when a swap retires the
 /// index it's warming (the new one was just written). What it read is
-/// [`Serving::warmed`].
+/// [`Serving::warmed`], logged as `search.index_warmed`.
 fn spawn_warmer(shared: &Arc<Shared>) -> std::io::Result<JoinHandle<()>> {
     let sh = shared.clone();
     std::thread::Builder::new()
         .name("index-warm".into())
         .spawn(move || {
+            let started = Instant::now();
             let index = lock(&sh.current).clone();
             let warmed = index.warm(WARM_AT_MOST, &|| warm_should_stop(&sh, &index));
+            crate::warm::ended(&warmed, started.elapsed());
             *lock(&sh.warmed) = Some(warmed);
         })
 }

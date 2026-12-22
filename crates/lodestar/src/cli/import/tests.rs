@@ -789,6 +789,28 @@ async fn a_store_imported_into_before_serving_is_seeded_fresh_and_served_with_pa
     );
 }
 
+/// An import into a fresh data folder, before any server start, leaves
+/// no core re-judge due: the packs' first seeding, which puts one due,
+/// runs before the store is marked as judged by this build's core, so the
+/// mark moves past what the import stores and the next start doesn't
+/// judge it all again beside the index drain (X-drain-slowdown).
+#[test]
+fn an_import_into_a_fresh_store_owes_no_core_re_judge() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("database.sqlite3");
+    magnetico_db(&src, 3);
+    let config = data(&dir.path().join("data"));
+    block_on(start(&config, &magnetico(&src), None, true, None)).unwrap();
+    let mut store = Store::open(config.db_path(), config.store_config()).unwrap();
+    assert_eq!(store.count().unwrap(), 3);
+    assert_eq!(
+        store
+            .core_rejudge_due(lodestar_filter::CORE_VERSION)
+            .unwrap(),
+        None
+    );
+}
+
 /// The import's always-adult mask (X-source-adult-2): Sukebei's bit only,
 /// matched by its manifest id, with the Adult content-type code the store
 /// marks against; nothing while Sukebei isn't registered.
