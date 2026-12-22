@@ -9,6 +9,7 @@
 2. **VA-002 (blocking):** at 320 and 390 px, a grouped result's facts line is cut to a sliver, and in Compact its title too. No fact is cut (§10.15 and `docs/decisions/2026-12-06-X-dra-results-rows.md`).
 3. **VA-003 (blocking):** the "Suspect seeders" badge wraps and cuts the facts line. One line, no wrap.
 4. **VA-062 (polish, same cause as 1):** Discover and an alert's list.
+5. **VA-006, VA-007, VA-016 and VA-108:** the other findings of the audit's package VP-1 (row separation and hover, version rows, Compact titles). They come after 1 to 4, in a second pull request if the first would pass about 1,500 lines. If a fix changes something §10 or an earlier owner choice settled, ask the runner.
 
 Leave every other finding to its own slice.
 
