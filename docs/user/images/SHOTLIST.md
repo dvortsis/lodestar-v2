@@ -9,7 +9,7 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 2.1 | Unraid Add Container with Repository pinned to `0.5.1` and Data on the pool | Owner | Pending host capture; `unraid-template-illustration.svg` shows the main fields |
 | 2.3 | PUID 99 and PGID 100 in Advanced View | Owner | Pending host capture; `unraid-puid-pgid-illustration.svg` (its source stamp is `lodestar.xml:28-31` since the unused Hot path and Cold path fields were removed) |
 | 2.5 | Container log with setup token redacted | Owner | Pending host capture |
-| 2.5 | v0.5.1 setup: token, Legal Notice, then password | Release UI | Pending release capture; `setup-v051-illustration.svg` replaces the development setup capture |
+| 2.5 | Setup: Legal Notice, token, then password | Release UI | `setup-screen.png` (Figure 2.3) |
 | 3.3 | Settings → Crawler, VPN interface with `wg0` typed in and its note | Mock fixtures | Present (`settings-vpn-interface.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 3.3 | Insights and the status pill showing VPN down, with the reason | Mock fixtures | Present (`insights-vpn-down.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 3.3 | Unraid's WireGuard tunnel page (VPN Manager), with keys and addresses hidden | Owner | Pending host capture, with the Unraid version in the caption |

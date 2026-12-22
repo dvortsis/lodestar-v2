@@ -309,7 +309,7 @@ Use `ghcr.io/dvortsis/lodestar-v2:0.6.0` in the `image:` field to update only wh
 
 For an exact image that a moved tag cannot change, use `ghcr.io/dvortsis/lodestar-v2@sha256:2ffce5cb9988b3173a46aeafb2a62e24cf66962da39d3286da0adbbd5d864c17` instead. A digest identifies the image content; a tag can be moved.
 
-### Add a watch folder (optional) 
+### Add a watch folder (optional)
 
 A watch folder is a folder where you drop `.torrent` files. Lodestar checks it every 10 seconds, adds each file the same way as an upload, then moves it into `added/` or `failed/` inside that folder. Past 100,000 kept files, new ones are deleted after import. The variable `LODESTAR_WATCH_DIR` tells Lodestar which folder to watch. It works in Docker Compose and on Unraid.
 
@@ -387,16 +387,14 @@ To create the admin password:
 
 2. Find the line that contains `enter setup token` and copy the word right after it. The line also has a time and a level at its start.
 3. Open `http://<server-ip>:8090` in your browser. Replace `<server-ip>` with your server's address, or use `localhost` on the same machine. With Compose, use the address `docker compose port lodestar 8090` printed in [section 2.4](#24-install-with-docker-compose) step 8.
-4. Enter the token, then select **Continue**.
-5. Read the **Legal Notice**. It says what Lodestar does on your network, what it finds, and what is yours to decide. Scroll the box to read all of it. Select **I have read the Legal Notice**, then **Continue**.
+4. Read the **Legal Notice**. It says what Lodestar does on your network, what it finds, and what is yours to decide. Scroll the box to read all of it. Select **I have read the Legal Notice**, then **Continue**.
+5. Paste the token, then select **Continue**.
 6. Choose a password from your password manager, enter it twice, and select **Create password and sign in**.
-   **Result:** Lodestar signs you in and shows **Setup complete**. It prints no token again.
-7. Select **Go to Search** to start, or **Review settings** to check your settings first.
+   **Result:** Lodestar signs you in and opens **Finish setting up**, a short wizard of optional steps. It prints no token again.
+7. Go through the steps, or skip any of them. You can change everything later in **Settings**.
 
-![Lodestar setup token step before the Legal Notice and password](images/setup-v051-illustration.svg)
-*Figure 2.3: The setup token step comes first. Illustration, not a live screenshot.*
-
-**(Planned)** The next release asks for the Legal Notice first, then the setup token and the password. It then opens **Finish setting up**, a short wizard of optional steps, in place of **Setup complete**.
+![The setup page's second step, Setup token, with the field for the token and Continue below it.](images/setup-screen.png)
+*Figure 2.3: The setup token comes after the Legal Notice.*
 
 The crawler starts only once setup is done. Finish setup promptly all the same, so nobody else on your network can claim the instance. The library fills slowly while the DHT routing table warms up.
 

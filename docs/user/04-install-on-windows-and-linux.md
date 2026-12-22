@@ -169,7 +169,7 @@ If you already uninstalled and want the data gone now, install the same MSI agai
 The portable ZIP installs nothing: no service, no firewall rules, no changes to Windows. Delete the folder to remove it.
 
 1. Verify the ZIP, then extract it into a private folder inside your own user folder, such as **Documents**. Use a local SSD. Don't use the top of a drive, a shared drive, or a synced folder such as OneDrive.
-2. Open **Start Lodestar.cmd**. A console window opens and then your browser opens `http://localhost:8090/`. It opens `http://127.0.0.1:8090/`. If Windows asks about the firewall, tick **Private networks** only and clear **Public networks**.
+2. Open **Start Lodestar.cmd**. A console window opens and then your browser opens `http://127.0.0.1:8090/`. If Windows asks about the firewall, tick **Private networks** only and clear **Public networks**.
 3. Copy the setup token from the console and complete setup in the browser.
    **Result:** Lodestar keeps its database and settings in the `data` folder beside `lodestar.exe`.
 4. To stop, press **Ctrl+C** in the console and wait for shutdown to finish. Windows may ask "Terminate batch job (Y/N)?"; answer **N**. The window then prints "Lodestar stopped." and waits for a key; press any key to close it.

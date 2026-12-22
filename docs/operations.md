@@ -334,7 +334,7 @@ the `hot/` folder is a subfolder of it, not a separate place.
   Lodestar can also install updates itself. That is off until you turn it on in
   the app's update settings, and **Fixes only** is the recommended choice. A
   self-installed update that fails its health check rolls back on its own.
-  **Windows** : Lodestar checks and tells you. It installs only when you press
+  **Windows:** Lodestar checks and tells you. It installs only when you press
   **Install now** (MSI or portable); updates that install by themselves, and the
   app's **Roll back** button, are **(planned)**. A failed update (MSI or portable) rolls
   back by itself. v0.5.1 on Windows has no update engine: install the new MSI or ZIP by hand. Docker and Unraid don't self-install: you pull the new image
@@ -370,7 +370,7 @@ the `hot/` folder is a subfolder of it, not a separate place.
   The search index isn't copied: Lodestar rebuilds it from the store.
   Backups in `backups/` follow the hourly snapshot purge, and each is deleted
   90 days after it's made; a `--to` copy is yours to keep or delete.
-- **Update checks** are off until you turn them on (see above). When on, Lodestar checks the project's signed release page every 6 hours, and when you ask (on Windows, ). Lodestar sends no telemetry.
+- **Update checks** are off until you turn them on (see above). When on, Lodestar checks the project's signed release page every 6 hours, and when you ask, on Windows. Lodestar sends no telemetry.
 
 ### Importing from Magnetico or Bitmagnet
 
@@ -503,7 +503,7 @@ If you can't run magneticod again, write the changes in on a copy with the `sqli
 **Check health.** `lodestar healthcheck` exits 0 when the local instance
 answers `/healthz`, and 1 with the reason otherwise:
 - `stopped: dht`: a source that should be running isn't.
-- `store_writes_failing` : saving to the database has
+- `store_writes_failing`: saving to the database has
   kept failing for a minute, most often because the disk is full. See below.
 
 Several reasons share one line, separated by `; `. While any holds, Docker
@@ -757,7 +757,7 @@ Some trackers inflate their counts. Lodestar checks swarms against each other:
 | `worker` | Runs this install as a worker for a main Lodestar: `--join <https://host:port>` with `--token-file <file>` (or `-` for stdin) joins once; afterwards it runs from the saved credentials. `--rotate-key` re-seals them under a new key. | Give the worker a data folder of its own. The token is never taken from the command line, because other users can see command lines. |
 | `settings …` | Reads and changes the settings saved in the app, with the server stopped. See below. | Use it to recover; change everyday settings in the app. |
 
-### Settings from the command line 
+### Settings from the command line
 
 Use these when the app can't be reached. They check each value exactly as the app does.
 
@@ -777,6 +777,6 @@ A `LODESTAR_*` variable always wins over a saved value, so `set` and `reset` ref
 
 `set` and `reset` also refuse while an update rollback is in progress. After changing `network.http_bind`, a web-address change still waiting to be confirmed is cleared, because you are at the machine and have confirmed the address by running the command.
 
-### The Windows update helper 
+### The Windows update helper
 
 `lodestar update-helper` belongs to the MSI. Windows runs it, as SYSTEM, from a scheduled task called **Lodestar update helper**, which the installer adds and the uninstaller removes. You never run it yourself. When you press **Install now**, the helper installs the update; if it fails its health check, the helper puts the old version back by itself. To go back by hand, reinstall the previous MSI.
