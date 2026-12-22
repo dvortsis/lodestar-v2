@@ -221,7 +221,8 @@ class Workflow(unittest.TestCase):
         oses = ["ubuntu-latest", "windows-latest"]
         block = re.search(r"\n        exclude:\n((?:          .*\n)+)", body)
         self.assertIsNotNone(block, "no exclude block")
-        want = "".join(f"          - os: ${{{{ !contains(fromJSON(needs.changes.outputs.test_os), '{o}') "
+        want = "".join(f"          - os: ${{{{ !contains(fromJSON(needs.changes.outputs.test_os "
+                       f"|| '[\"ubuntu-latest\", \"windows-latest\"]'), '{o}') "
                        f"&& '{o}' || 'none' }}}}\n" for o in oses)
         self.assertEqual(block.group(1), want)
 

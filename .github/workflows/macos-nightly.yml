@@ -59,7 +59,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 'lib' }}
       # The same script as ci.yml's test job (test_macos_nightly.py holds the
       # copies to it).
+      # Its own limit, under the job's: a step that times out fails, while a job
+      # that does ends `cancelled`, and could take the whole run with it.
       - name: cargo test --workspace (${{ matrix.shard }})
+        timeout-minutes: 70
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
@@ -157,7 +160,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 'lib' }}
       # The same script as ci.yml's test job (test_macos_nightly.py holds the
       # copies to it).
+      # Its own limit, under the job's: a step that times out fails, while a job
+      # that does ends `cancelled`, and could take the whole run with it.
       - name: cargo test --workspace (${{ matrix.shard }})
+        timeout-minutes: 70
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}

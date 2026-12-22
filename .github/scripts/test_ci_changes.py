@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -113,7 +114,7 @@ class CompanionFiles(unittest.TestCase):
         for f in ["packaging/companions/gluetun-post-rules.txt", "packaging/companions/compose/gluetun.yml",
                   "packaging/companions/unraid/gluetun/my-gluetun.xml"]:
             self.assertTrue(ci_changes.RUST_ALSO.match(f), f)
-        for f in ["packaging/docker/Dockerfile", "packaging/companions-x/a", "packaging/companions/README.md",
+        for f in ["packaging/companions-x/a", "packaging/companions/README.md",
                   "packaging/companions/gluetun-post-rules.txt.bak"]:
             self.assertFalse(ci_changes.RUST_ALSO.match(f), f)
 
@@ -311,6 +312,12 @@ class ConcurrencyCheckRunsOnEveryPullRequest(unittest.TestCase):
         following = block[steps[0] + 1] if steps[0] + 1 < len(block) else ""
         self.assertFalse(following.startswith("        "), following)  # no step-level `if:` or `env:` under it
         self.assertFalse([line for line in block if re.match(r"    if:", line)])
+
+    def test_the_macos_nightlys_tests_run_on_every_pull_request_too(self):
+        text, line = self.ci_text(), "      - run: python3 -I .github/scripts/test_macos_nightly.py"
+        self.assertEqual(text.splitlines().count(line), 1)
+        block = self.job_block(text, "changes")
+        self.assertFalse(block[block.index(line) + 1].startswith("        "))
 
     def test_the_rust_gated_lint_job_no_longer_carries_it(self):
         self.assertFalse([line for line in self.job_block(self.ci_text(), "lint") if "test_workflow_concurrency" in line])
@@ -524,6 +531,119 @@ class WindowsSmoke(unittest.TestCase):
             self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"}, event=event)["windows_smoke"], "true", event)
 
 
+class TestSystems(unittest.TestCase):
+    """`test_os`: a system dropped from it takes its tests out of CI, and an empty list skips them all."""
+
+    BOTH = '["ubuntu-latest", "windows-latest"]'
+
+    def test_every_run_with_rust_tests_names_linux_and_windows(self):
+        for event in ("push", "schedule", "workflow_dispatch"):
+            self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"}, event=event)["test_os"], self.BOTH, event)
+        self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"}, labels='["full-ci"]')["test_os"], self.BOTH)
+        for f in ("crates/store/src/x.rs", "Cargo.lock", ".github/workflows/ci.yml", "docs/metrics.md"):
+            self.assertEqual(EndToEnd.run_pr(self, {f: "x"})["test_os"], self.BOTH, f)
+
+    def test_a_pull_request_without_rust_names_none(self):
+        self.assertEqual(EndToEnd.run_pr(self, {"docs/x.md": "x"})["test_os"], "[]")
+
+
+class DiffListsOldPaths(unittest.TestCase):
+    def test_a_file_moved_out_of_a_crate_lists_its_old_path_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=tmp, check=True,  # noqa: E731
+                                            capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            (Path(tmp) / "crates/a").mkdir(parents=True)
+            (Path(tmp) / "docs").mkdir()
+            (Path(tmp) / "crates/a/data.txt").write_text("a line\n" * 50)
+            git("add", "."), git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            git("mv", "crates/a/data.txt", "docs/data.txt"), git("commit", "-q", "-m", "move")
+            with unittest.mock.patch.object(ci_changes, "ROOT", Path(tmp)):
+                self.assertEqual(ci_changes.diff(base, git("rev-parse", "HEAD")), ["crates/a/data.txt", "docs/data.txt"])
+
+
+class OutsideReaders(unittest.TestCase):
+    def test_line_endings_and_lint_settings_select_the_rust_jobs(self):
+        for f in (".gitattributes", "docs/x/.gitattributes", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml"):
+            self.assertEqual(ci_changes.select([f])["rust"], "true", f)
+        for f in ("docs/gitattributes", ".gitattributes.md", "docs/clippy.toml"):
+            self.assertEqual(ci_changes.select([f])["rust"], "false", f)
+
+    """A file outside the crates that Rust names by its path must run the Rust jobs."""
+
+    def test_every_file_rust_code_names_selects_the_rust_jobs(self):
+        named = re.compile(r'"(?:\.\./)*((?:\.github|packaging|docs|web|brand|infra|tools|runner)/[\w./ @-]+)"')
+        root, seen, missed = ci_changes.ROOT, set(), {}
+        for path in (p for top in ("crates", "bench", "fuzz") for p in (root / top).rglob("*.rs") if "target" not in p.parts):
+            for name in named.findall(path.read_text(encoding="utf-8", errors="replace")):
+                if (root / name).is_file() and not name.startswith("docs/user/"):  # UserGuideReaders
+                    seen.add(name)
+                    if ci_changes.select([name])["rust"] != "true":
+                        missed.setdefault(name, set()).add(path.relative_to(root).as_posix())
+        self.assertIn("docs/metrics.md", seen)
+        self.assertEqual(missed, {}, "add these to RUST_ALSO in ci_changes.py")
+
+
+class HeavyOnMain(unittest.TestCase):
+    """`ci_changes.py heavy`: main skips the heavy jobs only if no file changed since its
+    newest tested commit selects one (X-ci-trim)."""
+
+    def heavy(self, files, **kw):
+        return EndToEnd.run_pr(self, files, event="heavy", **kw)["heavy"]
+
+    def test_a_push_that_touches_nothing_they_test_skips_them(self):
+        for f in ("docs/x.md", "web/src/app.css", "runner/slices.yaml", "docs/user/x.md", ".github/workflows/web.yml"):
+            with self.subTest(f):
+                self.assertEqual(self.heavy({f: "x"}), "false")
+
+    def test_any_file_that_selects_a_heavy_job_on_a_pull_request_runs_them_all(self):
+        for f in ("crates/store/src/x.rs", "Cargo.lock", ".github/workflows/ci.yml",
+                  ".github/scripts/ci_changes.py", ".github/scripts/test_shards.py", "docs/metrics.md",
+                  "docs/soak/tools/x.py", "web/src/lib/api/openapi.json"):
+            with self.subTest(f):
+                self.assertEqual(self.heavy({f: "x", "docs/x.md": "x"}), "true")
+
+        # Outside a crate, these are only in the real tree.
+        for f in ("bench/x", "fuzz/x"):
+            self.assertEqual(ci_changes.select([f])["rust"], "true")
+
+    def test_each_output_that_selects_a_heavy_job_is_enough_alone(self):
+        for key in ci_changes.HEAVY_OUTPUTS:
+            only = {k: str(k == key).lower() for k in ci_changes.HEAVY_OUTPUTS}
+            printed = []
+            with (unittest.mock.patch.object(ci_changes, "push_changes", return_value=[]),
+                  unittest.mock.patch.object(ci_changes, "select", return_value=only),
+                  unittest.mock.patch.object(ci_changes, "emit", printed.append),
+                  unittest.mock.patch.object(sys, "argv", ["ci_changes.py", "heavy", "a", "b"])):
+                ci_changes.main()
+            self.assertEqual(printed[0]["heavy"], "true", key)
+
+    def test_a_push_it_cant_tell_runs_them(self):
+        # The last: the lookup found no commit.
+        for base in ("0" * 40, "1" * 40, "-x", ""):
+            self.assertEqual(self.heavy({"docs/x.md": "x"}, base=base), "true", base)
+
+    def test_a_base_outside_the_heads_history_runs_them(self):
+        git = lambda *a: subprocess.run(["git", *a], cwd=ci_changes.ROOT, capture_output=True, text=True).stdout.strip()  # noqa: E731
+        head = git("rev-parse", "HEAD")
+        other = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", f"{head}^{{tree}}", "-p", head, "-m", "x"],
+                               cwd=ci_changes.ROOT, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(ci_changes.push_changes(head, head), [])
+        # A commit after the head, as after main is set back: a plain diff would be empty.
+        self.assertIsNone(ci_changes.push_changes(other, head))
+        self.assertEqual(ci_changes.push_changes(head, ""), None)
+
+    def test_no_event_prints_it_with_the_rest(self):
+        for event in ("push", "schedule", "workflow_dispatch", "pull_request"):
+            self.assertNotIn("heavy", EndToEnd.run_pr(self, {"docs/x.md": "x"}, event=event), event)
+
+    def test_the_drift_jobs_still_run(self):
+        kv = EndToEnd.run_pr(self, {"docs/x.md": "x"}, event="push")
+        for key in ("rust", "bench", "infra", "advisories", "companion_pins", "update_manifest", "unraid", "soak_tools"):
+            self.assertEqual(kv[key], "true", key)
+
+
 class FuzzShards(unittest.TestCase):
     """The fuzz job's matrix (X-ci-fuzz-pack): at most FUZZ_SHARDS jobs, every target in exactly one."""
 
@@ -596,7 +716,7 @@ class FuzzJob(unittest.TestCase):
         body = self.job("fuzz")
         for line in ("    name: fuzz (shard ${{ matrix.shard }})\n",
                      # fuzz-nightly.yml is the scheduled run (TEST-04).
-                     "    if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule'\n",
+                     "    if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule' && github.event_name != 'push'\n",
                      "    timeout-minutes: 60\n",
                      "      fail-fast: false\n",
                      "        include: ${{ fromJSON(needs.changes.outputs.fuzz_shards) }}\n",
@@ -604,6 +724,25 @@ class FuzzJob(unittest.TestCase):
                      "      - run: car" + "go +nightly fuzz build --target x86_64-unknown-linux-gnu\n",
                      "      - run: fuzz/run-shard.sh --check\n"):
             self.assertIn(line, body)
+
+    def test_the_nightly_saves_the_build_cache_pull_requests_start_from(self):
+        # rust-cache's key covers all of these: one that differs brings back cold builds.
+        nightly = (ci_changes.ROOT / ".github/workflows/fuzz-nightly.yml").read_text()
+        for text in (self.text, nightly):
+            body = self.job("fuzz", text)
+            cache = re.search(r"      - uses: Swatinem/rust-cache@.*\n((?:        .*\n)+)", body).group(1)
+            inputs = [line.strip() for line in cache.splitlines() if not line.strip().startswith("#")]
+            self.assertEqual(inputs, ["with:", "workspaces: fuzz", "shared-key: fuzz"])
+            self.assertNotRegex(body, r"(?m)^    env:")
+            self.assertIn("    runs-on: ubuntu-latest\n", body)
+        for line in (r"      - uses: dtolnay/rust-toolchain@.*", r"      - uses: Swatinem/rust-cache@.*", r"      - run: .* fuzz build .*"):
+            found = re.findall(line, self.job("fuzz"))
+            self.assertEqual(len(found), 1, line)
+            self.assertEqual(found, re.findall(line, self.job("fuzz", nightly)))
+        # The workflow-level variables, whatever they are.
+        shared = [re.search(r"^env:\n((?:  \S.*\n)+)", text, re.M).group(1) for text in (self.text, nightly)]
+        self.assertEqual(shared[0], shared[1])
+        self.assertIn('  schedule:\n    - cron: "17 4 * * *"\n', nightly)
 
     def test_the_run_step_calls_the_script_with_sixty_seconds(self):
         body = self.job("fuzz")
