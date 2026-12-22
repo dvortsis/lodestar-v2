@@ -35,6 +35,7 @@ Run it as root inside new network and mount namespaces (README R3b step 4):
       --pg-socket SOCKDIR --pg-password-file PWFILE
 """
 import argparse
+import http.client
 import json
 import os
 import random
@@ -104,7 +105,7 @@ PRELUDE_MAX_ERRORS = 0.10
 CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # The driver's own labels the scrub must not take for a query token (an API
 # error's code joins them as it is read, `error_label`).
-pilot.ENUMS.update({"other", "prelude"})
+pilot.ENUMS.update({"other", "prelude", "no_answer"})
 
 
 # ------------------------------------------------------------------- /proc
@@ -274,53 +275,72 @@ def set_nice(n):
 
 
 def error_label(e):
-    """The server's error code from an HTTP error: the JSON `error.code`
-    (or a string `error`), or an `error=` value in a body that isn't JSON.
-    None if the body names none; "other" if what it names isn't an
-    identifier. The message is never returned."""
+    """The server's error code from an HTTP error. Only Lodestar's own shape
+    (`{"error": {"code": ..., "message": ...}}`) gives a code; anything else
+    that names an error (a string `error`, an `error=` value, a code that
+    isn't an identifier) is "other", since it could hold a query or a name.
+    None if the body names no error. The message is never returned."""
     try:
         body = e.read().decode("utf-8", "replace")
     except Exception:
         return None
-    api = True
     try:
         v = json.loads(body)
     except ValueError:
-        api = False
-        m = re.search(r"(?:^|[?&;\s])error=([^&;\s]*)", body)
-        if not m:
-            return None
-        v = {"error": m.group(1)}
-    v = v.get("error") if isinstance(v, dict) else None
-    if isinstance(v, dict):
-        v = v.get("code")
-    if v is None:
+        return "other" if re.search(r"(?:^|[?&;\s])error=", body) else None
+    if not isinstance(v, dict) or v.get("error") is None:
         return None
-    if not (isinstance(v, str) and CODE.fullmatch(v)):
+    v = v["error"]
+    if not (isinstance(v, dict) and isinstance(v.get("message"), str)):
         return "other"
-    if api:
-        # One of the API's fixed codes ("internal", say), which is also a
-        # word a stored name may hold: the scrub must leave it.
-        pilot.ENUMS.add(v)
-    return v
+    code = v.get("code")
+    if not (isinstance(code, str) and CODE.fullmatch(code)):
+        return "other"
+    # One of the API's fixed codes ("internal", say), which is also a word a
+    # stored name may hold: the scrub must leave it.
+    pilot.ENUMS.add(code)
+    return code
+
+
+def check_server(ls):
+    """A server that has exited (or that the disk watch stopped) ends the run."""
+    proc = getattr(ls, "proc", None)
+    poll = getattr(proc, "poll", None)
+    if poll is not None and poll() is not None:
+        raise Stop("STOP: the server exited during a prelude")
 
 
 def prelude(ls, qs):
     """Runs the mix's first PRELUDE_N queries. An HTTP error is recorded by
-    status, code and the query's index in the mix (never its text), and the
-    next query runs. Counts `by_code` use the code, or `http_<status>` when
-    the answer named none. `failed` when more than PRELUDE_MAX_ERRORS of
-    the queries errored. A server that has gone (no HTTP answer) still
-    raises."""
-    errors, by_code, ran = [], {}, qs[:PRELUDE_N]
-    for i, (_, q) in enumerate(ran):
-        try:
-            ls.search(q)
-        except urllib.error.HTTPError as e:
-            code = error_label(e)
-            errors.append({"index": i, "status": e.code, "code": code})
-            key = code or "http_%d" % e.code
+    status, code and the query's index in the mix (never its text), and so
+    is no answer (a timeout or reset) from a server still running
+    (`no_answer`); the next query runs. Counts `by_code` use the code, or
+    `http_<status>` when the answer named none. `failed` when more than
+    PRELUDE_MAX_ERRORS of the queries errored. A 401 or 403 (the login is
+    broken) or a server that has exited is a stop; whatever stops the
+    prelude, what it had recorded is put in the report first
+    (`prelude_at_stop`)."""
+    errors, by_code, ran, i = [], {}, qs[:PRELUDE_N], 0
+    try:
+        for i, (_, q) in enumerate(ran):
+            pilot.check_deadline("prelude")
+            try:
+                ls.search(q)
+                continue
+            except urllib.error.HTTPError as e:
+                status, code = e.code, error_label(e)
+            except (OSError, http.client.HTTPException):
+                check_server(ls)
+                status, code = None, "no_answer"
+            errors.append({"index": i, "status": status, "code": code})
+            key = code or "http_%d" % status
             by_code[key] = by_code.get(key, 0) + 1
+            if status in (401, 403):
+                raise Stop("STOP: the prelude got HTTP %d: the login is broken" % status)
+    except BaseException:
+        pilot.PARTIAL["prelude_at_stop"] = {"queries": len(ran), "index": i,
+                                            "errors": errors, "by_code": by_code}
+        raise
     return {"queries": len(ran), "errors": errors, "by_code": by_code,
             "failed": len(errors) > PRELUDE_MAX_ERRORS * len(ran)}
 
@@ -478,7 +498,9 @@ def classify(cold, warm):
 def run_phases(ls, qs, R, load_secs, interval):
     """PLAN's phases in order, each (but the warm-up) on a restarted server
     after its quiet check; results into R. A phase whose prelude failed is
-    recorded as `failed` and not measured; the run goes on.
+    recorded as `failed` and not measured; the run goes on, and R's
+    `result` is "failed" (`failed_phases` names them), so the driver exits
+    non-zero once the report is written (`exit_if_failed`).
     The classification is settled
     before the nice variant, which runs only if NICE_NEEDS_S of the run are
     left. Returns the (block, name) of each measured phase run."""
@@ -502,6 +524,8 @@ def run_phases(ls, qs, R, load_secs, interval):
             # Not measured: the rule reads its rows as unsettled.
             R.setdefault(block, {})[name] = {"failed": "prelude", "prelude": pre,
                                              "restart": re_}
+            R["result"] = "failed"  # the run goes on, and ends non-zero
+            R.setdefault("failed_phases", []).append("%s %s" % (block, name))
             continue
         q = quiet_wait(server)
         res = phase(ls, server, qs, load_secs, interval, nice, **kw)
@@ -627,13 +651,22 @@ def main(argv=None):
     return R
 
 
+def exit_if_failed(R):
+    """After the report is written: a run with a failed phase exits non-zero."""
+    if R.get("result") == "failed":
+        raise SystemExit("FAILED: a phase's prelude failed (failed_phases in the report)")
+
+
 def run(argv=None, out=None):
     try:
-        pilot.finish(main(argv), pilot.SECRETS, out)
+        R = main(argv)
+        pilot.finish(R, pilot.SECRETS, out)
     except BaseException as e:
         pilot.PARTIAL["stopped"] = str(e) if isinstance(e, SystemExit) else type(e).__name__
         pilot.finish(pilot.PARTIAL, pilot.SECRETS, out)
         raise
+    else:
+        exit_if_failed(R)
     finally:
         pilot.cleanup()
 

@@ -3,6 +3,7 @@ readers, a phase's cost, the sampler, the quiet check, the restarts, the
 nice variant, the warm-up pass, the limits, main()'s sequence and the
 decision rule.
 Run from this folder: python3 -m unittest test_diag10m"""
+import http.client
 import io
 import json
 import os
@@ -289,14 +290,20 @@ class Prelude(unittest.TestCase):
         self.assertTrue(r["failed"])
         self.assertEqual(r["by_code"], {"search_busy": 6})
 
-    def test_the_code_is_an_identifier_or_nothing(self):
-        for body, code in (({"error": "rate_limited"}, "rate_limited"),
-                           (b"error=busy&q=x", "busy"),
-                           ({"error": {"code": "two words"}}, "other"),
-                           (b"error=Some.Name", "other"),
+    def test_only_lodestars_own_error_shape_gives_a_code(self):
+        own = {"error": {"code": "rate_limited", "message": "m"}}
+        for body, code in ((own, "rate_limited"),
+                           ({"error": "matrix"}, "other"),
+                           (b"error=ubuntu&q=x", "other"),
+                           ({"error": {"code": "matrix"}}, "other"),
+                           ({"error": {"code": "two words", "message": "m"}}, "other"),
                            (b"<html>unavailable</html>", None),
                            ([1], None), ({}, None)):
             self.assertEqual(diag10m.error_label(http_error(503, body)), code, body)
+        for body in (b"error=ubuntu", {"error": "matrix"}):
+            r = diag10m.prelude(Failing([0], body=body), QS)
+            self.assertEqual((r["by_code"], r["errors"][0]["code"]), ({"other": 1}, "other"))
+            self.assertEqual(pilot.scrub(r, {"ubuntu", "matrix"}), (r, 0))
         r = diag10m.prelude(Failing([0], status=502, body=b"gateway"), QS)
         self.assertEqual(r["by_code"], {"http_502": 1})
 
@@ -311,12 +318,72 @@ class Prelude(unittest.TestCase):
         self.assertEqual(err, {"status": 503, "code": "search_busy"})
         self.assertGreaterEqual(ms, 0)
 
-    def test_a_server_that_gives_no_answer_still_stops_the_run(self):
-        class Gone(Failing):
+    def silent(self, exc, exited):
+        class Silent(Failing):
             def search(self, q):
-                raise urllib.error.URLError("refused")
-        with self.assertRaises(urllib.error.URLError):
-            diag10m.prelude(Gone([]), QS)
+                if q == "q3":
+                    raise exc
+        ls = Silent([])
+        ls.proc = type("P", (), {"pid": 7, "poll": lambda self: exited})()
+        return ls
+
+    def test_no_answer_from_a_running_server_is_recorded_and_the_run_goes_on(self):
+        for exc in (TimeoutError(), ConnectionResetError(), urllib.error.URLError("reset"),
+                    http.client.IncompleteRead(b"")):
+            r = diag10m.prelude(self.silent(exc, None), QS)
+            self.assertEqual(r["errors"], [{"index": 3, "status": None, "code": "no_answer"}])
+
+    def test_a_server_that_has_exited_is_a_stop(self):
+        with self.assertRaisesRegex(pilot.Stop, "server exited during a prelude"):
+            diag10m.prelude(self.silent(ConnectionResetError(), 1), QS)
+
+    def test_a_401_or_403_stops_at_once_and_keeps_what_was_recorded(self):
+        for status in (401, 403):
+            pilot.PARTIAL.clear()
+            self.addCleanup(pilot.PARTIAL.clear)
+            ls = Failing(range(80), status=status,
+                         body={"error": {"code": "unauthorized", "message": "m"}})
+            with self.assertRaisesRegex(pilot.Stop, "HTTP %d: the login is broken" % status):
+                diag10m.prelude(ls, QS)
+            self.assertEqual(ls.ran, ["q0"])
+            self.assertEqual(pilot.PARTIAL["prelude_at_stop"]["errors"],
+                             [{"index": 0, "status": status, "code": "unauthorized"}])
+
+    def run_driver(self, ls):
+        """run() over a main() that is just the cold phases against `ls`;
+        returns the written report and what it raised."""
+        plan = [p for p in diag10m.PLAN if p[0] == "cold_phases"]
+        out = io.StringIO()
+
+        def main(argv):
+            pilot.PARTIAL.clear()
+            diag10m.run_phases(ls, QS, pilot.PARTIAL, load_secs=20, interval=1.0)
+            return pilot.PARTIAL
+        self.addCleanup(pilot.PARTIAL.clear)
+        with mock.patch.object(diag10m, "PLAN", plan), \
+                mock.patch.object(diag10m, "main", main), \
+                mock.patch.object(diag10m.smoke, "drop_caches", lambda: True), \
+                mock.patch.object(diag10m.pilot10m, "child_of", lambda pid: 9), \
+                mock.patch.object(pilot, "cleanup", lambda: None):
+            with self.assertRaises(SystemExit) as caught:
+                diag10m.run([], out)
+        return json.loads(out.getvalue()), caught.exception
+
+    def test_a_401_on_every_search_stops_the_run_non_zero(self):
+        ls = Failing(range(80), status=401)
+        report, e = self.run_driver(ls)
+        self.assertIn("login is broken", report["stopped"])
+        self.assertIn("login is broken", str(e))
+        self.assertEqual(len(report["prelude_at_stop"]["errors"]), 1)
+
+    def test_every_prelude_failing_writes_the_report_and_exits_non_zero(self):
+        report, e = self.run_driver(Failing(range(80)))
+        self.assertEqual(report["result"], "failed")
+        self.assertEqual(report["failed_phases"], ["cold_phases load_1client", "cold_phases load",
+                                                   "cold_phases load_insights_1s"])
+        self.assertEqual(set(report["classification"]), set(diag10m.LINES_MS))
+        self.assertNotIn("stopped", report)
+        self.assertTrue(str(e).startswith("FAILED"))
 
     def test_a_failed_prelude_is_in_the_phases_result_and_the_next_phase_runs(self):
         measured = []

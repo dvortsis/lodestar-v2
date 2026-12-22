@@ -710,7 +710,7 @@ Under r61, a row over its line that is bound by disk speed goes to the runner as
 
   Cold phases drop the page cache before the restart; warm ones don't.
 - **A refused cold-start search** is recorded (`cold.first_file_search_error`, `second_same_error`: status and code), and the run goes on.
-- **Then the prelude:** login and the mix's first 50 queries, as R3 had. An HTTP error there doesn't end the run: it's recorded and the next query runs. The phase's `prelude` holds `queries`, `errors` (each with `index`, the query's place in the mix, `status` and `code`, the server's error code or null; never the query), `by_code` (counts by code, or `http_<status>` when there's none) and `failed`. With more than 10 % of the queries in error, `failed` is true, the phase isn't measured (its entry holds only `failed: "prelude"`, `prelude` and `restart`), its rows read "unsettled", and the run goes on. A server that gives no answer at all still stops the run.
+- **Then the prelude:** login and the mix's first 50 queries, as R3 had. An HTTP error there doesn't end the run: it's recorded and the next query runs. The phase's `prelude` holds `queries`, `errors` (each with `index`, the query's place in the mix, `status` and `code`; never the query). `code` is the server's `error.code` from its own error shape, `other` for any other error body, `no_answer` for a timeout or reset from a server still running (`status` null), or null, `by_code` (counts by code, or `http_<status>` when there's none) and `failed`. With more than 10 % of the queries in error, `failed` is true, the phase isn't measured (its entry holds only `failed: "prelude"`, `prelude` and `restart`), its rows read "unsettled", and the run goes on. After every phase has run and the report is written, such a run has `result` `"failed"` and `failed_phases`, and **exits non-zero**. A 401 or 403 (a broken login) or a server that has exited stops the run at once; `prelude_at_stop` holds what was recorded.
 - **Then a quiet check:** the server's own CPU over 5 s windows, until it's under 0.05 cores, waiting up to 10 minutes. That catches index merges left after the drain, and a restart's own clean-up. A phase that wasn't quiet in time is recorded as such and still runs, but the rule gives its rows "unsettled".
 
 **What each phase samples,** from `/proc` only, every second (`--interval`, never under 1 s; runner):
@@ -815,6 +815,7 @@ The defaults are R3's (`--limit 10000000`, `--pause-at 4000000`, `--load-secs 20
 - no `stopped` key, and `withheld` 0;
 - `import.read` 10,000,000, and `drain.stored` equal to `drain.searchable`;
 - each measured phase with `quiet.quiet` true, and `prelude.errors` empty (anything there is a finding);
+- **no phase has `failed`,** and there's no `result` or `failed_phases` key;
 - a `classification` with a verdict for each of `keyword_1`, `keyword_4` and `file_4`.
 
 **Step 5.** R3's checker again, into `$R/check-after.json`, and the comparison.
@@ -829,6 +830,7 @@ Started / paused / resumed (UTC):     …Z / …Z / …Z
 Run (UTC):                            …Z to …Z
 Sheet commit / binary:                <40 hex> / reused c0e13a60 | rebuilt <sha> (no: <check>)
 Checker before / after:               pass / pass; torrents <n> / <n>; samples same|CHANGED
+Prelude errors, by code:              <none|phase: code n>; phases failed: <none|the names>
 Run:                                  exit <n>; withheld <n>; stopped: <none|the stopped line>
   read / write / drain:               <n> / <s> / <s>
   classification:                     keyword_1 <disk|cpu|unsettled>; keyword_4 <…>; file_4 <…>

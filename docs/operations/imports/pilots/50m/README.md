@@ -641,6 +641,7 @@ Every field SB-6 tracks has a producer at this commit (`crates/search/src/popula
   - new plus merged plus quarantined, filtered, candidates and invalid equal to read, in each leg;
   - each leg's `drain.stored` equal to its `drain.searchable`;
   - each `drain.samples.errors` 0 or near it, and each measured phase's `prelude.errors` empty (anything else is a finding);
+  - no phase has `failed`, and there's no `result` or `failed_phases` key (a run with a failed phase finishes and then exits non-zero);
   - `legs.B.drain.stored` about 46.85M, less what the filters held back (R3 held back about 0.1 %);
   - `rss_idle.at_s` of at least 600;
   - `fields.unpopulated` and `fields.unavailable` empty;

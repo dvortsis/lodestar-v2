@@ -827,19 +827,21 @@ class DrainSampler(rebuild10m.Progress):
         self.drain_name, self.path, self.proc, self.samples = name, path, proc, 0
 
     def sample(self):
-        row = {"drain": self.drain_name,
-               "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-               "t_s": round(now() - self.t0, 1), "cpu_s": None}
-        try:
-            row["cpu_s"] = round(tree_cpu_s(self.ls.proc.pid, self.proc), 2)
-        except (OSError, ValueError, IndexError, AttributeError):
-            self.errors += 1
+        row = {"drain": self.drain_name, "cpu_s": None}
         try:
             super().sample()
             row.update(self.series[-1])
             del self.series[:-1]  # only the last is needed, for the rate
         except Exception:
             self.errors += 1
+        # CPU and the time are read together, after the stats answer: a slow
+        # one would otherwise set them up to PROGRESS_TIMEOUT apart.
+        try:
+            row["cpu_s"] = round(tree_cpu_s(self.ls.proc.pid, self.proc), 2)
+        except (OSError, ValueError, IndexError, AttributeError):
+            self.errors += 1
+        row["t_s"] = round(now() - self.t0, 1)
+        row["utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with open(self.path, "a") as f:
             f.write(json.dumps(row, sort_keys=True) + "\n")
         self.samples += 1
@@ -1162,6 +1164,8 @@ def run(argv=None, out=None):
         pilot.PARTIAL["free_low"] = free_low()
         pilot.finish(gib_bigs(pilot.PARTIAL), pilot.SECRETS, out)
         raise
+    else:
+        diag10m.exit_if_failed(R)
     finally:
         for w in WATCH:
             w.stop()
