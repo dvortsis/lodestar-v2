@@ -18,6 +18,7 @@ pub mod files;
 mod filter;
 mod handle;
 mod index;
+mod keep_score;
 mod lease;
 mod live;
 pub mod log_events;

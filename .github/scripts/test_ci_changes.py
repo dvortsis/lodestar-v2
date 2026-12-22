@@ -220,13 +220,13 @@ class ChangedFileList(unittest.TestCase):
 
 class UpdateManifest(unittest.TestCase):
     def test_the_builder_release_yml_and_the_verifier_apply(self):
-        for f in [".github/scripts/update_manifest.py", ".github/scripts/test_update_manifest.py",
+        for f in [".github/scripts/update_manifest.py", "docs/releases/v0.6.0.update.json", ".github/scripts/test_update_manifest.py",
                   ".github/workflows/release.yml", "crates/update/src/doc.rs", "crates/update/examples/verify_envelope.rs"]:
             self.assertTrue(ci_changes.UPDATE_MANIFEST.match(f), f)
 
     def test_other_paths_dont(self):
         for f in ["crates/updater/x.rs", "crates/lodestar/src/update/engine.rs", ".github/workflows/freshness.yml",
-                  "docs/decisions/2026-11-08-PK-manifest.md", ".github/scripts/update_manifest.pyc"]:
+                  "docs/decisions/2026-11-08-PK-manifest.md", "docs/releases/v0.6.0.md", ".github/scripts/update_manifest.pyc"]:
             self.assertFalse(ci_changes.UPDATE_MANIFEST.match(f), f)
 
 
