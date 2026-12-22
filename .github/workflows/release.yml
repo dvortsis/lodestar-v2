@@ -13,7 +13,7 @@ name: Release
 #   tag vX.Y.Z       -> Linux tarballs (x86_64, aarch64), Windows MSI and portable
 #                       zip, and checksums, attached to a DRAFT GitHub release
 #   daily/manual run -> the same files as workflow artifacts only
-#   pull request     -> only when packaging, this workflow, the Cargo manifests or
+#   pull request     -> only when packaging, this workflow or a script it runs, the Cargo manifests or
 #                       lockfile or the toolchain change, or the PR has `full-ci`
 # Every package run also writes CycloneDX SBOMs (package-sbom, and the web UI's
 # in package-web), shipped beside the packages. Tags and the nightly attest the
@@ -41,6 +41,8 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/release.yml"
       - ".github/scripts/sbom_version.py"
+      - ".github/scripts/test_sbom_version.py"
+      - ".github/scripts/update_manifest.py"
 
 permissions:
   contents: read
@@ -679,7 +681,7 @@ jobs:
             case ",$LABELS," in *,full-ci,*) run=true ;; esac
             if [ "$run" = false ]; then
               changed=$(git diff --no-renames --name-only "$BASE...$HEAD")
-              if printf '%s\n' "$changed" | grep -Eq '^(packaging/|\.github/workflows/release\.yml$|\.github/scripts/sbom_version\.py$|Cargo\.toml$|Cargo\.lock$|crates/[^/]+/Cargo\.toml$|rust-toolchain\.toml$)'; then
+              if printf '%s\n' "$changed" | grep -Eq '^(packaging/|\.github/workflows/release\.yml$|\.github/scripts/(test_)?sbom_version\.py$|\.github/scripts/update_manifest\.py$|Cargo\.toml$|Cargo\.lock$|crates/[^/]+/Cargo\.toml$|rust-toolchain\.toml$)'; then
                 run=true
               fi
             fi
@@ -727,6 +729,19 @@ jobs:
           # The MSI wants plain MAJOR.MINOR.PATCH.
           msi_version=${version%%-*}
           printf 'version=%s\nmsi_version=%s\ntag=%s\nchannel=%s\n' "$version" "$msi_version" "$tag" "$channel" | tee -a "$GITHUB_OUTPUT"
+
+      # A release's Unraid templates pull that release, not :latest (F-118,
+      # docs/decisions/2026-12-21-X-aud-unraid-pin.md). Every image and
+      # package job needs this job, so an unpinned tag publishes nothing.
+      - name: Unraid templates are pinned to this release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python3 packaging/unraid/validate.py --release "$GITHUB_REF_NAME"
+
+      # The scripts this workflow runs, and that a pull request changing one
+      # runs this workflow.
+      - name: Release script tests
+        if: steps.gate.outputs.run == 'true'
+        run: python3 -I .github/scripts/test_sbom_version.py
 
       # The build date every artifact carries (SOURCE_DATE_EPOCH, read by
       # crates/lodestar/build.rs): the built commit's time, so the same commit
