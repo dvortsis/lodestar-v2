@@ -667,6 +667,7 @@ placement:
   - X-flake-welcome-cls
   - X-welcome-network-step
   - X-ci-shard-followups
+  - X-ci-ok-allowlist
   - X-torrent-fixture-baseline
   - X-flake-timing-1184
   - X-flake-dataset-macos

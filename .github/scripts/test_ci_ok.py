@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""The required checks pass on `success` and `skipped` only (X-ci-ok-allowlist).
+
+ci-ok's logic is inline in ci.yml, so a run always uses its own workflow's copy and
+needs no checkout. This file extracts it and runs it over recorded needs and jobs,
+with a stand-in `gh`. It also covers the two other aggregate checks, web-ok and e2e-ok.
+test_workflow_concurrency.py loads these tests, so ci.yml's changes job runs them on
+every pull request.
+
+Run: python3 -I .github/scripts/test_ci_ok.py
+"""
+
+import json
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+WORKFLOWS = HERE.parent / "workflows"
+FIXTURES = HERE / "fixtures" / "ci_ok"
+MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+# Words a need or a job has ended with, or could: only `success` and `skipped` pass.
+BAD_WORDS = ("failure", "cancelled", "abandoned", "timed_out", "neutral", "action_required",
+             "startup_failure", "stale", "Success", "a_word_nobody_has_seen", "")
+
+
+def job(workflow, name):
+    """A job's text, up to the next job or a comment block above it."""
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
+    return re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S).group(1)
+
+
+def scripts(body):
+    """The job's `run: |` scripts, dedented, in order."""
+    found = re.findall(r"^        run: \|\n((?:          .*\n|\n)+)", body, re.M)
+    return ["\n".join(line[10:] for line in s.splitlines()) + "\n" for s in found]
+
+
+def bash(code, env, path="/usr/bin:/bin"):
+    r = subprocess.run(["bash", "-e", "-c", code], env={"PATH": path, **env}, capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, broken=(), hidden=0, late=0):
+    """Runs ci-ok's jobs check. `jobs` are (name, conclusion, started). `per_page` is how
+    many jobs the stand-in puts on a page; `broken` maps `jobs` or `runs` to what gh
+    prints instead (None: gh fails); `hidden` jobs are counted but never listed; the
+    first `late` listings show every job without a conclusion. Returns (exit code,
+    output, the paths gh was asked for)."""
+    broken = dict(broken)
+    listed = [{"id": i, "name": n, "conclusion": c, "runner_name": "GitHub Actions 7" if s else ""}
+              for i, (n, c, s) in enumerate(jobs)]
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        pages = max(1, -(-len(listed) // per_page))
+        for p in range(1, pages + 2):
+            part = listed[(p - 1) * per_page : p * per_page]
+            answer = {"total_count": len(listed) + hidden, "jobs": part}
+            (tmp / f"jobs-{p}").write_text(json.dumps(answer))
+            unfinished = [{**j, "conclusion": None} for j in part]
+            (tmp / f"late-{p}").write_text(json.dumps({**answer, "jobs": unfinished}))
+        runs = [] if newest is None else [{"run_number": newest}]
+        (tmp / "runs").write_text(json.dumps({"workflow_runs": runs}))
+        for kind, text in broken.items():
+            for f in [tmp / "runs"] if kind == "runs" else tmp.glob("jobs-*"):
+                f.unlink() if text is None else f.write_text(text)
+        gh = tmp / "gh"
+        gh.write_text(
+            "#!/bin/bash\n"
+            f'cd {tmp}; echo "$*" >> calls\n'
+            f'kind=jobs; [ "$(wc -l < calls)" -gt {late} ] || kind=late\n'
+            'case "$2" in */jobs\\?*) cat "$kind-${2##*&page=}" ;; *) cat runs ;; esac\n'
+        )
+        gh.chmod(0o755)
+        env = {
+            "MAIN_PUSH": "true" if main_push else "false",
+            "NEEDS": json.dumps({k: {"result": r, "outputs": {}} for k, r in needs.items()}),
+            "RESULTS": json.dumps(list(needs.values())),
+            "HEAVY": heavy(),
+            "RETRY_SECONDS": "0",
+            "REPO": "o/r",
+            "RUN_ID": "99",
+            "RUN_NUMBER": "10",
+        }
+        rc, out = bash(code, env, f"{tmp}:/usr/bin:/bin")
+        calls = (tmp / "calls").read_text().splitlines() if (tmp / "calls").exists() else []
+        return rc, out, calls
+
+
+def heavy():
+    return re.search(r"^          HEAVY: (.*)$", job("ci.yml", "ci-ok"), re.M).group(1)
+
+
+def fixture(name):
+    data = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+    return data["needs"], [(j["name"], j["conclusion"], j["started"]) for j in data["jobs"]]
+
+
+WIN, MAC = "test (windows-latest, lib)", "test (macos-latest, lib)"
+
+
+class CiOkScriptTest(unittest.TestCase):
+    def setUp(self):
+        self.body = job("ci.yml", "ci-ok")
+        self.allow, self.code = scripts(self.body)
+        # A green run, from a recorded one: every need, and every job by its real name.
+        needs, jobs = fixture("main_push_failed_windows_shard")
+        self.needs = {**needs, "test": "success"}
+        self.jobs = [(n, "success" if c in ("failure", "cancelled") else c, True) for n, c, _ in jobs]
+
+    def check(self, test="success", ends=(), needs=(), **kw):
+        """The check over the green run with `test`'s need and some jobs changed."""
+        ends = dict(ends)
+        jobs = [(n, *ends.pop(n, (c, s))) for n, c, s in self.jobs]
+        self.assertFalse(ends, "no such job")
+        return run_check(self.code, {**self.needs, "test": test, **dict(needs)}, jobs, **kw)
+
+    def passes(self, got):
+        self.assertEqual(got[0], 0, got[1])
+        return got
+
+    def fails(self, got, why):
+        self.assertEqual(got[0], 1, got[1])
+        self.assertIn(why, got[1])
+        self.assertNotIn("Traceback", got[1])
+        return got
+
+    def test_the_allow_list_step(self):
+        def run(results):
+            return bash(self.allow, {"RESULTS": results})[0]
+
+        self.assertEqual(run('["success", "skipped", "success"]'), 0)
+        for word in BAD_WORDS:
+            with self.subTest(word=word):
+                self.assertNotEqual(run(json.dumps(["success", word, "skipped"])), 0)
+        for text in ("", "[]", "null", "not json", '["success", null]', '"success"'):
+            with self.subTest(text=text):
+                self.assertNotEqual(run(text), 0)
+
+    def test_the_jobs_step_runs_on_every_event(self):
+        steps = re.findall(r"^      - (.*)$", self.body, re.M)
+        self.assertEqual(steps, ["if: ${{ !(" + MAIN_PUSH + ") }}", "env:"])
+        self.assertIn("          MAIN_PUSH: ${{ " + MAIN_PUSH + " }}\n", self.body)
+        self.assertIn("    if: always()\n", self.body)
+        self.assertNotIn("continue-on-error", self.body)
+
+    def test_names_lists_every_job_of_the_workflow(self):
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        text = text[text.index("\njobs:\n") :]
+        ids = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", text, re.M)
+        named = re.findall(r"^  ([A-Za-z0-9_-]+):\n    name: (.*)$", text, re.M)
+        self.assertEqual([i for i, _ in named], ids)
+        block = re.search(r"^NAMES = (\{.*?^\})", self.code, re.M | re.S).group(1)
+        names = json.loads(re.sub(r",\n\}", "\n}", block))
+        self.assertEqual(names, {i: re.sub(r"\$\{\{.*", "*", n) for i, n in named})
+
+    def test_all_green_and_skipped(self):
+        for main_push in (True, False):
+            with self.subTest(main_push=main_push):
+                _, out, calls = self.passes(self.check(main_push=main_push))
+                self.assertIn(f"{len(self.jobs)} jobs read", out)
+                self.assertEqual(calls, ["api repos/o/r/actions/runs/99/jobs?per_page=100&page=1"])
+
+    def test_a_skipped_matrix_keeps_its_unexpanded_name(self):
+        for job_id, prefix, name in (("test", "test (", "test (${{ matrix.os }}, ${{ matrix.shard }})"),
+                                     ("fuzz", "fuzz (", "fuzz (shard ${{ matrix.shard }})")):
+            jobs = [j for j in self.jobs if not j[0].startswith(prefix)] + [(name, "skipped", False)]
+            self.passes(run_check(self.code, {**self.needs, job_id: "skipped"}, jobs, main_push=False))
+
+    def test_the_two_recorded_runs_fail_now_and_passed_before(self):
+        old = (FIXTURES / "old_main_push_check.sh").read_text(encoding="utf-8")
+        for name in ("main_push_failed_macos_shard", "main_push_failed_windows_shard"):
+            with self.subTest(run=name):
+                needs, jobs = fixture(name)
+                self.assertEqual(needs["test"], "abandoned")
+                self.assertEqual(run_check(old, needs, jobs)[0], 0)
+                self.fails(run_check(self.code, needs, jobs), "ended as failure")
+
+    def test_any_other_word_for_a_need_fails(self):
+        for word in BAD_WORDS:
+            with self.subTest(word=word):
+                self.fails(self.check(word, main_push=False), f"test ended as {word}")
+                self.fails(self.check(needs={"openapi": word}), f"openapi ended as {word}")
+                if word not in ("cancelled", "abandoned"):
+                    self.fails(self.check(word), f"test ended as {word}")
+
+    def test_a_job_that_ended_badly_fails_whatever_its_need_says(self):
+        for word in BAD_WORDS:
+            for main_push in (True, False):
+                with self.subTest(word=word, main_push=main_push):
+                    self.fails(self.check(ends={WIN: (word, True)}, main_push=main_push), WIN)
+                    self.fails(self.check(ends={"infra": (word, False)}, main_push=main_push), "infra")
+
+    def test_a_failed_shard_beside_replaced_ones_fails(self):
+        for word in ("cancelled", "abandoned", "failure", "success"):
+            with self.subTest(need=word):
+                self.fails(self.check(word, {WIN: ("failure", True), MAC: ("cancelled", False)}), "failure")
+
+    def test_replaced_heavy_jobs_pass_only_with_a_newer_main_run(self):
+        ends = {WIN: ("cancelled", False), MAC: ("cancelled", False)}
+        for word in ("cancelled", "abandoned"):
+            with self.subTest(need=word):
+                calls = self.passes(self.check(word, ends))[2]
+                self.assertEqual(
+                    calls[-1], "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1")
+                for newest in (10, 9):
+                    # The message the runner's sweep re-runs on.
+                    self.fails(self.check(word, ends, newest=newest),
+                               "ci-ok: a heavy job was replaced by an older main run's job; re-run failed jobs\n")
+                self.fails(self.check(word, ends, newest=None), "the newest main run couldn't be read")
+                self.fails(self.check(word, ends, main_push=False), f"test ended as {word}")
+
+    def test_a_replaced_job_must_be_heavy_unstarted_and_its_needs_own(self):
+        gone, stopped = ("cancelled", False), ("cancelled", True)
+        self.fails(self.check("cancelled", {WIN: gone, MAC: stopped}), "after it started")
+        # Another need's replaced job is no proof for this one.
+        self.fails(self.check("cancelled", {"fmt + clippy": gone}), "none of its jobs was replaced")
+        self.fails(self.check("abandoned"), "none of its jobs was replaced")
+        self.fails(self.check("cancelled", {WIN: gone, "openapi.json drift": gone}), "openapi.json drift")
+        # A started, cancelled job outside ci-ok's needs rules the exception out, as before.
+        self.fails(self.check("cancelled", {WIN: gone, "filter budget (§20.8)": stopped}), "after it started")
+
+    def test_a_job_outside_the_needs_doesnt_block(self):
+        self.passes(self.check(ends={"filter budget (§20.8)": ("failure", True)}))
+        self.passes(run_check(self.code, self.needs, [*self.jobs, ("ci-ok", None, True)]))
+
+    def test_more_than_one_page_of_jobs(self):
+        jobs = sorted(self.jobs, key=lambda j: j[0] == WIN)  # the changed job comes last
+        calls = self.passes(run_check(self.code, self.needs, jobs, per_page=15))[2]
+        self.assertEqual([c.rsplit("=", 1)[1] for c in calls], ["1", "2", "3"])
+        jobs[-1] = (WIN, "failure", True)
+        self.fails(run_check(self.code, self.needs, jobs, per_page=15), WIN)
+
+    def test_what_cant_be_read_fails(self):
+        why = "this run's jobs couldn't be read"
+        for text in (None, "", "not json", "null", "[]", "{}", '{"message": "Server Error"}',
+                     '{"total_count": 1, "jobs": null}', '{"total_count": 1, "jobs": [{}]}',
+                     '{"total_count": 0, "jobs": []}'):
+            with self.subTest(jobs=text):
+                calls = self.fails(self.check(broken={"jobs": text}), why)[2]
+                self.assertEqual(len(calls), 6)
+        self.fails(self.check(hidden=1), why)
+        ends = {WIN: ("cancelled", False)}
+        for text in (None, "not json", "[]", '{"workflow_runs": [{}]}'):
+            with self.subTest(runs=text):
+                self.fails(self.check("cancelled", ends, broken={"runs": text}), "the newest main run couldn't be read")
+        # A need with no job listed, and a job this file doesn't know.
+        self.fails(run_check(self.code, self.needs, [j for j in self.jobs if j[0] != "infra"]), why)
+        self.fails(run_check(self.code, self.needs, [*self.jobs, ("new", "success", True)]), "isn't in NAMES")
+        self.fails(run_check(self.code, {}, self.jobs), "no needs to check")
+
+    def test_a_listing_that_trails_is_read_again(self):
+        self.assertEqual(len(self.passes(self.check(late=2))[2]), 3)
+        self.fails(self.check(late=9), "this run's jobs couldn't be read")
+
+
+class OtherAggregatesTest(unittest.TestCase):
+    WEB = {"CHANGES": "success", "APPLIES": "true", "WEB": "success"}
+    E2E = {"CHANGES": "success", "APPLIES": "true", "E2E": "success", "UPDATED": "", "BASELINES": "skipped",
+           "LIGHTHOUSE": "success", "FIXTURE": "skipped", "FIXTURE_UPDATED": ""}
+
+    def check_words(self, code, green, needs):
+        idle = {**green, "APPLIES": "false", **{n: "skipped" for n in needs if n != "CHANGES"}}
+        for env in (green, idle):
+            rc, out = bash(code, env)
+            self.assertEqual(rc, 0, out)
+            for need in needs:
+                for word in BAD_WORDS:
+                    with self.subTest(need=need, word=word, applies=env["APPLIES"]):
+                        self.assertNotEqual(bash(code, {**env, need: word})[0], 0)
+
+    def test_web_ok(self):
+        self.check_words(*scripts(job("web.yml", "web-ok")), self.WEB, ("CHANGES", "WEB"))
+
+    def test_e2e_ok(self):
+        (code,) = scripts(job("e2e.yml", "e2e-ok"))
+        self.check_words(code, self.E2E, ("CHANGES", "E2E", "BASELINES", "LIGHTHOUSE", "FIXTURE"))
+        self.assertEqual(bash(code, {**self.E2E, "FIXTURE": "success"})[0], 0)
+
+
+class TimeoutTest(unittest.TestCase):
+    def test_every_heavy_job_has_a_time_limit(self):
+        for name in heavy().split():
+            with self.subTest(job=name):
+                self.assertRegex(job("ci.yml", name), r"(?m)^    timeout-minutes: \S")
+
+
+if __name__ == "__main__":
+    unittest.main()
