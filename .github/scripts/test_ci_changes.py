@@ -583,9 +583,10 @@ class HeavyOnMain(unittest.TestCase):
     def test_a_base_outside_the_heads_history_runs_them(self):
         git = lambda *a: subprocess.run(["git", *a], cwd=ci_changes.ROOT, capture_output=True, text=True).stdout.strip()  # noqa: E731
         head = git("rev-parse", "HEAD")
-        other = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", f"{head}^{{tree}}", "-m", "x"],
+        other = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", f"{head}^{{tree}}", "-p", head, "-m", "x"],
                                cwd=ci_changes.ROOT, capture_output=True, text=True).stdout.strip()
         self.assertEqual(ci_changes.push_changes(head, head), [])
+        # A commit after the head, as after main is set back: a plain diff would be empty.
         self.assertIsNone(ci_changes.push_changes(other, head))
         self.assertEqual(ci_changes.push_changes(head, ""), None)
 
