@@ -399,6 +399,17 @@ class PlacementAndIdentityTests(Round1Base):
         self.assertEqual(self.checks("public_ip_unchanged", self.judge()), [True])
         self.assertEqual(self.checks("public_ip_unchanged", analyze_cr.analyze_segment(self.root, None, None)), [False])
 
+    def test_an_address_read_in_a_row_without_an_exit_still_finds_a_leak(self):
+        """At bring-up the exit reads and the machine's address fails three times; the next scrape
+        reads that address alone, and it's the exit's. Later reads give the launch's address again."""
+        down = OSError("echo service down")
+        self.round1_run(own=self.own_address(PUBLIC_IP, *[down] * 3, EXIT_IP["B"], PUBLIC_IP))
+        rows = self.rows()
+        self.assertEqual((rows[0]["egress"]["read"], rows[0]["uplink"]["read"]), ("ok", "failed"))
+        self.assertEqual((rows[1].get("egress"), rows[1]["uplink"]["hash"]), (None, rows[0]["egress"]["hash"]))
+        report = self.judge()
+        self.assertEqual((report["verdict"], self.checks("exit_never_the_uplink", report)), ("invalid", [False]))
+
     def test_an_address_recorded_in_part_still_finds_a_leak(self):
         """The machine's address moved before bring-up, the exit is the new one, and one look lacks the record."""
         self.round1_run(own=self.own_address(PUBLIC_IP, EXIT_IP["B"]))

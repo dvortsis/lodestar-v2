@@ -838,8 +838,10 @@ def fresh_store(rows):
 def exit_looks(rows):
     """Every look at the exit, as (when, its hash, the hash of the machine's own address read
     beside it), with None for a hash that couldn't be read; and whether the collector recorded the
-    machine's own address at every look (X-cr-qual-collect)."""
-    looks = [(r["utc"], r["row"]["egress"], r["row"].get("uplink")) for r in rows if isinstance(r["row"].get("egress"), dict)]
+    machine's own address at every look (X-cr-qual-collect). A row with only the machine's own
+    address counts too: that address is one it's known to have had."""
+    looks = [(r["utc"], r["row"].get("egress"), r["row"].get("uplink")) for r in rows
+             if isinstance(r["row"].get("egress"), dict) or isinstance(r["row"].get("uplink"), dict)]
     looks += [(utc(x.get("utc")), x, x.get("uplink")) for r in rows for x in r["row"].get("egress_retries") or []
               if isinstance(x, dict)]
 

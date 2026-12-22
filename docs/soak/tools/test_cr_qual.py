@@ -539,6 +539,14 @@ class ExitTests(RunBase):
                 for k, h in enumerate((EXIT, OTHER))]
         self.assertEqual(verdict.exit_problems(rows, None), ["exit_changed", "exit_not_checked"])
 
+    def test_an_address_read_without_an_exit_beside_it_counts_too(self):
+        """A scrape after bring-up can read the machine's address alone. It's no missed check either."""
+        for own, want in ((EXIT, ("NO VERDICT", ["exit_is_the_uplink"])), (UPLINK, ("PASS", []))):
+            sim = Sim()
+            sim.edits.append((lambda e, i: i == 1, lambda row, lines, own=own: row.update(uplink={"read": "ok", "hash": own})))
+            report = self.judged(sim)
+            self.assertEqual((report["verdict"], report["security_findings"]), want)
+
     def test_an_address_read_at_a_retry_counts_too(self):
         t0 = datetime(2026, 11, 3, tzinfo=timezone.utc)
         retry = {"read": "ok", "hash": EXIT, "utc": "2026-11-03T00:00:20Z", "uplink": {"read": "ok", "hash": EXIT}}
