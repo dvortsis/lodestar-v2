@@ -1120,7 +1120,7 @@ fn each_clause(query: &dyn Query, f: &mut dyn FnMut(&RegexQuery)) {
 }
 
 /// Whether `query` holds a `/…/` clause ([`each_clause`]).
-fn holds_regex(query: &dyn Query) -> bool {
+pub(crate) fn holds_regex(query: &dyn Query) -> bool {
     let mut any = false;
     each_clause(query, &mut |_| any = true);
     any
