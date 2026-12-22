@@ -70,8 +70,8 @@ A slower computer takes longer. Memory peaked at about 7.2 GiB at 10 million, mu
 | The 12 crawler switches | defaults in `crates/lodestar/src/config.rs` | `crates/lodestar/tests/release_inactive.rs::a_default_install_leaves_the_later_features_off` |
 | Update checks and automatic installs | `updates.mode = off` | the same test |
 | The torrent cache, and Prowlarr or Jackett | the consent gate refuses both | `crates/lodestar/tests/consent_gate.rs` |
-| Sonarr and Radarr webhooks | off; a user can turn them on, as intended | the same test |
-| Every other source and identification plug-in | never registered | `crates/lodestar/tests/webhooks_e2e.rs::the_binary_registers_only_its_four_sources` |
+| Sonarr and Radarr webhooks | off; a user can turn them on, as intended | `crates/lodestar/tests/webhooks_e2e.rs::the_binary_registers_only_its_four_sources` |
+| Every other source and identification plug-in | never registered | the same test |
 | Adult enrichment, and the verification cursor | never set by the binary | `crates/lodestar/tests/release_defaults.rs` |
 | The Nightly update channel | the API refuses it | `crates/lodestar/src/settings/updates.rs::nightly_is_refused_from_the_api` |
 
