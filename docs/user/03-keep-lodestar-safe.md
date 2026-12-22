@@ -115,6 +115,9 @@ The setup token is a one-time key to a fresh instance. It appears in the log unt
 - Don't share a screenshot or a copy of the log before you finish setup.
 - Create the admin password from a password manager, with a long random value.
 - Use a password you don't use anywhere else.
+- Install only apps you trust on the server that runs Lodestar, keep them up to date, and sign out of Lodestar when you've finished.
+
+If you think an app on that server was tampered with, change Lodestar's admin password in **Settings → Security**. That also signs out every other browser. API keys keep working, so revoke those too and create new ones.
 
 If someone could have read the token before you used it, create the password now. Once an admin exists, the token stops working and can't be used to claim the instance.
 
