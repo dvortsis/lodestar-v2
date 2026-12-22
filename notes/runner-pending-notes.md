@@ -189,3 +189,32 @@ Answering the runner's four questions from the audit, each with its recommendati
 - r65: new small slice X-sandbox-level-log (log the companion sandbox level at each start: golden log catalogue, log screen names in en and zh). S6-05 is two PRs: the safe default, then the setting "Ask for a login".
 - OWNER DECISION 2026-12-22 (runner session): asked "Start the early security check of the 1.0 code now?", the owner said "Start security check". Eight read-only reviewers over the eight surfaces of docs/security/v1, each on what changed since that surface's last review, at main 4834f2b7; a second reviewer tries to disprove each serious finding. It doesn't replace G-v1-security. r65: §2.126 or the decisions file; findings get register rows with id, severity and surface only.
 - 2026-12-22T18:21Z, #1653 reviewed at e3712abf: FIX FIRST (the lookup's own tests weren't run by CI; the static unsafe-code check gets its own job on every push and PR). After its merge: read the first push to main by hand. X-ci-trim's slices.yaml entry still to add.
+- 2026-12-22T18:41Z: main's Web run at 4834f2b7 failed on one unit test (Connections.test.ts, 'routes health, and a webhook only once it has a signing secret'): it doesn't wait for a lazily loaded button. Fix prepared locally on slice/X-flake-connections-secret; failed job re-run once. Push after the release's hold.
+- 2026-12-22T18:46Z: #1654 X-cr-qual-sheet merged. The owner approved the rc's MSI and publish jobs at about 18:46Z; pushes resumed after both had machines.
+- 2026-12-22T18:57Z: #1653 re-reviewed at c7a531fb: MERGE once CI is green and the run is read by hand. Two nits for the next change to these files: the new unsafe-code job's test should assert that its checkout has no ref; OutsideReaders' docstring order.
+- 2026-12-22T19:08Z: v0.6.0-rc.1's image is published by digest sha256:b6985b4faea6f1291c3c0d2bbc3d41475f95cba25e981fc92c3b56401a62e827; :latest still 0.5.1. testerbox has the soak's run entry; its next reports: Unraid check, then 'login ready'.
+- 2026-12-22T19:09Z: testerbox stopped at the soak's step 1: its original gluetun container (project lodestar, /opt/lodestar-stack) was still running. Answered: compose down without -v, folder kept. If a VPN file is in that folder, ask the owner whether to delete it (they don't want a login kept).
+- 2026-12-22T19:17Z: testerbox 'login ready' for the 0.6.0 soak: Unraid check ok (update, rollback, update, restore), step 4 check 22 ok. Waiting for the owner's VPN login. /opt/lodestar-stack holds an old VPN file: ask the owner after the login whether testerbox may delete it. An empty /opt/lodestar-unraid-check.* folder (raw.log) can go with step 7.
+- 2026-12-22T19:24Z, X-cr-qual-collect reviewed at 7185d92e: FIX FIRST. Rulings: a qualification's evidence must have the uplink field at every look (absent: NO VERDICT); an exit equal to any address the machine ever had is the security finding. It opens its PR with the fixes; reviewer abdf4dbe73e539688 re-checks.
+- 2026-12-22T19:35Z: X-cr-qual-collect is PR #1655 at 378c5a66, all findings answered; re-check asked.
+- 2026-12-22T19:42Z: the owner: "Login done"; testerbox told to go on with the 0.6.0 soak.
+- 2026-12-22T19:48Z: the 0.6.0 soak runs on testerbox: leak test 1 passed (55 ok), started 19:44:37Z, 24 h from about 20:15Z to 20:15Z on 2026-12-23.
+- X-filter06-07-09-fix at 5ebbe0a9 (all points answered), re-check asked. Release note names "Settings → Blocklist subscriptions" (not "Blocklists").
+- v0.6.0-rc.1's MSI smoke step hung (normally 3 min; over 40 min; job limit 20:01Z). Read the log then.
+- X-flake-connections-secret widened: vitest-setup.ts sets asyncUtilTimeout to 10 s for all web tests, with a test; the 1 s default was the cause (main's Web red twice at 4834f2b7).
+- 2026-12-22T19:53Z: v0.6.0-rc.1's Windows job failed: "The hosted runner lost communication with the server" (no log kept). GitHub's machine, unless it happens again at the same step. Asked the owner to re-run the failed jobs and approve Windows. The soak needs only the image.
+- 2026-12-22T19:58Z: #1655 re-checked at 378c5a66: one blocking left (own address in a row without an exit read), fix sent; one-line re-check by abdf4dbe73e539688 next.
+- 2026-12-22T20:10Z: X-flake-connections-secret is PR #1656 at ead1e93e; owns for its slices.yaml entry: web/vitest-setup.ts, web/src/lib/test-waits.test.ts, web/src/lib/features/settings/screens2/Connections.test.ts, docs/decisions/2026-12-22-X-flake-connections-secret.md. In review.
+- 2026-12-22T20:13Z: #1656 reviewed: code right, wording fixed and pushed. Follow-up slice X-web-waits-10s: vi.waitFor calls without a limit (about 39 in 11 files, mostly workers/store.test.ts and shortcuts/boot.test.ts) and three 2 s limits (FileTree.test.ts:163, filters/flows/part2.test.ts:42, dialogs.test.ts:90).
+- 2026-12-22T20:15Z: the 0.6.0 soak's 24 h began 2026-12-22T20:14:54Z, expected end 2026-12-23T20:14:54Z; memory under 1 GiB in all 30 warm-up samples.
+- 2026-12-22T20:17Z: #1655 at 4f62a293: MERGE when the required checks are green.
+- 2026-12-22T20:24Z: M8-CHAOS-2b re-checked at 91e5bf0a: MERGE. Nit, main, clippy and one mutation locally; its PR opens when I say so (after #1653, machines permitting).
+- 2026-12-22T20:27Z: v0.6.0-rc.1's Windows job passed on the owner's re-run (smoke 3 min, upgrade from v0.5.1 and back ok); the first failure was GitHub's machine. Next: attest, then the owner's approval of the draft release (alone), then reject update manifest.
+- 2026-12-22T20:28Z: X-filter06-07-09-fix re-checked at 5ebbe0a9: MERGE; two nits first, PR after #1653 and #1656.
+- 2026-12-22T20:56Z: #1655 at 4f62a293: green, reviewed, premerge ok; merge it right after #1653, so main's run uses the new lookup.
+- 2026-12-22T20:57Z: #1656 at 70033cfe: checks finished; merge after #1653, before #1655.
+- 2026-12-22T21:17Z: #1653 X-ci-trim merged (80cc8f75). Its run read by hand: every heavy job ran. Main's first run with the lookup is being read; then #1656, #1655. Main at 6a7a9064: CI green.
+- 2026-12-22T21:17Z: M8-CHAOS-2b at 56ca9ed4: nit commit read by me; told to open its PR.
+- 2026-12-22T21:18Z: M8-CHAOS-2b is PR #1657 at 56ca9ed4.
+- 2026-12-22T21:19Z: main's first lookup (80cc8f75): base 6a7a9064 found, heavy=true because ci.yml changed: right. #1656 (premerge ok) and #1655 merge once that run is green, so their runs can skip.
+- 2026-12-22T21:20Z: X-sec-SD-02 launched (Opus, slot 4, held; owns crates/pipeline/src/writer.rs, crates/api/src/filters.rs, their tests, perhaps crates/store/src/lib.rs).
