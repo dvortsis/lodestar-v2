@@ -8,6 +8,7 @@ import copy
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -241,6 +242,57 @@ class Workflow(unittest.TestCase):
         self.assertTrue("if: runner.os == 'Windows'\n        shell: pwsh\n" in body)
         self.assertEqual(body.count("python .github/scripts/test_shards.py"), 1)
         self.assertEqual(body.count('"$py" .github/scripts/test_shards.py'), 1)
+
+    def test_windows_temp_folder_moves_before_the_tests_or_not_at_all(self):
+        # The tests' own checks are only as good as the folder they run in:
+        # NTFS, the default folder's access rules and its 8.3 spelling.
+        body = self.job("test")
+        m = re.search(r"\n      - name: temp folder on the D drive\n(.*?)(?=\n      (?:- |# ))", body, re.S)
+        self.assertIsNotNone(m)
+        step = m.group(1)
+        self.assertTrue(step.startswith("        if: runner.os == 'Windows'\n        shell: pwsh\n"))
+        self.assertLess(m.start(), body.index("python .github/scripts/test_shards.py"))
+        # TEMP is written once, after every check, inside the try whose catch warns.
+        write = step.index('"TEMP=$new", "TMP=$new"')
+        self.assertEqual(step.count("GITHUB_ENV"), 1)
+        # Whole lines: a check that no longer throws would let the tests move anyway.
+        for line in ("$ErrorActionPreference = 'Stop'",
+                     """if ($format -ne 'NTFS') { throw "D: is $format, not NTFS" }""",
+                     'if ($free -lt 40) { throw "D: has $free GB free" }',
+                     """$short = $old.Contains('~')""",
+                     'if ($LASTEXITCODE -ne 0) { throw "fsutil exited $LASTEXITCODE" }',
+                     "$acl.SetAccessRuleProtection($true, $false)",
+                     "foreach ($r in Get-Rules $old) {",
+                     "$want = Format-Rules $old",
+                     "$got = Format-Rules $new",
+                     """if (-not $want -or $got -cne $want) { throw "access rules differ: '$got', not '$want'" }""",
+                     """if (-not $new.Contains('~')) { throw "no short name for $new" }"""):
+            self.assertEqual(len(re.findall(rf"^ *{re.escape(line)}$", step[:write], re.M)), 1, line)
+        self.assertLess(write, step.index("} catch {"))
+        self.assertIn("$old = $env:TMP\n", step)
+        self.assertIn("::warning::", step[step.index("} catch {"):])
+
+    def test_linux_frees_disk_only_when_short(self):
+        body = self.job("test")
+        script = re.search(r"- name: free disk space\n.*?run: \|\n(.*?)(?=\n      \S)", body, re.S).group(1)
+        script = "\n".join(line[10:] for line in script.splitlines())
+
+        def removed(df):
+            with tempfile.TemporaryDirectory() as d:
+                log = Path(d) / "log"
+                for name, text in (("df", df), ("sudo", f'echo "$@" >> "{log}"')):
+                    (Path(d) / name).write_text(f"#!/bin/sh\n{text}\n")
+                    (Path(d) / name).chmod(0o755)
+                r = subprocess.run(["bash", "-e", "-c", script], env={"PATH": f"{d}:/usr/bin:/bin"},
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return log.exists()
+
+        self.assertFalse(removed("printf 'Avail\\n  86G\\n'"))
+        self.assertFalse(removed("printf 'Avail\\n  60G\\n'"))
+        self.assertTrue(removed("printf 'Avail\\n  59G\\n'"))
+        self.assertTrue(removed("echo nothing"))
+        self.assertTrue(removed("exit 1"))
 
     def test_the_bins_shard_builds_the_examples(self):
         body = self.job("test")
