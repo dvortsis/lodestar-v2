@@ -37,8 +37,8 @@ check fails when:
 - release.yml runs on an event it doesn't name, sets a workflow env other
   than its own or workflow defaults, merges the SBOM artifacts with others, or
   uploads more than the SBOMs from an SBOM job, lets another job download the
-  SBOMs, or publishes an update manifest before the attestation succeeded
-  (release_settings_problems);
+  SBOMs, or publishes an update manifest on any condition but MANIFEST_IF,
+  which waits for the attestation's success (release_settings_problems);
 - release.yml's `publish` doesn't push by digest, check, attest and only
   then tag, in that order (publish_order_problems);
 - release.yml or status-connector-deploy.yml loses one of the settings that
@@ -200,6 +200,17 @@ for f in artifacts/*/*; do
   mv -- "$f" "dist/$b"
 done
 """
+# The update manifest: tags after the draft release, the nightly from main,
+# both only once every package job and the attestation succeeded. Pinned
+# whole, like DRAFT_IF: a prefix test let the same text pass nested inside
+# an `(false || ...) || true` group (X-sbom-version).
+MANIFEST_JOB = "update-manifest"
+MANIFEST_IF = ("!cancelled() && github.event_name != 'pull_request' && "
+               "needs.package-gate.outputs.run == 'true' && "
+               "needs.package-linux.result == 'success' && needs.package-windows.result == 'success' && "
+               "needs.package-attest.result == 'success' && "
+               "((startsWith(github.ref, 'refs/tags/v') && needs.package-release.result == 'success') || "
+               "(github.ref == 'refs/heads/main' && needs.package-release.result == 'skipped'))")
 # The one download in release.yml that may merge artifacts into one folder:
 # the update manifest's, of the build jobs' own packages, never the SBOMs.
 MERGE_PATTERNS = {"package-{linux-*,windows}"}
@@ -722,7 +733,8 @@ def release_problems(wf):
 def release_settings_problems(wf, jobs):
     """release.yml's triggers (RELEASE_TRIGGERS, push for tags only), its
     workflow env (RELEASE_ENV) and no workflow defaults, downloads that merge
-    artifacts only for MERGE_PATTERNS, and SBOM uploads of the SBOMs only."""
+    artifacts only for MERGE_PATTERNS, SBOM uploads of the SBOMs only, and
+    the update manifest's whole condition (MANIFEST_IF)."""
     name, out = RELEASE, []
     on = triggers(wf)
     if set(on) != RELEASE_TRIGGERS:
@@ -746,11 +758,12 @@ def release_settings_problems(wf, jobs):
             if job_id not in (ATTEST_JOB, DRAFT_JOB) and "sbom" in (str(w.get("name", "")) + str(w.get("pattern", ""))).lower():
                 out.append(f"{name}: job {job_id}: only {ATTEST_JOB} and {DRAFT_JOB} download the SBOM artifacts")
     # The update manifest publishes the packages only once they're attested.
-    manifest = jobs.get("update-manifest") or {}
-    if (ATTEST_JOB not in needs_of(manifest)
-            or "needs.package-attest.result == 'success' &&" not in " ".join(str(manifest.get("if", "")).split())):
-        out.append(f"{name}: job update-manifest needs {ATTEST_JOB} and its if names "
-                   "needs.package-attest.result == 'success' (a manifest lists only attested files)")
+    manifest = jobs.get(MANIFEST_JOB) or {}
+    if ATTEST_JOB not in needs_of(manifest):
+        out.append(f"{name}: job {MANIFEST_JOB} needs {ATTEST_JOB} (a manifest lists only attested files)")
+    if " ".join(str(manifest.get("if", "")).split()) != MANIFEST_IF:
+        out.append(f"{name}: job {MANIFEST_JOB} needs {ATTEST_JOB} to succeed, with if: {MANIFEST_IF} "
+                   "(a manifest lists only attested files)")
     for job_id, want in SBOM_UPLOADS.items():
         ups = [st.get("with") or {} for st in steps_of(jobs.get(job_id) or {})
                if str(st.get("uses", "")).startswith("actions/upload-artifact@")
