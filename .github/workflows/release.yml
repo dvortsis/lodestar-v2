@@ -40,6 +40,7 @@ on:
       - "Cargo.*"
       - "rust-toolchain.toml"
       - ".github/workflows/release.yml"
+      - ".github/scripts/sbom_version.py"
 
 permissions:
   contents: read
@@ -678,7 +679,7 @@ jobs:
             case ",$LABELS," in *,full-ci,*) run=true ;; esac
             if [ "$run" = false ]; then
               changed=$(git diff --no-renames --name-only "$BASE...$HEAD")
-              if printf '%s\n' "$changed" | grep -Eq '^(packaging/|\.github/workflows/release\.yml$|Cargo\.toml$|Cargo\.lock$|crates/[^/]+/Cargo\.toml$|rust-toolchain\.toml$)'; then
+              if printf '%s\n' "$changed" | grep -Eq '^(packaging/|\.github/workflows/release\.yml$|\.github/scripts/sbom_version\.py$|Cargo\.toml$|Cargo\.lock$|crates/[^/]+/Cargo\.toml$|rust-toolchain\.toml$)'; then
                 run=true
               fi
             fi

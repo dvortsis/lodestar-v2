@@ -1,4 +1,4 @@
-# X-sbom-version decisions
+# X-sbom-version decisions (#1632)
 
 Follow-up to `docs/decisions/2026-12-21-X-aud-release-provenance.md` (#1625), runner-approved 2026-12-21. Architecture §11 (deployment) and §17 (verification).
 
@@ -9,6 +9,7 @@ Follow-up to `docs/decisions/2026-12-21-X-aud-release-provenance.md` (#1625), ru
 - **Refused rather than half done:** a `VERSION` that isn't strict semver without build metadata (`MAJOR.MINOR.PATCH[-prerelease]`, as `package-gate` makes them, so nothing needs percent-encoding in a purl), a top component with no version, a purl that doesn't hold its version, a bom-ref that doesn't end in it, or a new bom-ref another component already uses. The job then fails before any checksum is written.
 - **`check` is separate code from `set`:** the top component's version, purl and bom-ref name `VERSION`, so do its nested parts of the same package, and every `dependencies` reference names a component the SBOM defines.
 - **Deterministic:** the file is written back in the tools' own layout (two-space JSON, the input's final newline or none; both tools' output re-serialises byte for byte), so the Rust SBOMs stay the same bytes for a re-run of one commit. Standard library only; run with `python3 -I`.
+- **A pull request that changes only the script runs the package jobs:** `sbom_version.py` is in `release.yml`'s `pull_request.paths` and in `package-gate`'s list of files that need packages.
 
 ## runner_guard.py
 - **`update-manifest`'s whole `if` is pinned** (`MANIFEST_IF`, compared with its whitespace folded, as `DRAFT_IF` is). The guard used to look only for the text `needs.package-attest.result == 'success' &&`, which still passed nested in an `(false || ...) || true` group, or with `|| true` added at the end, so the manifest could have run without the attestation. The condition itself is unchanged. It still needs `package-attest` in `needs`, now reported on its own.
