@@ -6,6 +6,9 @@
 //!   build's, after a snapshot of it, and rebuilds the search index from
 //!   the store while v0.5.1's index serves; the fixture's torrents are
 //!   then found by name and by filters.
+//! - After it, the store records a current verdict for every stored torrent.
+//! - `lodestar rollback` with this build puts v0.5.1's store back with
+//!   every torrent, and the upgrade can then be made again.
 //! - A damaged store is refused: the start fails by itself with exit
 //!   status 1, never panics or serves, and leaves the store as it was.
 //!
@@ -22,6 +25,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 mod common;
+mod ports;
 
 /// How long a start, the index rebuild or a refusal may take on the
 /// slowest runner.
@@ -115,6 +119,59 @@ fn schema_of(db: &Path) -> i64 {
         r.get(0)
     })
     .unwrap()
+}
+
+/// A number from the store's `settings`, read-only.
+fn setting(db: &Path, key: &str) -> Option<i64> {
+    use lodestar_store::rusqlite::{Connection, OpenFlags, OptionalExtension};
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    conn.busy_timeout(Duration::from_secs(10)).unwrap();
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+        r.get(0)
+    })
+    .optional()
+    .unwrap()
+}
+
+/// The stored torrents' hashes, sorted, and their highest id, read-only.
+fn stored(db: &Path) -> (Vec<String>, i64) {
+    use lodestar_store::rusqlite::{Connection, OpenFlags};
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    conn.busy_timeout(Duration::from_secs(10)).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT lower(hex(info_hash)), id FROM torrents ORDER BY 1")
+        .unwrap();
+    let rows: Vec<(String, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let max = rows.iter().map(|r| r.1).max().unwrap_or(0);
+    (rows.into_iter().map(|r| r.0).collect(), max)
+}
+
+/// Whether every torrent stored now was judged by this build's filter
+/// core, as the store records it: this core's version, up to the highest
+/// id, with no pass under way. The judging itself is
+/// `lodestar-pipeline`'s to test (`core_rejudge.rs`).
+fn every_verdict_is_current(db: &Path) -> bool {
+    use lodestar_store::{CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_SEEN_KEY};
+    setting(db, CORE_JUDGED_KEY) == Some(lodestar_filter::CORE_VERSION)
+        && setting(db, CORE_SEEN_KEY).is_some_and(|seen| seen >= stored(db).1)
+        && setting(db, CORE_PASS_KEY).is_none()
+}
+
+/// Waits until [`every_verdict_is_current`].
+fn wait_judged(server: &mut Server, db: &Path) {
+    let start = Instant::now();
+    while !every_verdict_is_current(db) {
+        assert!(
+            start.elapsed() < DEADLINE,
+            "stored torrents without a current verdict after {DEADLINE:?}:\n{}",
+            server.drain()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// `lodestar serve` on `data`, offline: no DHT, no scrape, loopback on a
@@ -244,7 +301,7 @@ impl Drop for Server {
 
 fn request(port: u16, head: &str, body: &str) -> Option<String> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    s.set_read_timeout(Some(DEADLINE)).ok()?;
     write!(
         s,
         "{head}\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
@@ -318,12 +375,28 @@ fn notice_required(port: u16, cookie: &str) -> bool {
         &format!("GET /api/v1/auth HTTP/1.0\r\nCookie: {cookie}"),
         "",
     )
-    .unwrap();
+    .expect("an answer from /auth");
     assert!(r.starts_with("HTTP/1.0 200"), "{r}");
     let body = r.split_once("\r\n\r\n").unwrap().1;
     let json: serde_json::Value = serde_json::from_str(body).unwrap();
     assert_eq!(json["logged_in"], true, "{body}");
     json["notice_required"].as_bool().expect("notice_required")
+}
+
+/// Accepts the current Legal Notice for the session.
+fn accept_notice(port: u16, cookie: &str) {
+    let accepted = request(
+        port,
+        &format!(
+            "POST /api/v1/legal/accept HTTP/1.0\r\nContent-Type: application/json\r\nCookie: {cookie}"
+        ),
+        &format!(
+            r#"{{"version":{}}}"#,
+            lodestar_api::legal::NOTICE_VERSION
+        ),
+    )
+    .expect("an answer to the notice's acceptance");
+    assert!(accepted.starts_with("HTTP/1.0 200"), "{accepted}");
 }
 
 fn sorted(hashes: &[&str]) -> Vec<String> {
@@ -373,6 +446,9 @@ fn a_v051_data_folder_upgrades_and_its_torrents_are_found() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
     copy_fixture(data);
+    let db = data.join("lodestar.db");
+    // The fixture isn't marked as judged by this build's core.
+    assert!(!every_verdict_is_current(&db));
 
     // The first start of this build: the migration, then the index
     // rebuild while v0.5.1's index serves.
@@ -383,18 +459,7 @@ fn a_v051_data_folder_upgrades_and_its_torrents_are_found() {
     // after a notice change.
     let cookie = login(port);
     assert!(notice_required(port, &cookie));
-    let accepted = request(
-        port,
-        &format!(
-            "POST /api/v1/legal/accept HTTP/1.0\r\nContent-Type: application/json\r\nCookie: {cookie}"
-        ),
-        &format!(
-            r#"{{"version":{}}}"#,
-            lodestar_api::legal::NOTICE_VERSION
-        ),
-    )
-    .unwrap();
-    assert!(accepted.starts_with("HTTP/1.0 200"), "{accepted}");
+    accept_notice(port, &cookie);
     assert!(!notice_required(port, &cookie));
     wait_found(
         &mut server,
@@ -426,11 +491,11 @@ fn a_v051_data_folder_upgrades_and_its_torrents_are_found() {
         "the cleanup gave up on v0.5.1's index:\n{}",
         server.drain()
     );
+    wait_judged(&mut server, &db);
     server.stop();
 
     // That one start did the whole upgrade: the store is at this build's
     // schema, and v0.5.1's store was kept as the snapshot before it.
-    let db = data.join("lodestar.db");
     assert_eq!(schema_of(&db), lodestar_store::latest_schema_version());
     let snaps = lodestar_store::snapshots::list(&db).unwrap();
     let first = snaps
@@ -545,4 +610,96 @@ fn a_damaged_v051_store_is_refused_and_left_as_it_was() {
             "{what}: the refused start took a snapshot"
         );
     }
+}
+
+/// `lodestar rollback` with this build, as the release notes say to go
+/// back: it lists v0.5.1's snapshot, restores it and keeps the upgraded
+/// store beside it. The store is v0.5.1's again, with every torrent and
+/// its key as they were, and no index of the newer build is
+/// left where v0.5.1 would read it. A later start of this build upgrades
+/// it again, and the same password still signs in.
+#[test]
+fn a_rollback_puts_the_v051_store_back_and_it_upgrades_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    copy_fixture(data);
+    let db = data.join("lodestar.db");
+    let before = stored(&db);
+    assert_eq!(before.0, sorted(&ALL));
+    let seal_key = std::fs::read(data.join("seal.key")).unwrap();
+
+    // `swaps`: v0.5.1's index is there, so the rebuilt one replaces it.
+    // With none, the new one is built in place.
+    let upgrade = |data: &Path, swaps: bool| {
+        let mut server = Server::start(data);
+        let port = server.wait_for("app.serving", common::serving_port);
+        if swaps {
+            server.wait_for("the swap to the rebuilt index", |log| {
+                log.contains("search.swapped").then_some(())
+            });
+        }
+        let cookie = login(port);
+        accept_notice(port, &cookie);
+        wait_found(&mut server, port, &cookie, "fixture", &ALL);
+        server.stop();
+        assert_eq!(schema_of(&db), lodestar_store::latest_schema_version());
+    };
+    upgrade(data, true);
+
+    let rollback = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_lodestar"))
+            .arg("rollback")
+            .args(args)
+            .env("LODESTAR_DATA_DIR", data)
+            .env(
+                "LODESTAR_HTTP_BIND",
+                format!("127.0.0.1:{}", ports::test_port()),
+            )
+            // Started as root (a CI container), it stays root, as in
+            // `cli.rs`; elsewhere these are ignored.
+            .env("PUID", "0")
+            .env("PGID", "0")
+            .env("LODESTAR_ALLOW_ROOT", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{}:\n{text}", out.status);
+        text
+    };
+    let snapshot = format!("lodestar.pre-v{}.db", V051_SCHEMA + 1);
+    let listed = rollback(&[]);
+    assert!(listed.contains(&snapshot), "{listed}");
+    let restored = rollback(&[&snapshot, "--yes"]);
+    assert!(
+        restored.contains(&format!("schema v{V051_SCHEMA}")),
+        "{restored}"
+    );
+
+    assert_eq!(schema_of(&db), V051_SCHEMA);
+    assert_eq!(stored(&db), before);
+    assert!(
+        std::fs::read(data.join("seal.key")).unwrap() == seal_key,
+        "seal.key changed"
+    );
+    assert!(
+        !data.join("index").exists(),
+        "the newer build's index is still in place"
+    );
+    let kept = lodestar_store::snapshots::list(&db)
+        .unwrap()
+        .into_iter()
+        .find(|s| matches!(s.kind, lodestar_store::snapshots::Kind::BeforeRollback))
+        .expect("the store before the rollback is kept");
+    assert_eq!(
+        schema_of(&kept.path),
+        lodestar_store::latest_schema_version()
+    );
+
+    upgrade(data, false);
+    assert_eq!(stored(&db), before);
 }
