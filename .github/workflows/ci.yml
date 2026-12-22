@@ -511,6 +511,19 @@ jobs:
           else
             printf '### Size budget (§3): FAIL\n\nsize-report did not run or produce a report (setup, build or crash): see the step log.\n' >> "$GITHUB_STEP_SUMMARY"
           fi
+      # Warn-only (X-bench-open-vocab): real-shaped file lists and rare words,
+      # which the gate's closed vocabulary can't show. It never fails the job;
+      # it becomes a gate once a real run calibrates the profile.
+      - name: size-report --vocab open (warn-only)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          if ! cargo run --release -p lodestar-bench --bin size-report -- --torrents 50000 --vocab open --summary "$GITHUB_STEP_SUMMARY"; then
+            echo "::warning::size-report --vocab open did not finish (warn-only)"
+            echo "Open-vocabulary size: not measured, see the step log." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   search-latency:
     name: search latency (§3)
