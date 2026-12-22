@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T12:42:18Z",
+  "updated_at": "2026-12-22T12:51:14Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -11932,7 +11932,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T12:42:18Z",
+    "updated": "2026-12-22T12:51:14Z",
     "items": [
       {
         "slot": 1,
@@ -11969,14 +11969,14 @@
       },
       {
         "slot": 4,
-        "slice": "",
+        "slice": "X-flake-timing-3",
         "role": "build",
         "agent": "claude",
-        "doing": "Free",
-        "status": "idle",
+        "doing": "Fixing three tests that sometimes fail when a test machine is slow",
+        "status": "active",
         "owner": "runner",
-        "session": "",
-        "since": "2026-12-22T12:41:54Z"
+        "session": "session_01MMjhnAvNgzmE63uiz4Gpo2",
+        "since": "2026-12-22T12:51:14Z"
       },
       {
         "slot": 5,
