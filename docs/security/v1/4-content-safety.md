@@ -58,24 +58,24 @@ The Surface column names the part of this review's surface a finding is in.
 
 | Id | Severity | Status | Surface | Summary |
 |---|---|---|---|---|
-| S4-15 | blocking | held | child-safety core | held until a release with the fix (§5) |
-| S4-17 | blocking | held | lists | held until a release with the fix (§5) |
-| S4-18 | blocking | held | child-safety core | held until a release with the fix (§5) |
-| S4-01 | important | held | lists | held until a release with the fix (§5) |
-| S4-02 | important | held | lists | held until a release with the fix (§5) |
-| S4-03 | important | held | lists | held until a release with the fix (§5) |
-| S4-04 | important | held | lists, sources | held until a release with the fix (§5) |
-| S4-05 | important | held | child-safety core | held until a release with the fix (§5) |
-| S4-06 | important | held | engine | held until a release with the fix (§5) |
-| S4-07 | important | held | filters, reads | held until a release with the fix (§5) |
-| S4-08 | important | held | integrations and privacy (M8-SEC-7) | held until a release with the fix (§5) |
-| S4-09 | important | held | network (M8-SEC-1) | held until a release with the fix (§5) |
-| S4-10 | important | held | weakening | held until a release with the fix (§5) |
-| S4-11 | important | held | API | held until a release with the fix (§5) |
-| S4-12 | important | held | sources (M8-SEC-3) | held until a release with the fix (§5) |
-| S4-13 | important | held | child-safety core | held until a release with the fix (§5) |
-| S4-14 | important | held | child-safety core | held until a release with the fix (§5) |
-| S4-16 | important | held | child-safety core | held until a release with the fix (§5) |
+| S4-15 | blocking | fixed on main, held | child-safety core | held until a release with the fix (§5) |
+| S4-17 | blocking | fixed on main, held | lists | held until a release with the fix (§5) |
+| S4-18 | blocking | fixed on main, held | child-safety core | held until a release with the fix (§5) |
+| S4-01 | important | fixed on main, held | lists | held until a release with the fix (§5) |
+| S4-02 | important | fixed on main, held | lists | held until a release with the fix (§5) |
+| S4-03 | important | fixed on main, held | lists | held until a release with the fix (§5) |
+| S4-04 | important | fixed on main, held | lists, sources | held until a release with the fix (§5) |
+| S4-05 | important | fixed on main, held | child-safety core | held until a release with the fix (§5) |
+| S4-06 | important | fixed on main, held | engine | held until a release with the fix (§5) |
+| S4-07 | important | fixed on main, held | filters, reads | held until a release with the fix (§5) |
+| S4-08 | important | fixed on main, held | integrations and privacy (M8-SEC-7) | held until a release with the fix (§5) |
+| S4-09 | important | fixed on main, held | network (M8-SEC-1) | held until a release with the fix (§5) |
+| S4-10 | important | fixed on main, held | weakening | held until a release with the fix (§5) |
+| S4-11 | important | fixed on main, held | API | held until a release with the fix (§5) |
+| S4-12 | important | fixed on main, held | sources (M8-SEC-3) | held until a release with the fix (§5) |
+| S4-13 | important | fixed on main, held | child-safety core | held until a release with the fix (§5) |
+| S4-14 | important | fixed on main, held | child-safety core | held until a release with the fix (§5) |
+| S4-16 | important | fixed on main, held | child-safety core | held until a release with the fix (§5) |
 | S4-19 | polish | backlog | web UI and notifications | **No notice when a core rule's signed base changes or a new core rule arrives.** The gap is in what the UI and notifications show, not in what the core decides. Switches behave as §20.5.3 says (a switched-off rule stays off; a new rule arrives on), but nothing records which core rules or base versions the user has seen, so the "you're notified" and "with a notice so you can review them" parts don't exist. **Fix:** keep the last seen core rule set and versions, and show a notice when they change. |
 | S4-20 | polish | backlog | lists | **A stored IP-list blob that doesn't decode is skipped silently.** `lists::apply` skips a list whose `IpSet::decode` returns nothing, with no log line or Insights exception; content data whose length isn't a multiple of 20 drops its trailing bytes silently. Only corruption or a local edit of the data folder causes it. **Fix:** surface it as an exception, as fail-closed loading does for rules. |
 | S4-21 | polish | backlog | lists | **Subscribing to a stored URL does nothing silently.** `add_subscription` (`crates/store/src/subscriptions.rs`) returns the existing id unchanged, so subscribing again with **Use as a floor list** asks for the password and then doesn't mark it, and subscribing to a paused list leaves it paused. Never a loosening. **Fix:** answer 409 with what differs, or apply the stronger settings. |

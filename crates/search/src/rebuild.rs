@@ -2965,6 +2965,70 @@ mod tests {
         serving.shutdown().unwrap();
     }
 
+    /// The one-time walk that gives an existing index this build's size
+    /// codes (X-files-si-floors) doesn't hold the warm-up back: with the
+    /// walk incomplete from before the start until after the warm-up
+    /// ended, it still reads the file index's `size` column whole, which
+    /// file-size clauses are answered from until the walk completes.
+    #[test]
+    fn a_start_warms_the_size_column_while_the_bucket_walk_is_incomplete() {
+        use crate::{Availability, Generations};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("index");
+        let db = tmp.path().join("s.db");
+        let mut writer = Store::open(&db, StoreConfig::default()).unwrap();
+        for i in 0..20 {
+            add(&mut writer, &format!("Old.{i}.mkv"));
+        }
+        // This build's schema, its size codes a generation behind.
+        let bucket = ["file_bucket", "file_ext_bucket"];
+        let older = bucket.iter().fold(Generations::current(), |g, f| {
+            let before = g.get(f).unwrap() - 1;
+            g.with(f, before)
+        });
+        let current = IndexVersion::CURRENT;
+        let index = SearchIndex::open(&root.join(current.dir_name()))
+            .unwrap()
+            .with_generations(older)
+            .unwrap();
+        let mut w = index.writer(HEAP).unwrap();
+        while w.catch_up(&mut writer, 100_000).unwrap() > 0 {}
+        w.commit().unwrap();
+        w.finish().unwrap();
+        drop(index);
+
+        // The live indexer never reaches a commit, so the walk can't
+        // complete, however long the warm-up takes.
+        let mut config = quick(current);
+        config.live.commit_every = Duration::from_secs(3600);
+        config.live.commit_docs = usize::MAX;
+        let serving = Serving::open_or_rebuild(&root, &db, config).unwrap();
+        assert!(!serving.rebuilding(), "a walk, not a rebuild");
+        let index = serving.index();
+        let walking = |when: &str| {
+            for f in bucket {
+                let now = index.availability(f);
+                assert!(
+                    matches!(now, Availability::Backfilling { .. }),
+                    "{when}: {f} {now:?}"
+                );
+            }
+            assert!(!index.bucket_terms_ready(None), "{when}");
+        };
+        walking("at the start");
+        wait_for("the warm-up", || serving.warmed().is_some());
+        walking("once warmed");
+
+        let warmed = serving.warmed().unwrap();
+        let files = index.files_searcher();
+        assert_eq!(files.num_docs(), 20, "a size in the column per file");
+        // `files.size` is the first column; all three were read whole.
+        assert_eq!(warmed.whole, 3, "{warmed:?}");
+        assert!(!warmed.capped && !warmed.stopped, "{warmed:?}");
+        assert_eq!(warmed, index.warm(WARM_AT_MOST, &|| false));
+        serving.shutdown().unwrap();
+    }
+
     /// The warm-up's stop turns true when a swap retires its index or the
     /// handle stops, and a stop joins its thread.
     #[test]

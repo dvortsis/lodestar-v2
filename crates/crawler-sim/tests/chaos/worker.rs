@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use lodestar_cluster::proto::{
-    Capabilities, ClaimItem, GrantItem, HeldLease, Hello, Outcome, OutcomeItem, Payload,
-    ReconcileAnswer, ToCoordinator,
+    Capabilities, ClaimItem, GrantItem, HeldLease, Hello, MINOR_ENDED, Outcome, OutcomeItem,
+    PROTOCOL_MINOR, Payload, ReconcileAnswer, ToCoordinator,
 };
 use lodestar_cluster::{
     Clock, Credentials, JoinToken, Joining, SessionHandle, Token, WorkerConfig, WorkerEvent,
@@ -94,6 +94,9 @@ pub struct State {
     pub listed: std::collections::HashMap<([u8; 20], u64), u64>,
     /// Held leases dropped because an `Ended` named them.
     pub leases_ended: u64,
+    /// Listed leases the coordinator only counted as ended, naming none: a
+    /// worker below minor 4 isn't told which.
+    pub unnamed: u64,
 }
 
 fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -123,11 +126,15 @@ impl Live {
     }
 }
 
-/// Owns the session until it ends.
+/// Owns the session until it ends. `number` is its place among the
+/// worker's sessions: one that ends after the next has started, as when a
+/// cut link heals, says nothing about that one.
 async fn own(
     mut session: WorkerSession,
     state: Arc<Mutex<State>>,
     clock: Arc<dyn Clock>,
+    minor: u16,
+    number: u64,
     mut asks: mpsc::Receiver<Ask>,
 ) {
     let handle = session.handle();
@@ -154,6 +161,10 @@ async fn own(
                         Ok(Some(ReconcileAnswer::Done { unknown, .. })) => unknown as usize,
                         _ => 0,
                     };
+                    if minor < MINOR_ENDED {
+                        lock(&state).unnamed += due as u64;
+                        due = 0;
+                    }
                     while due > 0 {
                         let Ok(Some(e)) = tokio::time::timeout(WITHIN, session.next_event()).await
                         else {
@@ -169,7 +180,10 @@ async fn own(
             },
         }
     }
-    lock(&state).ended = true;
+    let mut s = lock(&state);
+    if s.connects == number {
+        s.ended = true;
+    }
 }
 
 pub struct Worker {
@@ -182,6 +196,8 @@ pub struct Worker {
     live: Option<Live>,
     /// Killed and not restarted.
     pub dead: bool,
+    /// The protocol minor its next `Hello` says.
+    pub minor: u16,
 }
 
 impl Worker {
@@ -206,6 +222,7 @@ impl Worker {
             state: Arc::default(),
             live: None,
             dead: false,
+            minor: PROTOCOL_MINOR,
         };
         w.state().next_batch = 1;
         w.connect().await?;
@@ -214,6 +231,10 @@ impl Worker {
 
     pub fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    pub fn creds(&self) -> &Credentials {
+        &self.creds
     }
 
     pub fn connected(&self) -> bool {
@@ -237,7 +258,10 @@ impl Worker {
         };
         let session = WorkerSession::start(
             link,
-            Hello::new(self.id.0, Capabilities::default()),
+            Hello {
+                minor: self.minor,
+                ..Hello::new(self.id.0, Capabilities::default())
+            },
             self.clock.clone(),
             config,
         )
@@ -268,15 +292,23 @@ impl Worker {
                 .map(|(key, token)| HeldLease { key, token })
                 .collect::<Vec<_>>()
         };
-        {
+        let number = {
             let mut s = self.state();
             let n = s.connects;
             for l in &listed {
                 s.listed.insert((l.key, l.token), n);
             }
-        }
+            n
+        };
         let (asks, rx) = mpsc::channel(4);
-        let events = tokio::spawn(own(session, self.state.clone(), self.clock.clone(), rx));
+        let events = tokio::spawn(own(
+            session,
+            self.state.clone(),
+            self.clock.clone(),
+            self.minor,
+            number,
+            rx,
+        ));
         let live = Live {
             handle,
             asks,
@@ -584,7 +616,8 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, now_ms: i64, eve
             let _ = handle.report(fetched).await;
             let _ = handle.committed(leases).await;
         }
-        WorkerEvent::Ended(_) => lock(state).ended = true,
+        // The session's own task marks its end, right after this.
+        WorkerEvent::Ended(_) => {}
         // Listed leases the coordinator ended while this worker was away
         // (minor 4): out of the queue if still held under that token, as
         // the runtime's pool withdraws them.
@@ -605,6 +638,13 @@ async fn on_event(state: &Mutex<State>, handle: &SessionHandle, now_ms: i64, eve
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use lodestar_cluster::ManualClock;
+
+    use super::super::Folder;
+    use super::super::coord::{Coord, Swarm};
+    use super::super::plan::Cut;
     use super::*;
 
     /// An event task aborted while its reports are awaiting still gives
@@ -627,5 +667,50 @@ mod tests {
         task.abort();
         let _ = task.await;
         assert_eq!(lock(&state).reporting, 0);
+    }
+
+    /// A cut link keeps a session's end from the worker until after it has
+    /// connected again. That late end leaves the newer session alone, and
+    /// the newer one's own end still counts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_end_leaves_the_newer_session_alone() {
+        let dir = Folder::new(0);
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::starting_now());
+        let swarm = Arc::new(Swarm {
+            torrents: Default::default(),
+            log: Arc::default(),
+            clock: clock.clone(),
+            generation: AtomicU32::new(0),
+            authority: Mutex::new(None),
+            unleased: Mutex::new(Vec::new()),
+        });
+        let coord = Coord::start(&dir.0, clock.clone(), 600, swarm).await;
+        let token = (coord.server.create_join_token("late").await).expect("a join token");
+        let token = JoinToken::parse(&token.expose()).expect("its text");
+        let relay = Relay::start(coord.addr).await;
+        let mut w = Worker::join(0, token, relay, clock)
+            .await
+            .expect("a worker");
+
+        // The first session's link is cut, so nothing tells it that it's over.
+        let old = w.live.take().expect("the first session");
+        let old_relay = std::mem::replace(&mut w.relay, Relay::start(coord.addr).await);
+        old_relay.cut(Cut::Both);
+        w.connect().await.expect("a second session");
+        assert!(!old.events.is_finished(), "the first session ended early");
+
+        old_relay.sever();
+        (tokio::time::timeout(WITHIN, old.events).await)
+            .expect("the first session ends")
+            .expect("its task");
+        assert!(w.connected(), "a late end marked the newer session ended");
+
+        w.relay.sever();
+        let events = &mut w.live.as_mut().expect("the second session").events;
+        (tokio::time::timeout(WITHIN, events).await)
+            .expect("the second session ends")
+            .expect("its task");
+        assert!(!w.connected(), "the latest session's end wasn't counted");
+        coord.stop().await;
     }
 }

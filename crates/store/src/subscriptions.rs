@@ -40,6 +40,21 @@ pub struct Subscription {
     /// The sanity gate's window, as the filter engine wrote it (opaque
     /// here). `None` opens a new one at the applied version.
     pub gate: Option<Vec<u8>>,
+    /// The last refresh downloaded the list and was never recorded
+    /// ([`Store::note_list_checked`]).
+    pub unfinished: bool,
+}
+
+/// What reading one version of a list came to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ListCounts {
+    /// Its lines, repeats included. Comments, blank lines and entries the
+    /// format marks as allowed are left out.
+    pub lines: i64,
+    /// Those that didn't read.
+    pub invalid: i64,
+    /// Entries past the most a list keeps.
+    pub truncated: i64,
 }
 
 /// What one refresh found.
@@ -84,11 +99,13 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Subscription> {
         status: r.get(14)?,
         error: r.get(15)?,
         gate: r.get(16)?,
+        unfinished: r.get(17)?,
     })
 }
 
 const COLUMNS: &str = "id, url, name, kind, format, action, floor, enabled, interval_secs, etag,
-    last_modified, checked_at, updated_at, entries, status, error, gate";
+    last_modified, checked_at, updated_at, entries, status, error, gate,
+    unfinished";
 
 impl Store {
     /// Adds a subscription, or returns the id of the one with this URL.
@@ -146,6 +163,7 @@ impl Store {
             crate::floor::bump_lists(&tx)?;
         }
         tx.execute("DELETE FROM subscription_data WHERE sub_id = ?1", [id])?;
+        tx.execute("DELETE FROM subscription_reads WHERE sub_id = ?1", [id])?;
         crate::floor::forget_list(&tx, id)?;
         let n = tx.execute("DELETE FROM subscriptions WHERE id = ?1", [id])?;
         tx.commit()?;
@@ -209,6 +227,103 @@ impl Store {
             .optional()?)
     }
 
+    /// The applied (`pending = false`) or held-back version's counts;
+    /// `None` when there's no such version, or they aren't known.
+    pub fn list_counts(&self, id: i64, pending: bool) -> Result<Option<ListCounts>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT lines, invalid, truncated FROM subscription_reads
+                 WHERE sub_id = ?1 AND pending = ?2 AND lines IS NOT NULL",
+                params![id, pending],
+                |r| {
+                    Ok(ListCounts {
+                        lines: r.get(0)?,
+                        invalid: r.get(1)?,
+                        truncated: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Whether the newest version list `id` holds, held back or applied,
+    /// was read by a build that keeps counts. Until then a refresh asks
+    /// for the whole list, not just whether it changed.
+    pub fn list_counted(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM subscription_reads WHERE sub_id = ?1
+                 AND pending = (SELECT max(pending) FROM subscription_data WHERE sub_id = ?1))",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Notes that list `id` was fetched at `now`, ahead of reading it:
+    /// it's unfinished until the refresh is recorded. Its status is an
+    /// error, `why`, until then, except for a list with a version held
+    /// back, which keeps its own.
+    pub fn note_list_checked(&mut self, id: i64, now: i64, why: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE subscriptions SET checked_at = ?2, unfinished = 1,
+                 error = CASE status WHEN 'held' THEN error ELSE ?3 END,
+                 status = CASE status WHEN 'held' THEN 'held' ELSE 'error' END
+             WHERE id = ?1",
+            params![id, now, why],
+        )?;
+        Ok(())
+    }
+
+    /// Records at `now` a whole fetch that brought again what the server
+    /// last sent, `data`: no version changes. The version that is `data`
+    /// gets its counts; any other without a row is noted as one whose
+    /// counts can't be had, so the list isn't fetched whole again. A held
+    /// version keeps waiting, for the reason `why`.
+    pub fn record_reread(
+        &mut self,
+        id: i64,
+        now: i64,
+        data: &[u8],
+        counts: ListCounts,
+        why: Option<&str>,
+    ) -> Result<()> {
+        let tx = crate::begin_write(&mut self.conn)?;
+        let mut held = false;
+        for pending in [false, true] {
+            let same: Option<bool> = tx
+                .query_row(
+                    "SELECT data = ?3 FROM subscription_data WHERE sub_id = ?1 AND pending = ?2",
+                    params![id, pending, data],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match same {
+                Some(true) => set_counts(&tx, id, pending, counts)?,
+                Some(false) => {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO subscription_reads (sub_id, pending)
+                         VALUES (?1, ?2)",
+                        params![id, pending],
+                    )?;
+                }
+                None => {}
+            }
+            held |= pending && same.is_some();
+        }
+        tx.execute(
+            "UPDATE subscriptions SET checked_at = ?2, status = ?3, error = ?4, unfinished = 0
+             WHERE id = ?1",
+            params![
+                id,
+                now,
+                if held { "held" } else { "unchanged" },
+                why.filter(|_| held)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Records a refresh at `now`. For a list that's part of the floor,
     /// returns how many entries the new version dropped that now wait in
     /// its pending floor removals (still blocked, §2.7).
@@ -226,6 +341,19 @@ impl Store {
         refresh: &Refresh<'_>,
         gate: Option<&[u8]>,
     ) -> Result<usize> {
+        self.record_refresh_counted(id, now, refresh, gate, None)
+    }
+
+    /// [`Store::record_refresh_gated`], keeping `counts` with the version
+    /// the refresh brought.
+    pub fn record_refresh_counted(
+        &mut self,
+        id: i64,
+        now: i64,
+        refresh: &Refresh<'_>,
+        gate: Option<&[u8]>,
+        counts: Option<ListCounts>,
+    ) -> Result<usize> {
         let tx = crate::begin_write(&mut self.conn)?;
         if let (Refresh::Updated { .. }, Some(gate)) = (refresh, gate) {
             tx.execute(
@@ -233,6 +361,10 @@ impl Store {
                 params![id, gate],
             )?;
         }
+        tx.execute(
+            "UPDATE subscriptions SET unfinished = 0 WHERE id = ?1",
+            [id],
+        )?;
         let mut kept = 0;
         let mut deleted = Vec::new();
         match *refresh {
@@ -251,6 +383,10 @@ impl Store {
                 // until today's filter judges it.
                 crate::list_pending::list_added(&tx, id, old.as_deref(), data)?;
                 tx.execute("DELETE FROM subscription_data WHERE sub_id = ?1", [id])?;
+                tx.execute("DELETE FROM subscription_reads WHERE sub_id = ?1", [id])?;
+                if let Some(c) = counts {
+                    set_counts(&tx, id, false, c)?;
+                }
                 tx.execute(
                     "INSERT INTO subscription_data (sub_id, pending, entries, data)
                      VALUES (?1, 0, ?2, ?3)",
@@ -276,6 +412,13 @@ impl Store {
                     params![id, entries, data],
                 )?;
                 tx.execute(
+                    "DELETE FROM subscription_reads WHERE sub_id = ?1 AND pending = 1",
+                    [id],
+                )?;
+                if let Some(c) = counts {
+                    set_counts(&tx, id, true, c)?;
+                }
+                tx.execute(
                     "UPDATE subscriptions SET etag = ?2, last_modified = ?3, checked_at = ?4,
                          status = 'held', error = ?5
                      WHERE id = ?1",
@@ -285,7 +428,10 @@ impl Store {
             Refresh::Unchanged => {
                 tx.execute(
                     "UPDATE subscriptions SET checked_at = ?2,
-                         status = CASE status WHEN 'held' THEN 'held' ELSE 'unchanged' END
+                         status = CASE WHEN EXISTS (SELECT 1 FROM subscription_data
+                                 WHERE sub_id = ?1 AND pending = 1)
+                             THEN 'held' ELSE 'unchanged' END,
+                         error = CASE status WHEN 'held' THEN error END
                      WHERE id = ?1",
                     params![id, now],
                 )?;
@@ -352,6 +498,14 @@ impl Store {
                 "UPDATE subscription_data SET pending = 0 WHERE sub_id = ?1",
                 [id],
             )?;
+            tx.execute(
+                "DELETE FROM subscription_reads WHERE sub_id = ?1 AND pending = 0",
+                [id],
+            )?;
+            tx.execute(
+                "UPDATE subscription_reads SET pending = 0 WHERE sub_id = ?1",
+                [id],
+            )?;
             // An accepted version opens a new gate window at itself.
             tx.execute(
                 "UPDATE subscriptions SET entries = ?2, updated_at = ?3, status = 'ok',
@@ -361,6 +515,10 @@ impl Store {
         } else {
             tx.execute(
                 "DELETE FROM subscription_data WHERE sub_id = ?1 AND pending = 1",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM subscription_reads WHERE sub_id = ?1 AND pending = 1",
                 [id],
             )?;
             tx.execute(
@@ -389,6 +547,15 @@ fn is_floor(c: &rusqlite::Connection, id: i64) -> Result<bool> {
 /// List `id`'s pending floor removals, which stay in the floor.
 fn pending_floor_tx(c: &rusqlite::Connection, id: i64) -> Result<Vec<[u8; 20]>> {
     crate::floor::pending_of(c, &crate::FloorSource::List(id))
+}
+
+fn set_counts(c: &rusqlite::Connection, id: i64, pending: bool, n: ListCounts) -> Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO subscription_reads (sub_id, pending, lines, invalid, truncated)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, pending, n.lines, n.invalid, n.truncated],
+    )?;
+    Ok(())
 }
 
 fn applied(c: &rusqlite::Connection, id: i64) -> Result<Option<Vec<u8>>> {

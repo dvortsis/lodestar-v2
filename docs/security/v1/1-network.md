@@ -125,19 +125,19 @@ The Surface column uses surface 1's parts (DHT routing, DHT node, DHT lookups, D
 
 | Id | Severity | Status | Surface | Summary |
 |---|---|---|---|---|
-| S1-21 | blocking | held | DHT routing | held until a release with the fix (§5) |
-| S1-24 | blocking | held | pipeline | held until a release with the fix (§5) |
-| S1-26 | blocking | held | DHT node | held until a release with the fix (§5) |
-| S1-30 | blocking | held | DHT routing | held until a release with the fix (§5) |
-| S1-31 | blocking | held | DHT lookups | held until a release with the fix (§5) |
-| S1-22 | important | held | DHT routing | held until a release with the fix (§5) |
-| S1-23 | important | held | DHT routing | held until a release with the fix (§5) |
-| S1-25 | important | held | metainfo; content safety (M8-SEC-4) | held until a release with the fix (§5) |
-| S1-27 | important | held | DHT node | held until a release with the fix (§5) |
-| S1-28 | important | held | DHT node | held until a release with the fix (§5) |
-| S1-29 | important | held | DHT node | held until a release with the fix (§5) |
-| S1-32 | important | held | DHT lookups | held until a release with the fix (§5) |
-| S1-33 | important | held | DHT lookups | held until a release with the fix (§5) |
+| S1-21 | blocking | fixed on main, held | DHT routing | held until a release with the fix (§5) |
+| S1-24 | blocking | fixed on main, held | pipeline | held until a release with the fix (§5) |
+| S1-26 | blocking | fixed on main, held | DHT node | held until a release with the fix (§5) |
+| S1-30 | blocking | fixed on main, held | DHT routing | held until a release with the fix (§5) |
+| S1-31 | blocking | fixed on main, held | DHT lookups | held until a release with the fix (§5) |
+| S1-22 | important | fixed on main, held | DHT routing | held until a release with the fix (§5) |
+| S1-23 | important | fixed on main, held | DHT routing | held until a release with the fix (§5) |
+| S1-25 | important | fixed on main, held | metainfo; content safety (M8-SEC-4) | held until a release with the fix (§5) |
+| S1-27 | important | fixed on main, held | DHT node | held until a release with the fix (§5) |
+| S1-28 | important | fixed on main, held | DHT node | held until a release with the fix (§5) |
+| S1-29 | important | fixed on main, held | DHT node | held until a release with the fix (§5) |
+| S1-32 | important | fixed on main, held | DHT lookups | held until a release with the fix (§5) |
+| S1-33 | important | fixed on main, held | DHT lookups | held until a release with the fix (§5) |
 | S1-34 | polish | backlog | DHT state; host (M8-SEC-8) | **The DHT state file.** `State::load` (`crates/dht/src/state.rs`) reads the whole file before checking its 1 MiB cap; the restart files use `read_bounded`. `State::save` creates its temporary file with default permissions, under a fixed `.tmp` name, following links; the restart files are owner-only. The file holds the node ids, the external IP and saved nodes. It lives in the private data folder, so no remote attacker reaches it. |
 | S1-35 | polish | backlog | DHT routing | **BEP 42 helpers.** `secure_id::is_exempt` and `is_valid` don't fold a v4-mapped IPv6 address to IPv4 first. Every caller does, or gets an address that was folded before it was saved, so this only matters for a future caller. |
 | S1-36 | polish | backlog | DHT node | **Token comparison.** Announce tokens are compared with `==` on slices (`crates/dht/src/node/tokens.rs`), not in constant time. An 8-byte keyed hash checked over UDP gives no practical timing channel. |

@@ -153,15 +153,17 @@
 									· {m.blocklists_measured()}{/if}{#if s.updated_at !== null}
 									· {m.blocklists_updated({ when: formatDateTime(s.updated_at, locale()) })}{/if}
 							</p>
-							{#if s.error}
+							{#if s.error && s.status !== 'held'}
 								<p class="text-small text-error" data-testid="list-{s.id}-error">
 									{m.blocklists_list_error({ error: s.error })}
 								</p>
 							{/if}
-							{#if c.held}
-								<p class="text-small" data-testid="list-{s.id}-held-text">
-									{m.blocklists_held_text()}
-								</p>
+							{#if c.held || s.cut_entries || s.skipped_lines}
+								{#await import('./ListReading.svelte') then R}<R.default {c} />{:catch}<p
+										class="text-small"
+									>
+										{m.blocklists_part_failed()}
+									</p>{/await}
 							{/if}
 							<div class="flex flex-wrap gap-2">
 								{#if c.held}

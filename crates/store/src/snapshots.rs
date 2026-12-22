@@ -407,7 +407,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 26;
+    pub(crate) const KNOWN_THROUGH: i64 = 27;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -530,6 +530,8 @@ impl Plan {
             // V26 (X-pair-keys) keeps the pairs in a keyed format
             // (`swarm_pair_keys`), read with the install's key: a snapshot
             // loses what's under a held hash's partner.
+            // V27 (X-filter06-07-09-fix) adds counts to each list version and
+            // a mark to each list, no hashes or names: nothing more to purge.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -2641,6 +2643,7 @@ fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         }
         return Ok(());
     }
+    let reads = has_table(live, "subscription_reads")? && has_table(tx, "subscription_reads")?;
     let mut stmt = live.prepare(
         "SELECT id, url, name, kind, format, action, floor, enabled, interval_secs, etag,
              last_modified, checked_at, updated_at, entries, status, error
@@ -2704,6 +2707,33 @@ fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
                     rusqlite::params_from_iter(cols),
                 )?;
                 let id = tx.last_insert_rowid();
+                // Both stores have V27: the counts, and the mark of a
+                // refresh that was cut off.
+                if reads {
+                    let unfinished: i64 = live.query_row(
+                        "SELECT unfinished FROM subscriptions WHERE id = ?1",
+                        [live_id],
+                        |r| r.get(0),
+                    )?;
+                    tx.execute(
+                        "UPDATE subscriptions SET unfinished = ?2 WHERE id = ?1",
+                        params![id, unfinished],
+                    )?;
+                    let mut stmt = live.prepare(
+                        "SELECT pending, lines, invalid, truncated FROM subscription_reads
+                         WHERE sub_id = ?1",
+                    )?;
+                    let mut rows = stmt.query([live_id])?;
+                    while let Some(c) = rows.next()? {
+                        let n = |i| c.get::<_, Option<i64>>(i);
+                        tx.execute(
+                            "INSERT INTO subscription_reads
+                                 (sub_id, pending, lines, invalid, truncated)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![id, n(0)?, n(1)?, n(2)?, n(3)?],
+                        )?;
+                    }
+                }
                 let mut parts = data.query([live_id])?;
                 while let Some(d) = parts.next()? {
                     let (pending, entries, blob): (i64, i64, Vec<u8>) =
@@ -2965,6 +2995,16 @@ mod tests {
             .connection()
             .execute("UPDATE snapshot_deletions SET at = ?1", [at])
             .unwrap();
+    }
+
+    /// Now, from the clock the trigger and the V12 repair write with. On
+    /// Windows SQLite reads a coarser clock than `SystemTime::now`, which
+    /// can still be in the previous second.
+    fn db_clock() -> i64 {
+        Connection::open_in_memory()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |r| r.get(0))
+            .unwrap()
     }
 
     fn journal_row(store: &Store, hash: [u8; 20], at: i64) {
@@ -4352,7 +4392,7 @@ mod tests {
         const STORED: u32 = 1_000_000;
         let dir = tempfile::tempdir().unwrap();
         let (mut store, db) = live(dir.path());
-        let snap = crate::schema::snapshot_path(&db, 26);
+        let snap = crate::schema::snapshot_path(&db, 27);
         let h = |tag: u8, i: u32| {
             let mut out = [tag; 20];
             out[..4].copy_from_slice(&i.to_be_bytes());
@@ -5356,6 +5396,17 @@ mod tests {
             params![format!("floor.pending:list:{new}"), &[21u8; 20][..]],
         )
         .unwrap();
+        c.execute(
+            "INSERT INTO subscription_reads (sub_id, pending, lines, invalid, truncated)
+             VALUES (?1, 0, 5, 3, 1)",
+            [new],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE subscriptions SET unfinished = 1 WHERE id = ?1",
+            [new],
+        )
+        .unwrap();
         assert_eq!((both, new), (1, 2));
         // Refreshed since the snapshot: [23] is new.
         c.execute(
@@ -5407,6 +5458,13 @@ mod tests {
                 ["1 0 h22", "3 0 h20"],
                 "v{version}"
             );
+            if version >= 27 {
+                let sql = "SELECT sub_id, pending, lines, invalid, truncated
+                           FROM subscription_reads";
+                assert_eq!(rows(&copy, sql), ["3 0 5 3 1"], "v{version}");
+                let sql = "SELECT id FROM subscriptions WHERE unfinished = 1";
+                assert_eq!(rows(&copy, sql), ["3"], "v{version}");
+            }
             // What the store's version of the shared floor list holds and
             // the copy's doesn't waits as a pending removal: blocked.
             assert_eq!(
@@ -5600,14 +5658,10 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let clock = || {
-            let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
-            i64::try_from(t.unwrap().as_secs()).unwrap()
-        };
 
-        let before = clock();
+        let before = db_clock();
         let mut store = Store::open(&db, StoreConfig::default()).unwrap();
-        let after = clock();
+        let after = db_clock();
         let rows = journal(&store);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].0, [82; 20]);
@@ -5625,7 +5679,9 @@ mod tests {
         store.delete_torrents(&[[81; 20]]).unwrap();
         let rows = journal(&store);
         assert_eq!(rows[0].0, [81; 20]);
-        assert!(rows[0].1 >= before, "{rows:?}");
+        // Read back, not taken from `after`: the second can tick in between.
+        let deleted = rows[0].1;
+        assert!((before..=db_clock()).contains(&deleted), "{rows:?}");
 
         // The purge reads the column; a snapshot from before the deletion
         // loses the torrent. So does V13's pre-migration snapshot, taken
@@ -5636,7 +5692,7 @@ mod tests {
         drop(conn);
         set_modified(&snap, before - DAY).unwrap();
         // Past the margin rows recorded during a pass wait out.
-        let r = store.purge_snapshots(after + RECHECK_MARGIN + 1, 0);
+        let r = store.purge_snapshots(deleted + RECHECK_MARGIN + 1, 0);
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         assert_eq!(r.torrents, 2);
         assert!(!contains(&snap, b"deleted-marker-0c5f"));
@@ -5657,13 +5713,9 @@ mod tests {
         v2[20..].fill(23);
         insert_torrent(store.connection(), 1, v1, "hybrid");
         set_v2(store.connection(), 1, v2);
-        let clock = || {
-            let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
-            i64::try_from(t.unwrap().as_secs()).unwrap()
-        };
-        let before = clock();
+        let before = db_clock();
         store.delete_torrents(&[v1]).unwrap();
-        let after = clock();
+        let after = db_clock();
         let rows = journal(&store);
         assert_eq!(
             rows.iter().map(|(h, _)| *h).collect::<Vec<_>>(),

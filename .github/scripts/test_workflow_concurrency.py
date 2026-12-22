@@ -2,7 +2,7 @@
 """ci.yml, web.yml and e2e.yml cancel superseded runs for pull requests only.
 
 A push to main must not cancel the main run already in progress, or the slow
-Windows and macOS jobs never finish there (docs/decisions/2026-11-12-X-ci-main-signal.md).
+Windows jobs never finish there (docs/decisions/2026-11-12-X-ci-main-signal.md).
 Each push to main gets a run of its own in ci.yml and web.yml, so every merge's drift
 checks run; ci.yml's heavy jobs share one group per job across main pushes, so a newer
 merge replaces only a pending one (docs/decisions/2026-12-20-X-ci-main-concurrency.md).
@@ -10,12 +10,12 @@ merge replaces only a pending one (docs/decisions/2026-12-20-X-ci-main-concurren
 Run: python3 .github/scripts/test_workflow_concurrency.py
 """
 
-import json
 import re
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
+
+import test_ci_ok
+from test_ci_ok import CiOkScriptTest, OtherAggregatesTest, PinTest, UntestedTest  # noqa: F401 (run here, in every changes job)
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / "workflows"
 PR_ONLY = "${{ github.event_name == 'pull_request' }}"
@@ -23,15 +23,21 @@ MAIN_PUSH = "(github.event_name == 'push' && github.ref == 'refs/heads/main')"
 MAIN_RUN = MAIN_PUSH + " && format('main-{0}', github.run_id)"
 # The heavy jobs' group key: shared by main pushes only; any other event (the nightly
 # and a dispatch on main included) gets a group of its own.
-HEAVY_SCOPE = "${{ " + MAIN_PUSH + " && 'main' || github.run_id }}"
-HEAVY = {
-    "lint", "test", "fuzz", "importer", "search-latency", "relevance", "filter-budget",
-    "log-bench", "mmap-retention", "windows-gc-stress", "soak-collector-windows",
-}
-# Drift and other checks that run on every merge: never in a shared group.
+# One that won't run stays out of the shared group, so it can't replace a waiting one.
+HEAVY_SCOPE = "${{ " + MAIN_PUSH + " && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}"
+# When a heavy job runs: on a push to main unless `untested` said "false" (so also when
+# it failed or said nothing); on any other event, where `untested` is skipped, as its own
+# output of `changes` says.
+HEAVY_IF = re.compile(
+    r"^    if: " + re.escape("${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' "
+                             "|| github.event_name != 'push' && needs.changes.result == 'success' && ")
+    + r"needs\.changes\.outputs\.(\w+) (== 'true'|!= '\[\]')\) \}\}$", re.M)
+# The one list is ci-ok's HEAVY in ci.yml; the tests below hold the jobs to it.
+HEAVY = set(re.search(r"^          HEAVY: (.*)$", (WORKFLOWS / "ci.yml").read_text(), re.M).group(1).split())
+# Drift and other checks, and the fuzz job (never on a push): never in a shared group.
 ALWAYS = {
-    "changes", "openapi", "size-budget", "soak-tools", "unraid-templates", "companion-pins",
-    "advisories", "infra", "update-manifest", "rust-docs", "windows-service-smoke", "ci-ok",
+    "changes", "untested", "unsafe-policy", "openapi", "size-budget", "soak-tools", "unraid-templates", "companion-pins",
+    "advisories", "infra", "update-manifest", "rust-docs", "windows-service-smoke", "ci-ok", "fuzz",
 }
 
 
@@ -47,6 +53,14 @@ def top_level_concurrency(text):
                 block.append(nxt)
             return block
     return None
+
+
+class LoadedTests(unittest.TestCase):
+    def test_every_test_of_test_ci_ok_runs_here(self):
+        # No workflow runs that file itself, so a class left out of the import never runs in CI.
+        cases = {n for n, c in vars(test_ci_ok).items() if isinstance(c, type) and issubclass(c, unittest.TestCase)}
+        self.assertTrue(cases)
+        self.assertEqual({n for n in cases if globals().get(n) is not getattr(test_ci_ok, n)}, set())
 
 
 class ConcurrencyTest(unittest.TestCase):
@@ -101,6 +115,18 @@ def job_concurrency(lines):
     return None
 
 
+def evaluate(expression, heavy, changes, event="push", wanted=False):
+    """A GitHub expression of `&&`, `||`, `==` and `!=` (both languages give the deciding
+    operand, and `and` binds before `or`). `wanted`: `changes` selects the job."""
+    values = {"needs.untested.outputs.heavy": heavy, "needs.changes.result": changes, "github.event_name": event,
+              "github.ref": "refs/heads/main", "github.run_id": "run"}
+    text = re.sub(r"needs\.changes\.outputs\.\w+ (== 'true'|!= '\[\]')", str(wanted), expression)
+    for name, value in values.items():
+        text = text.replace(name, repr(value))
+    text = text.replace("!cancelled()", "True")
+    return eval(text.replace("&&", "and").replace("||", "or"), {"__builtins__": {}})
+
+
 class MainPushTest(unittest.TestCase):
     def test_each_main_push_gets_its_own_run(self):
         for name in ("ci.yml", "web.yml"):
@@ -124,6 +150,63 @@ class MainPushTest(unittest.TestCase):
                 self.assertTrue(group.startswith("${{ github.workflow }}-heavy-" + job), group)
                 self.assertTrue(group.endswith("-" + HEAVY_SCOPE), group)
 
+    def test_a_heavy_job_that_wont_run_never_joins_the_shared_group(self):
+        # Its group and its `if:` ask the same question of `changes`.
+        all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
+        for job in sorted(HEAVY):
+            with self.subTest(job=job):
+                self.assertIn("needs.untested.outputs.heavy != 'false' && 'main'", job_concurrency(all_jobs[job])[0])
+                self.assertRegex("\n".join(all_jobs[job]), HEAVY_IF)
+                self.assertIn("    needs: [changes, untested]", all_jobs[job])
+        self.assertIn("      heavy: ${{ steps.d.outputs.heavy }}", all_jobs["untested"])
+
+    def test_no_job_without_a_status_function_follows_the_lookup_job(self):
+        # `untested` is skipped off main, and a skip carries down the whole chain: one job
+        # more between it and the rest would skip every pull request's tests, all green.
+        all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
+        after = {job for job, lines in all_jobs.items() if any(re.match(r"    needs:.*\buntested\b", line) for line in lines)}
+        self.assertEqual(after, HEAVY | {"ci-ok"})
+        self.assertFalse([line for line in all_jobs["changes"] if line.startswith(("    needs:", "    if:"))])
+        self.assertIn("    if: always()", all_jobs["ci-ok"])
+        for job, lines in all_jobs.items():
+            needs = next((line for line in lines if line.startswith("    needs:")), "")
+            if job != "ci-ok":  # nothing follows a heavy job either
+                self.assertFalse(set(re.findall(r"[\w-]+", needs)) & HEAVY, job)
+
+    def test_heavy_jobs_run_and_join_the_group_when_the_lookup_or_changes_fails_or_gives_no_answer(self):
+        # GitHub's `!cancelled()` holds after a failed need, and a missing output is ''.
+        # Both expressions, worked out for a push to main and for a pull request.
+        for job, lines in jobs((WORKFLOWS / "ci.yml").read_text()).items():
+            if job not in HEAVY:
+                continue
+            when = HEAVY_IF.search("\n".join(lines)).group(0).split("${{ ")[1].removesuffix(" }}")
+            for changes, wanted, runs in (("success", True, True), ("success", False, False), ("failure", True, False)):
+                got = evaluate(when, "", changes, "pull_request", wanted)
+                self.assertEqual(bool(got), runs, (job, changes, wanted))
+            group = job_concurrency(lines)[0].rsplit("${{ ", 1)[1].removesuffix(" }}")
+            for heavy, changes, runs in (("", "failure", True), ("", "success", True), ("true", "success", True), ("false", "success", False)):
+                with self.subTest(job=job, heavy=heavy, changes=changes):
+                    self.assertEqual(bool(evaluate(when, heavy, changes)), runs)
+                    self.assertEqual(evaluate(group, heavy, changes), "main" if runs else "run")
+
+    def test_the_heavy_list_is_every_job_with_a_shared_group(self):
+        # A new heavy job without its name in HEAVY fails here.
+        shared = {j for j, lines in jobs((WORKFLOWS / "ci.yml").read_text()).items()
+                  if job_concurrency(lines) or j != "untested" and any("outputs.heavy" in line for line in lines)}
+        self.assertEqual(shared, HEAVY)
+
+    def test_heavy_is_decided_by_every_output_that_selects_a_heavy_job(self):
+        source = (WORKFLOWS.parent / "scripts/ci_changes.py").read_text()
+        decided = set(re.findall(r'"(\w+)"', re.search(r"^HEAVY_OUTPUTS = \((.*?)\)", source, re.M | re.S).group(1)))
+        all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
+        used = {HEAVY_IF.search("\n".join(all_jobs[j])).group(1) for j in HEAVY}
+        # test_os is set exactly when rust is (ci_changes.select).
+        self.assertEqual(used - {"test_os"}, decided)
+
+    def test_the_60_s_fuzz_job_never_runs_on_a_push(self):
+        fuzz = "\n".join(jobs((WORKFLOWS / "ci.yml").read_text())["fuzz"])
+        self.assertIn("    if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule' && github.event_name != 'push'\n", fuzz)
+
     def test_every_other_job_runs_on_every_merge(self):
         all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
         self.assertTrue(ALWAYS <= set(all_jobs), ALWAYS - set(all_jobs))
@@ -133,7 +216,7 @@ class MainPushTest(unittest.TestCase):
 
     def test_each_matrix_leg_has_a_group_of_its_own(self):
         all_jobs = jobs((WORKFLOWS / "ci.yml").read_text())
-        for job, keys in (("test", ("matrix.os", "matrix.shard")), ("fuzz", ("matrix.shard",))):
+        for job, keys in (("test", ("matrix.os", "matrix.shard")),):
             group, _ = job_concurrency(all_jobs[job])
             for key in keys:
                 with self.subTest(job=job, key=key):
@@ -145,12 +228,10 @@ class MainPushTest(unittest.TestCase):
                 self.assertIsNone(job_concurrency(lines))
 
 
-
-# ci-ok's check on every event but a push to main, as it has been since before
-# X-ci-main-concurrency.
+# ci-ok's allow-list on every event but a push to main (X-ci-ok-allowlist).
 PR_CHECK = """echo "$RESULTS"
-if echo "$RESULTS" | grep -Eq '"(failure|cancelled)"'; then
-  echo "A required job failed or was cancelled."; exit 1
+if ! jq -e 'length > 0 and all(.[]; . == "success" or . == "skipped")' <<<"$RESULTS" >/dev/null; then
+  echo "A required job didn't end as success or skipped."; exit 1
 fi"""
 
 
@@ -183,63 +264,42 @@ class CiOkTest(unittest.TestCase):
         text = "\n".join(self.body)
         self.assertIn("    permissions:\n      actions: read\n    needs:", text)
 
-    def test_the_check_off_main_is_the_one_before(self):
+    def test_the_allow_list_off_main(self):
         self.assertEqual(len(self.steps), 2)
         step = self.step("${{ !" + MAIN_PUSH + " }}")
         self.assertEqual(script(step), PR_CHECK)
 
     def test_the_main_push_check(self):
-        step = self.step("${{ " + MAIN_PUSH[1:-1] + " }}")
+        # The step every event runs (test_ci_ok.py has the rest of its cases).
+        step = self.steps[1]
+        self.assertEqual(step[0].strip(), "- env:")
+        self.assertIn("          MAIN_PUSH: ${{ " + MAIN_PUSH[1:-1] + " }}", step)
         heavy = next(line for line in step if line.strip().startswith("HEAVY:"))
         self.assertEqual(set(heavy.split(":", 1)[1].split()), HEAVY)
         code = script(step)
-        replaced = {"conclusion": "cancelled", "runner_name": None}
-        blank = {"conclusion": "cancelled", "runner_name": ""}
-        started = {"conclusion": "cancelled", "runner_name": "GitHub Actions 7"}
-        done = {"conclusion": "success", "runner_name": "GitHub Actions 2"}
+        names = {"changes": "changes", "openapi": "openapi.json drift", "test": "test (windows-latest, lib)",
+                 "lint": "fmt + clippy", "windows-service-smoke": "windows service smoke (X-win-service-smoke)"}
 
-        def run(needs, newest=12, jobs=(replaced, blank, done)):
-            """Runs the check with a stand-in `gh api PATH --jq FILTER` that applies the
-            real filter to fixture JSON. Returns (exit code, output, gh's arguments)."""
-            runs = {"workflow_runs": [] if newest is None else [{"run_number": newest}]}
-            with tempfile.TemporaryDirectory() as tmp:
-                tmp = Path(tmp)
-                (tmp / "runs.json").write_text(json.dumps(runs))
-                (tmp / "jobs.json").write_text(json.dumps({"jobs": list(jobs)}))
-                gh = tmp / "gh"
-                gh.write_text(
-                    "#!/bin/bash\n"
-                    f'printf "%s\\n" "$*" >> {tmp}/calls\n'
-                    f'case "$2" in */jobs*) f={tmp}/jobs.json ;; *) f={tmp}/runs.json ;; esac\n'
-                    '[ "$3" = --jq ] || exit 9\n'
-                    'jq -r "$4" "$f"\n'
-                )
-                gh.chmod(0o755)
-                env = {
-                    "PATH": f"{tmp}:/usr/bin:/bin",
-                    "RESULTS": json.dumps(list(needs.values())),
-                    "NEEDS": json.dumps({k: {"result": r} for k, r in needs.items()}),
-                    "HEAVY": " ".join(sorted(HEAVY)),
-                    "REPO": "o/r",
-                    "RUN_ID": "99",
-                    "RUN_NUMBER": "10",
-                }
-                r = subprocess.run(["bash", "-e", "-c", code], env=env, capture_output=True, text=True)
-                calls = (tmp / "calls").read_text() if (tmp / "calls").exists() else ""
-                return r.returncode, r.stdout, calls
+        def legs(need):
+            return [names[need].replace("lib", shard) for shard in ("lib", "bins", "tests-a", "tests-b")] if need == "test" else [names[need]]
+
+        def run(needs, newest=12, started=False, jobs=None):
+            """The check, with each need's one job ended as the need says."""
+            if jobs is None:
+                jobs = [(name, r, started or r == "success") for k, r in needs.items() for name in legs(k)]
+            return test_ci_ok.run_check(code, needs, jobs, newest=newest)
 
         ok = {"changes": "success", "openapi": "success"}
-        self.assertEqual(run({**ok, "test": "skipped"})[0], 0)
         self.assertNotEqual(run({**ok, "test": "failure"})[0], 0)
         # A heavy job a newer merge replaced while pending passes, and the queries
         # ask for this workflow's newest main push run and this run's jobs.
-        code_, out, calls = run({**ok, "test": "cancelled", "fuzz": "cancelled"})
+        code_, out, calls = run({**ok, "test": "cancelled", "lint": "cancelled"})
         self.assertEqual(code_, 0, out)
-        self.assertIn("api repos/o/r/actions/runs/99/jobs?per_page=100 --jq ", calls)
-        self.assertIn(
-            "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1 --jq ",
-            calls,
-        )
+        self.assertEqual(calls, [
+            "api repos/o/r/actions/runs/99/jobs?per_page=100&page=1",
+            "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100",
+            "api repos/o/r/actions/runs/1012/jobs?per_page=100&page=1",
+        ])
         # An older run's job replaced this run's: it fails with the message the
         # runner's sweep re-runs on.
         code_, out, _ = run({**ok, "test": "cancelled"}, newest=10)
@@ -248,10 +308,11 @@ class CiOkTest(unittest.TestCase):
         # No newest run to read.
         self.assertNotEqual(run({**ok, "test": "cancelled"}, newest=None)[0], 0)
         # A job that had started: it timed out, or was stopped by hand after it started.
-        self.assertNotEqual(run({**ok, "test": "cancelled"}, jobs=(replaced, started))[0], 0)
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, started=True)[0], 0)
         # No replaced job in the listing.
         self.assertNotEqual(run({**ok, "test": "cancelled"}, jobs=())[0], 0)
-        self.assertNotEqual(run({**ok, "test": "cancelled"}, jobs=(done,))[0], 0)
+        done = [(n, "success", True) for need in names for n in legs(need)]
+        self.assertNotEqual(run({**ok, "test": "cancelled"}, jobs=done)[0], 0)
         # Never a drift job.
         self.assertNotEqual(run({**ok, "windows-service-smoke": "cancelled"})[0], 0)
         self.assertNotEqual(run({**ok, "openapi": "cancelled"})[0], 0)

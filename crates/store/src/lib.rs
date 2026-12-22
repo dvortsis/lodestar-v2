@@ -116,7 +116,7 @@ pub use settings::RawSetting;
 pub use sources::{
     MAX_SOURCES, QueueHolder, QueuedKey, SourceId, SourceRow, SourceSetting, SourceState,
 };
-pub use subscriptions::{NewSubscription, Refresh, Subscription};
+pub use subscriptions::{ListCounts, NewSubscription, Refresh, Subscription};
 pub use swarm::{
     SwarmRow, SwarmUpdate, TrackerCounts, TrackerRow, TrackerSample, swarm_flags, tracker_state,
 };

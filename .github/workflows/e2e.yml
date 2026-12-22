@@ -290,9 +290,9 @@ jobs:
           fi
           # The fixture job is not a pull-request check: it runs on a pull request only to regenerate,
           # so on every ordinary pull request (no marker) its result is `skipped`, which passes here
-          # exactly as before the fixture job was a need. Only failure or cancelled is red.
+          # exactly as before the fixture job was a need. Anything but success or skipped is red.
           # (Defensive: a marked run is already red above; this keeps a failed fixture job red.)
-          case "$FIXTURE" in failure|cancelled) echo "fixture job result is '$FIXTURE'"; exit 1 ;; esac
+          case "$FIXTURE" in success|skipped) ;; *) echo "fixture job result is '$FIXTURE'"; exit 1 ;; esac
           case "$BASELINES" in skipped) ;; *) echo "commit-baselines result '$BASELINES' (expected skipped)"; exit 1 ;; esac
           if [ "$APPLIES" = true ]; then
             [ "$E2E" = success ] || { echo "e2e applies but its job result is '$E2E'"; exit 1; }

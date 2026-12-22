@@ -14,6 +14,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -66,7 +68,8 @@ class Saved(unittest.TestCase):
 
     def setUp(self):
         saved = (dict(pilot.LIMITS), pilot.MIN_FREE, pilot.check_free, pilot.DEADLINE[0],
-                 pilot10m.MIN_FREE, pilot10m.check_free, pilot10m.split, list(pilot50m.FREE_SEEN))
+                 pilot10m.MIN_FREE, pilot10m.check_free, pilot10m.split, list(pilot50m.FREE_SEEN),
+                 pilot.check_deadline, pilot.capped)
 
         def restore():
             pilot.LIMITS.clear()
@@ -74,6 +77,7 @@ class Saved(unittest.TestCase):
             pilot.MIN_FREE, pilot.check_free, pilot.DEADLINE[0] = saved[1:4]
             pilot10m.MIN_FREE, pilot10m.check_free, pilot10m.split = saved[4:7]
             pilot50m.FREE_SEEN[:] = saved[7]
+            pilot.check_deadline, pilot.capped = saved[8:]
         self.addCleanup(restore)
 
 
@@ -103,13 +107,17 @@ class Configure(Saved):
 
     def test_the_disk_watch_stops_the_run_under_the_floor(self):
         pilot50m.FREE_SEEN[:] = [("drain A", 200 * GIB)]
-        frees = iter([100 * GIB, 70 * GIB, 60 * GIB])
-        trips = []
+        frees = iter([100 * GIB, 70 * GIB])  # no sample is taken after the trip
+        trips, again = [], threading.Event()
+
+        def on_trip():
+            trips.append(1)
+            if len(trips) == 3:
+                again.set()
         w = pilot50m.DiskWatch("/", every=0.01, free=lambda p: next(frees),
-                               on_trip=lambda: trips.append(1))
-        w.t.join(10)  # it ends after tripping
-        self.assertFalse(w.t.is_alive())
-        self.assertEqual(trips, [1], "tripped once")
+                               on_trip=on_trip)
+        self.addCleanup(w.stop)
+        self.assertTrue(again.wait(10), "it signals at every tick until stopped: %r" % trips)
         self.assertEqual(w.tripped, "STOP: free space under 75 GiB during drain A")
         self.assertEqual([round(f / GIB) for _, f in pilot50m.FREE_SEEN], [200, 100, 70])
         saved = list(pilot50m.WATCH)
@@ -137,8 +145,8 @@ class Configure(Saved):
 
     def test_terminate_signals_the_drivers_groups_and_the_pilot_user(self):
         sent = []
-        p = mock.Mock(pid=4321)
-        with mock.patch.object(pilot, "RUNNING", [p]), \
+        p, exited = mock.Mock(pid=4321, returncode=None), mock.Mock(pid=4322, returncode=0)
+        with mock.patch.object(pilot, "RUNNING", [exited, p]), \
                 mock.patch.object(pilot, "PILOT_UID", [999]), \
                 mock.patch.object(pilot, "user_pids", lambda uid: [77, 78]), \
                 mock.patch.object(pilot50m.os, "getpgid", lambda pid: pid), \
@@ -283,6 +291,7 @@ class Fake:
 
     def __init__(self, ended="done"):
         self.calls, self.ended, self.data = [], ended, "/nowhere"
+        self.launched = pilot.now()
 
     def cli(self, *args, check=True, limit=None):
         self.calls.append(("cli",) + args[:2])
@@ -308,6 +317,106 @@ class Fake:
         self.calls.append(("stop",))
 
 
+def fake_proc(d, procs):
+    """A /proc with `procs`: (pid, ppid, utime ticks, stime ticks)."""
+    for pid, ppid, utime, stime in procs:
+        os.makedirs(os.path.join(d, str(pid)), exist_ok=True)
+        with open(os.path.join(d, str(pid), "stat"), "w") as f:
+            f.write("%d (lode star) x) S %d 1 1 0 -1 0 0 0 0 0 %d %d 20 0 1 0\n"
+                    % (pid, ppid, utime, stime))
+
+
+class Progressing:
+    """A server for the drain sampler: `/api/v1/stats` answers in turn."""
+    proc = type("P", (), {"pid": 10})
+
+    def __init__(self, stats):
+        self.stats = list(stats)
+        self.launched = pilot.now()
+
+    def req(self, path, body=None, timeout=60):
+        v = self.stats.pop(0) if len(self.stats) > 1 else self.stats[0]
+        if isinstance(v, BaseException):
+            raise v
+        return io.BytesIO(json.dumps(v).encode())
+
+
+def stats(searchable):
+    return {"stored_torrents": 1000, "searchable_torrents": searchable, "index_lag_s": 2}
+
+
+class Drain(Tmp):
+    def lines(self):
+        with open(os.path.join(self.d, pilot50m.DRAIN_SAMPLES)) as f:
+            return [json.loads(x) for x in f]
+
+    def test_the_tree_is_the_server_and_everything_under_it(self):
+        proc = os.path.join(self.d, "proc")
+        fake_proc(proc, [(10, 1, 100, 20), (11, 10, 300, 40), (12, 11, 5, 0), (13, 1, 999, 9)])
+        self.assertEqual(pilot50m.tree_cpu_s(10, proc), 465 / pilot50m.diag10m.CLK_TCK)
+        with self.assertRaises(OSError):
+            pilot50m.tree_cpu_s(99, proc)
+
+    def test_each_sample_records_cpu_and_progress_on_its_own_line(self):
+        proc = os.path.join(self.d, "proc")
+        path = os.path.join(self.d, pilot50m.DRAIN_SAMPLES)
+        fake_proc(proc, [(10, 1, 100, 0), (11, 10, 100, 0)])
+        s = pilot50m.DrainSampler(Progressing([stats(100), OSError(), stats(400)]), "A", path,
+                                  1.0, proc)
+        s.sample()
+        fake_proc(proc, [(11, 10, 300, 0)])
+        s.sample()
+        s.sample()
+        a, b, c = self.lines()
+        tck = pilot50m.diag10m.CLK_TCK
+        self.assertEqual((a["drain"], a["cpu_s"], a["searchable"], a["stored"], a["lag_s"]),
+                         ("A", round(200 / tck, 2), 100, 1000, 2))
+        self.assertRegex(a["utc"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(b["cpu_s"], round(400 / tck, 2))  # stats failed: CPU still kept
+        self.assertNotIn("searchable", b)
+        self.assertIn("t_s", b)
+        self.assertEqual((c["searchable"], s.errors, s.samples), (400, 1, 3))
+
+    def test_the_series_keeps_the_end_of_a_drain_that_stops(self):
+        ls = Progressing([stats(100)])
+        ls.proc = None  # the server gone: progress is still written
+        path = os.path.join(self.d, pilot50m.DRAIN_SAMPLES)
+
+        def stop():
+            # Wait for the thread's own first sample, then change the answer:
+            # only the sample taken after the drain can see it (every=1000).
+            end = time.monotonic() + 30
+            while not (os.path.exists(path) and os.path.getsize(path)):
+                if time.monotonic() > end:
+                    raise AssertionError("no first sample")
+                time.sleep(0.01)
+            ls.stats = [stats(999)]
+            raise pilot.Stop("STOP: the index didn't drain")
+        with self.assertRaises(pilot.Stop):
+            pilot50m.sampled_drain(ls, "A", self.d, 1000.0, stop)
+        last = self.lines()[-1]
+        self.assertEqual((last["cpu_s"], last["searchable"]), (None, 999))
+
+    def test_cpu_and_time_are_read_together_after_a_slow_stats_answer(self):
+        proc = os.path.join(self.d, "proc")
+        fake_proc(proc, [(10, 1, 100, 0)])
+        clock = [500.0]
+
+        class Slow(Progressing):
+            def req(self, path, body=None, timeout=60):
+                clock[0] += 10
+                fake_proc(proc, [(10, 1, 700, 0)])
+                return super().req(path, body, timeout)
+        ls = Slow([stats(1)])
+        ls.launched = 500.0
+        with mock.patch.object(pilot50m, "now", lambda: clock[0]), \
+                mock.patch.object(pilot50m.rebuild10m, "now", lambda: clock[0]):
+            pilot50m.DrainSampler(ls, "A", os.path.join(self.d, pilot50m.DRAIN_SAMPLES), 1.0,
+                                  proc).sample()
+        a = self.lines()[-1]
+        self.assertEqual((a["t_s"], a["cpu_s"]), (10.0, round(700 / pilot50m.diag10m.CLK_TCK, 2)))
+
+
 class Legs(Tmp):
     def setUp(self):
         super().setUp()
@@ -325,6 +434,7 @@ class Legs(Tmp):
         p = mock.patch.object(pilot50m.time, "sleep", lambda s: None)
         p.start()
         self.addCleanup(p.stop)
+        self.addCleanup(pilot.DEADLINE.__setitem__, 0, pilot.DEADLINE[0])
         pilot.DEADLINE[0] = pilot.now() + 3600
 
     def test_a_leg_writes_forgets_the_password_drains_and_stops(self):
@@ -347,6 +457,20 @@ class Legs(Tmp):
         self.assertEqual(leg["end_to_end_per_s"], 7.5)
         self.assertEqual(leg["new_end_to_end_per_s"], 2.5)
         self.assertEqual(self.checks, ["write A", "drain A", "after drain A"])
+        self.assertEqual(leg["drain"]["samples"]["file"], pilot50m.DRAIN_SAMPLES)
+        self.assertGreaterEqual(leg["drain"]["samples"]["samples"], 1)
+
+    def test_a_leg_is_searchable_when_its_drain_ends_not_after_the_last_sample(self):
+        clock = [1000.0]
+
+        def sampled_drain(ls, name, work, every, run_drain):
+            out = run_drain()
+            clock[0] += 60  # the last sample, on a slow server
+            return out, {}
+        with mock.patch.object(pilot50m, "now", lambda: clock[0]), \
+                mock.patch.object(pilot50m, "sampled_drain", sampled_drain):
+            _, t = pilot50m.run_leg(Fake(), "B", ["--path", "p"], self.d, True, 0)
+        self.assertEqual(t, 1000.0)
 
     def test_the_last_leg_leaves_the_server_running(self):
         ls = Fake()
@@ -370,9 +494,9 @@ class Legs(Tmp):
         calls = []
         real = pilot50m.run_leg
 
-        def leg(ls, name, src, work, last, stored):
+        def leg(ls, name, src, work, last, stored, interval):
             calls.append((name, last, stored))
-            return real(next(legs), name, src, work, last, stored)
+            return real(next(legs), name, src, work, last, stored, interval)
         R = {"legs_done": []}
         with mock.patch.object(pilot50m, "run_leg", leg), \
                 mock.patch.object(pilot, "free_bytes", lambda p: 300 * GIB), \
@@ -706,6 +830,249 @@ class Forget(Tmp):
         self.assertNotIn(p, pilot.CLEANUP)
 
 
+class Stopped(Exception):
+    pass
+
+
+class WiredLs:
+    """A Pilot50 whose every call succeeds; stops the run after the restore."""
+
+    def __init__(self, *a):
+        self.proc = mock.Mock()
+
+    def start(self):
+        return 0.1
+
+    def login(self):
+        pass
+
+    def stop(self):
+        if "restore" in pilot.PARTIAL:
+            raise Stopped()
+
+    def cli(self, *args, **kw):
+        return mock.Mock(returncode=0, stdout="{}", stderr=""), 0.1
+
+    def get(self, path):
+        return {}
+
+    def metrics(self, prefix):
+        return {}
+
+    def as_user(self, op, *args, **kw):
+        if op == "sizes":
+            return {"data": {}, "store": {}, "counts": {"torrents": 10}, "top_objects": []}
+        return {"reindex_log": {"bytes": 1}, "file_mix": {},
+                "names_sample": []}.get(op, 0)
+
+
+class Wiring(Saved):
+    """main() with every heavy step faked, up to the end of the restore."""
+
+    def fakes(self, ls_class, qs=(), more=()):
+        """Fakes main()'s heavy steps; returns its arguments."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        os.mkdir(os.path.join(d, "logs"))
+        pilot.DEADLINE[0] = pilot.now() + 3600
+        self.watch = mock.Mock(tripped=None)
+        self.seen, self.sampled = seen, sampled = {}, []
+
+        def run_legs(ls, legs, srcs, work, R, interval=None):
+            seen["legs"] = interval
+            R["legs"] = {"C": {"job": 1, "findings": {}}}
+            return pilot.now()
+
+        def sampled_drain(ls, name, work, every, run_drain):
+            sampled.append((name, every))
+            return run_drain(), {"samples": 1}
+        fake = lambda value: lambda *a, **k: value  # noqa: E731
+        stats = {"searchable_torrents": 10, "stored_torrents": 10}
+        for obj, name, value in (
+                (pilot50m.os, "geteuid", fake(1000)),
+                (pilot50m, "preflight", fake((1, 1, d, d, {"C": []}, {}))),
+                (pilot50m, "DiskWatch", fake(self.watch)),
+                (pilot50m, "WATCH", []),
+                (pilot50m, "Pilot50", ls_class),
+                (pilot50m, "check_free", fake(None)),
+                (pilot50m, "own_commit", fake(None)),
+                (pilot50m, "run_legs", run_legs),
+                (pilot50m, "fields", fake({})),
+                (pilot50m, "cold_start", fake({})),
+                (pilot50m, "sampled_drain", sampled_drain),
+                (pilot50m.time, "sleep", fake(None)),
+                (pilot, "inspect_summary", fake({})),
+                (pilot, "machine", fake({})),
+                (pilot, "free_bytes", fake(500 * GIB)),
+                (pilot, "queue_summary", fake({})),
+                (pilot, "drain", fake((1.0, stats, {}))),
+                (pilot10m, "rss_split", fake({})),
+                (pilot10m, "idle_points", fake({"600s": {}})),
+                (pilot10m, "bytes_per_record", fake({})),
+                (pilot10m, "SplitSampler", fake(mock.Mock(stop=lambda: {}))),
+                (pilot50m.smoke, "drop_caches", fake(True)),
+                (pilot50m.smoke, "queries", fake(qs)),
+                *more):
+            p = mock.patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        pilot.PARTIAL.clear()
+        self.addCleanup(pilot.PARTIAL.clear)
+        return ["--bin", "b", "--work", d, "--user", "u", "--until", str(2**40),
+                "--c-source", "c", "--legs", "C", "--idle-at", "600", "--interval", "7"]
+
+    def test_the_interval_reaches_the_legs_and_the_restore_is_sampled(self):
+        argv = self.fakes(WiredLs, more=[
+            (pilot50m.diag10m, "run_phases", lambda *a, **k: [])])
+        with self.assertRaises(Stopped):
+            pilot50m.main(argv)
+        self.assertEqual(self.seen["legs"], 7.0)
+        self.assertEqual(self.sampled, [("restore", 7.0)])
+        self.assertEqual(pilot.PARTIAL["restore"]["samples"], {"samples": 1})
+
+    def test_the_restores_time_ends_with_its_drain_not_the_last_sample(self):
+        clock = [1000.0]
+
+        def sampled_drain(ls, name, work, every, run_drain):
+            clock[0] += 5
+            out = run_drain()
+            clock[0] += 60  # the last sample, on a slow server
+            return out, {}
+        argv = self.fakes(WiredLs, more=[
+            (pilot50m.diag10m, "run_phases", lambda *a, **k: []),
+            (pilot50m, "sampled_drain", sampled_drain),
+            (pilot50m, "now", lambda: clock[0])])
+        with self.assertRaises(Stopped):
+            pilot50m.main(argv)
+        self.assertEqual(pilot.PARTIAL["restore"]["total_to_searchable_s"], 5.0)
+
+    def stopped_run(self, nth, stop, answer):
+        """run() with the real load phases, where `stop()` happens during
+        the nth search and every search from then on raises `answer()`,
+        while the server's process still runs. Returns the report, what
+        run() raised, the searches made and the servers started after."""
+        n = {"searches": 0, "late": 0}
+
+        class Ls(WiredLs):
+            def __init__(self, *a):
+                self.proc = mock.Mock(pid=7, poll=lambda: None)
+
+            def start(self):
+                n["late"] += n["searches"] >= nth
+                return super().start()
+
+            def search(self, q):
+                n["searches"] += 1
+                if n["searches"] == nth:
+                    stop()
+                if n["searches"] >= nth:
+                    raise answer()
+                return 0.01, {}
+        diag = pilot50m.diag10m
+        fake = lambda value: lambda *a, **k: value  # noqa: E731
+        argv = self.fakes(Ls, qs=[("keyword", "q%d" % i) for i in range(80)], more=[
+            (diag, "Diag", fake(mock.Mock(stop=lambda queries: {}))),
+            (diag, "quiet_wait", fake({"quiet": True})),
+            (diag, "phase", lambda *a, **k: {}),
+            (pilot10m, "child_of", fake(9)),
+            (pilot, "cleanup", fake(None))])
+        out = io.StringIO()
+        with self.assertRaises(BaseException) as caught:
+            pilot50m.run(argv, out)
+        return json.loads(out.getvalue()), caught.exception, n["searches"], n["late"]
+
+    # The cold phases' three preludes are 150 searches; the warm-up follows.
+    PLACES = (("a prelude", 3), ("a prelude's last query", 50), ("the warm-up", 153),
+              ("the warm-up's last query", 230))
+
+    def test_no_server_starts_after_the_disk_watch_trips(self):
+        line = "STOP: free space under 75 GiB during cold"
+
+        def trip():
+            self.watch.tripped = line
+        for answer in (lambda: urllib.error.URLError("refused"),
+                       lambda: http_error(503, b"{}")):
+            for where, nth in self.PLACES:
+                with self.subTest(where=where, answer=repr(answer())):
+                    report, e, searches, late = self.stopped_run(nth, trip, answer)
+                    self.assertEqual((searches, late), (nth, 0))
+                    self.assertEqual((report["stopped"], str(e)), (line, line))
+
+    def test_no_server_starts_after_the_runs_time_is_up(self):
+        def expire():
+            pilot.DEADLINE[0] = pilot.now() - 1
+        for where, nth in self.PLACES:
+            with self.subTest(where=where):
+                report, e, searches, late = self.stopped_run(
+                    nth, expire, lambda: urllib.error.URLError("refused"))
+                self.assertIn("time ran out", report["stopped"])
+                self.assertEqual((searches, late), (nth, 0))
+
+    def test_no_server_starts_after_a_stop_signal(self):
+        for where, nth in self.PLACES:  # SIGINT, as the sheet's backstop sends
+            with self.subTest(where=where):
+                report, e, searches, late = self.stopped_run(nth, lambda: None, KeyboardInterrupt)
+                self.assertIsInstance(e, KeyboardInterrupt)
+                self.assertEqual(report["stopped"], "KeyboardInterrupt")
+                self.assertEqual((searches, late), (nth, 0))
+
+
+class AfterATrip(Saved, Tmp):
+    """Each way the driver begins work, once the disk watch has tripped."""
+
+    def setUp(self):
+        Tmp.setUp(self)
+        Saved.setUp(self)
+        pilot50m.configure()
+        pilot.DEADLINE[0] = pilot.now() + 3600
+        self.ls = pilot50m.Pilot50("b", self.d, self.d, 1, 1, self.d)
+        begun = AssertionError("a process was started")
+        for obj, name, value in (
+                (pilot50m, "WATCH", [mock.Mock(tripped="STOP: free space under 75 GiB")]),
+                (pilot.subprocess, "Popen", mock.Mock(side_effect=begun)),
+                (pilot.subprocess, "run", mock.Mock(side_effect=begun))):
+            p = mock.patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_no_server_command_or_read_begins(self):
+        for begin in (lambda: self.ls.popen("serve", stdout=None, stderr=None),
+                      lambda: self.ls.cli("backup"),
+                      lambda: self.ls.as_user("du", "x")):
+            with self.assertRaisesRegex(pilot.Stop, "under 75 GiB"):
+                begin()
+
+    def test_a_trip_during_the_start_probe_launches_nothing(self):
+        w = pilot50m.WATCH[0]
+        line, w.tripped = w.tripped, None
+
+        def probe(*a, **k):
+            w.tripped = line
+            raise urllib.error.URLError("refused")
+        with mock.patch.object(pilot.urllib.request, "urlopen", probe), \
+                self.assertRaisesRegex(pilot.Stop, "under 75 GiB"):
+            self.ls.start()
+        pilot.subprocess.Popen.assert_not_called()
+
+    def test_the_merged_source_searches_stop(self):
+        ls = mock.Mock()
+        ls.search.side_effect = urllib.error.URLError("refused")
+        with self.assertRaisesRegex(pilot.Stop, "under 75 GiB"):
+            pilot50m.merged_source(ls, [[h(i).hex(), []] for i in range(5)])
+        ls.search.assert_not_called()
+
+
+class Exit(Saved):
+    def test_a_failed_phase_is_written_and_then_exits_non_zero(self):
+        out = io.StringIO()
+        with mock.patch.object(pilot50m, "main", lambda argv: {"result": "failed"}), \
+                mock.patch.object(pilot50m, "WATCH", []), \
+                mock.patch.object(pilot, "cleanup", lambda: None), \
+                self.assertRaisesRegex(SystemExit, "FAILED"):
+            pilot50m.run([], out)
+        self.assertEqual(json.loads(out.getvalue())["result"], "failed")
+
+
 class Args(unittest.TestCase):
     BASE = ["--bin", "b", "--work", "w", "--user", "u", "--until", "1",
             "--c-source", "c", "--a-socket", "s", "--a-password-file", "p",
@@ -882,6 +1249,11 @@ class Cold(Saved):
                 ("stats", [{"stored_torrents": None}], [{"hits": []}])):
             with self.assertRaisesRegex(pilot.Stop, r"server exited in the cold step \(log 04\)"):
                 pilot50m.cold_start(Exits(when, stats, searches))
+
+    def test_a_401_or_403_is_a_stop(self):
+        for status in (401, 403):
+            with self.assertRaisesRegex(pilot.Stop, "HTTP %d: the login is broken" % status):
+                pilot50m.cold_start(ColdFake([READY], [http_error(status, b"{}")]))
 
     def test_a_tripped_disk_watch_is_the_stop(self):
         w = mock.Mock(tripped="STOP: free space under 75 GiB during cold")

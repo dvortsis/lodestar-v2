@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Decide which CI jobs a pull request needs, from the files it changes.
 
-Pushes to main, the nightly schedule and manual runs get everything. A pull
-request gets:
+The nightly schedule and manual runs get everything. So does a push to main,
+except the 60 s fuzz job, and except the heavy jobs when nothing they test has
+changed since main's newest tested commit (`heavy`, by the pull request rules
+below; ci.yml's `untested` job, X-ci-trim). A pull request gets:
 
 - the Rust jobs (fmt, clippy, openapi drift, Linux and Windows tests) only if
   it touches Rust: a crate, bench/, fuzz/, a Cargo manifest or lockfile, the
@@ -15,8 +17,7 @@ request gets:
   the small `rust-docs` job (`rust_docs` below), so a guide edit doesn't pay
   for the whole workspace's tests, and a PR that turns the Rust jobs on for
   another reason covers it already;
-- macOS tests only with the `full-ci` label (they run on every push to main
-  and nightly);
+- never the macOS tests, which run nightly in macos-nightly.yml (X-ci-trim);
 - a benchmark gate, the importer test or a fuzz target only if it touches a
   crate that job builds, following the workspace's path dependencies (the
   logging bench: `lodestar-log` or the binary's `logging/` runtime). The
@@ -41,8 +42,8 @@ request gets:
   and rollback through the helper, about 35 minutes cold) only if it touches
   the Windows update or service code, what builds and dispatches it, the
   update crate, the store's snapshots, `packaging/windows/`, the smoke's own
-  files or this workflow (WINDOWS_SMOKE below). Unlike the other jobs, a push
-  to main is filtered the same way, from the push's `before` to its head. Each
+  files or this workflow (WINDOWS_SMOKE below). A push to main is filtered the
+  same way, from the push's `before` to its head. Each
   push to main gets a run of its own, which runs the smoke on its own diff
   (X-ci-main-concurrency); the nightly always runs it too. A manual run and the
   `full-ci` label always run it too;
@@ -53,6 +54,8 @@ request gets:
 Prints `key=value` lines for $GITHUB_OUTPUT. Usage:
     ci_changes.py <event> <base-sha> <head-sha> [<labels as JSON>]
 (on a push, <base-sha> is the push's `before` and <head-sha> its head).
+    ci_changes.py heavy <tested-sha> <head-sha>
+prints only `heavy`.
 """
 
 import json
@@ -88,6 +91,8 @@ RUST_ALSO = re.compile(
     r"^web/src/lib/api/openapi\.json$|^web/licenses/"
     r"|^\.github/scripts/(test_)?licenses\.py$|^\.github/scripts/fixtures/licenses/"
     r"|^\.github/scripts/(test_)?log_lint\.py$"
+    # Line endings on Windows, for files Rust tests read, and the lint job's own settings.
+    r"|^(.*/)?\.gitattributes$|^\.?(clippy|rustfmt)\.toml$"
     # The unsafe-code check, also in the lint job: it reads every .rs file, so a
     # .rs file outside the crates (a new crate, loose evidence) runs it too.
     r"|^\.github/scripts/(test_)?unsafe_policy\.py$|^.*\.rs$"
@@ -113,6 +118,8 @@ RUST_ALSO = re.compile(
     # (sources-plugins safety.rs) is not here: see RUST_DOCS_ONLY.
     r"|^docs/(metrics|query-language)\.md$"
     r"|^docs/legal/legal-notice\.md$"
+    # Where shipped binaries are built (companions' gate.rs) and the portable README (config.rs).
+    r"|^\.github/workflows/release\.yml$|^packaging/docker/Dockerfile$|^packaging/windows/portable/README\.txt$"
     r"|^docs/operations/imports/bitmagnet-restore/reader-role\.sql$"
 )
 
@@ -161,7 +168,8 @@ INFRA = re.compile(
 # The update manifest's builder, the workflow that signs with it, and the
 # verifier it round-trips through.
 UPDATE_MANIFEST = re.compile(
-    r"^(\.github/scripts/(test_)?update_manifest\.py$|\.github/workflows/release\.yml$|crates/update/)"
+    r"^(\.github/scripts/(test_)?update_manifest\.py$|\.github/workflows/release\.yml$|crates/update/"
+    r"|docs/releases/[^/]+\.update\.json$)"
 )
 
 # The pin tool (CMP-13), and what its tests read: the committed catalogue's
@@ -294,21 +302,32 @@ def diff(base: str, head: str) -> list[str]:
     )
 
 
-def windows_smoke_on_push(base: str, head: str) -> bool:
-    """Whether a push to main runs the Windows service smoke: what it
-    changed since `before`. A push this can't tell (no `before`, a new
-    branch's zero SHA, a commit missing from the clone) runs it."""
+def push_changes(base: str, head: str) -> list[str] | None:
+    """What main changed from `base` to `head`, or None if this can't tell (no
+    `base`, a new branch's zero SHA, a commit missing from the clone, a `base`
+    that isn't in the head's history)."""
     if not base or not head or set(base) == {"0"}:
-        return True
+        return None
     try:
-        changed = diff(base, head)
+        subprocess.run(["git", "merge-base", "--is-ancestor", base, head], cwd=ROOT, check=True, capture_output=True)
+        return diff(base, head)
     except subprocess.CalledProcessError:
-        return True
-    return any(WINDOWS_SMOKE.match(f) for f in changed)
+        return None
+
+
+# The outputs that select ci.yml's heavy jobs on a pull request. A push to main
+# for which none is "true" skips all of them (`heavy`, X-ci-trim).
+HEAVY_OUTPUTS = ("rust", "bench", "filter", "importer", "log_bench", "mmap_retention", "soak_tools")
 
 
 def main() -> None:
     event, base, head = sys.argv[1], sys.argv[2], sys.argv[3]
+    if event == "heavy":
+        # ci.yml's `untested` job: <base-sha> is the newest tested commit of main.
+        changed = push_changes(base, head)
+        heavy = changed is None or "true" in (select(changed)[k] for k in HEAVY_OUTPUTS)
+        emit({"heavy": str(heavy).lower()})
+        return
     try:
         labels = {str(l).lower() for l in json.loads(sys.argv[4]) or []} if len(sys.argv) > 4 else set()
     except (ValueError, TypeError):
@@ -335,14 +354,19 @@ def main() -> None:
         )
         out["fuzz"] = json.dumps(FUZZ)
         out["fuzz_shards"] = json.dumps(fuzz_shards(FUZZ))
-        out["test_os"] = json.dumps(["ubuntu-latest", "windows-latest", "macos-latest"])
-        smoke = event != "push" or windows_smoke_on_push(base, head)
-        out["windows_smoke"] = str(smoke).lower()
+        out["test_os"] = json.dumps(["ubuntu-latest", "windows-latest"])
+        # A push to main that can't be told apart (None) runs it.
+        pushed = push_changes(base, head) if event == "push" else None
+        out["windows_smoke"] = str(pushed is None or any(WINDOWS_SMOKE.match(f) for f in pushed)).lower()
         emit(out)
         return
 
-    changed = diff(base, head)
+    emit(select(diff(base, head)))
 
+
+def select(changed: list[str]) -> dict[str, str]:
+    """The outputs a pull request with these changed files gets."""
+    out: dict[str, str] = {}
     out["web"] = str(any(WEB.match(f) for f in changed)).lower()
     out["e2e"] = str(any(E2E.match(f) for f in changed)).lower()
 
@@ -389,7 +413,7 @@ def main() -> None:
     fuzz = [t for t in FUZZ if fuzz_all or needs(fuzz_roots(t))]
     out["fuzz"] = json.dumps(fuzz)
     out["fuzz_shards"] = json.dumps(fuzz_shards(fuzz))
-    emit(out)
+    return out
 
 
 def emit(out: dict[str, str]) -> None:

@@ -649,9 +649,23 @@ def analyze_segment(root, winners=None, declaration=None):
     ip_rows = [r for r in span if "public_ip" in r["row"]]
     changed = any(r["row"]["public_ip"] == "changed" for r in ip_rows)
     has_reference = any(r["row"]["public_ip"] == "reference" for r in ip_rows if bounds and r["e"] < bounds[0]["e"])
+    # Round 1's later collectors record the machine's own address at each check, as a hash beside
+    # the exit's (X-cr-qual-collect). A change of it is then recorded and doesn't void the window,
+    # as long as the exit stayed the same and was never an address the machine is known to have had.
+    # Evidence without that record is judged as it always was; one that has it only in part is held
+    # to both rules, so an address that was read always counts.
+    looks, recorded = exit_looks(span)
+    read_at = [r["e"] for r in ip_rows if r["row"]["public_ip"] == "unchanged"]
+    own = [u for _, _, u in looks if u]
+    if declaration is not None and (recorded or own):
+        checks.add("6.5", "exit_never_the_uplink",
+                   not exit_is_the_uplink(looks, (run.get("network_identity") or {}).get("uplink_hash")))
+    if declaration is not None and recorded:
+        report["uplink_changes"] = sum(a != b for a, b in zip(own, own[1:]))
+        changed = changed and len({exit_ for _, exit_, _ in looks if exit_}) != 1
+        read_at += [span[0]["e"] + (t - span[0]["utc"]).total_seconds() for t, _, u in looks if t is not None and u]
     unchecked = [k for k in range(len(bounds)) if not any(
-        r["row"]["public_ip"] == "unchanged" and ws + k * hour_s <= r["e"] <= ws + k * hour_s + BOUNDARY_LATE
-        for r in ip_rows)]
+        ws + k * hour_s <= e <= ws + k * hour_s + BOUNDARY_LATE for e in read_at)]
     checks.add("6.5", "public_ip_unchanged", not changed)
     checks.add("6.5", "public_ip_checked_each_boundary", has_reference and not unchecked, "missing",
                {"unchecked_hours": unchecked} if unchecked else None)
@@ -819,6 +833,30 @@ def fresh_store(rows):
     if start is None or first is None or first["e"] - start["e"] > collect.SAMPLE_SECONDS:
         return None
     return first["values"]["torrents"] == 0
+
+
+def exit_looks(rows):
+    """Every look at the exit, as (when, its hash, the hash of the machine's own address read
+    beside it), with None for a hash that couldn't be read; and whether the collector recorded the
+    machine's own address at every look (X-cr-qual-collect). A row with only the machine's own
+    address counts too: that address is one it's known to have had."""
+    looks = [(r["utc"], r["row"].get("egress"), r["row"].get("uplink")) for r in rows
+             if isinstance(r["row"].get("egress"), dict) or isinstance(r["row"].get("uplink"), dict)]
+    looks += [(utc(x.get("utc")), x, x.get("uplink")) for r in rows for x in r["row"].get("egress_retries") or []
+              if isinstance(x, dict)]
+
+    def hashed(x):
+        got = x.get("hash") if isinstance(x, dict) and x.get("read") == "ok" else None
+        return got if isinstance(got, str) and got else None
+    return [(t, hashed(e), hashed(u)) for t, e, u in looks], bool(looks) and all(isinstance(u, dict) for _, _, u in looks)
+
+
+def exit_is_the_uplink(looks, start):
+    """Whether any exit was an address the machine is known to have had at any time: `start`
+    (the launch's) or one read beside any look. With two connections the one read beside an exit
+    isn't the only one a leak could leave by."""
+    known = {start, *(u for _, _, u in looks)} - {None}
+    return any(e in known for _, e, _ in looks if e)
 
 
 def binding(run, result):

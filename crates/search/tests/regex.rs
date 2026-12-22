@@ -971,6 +971,106 @@ fn everything(ix: &Arc<SearchIndex>, q: &str) -> String {
     out
 }
 
+/// X-regex-tie-order: a hit scores the same bits whichever way its
+/// `/…/` clauses were verified, in a search and in a lease, and hits that
+/// score the same rank by address (§8), so neither the order nor a page
+/// depends on it. The patterns match every name (eager and lazy clauses
+/// differ in cost), or only names the words beside them drop (a lazy
+/// clause is empty where an eager one isn't).
+#[test]
+fn relevance_scores_and_ties_do_not_depend_on_the_verify_path() {
+    let _reset = Reset;
+    regex_verify::set_budget_on_this_thread(Some(Duration::from_secs(120)));
+    // Many names repeat, so many hits tie. `Gamma` and `Delta` are never
+    // beside `Alpha`.
+    let names: Vec<String> = (0..240)
+        .map(|i| {
+            let mut words = vec!["Show"; 1 + i % 3];
+            for (every, word) in [(2, "Alpha"), (3, "Beta"), (5, "Movie"), (7, "2019")] {
+                if i % every == 0 {
+                    words.push(word);
+                }
+            }
+            if i % 2 == 1 {
+                words.push(if i % 4 == 1 { "Gamma" } else { "Delta" });
+            }
+            words.join(".")
+        })
+        .collect();
+    let indexes = [1, 3].map(|commits| Arc::new(index_in(&names, commits, false)));
+    // Which sums round apart depends on the scores, so every pair and
+    // triple of words is tried beside a pattern.
+    let words = ["show", "alpha", "beta", "movie", "2019"];
+    let mut sums = Vec::new();
+    for (i, a) in words.iter().enumerate() {
+        for (j, b) in words.iter().enumerate().skip(i + 1) {
+            sums.push(format!("{a} {b} /./"));
+            sums.extend(words[j + 1..].iter().map(|c| format!("{a} {b} {c} /./")));
+        }
+    }
+    let shapes = [
+        "alpha (seeders:>5 | movie) /./",
+        "alpha beta /./ /show/",
+        "movie | (alpha beta /./)",
+        "alpha beta (2019 | /show/)",
+        "alpha beta (2019 | /gamma/)",
+        "alpha beta show -/gamma/",
+        // Negated under `|`.
+        "alpha (beta | -/./)",
+        "alpha (-/gamma/ | -/delta/)",
+        "alpha (beta | -/gamma/ | movie)",
+        "alpha (beta | -/gamma/ | -/delta/)",
+        "alpha (beta | (-/gamma/ -2019) | movie)",
+        "alpha (beta | -(/gamma/ show) | movie)",
+        "alpha show (beta | (movie -/gamma/) | 2019)",
+        // Beside an alternative that matches everything.
+        "alpha (-nowhere | /gamma/)",
+        "alpha (beta | -nowhere | /gamma/ | movie)",
+        "alpha (size:>1 | /gamma/)",
+        // Left out of a clause that matches everything.
+        "alpha (size:>1 -/gamma/)",
+        "alpha (nowhere | (size:>1 -/gamma/))",
+        "alpha (beta | (size:>1 -/gamma/) | movie)",
+        "alpha ((size:>1 | movie) -/gamma/)",
+    ];
+    let shapes = shapes.map(String::from);
+    let mut ties = 0;
+    for q in sums.iter().chain(&shapes) {
+        let node = parse(q).unwrap();
+        for (ix, one_segment) in indexes.iter().zip([true, false]) {
+            let hits = |eager: bool| -> [Vec<(u64, f32)>; 2] {
+                regex_verify::eager_on_this_thread(eager);
+                let cancel = CancelToken::new();
+                let search = ix
+                    .search_page(&ix.query(&node, NOW), Sort::Relevance, 1000, 0)
+                    .unwrap()
+                    .hits;
+                let leased = Lease::new(ix.clone(), &node, NOW, Sort::Relevance, &cancel)
+                    .unwrap()
+                    .page(Start::Offset(0), 1000, &cancel)
+                    .unwrap()
+                    .hits;
+                [search, leased].map(|h| h.iter().map(|h| (h.id, h.score)).collect())
+            };
+            let (eager, lazy) = (hits(true), hits(false));
+            for (eager, lazy) in eager.iter().zip(&lazy) {
+                let bits = |h: &[(u64, f32)]| -> Vec<(u64, u32)> {
+                    h.iter().map(|(id, s)| (*id, s.to_bits())).collect()
+                };
+                assert_eq!(bits(lazy), bits(eager), "{q}");
+                let tied: Vec<_> = lazy.windows(2).filter(|w| w[0].1 == w[1].1).collect();
+                ties += tied.len();
+                // One segment, indexed in id order: address order is id
+                // order.
+                if one_segment {
+                    assert!(tied.iter().all(|w| w[0].0 < w[1].0), "{q}: {lazy:?}");
+                }
+            }
+        }
+    }
+    assert!(ties > 1000, "only {ties} hits tie");
+}
+
 fn arb_words_name() -> impl Strategy<Value = String> {
     prop::collection::vec(
         prop::sample::select(vec![

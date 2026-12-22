@@ -16,6 +16,7 @@ Usage:
   update_manifest.py extract ENVELOPE BODY_OUT MINISIG_OUT
   update_manifest.py envelope BODY MINISIG OUT
   update_manifest.py check-version VERSION
+  update_manifest.py check-metadata --dir DIR TAG
   update_manifest.py floor --channel C --releases FILE BODY
   update_manifest.py image-tags --releases FILE [--also VERSION ...] TAG
 
@@ -29,6 +30,11 @@ and a warning.
 version: a re-run never replaces a published release's entry. Every
 other refusal exits 1 with the reason; output past a cap is refused,
 never cut.
+
+`check-metadata` exits 1 unless DIR has a valid `vMAJOR.MINOR.PATCH.update.json`
+for TAG. A release's manifest reads it from the tagged commit, where it can't
+be added later. A pre-release needs the file of the release it's a candidate
+for, so a missing one shows before the release's own tag.
 
 `floor` and `image-tags` read FILE, the repository's published releases as
 `gh release list --exclude-drafts --json tagName,isDraft` prints them. A tag
@@ -397,6 +403,25 @@ def check_version_cmd(a: argparse.Namespace) -> int:
     return 0
 
 
+def check_metadata(a: argparse.Namespace) -> int:
+    """release.yml's check, before anything is built, that a tag's metadata file is there."""
+    if not a.tag.startswith("v"):
+        raise Refused(f"{a.tag!r} is not v plus a version")
+    version = check_version(a.tag[1:], "tag").split("-", 1)[0]
+    path = Path(a.dir) / f"v{version}.update.json"
+    if not path.is_file():
+        raise Refused(f"add {path} (level, security, manual_steps, min_from, migrates, reindex, reindex_bytes; "
+                      "crates/update/README.md) to the tagged commit: the release's update manifest needs it")
+    meta = load_metadata(path, version)
+    # The same field checks the manifest's own entry gets.
+    normalise_release({"version": version, "date": 0, **meta, "withdrawn": False, "notes": "", "artifacts": []},
+                      str(path))
+    if meta["manual_steps"] and meta["level"] != "major":
+        raise Refused(f"{path}: a release with manual steps is `major` (architecture §12.2)")
+    print(f"{path}: {json.dumps(meta)}", file=sys.stderr)
+    return 0
+
+
 def published_versions(path: Path) -> list[str]:
     """The published releases' versions, from `gh release list --json`."""
     raw = Path(path).read_bytes()
@@ -498,6 +523,10 @@ def parser() -> argparse.ArgumentParser:
     c = sub.add_parser("check-version", add_help=False)
     c.add_argument("version")
     c.set_defaults(run=check_version_cmd)
+    m = sub.add_parser("check-metadata", add_help=False)
+    m.add_argument("--dir", required=True)
+    m.add_argument("tag")
+    m.set_defaults(run=check_metadata)
     f = sub.add_parser("floor")
     f.add_argument("--channel", required=True, choices=CHANNELS)
     f.add_argument("--releases", required=True)
