@@ -77,18 +77,18 @@ The Surface column names the part of this review's surface a finding is in.
 
 | Id | Severity | Status | Surface | Summary |
 |---|---|---|---|---|
-| S2-01 | blocking | held | search, indexing | held until a release with the fix (§5) |
-| S2-02 | blocking | held | HTTP server | held until a release with the fix (§5) |
-| S2-03 | blocking | held | search API | held until a release with the fix (§5) |
-| S2-04 | important | held | outputs (export) | held until a release with the fix (§5) |
-| S2-05 | important | held | outputs (RSS) | held until a release with the fix (§5) |
-| S2-06 | important | held | API headers | held until a release with the fix (§5) |
-| S2-07 | important | held | auth, rate limits | held until a release with the fix (§5) |
-| S2-08 | important | held | auth, rate limits | held until a release with the fix (§5) |
-| S2-09 | important | held | search API (export) | held until a release with the fix (§5) |
-| S2-10 | important | held | query language | held until a release with the fix (§5) |
-| S2-11 | important | held | filter engine (M8-SEC-4) | held until a release with the fix (§5) |
-| S2-20 | important | held | auth (proxy) | held until a release with the fix (§5) |
+| S2-01 | blocking | fixed on main, held | search, indexing | held until a release with the fix (§5) |
+| S2-02 | blocking | fixed on main, held | HTTP server | held until a release with the fix (§5) |
+| S2-03 | blocking | fixed on main, held | search API | held until a release with the fix (§5) |
+| S2-04 | important | fixed on main, held | outputs (export) | held until a release with the fix (§5) |
+| S2-05 | important | fixed on main, held | outputs (RSS) | held until a release with the fix (§5) |
+| S2-06 | important | fixed on main, held | API headers | held until a release with the fix (§5) |
+| S2-07 | important | fixed on main, held | auth, rate limits | held until a release with the fix (§5) |
+| S2-08 | important | fixed on main, held | auth, rate limits | held until a release with the fix (§5) |
+| S2-09 | important | fixed on main, held | search API (export) | held until a release with the fix (§5) |
+| S2-10 | important | fixed on main, held | query language | held until a release with the fix (§5) |
+| S2-11 | important | fixed on main, held | filter engine (M8-SEC-4) | held until a release with the fix (§5) |
+| S2-20 | important | fixed on main, held | auth (proxy) | held until a release with the fix (§5) |
 | S2-12 | polish | backlog | outputs (Insights CSV) | **Insights CSV header names don't go through the cell writer.** `render` in `crates/api/src/insights/csv.rs` joins the column names as they are, and extra columns come from row keys. Today every dynamic key is a server code (the loss-reason maps), so nothing is reachable. A later panel keyed by data would inherit it. **Fix:** write header names through `csv_cell` too. |
 | S2-13 | polish | backlog | outputs (SSE) | **The `torrents` event's `added` count includes torrents search won't show.** `take` in `crates/api/src/events.rs` subtracts Adult arrivals while Adult is hidden, but counts filter-hidden and unverified arrivals, so the "N new" figure can be more than a search then finds. Only session holders see it, and quarantined and dropped torrents are never indexed, so they aren't counted. It's the count-side sibling of S4-25. **Fix:** count only arrivals that pass the default search visibility. |
 | S2-14 | polish | backlog | API headers | **`X-Content-Type-Options: nosniff` is missing on some responses:** the API's JSON and error envelopes (`crates/api/src/error.rs`), `/metrics` and `/healthz` (`crates/lodestar/src/http.rs`), and the settings export (`crates/api/src/settings.rs`). None is a type a browser would run, and the settings export is an attachment, so there's no way to exploit it. **Fix:** set `nosniff` on every response from one layer. |
