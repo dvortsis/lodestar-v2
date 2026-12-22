@@ -114,6 +114,26 @@ impl Ledger {
         Ok(())
     }
 
+    /// A lease a worker was handed. One granted and ended between two looks
+    /// was never in the table: its end is recorded here, if its key was
+    /// stored (an earlier accepted batch's commit ends a re-grant,
+    /// X-cluster-funnel-commit). Nothing else explains it, so any other
+    /// stays without an end and can't be fetched under.
+    pub fn handed(
+        &mut self,
+        lease: (Hash, WorkerId, u64),
+        stored: bool,
+        fetches: usize,
+    ) -> Result<(), String> {
+        let (key, holder, token) = lease;
+        self.issue(key, holder, token)?;
+        let live = self.table.get(&key).is_some_and(|l| l.1 == token);
+        if stored && !live {
+            self.ends.entry(token).or_insert((Why::Stored, fetches));
+        }
+        Ok(())
+    }
+
     /// Takes in the leases as they are after a step: each one gone or
     /// replaced must have ended by something `cause` allows, or by its
     /// key's commit. Returns why each ended.
@@ -473,6 +493,22 @@ mod tests {
         assert!(l.may_fetch(&K, A, 2).is_err(), "another's");
         let (l, _) = after(Table::new(), true, &Cause::Nothing).expect("a commit");
         assert_eq!(l.may_fetch(&K, A, 1), Ok(false));
+    }
+
+    #[test]
+    fn a_lease_never_seen_ends_only_by_its_keys_commit() {
+        let mut l = Ledger::default();
+        l.handed((K, A, 1), false, 0).expect("a grant");
+        assert!(l.may_fetch(&K, A, 1).is_err(), "gone, and not stored");
+        l.handed((K, A, 1), true, 0).expect("a grant");
+        assert_eq!(l.may_fetch(&K, A, 1), Ok(false));
+        assert!(l.handed((K, B, 1), true, 0).is_err(), "issued twice");
+        // A live one has no end.
+        let mut l = Ledger::default();
+        l.observe(leased(A, 1), |_| false, &Cause::Nothing, 0)
+            .expect("a grant");
+        l.handed((K, A, 1), true, 0).expect("a grant");
+        assert_eq!(l.why(1), None);
     }
 
     #[test]

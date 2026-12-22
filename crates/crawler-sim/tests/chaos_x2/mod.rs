@@ -277,7 +277,8 @@ impl Driver {
         let ended = (self.ledger).observe(table, |k| stored.contains(k), cause, fetches)?;
         for w in &self.workers {
             for &(key, token) in &w.w.state().history {
-                self.ledger.issue(key, w.w.id, token)?;
+                let lease = (key, w.w.id, token);
+                (self.ledger).handed(lease, stored.contains(&key), fetches)?;
             }
         }
         for why in &ended {
@@ -420,10 +421,12 @@ impl Driver {
     /// Fetches every lease held, then queues and spools what came of it, a
     /// few keys to a batch, unsent. Returns the leases with results.
     async fn fetch(&mut self, w: usize) -> Result<Vec<(Hash, u64)>, String> {
+        // Taken first, so the look covers every lease it had.
+        let held = self.workers[w].w.take_held();
         self.observe(&Cause::Nothing)?;
         let id = self.workers[w].w.id;
         let (mut fetched, mut lost) = (Vec::new(), Vec::new());
-        for (key, token) in self.workers[w].w.take_held() {
+        for (key, token) in held {
             if !self.ledger.may_fetch(&key, id, token)? {
                 continue;
             }
