@@ -883,9 +883,13 @@ def run_leg(ls, name, src, work, last, prev_stored, interval=diag10m.INTERVAL):
     t0 = ls.start()
     ls.login()
     sampler = pilot10m.SplitSampler(ls)
-    (searchable, stats, peak), series = sampled_drain(
-        ls, name, work, interval, lambda: pilot.drain(ls, pilot.LIMITS["drain"], sampler))
-    t_searchable = now()
+    done = []  # when it was searchable: before the sampler's last sample
+    def run_drain():
+        out = pilot.drain(ls, pilot.LIMITS["drain"], sampler)
+        done.append(now())
+        return out
+    (searchable, stats, peak), series = sampled_drain(ls, name, work, interval, run_drain)
+    t_searchable = done[0]
     drain = {"server_start_s": round(t0, 3), "searchable_s": round(searchable, 3),
              "stored": stats["stored_torrents"], "searchable": stats["searchable_torrents"],
              "indexed": stats["stored_torrents"] - prev_stored, "rss": peak,
@@ -987,7 +991,7 @@ def main(argv=None):
     R["backup_pre"] = {"s": round(dt, 3), "bytes": ls.as_user("du", b0)}
 
     # the legs, each a job of its own; a stop keeps the legs done
-    t_searchable = run_legs(ls, a.legs, srcs, work, R)
+    t_searchable = run_legs(ls, a.legs, srcs, work, R, a.interval)
 
     # idle: nothing runs but the server until the last point
     R["rss_idle_points"] = pilot10m.idle_points(ls, t_searchable, a.idle_at)
@@ -1054,11 +1058,16 @@ def main(argv=None):
     st = rl.start()
     rl.login()
     rs = pilot10m.SplitSampler(rl)
-    (searchable, rstats, _), series = sampled_drain(
-        rl, "restore", work, a.interval, lambda: pilot.drain(rl, left(), rs))
+    done = []
+    def restore_drain():
+        out = pilot.drain(rl, left(), rs)
+        done.append(now())
+        return out
+    (searchable, rstats, _), series = sampled_drain(rl, "restore", work, a.interval,
+                                                    restore_drain)
     check_free(work, "restore peak")  # data, backup and restore copy all present
     R["restore"] = {"copy_s": round(copy_s, 3), "start_s": round(st, 3),
-                    "total_to_searchable_s": round(now() - t, 3),
+                    "total_to_searchable_s": round(done[0] - t, 3),
                     "searchable": rstats["searchable_torrents"], "stored": rstats["stored_torrents"],
                     "rss": rs.stop(), "samples": series}
     rl.stop()

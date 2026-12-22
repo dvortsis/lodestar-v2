@@ -300,6 +300,17 @@ class Prelude(unittest.TestCase):
         r = diag10m.prelude(Failing([0], status=502, body=b"gateway"), QS)
         self.assertEqual(r["by_code"], {"http_502": 1})
 
+    def test_the_scrub_leaves_the_codes_and_the_failure_label(self):
+        ls = Failing(range(6), status=500, body={"error": {"code": "internal"}})
+        out = {"failed": "prelude", "prelude": diag10m.prelude(ls, QS)}
+        clean, withheld = pilot.scrub(out, {"Prelude", "iNTERNAL", "q3"})
+        self.assertEqual((clean, withheld), (out, 0))
+
+    def test_a_refused_cold_search_is_recorded_not_raised(self):
+        ms, err = diag10m.cold_search(Failing([3]), "q3")
+        self.assertEqual(err, {"status": 503, "code": "search_busy"})
+        self.assertGreaterEqual(ms, 0)
+
     def test_a_server_that_gives_no_answer_still_stops_the_run(self):
         class Gone(Failing):
             def search(self, q):

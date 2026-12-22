@@ -102,8 +102,9 @@ PRELUDE_MAX_ERRORS = 0.10
 # An error code is reported only when it is a short identifier, so no query,
 # name or message can reach the report.
 CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
-# The labels the scrub must not take for a query token.
-pilot.ENUMS.update({"other", "search_busy", "search_timeout"})
+# The driver's own labels the scrub must not take for a query token (an API
+# error's code joins them as it is read, `error_label`).
+pilot.ENUMS.update({"other", "prelude"})
 
 
 # ------------------------------------------------------------------- /proc
@@ -281,9 +282,11 @@ def error_label(e):
         body = e.read().decode("utf-8", "replace")
     except Exception:
         return None
+    api = True
     try:
         v = json.loads(body)
     except ValueError:
+        api = False
         m = re.search(r"(?:^|[?&;\s])error=([^&;\s]*)", body)
         if not m:
             return None
@@ -293,7 +296,13 @@ def error_label(e):
         v = v.get("code")
     if v is None:
         return None
-    return v if isinstance(v, str) and CODE.fullmatch(v) else "other"
+    if not (isinstance(v, str) and CODE.fullmatch(v)):
+        return "other"
+    if api:
+        # One of the API's fixed codes ("internal", say), which is also a
+        # word a stored name may hold: the scrub must leave it.
+        pilot.ENUMS.add(v)
+    return v
 
 
 def prelude(ls, qs):
@@ -314,6 +323,17 @@ def prelude(ls, qs):
             by_code[key] = by_code.get(key, 0) + 1
     return {"queries": len(ran), "errors": errors, "by_code": by_code,
             "failed": len(errors) > PRELUDE_MAX_ERRORS * len(ran)}
+
+
+def cold_search(ls, q):
+    """One of the cold step's searches: (ms, None), or (ms, the status and
+    code) when the server refused it, which doesn't end the run."""
+    t = now()
+    try:
+        dt, _ = ls.search(q)
+    except urllib.error.HTTPError as e:
+        return round((now() - t) * 1000, 1), {"status": e.code, "code": error_label(e)}
+    return round(dt * 1000, 1), None
 
 
 def restart(ls, qs, drop):
@@ -458,7 +478,8 @@ def classify(cold, warm):
 def run_phases(ls, qs, R, load_secs, interval):
     """PLAN's phases in order, each (but the warm-up) on a restarted server
     after its quiet check; results into R. A phase whose prelude failed is
-    recorded as `failed` and not measured; the run goes on. The classification is settled
+    recorded as `failed` and not measured; the run goes on.
+    The classification is settled
     before the nice variant, which runs only if NICE_NEEDS_S of the run are
     left. Returns the (block, name) of each measured phase run."""
     ran = []
@@ -588,10 +609,10 @@ def main(argv=None):
     R["page_cache_dropped"] = smoke.drop_caches()
     st = ls.start()
     ls.login()
-    dt, _ = ls.search("file:(ext:flac size:>50MB)")
-    dt2, _ = ls.search("file:(ext:flac size:>50MB)")
-    R["cold"] = {"start_s": round(st, 3), "first_file_search_ms": round(dt * 1000, 1),
-                 "second_same_ms": round(dt2 * 1000, 1)}
+    ms, err = cold_search(ls, "file:(ext:flac size:>50MB)")
+    ms2, err2 = cold_search(ls, "file:(ext:flac size:>50MB)")
+    R["cold"] = {"start_s": round(st, 3), "first_file_search_ms": ms, "second_same_ms": ms2,
+                 "first_file_search_error": err, "second_same_error": err2}
     names = ls.as_user("names_sample", db, a.names_sample, pilot10m.NAMES_SEED)
     R["seeds"]["names_read"] = len(names)
     qs = smoke.queries(names, random.Random(pilot10m.QUERY_SEED))
