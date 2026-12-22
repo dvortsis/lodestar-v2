@@ -693,7 +693,8 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
 }
 
 /// The clauses as one query; everything when none constrain.
-fn conjunction(mut clauses: Vec<(Occur, Q)>) -> Q {
+fn conjunction(clauses: Vec<(Occur, Q)>) -> Q {
+    let mut clauses = pair_regexes(clauses);
     if clauses.iter().all(|(o, _)| *o == Occur::MustNot) {
         clauses.push((Occur::Must, Box::new(AllQuery)));
     }
@@ -701,6 +702,43 @@ fn conjunction(mut clauses: Vec<(Occur, Q)>) -> Q {
         return clauses.pop().expect("one").1;
     }
     Box::new(BooleanQuery::new(clauses))
+}
+
+/// Nests a conjunction's required clauses so that no `/…/` clause decides
+/// the order their scores are added in (X-regex-tie-order). Tantivy adds
+/// an intersection's scores cheapest clause first, a `/…/` clause costs
+/// as many documents as it verified matches, and `f32` addition rounds by
+/// order: with three clauses or more, a score's last bits, and so the
+/// order of near-equal hits, would depend on how much was verified (every
+/// candidate or only its [`Scope`](crate::regex_verify::Scope), one
+/// lease's or an extended one). The clauses without one stay one flat
+/// intersection, whose order is their own; each clause holding one then
+/// joins in a pair, where either order gives the same sum.
+fn pair_regexes(clauses: Vec<(Occur, Q)>) -> Vec<(Occur, Q)> {
+    let required = clauses.iter().filter(|(o, _)| *o == Occur::Must).count();
+    if required < 3 || !clauses.iter().any(|(o, q)| pairs(*o, q)) {
+        return clauses;
+    }
+    let (required, mut out): (Vec<_>, Vec<_>) =
+        clauses.into_iter().partition(|(o, _)| *o == Occur::Must);
+    let (held, mut plain): (Vec<_>, Vec<_>) = required.into_iter().partition(|(o, q)| pairs(*o, q));
+    if plain.len() > 1 {
+        plain = vec![(Occur::Must, Box::new(BooleanQuery::new(plain)))];
+    }
+    for clause in held {
+        if plain.len() == 2 {
+            plain = vec![(Occur::Must, Box::new(BooleanQuery::new(plain)))];
+        }
+        plain.push(clause);
+    }
+    plain.append(&mut out);
+    plain
+}
+
+/// Whether a clause is a required one that holds a `/…/` clause
+/// ([`pair_regexes`]).
+fn pairs(occur: Occur, q: &Q) -> bool {
+    occur == Occur::Must && crate::regex_verify::holds_regex(q.as_ref())
 }
 
 /// An unfielded word: required on `text` (or by its stem in the title),
