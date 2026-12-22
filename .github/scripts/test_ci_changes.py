@@ -691,8 +691,10 @@ class FuzzJob(unittest.TestCase):
             self.assertEqual(inputs, ["with:", "workspaces: fuzz", "shared-key: fuzz"])
             self.assertNotRegex(body, r"(?m)^    env:")
             self.assertIn("    runs-on: ubuntu-latest\n", body)
-        for line in (r"      - uses: dtolnay/rust-toolchain@.*", r"      - uses: Swatinem/rust-cache@.*", r"      - run: cargo \+nightly fuzz build.*"):
-            self.assertEqual(re.findall(line, self.job("fuzz")), re.findall(line, self.job("fuzz", nightly)))
+        for line in (r"      - uses: dtolnay/rust-toolchain@.*", r"      - uses: Swatinem/rust-cache@.*", r"      - run: .* fuzz build .*"):
+            found = re.findall(line, self.job("fuzz"))
+            self.assertEqual(len(found), 1, line)
+            self.assertEqual(found, re.findall(line, self.job("fuzz", nightly)))
         # The workflow-level variables, whatever they are.
         shared = [re.search(r"^env:\n((?:  \S.*\n)+)", text, re.M).group(1) for text in (self.text, nightly)]
         self.assertEqual(shared[0], shared[1])
