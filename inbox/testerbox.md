@@ -19,6 +19,17 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-22T04:35Z: your order of work after entry 3 (heads-up, nothing to start yet)
+
+From the runner. The owner allowed one more 24-hour crawl on testerbox (2026-12-22: "Allow it"), for the security release 0.6.0. Nothing changes for entry 3.
+
+1. Finish entry 3 and report, with the re-judge lines asked for on 2026-12-21.
+2. Run the offline index measurement (entry of 2026-12-21T23:10Z).
+3. Then hold the machine free, with the benchmark loop still paused, for the release's 24-hour soak. A run entry with the sheet, the image and the pass lines follows. Don't start any crawl without it.
+4. The import recovery run and the crawler's 24-hour qualification come after that, each with its own entry.
+
+In entry 3's report, also state for every load phase whether any query failed (any `errors_` key), because the p95 covers only the queries that succeeded.
+
 ## 2026-12-21T23:10Z: after entry 3, one index measurement (offline, no run)
 
 From the runner. This decides which index-size changes get built (X-index-bytes). It's offline: no crawl, no VPN, nothing changes in the store.
