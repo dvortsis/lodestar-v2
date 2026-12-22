@@ -308,8 +308,10 @@ class Prelude(unittest.TestCase):
         self.assertEqual(r["by_code"], {"http_502": 1})
 
     def test_the_scrub_leaves_the_codes_and_the_failure_label(self):
-        ls = Failing(range(6), status=500, body={"error": {"code": "internal"}})
+        pilot.ENUMS.discard("internal")  # another test may have read this code
+        ls = Failing(range(6), status=500, body={"error": {"code": "internal", "message": "m"}})
         out = {"failed": "prelude", "prelude": diag10m.prelude(ls, QS)}
+        self.assertEqual(out["prelude"]["by_code"], {"internal": 6})
         clean, withheld = pilot.scrub(out, {"Prelude", "iNTERNAL", "q3"})
         self.assertEqual((clean, withheld), (out, 0))
 

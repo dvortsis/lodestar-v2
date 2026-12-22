@@ -202,9 +202,11 @@ class DiskWatch:
 
 def terminate():
     """SIGTERM to every process group the driver started (each its group's
-    leader) and to every process the pilot user runs: the step in progress
+    leader; one that has exited is skipped, as its pid may be reused) and to every process the pilot user runs: the step in progress
     fails at once. The clean-up's SIGKILL follows as at any stop."""
     for p in pilot.RUNNING:
+        if p.returncode is not None:
+            continue
         try:
             if os.getpgid(p.pid) == p.pid:
                 os.killpg(p.pid, signal.SIGTERM)

@@ -815,6 +815,8 @@ The defaults are R3's (`--limit 10000000`, `--pause-at 4000000`, `--load-secs 20
 - no `stopped` key, and `withheld` 0;
 - `import.read` 10,000,000, and `drain.stored` equal to `drain.searchable`;
 - each measured phase with `quiet.quiet` true, and `prelude.errors` empty (anything there is a finding);
+- `cold.first_file_search_error` and `cold.second_same_error` null, and `warmup.errors` 0 (anything else is a finding: neither ends the run or changes its exit code);
+- no `errors_<status>` key in any load phase: a phase's p95 covers only its successful queries, so with one there, its p95 can't be read as the row's figure;
 - **no phase has `failed`,** and there's no `result` or `failed_phases` key;
 - a `classification` with a verdict for each of `keyword_1`, `keyword_4` and `file_4`.
 

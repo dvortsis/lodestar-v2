@@ -641,6 +641,8 @@ Every field SB-6 tracks has a producer at this commit (`crates/search/src/popula
   - new plus merged plus quarantined, filtered, candidates and invalid equal to read, in each leg;
   - each leg's `drain.stored` equal to its `drain.searchable`;
   - each `drain.samples.errors` 0 or near it, and each measured phase's `prelude.errors` empty (anything else is a finding);
+  - `cold.immediate_error`, `cold.first_file_search_error` and `cold.second_same_error` null, and `warmup.errors` 0 (anything else is a finding: none of them ends the run or changes its exit code);
+  - no `errors_<status>` key in any load phase: a phase's p95 covers only its successful queries, so with one there, its p95 can't be read as the row's figure;
   - no phase has `failed`, and there's no `result` or `failed_phases` key (a run with a failed phase finishes and then exits non-zero);
   - `legs.B.drain.stored` about 46.85M, less what the filters held back (R3 held back about 0.1 %);
   - `rss_idle.at_s` of at least 600;

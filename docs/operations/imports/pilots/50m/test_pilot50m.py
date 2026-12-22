@@ -145,8 +145,8 @@ class Configure(Saved):
 
     def test_terminate_signals_the_drivers_groups_and_the_pilot_user(self):
         sent = []
-        p = mock.Mock(pid=4321)
-        with mock.patch.object(pilot, "RUNNING", [p]), \
+        p, exited = mock.Mock(pid=4321, returncode=None), mock.Mock(pid=4322, returncode=0)
+        with mock.patch.object(pilot, "RUNNING", [exited, p]), \
                 mock.patch.object(pilot, "PILOT_UID", [999]), \
                 mock.patch.object(pilot, "user_pids", lambda uid: [77, 78]), \
                 mock.patch.object(pilot50m.os, "getpgid", lambda pid: pid), \
@@ -459,6 +459,18 @@ class Legs(Tmp):
         self.assertEqual(self.checks, ["write A", "drain A", "after drain A"])
         self.assertEqual(leg["drain"]["samples"]["file"], pilot50m.DRAIN_SAMPLES)
         self.assertGreaterEqual(leg["drain"]["samples"]["samples"], 1)
+
+    def test_a_leg_is_searchable_when_its_drain_ends_not_after_the_last_sample(self):
+        clock = [1000.0]
+
+        def sampled_drain(ls, name, work, every, run_drain):
+            out = run_drain()
+            clock[0] += 60  # the last sample, on a slow server
+            return out, {}
+        with mock.patch.object(pilot50m, "now", lambda: clock[0]), \
+                mock.patch.object(pilot50m, "sampled_drain", sampled_drain):
+            _, t = pilot50m.run_leg(Fake(), "B", ["--path", "p"], self.d, True, 0)
+        self.assertEqual(t, 1000.0)
 
     def test_the_last_leg_leaves_the_server_running(self):
         ls = Fake()
@@ -917,6 +929,22 @@ class Wiring(Saved):
         self.assertEqual(self.seen["legs"], 7.0)
         self.assertEqual(self.sampled, [("restore", 7.0)])
         self.assertEqual(pilot.PARTIAL["restore"]["samples"], {"samples": 1})
+
+    def test_the_restores_time_ends_with_its_drain_not_the_last_sample(self):
+        clock = [1000.0]
+
+        def sampled_drain(ls, name, work, every, run_drain):
+            clock[0] += 5
+            out = run_drain()
+            clock[0] += 60  # the last sample, on a slow server
+            return out, {}
+        argv = self.fakes(WiredLs, more=[
+            (pilot50m.diag10m, "run_phases", lambda *a, **k: []),
+            (pilot50m, "sampled_drain", sampled_drain),
+            (pilot50m, "now", lambda: clock[0])])
+        with self.assertRaises(Stopped):
+            pilot50m.main(argv)
+        self.assertEqual(pilot.PARTIAL["restore"]["total_to_searchable_s"], 5.0)
 
     def stopped_run(self, nth, stop, answer):
         """run() with the real load phases, where `stop()` happens during
