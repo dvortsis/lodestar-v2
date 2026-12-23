@@ -304,9 +304,6 @@ pub(crate) struct Writer {
     /// Fails a commit's write while it returns `Some` ([`FailHook`]).
     #[cfg(test)]
     pub(crate) fail_writes: Option<FailHook>,
-    /// The same, right before a waiting hold's write.
-    #[cfg(test)]
-    pub(crate) fail_holds: Option<FailHook>,
 }
 
 /// A test hook run with the hashes a batch just marked pending.
@@ -493,10 +490,6 @@ impl CoreSweep {
 #[derive(Debug, Default)]
 pub(crate) struct HoldRetry {
     pub holds: Vec<unverified::Hold>,
-    /// Those a correction of yours could lift, each with the one it was
-    /// judged with: written only while that's still the one in force
-    /// ([`still_stands`]).
-    pub corrected: Vec<(unverified::Hold, Correction)>,
     /// The wait after a store error.
     pub backoff: Backoff,
 }
@@ -504,29 +497,7 @@ pub(crate) struct HoldRetry {
 impl HoldRetry {
     /// Has holds to write now.
     fn ready(&self) -> bool {
-        !self.is_empty() && self.backoff.ready()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.holds.is_empty() && self.corrected.is_empty()
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.holds.len() + self.corrected.len()
-    }
-
-    /// Queues what a batch decided ([`commit_holds`]).
-    fn queue_batch(&mut self, holds: Vec<(unverified::Hold, Option<Correction>)>) {
-        for (h, judged) in holds {
-            match judged {
-                None => self.queue([h]),
-                Some(own) => {
-                    self.corrected.retain(|(q, _)| !replaces(&h, q));
-                    self.corrected.push((h, own));
-                }
-            }
-        }
+        !self.holds.is_empty() && self.backoff.ready()
     }
 
     /// Queues `holds` for writing again. A waiting hold is replaced only
@@ -537,29 +508,13 @@ impl HoldRetry {
     /// Any other hold waits beside it and both are written, leaving the
     /// store's precedence to decide; holds are never merged.
     fn queue(&mut self, holds: impl IntoIterator<Item = unverified::Hold>) {
+        let key = |h: &unverified::Hold| (h.held, h.rule.clone(), h.adult_hold);
         for h in holds {
-            self.holds.retain(|q| !replaces(&h, q));
+            self.holds
+                .retain(|q| !(key(q) == key(&h) && q.hashes.iter().all(|x| h.hashes.contains(x))));
             self.holds.push(h);
         }
     }
-}
-
-/// Whether the waiting hold `h`, judged with your correction `judged`,
-/// stands under `now`, the one in force: the child-safety core's while you
-/// say Is adult, any other while you say the same as then.
-fn still_stands(h: &unverified::Hold, judged: Correction, now: Correction) -> bool {
-    if h.core {
-        now.adult == Some(true)
-    } else {
-        now == judged
-    }
-}
-
-/// Whether the newer hold `h` takes the waiting `q`'s place
-/// ([`HoldRetry::queue`]).
-fn replaces(h: &unverified::Hold, q: &unverified::Hold) -> bool {
-    let key = |h: &unverified::Hold| (h.held, h.rule.clone(), h.adult_hold);
-    key(q) == key(h) && q.hashes.iter().all(|x| h.hashes.contains(x))
 }
 
 /// A result under a current lease, ready to commit, or verified metadata
@@ -588,9 +543,11 @@ struct Committing {
     own: Option<Correction>,
     /// The correction its verdict and record were made with.
     judged_with: Correction,
-    /// It was judged with an Is adult classification rule loaded, which
-    /// may have matched it.
-    adult_rules: bool,
+    /// What that verdict was made of, while you've corrected it.
+    corrected: Option<Box<Corrected>>,
+    /// The rules moved since it was judged: what it was held for then
+    /// stands from here on.
+    rules_moved: bool,
     /// What SP-3 and SP-4 found when it was judged, in commit order.
     at: AtCommit,
 }
@@ -608,7 +565,8 @@ impl Committing {
             publisher: None,
             own: Some(Correction::default()),
             judged_with: Correction::default(),
-            adult_rules: false,
+            corrected: None,
+            rules_moved: false,
             at: AtCommit::default(),
         }
     }
@@ -662,36 +620,74 @@ impl Committing {
         )
     }
 
-    /// Whether filtering reads it as adult too, whatever detection says:
-    /// an always-adult source found it, or you said Is adult.
-    fn also_adult(&self) -> bool {
-        self.results.source_adult || self.judged_with.adult == Some(true)
-    }
-
-    /// Whether a correction of yours could lift its hold on `d`. Your rules
-    /// and the packs read the junk score, which Not junk clears, and the
-    /// type; the child-safety core and the subscribed lists read neither,
-    /// but for what the Adult-only core holds because you said Is adult,
-    /// and nothing else may have made it read so.
-    fn hold_reads_correction(&self, d: &Decision) -> bool {
-        match d.rule {
-            lodestar_filter::RuleRef::Core(_) | lodestar_filter::RuleRef::List(_) => {
-                self.judged_with.adult == Some(true)
-                    && self.adult_hold(d)
-                    && !self.results.source_adult
-                    && !self.adult_rules
-            }
-            _ => true,
-        }
-    }
-
     /// Whether a hold on `d` is an adult hold (§20.9): one by the
     /// Adult-only core on a torrent detection doesn't call adult.
     fn adult_hold(&self, d: &Decision) -> bool {
-        let relabelled = self.results.fix == Some(true)
-            || (self.judged_with.adult.is_some()
-                && self.results.class.content_type != ContentType::Adult);
+        let relabelled = match &self.corrected {
+            Some(c) => c.settled().relabelled,
+            None => self.results.fix == Some(true),
+        };
         relabelled && lodestar_filter::reclassify::adult_hold(d)
+    }
+}
+
+/// One judgment of a commit.
+#[derive(Debug, Clone)]
+struct Judgment {
+    verdict: Verdict,
+    /// What it stores as adult or not ([`Results::fix`]).
+    fix: Option<bool>,
+    /// It was read as adult where detection doesn't call it adult.
+    relabelled: bool,
+}
+
+impl Judgment {
+    /// The stricter of this one and `other`, a later one, whose type is
+    /// stored.
+    fn join(self, other: Judgment) -> Judgment {
+        Judgment {
+            verdict: crate::source_adult::stricter(self.verdict, other.verdict),
+            fix: other.fix,
+            relabelled: self.relabelled || other.relabelled,
+        }
+    }
+
+    fn holds(&self) -> bool {
+        let d = self.verdict.decision.as_ref();
+        d.is_some_and(|d| matches!(d.action, Action::Drop | Action::Quarantine))
+    }
+
+    /// Whether it's a hold by the child-safety core.
+    fn core_holds(&self) -> bool {
+        let d = self.verdict.decision.as_ref();
+        self.holds() && d.is_some_and(|d| matches!(d.rule, lodestar_filter::RuleRef::Core(_)))
+    }
+}
+
+/// The judgments of a commit over a torrent you corrected. Your correction
+/// decides over your own rules and the packs, and never lifts a hold by
+/// the child-safety core.
+#[derive(Debug, Clone)]
+struct Corrected {
+    /// Without your correction, as any other commit is judged.
+    plain: Judgment,
+    /// With it.
+    with: Judgment,
+    /// The core's own hold without it, where a rule of yours, a pack or
+    /// a list is what `plain` names.
+    core: Option<Judgment>,
+}
+
+impl Corrected {
+    /// The judgment that stands.
+    fn settled(&self) -> Judgment {
+        let core = Some(&self.plain).filter(|p| p.core_holds());
+        match (core, &self.core) {
+            (Some(p), _) if self.with.core_holds() => self.with.clone().join(p.clone()),
+            (Some(p), _) => p.clone(),
+            (None, Some(core)) => self.with.clone().join(core.clone()),
+            (None, None) => self.with.clone(),
+        }
     }
 }
 
@@ -1008,9 +1004,9 @@ impl Writer {
             failed.push(stop_save::QUEUE);
         }
         // One more try for holds still waiting, whatever their backoff.
-        if !self.hold_retry.is_empty() {
+        if !self.hold_retry.holds.is_empty() {
             self.retry_holds().await;
-            if !self.hold_retry.is_empty() {
+            if !self.hold_retry.holds.is_empty() {
                 failed.push(stop_save::HOLDS);
             }
         }
@@ -1510,6 +1506,7 @@ impl Writer {
                         sealer.as_deref(),
                         &mut committing,
                         moved,
+                        engine.version != judged_under,
                     );
                     (Some(g), read.err())
                 }
@@ -1680,7 +1677,7 @@ impl Writer {
         // delivers it. Never written, so their holds go to the retry.
         if !fenced.is_empty() {
             self.gate.exclude(Excluded::Duplicate, fenced.len() as u64);
-            self.hold_retry.queue_batch(commit_holds(&fenced, &[]));
+            self.hold_retry.queue(commit_holds(&fenced, &[]));
         }
         let outcome = match result {
             Ok(mut o) => {
@@ -2105,8 +2102,7 @@ impl Writer {
     /// they are, its leases left held, so its keys aren't fetched again
     /// this run. Its counts are lost.
     fn lose(&mut self, batch: Ingest) {
-        self.hold_retry
-            .queue_batch(commit_holds(&batch.committing, &[]));
+        self.hold_retry.queue(commit_holds(&batch.committing, &[]));
         let (leased, cache) = batch.counts();
         self.gate.exclude(Excluded::StoreFailed, leased);
         self.stats
@@ -2403,74 +2399,35 @@ impl Writer {
         let held = self.held.clone();
         let quarantine_secs = self.cfg.quarantine_secs;
         let holds = std::mem::take(&mut self.hold_retry.holds);
-        let corrected = std::mem::take(&mut self.hold_retry.corrected);
-        #[cfg(test)]
-        let fail_hold = self.fail_holds.clone();
-        let (store, left, left_corrected, error) = tokio::task::spawn_blocking(move || {
+        let (store, left, error) = tokio::task::spawn_blocking(move || {
             let now = unix_now();
-            let hashes: Vec<[u8; 20]> = holds
-                .iter()
-                .chain(corrected.iter().map(|(h, _)| h))
-                .flat_map(|h| h.hashes.clone())
-                .collect();
+            let hashes: Vec<[u8; 20]> = holds.iter().flat_map(|h| h.hashes.clone()).collect();
             let pending = held.pend(&hashes);
             // One transaction per hold, every hold each pass: one that
             // keeps failing never holds up the rest. A write, as a commit
             // writes a hold, deletes every stored torrent under its hashes.
             let mut left = Vec::new();
             let mut error = None;
-            let write = |store: &mut Store, h: &unverified::Hold, holds_gen: Option<i64>| {
-                let f = h.filtered(now, quarantine_secs);
-                store.write(&WriteBatch {
-                    filtered: std::slice::from_ref(&f),
-                    hold_sigs: &hold_sig(h),
-                    holds_gen,
-                    ..WriteBatch::default()
-                })
-            };
             for h in holds {
-                if let Err(e) = write(&mut store, &h, None) {
+                let f = h.filtered(now, quarantine_secs);
+                let written = store.write(&WriteBatch {
+                    filtered: std::slice::from_ref(&f),
+                    hold_sigs: &hold_sig(&h),
+                    ..WriteBatch::default()
+                });
+                if let Err(e) = written {
                     error.get_or_insert(e);
                     left.push(h);
                 }
             }
-            // One you have corrected otherwise since goes: what it was
-            // judged on isn't what you say now, and its torrent isn't
-            // stored either.
-            let mut left_corrected = Vec::new();
-            for (h, judged) in corrected {
-                let mut again = || {
-                    let g = store.class_gen()?;
-                    if still_stands(&h, judged, own_correction(&store, &h.hashes)?) {
-                        #[cfg(test)]
-                        if let Some(e) = fail_hold.as_ref().and_then(|f| f(&mut store)) {
-                            return Err(e);
-                        }
-                        write(&mut store, &h, Some(g))?;
-                    }
-                    Ok(())
-                };
-                let mut written = again();
-                for _ in 1..CORRECTION_TRIES {
-                    if !matches!(written, Err(lodestar_store::Error::CorrectionsMoved)) {
-                        break;
-                    }
-                    written = again();
-                }
-                if let Err(e) = written {
-                    error.get_or_insert(e);
-                    left_corrected.push((h, judged));
-                }
-            }
             // Written or failed: the store says which hold.
             hold_committed(&store, Some(pending), true);
-            (store, left, left_corrected, error)
+            (store, left, error)
         })
         .await
         .expect("hold retry task");
         self.store = Some(store);
         self.hold_retry.holds = left;
-        self.hold_retry.corrected = left_corrected;
         match error {
             None => self.hold_retry.backoff.succeeded(),
             Some(e) => {
@@ -3391,20 +3348,14 @@ fn judge(
         if corrected {
             c.own = own_correction(store, &swarm_hashes(&c.results)).ok();
         }
-        let own = c.own.unwrap_or_default();
-        c.judged_with = own;
-        c.adult_rules = engine.reads_adult();
         let r = &mut c.results;
         r.source_adult |= newly_adult;
-        let mut verdict = if r.worker == WorkerId::LOCAL
-            && r.version == engine.version
-            && !newly_adult
-            && own == Correction::default()
-        {
-            std::mem::take(&mut r.verdict)
-        } else {
-            rejudge_own(engine, r, own, c.lease.discovered_at, unix_now())
-        };
+        let mut verdict =
+            if r.worker == WorkerId::LOCAL && r.version == engine.version && !newly_adult {
+                std::mem::take(&mut r.verdict)
+            } else {
+                rejudge_kept(engine, r, c.leased, c.lease.discovered_at)
+            };
         // SP-3 (RP-4) and SP-4 (RP-5): prepare's verdict leaves them out;
         // they're judged here, in commit order.
         // SP-3 is counted with it off too, so switching it on finds the
@@ -3432,15 +3383,29 @@ fn judge(
         };
         c.at = at;
         if at.any() {
-            verdict = with_commit_rules(engine, c, verdict, now);
+            let kept = (!c.leased).then(|| verdict.clone());
+            verdict = caught(kept, || {
+                let adult = c.results.source_adult;
+                with_commit_rules(
+                    engine,
+                    &c.results,
+                    c.lease.discovered_at,
+                    at,
+                    adult,
+                    verdict,
+                    now,
+                )
+            });
         }
+        set_verdict(sealer, c, verdict);
+        judge_corrected(engine, sealer, c, c.own, false);
         // SP-4's set (RP-5): SP-2 hiding, or SP-3 demoting or hiding, a
         // torrent this commit stores adds its signature, in memory now so
         // a clone later in the batch is caught, and written once the batch
         // is ([`Writer::commit_all`]). Added with SP-4 off too, so turning
         // it on finds the originals. A clone SP-4 hid adds nothing: its
         // signature is its original's.
-        if let Some(original) = verdict.decision.as_ref().and_then(|d| match d.rule {
+        if let Some(original) = c.verdict.as_ref().and_then(|d| match d.rule {
             lodestar_filter::RuleRef::Pack(r) => {
                 lodestar_filter::spam_sigs::Original::of(r, d.action)
             }
@@ -3449,16 +3414,62 @@ fn judge(
         {
             sigs.add(s, original);
         }
-        set_verdict(sealer, c, verdict);
     }
     committing
 }
 
-/// `verdict` with SP-3 and SP-4 judged as `c.at` found them: the stricter
-/// of the two stands.
-fn with_commit_rules(engine: &Engine, c: &Committing, verdict: Verdict, now: i64) -> Verdict {
-    let adult = c.also_adult();
-    let again = judge_at_commit(engine, &c.results, c.lease.discovered_at, c.at, adult, now);
+/// What `f` judges. When judging panics and `kept` is a hold, that stands,
+/// and the panic doesn't reach the writer.
+fn caught(kept: Option<Verdict>, f: impl FnOnce() -> Verdict) -> Verdict {
+    let holds = |v: &Verdict| {
+        let d = v.decision.as_ref();
+        d.is_some_and(|d| matches!(d.action, Action::Drop | Action::Quarantine))
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(panic) => match kept.filter(holds) {
+            Some(v) => v,
+            None => std::panic::resume_unwind(panic),
+        },
+    }
+}
+
+/// [`rejudge`] for the commit. A cache's file that comes held stays held:
+/// the stricter of that and what the rules say now stands, also when
+/// judging it panics.
+fn rejudge_kept(engine: &Engine, r: &mut Results, leased: bool, discovered_at: i64) -> Verdict {
+    let held = r.verdict.decision.as_ref();
+    let held = held.is_some_and(|d| matches!(d.action, Action::Drop | Action::Quarantine));
+    if leased || !held {
+        return rejudge(engine, r, discovered_at, unix_now());
+    }
+    let (then, fix) = (r.verdict.clone(), r.fix);
+    let now = caught(Some(then.clone()), || {
+        rejudge(engine, r, discovered_at, unix_now())
+    });
+    let v = crate::source_adult::stricter(then, now);
+    // An adult hold keeps what it was judged by.
+    if v.decision
+        .as_ref()
+        .is_some_and(lodestar_filter::reclassify::adult_hold)
+    {
+        r.fix = r.fix.or(fix);
+    }
+    v
+}
+
+/// `verdict` with SP-3 and SP-4 judged as `at` found them: the stricter of
+/// the two stands.
+fn with_commit_rules(
+    engine: &Engine,
+    r: &Results,
+    discovered_at: i64,
+    at: AtCommit,
+    adult: bool,
+    verdict: Verdict,
+    now: i64,
+) -> Verdict {
+    let again = judge_at_commit(engine, r, discovered_at, at, adult, now);
     let mut verdict = crate::source_adult::stricter(verdict, again);
     // A shadow entry the two judgments both logged with their own
     // decision's action (a CSX-5 entry in shadow mode) is logged once,
@@ -3519,17 +3530,19 @@ fn own_correction(store: &Store, hashes: &[[u8; 20]]) -> Result<Correction, lode
 /// Reads your corrections of what `committing` is committed over: each
 /// one that couldn't be read when it was judged, or every one when they
 /// may have `moved` since. A result whose correction isn't the one it was
-/// judged with is judged again. Stops at the first read that fails.
+/// judged with is judged again. `rules_moved`: so did the rules since then.
+/// Stops at the first read that fails.
 fn refresh_corrections(
     store: &Store,
     engine: &Engine,
     sealer: Option<&Sealer>,
     committing: &mut [Committing],
     moved: bool,
+    rules_moved: bool,
 ) -> Result<(), lodestar_store::Error> {
     for c in committing.iter_mut().filter(|c| moved || c.own.is_none()) {
         match own_correction(store, &swarm_hashes(&c.results)) {
-            Ok(own) => judge_corrected(engine, sealer, c, own),
+            Ok(own) => judge_corrected(engine, sealer, c, Some(own), rules_moved),
             Err(e) => {
                 c.own = None;
                 return Err(e);
@@ -3539,27 +3552,154 @@ fn refresh_corrections(
     Ok(())
 }
 
-/// Judges `c` with `own`, the correction in force, in place of the verdict
-/// made with another. SP-3 and SP-4 stand as counted.
-fn judge_corrected(engine: &Engine, sealer: Option<&Sealer>, c: &mut Committing, own: Correction) {
-    c.own = Some(own);
-    if own == c.judged_with {
+/// Judges `c` with `own`, the correction in force (`None` when it couldn't
+/// be read: nothing changes), beside what it was judged without one
+/// ([`Corrected`]). SP-3 and SP-4 stand as counted. When the rules moved
+/// since it was judged (`rules_moved`), what it was held for then stands
+/// too, as in [`judge_again`].
+fn judge_corrected(
+    engine: &Engine,
+    sealer: Option<&Sealer>,
+    c: &mut Committing,
+    own: Option<Correction>,
+    rules_moved: bool,
+) {
+    c.own = own;
+    c.rules_moved |= rules_moved;
+    let Some(own) = own.filter(|own| *own != c.judged_with) else {
+        return;
+    };
+    let (plain, core) = match c.corrected.take().map(|k| *k) {
+        Some(k) => (k.plain, k.core),
+        None => {
+            let plain = Judgment {
+                verdict: Verdict {
+                    decision: c.verdict.take(),
+                    shadow: std::mem::take(&mut c.shadow),
+                },
+                fix: c.results.fix,
+                relabelled: c.results.fix == Some(true),
+            };
+            (plain, None)
+        }
+    };
+    c.judged_with = Correction::default();
+    let (at, now) = (c.at, unix_now());
+    let discovered = c.lease.discovered_at;
+    let r = &mut c.results;
+    if own != Correction::default()
+        && let Ok(mut with) = read_with(engine, r, own, discovered, at, now)
+    {
+        let core = join_core(core, core_alone(engine, r, &plain, &with, discovered, now));
+        if c.rules_moved {
+            with = plain.clone().join(with);
+        }
+        record_as(r, own, with.fix);
+        c.judged_with = own;
+        c.corrected = Some(Box::new(Corrected { plain, with, core }));
+        settle(sealer, c);
         return;
     }
-    c.judged_with = own;
-    c.adult_rules = engine.reads_adult();
-    let now = unix_now();
-    let r = &mut c.results;
-    let of = |adult| Correction { adult, ..own };
-    r.class = lodestar_classify::classify_corrected(&r.torrent.name, &r.files, of(None));
-    let (enriched, _) =
-        lodestar_filter::reclassify::enrich_corrected(&r.torrent.name, &r.files, of(r.fix));
-    r.torrent.enrichment = Some(enriched);
-    let mut v = rejudge_own(engine, r, own, c.lease.discovered_at, now);
-    if c.at.any() {
-        v = with_commit_rules(engine, c, v, now);
+    // Nothing to follow any more, or judging it with yours panicked: as any
+    // other commit, and the background pass follows your correction.
+    r.class = lodestar_classify::classify(&r.torrent.name, &r.files);
+    // An adult hold keeps what made it one.
+    let held = plain.verdict.decision.as_ref();
+    let as_adult = plain.relabelled && held.is_some_and(lodestar_filter::reclassify::adult_hold);
+    let fix = if as_adult { Some(true) } else { plain.fix };
+    record_as(r, Correction::default(), fix);
+    set_verdict(sealer, c, plain.verdict);
+}
+
+/// The core's hold found `then` with the one found `now`.
+fn join_core(then: Option<Judgment>, now: Option<Judgment>) -> Option<Judgment> {
+    match (then, now) {
+        (Some(then), Some(now)) => Some(then.join(now)),
+        (then, now) => now.or(then),
     }
-    set_verdict(sealer, c, v);
+}
+
+/// Sets `c`'s verdict from its judgments ([`Corrected::settled`]).
+fn settle(sealer: Option<&Sealer>, c: &mut Committing) {
+    if let Some(v) = c.corrected.as_ref().map(|k| k.settled().verdict) {
+        set_verdict(sealer, c, v);
+    }
+}
+
+/// Stores `r` as `own` and `fix` say.
+fn record_as(r: &mut Results, own: Correction, fix: Option<bool>) {
+    let c = Correction { adult: fix, ..own };
+    let (enriched, _) = lodestar_filter::reclassify::enrich_corrected(&r.torrent.name, &r.files, c);
+    r.torrent.enrichment = Some(enriched);
+    r.fix = fix;
+}
+
+/// `r` judged with your correction `own` (the default: without one), as the
+/// core re-judge reads a stored torrent
+/// ([`lodestar_filter::reclassify::rejudge_core`]): Is adult is judged as
+/// adult too, Not junk with no junk score, and Not adult sets the stored
+/// type only. It decides the type before any rule. SP-3 and SP-4 are
+/// judged as `at` found them. Leaves `r`'s classification and trail as
+/// read, or as they were when judging panics.
+fn read_with(
+    engine: &Engine,
+    r: &mut Results,
+    own: Correction,
+    discovered_at: i64,
+    at: AtCommit,
+    now: i64,
+) -> std::thread::Result<Judgment> {
+    let (class, trail) = (r.class.clone(), std::mem::take(&mut r.trail));
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let of = Correction { adult: None, ..own };
+        r.class = lodestar_classify::classify_corrected(&r.torrent.name, &r.files, of);
+        // An always-adult source found it: adult whatever the rules say.
+        let adult = r.source_adult || own.adult == Some(true);
+        let (mut verdict, says, trail) = judge_results(engine, r, adult, discovered_at, now);
+        r.trail = trail;
+        if at.any() {
+            verdict = with_commit_rules(engine, r, discovered_at, at, adult, verdict, now);
+        }
+        let fix = match own.adult {
+            Some(_) => lodestar_filter::reclassify::rule_fix(own.adult, &r.class),
+            None => says,
+        };
+        let detected = r.class.content_type == ContentType::Adult;
+        Judgment {
+            verdict,
+            fix,
+            relabelled: fix == Some(true) || (own.adult.is_some() && !detected),
+        }
+    }));
+    read.inspect_err(|_| (r.class, r.trail) = (class, trail))
+}
+
+/// The child-safety core's own hold on `r` without your correction, where
+/// `plain` is a hold that names something else and `with` isn't the core's.
+/// `None` when it makes none; `plain` itself when judging panics.
+fn core_alone(
+    engine: &Engine,
+    r: &mut Results,
+    plain: &Judgment,
+    with: &Judgment,
+    discovered_at: i64,
+    now: i64,
+) -> Option<Judgment> {
+    if !plain.holds() || plain.core_holds() || with.core_holds() {
+        return None;
+    }
+    let mut core = engine.clone();
+    core.rules = Default::default();
+    core.packs = Default::default();
+    core.lists = Vec::new();
+    let own = Correction::default();
+    let (class, trail) = (r.class.clone(), std::mem::take(&mut r.trail));
+    let alone = read_with(&core, r, own, discovered_at, AtCommit::default(), now);
+    (r.class, r.trail) = (class, trail);
+    match alone {
+        Ok(alone) => Some(alone).filter(Judgment::core_holds),
+        Err(_) => Some(plain.clone()),
+    }
 }
 
 /// Whether one of the rows already stored among `stored` is one you
@@ -3647,21 +3787,48 @@ fn source_adult(store: &Store, adult: AdultSources, c: &Committing, unverified: 
 /// taken when it was judged, and aren't taken twice.
 fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Committing]) {
     for c in committing {
+        c.rules_moved = true;
+        let (at, now) = (c.lease.discovered_at, unix_now());
+        if let Some(mut k) = c.corrected.take() {
+            let (r, own, none) = (&mut c.results, c.judged_with, Correction::default());
+            let plain = read_with(engine, r, none, at, AtCommit::default(), now);
+            let with = read_with(engine, r, own, at, AtCommit::default(), now);
+            let mut panicked = None;
+            match plain {
+                Ok(plain) => k.plain = k.plain.join(plain),
+                Err(panic) => panicked = Some(panic),
+            }
+            match with {
+                Ok(with) => k.with = k.with.join(with),
+                Err(panic) => panicked = Some(panic),
+            }
+            let core = core_alone(engine, r, &k.plain, &k.with, at, now);
+            k.core = join_core(k.core.take(), core);
+            // As in [`caught`]: a hold stands, and nothing else is stored
+            // on rules it wasn't judged by.
+            if let Some(panic) = panicked.filter(|_| !k.settled().holds()) {
+                std::panic::resume_unwind(panic);
+            }
+            record_as(r, own, k.with.fix);
+            c.corrected = Some(k);
+            settle(sealer, c);
+            continue;
+        }
         let then = Verdict {
             decision: c.verdict.take(),
             shadow: std::mem::take(&mut c.shadow),
         };
-        let own = c.judged_with;
-        // Either judgment may be the one that stands.
-        c.adult_rules |= engine.reads_adult();
-        let now = rejudge_own(
-            engine,
-            &mut c.results,
-            own,
-            c.lease.discovered_at,
-            unix_now(),
-        );
+        let fix = c.results.fix;
+        let kept = (!c.leased).then(|| then.clone());
+        let now = caught(kept, || rejudge(engine, &mut c.results, at, now));
         set_verdict(sealer, c, crate::source_adult::stricter(then, now));
+        // An adult hold keeps the correction it was judged by.
+        if c.verdict
+            .as_ref()
+            .is_some_and(lodestar_filter::reclassify::adult_hold)
+        {
+            c.results.fix = c.results.fix.or(fix);
+        }
     }
 }
 
@@ -3671,47 +3838,38 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
 /// source) say now if they changed since prepare (§20.9). Its trail
 /// replaces the worker's, for the commit's second judgment.
 pub(crate) fn rejudge(engine: &Engine, r: &mut Results, discovered_at: i64, now: i64) -> Verdict {
-    rejudge_own(engine, r, Correction::default(), discovered_at, now)
+    // An always-adult source found it: adult whatever the rules say.
+    let (verdict, fix, trail) = judge_results(engine, r, r.source_adult, discovered_at, now);
+    r.trail = trail;
+    if fix != r.fix {
+        r.torrent.enrichment = Some(crate::enrich::enrich_with_rule(
+            &r.torrent.name,
+            &r.files,
+            fix,
+        ));
+        r.fix = fix;
+    }
+    verdict
 }
 
-/// [`rejudge`] with your correction `own` of the stored torrent, as the
-/// core re-judge reads a stored torrent
-/// ([`lodestar_filter::reclassify::rejudge_core`]): Is adult is judged as
-/// adult too, Not junk judges and stores it with no junk score, and Not
-/// adult sets the stored type only. It decides the type before any rule.
-fn rejudge_own(
+/// `r` through the filter as it's classified, in each of its readings, as
+/// adult too with `adult`; what your classification rules change, and the
+/// trail for a second judgment.
+fn judge_results(
     engine: &Engine,
-    r: &mut Results,
-    own: Correction,
+    r: &Results,
+    adult: bool,
     discovered_at: i64,
     now: i64,
-) -> Verdict {
+) -> (Verdict, Option<bool>, lodestar_filter::Trail) {
     #[cfg(test)]
     crate::torrent_cache::panic_on(r.key);
-    if own.not_junk {
-        let plain = Correction { adult: None, ..own };
-        r.class = lodestar_classify::classify_corrected(&r.torrent.name, &r.files, plain);
-    }
-    // An always-adult source found it: adult whatever the rules say.
-    let adult = r.source_adult || own.adult == Some(true);
     let mut trail = lodestar_filter::Trail::default();
     let other = Other::of(&r.torrent.name, &r.files, r.torrent.legacy_encoding());
     let (verdict, fix) = with_item(r, discovered_at, now, |item, facts| {
         crate::source_adult::judge_kept(engine, item, facts, adult, now, Some(&mut trail), &other)
     });
-    r.trail = trail;
-    let fix = match own.adult {
-        Some(_) => lodestar_filter::reclassify::rule_fix(own.adult, &r.class),
-        None => fix,
-    };
-    if fix != r.fix || own.not_junk {
-        let c = Correction { adult: fix, ..own };
-        let (enriched, _) =
-            lodestar_filter::reclassify::enrich_corrected(&r.torrent.name, &r.files, c);
-        r.torrent.enrichment = Some(enriched);
-        r.fix = fix;
-    }
-    verdict
+    (verdict, fix, trail)
 }
 
 /// A commit as the engine judges it: its swarm hashes, name, files and
@@ -4025,13 +4183,8 @@ const STALL_RETRY_MAX: i64 = 6 * 3600;
 
 /// The holds a batch decided, as [`transaction`] writes them: for a
 /// commit that failed, so they're written again ([`HoldRetry`]). Those
-/// in `written` (a promotion's, in its own transaction) are left out. With
-/// each that a correction of yours could lift goes the one it was judged
-/// with.
-fn commit_holds(
-    committing: &[Committing],
-    written: &[usize],
-) -> Vec<(unverified::Hold, Option<Correction>)> {
+/// in `written` (a promotion's, in its own transaction) are left out.
+fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified::Hold> {
     committing
         .iter()
         .enumerate()
@@ -4043,8 +4196,7 @@ fn commit_holds(
                 Action::Quarantine => Held::Quarantine,
                 _ => return None,
             };
-            let judged = c.hold_reads_correction(d).then_some(c.judged_with);
-            let hold = unverified::Hold {
+            Some(unverified::Hold {
                 hashes: c.results.torrent.swarm_hashes().map(|h| h.0).collect(),
                 rule: d.rule.id(),
                 action: d.action.code(),
@@ -4054,8 +4206,7 @@ fn commit_holds(
                 adult_hold: c.adult_hold(d),
                 core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
                 sig: quarantine_sig(held, &c.results),
-            };
-            Some((hold, judged))
+            })
         })
         .collect()
 }
@@ -4768,7 +4919,6 @@ mod tests {
             marked: None,
             crash_before_adult: false,
             fail_writes: None,
-            fail_holds: None,
         }
     }
 
@@ -8321,9 +8471,9 @@ mod tests {
         let key = c.results.key.0;
         let holds = commit_holds(&[c], &[]);
         assert_eq!(holds.len(), 1);
-        assert_eq!(holds[0].0.sig, Some(want.sig));
+        assert_eq!(holds[0].sig, Some(want.sig));
         // As the retry writes each hold.
-        let h = &holds[0].0;
+        let h = &holds[0];
         store
             .write(&WriteBatch {
                 filtered: &[h.filtered(100, 86_400)],
@@ -10077,16 +10227,16 @@ mod tests {
             fail(&w, true);
             commit(&mut w, &c, results_named("Big Buck Bunny"), &retry).await;
             assert_eq!(find(&w, key), Some(id), "the write failed");
-            assert_eq!(w.hold_retry.len(), 1, "kept");
+            assert_eq!(w.hold_retry.holds.len(), 1, "kept");
             // Still failing: kept, after a backoff.
             w.retry_holds().await;
-            assert_eq!(w.hold_retry.len(), 1);
+            assert_eq!(w.hold_retry.holds.len(), 1);
             assert!(!w.hold_retry.ready(), "waits out the backoff");
             fail(&w, false);
             w.hold_retry.backoff.retry_due(i64::MAX);
             assert!(w.hold_retry.ready());
             w.retry_holds().await;
-            assert!(w.hold_retry.is_empty());
+            assert!(w.hold_retry.holds.is_empty());
             held_not_stored(&w, key, id);
         }
     }
@@ -10267,7 +10417,7 @@ mod tests {
                 assert_eq!(gate.excluded(Excluded::StoreFailed), 0);
                 assert_eq!(w.stats.stored.load(Ordering::Relaxed), 0);
                 assert_eq!(
-                    w.hold_retry.len(),
+                    w.hold_retry.holds.len(),
                     usize::from(drop_it),
                     "its hold, written on its own (drop: {drop_it})"
                 );
@@ -10480,7 +10630,7 @@ mod tests {
             .await;
             assert!(w.retained.is_none(), "not kept");
             assert_eq!(gate.excluded(Excluded::StoreFailed), 1, "lost");
-            assert_eq!(w.hold_retry.len(), 1, "its hold, written on its own");
+            assert_eq!(w.hold_retry.holds.len(), 1, "its hold, written on its own");
             assert!(w.ingest_backoff.ready());
             let other = results_named("Sintel 2010");
             let key = other.key;
@@ -11256,15 +11406,14 @@ mod tests {
             }
         }
 
-        /// Nor when the batch is lost, or its lease has moved: what waits to
-        /// be held reads it. The child-safety core's hold stands, and so
-        /// does one on a torrent you haven't corrected.
+        /// When the batch is lost, what it was judged to hold is held. When
+        /// its lease has moved, your correction is read first.
         #[tokio::test]
-        async fn a_lost_batch_holds_only_what_no_correction_lifts() {
-            for (name, own, core) in [
-                (PLAIN, Some(NOT_JUNK), false),
-                (PLAIN, None, true),
-                ("Rolea Lexa", Some(NOT_JUNK), true),
+        async fn a_lost_batch_writes_its_holds() {
+            for (name, own) in [
+                (PLAIN, Some(NOT_JUNK)),
+                (PLAIN, None),
+                ("Rolea Lexa", Some(NOT_JUNK)),
             ] {
                 for lost in [true, false] {
                     let mut r = rig(name, TINY, own);
@@ -11300,7 +11449,8 @@ mod tests {
                     r.w.retry_holds().await;
                     let key = r.key;
                     let held = r.store().held_among(&[key.0]).unwrap();
-                    assert_eq!(held, [core], "{name} {lost}");
+                    let lifted = !lost && name == PLAIN && own.is_some();
+                    assert_eq!(held, [!lifted], "{name} {lost}");
                 }
             }
         }
@@ -11347,16 +11497,17 @@ mod tests {
             }
         }
 
-        /// A hold that waits to be written, its batch lost at the stop,
-        /// follows a correction set or cleared since.
+        /// A hold that waits to be written, its batch lost at the stop, is
+        /// written whatever you say since.
         #[tokio::test]
-        async fn a_waiting_hold_follows_the_correction_in_force() {
+        async fn a_waiting_hold_is_written() {
             let none = ClassCorrection::default();
-            for (name, was, now, query) in [
-                (PLAIN, none, NOT_JUNK, "junk:>0"),
-                (NAME, IS_ADULT, none, "nomatch"),
+            for (name, was, query, since) in [
+                (PLAIN, none, "junk:>0", vec![none, NOT_JUNK, IS_ADULT]),
+                (PLAIN, NOT_JUNK, "garden", vec![none, IS_ADULT]),
+                (NAME, IS_ADULT, "nomatch", vec![IS_ADULT, NOT_ADULT, none]),
             ] {
-                for waits in [false, true] {
+                for now in since {
                     let mut r = rig(name, TINY, Some(was));
                     drop_rule(&r.w.filter, query);
                     r.w.stopping = true;
@@ -11364,72 +11515,464 @@ mod tests {
                     r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
                     r.commit().await;
                     assert!(r.w.retained.is_none(), "lost");
-                    assert_eq!(r.w.hold_retry.corrected.len(), 1);
-                    if waits {
-                        r.store().set_correction(id, now).unwrap();
-                    }
+                    assert_eq!(r.w.hold_retry.holds.len(), 1);
+                    r.store().set_correction(id, now).unwrap();
                     r.w.retry_holds().await;
-                    assert!(r.w.hold_retry.is_empty());
-                    assert_eq!(r.held().is_some(), !waits, "{name}");
+                    assert!(r.w.hold_retry.holds.is_empty());
+                    assert!(r.held().is_some(), "{name} {now:?}");
+                    let row = r.store().torrent_any(id).unwrap();
+                    assert!(row.is_none(), "{name} {now:?}");
                 }
             }
         }
 
-        /// The child-safety core's stands while anything still reads the
-        /// torrent as adult: you, an always-adult source or a rule.
-        #[tokio::test]
-        async fn a_waiting_core_hold_stands_while_read_as_adult() {
-            let both = ClassCorrection {
-                adult: Some(true),
-                not_junk: true,
+        /// Entries of yours that read the junk score: an Is adult
+        /// classification rule, and exceptions by query and by scope. With
+        /// `drop`, a rule that drops what that query matches too.
+        fn reads_junk(e: &mut Engine, which: usize, drop: Option<&str>) {
+            reads_junk_except(e, which, drop, None);
+        }
+
+        /// [`reads_junk`], with an exception to CS-4a for what `except`
+        /// matches.
+        fn reads_junk_except(
+            e: &mut Engine,
+            which: usize,
+            drop: Option<&str>,
+            except: Option<&str>,
+        ) {
+            use lodestar_filter::load::{KIND_KEYWORD, KIND_QUERY};
+            use lodestar_store::OverrideRow;
+            let entry = |kind, value: &str, scope: Option<&str>| OverrideRow {
+                id: 1,
+                kind,
+                value: value.as_bytes().to_vec(),
+                strength: 0,
+                scope: scope.map(Into::into),
+                created_at: 0,
+                expires_at: None,
+                shadow_until: None,
+                hits: 0,
             };
-            let none = ClassCorrection::default();
-            for (now, source, rule) in [
-                (both, false, false),
-                (none, true, false),
-                (NOT_ADULT, true, false),
-                (none, false, true),
+            let row = match which {
+                0 => {
+                    e.load_class_rules(&[(1, "junk:>0".into(), true)]);
+                    None
+                }
+                1 => Some(entry(KIND_QUERY, "junk:<1", None)),
+                2 => Some(entry(KIND_KEYWORD, "lexa", Some("junk:<1"))),
+                _ => None,
+            };
+            let rule = lodestar_store::RuleRow {
+                id: 1,
+                query: drop.unwrap_or("nomatch").into(),
+                action: Action::Drop.code(),
+                enabled: true,
+                shadow_until: None,
+                unless_query: None,
+            };
+            let (packs, versions) = (e.packs.clone(), e.pack_versions.clone());
+            let notes = e.load_rules(&lodestar_store::RuleSet {
+                rules: vec![rule],
+                overrides: row.into_iter().collect(),
+                exceptions: except
+                    .map(|q| lodestar_store::ExceptionRow {
+                        id: 1,
+                        rule: "CS-4a".into(),
+                        kind: KIND_QUERY,
+                        value: q.as_bytes().to_vec(),
+                    })
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            });
+            assert!(notes.is_empty(), "{notes:?}");
+            (e.packs, e.pack_versions) = (packs, versions);
+            e.version += 1;
+        }
+
+        /// The child-safety core's hold on a torrent stands with your
+        /// correction of it, whichever way the torrent comes and whenever
+        /// you made it.
+        #[tokio::test]
+        async fn the_cores_hold_stands_with_your_correction() {
+            for (which, name, want) in [
+                (0, format!("{NAME} 1080p"), ("CS-5a", true)),
+                (1, "Rolea Lexa 1080p".to_owned(), ("CS-4a", false)),
+                (2, "Rolea Lexa 1080p".to_owned(), ("CS-4a", false)),
             ] {
-                let mut r = rig(NAME, TINY, Some(IS_ADULT));
-                if source {
-                    r.w.adult = AdultSources(1 << 1);
+                for own in [None, Some(NOT_JUNK), Some(NOT_ADULT)] {
+                    for way in ["fetched", "cache", "upload", "later"] {
+                        let what = format!("{which} {own:?} {way}");
+                        let at_first = if way == "later" { None } else { own };
+                        let mut r = rig(&name, TINY, at_first);
+                        r.w.filter.update_engine(|e| reads_junk(e, which, None));
+                        if way == "later" {
+                            let id = r.id;
+                            let first = AtomicBool::new(true);
+                            r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                                if first.swap(false, Ordering::AcqRel) {
+                                    let own = own.unwrap_or_default();
+                                    s.set_correction(id, own).unwrap();
+                                }
+                                None
+                            }));
+                        }
+                        if ["cache", "upload"].contains(&way) {
+                            let file = r.file(way == "upload");
+                            let retry = r.retry.clone();
+                            r.w.commit_cache(vec![file], &retry).await;
+                        } else {
+                            r.commit().await;
+                        }
+                        assert_eq!(r.held(), Some((want.0.into(), want.1)), "{what}");
+                        let id = r.id;
+                        assert!(r.store().torrent_any(id).unwrap().is_none(), "{what}");
+                    }
                 }
-                if rule {
-                    r.w.filter.update_engine(|e| {
-                        e.load_class_rules(&[(1, "studiox".into(), true)]);
-                    });
-                }
-                r.w.stopping = true;
-                r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
-                r.commit().await;
-                let id = r.id;
-                r.store().set_correction(id, now).unwrap();
-                r.w.retry_holds().await;
-                assert_eq!(r.held(), Some(("CS-5a".into(), true)), "{now:?} {source}");
             }
         }
 
-        /// And while a rule loaded after it was first judged may do so.
-        #[tokio::test]
-        async fn a_waiting_core_hold_stands_under_a_rule_loaded_since() {
-            for (rule, held) in [(false, false), (true, true)] {
-                let mut r = rig(NAME, TINY, Some(IS_ADULT));
-                r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
-                r.commit().await;
-                assert!(r.w.retained.is_some());
-                if rule {
-                    r.w.filter.update_engine(|e| {
-                        e.load_class_rules(&[(1, "studiox".into(), true)]);
-                    });
+        /// Whether the core holds it, the decision, and whether that's an
+        /// adult hold.
+        type Judged = (bool, Option<(RuleRef, Action)>, bool);
+
+        /// A torrent to commit, at a flood when `flooded`.
+        fn to_commit(name: &str, size: i64, source_adult: bool, flooded: bool) -> Committing {
+            let raw = raw_of(name, size);
+            let info = Info::parse(&raw).unwrap();
+            let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let mut r = results();
+            r.torrent = store.preparer().prepare(&info, None).unwrap();
+            r.files = crate::enrich::file_infos(
+                &info.files,
+                info.path_encoding,
+                lodestar_classify::payload::Layout::of(&info),
+            );
+            r.class = lodestar_classify::classify(&r.torrent.name, &r.files);
+            r.source_adult = source_adult;
+            let mut c = committing(r, SourceId::new(1).unwrap());
+            if flooded {
+                c.at.flood = Some(lodestar_filter::flood::Level::Demote);
+            }
+            c
+        }
+
+        /// As the writer judges it, up to its write: under `e` without a
+        /// correction, then try by try, each with the correction and the
+        /// rules in force by then.
+        fn judge_all(e: &Engine, c: &mut Committing, tries: &[(Correction, &Engine)]) -> Judged {
+            let r = &mut c.results;
+            let mut v = rejudge(e, r, 0, 1_000);
+            if c.at.any() {
+                v = with_commit_rules(e, r, 0, c.at, r.source_adult, v, 1_000);
+            }
+            set_verdict(None, c, v);
+            let mut under = e;
+            for (own, e) in tries {
+                let moved = !std::ptr::eq(*e, under);
+                judge_corrected(e, None, c, Some(*own), moved);
+                if moved {
+                    judge_again(e, None, std::slice::from_mut(c));
                 }
-                let retry = r.retry.clone();
-                assert!(r.w.last_try(&retry).await, "lost at the stop");
-                let id = r.id;
-                r.store()
-                    .set_correction(id, ClassCorrection::default())
-                    .unwrap();
-                r.w.retry_holds().await;
-                assert_eq!(r.held().is_some(), held);
+                under = e;
+            }
+            let d = c.verdict.as_ref();
+            let core = d.is_some_and(|d| {
+                matches!(d.rule, RuleRef::Core(_))
+                    && matches!(d.action, Action::Drop | Action::Quarantine)
+            });
+            let as_adult = d.is_some_and(|d| c.adult_hold(d));
+            (core, d.map(|d| (d.rule, d.action)), as_adult)
+        }
+
+        fn judged(
+            e: &Engine,
+            name: &str,
+            size: i64,
+            own: Correction,
+            source_adult: bool,
+            flooded: bool,
+        ) -> Judged {
+            let mut c = to_commit(name, size, source_adult, flooded);
+            judge_all(e, &mut c, &[(own, e)])
+        }
+
+        /// A core hold and an adult hold stand whichever rule names the
+        /// hold: beneath a rule of yours that drops, and where another core
+        /// rule holds it with your correction.
+        #[test]
+        fn a_core_hold_stands_beneath_another() {
+            let own = crate::enrich::correction(NOT_JUNK);
+            let mut e = sp3_engine();
+            reads_junk(&mut e, 0, Some("junk:>0"));
+            let name = format!("{NAME} 1080p");
+            let j = judged(&e, &name, TINY, Correction::default(), false, false);
+            assert_eq!(j.1, Some((RuleRef::User(1), Action::Drop)), "the control");
+            let cs5a = (
+                true,
+                Some((RuleRef::Core(CoreRule::Cs5a), Action::Quarantine)),
+                true,
+            );
+            assert_eq!(judged(&e, &name, TINY, own, false, false), cs5a);
+            let mut e = sp3_engine();
+            reads_junk_except(&mut e, 0, None, Some("type:adult"));
+            for own in [Correction::default(), own] {
+                let j = judged(&e, "Rolea Lexa 1080p", TINY, own, false, false);
+                let plain = Correction::default();
+                let plain = judged(&e, "Rolea Lexa 1080p", TINY, plain, false, false);
+                assert!(j.0, "{own:?}");
+                assert_eq!(j, plain, "{own:?}");
+            }
+        }
+
+        /// What a torrent was held for before the rules moved stands on
+        /// every later try, as an adult hold where it was one.
+        #[test]
+        fn a_hold_from_before_the_rules_moved_stands() {
+            let corrections = [NOT_JUNK, NOT_ADULT, IS_ADULT, ClassCorrection::default()];
+            let name = format!("{NAME} 1080p");
+            let after = sp3_engine();
+            for drop in [None, Some("junk:>0")] {
+                let mut e = sp3_engine();
+                reads_junk(&mut e, 0, drop);
+                for was in corrections.map(crate::enrich::correction) {
+                    for now in corrections.map(crate::enrich::correction) {
+                        let mut c = to_commit(&name, TINY, false, false);
+                        let tries = [(was, &e), (was, &after), (now, &after), (now, &after)];
+                        let j = judge_all(&e, &mut c, &tries);
+                        let what = format!("{drop:?} {was:?} {now:?} {j:?}");
+                        assert!(
+                            j.1.as_ref().is_some_and(|d| d.1 >= Action::Quarantine),
+                            "{what}"
+                        );
+                        assert!(drop.is_some() || (j.0 && j.2), "{what}");
+                    }
+                }
+            }
+        }
+
+        /// When judging it again under moved rules panics, a torrent held
+        /// before stays held, and no other is taken as judged.
+        #[test]
+        fn a_panic_judging_again_keeps_a_hold_only() {
+            use crate::torrent_cache::PANICS_ON;
+            let own = crate::enrich::correction(NOT_ADULT);
+            let e = sp3_engine();
+            for (name, held) in [("Rolea Lexa", true), ("Garden Tour", false)] {
+                // A key no other test judges.
+                let key = InfoHash([if held { 0xb1 } else { 0xb2 }; 20]);
+                let mut c = to_commit(name, TINY, false, false);
+                c.results.key = key;
+                assert_eq!(judge_all(&e, &mut c, &[(own, &e)]).0, held);
+                PANICS_ON.lock().unwrap().push(key);
+                let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    judge_again(&e, None, std::slice::from_mut(&mut c));
+                }));
+                PANICS_ON.lock().unwrap().retain(|k| *k != key);
+                assert_eq!(again.is_ok(), held, "{name}");
+                assert!(!held || c.verdict.is_some());
+            }
+        }
+
+        /// A cache's file that comes held stays held when the rules move
+        /// before the commit judges it.
+        #[tokio::test]
+        async fn a_held_file_stays_held_when_the_rules_move() {
+            for own in [None, Some(NOT_JUNK), Some(NOT_ADULT)] {
+                let mut r = rig(&format!("{NAME} 1080p"), TINY, own);
+                r.w.filter.update_engine(|e| reads_junk(e, 0, None));
+                let crate::torrent_cache::Judged::Held { file, .. } = r.file(false).judged else {
+                    panic!("not held");
+                };
+                r.w.filter.update_engine(|e| {
+                    e.load_class_rules(&[]);
+                    e.version += 1;
+                });
+                let source = SourceId::new(0).unwrap();
+                let c = Committing::lease_free(*file, source, unix_now(), false);
+                let engine = r.w.filter.current();
+                let all = judge(
+                    r.w.store.as_ref().unwrap(),
+                    &engine,
+                    AdultSources::default(),
+                    None,
+                    &mut Flooding::default(),
+                    &r.w.have,
+                    vec![c],
+                );
+                let d = all[0].verdict.as_ref().expect("held");
+                assert_eq!(d.rule, RuleRef::Core(CoreRule::Cs5a), "{own:?}");
+                assert!(all[0].adult_hold(d), "{own:?}");
+            }
+        }
+
+        /// The core's hold beneath a subscribed list stands too.
+        #[test]
+        fn a_core_hold_stands_beneath_a_list() {
+            let name = format!("{NAME} 1080p");
+            let mut e = sp3_engine();
+            reads_junk(&mut e, 0, None);
+            let key = to_commit(&name, TINY, false, false)
+                .results
+                .torrent
+                .info_hash;
+            e.lists = vec![lodestar_filter::ListLayer {
+                id: 7,
+                action: Action::Drop,
+                hashes: Arc::new([key.0].into_iter().collect()),
+            }];
+            let none = Correction::default();
+            let j = judged(&e, &name, TINY, none, false, false);
+            assert_eq!(j.1, Some((RuleRef::List(7), Action::Drop)), "the control");
+            // An exception to the list that reads the junk score.
+            let (packs, versions) = (e.packs.clone(), e.pack_versions.clone());
+            let notes = e.load_rules(&lodestar_store::RuleSet {
+                exceptions: vec![lodestar_store::ExceptionRow {
+                    id: 1,
+                    rule: "L-7".into(),
+                    kind: lodestar_filter::load::KIND_QUERY,
+                    value: b"junk:<1".to_vec(),
+                }],
+                ..Default::default()
+            });
+            assert!(notes.is_empty(), "{notes:?}");
+            (e.packs, e.pack_versions) = (packs, versions);
+            let own = crate::enrich::correction(NOT_JUNK);
+            let j = judged(&e, &name, TINY, own, false, false);
+            assert!(j.0 && j.2, "{j:?}");
+        }
+
+        /// The core's hold stands when the rules move and you correct the
+        /// torrent while its batch waits, or right before its write.
+        #[tokio::test]
+        async fn a_core_hold_stands_when_both_move() {
+            for waiting in [true, false] {
+                for own in [NOT_JUNK, NOT_ADULT, IS_ADULT, ClassCorrection::default()] {
+                    let mut r = rig(&format!("{NAME} 1080p"), TINY, None);
+                    r.w.filter.update_engine(|e| reads_junk(e, 0, None));
+                    let (id, filter) = (r.id, r.w.filter.clone());
+                    let first = AtomicBool::new(true);
+                    r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                        if !first.swap(false, Ordering::AcqRel) {
+                            return None;
+                        }
+                        filter.update_engine(|e| {
+                            e.load_class_rules(&[]);
+                            e.version += 1;
+                        });
+                        s.bump_class_gen().unwrap();
+                        s.set_correction(id, own).unwrap();
+                        waiting.then(busy)
+                    }));
+                    r.commit().await;
+                    let retry = r.retry.clone();
+                    r.w.retry_retained(&retry).await;
+                    assert_eq!(r.held(), Some(("CS-5a".into(), true)), "{waiting} {own:?}");
+                }
+            }
+        }
+
+        /// The core's hold also stands over a rule of yours when the packs
+        /// are judged at the commit.
+        #[test]
+        fn a_core_hold_stands_at_a_flood() {
+            let mut e = sp3_engine();
+            reads_junk(&mut e, 0, Some("garden junk:<1"));
+            let name = format!("Garden {NAME} 1080p");
+            for own in [ClassCorrection::default(), NOT_JUNK] {
+                let own = crate::enrich::correction(own);
+                for flooded in [false, true] {
+                    let j = judged(&e, &name, TINY, own, false, flooded);
+                    let want = (RuleRef::Core(CoreRule::Cs5a), Action::Quarantine);
+                    assert_eq!(j, (true, Some(want), true), "{own:?} {flooded}");
+                }
+            }
+        }
+
+        proptest::proptest! {
+            #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+            /// What the child-safety core holds without your correction, it
+            /// holds with any, no more weakly, and as an adult hold where it
+            /// was one: whenever you make them, and when the rules move
+            /// while the torrent waits.
+            #[test]
+            fn a_core_hold_is_one_with_any_correction(
+                words in proptest::collection::vec(0..6usize, 1..14),
+                size in proptest::sample::select(vec![TINY, 900 << 20]),
+                tries in proptest::collection::vec(
+                    (
+                        proptest::option::of(proptest::bool::ANY),
+                        proptest::bool::ANY,
+                        0..3usize,
+                    ),
+                    1..5,
+                ),
+                source_adult in proptest::bool::ANY,
+                flooded in proptest::bool::ANY,
+                rules in proptest::collection::vec(
+                    (
+                        0..4usize,
+                        proptest::option::of(proptest::sample::select(vec![
+                            "garden", "junk:<1", "junk:>0",
+                        ])),
+                        proptest::option::of(proptest::sample::select(vec![
+                            "type:adult", "junk:<1",
+                        ])),
+                    ),
+                    1..3,
+                ),
+            ) {
+                const WORDS: [&str; 6] =
+                    ["Studiox", "Rolea", "Lexa", "Garden", "XXX", "1080p"];
+                let name: Vec<&str> = words.iter().map(|w| WORDS[*w]).collect();
+                let name = name.join(" ");
+                let engines: Vec<Engine> = rules
+                    .iter()
+                    .map(|(which, drop, except)| {
+                        let mut e = sp3_engine();
+                        reads_junk_except(&mut e, *which, *drop, *except);
+                        e
+                    })
+                    .collect();
+                let tries: Vec<(Correction, &Engine)> = tries
+                    .into_iter()
+                    .map(|(adult, not_junk, n)| {
+                        (Correction { adult, not_junk }, &engines[n % engines.len()])
+                    })
+                    .collect();
+                let run = |e: &Engine, tries: &[(Correction, &Engine)]| {
+                    let mut c = to_commit(&name, size, source_adult, flooded);
+                    judge_all(e, &mut c, tries)
+                };
+                let none = |e| (Correction::default(), e);
+                let uncorrected: Vec<_> = tries.iter().map(|(_, e)| none(*e)).collect();
+                let plain = run(&engines[0], &uncorrected);
+                let own = run(&engines[0], &tries);
+                let action = |j: &Judged| j.1.as_ref().map(|d| d.1);
+                if plain.0 {
+                    proptest::prop_assert!(own.0, "{:?} {:?}", plain, own);
+                    proptest::prop_assert!(action(&own) >= action(&plain));
+                    proptest::prop_assert!(own.2 || !plain.2, "{:?} {:?}", plain, own);
+                }
+                // Also where a rule of yours is what's named. With nothing
+                // to follow, it's the same judgment.
+                let used = tries.iter().map(|t| t.1).chain([&engines[0]]);
+                for e in used {
+                    let mut core = e.clone();
+                    core.rules = Default::default();
+                    core.packs = Default::default();
+                    let mut c = to_commit(&name, size, source_adult, flooded);
+                    if judge_all(&core, &mut c, &[(Correction::default(), &core)]).0 {
+                        let held = action(&own) >= Some(Action::Quarantine);
+                        proptest::prop_assert!(held, "{:?} {:?}", plain, own);
+                    }
+                }
+                let last = tries.last().unwrap().0;
+                if last == Correction::default() {
+                    proptest::prop_assert_eq!(plain, own);
+                }
             }
         }
 
@@ -11476,18 +12019,20 @@ mod tests {
         #[tokio::test]
         async fn a_held_file_that_panics_stays_held_over_a_stored_torrent() {
             use crate::torrent_cache::PANICS_ON;
-            // A key no other test judges.
-            let mut r = rig("Panic Garden 1080p", TINY, None);
-            drop_rule(&r.w.filter, "junk:>0");
-            let file = r.file(false);
-            // The rule goes: judged again, it would be stored.
-            drop_rule(&r.w.filter, "\"no such words\"");
-            *PANICS_ON.lock().unwrap() = Some(r.key);
-            let retry = r.retry.clone();
-            r.w.commit_cache(vec![file], &retry).await;
-            *PANICS_ON.lock().unwrap() = None;
-            assert_eq!(r.w.stats.torrent_cache.errors.load(Ordering::Relaxed), 1);
-            assert!(r.held().is_some());
+            for own in [None, Some(NOT_ADULT), Some(NOT_JUNK)] {
+                // A key no other test judges.
+                let mut r = rig("Panic Garden 1080p", TINY, own);
+                drop_rule(&r.w.filter, "junk:>0");
+                let file = r.file(false);
+                // The rule goes: judged again, it would be stored.
+                drop_rule(&r.w.filter, "\"no such words\"");
+                PANICS_ON.lock().unwrap().push(r.key);
+                let retry = r.retry.clone();
+                r.w.commit_cache(vec![file], &retry).await;
+                PANICS_ON.lock().unwrap().retain(|k| *k != r.key);
+                assert_eq!(r.w.stats.torrent_cache.errors.load(Ordering::Relaxed), 1);
+                assert!(r.held().is_some());
+            }
         }
 
         /// One set right before its write counts too.
@@ -11507,32 +12052,7 @@ mod tests {
                 let file = r.file(false);
                 let retry = r.retry.clone();
                 r.w.commit_cache(vec![file], &retry).await;
-                assert!(r.w.retained.is_none() && r.w.hold_retry.is_empty());
-                assert_eq!(r.held().is_some(), held);
-            }
-        }
-
-        /// A waiting hold follows a correction set right before its write:
-        /// it's read again at once.
-        #[tokio::test]
-        async fn a_waiting_hold_follows_a_correction_set_before_its_write() {
-            for (now, held) in [(NOT_JUNK, false), (ClassCorrection::default(), true)] {
-                let mut r = rig(PLAIN, TINY, None);
-                drop_rule(&r.w.filter, "junk:>0");
-                r.w.stopping = true;
-                r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
-                r.commit().await;
-                assert_eq!(r.w.hold_retry.corrected.len(), 1);
-                let id = r.id;
-                let first = AtomicBool::new(true);
-                r.w.fail_holds = Some(Arc::new(move |s: &mut Store| {
-                    if first.swap(false, Ordering::AcqRel) {
-                        assert!(s.set_correction(id, now).unwrap());
-                    }
-                    None
-                }));
-                r.w.retry_holds().await;
-                assert!(r.w.hold_retry.is_empty(), "nothing waits");
+                assert!(r.w.retained.is_none() && r.w.hold_retry.holds.is_empty());
                 assert_eq!(r.held().is_some(), held);
             }
         }
@@ -11600,7 +12120,7 @@ mod tests {
             assert!(r.store().find(&key).unwrap().is_some());
             assert_eq!(r.name(), format!("{PLAIN}.mp4"));
             assert_eq!(r.held(), None);
-            assert!(r.w.hold_retry.is_empty());
+            assert!(r.w.hold_retry.holds.is_empty());
             assert_eq!(r.w.stats.errors.load(Ordering::Relaxed), 0);
         }
 
@@ -11644,7 +12164,7 @@ mod tests {
                 let both = vec![leased(&r.coordinator, own), leased(&r.coordinator, film)];
                 r.w.commit(both, vec![], vec![], vec![], &r.retry).await;
                 assert_eq!(tries.load(Ordering::Relaxed), 2);
-                assert!(r.w.retained.is_none() && r.w.hold_retry.is_empty());
+                assert!(r.w.retained.is_none() && r.w.hold_retry.holds.is_empty());
                 assert_eq!(r.w.stats.errors.load(Ordering::Relaxed), 0);
                 assert_eq!(r.w.stats.unverified.promoted.load(Ordering::Relaxed), 1);
                 assert!(r.store().unverified(Network::Bt, &key.0).unwrap().is_none());
@@ -11709,27 +12229,23 @@ mod tests {
             let (packs, versions) = (e.packs.clone(), e.pack_versions.clone());
             e.load_rules(&store.rule_set().unwrap());
             (e.packs, e.pack_versions) = (packs, versions);
-            let flooded = |own: Option<Correction>| {
+            let flooded = || {
                 let mut c = committing(results_named("Garden Tour"), SourceId::new(1).unwrap());
                 c.at.flood = Some(lodestar_filter::flood::Level::Demote);
-                c.own = own;
-                c.judged_with = own.unwrap_or_default();
                 c
             };
             let adult = crate::enrich::correction(IS_ADULT);
-            let sp3 = RuleRef::Pack(lodestar_filter::PackRule::Sp3);
-            let plain = with_commit_rules(
-                &e,
-                &flooded(Some(Correction::default())),
-                Verdict::default(),
-                1_000,
+            let none = Correction::default();
+            let sp3 = (
+                RuleRef::Pack(lodestar_filter::PackRule::Sp3),
+                Action::Demote,
             );
-            assert_eq!(plain.decision, None, "the control");
-            let v = with_commit_rules(&e, &flooded(Some(adult)), Verdict::default(), 1_000);
-            assert_eq!(v.decision.map(|d| d.rule), Some(sp3));
-            let mut late = flooded(None);
-            judge_corrected(&e, None, &mut late, adult);
-            assert_eq!(late.verdict.map(|d| d.rule), Some(sp3));
+            let plain = judge_all(&e, &mut flooded(), &[(none, &e)]);
+            assert_eq!(plain.1, None, "the control");
+            for tries in [vec![(adult, &e)], vec![(none, &e), (adult, &e)]] {
+                let v = judge_all(&e, &mut flooded(), &tries);
+                assert_eq!(v.1, Some(sp3));
+            }
         }
 
         /// Of two rows under a hybrid's hashes, only the one a commit

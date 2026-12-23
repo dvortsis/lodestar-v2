@@ -385,14 +385,17 @@ pub fn judge(
     judge_sealed(engine, preparer, &parses, None, key, raw_info, now)
 }
 
-/// The key whose judging panics, for the tests.
+/// The keys whose judging panics, for the tests: each has its own.
 #[cfg(test)]
-pub(crate) static PANICS_ON: std::sync::Mutex<Option<InfoHash>> = std::sync::Mutex::new(None);
+pub(crate) static PANICS_ON: std::sync::Mutex<Vec<InfoHash>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
 pub(crate) fn panic_on(key: InfoHash) {
-    let on = *PANICS_ON.lock().unwrap_or_else(|e| e.into_inner());
-    assert!(on != Some(key), "injected");
+    let on = PANICS_ON
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&key);
+    assert!(!on, "injected");
 }
 
 /// [`judge`], sealing a quarantined name with `sealer` for its review, as
