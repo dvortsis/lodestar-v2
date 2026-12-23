@@ -340,6 +340,11 @@
 							: restores === false
 								? m.settings_updates_rollback_body_keeps({ version: name })
 								: m.settings_updates_rollback_body_unknown({ version: name }),
+						// 0.6.0 is the first release that can limit the crawl to a VPN interface. `to` is
+						// "image" when the version isn't known, which says nothing.
+						...(/^0\.[0-5]\./.test(to)
+							? [m.settings_updates_rollback_no_interface({ version: name })]
+							: []),
 						...(restores !== true
 							? []
 							: [

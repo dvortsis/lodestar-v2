@@ -893,12 +893,40 @@ describe('the Updates screen', () => {
 			expect(screen.getByTestId('password-dialog-confirm').textContent).toContain(
 				'Roll back to 0.5.0'
 			);
+			expect(screen.getByTestId('password-dialog-body-1').textContent).toBe(
+				"Version 0.5.0 can't limit crawling to a VPN interface: it uses any route."
+			);
 			expect(mutations()).toEqual([]);
 			await fireEvent.input(input, { target: { value: PW } });
 			await fireEvent.click(screen.getByTestId('password-dialog-confirm'));
 			await until(() =>
 				expect(mutations()).toEqual([`POST /updates/rollback {"confirm":true,"password":"${PW}"}`])
 			);
+		});
+
+		it.each([
+			['0.6.0', null],
+			['0.10.2', null],
+			['image', null],
+			['0.5.1', "Version 0.5.1 can't limit crawling to a VPN interface: it uses any route."]
+		])('to %s, the dialog says what stays and what that version lacks', async (to, lacks) => {
+			offer();
+			status.rollback = { ...status.rollback, restores_store: true, to_version: to };
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			const first = await screen.findByTestId('password-dialog-body-0');
+			expect(first.textContent).toContain(
+				"Your VPN interface, each source's own network setting and your webhook tokens stay as they are now"
+			);
+			const body = screen.getAllByTestId(/^password-dialog-body-/).map((p) => p.textContent);
+			expect(body.slice(1)).toEqual([
+				...(lacks ? [lacks] : []),
+				'This removes 3 torrents added since then.'
+			]);
+			await fireEvent.click(screen.getByTestId('password-dialog-cancel'));
+			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
+			expect(mutations()).toEqual([]);
 		});
 
 		it('the password dialog: Cancel sends nothing', async () => {
@@ -1003,7 +1031,7 @@ describe('the Updates screen', () => {
 			await until(() => expect(pw.realCount).toBe(2));
 			await until(() =>
 				expect(screen.getByTestId('password-dialog-body-0').textContent).toContain(
-					'stay as they are'
+					'Your data and settings stay as they are'
 				)
 			);
 			expect(screen.queryByTestId('updates-error')).toBeNull();
@@ -1102,7 +1130,7 @@ describe('the Updates screen', () => {
 
 			it('false: data and settings stay, nothing is lost', async () => {
 				const body = await ask1(false);
-				expect(body).toContain('stay as they are');
+				expect(body).toContain('Your data and settings stay as they are');
 				expect(body).not.toContain('lost');
 				expect(body).not.toContain('torrents');
 			});
@@ -1112,7 +1140,7 @@ describe('the Updates screen', () => {
 					const body = await ask1(v);
 					expect(body).toContain('If the last update changed how your data is stored');
 					expect(body).not.toContain('torrents');
-					expect(body).not.toContain('stay as they are');
+					expect(body).not.toContain('Your data and settings stay as they are');
 				}
 			});
 
@@ -1123,7 +1151,9 @@ describe('the Updates screen', () => {
 				status.rollback = { ...status.rollback, restores_store: false };
 				const handler = events.on.mock.calls.findLast((c) => c[0] === 'updates')![1];
 				handler({ state: 'idle', version: null, bytes_done: null, bytes_total: null, error: null });
-				await until(() => expect(pw.last!.body.join(' ')).toContain('stay as they are'));
+				await until(() =>
+					expect(pw.last!.body.join(' ')).toContain('Your data and settings stay as they are')
+				);
 				expect(pw.count).toBe(before + 1);
 				expect(mutations()).toEqual([]);
 				pw.answer = null;
@@ -1136,7 +1166,9 @@ describe('the Updates screen', () => {
 				status.rollback = { ...status.rollback, restores_store: false };
 				const handler = events.on.mock.calls.findLast((c) => c[0] === 'updates')![1];
 				handler({ state: 'idle', version: null, bytes_done: null, bytes_total: null, error: null });
-				await until(() => expect(pw.last!.body.join(' ')).toContain('stay as they are'));
+				await until(() =>
+					expect(pw.last!.body.join(' ')).toContain('Your data and settings stay as they are')
+				);
 				pw.release?.(PW);
 				await until(() =>
 					expect(mutations()).toEqual([
