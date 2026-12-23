@@ -7,7 +7,7 @@ The visual audit of 2026-12-22 found that 50 results looked like 11, and that so
 - **Why not a list that fills the rest of the window:** on a touch phone the rows would get about 420 px of 800 in Search and 344 px in an alert, less in a real browser or at 200% zoom.
 - **Rows stay virtualised,** against the window. `VirtualList` takes an optional `pageScroll` (`ui/lists/page-scroll.svelte.ts`). A list that passes none, as Logs and the file tree do, scrolls itself as before.
 - **The reader's place is kept by the list itself,** not by the browser's scroll anchoring, which the list turns off while it's on the page. Rows that arrive above, a banner that comes or goes, and a toolbar that wraps move the page by as much. As far as we know Safari has no scroll anchoring; `results-scroll.routes.test.ts` runs these cases with it on and off.
-- **Back and closing the drawer** return to the same row at the same place. After `j`/`k` in the drawer, the row it ended on is brought into view.
+- **Back and closing the drawer** return to the same row at the same place. After `j`/`k` in the drawer, the row it ended on is brought into view. Cards draws its tiles anew when the drawer changes its columns, so it finds its tile again and keeps it in view.
 
 ## What stays on screen (§10.4, §10.15)
 | Window | Pinned |
@@ -19,11 +19,11 @@ The visual audit of 2026-12-22 found that 50 results looked like 11, and that so
 
 - §10 settles only the phone. On wider windows, what stayed in view while the old box scrolled still does.
 - **The rail and the drawer scroll inside themselves,** beside the page and at most a window tall. The wheel moves on to the page at the rail's end.
-- A row brought into view (arrows, Page keys, Home, End, Tab, Skip to results) stops clear of what is pinned.
+- A row brought into view (arrows, Page keys, Home, End, Tab, Skip to results) stops clear of what is pinned, by the least scrolling. The list works this out itself: the virtualiser takes the page's end for the list's, which on Discover is far below the last row.
 - `pinBars` (`results/commands.ts`) measures the bars and sets them on the page's frame, not on the root element: applying a theme clears the root's own custom properties.
 
 ## Discover in one column
-Below 1024 px, Rising and Recently resolved come under Newest. Rows that kept arriving would keep them out of reach, so there a **Load more** button asks for the next page. From 1024 px the next page still loads by itself.
+Below 1024 px, Rising and Recently resolved come under Newest. Rows that kept arriving would keep them out of reach, so there a **Load more** button asks for the next page. When it goes, focus moves to the first new row, or to Retry if the page failed. From 1024 px the next page still loads by itself.
 
 ## No row is cut (VA-002, VA-003, VA-016)
 - **The cause of VA-002:** a global rule makes every button 44 px tall under touch, inside a facts line that is 18 px tall. It hit the versions control and, at every width, the badges that filter.
@@ -31,30 +31,39 @@ Below 1024 px, Rising and Recently resolved come under Newest. Rows that kept ar
 - **Badges are one line.** The Suspect seeders badge stacked its icon over its words.
 - **Badges that filter are plain text under touch, at every width.** The line has no room for a touch area. A tap there opens the row, and the filters offer the same values.
 - **Compact takes two lines in a row 480 px wide or less,** at the same height (36 px, or 44 px under touch): the title on its own line, then "+5", the badges that must show and the facts. On one line at 320 px under touch, nothing was left for the title. No fact is removed to make room, so `2026-12-06-X-dra-results-rows.md` stands: a fact that doesn't fit drops whole.
-- **Rows grow with the reader's text size** (`rowHeightOf`), in all three lists: a facts line is measured, and the row's height scales by it. With the text at 200% on a phone, a fact wider than the line drops whole, and a badge that must show gets narrower rather than dropping; its whole text is still read out.
+- **Rows grow with the reader's text size** (`rowHeightOf`), in all three lists: a facts line is measured, and the row's height scales by it. It's measured when the list is drawn, so a change of text size while the page is open shows after the next visit or change of view. With the text at 200% on a phone, a fact wider than the line drops whole, and a badge that must show gets narrower rather than dropping; its whole text is still read out.
 
 ## Speed and memory with 10,000 rows
-The same script on `main` and on this branch, in this container.
+The same script on `main` (`0a0dd284`) and on this branch: `/search` answered with 10,000 rows in one page, scrolled for 6 s. Headless Chrome for Testing 159.0.8154.112, in a cloud container with 4 cores of an Intel Xeon at 2.10 GHz.
 
-FIGURES
+| | `main` | This change |
+|---|---|---|
+| Frame rate, 1366 px (median of 8 runs) | 59.9 fps | 59.4 fps |
+| Slowest 1% of frames, 1366 px | about 23 ms | about 24 ms |
+| Answer to first rows, 1366 px (median) | 254 ms | 244 ms |
+| Frame rate, 390 px (3 runs) | 59.9 fps | 59.9 fps |
+| Memory after scrolling, 1366 / 390 px | 12.1 / 10.3–10.4 MB | 12.2 / 10.5 MB |
+| Most rows mounted, 1366 / 390 px | 25 / 24 | 29 / 27 |
+
+- **Scrolling is very slightly slower at 1366 px,** in 8 runs with the two builds alternated. The runner accepted it. More rows are mounted because the window is taller than the old box.
 
 ## Size (granted by the runner, `docs/owner-decisions.md` §2.26)
 Measured with `size:ci`, `main` at `0a0dd284`.
 
 | Budget | `main` | This change | |
 |---|---|---|---|
-| Search results (lazy) | 45,819 B | 47,678 B | +1,859 B |
-| Discover route | 35,366 B | 36,390 B | +1,024 B |
-| Alert route | 36,050 B | 36,926 B | +876 B |
-| Search results key commands | 3,215 B | 3,509 B | +294 B |
-| Detail sections | 51,117 B | 51,321 B | +204 B |
+| Search results (lazy) | 45,819 B | 47,790 B | +1,971 B |
+| Discover route | 35,366 B | 36,572 B | +1,206 B |
+| Alert route | 36,050 B | 36,995 B | +945 B |
+| Search results key commands | 3,215 B | 3,545 B | +330 B |
+| Detail sections | 51,117 B | 51,349 B | +232 B |
 | Search table mode | 6,726 B | 6,801 B | +75 B |
 | Detail drawer | 28,476 B | 28,546 B | +70 B |
-| Logs route (within its limit) | 31,898 B | 32,116 B | +218 B |
+| Logs route (within its limit) | 31,898 B | 32,140 B | +242 B |
 | **Search's total first load** | **81,867 B** | **81,871 B** | **+4 B** |
 
-- **What it buys:** about 870 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
-- **The first load's 4 B** are the route table and chunk names; no code was added to it.
+- **What it buys:** about 945 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
+- **The first load's 4 B** come from the route table and chunk names.
 - One trimming round took about 0.3 kB off Search and 0.6 kB off Discover. Measuring the pinned bars moved to the key commands' chunk, which loads after the rows.
 
 ## Left out
