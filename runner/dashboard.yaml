@@ -492,6 +492,7 @@ placement:
   - X-flake-spool-replay
   - X-flake-dht-restored-sample
   - X-flake-web-waits
+  - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill
@@ -1093,6 +1094,7 @@ placement:
   - X-fixed-sleep-asserts
   - X-rusqlite-041
   - X-importer-schema-limit
+  - X-login-stdin
   - X-importer-route
   - X-filter01-fix
   - X-filter01-rejudge
