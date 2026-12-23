@@ -94,20 +94,30 @@ jobs:
           FUZZ_SECONDS: "600"
         shell: bash
         run: fuzz/run-shard.sh
-      # This shard's targets' corpora, for the corpus job to merge and save.
-      # Red or green: a crash stops one target, and the others' finds still count.
+      # The passed targets' corpora, for the corpus job to merge and save. A
+      # failed target's corpus may already hold the input that failed, and this
+      # artifact is public, so only its name goes. If the run step
+      # didn't finish, no target counts as passed, and only the names of those
+      # that had failed go.
       - name: stage corpora
         if: always()
         env:
-          TARGETS: ${{ toJSON(matrix.targets) }}
+          PASSED: ${{ steps.run.outputs.passed }}
+          FAILED: ${{ steps.run.outputs.failed }}
+          SHARD: ${{ matrix.shard }}
         shell: bash
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/corpus"
           mkdir -p "$stage"
-          mapfile -t targets < <(jq -r '.[]' <<<"$TARGETS")
-          for t in "${targets[@]}"; do
+          read -r -a passed <<<"$PASSED"
+          read -r -a failed <<<"$FAILED"
+          for t in "${passed[@]}" "${failed[@]}"; do
             [[ "$t" =~ ^[a-z0-9_]+$ ]] || { echo "::error::Unexpected fuzz target name."; exit 1; }
+          done
+          # The names first: they count also when a copy fails.
+          if [ "${#failed[@]}" -gt 0 ]; then printf '%s\n' "${failed[@]}" > "$stage/failed-$SHARD.txt"; fi
+          for t in "${passed[@]}"; do
             if test -d "fuzz/corpus/$t"; then cp -R "fuzz/corpus/$t" "$stage/$t"; fi
           done
           du -sh "$stage"
@@ -118,11 +128,12 @@ jobs:
           path: ${{ runner.temp }}/corpus
           retention-days: 1
           if-no-files-found: ignore
-      - if: always() && steps.run.outputs.any_failed == 'true'
+      # Encrypted by the script, and only what is too long for the log.
+      - if: always() && steps.run.outputs.has_upload == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/fuzz-artifacts
+          name: fuzz-findings-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/fuzz-findings
       - if: always() && steps.run.outputs.any_failed == 'true'
         env:
           FAILED: ${{ steps.run.outputs.failed }}
@@ -131,8 +142,10 @@ jobs:
           exit 1
 
   # Merges the shards' corpora over the last cache and saves the result, on
-  # scheduled runs only. A shard that uploaded nothing leaves its targets'
-  # corpora as the last cache had them.
+  # scheduled runs only. A failed target's corpus is dropped, because any pull
+  # request can read this cache: the target starts again from its seeds. A
+  # shard that uploaded nothing leaves its targets' corpora as the last cache
+  # had them.
   corpus:
     name: save corpora
     needs: fuzz
@@ -150,6 +163,19 @@ jobs:
           pattern: fuzz-corpus-shard-*
           path: fuzz/corpus
           merge-multiple: true
+      - name: drop the failed targets' corpora
+        shell: bash
+        run: |
+          set -euo pipefail
+          for list in fuzz/corpus/failed-*.txt; do
+            test -f "$list" || continue
+            while IFS= read -r t; do
+              [[ "$t" =~ ^[a-z0-9_]+$ ]] || { echo "::error::Unexpected fuzz target name."; exit 1; }
+              rm -rf -- "fuzz/corpus/$t"
+              echo "dropped $t"
+            done < "$list"
+            rm -- "$list"
+          done
       - name: what is saved
         shell: bash
         run: |

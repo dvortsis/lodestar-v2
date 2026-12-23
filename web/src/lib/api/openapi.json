@@ -1254,7 +1254,7 @@
             }
           },
           "409": {
-            "description": "`not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first).",
+            "description": "`not_installed`, `not_wired`, `busy`, `login_yours` (the web login is one you made in the companion: change it there), `login_not_set` (the companion didn't confirm the new password), `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first).",
             "content": {
               "application/json": {
                 "schema": {
@@ -13961,7 +13961,7 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "More stored torrents matched than are queued at once (1,000,000):\nthe rest are classified again when next re-enriched."
+            "description": "Always false: every stored torrent that matches is queued."
           }
         }
       },
@@ -14434,11 +14434,13 @@
           "available",
           "credentials",
           "egress",
+          "failure",
           "health",
           "id",
           "interface",
           "installed",
           "licence",
+          "login",
           "name",
           "opt_in",
           "refusal",
@@ -14461,7 +14463,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The stored credentials, by field (`webui_password`, `api_key`):\nnames only, never values. What `…/reveal` can show."
+            "description": "The stored credentials, by field (`webui_password`, `api_key`):\nnames only, never values. What `…/reveal` can show. Also the one\nLodestar signs in with, for a companion it installed, when it's gone:\n`…/regenerate` makes a new one."
           },
           "egress": {
             "oneOf": [
@@ -14471,6 +14473,17 @@
               {
                 "$ref": "#/components/schemas/CompanionEgress",
                 "description": "Its route (Q18), read from its saved row as its start reads it.\nNull unless `runs` is `lodestar` (elsewhere whatever runs it sets\nits route), and for a companion that takes no route (gluetun).\nRead-only here: `PUT /companions/{id}/egress` changes it."
+              }
+            ]
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CompanionFailure",
+                "description": "Why its last start failed, where the row can say what to do. Null\notherwise."
               }
             ]
           },
@@ -14529,6 +14542,17 @@
           "licence": {
             "type": "string",
             "description": "The SPDX licence id, e.g. `GPL-2.0-or-later`."
+          },
+          "login": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CompanionLogin",
+                "description": "Its web login. Null for a companion with none of its own, one\nLodestar didn't install, and before its first start."
+              }
+            ]
           },
           "name": {
             "type": "string",
@@ -14708,6 +14732,35 @@
         },
         "additionalProperties": false
       },
+      "CompanionFailure": {
+        "type": "object",
+        "description": "Why the last start of a companion Lodestar installed failed, where\nthere's something you can do about it. It's stopped.",
+        "required": [
+          "code",
+          "file",
+          "setting"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`api_key_missing` (Lodestar has no key for it: make a new one) or\n`settings_damaged` (its settings file can't be read)."
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The settings file that holds `setting`, or that's damaged, on this\ncomputer; null when neither is so."
+          },
+          "setting": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The element to delete from `file`, which puts that setting back to\nits default: a name, never its value. Null when the companion named\nnone that can be fixed there."
+          }
+        }
+      },
       "CompanionForgetRequest": {
         "type": "object",
         "description": "`POST /companions/{id}/guided/forget`: `confirm` is the companion's id.",
@@ -14830,6 +14883,40 @@
             "type": "string",
             "description": "When a program's process started, RFC 3339 UTC.",
             "example": "2026-12-16T09:45:38Z"
+          }
+        }
+      },
+      "CompanionLogin": {
+        "type": "object",
+        "description": "The web login of a companion Lodestar installed and keeps asking\neveryone for one (Prowlarr).",
+        "required": [
+          "changed",
+          "user"
+        ],
+        "properties": {
+          "changed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "description": "The login setting Lodestar replaced in a companion it installed.",
+                "enum": [
+                  "none",
+                  "external",
+                  "local"
+                ]
+              }
+            ],
+            "description": "The setting Lodestar replaced so that everyone is asked, until\nyou've shown the password or, for a login of your own, for 30 days;\nnull when it replaced none."
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user name of the login Lodestar made; its password is the\ncredential `webui_password`. Null when you made the login yourself."
           }
         }
       },

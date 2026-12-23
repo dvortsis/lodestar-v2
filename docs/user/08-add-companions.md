@@ -355,7 +355,7 @@ It never scans a range or a subnet. A probe never sends a password.
 | Companion | Lodestar sets |
 |---|---|
 | **qBittorrent** | A random password, replacing the one it came with. The default save path, which is the **Downloads folder** you chose when Lodestar installed it, and categories. Local sign-in is required, so a program on the same computer must sign in too. The web page's listening address. The [network interface](glossary.md#network-interface) or address, when Lodestar runs it and you route it through a VPN on Windows or Linux. |
-| **Prowlarr** | Its proxy: on to follow a SOCKS5 VPN route, off for a direct route. Nothing else. |
+| **Prowlarr** | A login for its web page, asked of everyone, on this computer too **(newer than v0.5.1)**. Its proxy: on to follow a SOCKS5 VPN route, off for a direct route. |
 | **gluetun** | Nothing. Lodestar only checks that it answers. |
 
 Lodestar also makes the qBittorrent it installed your managed download client, in **Settings → Integrations**. It hands the Prowlarr it installed to the Prowlarr source **(newer than v0.5.1)**. The source's address and API key, under **Settings → Sources → Prowlarr**, become the companion's.
@@ -441,6 +441,17 @@ To undo step 5, run `certutil -delstore Root "<name>"` with the certificate's na
 **Passwords and keys.** A companion Lodestar installed has a generated password or key. To see it, select **Passwords and keys** on the row, then **Show**, enter **Your Lodestar password** and select **Show it**. Lodestar asks every time and never remembers it. The value stays until you select **Hide**.
 
 **Make a new one** replaces it at once, so anything using the old one needs the new one. Treat it like a password. A password you pasted yourself is never shown back.
+
+**Prowlarr's login (newer than v0.5.1).** The Prowlarr Lodestar installed always asks for a login. Its row in **Settings → Companions** says who to sign in as:
+
+- `lodestar`, with the password under **Passwords and keys**; or
+- the login you made in Prowlarr yourself.
+
+If Lodestar had to turn the login on, the row says what changed and why. If you change this setting in Prowlarr, or the password of `lodestar`, it goes back at the next start. To use a login of your own, change both its user name and its password in Prowlarr. If you change only the user name, the password stays the one under **Passwords and keys**. Apps that use Prowlarr's API key keep working.
+
+If Prowlarr doesn't start because it refuses one of its own settings, its row says so. For a setting kept in Prowlarr's file, the row gives the file and the line to delete. Deleting it puts that setting back to normal and changes nothing else.
+
+If the file itself is damaged, the row says how to rename it, and Prowlarr then starts with a new one. If you had connected Prowlarr to Postgres, copy those lines from the old file into the new one. On Windows, open both files with Notepad, started with **Run as administrator**, and never open their folder in File Explorer.
 
 ## 8.7 Add a companion you already run
 <!-- index: Companions you already run; Look for companions; hand-over; guided; temporary password -->
