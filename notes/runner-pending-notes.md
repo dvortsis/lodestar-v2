@@ -486,3 +486,48 @@ Answering the runner's four questions from the audit, each with its recommendati
 - X-cmp-pins: gluetun 3.41.3 is pinned; X-cmp-real-smoke must pass the leak test on it (VPN stopped and restarted by gluetun itself, and a dropped tunnel; open and new connections, ICMP) before the 1.0 cut, else gluetun comes out of 1.0 until 3.41.4 is final. qBittorrent 5.3.1 needs no adapter change.
 - X-sec-SD-24: FIX FIRST at 094fc572; one push without a PR; reviewer aea39142a3af73aa9 reads the difference. X-filter19-fix-b is in review.
 - M8-PERF-2: MERGE at f8a31d18 (text corrections with its PR's push; the runner reads the difference).
+- M8-CI at bd1cd4b5: the runner read the difference; the separate fuzz build step goes out again (it would widen the unsafe-code guard's list, and main's copy refuses it); one push, then its PR after #1690.
+- #1664 X-va-results-list merged (e422e083). Delete slice/X-va-results-list.
+- #1677 runner records r65: main brought in (head a867066808fd429baddf6500cc142fceb544f439); merge when green, before #1691.
+- M8-CI approved at 91bc18e4a90ee0ea388b56415ebf5a3ba944387f (read by the runner); PR after #1690. X-va-results-list-b: size limits may rise by the measured bytes (live banner +16, Alert +4, Detail drawer +1 before main).
+- #1675 X-sec-SD-02: reviewed MERGE at 4019a2cd1b273d1db63334d2f3e7bcdafe7627b7; merge when green; then tell slots 2 and 3; delete slice/X-sec-SD-02-r3.
+- X-va-results-list, second PR: pushed at 62cfd51c3392ccc9f65d3befbc6df35f7112597a on slice/X-va-results-list (reused: DON'T delete that branch yet), no PR, in review by a fresh reviewer.
+- X-sec-SD-03 pushed at c5dfe74c113a11a88d8c356871baaeed6ec20cd4 (no PR), in review by a fresh reviewer.
+- X-sec-S6-05-b = #1692 at 15852b7e7b529c50259222c64f47f05859988986: the runner read the difference (fine); its reviewer reads the follow loop once more, because the round goes wider than asked; merge when that and CI are green; limit login and failure panels 3.4 KB; 1.0 only.
+- X-filter19-fix-b: FIX FIRST at 168ca42b4; one push without a PR; its reviewer reads the difference.
+- #1690 X-fuzz-finds-private merged. Delete slice/X-fuzz-finds-private. M8-CI may open its PR.
+- main's queued CI and Web at e422e083 cancelled by the runner (454c70b4 replaces them).
+- X-cmp-pins: qBittorrent's first pin run refused (GitHub no longer serves the pinned release key); a small PR first, X-cmp-pins-key (the key by its pinned fingerprint, a decisions file), fresh reviewer; r66 gains its entry (deps none; X-cmp-pins deps it).
+- #1693 X-cmp-pins-key at c3089abe881d124ebc61cf0f910173663976331f, in review by a fresh reviewer.
+- M8-PERF-2 = #1694 at 23241f1e87beca849ccee48fd5d66e5204a7c2ae: approved (the runner read the corrections); merge when green; delete slice/M8-PERF-2. New small slice X-flake-cli-busy-binary (crates/lodestar/tests/cli.rs: 'Text file busy' as root), slot 5, its own entry.
+- #1693 X-cmp-pins-key reviewed MERGE at c3089abe881d124ebc61cf0f910173663976331f (the key also checked against Ubuntu's key server and Debian's packaging); merge when green; delete slice/X-cmp-pins-key. X-cmp-pins updates the READMEs, adds the second source and 'pin reviewers look for a revocation on a key server'.
+- #1692 X-sec-S6-05-b reviewed MERGE at 15852b7e7; merge when green; delete slice/X-sec-S6-05-b. X-cmp-pins takes one missing test and a reason on the row.
+- X-va-results-list-b: FIX FIRST at 62cfd51c3 (compact version rows need their resolution; two lines for version names in the list; small points); one push with its PR; reviewer ab28ac57d2f60772d reads the difference.
+- M8-CI = #1695 at abd304217c3e4bbad59d37d36cb34b78e4e53815 (approved; only main merged in): merge when green, then the runner starts gates-v1.yml once by hand at a quiet hour; delete slice/M8-CI. X-flake-cli-busy-binary = #1696 at 441ca64b62a498cb3417c3aaa42fb311bc6da4d5, in a short fresh review; delete slice/X-flake-cli-busy-binary after it.
+- X-sec-SD-12 given to slot 5 and X-sec-SD-14 to slot 6 (held, 1.0; detail by message).
+- #1675 X-sec-SD-02 merged (10dde8ca), slots 2, 3 and 4 told.
+- X-sec-SD-03: FIX FIRST at c5dfe74c1 (small round); reviewer ac92b7160982945d5 reads the difference.
+- #1696 X-flake-cli-busy-binary reviewed MERGE at 441ca64b6; merge when green.
+- X-filter19-fix-b: second round pushed at e806594db23534a066b2bc072a54a34ad1659efc, its reviewer reads the difference; PR title "X-filter19-fix-b: The filter reads long and mixed names faster (child-safety core; detail held)".
+- #1691 X-va-legal-summary: corrections pushed at 70796c3d8424578ca4a4a9c9dbfb89aab3650924, its reviewer reads the difference; merges after r65 (#1677).
+- X-va-dialogs size limits allowed (name to the owner): Settings companions parts 35,616 B, Detail sections 51,487 B, Workers drawer and dialogs 45,601 B, Filters dialogs 36,161 B, Detail drawer 28,996 B. Login and failure panels 3.5 KB (X-cmp-pins).
+- X-cmp-pins: Prowlarr 3.2.1.5871 and gluetun 3.41.3 pinned by runs from main (hashes with slot 6); qBittorrent after #1693.
+- X-sec-SD-24: round pushed at 0f79c45f333caa5a8e8a7a15eb4ef9aec3904aa5, its reviewer reads the difference.
+- 0.6.0 soak PASSED (2026-12-22T20:14:54Z to 2026-12-23T20:15:23Z, 24.01 h, gate evidence yes): slope 0.21 MiB/h [-0.35, 0.77], peak 555 MiB, 0 restarts, 0 store or search errors, 18,989 torrents, both leak tests ok, clean stop. The owner has the release steps (20:22Z).
+- testerbox: clean-up done, the soak's data folder kept (114 MiB), 343.8 GiB free. Next there: an offline count over a copy of data50m, then the recovery run (about 27 h, needs the owner's VPN login; ask the owner), then G-cr-qual.
+- #1691 X-va-legal-summary reviewed MERGE at 70796c3d8; merge when green and after #1677; delete slice/X-va-legal-summary.
+- X-va-results-list-b = #1697 (head 29f93c346 has the screenshot marker; the final head follows, then reviewer ab28ac57d2f60772d reads the difference from 62cfd51c3 and the pictures). Limits to name to the owner: Search results 48,330 B, Alert 37,506, Discover 37,059, live banner 2,644, Detail drawer 28,880.
+- r66: X-va-table-end needs a plan entry, with two more notes: the new-results banner keeps an old count when an expired cursor reloads the rows, and it goes away on a List/Compact switch.
+- #1693 merged; slot 6 runs qBittorrent's pin.
+- X-sec-SD-24 reviewed MERGE at 0f79c45f; one last small round goes in with its PR; the runner reads that difference (git diff 0f79c45f <head> without main).
+- #1677 (r65) merged.
+- X-filter-perf-1223 pushed at 87578d3d370446a0e2b6ba7f9f31e49adc624a76 (no PR), in review by a fresh reviewer. testerbox has the entry for the offline count (21:00Z).
+- X-filter19-fix-b reviewed MERGE at e806594db; two test rows go in with its PR; the runner reads that difference.
+- #1696 now at 3a599b2b86be486b7909ae7d2f4961e5b8eeee15 (main in).
+- X-cmp-pins: all three companions pinned (qBittorrent 5.3.1 from main at 33c27d70).
+- r66: new small slice X-notify-failure-reason: a failed notification shows why, where deliveries are listed (today only marked failed; the reason is in the log).
+- X-sec-SD-03: round pushed at e1d8ae5606528e3da7a097ef4c0fded5c7991ae0; its reviewer reads f5be6679 and e1d8ae56.
+- testerbox count, 1 in 100 of data50m (467,568 judged): newly held 2 (both CS-0a, too large to judge), no longer held 0. The full run started 21:20:46Z.
+- #1692 X-sec-S6-05-b merged. X-filter-perf-1223 reviewed MERGE at 87578d3d; two small points with its PR; the runner reads that difference.
+- X-va-dialogs pushed at e7cce30c8b9b597e7846a0d5c3da262215333d00 (on #1691's head, no PR), its reviewer reads the difference; before its PR: main in (#1692 merged), Settings companions parts measured again.
+- X-sec-SD-14 pushed at 3d65a9710ffc1154db2804c0c1664049f697a1e0 (no PR), in review.
