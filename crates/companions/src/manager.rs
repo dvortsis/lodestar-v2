@@ -2241,7 +2241,7 @@ impl Manager {
 
     /// Replaces the login Lodestar looks after in a running companion. The
     /// new password is stored first, so it's never lost. If the companion
-    /// refuses it, the old one is stored again. If there's no answer, it may
+    /// refuses it, the old one is stored again, or none. If there's no answer, it may
     /// have taken it: it's sent once more, and otherwise stays stored,
     /// whatever the second answer is, and the next start sets it.
     /// `instead`: it takes the place of a login of yours.
@@ -2301,15 +2301,14 @@ impl Manager {
                 })
                 .await;
         };
-        if !unanswered && let Some(value) = old {
-            let row = SealedRow {
-                key: CredentialKey::new(id.clone(), Field::WebUiPassword).row_key(),
-                value,
-            };
+        if !unanswered {
+            let key = CredentialKey::new(id.clone(), Field::WebUiPassword).row_key();
             self.off(move |m| {
-                m.p.rows
-                    .put(&row)
-                    .map_err(|_| failed("credentials")("store"))
+                match old {
+                    Some(value) => m.p.rows.put(&SealedRow { key, value }),
+                    None => m.p.rows.note(&key, None),
+                }
+                .map_err(|_| failed("credentials")("store"))
             })
             .await
             .map_err(|_| store("rollback_failed"))?;
@@ -2704,12 +2703,16 @@ impl Manager {
             return Ok(false);
         }
         let target = Inner::target(entry)?;
-        let secret = self.off(move |m| m.secret(id)).await?;
-        let opened = Opened {
-            field: field_name(id),
-            secret,
+        // Reading its key is part of it: without one it can't be told to ask
+        // everyone again.
+        let settled = async {
+            let secret = self.off(move |m| m.secret(id)).await;
+            let opened = Opened {
+                field: field_name(id),
+                secret: secret.map_err(|e| failed("configure")(e.code()))?,
+            };
+            self.settle_login(id, &target, &opened).await
         };
-        let settled = self.settle_login(id, &target, &opened);
         let settled = tokio::time::timeout(LOGIN_LIMIT.min(m.deadline()), settled)
             .await
             .unwrap_or_else(|_| Err(failed("configure")("timed_out")));
@@ -2983,6 +2986,9 @@ impl Manager {
             // or one before this follow began), so it's found ready
             // (`bind`).
             let mut checked = check.ready_run(id);
+            // When its login is next looked at, whatever its state does
+            // until then.
+            let mut look = tokio::time::Instant::now() + login_every;
             loop {
                 let s = *status.borrow_and_update();
                 let state = s.state;
@@ -3048,16 +3054,29 @@ impl Manager {
                     last = h;
                 }
                 loop {
-                    let settled = login && configured && last == Health::Healthy;
                     tokio::select! {
                         changed = status.changed() => match changed {
                             Ok(()) => break,
                             Err(_) => return,
                         },
-                        () = tokio::time::sleep(login_every), if settled => {}
+                        () = tokio::time::sleep_until(look), if login => {}
                     }
-                    if login_again(&weak, id, run, &target, &version, &status).await {
-                        return;
+                    look = tokio::time::Instant::now() + login_every;
+                    // Not settled yet, or not healthy when last checked:
+                    // that comes first, and settles its login too.
+                    if !configured || last != Health::Healthy {
+                        break;
+                    }
+                    match login_again(&weak, id, run, &target, &version, &status).await {
+                        Looked::Over => return,
+                        Looked::Settled => {}
+                        Looked::Unsettled => {
+                            // Settled as at a start: tried again, and
+                            // stopped if it can't be by the deadline.
+                            configured = false;
+                            checked = None;
+                            break;
+                        }
                     }
                 }
             }
@@ -3088,10 +3107,18 @@ impl Manager {
     }
 }
 
+/// What a look at a running companion's web login found.
+enum Looked {
+    /// Its run is over.
+    Over,
+    /// As chosen, or an operation holds it: looked at the next time.
+    Settled,
+    /// It couldn't be told, or its process was replaced meanwhile.
+    Unsettled,
+}
+
 /// Looks at a running companion's web login again and sets back what was
 /// changed there. One that won't take it back is stopped, as at a start.
-/// One that doesn't answer, or that an operation holds, is looked at the
-/// next time. Whether its run is over.
 async fn login_again(
     weak: &std::sync::Weak<Inner>,
     id: &'static CompanionId,
@@ -3099,24 +3126,26 @@ async fn login_again(
     target: &Target,
     version: &Version,
     status: &watch::Receiver<Status>,
-) -> bool {
+) -> Looked {
     let Some(m) = weak.upgrade() else {
-        return true;
+        return Looked::Over;
     };
     let Ok(slot) = m.claim_for(id, Holder::Follower) else {
-        return false;
+        return Looked::Settled;
     };
     if !m.is_run(id, run) {
-        return true;
+        return Looked::Over;
     }
+    // Which process runs, whatever its health checks say of it.
     let process = || {
         let s = *status.borrow();
-        (s.state == State::Running).then_some(s.run)
+        matches!(s.state, State::Running | State::Unhealthy { .. }).then_some(s.run)
     };
     let before = process();
     if before.is_none() {
-        return false;
+        return Looked::Unsettled;
     }
+    let limit = LOGIN_LIMIT.min(m.deadline());
     let me = Manager(m);
     let settled = async {
         let secret = me.off(move |m| m.secret(id)).await?;
@@ -3126,17 +3155,18 @@ async fn login_again(
         };
         me.settle_login(id, target, &opened).await
     };
-    let settled = tokio::time::timeout(LOGIN_LIMIT, settled)
+    let settled = tokio::time::timeout(limit, settled)
         .await
         .unwrap_or_else(|_| Err(failed("configure")("timed_out")));
     match settled {
+        Ok(_) => Looked::Settled,
         Err(e) if !passing(&e) && process() == before => {
             me.0.set_unset(id, Some(&e));
             me.stop_unset(id, run, version, &e).await;
             drop(slot);
-            true
+            Looked::Over
         }
-        _ => false,
+        Err(_) => Looked::Unsettled,
     }
 }
 

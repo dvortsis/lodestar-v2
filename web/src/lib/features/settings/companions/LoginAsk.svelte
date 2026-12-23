@@ -113,7 +113,7 @@
 		} catch (x) {
 			error =
 				(x as { code?: string }).code === 'login_not_set'
-					? m.settings_companions_code_login_not_set()
+					? m.settings_companions_own_failed({ name })
 					: failureWords(x);
 		} finally {
 			busy = false;

@@ -569,6 +569,7 @@ describe('the web login', () => {
 		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
 		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
 		expect(dialog.textContent).toContain('Any program or person on it can then control Prowlarr');
+		expect(dialog.textContent).toContain('any Docker container on this computer');
 		expect(dialog.textContent).toContain('possibly people from the internet too');
 		expect(dialog.textContent).toContain('passes visitors on to Prowlarr');
 		expect(sent).toEqual([]);
@@ -577,7 +578,8 @@ describe('the web login', () => {
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 		await until(() => expect(bodies[PUT]).toEqual({ ask: 'not_local', password: 'secret-pw' }));
 		await until(() => expect(text()).toContain("Saved. It's in effect now."));
-		expect(text()).toContain("doesn't ask for a login on this computer, as you chose");
+		expect(text()).toContain('Login setting: not for local addresses.');
+		expect(text()).not.toMatch(/doesn't ask|can reach/);
 		expect(document.querySelector('[data-login-ask]')).toBeNull();
 	});
 	it('goes back to everyone without a password', async () => {
@@ -613,6 +615,16 @@ describe('the web login', () => {
 		await fireEvent.click(within(dialog).getByRole('button', action));
 		await until(() => expect(posts()).toHaveLength(1));
 		await until(() => expect(text()).toContain('Sign in to Prowlarr as lodestar'));
+	});
+	it("says Lodestar's login wasn't confirmed, in this panel's words", async () => {
+		answers['POST /companions/prowlarr/login/lodestar'] = () => fail(409, 'login_not_set');
+		const form = await ask({ user: null, changed: null, ask: 'always' });
+		const action = { name: "Use Lodestar's login instead" };
+		await fireEvent.click(form.getByRole('button', action));
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.click(within(dialog).getByRole('button', action));
+		await until(() => expect(text()).toContain("Prowlarr didn't confirm the new login"));
+		expect(text()).not.toContain('make a new one');
 	});
 	it('shows nothing without one', async () => {
 		companions[0] = row({ installed: '5.0.0', login: null });

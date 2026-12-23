@@ -484,6 +484,8 @@ struct Recorder {
     listener: Mutex<Option<&'static str>>,
     /// That check never answers.
     recheck_hangs: AtomicBool,
+    /// Its next health check fails.
+    unwell: AtomicBool,
     status: Mutex<Option<watch::Sender<Status>>>,
 }
 
@@ -523,7 +525,8 @@ impl Run for Recorder {
         Box::pin(async { Ok(()) })
     }
     fn healthy<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
-        Box::pin(async { true })
+        let healthy = !self.unwell.swap(false, Ordering::SeqCst);
+        Box::pin(async move { healthy })
     }
     fn stop<'a>(&'a self, _: &'a CompanionId) -> BoxFuture<'a, ()> {
         self.status.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -719,9 +722,18 @@ impl World {
     }
 
     fn manager(&self, net: Arc<Net>) -> Manager {
+        self.open_with(net, Host::this(false))
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    fn open(&self, host: Host) -> Result<Manager, ManagerError> {
+        self.open_with(Net::serving(artifact().to_vec()), host)
+    }
+
+    fn open_with(&self, net: Arc<Net>, host: Host) -> Result<Manager, ManagerError> {
         Manager::open(Parts {
             data: self.data().to_path_buf(),
-            host: Host::this(false),
+            host,
             catalogue: test_catalogue(),
             downloader: Downloader::any(net),
             secrets: self.secrets.clone(),
@@ -729,7 +741,6 @@ impl World {
             run: self.run.clone(),
             api: self.api.clone(),
         })
-        .unwrap_or_else(|e| panic!("{e:?}"))
     }
 
     /// `<data>/companions/prowlarr`.
@@ -2038,6 +2049,184 @@ async fn the_login_setting_is_kept_while_it_runs() {
     assert_eq!(m.not_configured(&id), Some("host_settings_refused"));
 }
 
+/// Waits for `f`, up to a minute.
+async fn wait_for(what: &str, f: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !f() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("waited for {what}"));
+}
+
+/// A companion with a login, restarted so that it's looked at `every` so
+/// often.
+async fn looked_at(every: Duration) -> (World, Manager) {
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    m.set_login_every(every);
+    let pending = m.restart(&prowlarr()).await.unwrap();
+    pending.finished().await.unwrap();
+    (w, m)
+}
+
+/// One that should ask everyone, doesn't, and only ever fails to be set in
+/// a way that may pass is tried again, and stopped at the deadline: it's
+/// never left so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_cant_be_set_back_is_stopped_at_the_deadline() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_millis(200)).await;
+    m.set_live_deadline(Duration::from_secs(5));
+    *w.api.answers.lock().unwrap() = vec![AdapterError::Protocol("HTTP status"); 1_000];
+    w.api.login.lock().unwrap().as_mut().unwrap().0.open = Some(ReplacedLogin::None);
+    wait_for("it to stop", || w.run.status.lock().unwrap().is_none()).await;
+    assert_eq!(m.not_configured(&prowlarr()), Some("HTTP status"));
+}
+
+/// Its login is looked at on time, however often its state changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_state_never_puts_a_look_off() {
+    let _g = SERIAL.lock().await;
+    let (w, _m) = looked_at(Duration::from_secs(1)).await;
+    w.api.login.lock().unwrap().as_mut().unwrap().0.open = Some(ReplacedLogin::None);
+    wait_for("a login for everyone", || {
+        if let Some(status) = &*w.run.status.lock().unwrap() {
+            status.send_modify(|s| s.last_exit = s.last_exit.map_or(Some(0), |n| Some(n + 1)));
+        }
+        open_to(&w).is_none()
+    })
+    .await;
+}
+
+/// A run whose first health check failed is settled later, though nothing
+/// says its state changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_was_unwell_once_is_settled_later() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_millis(500)).await;
+    w.api.configured.store(false, Ordering::SeqCst);
+    w.run.unwell.store(true, Ordering::SeqCst);
+    w.api.login.lock().unwrap().as_mut().unwrap().0.open = Some(ReplacedLogin::None);
+    {
+        let status = w.run.status.lock().unwrap();
+        status.as_ref().unwrap().send_modify(|s| s.run += 1);
+    }
+    wait_for("the failed check", || !w.run.unwell.load(Ordering::SeqCst)).await;
+    wait_for("its settings", || w.api.configured.load(Ordering::SeqCst)).await;
+    assert_eq!(open_to(&w), None);
+    let snapshot = m.snapshot();
+    wait_for("its row", || {
+        let s = snapshot.borrow();
+        (s.companions.iter()).any(|c| c.id == prowlarr() && c.health == Health::Healthy)
+    })
+    .await;
+}
+
+/// What a process that has just been replaced refused isn't the new one's,
+/// and a look that gets no answer ends in time: neither stops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_counts_only_for_its_process_and_ends_in_time() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_millis(200)).await;
+    let asked = || w.api.asked.load(Ordering::SeqCst);
+    *w.api.replaced.lock().unwrap() = Some(w.run.clone());
+    wait_for("the replacement", || {
+        w.api.replaced.lock().unwrap().is_none()
+    })
+    .await;
+    let before = asked();
+    wait_for("the new process to be looked at", || asked() >= before + 2).await;
+    assert!(w.run.status.lock().unwrap().is_some(), "it still runs");
+
+    m.set_live_deadline(Duration::from_secs(3));
+    let held = Arc::<tokio::sync::Notify>::default();
+    *w.api.held.lock().unwrap() = Some((held.clone(), Arc::default()));
+    let waited = tokio::time::timeout(Duration::from_secs(60), held.notified()).await;
+    waited.expect("it wasn't looked at");
+    let before = asked();
+    wait_for("the next look", || asked() >= before + 2).await;
+    assert!(w.run.status.lock().unwrap().is_some(), "it still runs");
+    assert_eq!(m.not_configured(&prowlarr()), None);
+}
+
+/// Going back to everyone when its key can't be read, so nothing can be
+/// set in it: it's stopped, not left as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_everyone_again_without_a_readable_key_stops_it() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    // Sealed for another row, so it doesn't open.
+    let other = CredentialKey::new(id.clone(), Field::WebUiPassword);
+    let value = credentials::generate(&w.secrets, &other).unwrap().row.value;
+    let key = CredentialKey::new(id.clone(), Field::ApiKey).row_key();
+    w.rows.put(&SealedRow { key, value }).unwrap();
+    assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(false));
+    assert!(w.run.status.lock().unwrap().is_none(), "it's stopped");
+    assert_eq!(m.login_ask(&id), LoginAsk::Always);
+    assert!(m.not_configured(&id).is_some());
+}
+
+/// A choice that gets no answer is answered in time itself. Lodestar's
+/// login is made anew under the choice as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_with_no_answer_ends_in_time_and_a_new_login_keeps_it() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    m.set_live_deadline(Duration::from_secs(2));
+    *w.api.held.lock().unwrap() = Some(Default::default());
+    let set = m.set_login_ask(&id, LoginAsk::NotLocal);
+    let set = tokio::time::timeout(Duration::from_secs(60), set).await;
+    assert_eq!(set.expect("it never ended"), Ok(false));
+
+    assert_eq!(m.set_login_ask(&id, LoginAsk::NotLocal).await, Ok(true));
+    let before = took(&w);
+    let pending = m.regenerate_login(&id).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_ne!(took(&w), before);
+    assert_eq!(open_to(&w), Some(ReplacedLogin::Local));
+}
+
+/// Nothing is saved while the journal holds another operation, nor in a
+/// container, where nothing is Lodestar's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_choice_is_taken_during_an_operation_or_in_a_container() {
+    use lodestar_companions::state::{self, Op, OpKind, Step};
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    let whole = state::load(&w.folder()).unwrap().unwrap();
+    let mut under_way = whole.clone();
+    under_way.op = Some(Op {
+        kind: OpKind::Remove,
+        version: None,
+        step: Step::Begun,
+    });
+    state::save(&w.folder(), &under_way).unwrap();
+    let busy = m.set_login_ask(&id, LoginAsk::NotLocal).await;
+    assert_eq!(busy.unwrap_err().code(), "busy");
+    state::save(&w.folder(), &whole).unwrap();
+    drop(m);
+
+    // Its follower may hold the last of the manager for a moment.
+    w.run.status.lock().unwrap().take();
+    let contained = Mutex::new(None);
+    wait_for("the companion folder's lock", || {
+        *contained.lock().unwrap() = w.open(Host::this(true)).ok();
+        contained.lock().unwrap().is_some()
+    })
+    .await;
+    let m = contained.lock().unwrap().take().unwrap();
+    let refused = m.set_login_ask(&id, LoginAsk::NotLocal).await;
+    assert_eq!(refused.unwrap_err().code(), "not_installed");
+    assert!(!w.folder().join(login_ask::LOGIN_FILE).exists());
+}
+
 /// Lodestar's login takes the place of one you made and lost the password
 /// of: only when asked for, and stored before it's used.
 #[tokio::test(flavor = "multi_thread")]
@@ -2055,6 +2244,7 @@ async fn lodestars_login_takes_the_place_of_yours_when_asked() {
     let pending = m.use_own_login(&id).await.unwrap();
     assert!(pending.finished().await.is_err());
     assert_eq!((whose().as_deref(), took(&w)), (Some("yours"), None));
+    assert_eq!(stored(&w), None, "nothing to show for it");
 
     let pending = m.use_own_login(&id).await.unwrap();
     pending.finished().await.unwrap();
