@@ -108,6 +108,14 @@ describe('rows come in above', () => {
 		expect(y).toBe(1000 + 3 * ROW);
 	});
 
+	it('goes by the first row on screen, not by one kept mounted above it', () => {
+		// The active row stays mounted wherever the reader is: here r0, far above.
+		go(1000);
+		keep(names(40));
+		keep([...names(5), 'a', 'b', 'c', ...names(35, 5)]);
+		expect(y).toBe(1000 + 3 * ROW);
+	});
+
 	it('leaves a reader above the rows, a list that starts over and a row that is gone', () => {
 		keep(names(40));
 		keep(['a', ...names(40)]);

@@ -4,7 +4,7 @@
 	// Anything else (j/k, Space, tree arrows) is the caller's: `onKey` runs first and a
 	// `preventDefault()` there skips the built-ins; the shortcut registry itself belongs to W9.
 	import { createVirtualizer, type VirtualItem } from '@tanstack/svelte-virtual';
-	import { untrack, type Snippet } from 'svelte';
+	import { tick, untrack, type Snippet } from 'svelte';
 	import { defaultRowHeight } from '../overlays/motion';
 	import type { PageScroll } from './page-scroll.svelte';
 	import './lists.css';
@@ -210,7 +210,11 @@
 		if (pageScroll) {
 			const list = items;
 			untrack(() => pageScroll.keep($virt, list, getKey, fresh !== undefined));
-			if (typeof fresh === 'number') untrack(() => reveal(fresh as number));
+			if (typeof fresh === 'number') {
+				const kept = fresh;
+				untrack(() => reveal(kept));
+				void tick().then(() => focusRow(kept)); // moving its element took the focus from it
+			}
 			fresh = undefined;
 			return;
 		}

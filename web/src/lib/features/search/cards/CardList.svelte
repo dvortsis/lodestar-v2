@@ -113,6 +113,7 @@
 			if (focused) focusTile(active);
 		});
 	});
+	export const reveal = (i: number) => vl?.reveal(Math.floor(i / cols));
 	export const columns = () => cols;
 	/** The columns are about to change back to what they were when the page was at `y`. */
 	export const returnTo = (y?: number) => void (back = y);

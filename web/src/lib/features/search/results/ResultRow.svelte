@@ -166,12 +166,12 @@
 									tabindex="-1"
 									aria-label={m.search_results_badge_filter({ label: b.label })}
 									data-testid="{id}-badge-{b.key}"
-									onclick={(e) => filterBy(f.facet, f.value, e)}>{b.label}</button
+									onclick={(e) => filterBy(f.facet, f.value, e)}><span>{b.label}</span></button
 								>
 							{:else}
 								<span
 									class="rr-badge {b.keep ? '' : 'rr-optional'}"
-									data-testid="{id}-badge-{b.key}">{b.label}</span
+									data-testid="{id}-badge-{b.key}"><span>{b.label}</span></span
 								>
 							{/if}
 						{/each}

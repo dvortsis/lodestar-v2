@@ -56,7 +56,8 @@ export function pinBars(panel: HTMLElement): () => void {
 		frame?.setProperty('--pin-top', `${top}px`);
 		const bulk = document.querySelector('.bb');
 		const under = bulk ? height(bulk) + (parseFloat(getComputedStyle(bulk).bottom) || 0) : 0;
-		root.scrollPadding = `${top}px 0 ${under}px`;
+		// "N new results" waits under them, over the rows.
+		root.scrollPadding = `${top + height(document.querySelector('.lv-banner'))}px 0 ${under}px`;
 	};
 	// The toolbar and the bulk bar come and go inside #results, which resizes with them.
 	const observer = new ResizeObserver(measure);

@@ -408,6 +408,7 @@
 	let list = $state<{
 		move: (delta: number) => void;
 		moveTo: (index: number) => void;
+		reveal?: (index: number) => void;
 		columns?: () => number;
 		returnTo?: (y?: number) => void;
 	}>();
@@ -415,20 +416,36 @@
 	const nav = () => (tableView ? grid : list);
 
 	// The sentinel's fallback for the keyboard and AT: a visible "Load more". Focus stays on it while
-	// a page loads (`loading` keeps it focusable). When it goes (the last page, an error) or comes
-	// back (Retry), focus moves to what replaced it: checked before the DOM changes, while the old
-	// control still has it.
+	// a page loads (`loading` keeps it focusable), then goes to the page's first row, so none is passed
+	// over; when an error or Retry takes its place, to that. Checked before the DOM changes, while the
+	// old control still has it.
 	let foot = $state<HTMLElement>();
+	let had = 0;
 	$effect.pre(() => {
-		void results.hasMore;
+		const from = had;
+		had = rows.length;
+		void [results.hasMore, results.moreError];
 		if (!foot?.contains(document.activeElement)) return;
+		const more = had > from;
 		void tick().then(() =>
-			foot
-				?.querySelector<HTMLElement>(
-					'[data-results-more], [data-results-end], [data-results-retry]'
-				)
-				?.focus()
+			more
+				? nav()?.moveTo(from)
+				: foot
+						?.querySelector<HTMLElement>(
+							'[data-results-more], [data-results-end], [data-results-retry]'
+						)
+						?.focus()
 		);
+	});
+	// A failed search or a list that started over says so above the rows. A reader further down goes
+	// to it, as to a new query's rows: the filter shows as applied, but the rows are the old ones.
+	$effect(() => {
+		if (!(results.error || results.expired) || !rowsUp) return;
+		void tick().then(() => {
+			if (section.getBoundingClientRect().top >= 0) return;
+			list?.reveal?.(0); // first, so the list has taken in the message above it
+			section.scrollIntoView?.();
+		});
 	});
 	function move(by: 1 | -1) {
 		const n = rows.length;

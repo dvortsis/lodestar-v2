@@ -163,15 +163,18 @@
 	}>();
 	let listBox = $state<HTMLElement>();
 	// Under the rows: "Load more", or a failed page's Retry. Focus on one goes to the other when they
-	// change places, and to the first new row after the last page.
+	// change places, and to the first new row when a page arrives.
 	let foot = $state<HTMLElement>();
-	let rowsBefore = 0;
+	let had = 0;
 	$effect.pre(() => {
+		const from = had;
+		had = d.hits.length;
 		void [d.hasMore, d.moreFailed];
 		if (!foot?.contains(document.activeElement)) return;
+		const more = had > from;
 		void tick().then(() => {
 			const next = foot?.querySelector('button');
-			if (!next) return list?.moveTo(rowsBefore);
+			if (more || !next) return list?.moveTo(from);
 			next.focus();
 			foot?.scrollIntoView?.({ block: 'nearest' }); // the message too, not only its button
 		});
@@ -408,8 +411,7 @@
 											<button
 												type="button"
 												class="btn btn-sm btn-outline border-field-border {FOCUS_RING} {TARGET_MIN}"
-												onclick={() => ((rowsBefore = d.hits.length), d.retryMore())}
-												>{m.discover_retry()}</button
+												onclick={() => d.retryMore()}>{m.discover_retry()}</button
 											>
 										{/snippet}
 									</Banner>
@@ -418,7 +420,7 @@
 										type="button"
 										class={linkButton}
 										aria-disabled={d.loadingMore}
-										onclick={() => ((rowsBefore = d.hits.length), d.more())}
+										onclick={() => d.more()}
 										>{d.loadingMore
 											? m.discover_loading_more()
 											: m.search_results_load_more()}</button

@@ -9,6 +9,12 @@ The visual audit of 2026-12-22 found that 50 results looked like 11, and that so
 - **The reader's place is kept by the list itself,** not by the browser's scroll anchoring, which the list turns off while it's on the page. Rows that arrive above, a banner that comes or goes, and a toolbar that wraps move the page by as much. As far as we know Safari has no scroll anchoring; `results-scroll.routes.test.ts` runs these cases with it on and off.
 - **Back and closing the drawer** return to the same row at the same place. After `j`/`k` in the drawer, the row it ended on is brought into view. Cards draws its tiles anew when the drawer changes its columns, so it finds its tile again and keeps it in view. When the window's width changes the columns, it keeps the active tile if that shows whole, else the first tile on screen; a tile with focus keeps it, on screen or not. If the window's width changed while the drawer was open (a phone turned round), closing it brings its tile into view instead of going back to a position that belonged to the other layout.
 
+## Messages above the rows, and focus under them
+- **A failed search, or a list that started over because its cursor expired,** brings the reader to its message, as a new query brings them to its rows. The filter shows as applied while the rows are the old ones, so a message out of sight would mislead.
+- **"N new results · Show"** moves nobody: it stays in view under what is pinned, over the rows. A row brought into view stops under it.
+- **Load more, and Retry after a failed page, hand focus to the page's first new row,** on Search and Discover. Search's went to the end line, past every new row of the last page, and on a middle page stayed on a button far below the window.
+- **A focused row that a new answer moves** keeps its focus and is brought into view.
+
 ## What stays on screen (§10.4, §10.15)
 | Window | Pinned |
 |---|---|
@@ -23,7 +29,7 @@ The visual audit of 2026-12-22 found that 50 results looked like 11, and that so
 - `pinBars` (`results/commands.ts`) measures the bars and sets them on the page's frame, not on the root element: applying a theme clears the root's own custom properties.
 
 ## Discover in one column
-Below 1024 px, Rising and Recently resolved come under Newest. Rows that kept arriving would keep them out of reach, so there a **Load more** button asks for the next page. When it goes, focus moves to the first new row, or to Retry if the page failed.
+Below 1024 px, Rising and Recently resolved come under Newest. Rows that kept arriving would keep them out of reach, so there a **Load more** button asks for the next page. Focus moves to the page's first new row, or to Retry if the page failed.
 
 A failed page's message and Retry are now under the rows, at every width, as on Search. `2026-10-23-S-discover.md` put them above the list, which was in view while the list was a box; now a reader at the end of the page would never see them. From 1024 px the next page still loads by itself.
 
@@ -70,5 +76,6 @@ Measured with `size:ci`, `main` at `0a0dd284`.
 
 ## Left out
 - **Table view** keeps its own box, for sideways scrolling and its sticky header (§10.4). Its end line has the same fault as VA-001: it sits under the box. Moving it inside means moving Load more and its focus handling with it, which is more than a few lines, so it's a follow-up.
+- **Cards at 200% text** still overlap, as on `main`, and an alert's row can drop "Suspect seeders" at 320 px, where the alert's own fact comes first. Both are queued for the second pull request.
 - **Discover's "started again from the top"** (an expired cursor) still shows above the list, out of sight of a reader at its end. The failed page's message moved; this one is a follow-up.
 - **From 640 to 1023 px** the count and the Filters button scroll away with the page.

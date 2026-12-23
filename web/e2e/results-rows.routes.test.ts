@@ -59,6 +59,21 @@ const cut = (page: Page, large = false) =>
 				};
 				for (const f of row.querySelectorAll('.rr-facts > *, .rr-badges > *'))
 					inside(f, facts, 'fact');
+				// Words cut by a badge's edge end in an ellipsis, never mid-letter.
+				for (const badge of row.querySelectorAll('.rr-badges > *')) {
+					const b = badge.getBoundingClientRect();
+					const walk = document.createTreeWalker(badge, NodeFilter.SHOW_TEXT);
+					for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+						const box = t.parentElement!;
+						if (!t.textContent!.trim() || box.closest('.sr-only')) continue;
+						const range = document.createRange();
+						range.selectNodeContents(t);
+						if (range.getBoundingClientRect().right <= b.right + 0.5) continue;
+						const css = getComputedStyle(box);
+						if (css.textOverflow !== 'ellipsis' || css.display.includes('flex'))
+							out.push(`${id}: "${t.textContent!.trim()}" is cut mid-letter`);
+					}
+				}
 				const versions = row.querySelector('.cl-others');
 				if (versions) {
 					const r = versions.getBoundingClientRect();
@@ -138,6 +153,15 @@ for (const width of [320, 390, 1366]) {
 						});
 						expect(words).toBeLessThan(8);
 						if (!touch) return;
+						// A badge is too small to touch: a tap on one is the row's.
+						const badge = page.getByTestId(`result-${hashOf(12)}-badge-type`);
+						expect(
+							await badge.evaluate((el) => {
+								const r = el.getBoundingClientRect();
+								const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+								return !!top && !el.contains(top) && !!top.closest('.rr-row');
+							})
+						).toBe(true);
 						// 44 px to touch, all of it the control's.
 						const at = (await versions.boundingBox())!;
 						const hits = await versions.evaluate((el, x) => {

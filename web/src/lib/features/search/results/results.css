@@ -110,6 +110,17 @@
 		border-image: conic-gradient(var(--color-base-200) 0 0) fill 0 / 0 / 0 100vw 0 0;
 	}
 }
+/* "N new results · Show" can arrive while the reader is down in the rows. It stays in view, under
+   what is pinned, and moves nobody. */
+.rp > .lv-banner {
+	position: sticky;
+	top: var(--pin-top, 0);
+	z-index: 1;
+}
+/* "Details couldn't load" (routes/search) sticks too: under the query bar, not over it. */
+#results > .sticky {
+	top: var(--pin-bar, 0);
+}
 .rp-cell {
 	height: 100%;
 }

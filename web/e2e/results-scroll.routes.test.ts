@@ -596,3 +596,173 @@ test.describe('Cards: the columns change', () => {
 		expect(await page.evaluate(() => scrollY)).toBe(0);
 	});
 });
+
+test.describe('what the rows are is said where the reader is', () => {
+	const busy = { status: 503, body: { error: { code: 'unavailable', message: 'busy' } } };
+	for (const viewport of [SIZES[1]!, { width: 1366, height: 800 }]) {
+		for (const density of ['comfortable', 'cards']) {
+			test(`a failed search shows from mid-list, ${density}, ${viewport.width} px`, async ({
+				page,
+				mock
+			}) => {
+				await page.setViewportSize(viewport);
+				let failing = false;
+				server(mock, () => (failing ? busy : body(hits(50))));
+				await page.goto(`/search?q=lantern&density=${density}`);
+				await ready(page);
+				await expect(rowAt(page, 0)).toBeVisible();
+				await page.evaluate(() => scrollTo(0, 1200));
+				await expect.poll(() => page.evaluate(() => scrollY)).toBe(1200);
+				failing = true;
+				const box = page.getByRole('combobox', { name: 'Search torrents' });
+				await box.focus();
+				await page.keyboard.press('End');
+				await page.keyboard.type(' keeper');
+				await page.keyboard.press('Enter');
+				const error = page.getByTestId('results-error');
+				await expect(error).toBeInViewport({ ratio: 1 });
+				await expect(page.getByRole('button', { name: 'Retry' })).toBeInViewport({ ratio: 1 });
+				// Under the pinned bars it would be in the window and still unseen.
+				expect((await error.boundingBox())!.y).toBeGreaterThanOrEqual(await pinned(page));
+				// It stays: the banner's own arrival doesn't move the page back.
+				await expect(box).toBeFocused();
+				await expect(rowAt(page, 0)).toBeInViewport();
+			});
+		}
+
+		test(`an expired page says it started over, ${viewport.width} px`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize(viewport);
+			let expired = false;
+			server(mock, (sent) => {
+				if (!sent.cursor || expired) return body(hits(50), { next_cursor: 'p2', total: 100 });
+				expired = true;
+				return {
+					status: 410,
+					body: { error: { code: 'cursor_expired', message: 'expired', field: 'cursor' } }
+				};
+			});
+			await go('/search?q=lantern');
+			await ready(page);
+			await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+			const said = page.getByTestId('results-expired');
+			await expect(said).toBeInViewport({ ratio: 1 });
+			expect((await said.boundingBox())!.y).toBeGreaterThanOrEqual(await pinned(page));
+		});
+	}
+
+	test('a page after a failed one, and a middle page, hand focus to their first row', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize(SIZES[3]!);
+		let failing = false;
+		server(mock, (sent) => {
+			const from = sent.cursor ? Number(sent.cursor) : 0;
+			if (failing) return busy;
+			return body(hits(50, from), {
+				next_cursor: from < 100 ? String(from + 50) : null,
+				total: 150
+			});
+		});
+		await go('/search?q=lantern');
+		await ready(page);
+		// A middle page: Load more is still there after it.
+		await page.locator('[data-results-more]').focus();
+		await focusedInView(page, 50);
+		failing = true;
+		await page.locator('[data-results-more]').focus();
+		const retry = page.locator('[data-results-retry]');
+		await expect(retry).toBeFocused();
+		failing = false;
+		await page.keyboard.press('Enter');
+		// The last page: its first row, not the end line past all of them.
+		await focusedInView(page, 100);
+		await expect(page.getByTestId('results-end')).toBeAttached();
+	});
+
+	test('a focused row that a new answer moves far down is brought in', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize(SIZES[3]!);
+		let turned = false;
+		server(mock, () => body(turned ? hits(50).reverse() : hits(50)));
+		await go('/search?q=lantern');
+		await ready(page);
+		await rowAt(page, 2).focus();
+		turned = true;
+		// The Sort control's own change, without a press, which would take the focus from the row.
+		await page.locator('.tb select[id$="-sort"]').evaluate((el: HTMLSelectElement) => {
+			el.value = [...el.options].find((o) => o.label === 'Largest')!.value;
+			el.dispatchEvent(new Event('change', { bubbles: true }));
+		});
+		await expect(page).toHaveURL(/sort=-size/);
+		await focusedInView(page, 47);
+	});
+});
+
+for (const width of [390, 1366]) {
+	test(`"N new results" stays in view at ${width} px, moves nobody and hides no focused row`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		server(mock, () => body(hits(50)));
+		await go('/search?q=lantern');
+		await ready(page);
+		await bring(page, 12);
+		const before = await topOf(page, 12);
+		// The banner as LiveHost draws it: its own arrival is polled by the minute (search-live).
+		await page.evaluate(() => {
+			const banner = document.createElement('div');
+			banner.className = 'lv-banner rp-banner';
+			banner.style.cssText = 'height: 58px; flex: none; background: white';
+			document.querySelector('.rp-list')!.before(banner);
+		});
+		const banner = page.locator('.lv-banner');
+		await expect(banner).toBeInViewport({ ratio: 1 });
+		expect(Math.round((await banner.boundingBox())!.y)).toBe(Math.round(await pinned(page)));
+		await expect.poll(() => topOf(page, 12)).toBe(before);
+		await rowAt(page, 12).focus();
+		await pressTo(page, 'ArrowUp', 2);
+		const edge = await banner.evaluate((b) => b.getBoundingClientRect().bottom);
+		await expect.poll(async () => (await rect(page)).top).toBeGreaterThanOrEqual(Math.floor(edge));
+	});
+}
+
+for (const width of [390, 768, 1366]) {
+	test(`the "Details couldn't load" box sticks under the query bar at ${width} px`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		server(mock, () => body(hits(50)));
+		await go('/search?q=lantern');
+		await ready(page);
+		// The page's own box, as routes/search draws it when the drawer's chunk fails (chunk-load).
+		await page.evaluate(() => {
+			const box = document.createElement('div');
+			box.className = 'sticky top-0 z-10 mb-4 p-6';
+			box.id = 'failed';
+			box.textContent = 'failed';
+			document.getElementById('results')!.prepend(box);
+			scrollTo(0, 1500);
+		});
+		await expect
+			.poll(() =>
+				page.evaluate(() => {
+					const at = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+					return Math.round(at('#failed').top - at('[data-search-bar]').bottom);
+				})
+			)
+			.toBe(0);
+	});
+}

@@ -150,7 +150,7 @@ test('Create alert saves the shown query and sort, and stays on the page', async
 	await expect(page).toHaveURL(/\/search\?q=lantern&sort=-size/);
 });
 
-test('Load more asks for the next page once, then the end line takes focus', async ({
+test('Load more asks for the next page once, then its first row takes focus', async ({
 	page,
 	go,
 	mock,
@@ -175,9 +175,11 @@ test('Load more asks for the next page once, then the end line takes focus', asy
 	await kbd.press('Enter');
 	await expect(more).toBeFocused(); // it keeps focus while the page loads
 	answer();
-	const end = page.getByTestId('results-end');
-	await expect(end).toBeFocused();
+	// The page's first row, so none of its rows is passed over; the end line comes after them.
+	await expect(rowOf(page, 51)).toBeFocused();
+	await expect(rowOf(page, 51)).toBeInViewport({ ratio: 1 });
 	await expect(more).toHaveCount(0);
+	await expect(page.getByTestId('results-end')).toBeAttached();
 	expect(resultsCalls(mock).filter((c) => c.cursor === 'p2')).toHaveLength(1);
 });
 

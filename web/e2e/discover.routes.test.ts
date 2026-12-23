@@ -151,6 +151,26 @@ test.describe('paging', () => {
 		});
 	}
 
+	test('Load more on a middle page hands focus to its first row too', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		mock.on('getSettings', showAdultSettings(false));
+		const more = Array.from({ length: 50 }, (_, i) => hit(i + 51));
+		mock.on('getDiscover', (request) =>
+			cursorOf(request)
+				? response({ newest: newest({ hits: more, total: 150, next_cursor: 'c2' }) })
+				: response({ newest: newest({ hits: page1, total: 150, next_cursor: 'c1' }) })
+		);
+		await go('/discover');
+		await page.getByRole('button', { name: 'Load more torrents' }).focus();
+		await page.keyboard.press('Enter');
+		await expect(page.locator('main [data-index="50"]')).toBeFocused();
+		await expect(page.locator('main [data-index="50"]')).toBeInViewport({ ratio: 1 });
+	});
+
 	test('Load more hands focus on: to the first new row, or to Retry when the page fails', async ({
 		page,
 		go,
