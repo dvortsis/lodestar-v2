@@ -1740,8 +1740,9 @@ export default [
 	// X-secret-set-refresh (runner §2.26, 2026-12-20): 18,438 → 18,560 B, measured 18,453 B (+15 B):
 	// the section re-read after Generate, so the routes see the secret as set at once.
 	// The listener refusal says what to do beside a companion (X-sec-SD-14): 18,578 → 18,670 B,
-	// measured 18,661 B.
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '18670 B'),
+	// measured 18,661 B. + what to do when a mail test is refused, in both languages (X-sec-SD-26):
+	// 18,670 → 19,130 B, measured 19,123 B.
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19130 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(
