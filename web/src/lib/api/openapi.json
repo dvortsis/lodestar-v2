@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lodestar API",
-    "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs the session cookie, and the search reads also take an API key (`api_key`).",
+    "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs a session (its cookie, and the `X-Lodestar-Page` header with the `page_value` signing in answered with), and the search reads also take an API key (`api_key`).",
     "version": "0.5.0"
   },
   "servers": [
@@ -5651,6 +5651,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SignedInResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request has an `Origin` and no `X-Lodestar-Page` (`reload_page`): a page from before an update. Send the header, `none` without a value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -30124,7 +30134,7 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "lodestar_session",
-        "description": "The session cookie `/setup`, `/login` and `/password` set. HttpOnly, SameSite=Strict."
+        "description": "The session cookie `/setup`, `/login` and `/password` set. HttpOnly, SameSite=Strict. Send it with `X-Lodestar-Page`: the `page_value` the same answer carried."
       }
     }
   },

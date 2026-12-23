@@ -41,6 +41,16 @@ lodestar_log::catalogue! {
         message: "A password check failed",
         fields: { client: Client, action: Label, reason: Label },
     }
+    /// A page opened before an update tried to sign in: it can't use a
+    /// session until it's reloaded. Its password wasn't checked. At most
+    /// one line a minute.
+    AUTH_SIGN_IN_OLD_PAGE {
+        id: "auth.sign_in_old_page",
+        component: Auth,
+        level: Warn,
+        message: "A page that was open before Lodestar was updated tried to sign in: reload the page, then sign in",
+        fields: { client: Client },
+    }
     /// An address used up its attempts (`limit`: `password`, `key_checks`
     /// or `key_requests`).
     AUTH_RATE_LIMITED {
@@ -328,6 +338,23 @@ mod tests {
             lines, want,
             "a confirmation, a token that passes and a failed save log nothing"
         );
+    }
+
+    /// An old page that keeps trying writes one line a minute, which says
+    /// what to do.
+    #[test]
+    fn an_old_page_is_logged_once_a_minute() {
+        capture::install();
+        let dir = tempfile::tempdir().unwrap();
+        let auth = crate::Auth::load(&dir.path().join("auth.json"), false).unwrap();
+        let ip: IpAddr = "198.51.100.43".parse().unwrap();
+        for at in [1_000, 1_001, 1_059, 1_060, 1_119] {
+            auth.old_page(ip, at);
+        }
+        let lines = capture::lines("198.51.100.43");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("auth.sign_in_old_page "), "{lines:?}");
+        assert!(lines[0].contains("reload the page, then sign in"));
     }
 
     #[test]

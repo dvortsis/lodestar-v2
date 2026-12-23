@@ -1710,11 +1710,29 @@ def notice_required(status, body):
         return False
 
 
+class SessionCookie(str):
+    """The session cookie, with the page's own value the login answered with.
+
+    From 0.6.1 a session needs both; an older Lodestar answers with no value."""
+
+    page = None
+
+    def __new__(cls, cookie, login_body):
+        self = super().__new__(cls, cookie)
+        try:
+            page = json.loads(login_body)["page_value"]
+        except (ValueError, KeyError, TypeError):
+            return self
+        if isinstance(page, str) and re.fullmatch(r"[0-9a-f]{64}", page):
+            self.page = page
+        return self
+
+
 class LodestarAPI:
     """A logged-in session for the settings and Insights APIs (rule 5.5, §8).
 
     API keys can't reach them, so the collector logs in with the admin password
-    from a file. The password and the cookie stay in memory; neither is written."""
+    from a file. The password and the session stay in memory; neither is written."""
 
     def __init__(self, base, password_file, request=None):
         self.base = base.rstrip("/") + "/api/v1"
@@ -1724,11 +1742,11 @@ class LodestarAPI:
 
     def _login(self):
         password = Path(self.password_file).read_text(encoding="utf-8").strip()
-        status, headers, _ = self.request("POST", self.base + "/login", {"password": password}, None)
+        status, headers, body = self.request("POST", self.base + "/login", {"password": password}, None)
         cookie = re.search(r"(?:^|,\s*)(lodestar_session=[^;,\s]+)", headers.get("set-cookie", ""))
         if status != 200 or not cookie:
             raise ValueError("login refused")
-        self.cookie = cookie[1]
+        self.cookie = SessionCookie(cookie[1], body)
 
     def get(self, path):
         for attempt in (0, 1):
@@ -1793,6 +1811,8 @@ def api_request(method, url, body, cookie, timeout=10):
                                      headers={"Content-Type": "application/json", "Accept-Encoding": "identity"})
     if cookie:
         request.add_header("Cookie", cookie)
+        if getattr(cookie, "page", None):
+            request.add_header("X-Lodestar-Page", cookie.page)
     try:
         with OPENER.open(request, timeout=timeout) as response:
             return response.status, {k.lower(): v for k, v in response.headers.items()}, response.read(1 << 20)

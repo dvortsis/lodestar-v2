@@ -1,5 +1,5 @@
 //! The HTTP API (architecture §9, §12): `/api/v1`, JSON, behind a
-//! session cookie. M2 serves auth, query parsing, search and torrent
+//! session. M2 serves auth, query parsing, search and torrent
 //! detail; facets, suggest, SSE and the rest arrive with their features.
 //!
 //! **Layout:** one module per domain, each with a `routes()` that
@@ -54,6 +54,8 @@ pub mod settings;
 mod suggest;
 mod swarm;
 pub mod system;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod torrents;
 pub mod torznab;
 pub mod updates;

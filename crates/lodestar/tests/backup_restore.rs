@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 mod common;
+mod session;
 
 /// How long a start, an index rebuild or a stop may take on the slowest
 /// runner.
@@ -308,11 +309,7 @@ fn json_body(r: &str) -> serde_json::Value {
 
 /// The session cookie a response sets.
 fn set_cookie(r: &str) -> String {
-    r.lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .unwrap_or_else(|| panic!("no session cookie: {r}"))
-        .to_string()
+    session::of(r)
 }
 
 /// Signs in with the fixture's password: the session cookie.

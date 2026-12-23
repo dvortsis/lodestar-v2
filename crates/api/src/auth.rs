@@ -45,15 +45,15 @@ pub mod proxy;
 
 pub(crate) use download::downloads;
 pub use guard::{Access, feed_token, key_or_session};
-pub(crate) use http::logged_in;
 pub(crate) use http::{ApiDoc, SessionAuth, auth_error};
+pub(crate) use http::{logged_in, session_id};
 pub use http::{mount, protected, require_session, routes};
 pub use proxy::{PROXY_AUTH_ENV, ProxyConfig, ProxyError};
 
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -263,6 +263,8 @@ pub struct Auth {
     notice_current: u32,
     /// `true` once a password is set: [`Auth::watch_set_up`].
     set_up: tokio::sync::watch::Sender<bool>,
+    /// When [`Auth::old_page`] last wrote its line (Unix seconds).
+    old_page_logged: AtomicU64,
     /// The [`HASH_SLOTS`]: one `Auth` per process, so process-wide.
     gate: Arc<Gate>,
 }
@@ -332,6 +334,7 @@ impl Auth {
             secure_cookies,
             notice_current: crate::legal::NOTICE_VERSION,
             set_up,
+            old_page_logged: AtomicU64::new(0),
             gate: Arc::new(Gate::new()),
         })
     }
@@ -753,26 +756,46 @@ impl Auth {
         Ok(self.sign_in(&key, None))
     }
 
-    /// Whether a `Cookie` header carries a valid, unexpired session.
+    /// Whether a `Cookie` header carries a valid, unexpired session
+    /// cookie. Not a session yet: that needs the page's own value too
+    /// ([`Auth::session_id`]).
     pub fn verify(&self, cookie_header: &str) -> bool {
-        self.session_id(cookie_header).is_some()
+        self.with_key(|key| session(key, cookie_header).map(|_| ()))
+            .is_some()
     }
 
     /// The session's nonce, which names one sign-in for its lifetime,
-    /// when the `Cookie` header carries a valid, unexpired session;
-    /// `None` otherwise.
-    pub fn session_id<'c>(&self, cookie_header: &'c str) -> Option<&'c str> {
-        self.with_key(|key| session(key, cookie_header).map(|s| s.nonce))
+    /// when the `Cookie` header carries a valid, unexpired session cookie
+    /// and `page` is the page's own value for it; `None` otherwise.
+    pub fn session_id<'c>(&self, cookie_header: &'c str, page: &str) -> Option<&'c str> {
+        self.with_key(|key| {
+            let nonce = session(key, cookie_header)?.nonce;
+            constant_time_eq(page_value(key, nonce).as_bytes(), page.as_bytes()).then_some(nonce)
+        })
     }
 
-    /// Whether `value` is the page's own value for the session the
-    /// `Cookie` header carries.
-    pub fn page_matches(&self, cookie_header: &str, value: &str) -> bool {
-        self.with_key(|key| {
-            let s = session(key, cookie_header)?;
-            constant_time_eq(page_value(key, s.nonce).as_bytes(), value.as_bytes()).then_some(())
-        })
-        .is_some()
+    /// The page's own value for the session a `Cookie` header carries, for
+    /// tests that hold a cookie: [`crate::testing`].
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn page_for_tests(&self, cookie_header: &str) -> Option<String> {
+        self.with_key(|key| Some(page_value(key, session(key, cookie_header)?.nonce)))
+    }
+
+    /// A browser page that doesn't send [`PAGE_HEADER`] tried to sign in
+    /// from `ip` at `now`: logs it, at most once a minute.
+    pub(crate) fn old_page(&self, ip: IpAddr, now: u64) {
+        let last = self.old_page_logged.load(Relaxed);
+        // One of several at once writes it.
+        if now.saturating_sub(last) >= 60
+            && (self.old_page_logged)
+                .compare_exchange(last, now, Relaxed, Relaxed)
+                .is_ok()
+        {
+            lodestar_log::log_event!(
+                log_events::AUTH_SIGN_IN_OLD_PAGE,
+                client = lodestar_log::Client(ip)
+            );
+        }
     }
 
     /// Runs `f` with the session key; `None` while there's no password.
@@ -1028,7 +1051,7 @@ fn sign(key: &[u8; 32], expiry: &str, nonce: &str) -> String {
 /// The page's own value for the session `nonce` names. Its label is its
 /// own, so it's never a cookie's signature or a ticket's.
 fn page_value(key: &[u8; 32], nonce: &str) -> String {
-    labelled(key, "lodestar-page-v1", &[nonce])
+    labelled(key, "lodestar-page-v2", &[nonce])
 }
 
 /// HMAC-SHA256 of `label` and `parts`, joined by `|`, in hex. No part but
@@ -1503,20 +1526,21 @@ mod tests {
         assert!(!auth.verify(""));
         // The session id is the nonce, and only a verified cookie has one.
         let nonce = rest.split('.').next().unwrap();
-        assert_eq!(auth.session_id(&cookie), Some(nonce));
+        let page = auth.page_for_tests(&cookie).unwrap();
+        assert_eq!(auth.session_id(&cookie, &page), Some(nonce));
         for bad in [
             later.as_str(),
             past.as_str(),
             "lodestar_session=garbage",
             "",
         ] {
-            assert_eq!(auth.session_id(bad), None, "{bad}");
+            assert_eq!(auth.session_id(bad, &page), None, "{bad}");
         }
         let new = auth
             .change_password(IP, "correct horse battery", "a different password")
             .unwrap();
         assert!(!auth.verify(&cookie), "rotated key ends old sessions");
-        assert_eq!(auth.session_id(&cookie), None);
+        assert_eq!(auth.session_id(&cookie, &page), None);
         assert!(auth.verify(&header(&new)));
     }
 
@@ -1914,7 +1938,9 @@ mod tests {
     }
 
     fn nonce_of(auth: &Auth, cookie: &str) -> String {
-        auth.session_id(&header(cookie)).unwrap().to_owned()
+        let h = header(cookie);
+        auth.with_key(|k| Some(session(k, &h)?.nonce.to_owned()))
+            .unwrap()
     }
 
     #[test]
@@ -1922,12 +1948,16 @@ mod tests {
         let (_dir, auth) = fresh();
         set_up(&auth);
         let (a, b) = (sign_in(&auth, None), sign_in(&auth, None));
-        assert!(auth.page_matches(&header(&a.cookie), &a.page));
-        assert!(!auth.page_matches(&header(&a.cookie), &b.page));
-        assert!(!auth.page_matches("", &a.page));
+        assert!(auth.session_id(&header(&a.cookie), &a.page).is_some());
+        assert!(auth.session_id(&header(&a.cookie), &b.page).is_none());
+        assert!(auth.session_id("", &a.page).is_none());
         for bad in ["", "none", &a.page[1..]] {
-            assert!(!auth.page_matches(&header(&a.cookie), bad), "{bad}");
+            assert!(auth.session_id(&header(&a.cookie), bad).is_none(), "{bad}");
         }
+        // Nor is a value made under another label.
+        let nonce = nonce_of(&auth, &a.cookie);
+        let v1 = auth.with_key(|k| Some(labelled(k, "lodestar-page-v1", &[&nonce])));
+        assert!(auth.session_id(&header(&a.cookie), &v1.unwrap()).is_none());
         // It's neither the cookie's signature nor a ticket's.
         assert!(!a.cookie.contains(&a.page));
         assert_eq!(format!("{a:?}"), "SignedIn(…)");
@@ -1942,8 +1972,8 @@ mod tests {
         );
         // A password change ends both.
         let new = auth.change_password(IP, PASSWORD, "another long password");
-        assert!(!auth.page_matches(&header(&a.cookie), &a.page));
-        assert!(!auth.page_matches(&header(&new.unwrap()), &a.page));
+        assert!(auth.session_id(&header(&a.cookie), &a.page).is_none());
+        assert!(auth.session_id(&header(&new.unwrap()), &a.page).is_none());
     }
 
     #[test]
@@ -1952,7 +1982,10 @@ mod tests {
         set_up(&auth);
         let first = sign_in(&auth, None);
         let again = sign_in(&auth, Some(&header(&first.cookie)));
-        assert!(auth.page_matches(&header(&again.cookie), &first.page));
+        assert!(
+            auth.session_id(&header(&again.cookie), &first.page)
+                .is_some()
+        );
         assert_eq!(first.page, again.page);
 
         let days = |n: u64| format!("{:x}-{}", now() - n * 86_400, hex(&random::<16>()));
@@ -1991,7 +2024,7 @@ mod tests {
                 })
                 .into();
             for (cookie, value) in &pages {
-                assert!(auth.page_matches(cookie, value));
+                assert!(auth.session_id(cookie, value).is_some());
             }
             if change == "password" {
                 auth.change_password(IP, PASSWORD, "another long password")
@@ -2000,7 +2033,7 @@ mod tests {
                 auth.rotate_sessions().unwrap();
             }
             for (cookie, value) in &pages {
-                assert!(!auth.page_matches(cookie, value), "{change}");
+                assert!(auth.session_id(cookie, value).is_none(), "{change}");
             }
         }
     }

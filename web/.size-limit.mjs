@@ -557,7 +557,8 @@ const eventNamesLimits = {
 	// runner §2.26, X-gluetun-restart-recover: measured 6460 B with the two network-watch events, + 10%.
 	// runner §2.26, X-nightly-off-v1: measured 7.14 kB (size:ci) with the update-channel-moved event.
 	system: '7150 B',
-	auth: '1630 B',
+	// runner §2.26, X-sec-SD-01: measured 1715 B with the old-page sign-in event, rounded up to 64 B.
+	auth: '1728 B',
 	// runner §2.26, X-vpn-bind: measured 1174 B with the bootstrap-name event, rounded up to 64 B.
 	// runner §2.26, X-vpn-logs: measured 1364 B with the other-interface event, rounded up to 64 B.
 	dht: '1408 B',
@@ -2388,7 +2389,8 @@ export default [
 		// their branch in `Exceptions.svelte`; rounded up to 64 B.
 		// X-core-gate-stuck-copy (runner §2.26, 2026-12-20): 50,432 → 50,560 B, measured 50,459 B
 		// (with the review round): "No action needed." as its own line, left out while the re-judge is stuck (en and zh).
-		'51072 B'
+		// X-sec-SD-01 (runner §2.26): 51,072 → 51,136 B, measured 51,083 B: a refused download opens as a page.
+		'51136 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',

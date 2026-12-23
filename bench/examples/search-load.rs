@@ -285,6 +285,7 @@ fn queries(db: &Path) -> Result<Vec<(&'static str, String)>, Error> {
 struct App {
     router: Router,
     cookie: String,
+    page: String,
 }
 
 impl App {
@@ -324,7 +325,14 @@ impl App {
             .next()
             .ok_or("cookie")?
             .to_string();
-        Ok(App { router, cookie })
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 16).await?;
+        let body: serde_json::Value = serde_json::from_slice(&body)?;
+        let page = body["page_value"].as_str().ok_or("page value")?.to_string();
+        Ok(App {
+            router,
+            cookie,
+            page,
+        })
     }
 
     async fn search(&self, q: &str) -> Result<Duration, Error> {
@@ -342,6 +350,7 @@ impl App {
         let started = Instant::now();
         let mut req = Request::get(&uri)
             .header(header::COOKIE, &self.cookie)
+            .header(lodestar_api::auth::PAGE_HEADER, &self.page)
             .body(Body::empty())?;
         req.extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));

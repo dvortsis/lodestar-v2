@@ -1102,9 +1102,9 @@ fn topics_param(query: Option<&str>) -> ApiResult<Option<String>> {
 /// session-only route (`/events`, `/search/live`): the per-client cap and
 /// the live-query registry count by it. It's exactly what [`LeaseClient`]
 /// extracts there, because the session guard puts [`Access::Session`] in
-/// every request it lets through: the session a verified cookie names, or
+/// every request it lets through: the session it carries, or
 /// else the trusted proxy's user, or else the client's address. An
-/// invalid cookie names no session, so it can't open a key of its own.
+/// invalid one names no session, so it can't open a key of its own.
 pub(crate) fn session_of(auth: &Auth, headers: &HeaderMap, peer: IpAddr) -> u64 {
     lease_client(auth, peer, Some(&Access::Session), headers).0
 }
@@ -1190,7 +1190,7 @@ pub(crate) async fn events(
     };
     let last = headers.get("last-event-id").and_then(|v| v.to_str().ok());
     // The guard's check, repeated at each heartbeat on what it let in:
-    // the cookie, or a trusted proxy's user header from the same peer.
+    // the session, or a trusted proxy's user header from the same peer.
     let auth = s.auth.clone();
     let seen = headers.clone();
     let body = hub.stream(slot, topics, last, move || {
@@ -2054,7 +2054,8 @@ mod tests {
 
         /// `session_of`, checked against the shared key both ways.
         fn key(auth: &Auth, peer: IpAddr, pairs: &[(&'static str, String)]) -> u64 {
-            let h = headers(pairs);
+            let mut h = headers(pairs);
+            crate::testing::add_page_value(auth, &mut h);
             let ours = session_of(auth, &h, peer);
             assert_eq!(ours, lease_client(auth, peer, None, &h).0);
             assert_eq!(ours, lease_client(auth, peer, Some(&Access::Session), &h).0);

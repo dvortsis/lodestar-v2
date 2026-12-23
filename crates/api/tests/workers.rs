@@ -17,8 +17,9 @@ use lodestar_api::dto::workers::{
     WorkerStatus,
 };
 use lodestar_api::ops::BoxFuture;
+use lodestar_api::testing::router;
 use lodestar_api::workers::{NewToken, WorkersApi, WorkersError};
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::{ApiState, Auth};
 use lodestar_log::{Mask, Record, Sink};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::{Value, json};

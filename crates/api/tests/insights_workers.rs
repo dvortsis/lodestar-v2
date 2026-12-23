@@ -22,8 +22,9 @@ use lodestar_api::ops::{
     BoxFuture, CrawlerRuntime, ExternalAddress, FetchStatus, NetworkCheck, OpsApi, OpsError,
     PortMapping, ReachReason, Source, SourcePatch, StatsResponse,
 };
+use lodestar_api::testing::router;
 use lodestar_api::workers::{NewToken, WorkersApi, WorkersError};
-use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use lodestar_api::{AdultVisibility, ApiState, Auth};
 use lodestar_store::{CompactOptions, Counter, Store, StoreConfig, WriteBatch};
 use serde_json::{Value, json};
 use tower::ServiceExt;

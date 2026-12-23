@@ -17,7 +17,8 @@ pub use lodestar_api::ops::{
     BoxFuture, CrawlerRuntime, ExternalAddress, FetchStatus, NetworkCheck, OpsApi, OpsError,
     PortMapping, ReachReason, Secret, Source, SourcePatch, StatsResponse,
 };
-pub use lodestar_api::{ApiState, Auth, router};
+pub use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 pub use lodestar_bencode::{OwnedValue, to_vec};
 pub use lodestar_metainfo::Info;
 pub use lodestar_search::{Indexer, SearchIndex};

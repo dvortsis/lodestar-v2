@@ -487,6 +487,8 @@
 	"settings_logging_ev_auth_sign_in_h": "Someone signed in.",
 	"settings_logging_ev_auth_sign_in_failed_n": "Sign-in failed",
 	"settings_logging_ev_auth_sign_in_failed_h": "A password or setup token check failed. The line says which check and why: setup_token is the token checked on Continue, before setup.",
+	"settings_logging_ev_auth_sign_in_old_page_n": "Sign-in from an old page",
+	"settings_logging_ev_auth_sign_in_old_page_h": "A page that was open before Lodestar was updated tried to sign in. Reload the page, then sign in. Written at most once a minute.",
 	"settings_logging_ev_auth_rate_limited_n": "Too many sign-in attempts",
 	"settings_logging_ev_auth_rate_limited_h": "Sign-ins were slowed down after repeated failures.",
 	"settings_logging_ev_auth_password_changed_n": "Password changed",

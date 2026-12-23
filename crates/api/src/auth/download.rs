@@ -131,7 +131,7 @@ pub(crate) async fn create_ticket(
     // Only for a page that sent its own value.
     let ticket = cookie(&headers)
         .zip(headers.get(PAGE_HEADER).and_then(|v| v.to_str().ok()))
-        .filter(|(c, page)| s.auth.page_matches(c, page))
+        .filter(|(c, page)| s.auth.session_id(c, page).is_some())
         .and_then(|(c, _)| s.auth.ticket(c, &path, now()));
     let url = match ticket {
         Some(t) => {
@@ -184,7 +184,7 @@ async fn guard(mut req: Request, next: Next) -> Response {
         }
     };
     if let Some(e) = refused {
-        return if e.status() == StatusCode::UNAUTHORIZED && opens_in_tab(req.headers()) {
+        return if in_tab(&e, req.headers()) {
             way_back(sent.path())
         } else {
             e.into_response()
@@ -199,6 +199,24 @@ fn without_ticket(uri: &Uri) -> Option<Uri> {
     let (plain, _) = split(uri.path_and_query()?.as_str())?;
     parts.path_and_query = Some(plain.parse().ok()?);
     Uri::from_parts(parts).ok()
+}
+
+/// A guard's refusal: JSON, or for a person who opened an API address in a
+/// tab, which sends no [`PAGE_HEADER`], a short page that leads to the UI.
+pub(super) fn refuse(e: ApiError, headers: &HeaderMap) -> Response {
+    if !in_tab(&e, headers) {
+        return e.into_response();
+    }
+    page(
+        "Open this in Lodestar",
+        "This address is for Lodestar's own pages, so it doesn't open by itself.",
+        "<a href=\"/\">Open Lodestar</a>.",
+    )
+}
+
+/// Whether `e` says there's no session, to a tab.
+fn in_tab(e: &ApiError, headers: &HeaderMap) -> bool {
+    e.status() == StatusCode::UNAUTHORIZED && opens_in_tab(headers)
 }
 
 /// Whether a person will look at the answer, in a tab.
@@ -224,6 +242,15 @@ fn way_back(path: &str) -> Response {
     } else {
         "/settings/outputs"
     };
+    page(
+        "This download link no longer works",
+        "A download link works for one minute, in the browser it was made for.",
+        &format!("<a href=\"{back}\">Go back to Lodestar</a> and start the download again."),
+    )
+}
+
+/// A short page of fixed text, as a 401. `next` is HTML.
+fn page(title: &str, text: &str, next: &str) -> Response {
     (
         StatusCode::UNAUTHORIZED,
         [
@@ -237,9 +264,7 @@ fn way_back(path: &str) -> Response {
         Html(format!(
             "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
              <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-             <title>Lodestar</title><h1>This download link no longer works</h1>\
-             <p>A download link works for one minute, in the browser it was made for.</p>\
-             <p><a href=\"{back}\">Go back to Lodestar</a> and start the download again.</p></html>"
+             <title>Lodestar</title><h1>{title}</h1><p>{text}</p><p>{next}</p></html>"
         )),
     )
         .into_response()

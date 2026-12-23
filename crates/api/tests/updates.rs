@@ -14,11 +14,12 @@ use axum::extract::ConnectInfo;
 use axum::http::{Request, header};
 use axum::{Extension, Router};
 use lodestar_api::ops::BoxFuture;
+use lodestar_api::testing::router;
 use lodestar_api::updates::{
     Blocked, Capability, CheckState, CheckStatus, HistoryEntry, InstallWhen, Installing, Policy,
     ReleaseInfo, RollbackInfo, Running, UpdatesApi, UpdatesError, UpdatesStatus,
 };
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::{ApiState, Auth};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::{Value, json};
 use tower::ServiceExt;

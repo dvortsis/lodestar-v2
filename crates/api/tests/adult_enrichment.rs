@@ -19,7 +19,8 @@ use lodestar_api::ops::{
     BoxFuture, CrawlerRuntime, ExternalAddress, FetchStatus, NetworkCheck, OpsApi, OpsError,
     PortMapping, ReachReason, Source, SourcePatch, StatsResponse,
 };
-use lodestar_api::{AdultVisibility, ApiState, Auth, DrawerInterest, router};
+use lodestar_api::testing::router;
+use lodestar_api::{AdultVisibility, ApiState, Auth, DrawerInterest};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_classify::Correction;
 use lodestar_metainfo::Info;

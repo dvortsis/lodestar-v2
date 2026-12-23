@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 mod common;
 mod ports;
+mod session;
 
 /// `%SystemRoot%\Temp\lodestar-service.log`, which every service test that
 /// is refused or stops on an error appends to. Whoever creates it owns it,
@@ -501,12 +502,7 @@ fn sign_in(port: u16, log: &str) -> String {
     )
     .unwrap_or_default();
     assert!(setup.starts_with("HTTP/1.0 200"), "{setup}");
-    setup
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .expect("a session cookie")
-        .to_string()
+    session::of(&setup)
 }
 
 fn signed_in(port: u16, method: &str, path: &str, cookie: &str) -> String {

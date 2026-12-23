@@ -11,17 +11,22 @@ export async function ticketed(e: MouseEvent & { currentTarget: HTMLAnchorElemen
 	e.preventDefault();
 	const link = e.currentTarget;
 	const { origin, pathname, search } = new URL(link.href);
+	const a = document.createElement('a');
+	a.download = link.download;
 	let url = pathname + search;
 	try {
 		url = (await api.post('/download-ticket', { body: { path: url } })).url;
 	} catch (x) {
 		// Signed out: the shell goes to the sign-in page.
 		if (isAbort(x) || (x instanceof ApiError && x.status === 401)) return;
-		// Otherwise the plain address, whose own answer says what's wrong.
+		// The server refused: the plain address, opened as a page, whose answer says what's wrong and
+		// leads back. With no answer at all it stays a download, which the browser says failed.
+		if (x instanceof ApiError && x.status) {
+			a.removeAttribute('download');
+			a.rel = 'external';
+		}
 	}
-	const a = document.createElement('a');
 	a.href = origin + url;
-	a.download = link.download;
 	document.body.append(a);
 	a.click();
 	a.remove();

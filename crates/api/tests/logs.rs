@@ -19,7 +19,8 @@ use lodestar_api::logs::{
     LogFilesWhich, LogFormat, LogHistory, LogLevel, LogLine, LogPurge, LogSource, LogStreamConfig,
     LogsError, RingRead, Transport,
 };
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_log::{Component, Level};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::Value;

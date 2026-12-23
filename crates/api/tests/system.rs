@@ -22,7 +22,8 @@ use lodestar_api::system::{
     Diagnostics, HostInfo, KeepOrRevertKind, RestartInfo, RestartMethod, SystemApi, SystemError,
     SystemInfo,
 };
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::{Value, json};
 use tower::ServiceExt;

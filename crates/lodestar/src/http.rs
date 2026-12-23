@@ -617,6 +617,7 @@ mod not_stored_tests {
                 events: None,
             },
         );
+        let app = lodestar_api::testing::send_page_value(app, auth.clone());
         (dir, app, auth, pipeline)
     }
 

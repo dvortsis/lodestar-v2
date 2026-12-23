@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod common;
+mod session;
 
 /// The longest any condition here is waited for.
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -47,12 +48,7 @@ fn until<T>(what: &str, mut ok: impl FnMut() -> Option<T>) -> T {
 
 /// The session cookie a response sets.
 fn cookie(response: &str) -> String {
-    response
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .expect("session cookie")
-        .to_string()
+    session::of(response)
 }
 
 struct Server {

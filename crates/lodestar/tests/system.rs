@@ -16,6 +16,7 @@ use serde_json::Value;
 const PASSWORD: &str = "correct horse battery";
 
 mod common;
+mod session;
 
 fn request(port: u16, head: &str, body: &str) -> Option<String> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
@@ -156,12 +157,7 @@ fn system_reports_and_restarts_in_place() {
     )
     .unwrap();
     assert!(setup.starts_with("HTTP/1.0 200"), "{setup}");
-    let cookie = setup
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .unwrap()
-        .to_string();
+    let cookie = session::of(&setup);
 
     // Signed out: nothing.
     let anon = request(port, "GET /api/v1/system HTTP/1.0", "").unwrap();
@@ -277,12 +273,7 @@ fn system_reports_and_restarts_in_place() {
     )
     .unwrap();
     assert!(login.starts_with("HTTP/1.0 200"), "{login}");
-    let cookie = login
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .unwrap()
-        .to_string();
+    let cookie = session::of(&login);
     let after = body(&json_request(port, "GET", "/api/v1/system", &cookie, ""));
     assert_eq!(after["restart_required"], serde_json::json!([]));
     assert!(after["started_at"].as_u64().unwrap() >= started_at);

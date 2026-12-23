@@ -19,7 +19,8 @@ use lodestar_api::dto::companions_guided::{
     CompanionForgotten, CompanionListener, CompanionTarget, DetectedCompanion, DetectedCompanions,
 };
 use lodestar_api::ops::BoxFuture;
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_log::{Mask, Record, Sink};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::{Value, json};

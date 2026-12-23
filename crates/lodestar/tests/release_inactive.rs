@@ -14,6 +14,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 mod common;
+mod session;
 
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -129,12 +130,7 @@ fn a_default_install_leaves_the_later_features_off() {
     )
     .expect("an answer from /setup");
     assert!(head.starts_with("HTTP/1.0 200"), "{head}\n{body}");
-    let cookie = head
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .expect("a session cookie")
-        .to_owned();
+    let cookie = session::of(&format!("{head}\n{body}"));
     let get = |path: &str| -> serde_json::Value {
         let (_, body) = ok(port, &format!("GET {path} HTTP/1.0\r\nCookie: {cookie}"));
         serde_json::from_str(&body).unwrap_or_else(|e| panic!("{path}: {e}: {body}"))

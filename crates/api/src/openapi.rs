@@ -53,7 +53,8 @@ const OPEN: [&str; 7] = [
         title = "Lodestar API",
         description = "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): \
             errors are always the `Error` envelope, and every path but the auth ones and this \
-            document needs the session cookie, and the search reads also take an API key \
+            document needs a session (its cookie, and the `X-Lodestar-Page` header with the \
+            `page_value` signing in answered with), and the search reads also take an API key \
             (`api_key`).",
     ),
     paths(openapi_json),
@@ -149,7 +150,8 @@ impl Modify for Envelope {
             SESSION,
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
                 COOKIE,
-                "The session cookie `/setup`, `/login` and `/password` set. HttpOnly, SameSite=Strict.",
+                "The session cookie `/setup`, `/login` and `/password` set. HttpOnly, SameSite=Strict. \
+                 Send it with `X-Lodestar-Page`: the `page_value` the same answer carried.",
             ))),
         );
         components.add_security_scheme(

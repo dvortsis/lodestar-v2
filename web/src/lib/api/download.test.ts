@@ -21,10 +21,14 @@ async function click(answer: () => Response, init: MouseEventInit = {}) {
 		done = ticketed(e as never);
 	});
 	const opened: string[] = [];
+	let asFile = false;
 	let kept = false;
 	const seen = (e: MouseEvent) => {
 		if (e.target === link) kept = !e.defaultPrevented;
-		else opened.push((e.target as HTMLAnchorElement).href);
+		else {
+			opened.push((e.target as HTMLAnchorElement).href);
+			asFile = (e.target as HTMLAnchorElement).hasAttribute('download');
+		}
 		e.preventDefault(); // no navigation in the test
 	};
 	addEventListener('click', seen);
@@ -32,13 +36,16 @@ async function click(answer: () => Response, init: MouseEventInit = {}) {
 	link.dispatchEvent(e);
 	await done;
 	removeEventListener('click', seen);
-	return { kept, opened, asked: fetch.mock.calls.map(([, i]) => JSON.parse(i.body)) };
+	return { kept, asFile, opened, asked: fetch.mock.calls.map(([, i]) => JSON.parse(i.body)) };
 }
+
+const error = (status: number, code: string) => () =>
+	Response.json({ error: { code, message: '' } }, { status });
 
 it('downloads with the ticket it asked for', async () => {
 	const url = '/api/v1/export?format=bitmagnet&ticket=1.a';
-	const { kept, opened, asked } = await click(() => Response.json({ url }));
-	expect(kept).toBe(false);
+	const { kept, asFile, opened, asked } = await click(() => Response.json({ url }));
+	expect([kept, asFile]).toEqual([false, true]);
 	expect(asked).toEqual([{ path: '/api/v1/export?format=bitmagnet' }]);
 	expect(opened).toEqual([location.origin + url]);
 	expect(document.querySelectorAll('a')).toHaveLength(1);
@@ -52,11 +59,20 @@ it('leaves a click that opens a tab to the browser', async () => {
 	}
 });
 
-it('stays put when signed out, and asks for the plain address on another failure', async () => {
-	const error = (status: number, code: string) => () =>
-		Response.json({ error: { code, message: '' } }, { status });
+it('stays put when signed out', async () => {
 	expect((await click(error(401, 'login_required'))).opened).toEqual([]);
-	expect((await click(error(500, 'internal'))).opened).toEqual([
-		location.origin + '/api/v1/export?format=bitmagnet'
-	]);
+});
+
+it('opens the plain address as a page on another failure', async () => {
+	const { opened, asFile } = await click(error(500, 'internal'));
+	expect(opened).toEqual([location.origin + '/api/v1/export?format=bitmagnet']);
+	expect(asFile).toBe(false);
+});
+
+it('stays a download when the server cannot be reached, so the page is not lost', async () => {
+	const { opened, asFile } = await click(() => {
+		throw new TypeError('offline');
+	});
+	expect(opened).toHaveLength(1);
+	expect(asFile).toBe(true);
 });

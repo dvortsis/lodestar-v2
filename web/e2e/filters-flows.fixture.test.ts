@@ -22,7 +22,11 @@ const call = (page: Page, method: string, path: string, body: unknown) =>
 		async ([method, path, body]) => {
 			const r = await fetch(`/api/v1${path}`, {
 				method,
-				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				headers: {
+					'Content-Type': 'application/json',
+					Accept: 'application/json',
+					'X-Lodestar-Page': localStorage.getItem('lodestar.page') ?? 'none'
+				},
 				body: JSON.stringify(body),
 				credentials: 'same-origin'
 			});

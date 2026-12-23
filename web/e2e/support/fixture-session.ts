@@ -30,6 +30,15 @@ export async function fixtureSignIn(context: BrowserContext) {
 	);
 }
 
+/** The stored session's header, for a request a spec sends itself (`page.request` adds only cookies). */
+export function fixtureHeaders(): Record<string, string> {
+	const { origins } = JSON.parse(readFileSync(FIXTURE_STATE, 'utf8')) as Awaited<
+		ReturnType<BrowserContext['storageState']>
+	>;
+	const kept = origins.flatMap((o) => o.localStorage).find((i) => i.name === 'lodestar.page');
+	return { 'X-Lodestar-Page': kept?.value ?? 'none' };
+}
+
 export default async function globalSetup() {
 	const url = process.env.E2E_FIXTURE_URL;
 	const password = process.env.E2E_FIXTURE_PASSWORD ?? process.env.LODESTAR_FIXTURE_PASSWORD;

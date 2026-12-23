@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { fixtureSignIn } from './support/fixture-session';
+import { fixtureSignIn, fixtureHeaders } from './support/fixture-session';
 import type { components } from '../src/lib/api/schema';
 
 type Overview = components['schemas']['OverviewResponse'];
@@ -31,7 +31,9 @@ async function signIn(page: Page) {
 	await fixtureSignIn(page.context());
 }
 async function overview(page: Page, query: string): Promise<Overview> {
-	const res = await page.request.get(`${url}/api/v1/insights/overview?${query}`);
+	const res = await page.request.get(`${url}/api/v1/insights/overview?${query}`, {
+		headers: fixtureHeaders()
+	});
 	expect(res.ok()).toBe(true);
 	return res.json();
 }

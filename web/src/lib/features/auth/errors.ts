@@ -26,6 +26,8 @@ export function failureMessage(f: Failure): string {
 			return m.auth_error_bad_password();
 		case 'weak_password':
 			return m.auth_error_too_short({ min: String(MIN_PASSWORD_CHARS) });
+		case 'reload_page':
+			return m.auth_error_reload_page();
 		case 'network':
 			return m.auth_error_network();
 		case 'rate_limited':

@@ -610,6 +610,8 @@ jobs:
         env:
           MARKER: ${{ github.event_name == 'pull_request' && needs.changes.outputs.marker }}
         run: |
+          # `session.fixture.test.ts` starts servers of its own: it changes the password.
+          export E2E_FIXTURE_BIN="$RUNNER_TEMP/bin/lodestar"
           if [ "$MARKER" = "true" ]; then
             echo "UPDATE=1" >> "$GITHUB_ENV"
             echo "updated=true" >> "$GITHUB_OUTPUT"

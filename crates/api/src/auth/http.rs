@@ -18,7 +18,7 @@ use utoipa::OpenApi;
 
 use super::proxy::Proxy;
 use super::{
-    Auth, AuthError, MIN_PASSWORD_CHARS, ProxyConfig, SetProxyError, SignedIn,
+    Auth, AuthError, MIN_PASSWORD_CHARS, PAGE_HEADER, ProxyConfig, SetProxyError, SignedIn,
     confirm_fresh_password, download,
 };
 use crate::ApiState;
@@ -122,7 +122,7 @@ async fn guard(req: Request, next: Next) -> Response {
             req.extensions_mut().insert(super::Access::Session);
             next.run(req).await
         }
-        Err(e) => e.into_response(),
+        Err(e) => download::refuse(e, req.headers()),
     }
 }
 
@@ -144,7 +144,7 @@ async fn session_only(req: Request, next: Next) -> Response {
 pub async fn require_session(State(s): State<ApiState>, req: Request, next: Next) -> Response {
     match check_session(&s.auth, req.headers(), peer_ip(req.extensions())) {
         Ok(()) => next.run(req).await,
-        Err(e) => e.into_response(),
+        Err(e) => download::refuse(e, req.headers()),
     }
 }
 
@@ -177,14 +177,18 @@ pub(super) fn login_required(auth: &Auth) -> ApiError {
         .setup_required(auth.needs_setup())
 }
 
-/// A session cookie, or the trusted proxy's user header (`peer` is the
-/// TCP peer).
+/// A session, or the trusted proxy's user header (`peer` is the TCP
+/// peer). Every guard, `GET /auth` and the streams' heartbeats ask here.
 pub(crate) fn logged_in(auth: &Auth, headers: &HeaderMap, peer: IpAddr) -> bool {
-    headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|c| auth.verify(c))
-        || auth.proxy_signs_in(peer, headers)
+    session_id(auth, headers).is_some() || auth.proxy_signs_in(peer, headers)
+}
+
+/// The id of the session a request carries. A session needs the cookie
+/// and the page's own value for it ([`PAGE_HEADER`]).
+pub(crate) fn session_id<'h>(auth: &Auth, headers: &'h HeaderMap) -> Option<&'h str> {
+    let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
+    let page = headers.get(PAGE_HEADER)?.to_str().ok()?;
+    auth.session_id(cookie, page)
 }
 
 /// `password` names the request field a password error is about.
@@ -358,12 +362,15 @@ pub(crate) async fn check_setup_token(
     path = "/login",
     tag = "auth",
     request_body = LoginRequest,
-    responses((
-        status = 200,
-        body = SignedInResponse,
-        description = "Logged in; the session cookie is set.",
-        headers(("Set-Cookie" = String, description = "The session cookie."))
-    ))
+    responses(
+        (
+            status = 200,
+            body = SignedInResponse,
+            description = "Logged in; the session cookie is set.",
+            headers(("Set-Cookie" = String, description = "The session cookie."))
+        ),
+        (status = 409, body = crate::dto::error::ErrorEnvelope, description = "The request has an `Origin` and no `X-Lodestar-Page` (`reload_page`): a page from before an update. Send the header, `none` without a value."),
+    )
 )]
 pub(crate) async fn login(
     State(s): State<ApiState>,
@@ -372,6 +379,16 @@ pub(crate) async fn login(
     Json(body): Json<LoginRequest>,
 ) -> ApiResult<Response> {
     same_origin_json(&headers)?;
+    // A page that doesn't send its value can't use the session it would
+    // get. Not a failed sign-in: the password isn't looked at.
+    if headers.contains_key(header::ORIGIN) && !headers.contains_key(PAGE_HEADER) {
+        s.auth.old_page(ip, super::now());
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "reload_page",
+            "This page was open before Lodestar was updated. Reload it, then sign in.",
+        ));
+    }
     let slot = s
         .auth
         .hash_slot()

@@ -1751,6 +1751,7 @@ dependencies = [
  "form_urlencoded",
  "futures-core",
  "hmac",
+ "lodestar-api",
  "lodestar-bencode",
  "lodestar-classify",
  "lodestar-filter",

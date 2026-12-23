@@ -17,7 +17,8 @@ use lodestar_api::settings::{
     DownloadClientKind, Imported, Saved, SavedClient, SectionValues, SendLimits, SettingsApi,
     SettingsBatch, SettingsFailure, SettingsImport, SettingsIndex, SettingsPreview,
 };
-use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{AdultVisibility, ApiState, Auth};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_classify::Correction;
 use lodestar_metainfo::Info;

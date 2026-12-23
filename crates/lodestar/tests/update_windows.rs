@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod common;
+mod session;
 
 /// Polls `check` every 250 ms until it returns `Some` or `limit` passes.
 fn wait_for<T>(limit: Duration, mut check: impl FnMut() -> Option<T>) -> Option<T> {
@@ -139,12 +140,7 @@ fn updates_check_and_notify_without_installing() {
     )
     .unwrap_or_default();
     assert!(setup.starts_with("HTTP/1.0 200"), "{setup}");
-    let cookie = setup
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .expect("a session cookie")
-        .to_string();
+    let cookie = session::of(&setup);
 
     let status = signed_in(port, "GET", "/api/v1/updates", &cookie, "");
     assert!(status.starts_with("HTTP/1.0 200"), "{status}");
