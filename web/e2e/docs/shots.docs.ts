@@ -226,14 +226,16 @@ test.describe('setup', () => {
 	// Setup opens on the Legal Notice (LEGAL-1); the token step follows it.
 	test('setup-notice', async ({ page, go, mock }) => {
 		mock.on('getAuthStatus', { logged_in: false, notice_required: false, setup_required: true });
-		// The real notice, as the binary builds it in, so the box shows what a reader will scroll.
-		const text = readFileSync(
-			new URL('../../../docs/legal/legal-notice.md', import.meta.url),
-			'utf8'
-		);
-		mock.on('getLegalNotice', { version: NOTICE_VERSION, text });
+		// The real notice and its summary, as the binary builds them in.
+		const read = (path: string) =>
+			readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+		mock.on('getLegalNotice', {
+			version: NOTICE_VERSION,
+			summary: read('crates/api/src/legal/summary.md'),
+			text: read('docs/legal/legal-notice.md')
+		});
 		await go('/setup');
-		await expect(page.getByRole('region', { name: 'Legal Notice' })).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Summary of the Legal Notice' })).toBeVisible();
 		await ready(page);
 		// Outline the whole box with its words, not only the small input.
 		const box = page.getByLabel('I have read the Legal Notice').locator('xpath=..');

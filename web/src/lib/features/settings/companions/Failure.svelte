@@ -22,6 +22,8 @@
 <Banner kind="error" title={m.settings_companions_failed({ name })}>
 	{#if failure.code === 'login_not_asked'}
 		<p>{m.settings_companions_failed_login({ name })}</p>
+	{:else if failure.code === 'login_not_saved'}
+		<p>{m.settings_companions_failed_saving({ name })}</p>
 	{:else if failure.code === 'api_key_missing'}
 		<p>{m.settings_companions_failed_key({ name })}</p>
 	{:else if failure.code === 'settings_damaged'}
