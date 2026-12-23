@@ -13,7 +13,7 @@
 **v0.6.0 is available.** [Download the release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.0) · [Release notes](docs/releases/v0.6.0.md) · [Documentation](docs/README.md).
 
 > [!WARNING]
-> **Update to v0.6.0 (2026-12-22):** v0.6.0 fixes security problems in v0.5.1. [Back up first](docs/user/03-keep-lodestar-safe.md#37-back-up-and-restore): v0.5.1 can't open your library after the update. The [release notes](docs/releases/v0.6.0.md) have the steps.
+> **Update to v0.6.0 (2026-12-24):** v0.6.0 fixes security problems in v0.5.1. [Back up first](docs/user/03-keep-lodestar-safe.md#37-back-up-and-restore): v0.5.1 can't open your library after the update. The [release notes](docs/releases/v0.6.0.md) have the steps.
 >
 > Keep Lodestar's web page (port 8090 by default) on your home network, also after the update: don't forward that port on your router or open it to the internet. To reach Lodestar away from home, use a VPN to your home network, such as WireGuard or Tailscale ([how](docs/user/03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)).
 
