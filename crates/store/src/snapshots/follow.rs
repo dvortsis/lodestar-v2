@@ -1,9 +1,10 @@
 //! The settings a rollback's copy takes as they are in the store it
 //! replaces (`super::purge_for_restore`).
 //!
-//! - **What follows:** the fixed keys in [`KEYS`], and each source's own
-//!   route with the login for its proxy ([`route_keys`]). Each becomes
-//!   exactly what the replaced store has, its absence included.
+//! - **What follows:** the fixed keys in [`KEYS`], each source's own route
+//!   with the login for its proxy ([`route_keys`]), and each companion's
+//!   own route ([`companion_keys`]). Each becomes exactly what the replaced
+//!   store has, its absence included.
 //! - **Values are copied raw**, whatever their type: what a value means,
 //!   and whether it's valid, is for the version that reads it.
 //! - **A store too old to know a key** says nothing by not holding it, so
@@ -54,8 +55,14 @@ const KEYS: [Key; 3] = [
     },
 ];
 
-/// The first schema whose every build knows a source's own route.
+/// The first schema whose every build knows a source's own route, and a
+/// companion's.
 const ROUTES_SINCE: i64 = 15;
+/// A companion's own route is `companions.<id>.egress`
+/// (`egress_key` in `lodestar`'s `companions.rs`; a test in that crate
+/// holds the two together).
+const COMPANION: &str = "companions.";
+const COMPANION_ROUTE: &str = ".egress";
 /// The names a source's proxy login is stored under
 /// (`lodestar_sources::consent`'s, which this crate can't use; a test in
 /// `lodestar` holds the two together). The rows are sealed, and copied so.
@@ -89,6 +96,25 @@ fn route_keys(conn: &Connection) -> rusqlite::Result<BTreeSet<(String, String)>>
     Ok(out)
 }
 
+/// The keys of every companion's own route that `conn` holds.
+fn companion_keys(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    let mut stmt =
+        conn.prepare("SELECT key FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
+    let keys = stmt.query_map([COMPANION], |r| r.get::<_, String>(0))?;
+    let mut out = BTreeSet::new();
+    for key in keys {
+        let key = key?;
+        // A companion's id holds no `.`.
+        let id = key
+            .strip_prefix(COMPANION)
+            .and_then(|k| k.strip_suffix(COMPANION_ROUTE));
+        if id.is_some_and(|id| !id.contains('.')) {
+            out.insert(key);
+        }
+    }
+    Ok(out)
+}
+
 /// Whether `conn` has registered `plugin`.
 fn registered(conn: &Connection, plugin: &str) -> rusqlite::Result<bool> {
     if !has_table(conn, "sources")? {
@@ -112,13 +138,18 @@ pub(super) fn changes(
         return Ok(out);
     }
     let schema = schema_of(live)?;
-    for key in &KEYS {
-        let now = value(live, key.name)?;
-        if now.is_none() && schema < key.since {
+    let mut keys: BTreeMap<String, i64> =
+        KEYS.iter().map(|k| (k.name.to_owned(), k.since)).collect();
+    for conn in [live, copy] {
+        keys.extend(companion_keys(conn)?.into_iter().map(|k| (k, ROUTES_SINCE)));
+    }
+    for (key, since) in keys {
+        let now = value(live, &key)?;
+        if now.is_none() && schema < since {
             continue;
         }
-        if now != value(copy, key.name)? {
-            out.insert(key.name.to_owned(), now);
+        if now != value(copy, &key)? {
+            out.insert(key, now);
         }
     }
     let mut routes = route_keys(live)?;
@@ -476,6 +507,47 @@ mod tests {
             for key in LOGIN {
                 assert_eq!(get(&copy, key), None, "v{schema} {key}");
             }
+        }
+    }
+
+    /// A companion's own route is what it is now, unset included; its other
+    /// rows aren't touched.
+    #[test]
+    fn a_restore_keeps_each_companions_route_thats_set_now() {
+        const PROWLARR: &str = "companions.prowlarr.egress";
+        const QBITTORRENT: &str = "companions.qbittorrent.egress";
+        const OTHERS: [&str; 2] = ["companions.prowlarr.target", "companions.prowlarr.x.egress"];
+        let dir = tempfile::tempdir().unwrap();
+        let latest = crate::latest_schema_version();
+        for (schema, unset) in [
+            (latest, None),
+            (ROUTES_SINCE, None),
+            (ROUTES_SINCE - 1, text("direct")),
+        ] {
+            let live = at_version(&dir.path().join(format!("live-v{schema}.db")), schema);
+            set(&live, PROWLARR, PROXY);
+            for key in OTHERS {
+                set(&live, key, "now");
+            }
+            let copy = restored(
+                dir.path(),
+                &live,
+                latest,
+                &[
+                    (PROWLARR, "direct"),
+                    (QBITTORRENT, "direct"),
+                    (OTHERS[0], "then"),
+                    (OTHERS[1], "then"),
+                ],
+            );
+            assert_eq!(get(&copy, PROWLARR), text(PROXY), "v{schema}");
+            assert_eq!(get(&copy, QBITTORRENT), unset, "v{schema}");
+            for key in OTHERS {
+                assert_eq!(get(&copy, key), text("then"), "v{schema} {key}");
+            }
+            // A copy that holds none takes it.
+            let copy = restored(dir.path(), &live, latest, &[]);
+            assert_eq!(get(&copy, PROWLARR), text(PROXY), "v{schema}");
         }
     }
 
