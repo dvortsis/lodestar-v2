@@ -975,6 +975,14 @@ fn prowlarr_state() -> Prow {
 fn prowlarr_handler(state: Prow) -> Handler {
     Arc::new(move |seen: &Seen| {
         let mut s = state.lock().unwrap();
+        // Its web page: to its login once that's asked of everyone.
+        if (seen.method.as_str(), seen.path.as_str()) == ("GET", "/") {
+            let asked = matches!(
+                s.host["authenticationMethod"].as_str(),
+                Some("forms" | "basic")
+            ) && s.host["authenticationRequired"] == "enabled";
+            return reply(if asked { 302 } else { 200 }, "");
+        }
         if seen.header("x-api-key") != Some(API_KEY) {
             return reply(401, "");
         }
@@ -990,6 +998,16 @@ fn prowlarr_handler(state: Prow) -> Handler {
                 let Ok(Value::Object(m)) = serde_json::from_slice(&seen.body) else {
                     return reply(400, "");
                 };
+                // Its validator: a login needs a user and a password, new
+                // ones confirmed, unless they're the stored ones.
+                let same = m["password"] == s.host["password"];
+                let empty = |k: &str| m[k].as_str().is_none_or(str::is_empty);
+                if matches!(m["authenticationMethod"].as_str(), Some("forms" | "basic"))
+                    && (empty("username") || empty("password"))
+                    || !same && m["password"] != m["passwordConfirmation"]
+                {
+                    return reply(400, "");
+                }
                 // As `ConfigService.SaveConfigDictionary` does: a null
                 // value leaves the stored one as it is.
                 for (k, v) in m {
@@ -1091,6 +1109,131 @@ async fn prowlarr_first_configuration_then_an_empty_plan() {
     adapter.apply(&http, &target, &input, &plan).await.unwrap();
     assert_eq!(state.lock().unwrap().host["proxyEnabled"], false);
     assert_eq!(state.lock().unwrap().host["proxyHostname"], "172.17.0.2");
+}
+
+/// A managed Prowlarr with nobody to sign in as gets Lodestar's login, one
+/// with a login of its own keeps it, and either asks everyone for it. The
+/// API key keeps working throughout.
+#[tokio::test]
+async fn a_managed_prowlarr_asks_everyone_for_a_login() {
+    use lodestar_companions::configure::prowlarr::{self, LoginUser};
+    capture();
+    let creds = Creds(HashMap::from([("api_key", API_KEY)]));
+    let http = http();
+    let password = Secret::new("a-made-up-password");
+    for (method, required) in [
+        ("none", "enabled"),
+        ("external", "enabled"),
+        ("forms", "disabledForLocalAddresses"),
+        ("forms", "enabled"),
+    ] {
+        for user in ["", "admin"] {
+            let state = prowlarr_state();
+            {
+                let mut s = state.lock().unwrap();
+                s.host.insert("authenticationMethod".into(), method.into());
+                s.host
+                    .insert("authenticationRequired".into(), required.into());
+                s.host.insert("username".into(), user.into());
+                if user.is_empty() {
+                    s.host.insert("password".into(), "".into());
+                }
+            }
+            let server = Server::start(prowlarr_handler(Arc::clone(&state))).await;
+            let target = server.loopback();
+            let input = ConfigureInput::new(&creds).installed(receipt(&target));
+            let asked = (method, required) == ("forms", "enabled");
+            let was = prowlarr::login(&http, &target, &input).await.unwrap();
+            let whose = match user {
+                "" => LoginUser::Nobody,
+                _ => LoginUser::Yours,
+            };
+            assert_eq!((was.user, was.asked), (whose, asked), "{method} {required}");
+            // Nobody has no password to go by.
+            assert_eq!(was.mark.is_some(), !user.is_empty());
+            assert_eq!(prowlarr::asks_for_login(&http, &target).await, Ok(asked));
+            let before = state.lock().unwrap().host.clone();
+            let new = user.is_empty().then_some(&password);
+            prowlarr::set_login(&http, &target, &input, new)
+                .await
+                .unwrap();
+            assert_eq!(prowlarr::asks_for_login(&http, &target).await, Ok(true));
+            let now = prowlarr::login(&http, &target, &input).await.unwrap();
+            assert!(now.asked);
+            assert_eq!(now.mark == was.mark, new.is_none());
+            let host = state.lock().unwrap().host.clone();
+            if user.is_empty() {
+                assert_eq!(now.user, LoginUser::Lodestar);
+                assert_eq!(host["username"], prowlarr::LOGIN_USER);
+                assert_eq!(host["password"], password.expose());
+            } else {
+                assert_eq!(host["username"], user);
+                assert_eq!(host["password"], before["password"]);
+            }
+            for (k, v) in &before {
+                let ours = ["authentication", "username", "password"];
+                assert!(
+                    ours.iter().any(|o| k.starts_with(o)) || host[k] == *v,
+                    "{k}"
+                );
+            }
+            clean_urls(&server.seen());
+        }
+    }
+}
+
+/// A redirect to its own URL base isn't one to its login page, and a
+/// refusal of its settings names the one it knows.
+#[tokio::test]
+async fn prowlarrs_answers_are_told_apart() {
+    use lodestar_companions::configure::prowlarr;
+    capture();
+    let http = http();
+    for (status, asked) in [
+        (200, Ok(false)),
+        (302, Ok(true)),
+        (401, Ok(true)),
+        (403, Ok(true)),
+        (307, Err(AdapterError::Protocol("HTTP status"))),
+        (500, Err(AdapterError::Protocol("HTTP status"))),
+    ] {
+        let server = Server::start(Arc::new(move |_: &Seen| reply(status, ""))).await;
+        let got = prowlarr::asks_for_login(&http, &server.loopback()).await;
+        assert_eq!(got, asked, "{status}");
+    }
+
+    let good = prowlarr_handler(prowlarr_state());
+    let server = Server::start(Arc::new(move |seen: &Seen| match seen.method.as_str() {
+        "PUT" => reply(400, r#"[{"propertyName":"LogSizeLimit"}]"#),
+        _ => good(seen),
+    }))
+    .await;
+    let target = server.loopback();
+    let creds = Creds(HashMap::from([("api_key", API_KEY)]));
+    let input = ConfigureInput::new(&creds).installed(receipt(&target));
+    assert_eq!(
+        prowlarr::set_login(&http, &target, &input, None).await,
+        Err(AdapterError::Refused("host_setting_log_size"))
+    );
+}
+
+/// Your own Prowlarr's login is never read or changed.
+#[tokio::test]
+async fn your_own_prowlarrs_login_is_left_alone() {
+    use lodestar_companions::configure::prowlarr;
+    capture();
+    let server = Server::start(prowlarr_handler(prowlarr_state())).await;
+    let target = server.loopback();
+    let creds = Creds(HashMap::from([("api_key", API_KEY)]));
+    let http = http();
+    let input = ConfigureInput::new(&creds).confirmed(Confirmation::of(target.clone()));
+    assert!(prowlarr::login(&http, &target, &input).await.is_err());
+    assert!(
+        prowlarr::set_login(&http, &target, &input, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(server.count(), 0);
 }
 
 #[tokio::test]

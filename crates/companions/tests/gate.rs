@@ -53,19 +53,21 @@ use lodestar_companions::compose::{
     self, Bind, DataFolders, Paths, Publish, Route as ComposeRoute, ServiceInput, TemplateError,
 };
 use lodestar_companions::config_files::{self, PasswordHash, Username};
+use lodestar_companions::configure::prowlarr::{LoginState, LoginUser, Mark};
 use lodestar_companions::configure::{InstallReceipt, Socks5Proxy};
 use lodestar_companions::credentials::{self, CredentialKey, Field, SealedRow};
 use lodestar_companions::fetch::{self, Chunks, FetchError, Opened, Source};
 use lodestar_companions::inputs::{NetworkName, Pgid, PortNumber, Puid};
 use lodestar_companions::manager::{
     ApiConfigure, Downloader, Health, Host, InstallToken, Launch, Manager, ManagerError, Parts,
-    Prelaunch, Routes, RowError, Rows, Run, Supervised, launch_env, reads_proxy_env,
+    Prelaunch, Routes, RowError, Rows, Run, Supervised, launch_env, login_changed_key, login_key,
+    login_set_key, reads_proxy_env,
 };
 use lodestar_companions::requires;
 use lodestar_companions::supervise::egress::{self, Decision, Follows, GateError, Route};
 use lodestar_companions::supervise::{
-    Companion, Confinement, EnvName, Launcher, Limits, LogRing, NoHook, Sandbox, SpawnSpec, State,
-    Status, Supervisor, Timings, pidfile,
+    Companion, Confinement, EnvName, Launcher, Limits, LogRing, NoHook, Prepare, Sandbox,
+    SpawnSpec, State, Status, Supervisor, Timings, pidfile,
 };
 use lodestar_companions::verify::{self, VerifyError};
 use lodestar_companions::{CompanionId, Version};
@@ -233,6 +235,7 @@ fn companion(spawn: SpawnSpec, secrets: Vec<Secret>) -> Companion {
         probe: None,
         secrets,
         stop: None,
+        prepare: None,
     }
 }
 
@@ -387,7 +390,10 @@ impl Source for Net {
 
 /// Credential rows in `settings`.
 #[derive(Default)]
-struct Memory(Mutex<HashMap<String, SealedSecret>>);
+struct Memory(
+    Mutex<HashMap<String, SealedSecret>>,
+    Mutex<HashMap<String, String>>,
+);
 
 impl Rows for Memory {
     fn put(&self, row: &SealedRow) -> Result<(), RowError> {
@@ -405,6 +411,23 @@ impl Rows for Memory {
             .get(key)
             .cloned())
     }
+    fn note(&self, key: &str, value: Option<&str>) -> Result<(), RowError> {
+        let mut notes = self.1.lock().unwrap();
+        match value {
+            Some(v) => notes.insert(key.to_owned(), v.to_owned()),
+            None => {
+                self.0.lock().unwrap().remove(key);
+                notes.remove(key)
+            }
+        };
+        Ok(())
+    }
+    fn noted(&self, key: &str) -> Result<Option<String>, RowError> {
+        match self.1.lock().unwrap().get(key) {
+            Some(v) if v == "unreadable" => Err(RowError),
+            v => Ok(v.cloned()),
+        }
+    }
     fn forget(&self, id: &CompanionId) -> Result<(), RowError> {
         let prefix = format!("companions.{id}.secret.");
         self.0
@@ -416,6 +439,15 @@ impl Rows for Memory {
 }
 
 impl Memory {
+    /// Drops one credential, as restoring an older backup may.
+    fn drop_one(&self, id: &CompanionId, field: Field) {
+        let key = CredentialKey::new(id.clone(), field).row_key();
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+    }
+
     fn rows(&self) -> Vec<(String, SealedSecret)> {
         let mut r: Vec<_> = self
             .0
@@ -436,6 +468,7 @@ struct Launched {
     args: Vec<OsString>,
     target: Target,
     secrets: Vec<Secret>,
+    prepare: Option<Prepare>,
 }
 
 /// The manager's `Run`: records the launch and stands in for the program
@@ -446,6 +479,10 @@ struct Recorder {
     launched: Mutex<Option<Launched>>,
     starts: AtomicUsize,
     refuse: Mutex<Option<&'static str>>,
+    /// What the check after a configuration says of its listener.
+    listener: Mutex<Option<&'static str>>,
+    /// That check never answers.
+    recheck_hangs: AtomicBool,
     status: Mutex<Option<watch::Sender<Status>>>,
 }
 
@@ -480,6 +517,7 @@ impl Run for Recorder {
             args: l.args,
             target: l.target,
             secrets: l.secrets,
+            prepare: l.prepare,
         });
         Box::pin(async { Ok(()) })
     }
@@ -497,14 +535,22 @@ impl Run for Recorder {
             .as_ref()
             .map(|s| s.subscribe())
     }
+    /// The run its start's check found ready, whatever runs since.
     fn ready_run(&self, id: &CompanionId) -> Option<u64> {
-        self.status(id).map(|s| s.borrow().run)
+        self.status(id).map(|_| 0)
     }
     fn recheck<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
-        Box::pin(async { true })
+        let ours = self.listener.lock().unwrap().is_none();
+        let unanswered = self.recheck_hangs.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if unanswered {
+                std::future::pending::<()>().await;
+            }
+            ours
+        })
     }
     fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
-        None
+        *self.listener.lock().unwrap()
     }
 }
 
@@ -512,6 +558,28 @@ impl Run for Recorder {
 #[derive(Default)]
 struct Api {
     configured: AtomicBool,
+    /// Its web login, where a test gives it one: who it belongs to, whether
+    /// everyone is asked, and the password it took.
+    login: std::sync::Mutex<Option<(LoginState, Option<String>)>>,
+    /// What the next `set_login`s answer, first to last; past
+    /// them, it takes what it's given.
+    answers: std::sync::Mutex<Vec<AdapterError>>,
+    /// How often it was given settings.
+    sent: AtomicUsize,
+    /// Its settings say nothing of its password.
+    no_mark: AtomicBool,
+    /// How often `login` was asked.
+    asked: AtomicUsize,
+    /// `login` answers this once its run is no longer up.
+    down: std::sync::Mutex<Option<Arc<Recorder>>>,
+    /// `login` is refused as its process has just been replaced.
+    replaced: std::sync::Mutex<Option<Arc<Recorder>>>,
+    /// Past `busy`, `login` says it was asked, then waits here to be let go.
+    held: std::sync::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    /// What `login` answers first, first to last.
+    busy: std::sync::Mutex<Vec<AdapterError>>,
+    /// Its page says it asked for no login.
+    not_asked: AtomicBool,
 }
 
 impl ApiConfigure for Api {
@@ -522,8 +590,91 @@ impl ApiConfigure for Api {
         _: InstallReceipt,
         _: &'a dyn Credentials,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
-        self.configured.store(true, Ordering::SeqCst);
+        // As Prowlarr's validator: no settings while a login is asked that
+        // nobody has.
+        let nobody =
+            matches!(&*self.login.lock().unwrap(), Some((s, _)) if s.user == LoginUser::Nobody);
+        self.configured.store(!nobody, Ordering::SeqCst);
+        Box::pin(async move {
+            match nobody {
+                true => Err(AdapterError::Refused("host_settings_refused")),
+                false => Ok(()),
+            }
+        })
+    }
+    fn login<'a>(
+        &'a self,
+        _: &'a CompanionId,
+        _: &'a Target,
+        _: InstallReceipt,
+        credentials: &'a dyn Credentials,
+    ) -> BoxFuture<'a, Result<Option<LoginState>, AdapterError>> {
+        assert!(credentials.get("api_key").unwrap().is_some());
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if let Some(run) = self.down.lock().unwrap().take() {
+            let status = run.status.lock().unwrap();
+            let delay = Duration::from_millis(1);
+            let down = State::BackingOff { delay };
+            (status.as_ref().unwrap()).send_modify(|s| s.state = down);
+            return Box::pin(async { Err(AdapterError::Unauthorized) });
+        }
+        if let Some(run) = self.replaced.lock().unwrap().take() {
+            let status = run.status.lock().unwrap();
+            (status.as_ref().unwrap()).send_modify(|s| s.run += 1);
+            return Box::pin(async { Err(AdapterError::Unauthorized) });
+        }
+        let mut busy = self.busy.lock().unwrap();
+        if !busy.is_empty() {
+            let e = busy.remove(0);
+            return Box::pin(async move { Err(e) });
+        }
+        if let Some((asked, go_on)) = self.held.lock().unwrap().take() {
+            return Box::pin(async move {
+                asked.notify_one();
+                go_on.notified().await;
+                Err(AdapterError::Timeout)
+            });
+        }
+        let state = self.login.lock().unwrap().as_ref().map(|(s, took)| {
+            let mark = took.as_ref().map(|p| Mark(sha2::Sha256::digest(p).into()));
+            LoginState {
+                mark: mark.filter(|_| !self.no_mark.load(Ordering::SeqCst)),
+                ..*s
+            }
+        });
+        Box::pin(async move { Ok(state) })
+    }
+    fn set_login<'a>(
+        &'a self,
+        _: &'a CompanionId,
+        _: &'a Target,
+        _: InstallReceipt,
+        _: &'a dyn Credentials,
+        password: Option<&'a Secret>,
+    ) -> BoxFuture<'a, Result<(), AdapterError>> {
+        self.sent.fetch_add(1, Ordering::SeqCst);
+        let mut answers = self.answers.lock().unwrap();
+        if !answers.is_empty() {
+            let e = answers.remove(0);
+            return Box::pin(async move { Err(e) });
+        }
+        let mut l = self.login.lock().unwrap();
+        let (state, took) = l.as_mut().unwrap();
+        state.asked = true;
+        if let Some(p) = password {
+            state.user = LoginUser::Lodestar;
+            *took = Some(p.expose().to_owned());
+        }
         Box::pin(async { Ok(()) })
+    }
+    fn asks_for_login<'a>(
+        &'a self,
+        _: &'a CompanionId,
+        _: &'a Target,
+    ) -> BoxFuture<'a, Result<bool, AdapterError>> {
+        let asked = self.login.lock().unwrap().as_ref().unwrap().0.asked
+            && !self.not_asked.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(asked) })
     }
     fn hands_over(&self, _: &CompanionId) -> bool {
         false
@@ -1029,6 +1180,598 @@ fn test_text() -> String {
     v.to_string()
 }
 
+/// The stored password of the login Lodestar made.
+fn stored(w: &World) -> Option<String> {
+    let key = CredentialKey::new(prowlarr(), Field::WebUiPassword);
+    let sealed = w.rows.get(&key.row_key()).ok().flatten()?;
+    let open = credentials::open(&w.secrets, &key, &sealed).unwrap();
+    Some(open.expose().to_owned())
+}
+
+/// The password the companion took last.
+fn took(w: &World) -> Option<String> {
+    w.api.login.lock().unwrap().clone().unwrap().1
+}
+
+fn state(user: LoginUser, asked: bool) -> Option<(LoginState, Option<String>)> {
+    let mark = None;
+    Some((LoginState { user, asked, mark }, None))
+}
+
+/// Every run finds the login asked of everyone, a run the supervisor began
+/// itself included, and Lodestar's login takes the password that's stored,
+/// or a new one when none is.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_run_finds_the_login_asked() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (_m, l) = w.install().await;
+
+    // The settings file, ahead of each start of the process.
+    let prepare = l.prepare.expect("run ahead of every start");
+    let file = tree(w.data())
+        .into_iter()
+        .find(|p| p.ends_with("config.xml"))
+        .map(|p| w.data().join(p))
+        .expect("its settings");
+    let was = std::fs::read_to_string(&file).unwrap();
+    let changed = login_changed_key(&prowlarr());
+    assert_eq!(
+        w.rows.noted(&changed).unwrap(),
+        None,
+        "nothing replaced yet"
+    );
+    assert!(prepare());
+    assert_eq!(w.rows.noted(&changed).unwrap(), None);
+    for (from, to, note) in [
+        (">Forms<", ">None<", "none "),
+        (">Forms<", ">External<", "external "),
+        (">Enabled<", ">DisabledForLocalAddresses<", "local "),
+    ] {
+        let edited = was.replace(from, to);
+        assert_ne!(edited, was);
+        std::fs::write(&file, edited).unwrap();
+        assert!(prepare());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), was);
+        let noted = w.rows.noted(&changed).unwrap().unwrap();
+        assert!(noted.starts_with(note), "{noted}");
+    }
+    let login = login_key(&prowlarr());
+    assert_eq!(w.rows.noted(&login).unwrap().as_deref(), Some("lodestar"));
+
+    // And its login, once the new run is up.
+    let first = stored(&w).unwrap();
+    for (run, gone) in [(1, false), (2, true)] {
+        *w.api.login.lock().unwrap() = state(LoginUser::Lodestar, false);
+        if gone {
+            w.rows.drop_one(&prowlarr(), Field::WebUiPassword);
+        }
+        w.api.configured.store(false, Ordering::SeqCst);
+        {
+            let status = w.run.status.lock().unwrap();
+            status.as_ref().unwrap().send_modify(|s| s.run = run);
+        }
+        tokio::time::timeout(Duration::from_secs(20), async {
+            // Configured last, once its page has been asked.
+            while took(&w).is_none() || !w.api.configured.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the new run's login was never settled");
+        assert!(w.api.login.lock().unwrap().clone().unwrap().0.asked);
+        assert_eq!(took(&w), stored(&w));
+        assert_eq!(stored(&w).as_ref() == Some(&first), !gone);
+    }
+
+    // With no API key to write into the file, nothing is started.
+    w.rows.drop_one(&prowlarr(), Field::ApiKey);
+    assert!(!prepare());
+}
+
+/// A start with nothing to change sends Prowlarr nothing, and still looks at
+/// its page. One whose password was changed or restored, or whose note is
+/// gone, unreadable or can't be made, sends it once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_with_nothing_changed_sends_nothing() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let sent = async || {
+        let before = w.api.sent.load(Ordering::SeqCst);
+        let pending = m.restart(&prowlarr()).await.unwrap();
+        pending.finished().await.unwrap();
+        assert_eq!(took(&w), stored(&w));
+        w.api.sent.load(Ordering::SeqCst) - before
+    };
+    assert_eq!(sent().await, 0);
+
+    // Made anew by Lodestar, which notes that too.
+    let pending = m.regenerate_login(&prowlarr()).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!(sent().await, 0);
+
+    w.api.login.lock().unwrap().as_mut().unwrap().1 = Some("restored".into());
+    assert_eq!((sent().await, sent().await), (1, 0));
+    w.api.login.lock().unwrap().as_mut().unwrap().0.asked = false;
+    assert_eq!((sent().await, sent().await), (1, 0));
+    w.rows.drop_one(&prowlarr(), Field::WebUiPassword);
+    assert_eq!((sent().await, sent().await), (1, 0));
+    // Lodestar's own side changed: another password stored.
+    let own = CredentialKey::new(prowlarr(), Field::WebUiPassword);
+    let another = credentials::generate(&w.secrets, &own).unwrap();
+    w.rows.put(&another.row).unwrap();
+    assert_eq!((sent().await, sent().await), (1, 0));
+    // Its password is kept out of its log.
+    let secrets = w.run.launched().secrets;
+    let password = stored(&w).unwrap();
+    assert!(secrets.iter().any(|s| s.expose() == password));
+
+    let key = login_set_key(&prowlarr());
+    for note in [None, Some("unreadable"), Some("another")] {
+        w.rows.note(&key, note).unwrap();
+        assert_eq!((sent().await, sent().await), (1, 0), "{note:?}");
+    }
+    w.api.no_mark.store(true, Ordering::SeqCst);
+    assert_eq!((sent().await, sent().await), (1, 1), "nothing to compare");
+    w.api.no_mark.store(false, Ordering::SeqCst);
+    sent().await;
+
+    // Nothing to send, and its page opens without a login: it fails.
+    let before = w.api.sent.load(Ordering::SeqCst);
+    w.api.not_asked.store(true, Ordering::SeqCst);
+    let pending = m.restart(&prowlarr()).await.unwrap();
+    assert_eq!(
+        pending.finished().await.unwrap_err().code(),
+        "login_not_asked"
+    );
+    assert_eq!(w.api.sent.load(Ordering::SeqCst), before);
+    // It's stopped by the time the start answers, and the reason stays.
+    assert!(w.run.status.lock().unwrap().is_none());
+    assert_eq!(m.not_configured(&prowlarr()), Some("login_not_asked"));
+    w.api.not_asked.store(false, Ordering::SeqCst);
+    sent().await;
+    assert_eq!(m.not_configured(&prowlarr()), None);
+}
+
+/// A new run whose settings can't be read or set yet is tried again, and
+/// stays supervised. A refusal stops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passing_failure_is_tried_again() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let new_run = |n: u64| {
+        w.api.configured.store(false, Ordering::SeqCst);
+        let status = w.run.status.lock().unwrap();
+        status.as_ref().unwrap().send_modify(|s| s.run = n);
+    };
+    let until = async |what: &str, f: &dyn Fn() -> bool| {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !f() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("waited for {what}"));
+    };
+    // After a restart the follower may not watch yet when a run is
+    // announced here, so runs are announced until one is noticed.
+    let runs = AtomicUsize::new(10);
+    let run_until = async |what: &str, f: &dyn Fn() -> bool| {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !f() {
+                let n = runs.fetch_add(1, Ordering::SeqCst) as u64;
+                if let Some(status) = &*w.run.status.lock().unwrap() {
+                    status.send_modify(|s| s.run = n);
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("waited for {what}"));
+    };
+    let passing = [
+        AdapterError::Timeout,
+        AdapterError::Protocol("HTTP exchange"),
+    ];
+    *w.api.busy.lock().unwrap() = passing.to_vec();
+    w.api.configured.store(false, Ordering::SeqCst);
+    run_until("the run to be configured", &|| {
+        w.api.configured.load(Ordering::SeqCst)
+    })
+    .await;
+    assert!(w.api.busy.lock().unwrap().is_empty());
+    assert!(w.run.status.lock().unwrap().is_some());
+    until("no failure", &|| m.not_configured(&prowlarr()).is_none()).await;
+
+    // It went down while it was configured: its next run is, instead.
+    *w.api.down.lock().unwrap() = Some(w.run.clone());
+    new_run(2);
+    until("it to go down", &|| w.api.down.lock().unwrap().is_none()).await;
+    {
+        let status = w.run.status.lock().unwrap();
+        (status.as_ref().expect("it's still supervised")).send_modify(|s| {
+            s.state = State::Running;
+            s.run = 3;
+        });
+    }
+    until("the next run to be configured", &|| {
+        w.api.configured.load(Ordering::SeqCst)
+    })
+    .await;
+
+    // Another process took over while it was configured: what the first
+    // refused isn't the new one's.
+    *w.api.replaced.lock().unwrap() = Some(w.run.clone());
+    new_run(4);
+    until("the new process to be configured", &|| {
+        w.api.replaced.lock().unwrap().is_none() && w.api.configured.load(Ordering::SeqCst)
+    })
+    .await;
+    assert!(w.run.status.lock().unwrap().is_some(), "it still runs");
+    until("no failure", &|| m.not_configured(&prowlarr()).is_none()).await;
+
+    // A restart answered by a cut-off exchange: followed, and settled.
+    w.api.configured.store(false, Ordering::SeqCst);
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Protocol("HTTP exchange")];
+    let pending = m.restart(&prowlarr()).await.unwrap();
+    assert!(pending.finished().await.is_err());
+    until("the restart to be configured", &|| {
+        w.api.configured.load(Ordering::SeqCst)
+    })
+    .await;
+
+    // Tried again for as long as it takes, and a restart isn't kept out.
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 1_000];
+    run_until("a try", &|| w.api.busy.lock().unwrap().len() < 1_000).await;
+    let restarted = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match m.restart(&prowlarr()).await {
+                Ok(pending) => break pending,
+                Err(e) => assert_eq!(e.code(), "busy"),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let pending = restarted.await.expect("the restart was kept out");
+    w.api.busy.lock().unwrap().clear();
+    let _ = pending.finished().await;
+    until("the restart to be configured", &|| {
+        w.api.configured.load(Ordering::SeqCst)
+    })
+    .await;
+
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Unauthorized];
+    run_until("it to stop", &|| w.run.status.lock().unwrap().is_none()).await;
+    assert_eq!(m.not_configured(&prowlarr()), Some("unauthorized"));
+}
+
+/// One that never settles is stopped at the deadline, and no try starts
+/// that would only begin after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_never_settles_is_stopped_at_the_deadline() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    m.set_live_deadline(Duration::from_secs(5));
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 1_000];
+    let status = || w.run.status.lock().unwrap();
+    // Its health checks fail too: that's still the same process.
+    let sick = State::Unhealthy { failures: 1 };
+    status().as_ref().unwrap().send_modify(|s| s.run = 10);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while status().is_some() {
+            if w.api.busy.lock().unwrap().len() < 1_000
+                && let Some(s) = &*status()
+            {
+                s.send_if_modified(|s| std::mem::replace(&mut s.state, sick) != sick);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it was never stopped");
+    // At 0, 2 and 4 s, or fewer on a slow machine.
+    let tries = 1_000 - w.api.busy.lock().unwrap().len();
+    assert!((1..=3).contains(&tries), "{tries} tries");
+    assert_eq!(m.not_configured(&prowlarr()), Some("timeout"));
+}
+
+/// A try that gets no answer is cut off at the deadline, counted from the
+/// first try, not from its own start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_try_with_no_answer_ends_at_the_deadline() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let deadline = Duration::from_secs(8);
+    m.set_live_deadline(deadline);
+    // Tries at 0 and 2 s fail in passing; the one at 4 s is never answered.
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 2];
+    let asked = Arc::<tokio::sync::Notify>::default();
+    *w.api.held.lock().unwrap() = Some((asked.clone(), Arc::default()));
+    let status = || w.run.status.lock().unwrap();
+    status().as_ref().unwrap().send_modify(|s| s.run = 10);
+    let wait = Duration::from_secs(60);
+    tokio::time::timeout(wait, asked.notified())
+        .await
+        .expect("it wasn't tried again");
+    let began = std::time::Instant::now();
+    tokio::time::timeout(wait, async {
+        while status().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it was never stopped");
+    assert!(began.elapsed() < deadline, "{:?}", began.elapsed());
+    assert_eq!(m.not_configured(&prowlarr()), Some("timed_out"));
+}
+
+/// The health check after a configuration is part of the try, so one that
+/// never answers is cut off at the deadline too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_with_no_answer_ends_at_the_deadline() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    m.set_live_deadline(Duration::from_secs(2));
+    w.run.recheck_hangs.store(true, Ordering::SeqCst);
+    let status = || w.run.status.lock().unwrap();
+    status().as_ref().unwrap().send_modify(|s| s.run = 10);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while status().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it was never stopped");
+    assert_eq!(m.not_configured(&prowlarr()), Some("timed_out"));
+}
+
+/// A restart or a removal waits for a try that's under way, and isn't
+/// refused as busy.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operation_waits_for_a_try_to_end() {
+    let _g = SERIAL.lock().await;
+    let id = prowlarr();
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let trying = async || {
+        let (asked, go_on) = (Arc::default(), Arc::<tokio::sync::Notify>::default());
+        *w.api.held.lock().unwrap() = Some((Arc::clone(&asked), go_on.clone()));
+        let runs = AtomicUsize::new(10);
+        tokio::time::timeout(Duration::from_secs(30), async {
+            // Announced until the follower watches.
+            while w.api.held.lock().unwrap().is_some() {
+                let n = runs.fetch_add(1, Ordering::SeqCst) as u64;
+                if let Some(status) = &*w.run.status.lock().unwrap() {
+                    status.send_modify(|s| s.run = n);
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            asked.notified().await;
+        })
+        .await
+        .expect("nothing was tried");
+        go_on
+    };
+    let go_on = trying().await;
+    assert!(!m.busy(&prowlarr()), "no operation runs");
+    {
+        let mut restart = std::pin::pin!(m.restart(&id));
+        let early = tokio::time::timeout(Duration::ZERO, restart.as_mut()).await;
+        assert!(early.is_err(), "it waits: {early:?}");
+        go_on.notify_one();
+        let pending = restart.await.expect("the restart was refused");
+        assert!(m.busy(&prowlarr()));
+        // An operation still refuses another at once.
+        assert_eq!(m.restart(&prowlarr()).await.unwrap_err().code(), "busy");
+        pending.finished().await.unwrap();
+    }
+    let go_on = trying().await;
+    let mut removal = std::pin::pin!(m.remove(&id));
+    // It runs in a task of its own, so it's given a moment to be refused.
+    let early = tokio::time::timeout(Duration::from_millis(500), removal.as_mut()).await;
+    assert!(early.is_err(), "it waits: {early:?}");
+    go_on.notify_one();
+    removal.await.expect("the removal was refused");
+}
+
+/// The reason a start failed is that start's own: an earlier one's goes as
+/// the next begins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_start_gives_its_own_reason() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let restart = async || {
+        let pending = m.restart(&prowlarr()).await.unwrap();
+        let _ = pending.finished().await;
+        m.not_configured(&prowlarr())
+    };
+    let refused = async || {
+        w.api.login.lock().unwrap().as_mut().unwrap().1 = Some("changed".into());
+        let e = AdapterError::Refused("host_setting_log_size");
+        *w.api.answers.lock().unwrap() = vec![e];
+        assert_eq!(restart().await, Some("host_setting_log_size"));
+    };
+    refused().await;
+    *w.run.refuse.lock().unwrap() = Some("not_started");
+    assert_eq!(restart().await, None, "it never got to its settings");
+    *w.run.refuse.lock().unwrap() = None;
+
+    refused().await;
+    let file = tree(w.data())
+        .into_iter()
+        .find(|p| p.ends_with("config.xml"))
+        .map(|p| w.data().join(p))
+        .expect("its settings");
+    let good = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, "<Config><Port>1</Config>").unwrap();
+    assert_eq!(restart().await, Some("settings_damaged"));
+    // A new key can't be written there either: only its own row is undone.
+    let password = stored(&w);
+    w.rows.drop_one(&prowlarr(), Field::ApiKey);
+    let pending = m.regenerate(&prowlarr()).await.unwrap();
+    assert!(pending.finished().await.is_err());
+    let key = CredentialKey::new(prowlarr(), Field::ApiKey).row_key();
+    assert!(w.rows.get(&key).unwrap().is_none());
+    assert_eq!(stored(&w), password);
+    // So the file is what it names, until that's put right.
+    assert_eq!(m.not_configured(&prowlarr()), Some("settings_damaged"));
+
+    std::fs::write(&file, good).unwrap();
+    assert_eq!(restart().await, Some("api_key_missing"));
+    let pending = m.regenerate(&prowlarr()).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!(m.not_configured(&prowlarr()), None);
+}
+
+/// A listener that isn't its own after a start is looked at again by what
+/// follows it, not stopped by the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_finding_is_followed() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    *w.run.listener.lock().unwrap() = Some("listener_not_ours");
+    let before = w.api.asked.load(Ordering::SeqCst);
+    let pending = m.restart(&prowlarr()).await.unwrap();
+    let e = pending.finished().await.unwrap_err();
+    assert_eq!(e.code(), "listener_not_ours");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while w.api.asked.load(Ordering::SeqCst) < before + 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("nothing followed the start");
+}
+
+/// With no API key stored it isn't started; making a new one starts it,
+/// and leaves its login's password as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_api_key_starts_one_whose_key_is_gone() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let password = stored(&w);
+    w.rows.drop_one(&prowlarr(), Field::ApiKey);
+    let starts = || w.run.starts.load(Ordering::SeqCst);
+    let before = starts();
+    let pending = m.restart(&prowlarr()).await.unwrap();
+    assert!(pending.finished().await.is_err());
+    assert_eq!(starts(), before);
+    let pending = m.regenerate(&prowlarr()).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!(starts(), before + 1);
+    assert!(!w.api_key().expose().is_empty());
+    assert_eq!(stored(&w), password);
+}
+
+/// A page that answers without a login fails the start, whatever the
+/// settings say.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_asks_for_no_login_fails_the_start() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    w.api.not_asked.store(true, Ordering::SeqCst);
+    let m = w.manager(Net::serving(artifact().to_vec()));
+    assert_eq!(
+        m.install(&token()).await.unwrap_err().code(),
+        "login_not_asked"
+    );
+    assert!(w.run.status.lock().unwrap().is_none(), "it's stopped");
+}
+
+/// What's stored is what signs in: a refused new password gives way to the
+/// old one, and one with no answer is sent again, then kept for the next
+/// start to set.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_login_password_is_never_lost() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let renew = async |answers: &[AdapterError]| {
+        *w.api.answers.lock().unwrap() = answers.to_vec();
+        let pending = m.regenerate_login(&prowlarr()).await.unwrap();
+        pending.finished().await.is_ok()
+    };
+    let first = stored(&w);
+    assert!(!renew(&[AdapterError::Refused("host_settings_refused")]).await);
+    assert_eq!((stored(&w), took(&w)), (first.clone(), first.clone()));
+
+    let silent = AdapterError::Protocol("HTTP status");
+    assert!(renew(std::slice::from_ref(&silent)).await);
+    let second = stored(&w);
+    assert_ne!(second, first);
+    assert_eq!(took(&w), second);
+
+    for then in [silent, AdapterError::Refused("host_settings_refused")] {
+        let before = stored(&w);
+        assert!(!renew(&[silent, then]).await);
+        assert_ne!(stored(&w), before, "it may have been taken");
+    }
+    let pending = m.restart(&prowlarr()).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!(took(&w), stored(&w));
+}
+
+/// A managed Prowlarr always has a login: Lodestar's own, stored sealed
+/// before it's used and replaced on request, or yours, which it keeps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_managed_companion_always_has_a_login() {
+    let _g = SERIAL.lock().await;
+
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let first = stored(&w).expect("a login is stored");
+    assert_eq!(took(&w).as_ref(), Some(&first));
+    assert!(
+        w.api.configured.load(Ordering::SeqCst),
+        "the login came first"
+    );
+
+    let api_key = w.api_key().expose().to_owned();
+    let pending = m.regenerate_login(&prowlarr()).await.unwrap();
+    pending.finished().await.unwrap();
+    let second = stored(&w).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(took(&w), Some(second));
+    assert_eq!(w.api_key().expose(), api_key, "the API key stays");
+
+    // Its user renamed in it: the password still signs in, so it stays.
+    let kept = stored(&w);
+    *w.api.login.lock().unwrap() = state(LoginUser::Yours, true);
+    let pending = m.restart(&prowlarr()).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!((stored(&w), took(&w)), (kept, None));
+
+    // Your own login in it: kept, asked of everyone, and none of Lodestar's.
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Yours, false);
+    let (m, _) = w.install().await;
+    assert_eq!((stored(&w), took(&w)), (None, None));
+    assert!(w.api.login.lock().unwrap().clone().unwrap().0.asked);
+    let pending = m.regenerate_login(&prowlarr()).await.unwrap();
+    assert_eq!(pending.finished().await.unwrap_err().code(), "login_yours");
+}
+
 // ─── 2. Localhost binding ───────────────────────────────────────────────
 
 fn port_name(s: &str) -> PortName {
@@ -1097,7 +1840,7 @@ async fn managed_companions_bind_to_loopback() {
 
     // Over files that bound every address.
     let key = Secret::new("0123456789abcdef0123456789abcdef");
-    let p = config_files::prowlarr_config(
+    let (p, _) = config_files::prowlarr_config(
         Some("<Config><BindAddress>*</BindAddress><Port>9696</Port></Config>"),
         &key,
     )
@@ -1458,6 +2201,7 @@ async fn a_missing_or_unset_companion_needs_setup_and_is_not_started() {
     let l = w.run.launched();
     assert!(l.executable.is_file());
     let launched = || Launch {
+        prepare: None,
         id: prowlarr(),
         executable: l.executable.clone(),
         install: l.install.clone(),
@@ -1737,7 +2481,10 @@ async fn an_orphan_is_killed_at_start_and_an_uninstall_leaves_nothing() {
             .iter()
             .all(|r| r.starts_with("companions.prowlarr.secret.")
                 || *r == lodestar_companions::guided::folders_key(&prowlarr())
-                || *r == lodestar_companions::guided::downloads_key(&prowlarr())),
+                || *r == lodestar_companions::guided::downloads_key(&prowlarr())
+                || *r == login_key(&prowlarr())
+                || *r == login_changed_key(&prowlarr())
+                || *r == login_set_key(&prowlarr())),
         "{:?}",
         removal.rows
     );
