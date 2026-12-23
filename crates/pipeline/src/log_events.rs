@@ -467,7 +467,9 @@ lodestar_log::catalogue! {
         message: "A start-up read of the store failed",
         fields: { stage: Label, error: Error, attempts: Size },
     }
-    /// The fetch queue couldn't be saved.
+    /// The fetch queue couldn't be saved, or the rows of leases that ended
+    /// couldn't be updated in it. The update is tried again every 5 s, so
+    /// this is logged at most once a minute.
     QUEUE_SAVE_FAILED {
         id: "pipeline.queue_save_failed",
         component: Pipeline,
