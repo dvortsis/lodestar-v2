@@ -317,3 +317,16 @@ Answering the runner's four questions from the audit, each with its recommendati
 - #1670 X-data-folder-owner: FIX FIRST at a64fad10b (3 blocking, 5 important); one push, same reviewer reads the difference.
 - 2026-12-23T09:15Z: the runner cancelled main's CI runs at ec323991 and 631e0785 before their heavy jobs started (superseded by 37686106); neither can be a cut point.
 - X-sec-SD-23 pushed at 15cc1301 (no PR), fresh reviewer from 09:07Z.
+- X-sec-SD-06: review round pushed at 66e6a63d (no PR); its reviewer reads the difference; its PR opens after X-sec-SD-11 merges and the overlap is resolved.
+- r65 is #1677 at 36488f3ff, reviewed MERGE; merge when green. X-sec-SD-01-b's owns `docs/**` overlap with other slices' decisions files is waived.
+- 2026-12-23T09:09Z: merged #1668 X-login-stdin.
+- #1672 X-lease-epoch-durable: reviewed MERGE at 8cd004b5c plus one test commit; the runner reads that commit, then merges when green.
+- #1673 X-sec-SD-01: red at 66b07debd on e2e:typecheck (three test mocks); a tests-only push follows; the runner reads those three lines and starts a new watcher.
+- #1672 X-lease-epoch-durable: test commit read by the runner, approved at 4725ee1df92995f2ad5802828ae7da0f054f81ce; merge when green.
+- #1674 M8-CHAOS-3: FIX FIRST at 56db129c9 (1 blocking, 6 important, all test assertions; no product fault); one push, same reviewer reads the difference.
+- #1664 X-va-results-list: third read at dc9c49bad, one line left (Table's header covers the banner); the runner reads the last difference, then it merges when green.
+- X-files-tab-matched: built locally in slot 8 (e46cfe6d0); waits for #1633 (schema 10 lists the files it marks). Tell slot 8 when #1633 merges.
+- For r66: X-search-style-retry (small, not on the cut): Search's results show unstyled until a reload when their stylesheet fails to load once; Search's first load has 2 B left. Slot 8 sends the brief.
+- X-sec-SD-02's version for the 0.6.0 line: slice/X-sec-SD-02-v060 at 3d7ee0007 (no PR), 2,916 store, pipeline and API tests pass; the workspace suite wasn't run there.
+- X-sec-SD-06: reviewed MERGE at 66e6a63d; it brings in X-sec-SD-11's reviewed head, resolves the overlap and opens its PR now; the runner reads the resolution; #1671 merges first.
+- X-sec-SD-23: FIX FIRST at 15cc1301 (1 blocking, 1 important); relands as slice/X-sec-SD-23-r2; its reviewer reads the difference. Superseded branch later: slice/X-sec-SD-23.

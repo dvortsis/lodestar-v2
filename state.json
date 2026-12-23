@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-23T09:06:00Z",
+  "updated_at": "2026-12-23T09:40:19Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-23T09:06:00Z",
+  "last_heartbeat": "2026-12-23T09:40:19Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9533,7 +9533,8 @@
         "seen": "2026-11-24 rv-1116 local: 3 failed once, 2 reruns passed",
         "status": "watch; act if it repeats in CI"
       }
-    ]
+    ],
+    "last_heartbeat_note": "2026-12-23T09:40:19Z: newest commit whose heavy tests all passed: 7ce26b1d; newer runs wait for machines, none has a failed test."
   },
   "ops": [
     "2026-10-30T08:00Z Local disk filled twice from shared runner-target (23 GB, bisect builds). Wiped. Policy: Rust review builds go to cloud review sessions, not local agents.",
@@ -11933,7 +11934,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-23T09:06:00Z",
+    "updated": "2026-12-23T09:40:19Z",
     "items": [
       {
         "slot": 1,
@@ -11951,7 +11952,7 @@
         "slice": "X-data-folder-owner",
         "role": "build",
         "agent": "claude",
-        "doing": "A clearer message when the data folder belongs to someone else: fixing what review found. A smaller search index and new cluster tests wait their turn",
+        "doing": "Fixing what two reviews found: the message about who owns the data folder, and new cluster tests. A smaller search index waits its turn",
         "since": "2026-12-22T23:26:36Z",
         "status": "active",
         "owner": "runner",
@@ -11984,7 +11985,7 @@
         "slice": "X-sec-SD-23",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for updates in release 0.6.1: one approved and in GitHub's tests, one in independent review",
+        "doing": "Private fixes for updates in release 0.6.1: one approved and in GitHub's tests, one being corrected after review",
         "since": "2026-12-23T06:38:39Z",
         "status": "active",
         "owner": "runner",
@@ -11995,7 +11996,7 @@
         "slice": "X-sec-S6-05",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for remote workers and helper apps: two in independent review",
+        "doing": "Private fixes for remote workers and helper apps: one approved and in GitHub's tests, one in its last checks",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12006,7 +12007,7 @@
         "slice": "X-va-results-list",
         "role": "build",
         "agent": "claude",
-        "doing": "Search shows every result, and no row is cut off: in its third review",
+        "doing": "Search shows every result, and no row is cut off: reviewed three times, one last small correction",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-22T23:06:19Z"
@@ -12016,7 +12017,7 @@
         "slice": "X-sec-SD-06",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for release 0.6.1: fixing what review found; then the Legal Notice summary",
+        "doing": "A private fix for release 0.6.1 passed review and goes to GitHub's tests next; then the Legal Notice summary",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-22T23:06:19Z"
@@ -12154,7 +12155,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-23T09:06:00Z",
+  "heartbeat": "2026-12-23T09:40:19Z",
   "updated": "2026-12-23T00:40:10Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13205,7 +13206,7 @@
     ]
   },
   "next_pick": {
-    "note": "2026-12-22T16:12:20Z: next free slots, in order: X-index-bytes (#1633, once M8-CHAOS-2b merges; brief written); the held important-fix chain (running); M8-DR; M8-CI; X-aud-soak-screen-main; M8-CHAOS-3; M8-CHAOS-4; M8-PERF-2; X-consent-gate-lift-account; M8-DOC-3a. Small slices after the cut's deps.",
+    "note": "2026-12-23T09:40:19Z: all eight slots are busy. Next, in order: M8-CI; X-aud-soak-screen-main; M8-CHAOS-4; M8-PERF-2; X-va-dialogs and X-va-insights-phone; M8-DOC-3a (after 0.6.0 is published); M8-DR (after the X-va fixes); X-consent-gate-lift-account. Security fixes for 0.6.1 come before all of them.",
     "unheld": true
   },
   "merge_order": [],
