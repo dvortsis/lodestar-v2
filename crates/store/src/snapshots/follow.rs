@@ -1,24 +1,34 @@
 //! The settings a rollback's copy takes as they are in the store it
 //! replaces (`super::purge_for_restore`).
 //!
-//! - **What follows:** the fixed keys in [`KEYS`]. Each becomes exactly
-//!   what the replaced store has, its absence included.
+//! - **What follows:** the fixed keys in [`KEYS`], and each source's own
+//!   route with the login for its proxy ([`route_keys`]). Each becomes
+//!   exactly what the replaced store has, its absence included.
 //! - **Values are copied raw**, whatever their type: what a value means,
 //!   and whether it's valid, is for the version that reads it.
 //! - **A store too old to know a key** says nothing by not holding it, so
 //!   the copy keeps its own row. That goes by the store's schema
 //!   ([`Key::since`]), never by the row alone.
 //! - **A copy too old to know a key** takes the row all the same. Its
-//!   version ignores it, and the next update finds it.
+//!   version ignores it, and the next update finds it. So does a copy
+//!   that doesn't hold the source: an importer never has a row in
+//!   `sources`, and a source new since the snapshot comes back with the
+//!   next update. Purging the source removes the row like any other of
+//!   its settings (`crate::sources::drop_records`).
+//! - **A source only the copy holds** keeps its route: the replaced store
+//!   never knew it.
+//! - **A source whose purge had begun** gets none: its purge goes on in
+//!   the restored store (`super::purges::carry`).
 //!
 //! Written last, once every purge of the copy is done.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::has_table;
+use crate::sources::{PURGING_KEY, SECRET_KEY, SourceSetting};
 
 /// A `settings` key that follows the replaced store.
 struct Key {
@@ -44,6 +54,53 @@ const KEYS: [Key; 3] = [
     },
 ];
 
+/// The first schema whose every build knows a source's own route.
+const ROUTES_SINCE: i64 = 15;
+/// The names a source's proxy login is stored under
+/// (`lodestar_sources::consent`'s, which this crate can't use; a test in
+/// `lodestar` holds the two together). The rows are sealed, and copied so.
+const PROXY_LOGIN: [&str; 2] = ["egress.socks5.username", "egress.socks5.password"];
+
+/// The keys of every source's own route, and its proxy's login, that
+/// `conn` holds, each with its plugin.
+fn route_keys(conn: &Connection) -> rusqlite::Result<BTreeSet<(String, String)>> {
+    let route = SourceSetting::Egress.key("");
+    let mut stmt = conn.prepare(
+        "SELECT key FROM settings
+         WHERE substr(key, 1, length(?1)) = ?1 OR substr(key, 1, length(?2)) = ?2",
+    )?;
+    let keys = stmt.query_map([&route[..], SECRET_KEY], |r| r.get::<_, String>(0))?;
+    let mut out = BTreeSet::new();
+    for key in keys {
+        let key = key?;
+        let plugin = if let Some(plugin) = key.strip_prefix(&route) {
+            Some(plugin)
+        } else {
+            // A plugin's id holds no `/`.
+            key.strip_prefix(SECRET_KEY)
+                .and_then(|k| k.split_once('/'))
+                .filter(|(_, name)| PROXY_LOGIN.contains(name))
+                .map(|(plugin, _)| plugin)
+        };
+        if let Some(plugin) = plugin.map(str::to_owned) {
+            out.insert((plugin, key));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `conn` has registered `plugin`.
+fn registered(conn: &Connection, plugin: &str) -> rusqlite::Result<bool> {
+    if !has_table(conn, "sources")? {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sources WHERE plugin = ?1)",
+        [plugin],
+        |r| r.get(0),
+    )
+}
+
 /// What `copy`'s rows must become to follow `live`: each key that differs,
 /// with its value there, or `None` to remove it.
 pub(super) fn changes(
@@ -62,6 +119,26 @@ pub(super) fn changes(
         }
         if now != value(copy, key.name)? {
             out.insert(key.name.to_owned(), now);
+        }
+    }
+    let mut routes = route_keys(live)?;
+    // A source the store holds any of these for: its route and its login
+    // follow together.
+    let set: BTreeSet<String> = routes.iter().map(|(plugin, _)| plugin.clone()).collect();
+    routes.extend(route_keys(copy)?);
+    for (plugin, key) in routes {
+        if value(live, &format!("{PURGING_KEY}{plugin}"))?.is_some() {
+            continue;
+        }
+        let now = value(live, &key)?;
+        if now.is_none()
+            && !set.contains(&plugin)
+            && (schema < ROUTES_SINCE || registered(copy, &plugin)? && !registered(live, &plugin)?)
+        {
+            continue;
+        }
+        if now != value(copy, &key)? {
+            out.insert(key, now);
         }
     }
     Ok(out)
@@ -226,6 +303,179 @@ mod tests {
             let copy = s.restored(version, &[(SONARR, "earlier"), (RADARR, "earlier")]);
             assert_eq!(get(&copy, SONARR), text("current"), "v{version}");
             assert_eq!(get(&copy, RADARR), None, "v{version}");
+        }
+    }
+
+    const ROUTE: &str = "sources.egress.nyaa";
+    const LOGIN: [&str; 2] = [
+        "sources.secret.nyaa/egress.socks5.username",
+        "sources.secret.nyaa/egress.socks5.password",
+    ];
+    const PROXY: &str = "socks5 10.8.0.1 1080 proxy";
+
+    #[test]
+    fn a_restore_keeps_each_sources_route_thats_set_now() {
+        let mut s = stores();
+        s.live.register_source("nyaa", "1", T).unwrap();
+        s.live.register_source("other", "1", T).unwrap();
+        // An importer: it has a route, and never a row in `sources`.
+        let importer = "sources.egress.bitmagnet";
+        let c = s.live.connection();
+        set(c, ROUTE, PROXY);
+        set(c, importer, "direct");
+        for key in LOGIN {
+            set(c, key, vec![1u8, 2, 3]);
+        }
+        for version in versions() {
+            let copy = s.restored(
+                version,
+                &[
+                    (ROUTE, "direct"),
+                    (LOGIN[0], "earlier"),
+                    (importer, PROXY),
+                    ("sources.egress.other", PROXY),
+                    ("sources.secret.other/egress.socks5.password", "earlier"),
+                    ("sources.secret.nyaa/api_key", "earlier"),
+                ],
+            );
+            assert_eq!(get(&copy, ROUTE), text(PROXY), "v{version}");
+            assert_eq!(get(&copy, importer), text("direct"), "v{version}");
+            for key in LOGIN {
+                let want = Some(Value::Blob(vec![1, 2, 3]));
+                assert_eq!(get(&copy, key), want, "v{version} {key}");
+            }
+            for key in [
+                "sources.egress.other",
+                "sources.secret.other/egress.socks5.password",
+            ] {
+                assert_eq!(get(&copy, key), None, "v{version} {key}");
+            }
+            // A source's other credentials aren't its route's.
+            assert_eq!(
+                get(&copy, "sources.secret.nyaa/api_key"),
+                text("earlier"),
+                "v{version}"
+            );
+        }
+    }
+
+    /// A source set up again after its purge keeps the route it has now:
+    /// the purge applied to the copy takes only what the copy held.
+    #[test]
+    fn a_source_set_up_again_after_its_purge_keeps_its_route() {
+        let mut s = stores();
+        let id = s.live.register_source("nyaa", "1", T).unwrap();
+        s.live.finish_source_purge(id, T).unwrap();
+        set(s.live.connection(), ROUTE, PROXY);
+        for version in versions() {
+            let rows = [(ROUTE, "direct"), (LOGIN[0], "earlier")];
+            let copy = s.restored(version, &rows);
+            assert_eq!(get(&copy, ROUTE), text(PROXY), "v{version}");
+            assert_eq!(get(&copy, LOGIN[0]), None, "v{version}");
+        }
+    }
+
+    /// A purge that had begun goes on in the restored store, so its
+    /// source's route isn't put there.
+    #[test]
+    fn a_source_being_purged_gets_no_route() {
+        let mut s = stores();
+        let id = s.live.register_source("nyaa", "1", T).unwrap();
+        set(s.live.connection(), ROUTE, PROXY);
+        s.live.begin_source_purge(id, T).unwrap();
+        for version in versions() {
+            let copy = s.restored(version, &[(ROUTE, "direct")]);
+            assert_eq!(get(&copy, ROUTE), None, "v{version}");
+        }
+    }
+
+    /// Purging a source removes a route and login a restore put there,
+    /// also where the copy didn't hold the source.
+    #[test]
+    fn a_purge_removes_a_kept_route() {
+        let mut s = stores();
+        s.live.register_source("nyaa", "1", T).unwrap();
+        set(s.live.connection(), ROUTE, PROXY);
+        for key in LOGIN {
+            set(s.live.connection(), key, vec![1u8]);
+        }
+        for version in versions() {
+            let copy = s.restored(version, &[]);
+            // The next update: this build opens it and registers the source.
+            let mut store = Store::open(&copy, StoreConfig::default()).unwrap();
+            let id = store.register_source("nyaa", "1", T).unwrap();
+            let route = store.source_setting("nyaa", SourceSetting::Egress).unwrap();
+            assert_eq!(route.as_deref(), Some(PROXY), "v{version}");
+            store.finish_source_purge(id, T).unwrap();
+            drop(store);
+            for key in [ROUTE, LOGIN[0], LOGIN[1]] {
+                assert_eq!(get(&copy, key), None, "v{version} {key}");
+            }
+        }
+    }
+
+    /// Only the copy holds the source, so its route there stands; and so
+    /// does every route where the store is from before routes existed.
+    #[test]
+    fn a_route_the_store_never_knew_stays_the_copys() {
+        let dir = tempfile::tempdir().unwrap();
+        let latest = crate::latest_schema_version();
+        let source = "INSERT INTO sources (id, plugin, version, state, added_at)
+                      VALUES (9, 'nyaa', '1', 1, 0)";
+        for (schema, in_live, in_copy, kept) in [
+            (latest, false, true, true),
+            (latest, true, true, false),
+            (latest, false, false, false),
+            (ROUTES_SINCE - 1, true, true, true),
+            (ROUTES_SINCE, true, true, false),
+        ] {
+            let case = format!("v{schema} live {in_live} copy {in_copy}");
+            let live = at_version(&dir.path().join(format!("{case}.db")), schema);
+            if in_live {
+                live.execute(source, []).unwrap();
+            }
+            let copy = dir.path().join(format!("{case} copy.db"));
+            let conn = at_version(&copy, latest);
+            if in_copy {
+                conn.execute(source, []).unwrap();
+            }
+            for key in [ROUTE, LOGIN[0]] {
+                set(&conn, key, "mine");
+            }
+            drop(conn);
+            assert!(purge_for_restore(&live, &copy, T).unwrap().is_some());
+            for key in [ROUTE, LOGIN[0]] {
+                let want = kept.then(|| Value::Text("mine".into()));
+                assert_eq!(get(&copy, key), want, "{case} {key}");
+            }
+        }
+    }
+
+    /// A route and its login follow together: with a route of its own, the
+    /// store leaves none of the copy's login.
+    #[test]
+    fn a_route_and_its_login_follow_together() {
+        let dir = tempfile::tempdir().unwrap();
+        for schema in [12, crate::latest_schema_version()] {
+            let live = at_version(&dir.path().join(format!("live-v{schema}.db")), schema);
+            set(&live, ROUTE, PROXY);
+            let copy = dir.path().join(format!("copy-v{schema}.db"));
+            let conn = at_version(&copy, crate::latest_schema_version());
+            conn.execute(
+                "INSERT INTO sources (id, plugin, version, state, added_at)
+                 VALUES (9, 'nyaa', '1', 1, 0)",
+                [],
+            )
+            .unwrap();
+            for key in LOGIN {
+                set(&conn, key, "earlier");
+            }
+            drop(conn);
+            assert!(purge_for_restore(&live, &copy, T).unwrap().is_some());
+            assert_eq!(get(&copy, ROUTE), text(PROXY), "v{schema}");
+            for key in LOGIN {
+                assert_eq!(get(&copy, key), None, "v{schema} {key}");
+            }
         }
     }
 
