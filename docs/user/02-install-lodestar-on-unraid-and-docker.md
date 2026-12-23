@@ -200,6 +200,45 @@ Two log messages point at this step:
 - **"started as root without the SETUID/SETGID capabilities"**: the container was started with those permissions removed. Unraid's template doesn't do this. In Compose, remove `cap_drop: ALL`, or add `cap_add: [SETUID, SETGID, CHOWN]` after it.
 - **The data folder "doesn't look like Lodestar's"**: **Data** already holds other files and belongs to someone else, so Lodestar won't take it over. Point **Data** at an empty folder.
 
+### If the data folder belongs to another user
+<!-- index: data folder owner; chown; belongs to another user -->
+
+Lodestar normally makes **Data** belong to its own user on start. It can't always:
+
+- The container was started with Docker's `--user` option (`user:` in Compose), so Lodestar never has the right to change owners.
+- The container was started without the CHOWN permission, for example with `cap_drop: ALL`.
+- A database file was copied or restored by another user, into a folder that already belongs to Lodestar.
+
+Lodestar then stops. **(Newer than v0.5.1)** The log names the folder, the user that owns it, the user Lodestar needs and the command to run. v0.5.1 often says only "Permission denied" or "unable to open database file".
+
+**Recommended:** set **PUID** and **PGID**, and remove `--user` or `user:`. Lodestar then takes the folder over itself on the next start.
+
+If the log still says the folder belongs to another user, give it to Lodestar yourself.
+
+> [!CAUTION]
+> Type the folder's path exactly. Never run the command on `appdata`, `/mnt/user` or a whole share: it changes the owner of everything inside. Run it only on Lodestar's own folder instead.
+
+1. Stop Lodestar.
+2. In a terminal on the server, run the command for your setup. Replace `99:100` or `65532:65532` with the user the log says Lodestar runs as.
+
+   Unraid, with your own **Data** path if you changed it:
+
+    ```bash
+    chown -R 99:100 /mnt/cache/appdata/lodestar
+    ```
+
+   Docker, where `<your-data-folder>` is the folder you mapped to `/data`:
+
+    ```bash
+    sudo chown -R 65532:65532 <your-data-folder>
+    ```
+
+   **Result:** Nothing is printed.
+3. Start Lodestar.
+   **Result:** The log no longer names another user, and the web page opens.
+
+If the log names only `lodestar.db` or the files beside it, run the command it prints instead. It changes only those files.
+
 ## 2.4 Install with Docker Compose
 <!-- index: Docker Compose; named volume; bind mount; docker-compose.yml -->
 
