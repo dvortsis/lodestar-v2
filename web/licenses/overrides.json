@@ -119,6 +119,11 @@
 			"name": "Lodestar brand artwork",
 			"file": "brand/LICENSE.md",
 			"note": "The name, logos, mascot, scenes and icons are outside the AGPL: all rights reserved, usable unmodified to refer to Lodestar (owner's decision §2.12)."
+		},
+		{
+			"name": "Unicode look-alike characters",
+			"file": "web/licenses/texts/Unicode-3.0.txt",
+			"note": "The filter's table of look-alike characters is made from Unicode 16.0's security data (UTS #39, confusables.txt; Unicode-3.0), as the unicode-security 0.1.2 crate carries it."
 		}
 	]
 }

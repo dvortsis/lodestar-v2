@@ -1,7 +1,8 @@
 //! The tokenizer as it was before it planned words ahead (§20.4), kept
 //! verbatim as the reference: stored fixtures and shipped lists are
 //! hashes of its tokens, so the faster one must produce exactly the same
-//! tokens for any input.
+//! tokens for any input. The extra ones (evidence only) came
+//! later: they're left out of the comparison ([`first`]).
 
 use lodestar_filter::normalize::{Token, Tokenizer};
 use proptest::prelude::*;
@@ -11,7 +12,7 @@ mod reference {
     use unicode_normalization::UnicodeNormalization;
     use unicode_normalization::char::is_combining_mark;
 
-    use lodestar_filter::normalize::Token;
+    use lodestar_filter::normalize::{Kind, Token};
     use lodestar_filter::term_hash;
 
     /// Tokens kept per text: the crate's own cap, a bound on memory that
@@ -34,7 +35,7 @@ mod reference {
         Token {
             pos,
             hash: term_hash(text),
-            num,
+            kind: num.map_or(Kind::Word, Kind::Number),
         }
     }
 
@@ -324,10 +325,15 @@ mod reference {
     }
 }
 
+/// The first reading's tokens, without the extra ones.
+fn first(tokens: &[Token]) -> Vec<Token> {
+    tokens.iter().filter(|t| !t.extra()).copied().collect()
+}
+
 fn ours(text: &str) -> Vec<Token> {
     let mut out = Vec::new();
     Tokenizer::default().text(text, &mut out);
-    out
+    first(&out)
 }
 
 fn theirs(text: &str) -> Vec<Token> {
@@ -384,7 +390,7 @@ fn every_character_reads_as_the_reference() {
         let (mut a, mut b) = (Vec::new(), Vec::new());
         ours.text(&text, &mut a);
         theirs.text(&text, &mut b);
-        assert_eq!(a, b, "U+{:04X}", c as u32);
+        assert_eq!(first(&a), b, "U+{:04X}", c as u32);
     }
 }
 
@@ -411,16 +417,16 @@ proptest! {
             let (mut a, mut b) = (Vec::new(), Vec::new());
             tok.text(t, &mut a);
             reference.text(t, &mut b);
-            prop_assert_eq!(&a, &b);
+            prop_assert_eq!(&first(&a), &b);
             let (mut a, mut b) = (Vec::new(), Vec::new());
             tok.path(&["folder one", t.as_str()], &mut a);
             reference.path(&["folder one", t.as_str()], &mut b);
-            prop_assert_eq!(&a, &b);
+            prop_assert_eq!(&first(&a), &b);
             let end = tok.pos();
             prop_assert_eq!(end, reference.pos());
             tok.continue_path(&[t.as_str()], &mut a, 0, end);
             reference.continue_path(&[t.as_str()], &mut b, 0, end);
-            prop_assert_eq!(&a, &b);
+            prop_assert_eq!(&first(&a), &b);
         }
     }
 
@@ -449,7 +455,7 @@ proptest! {
         prop_assert_eq!(ends.len(), paths.len());
         let mut from = 0;
         for (p, &to) in paths.iter().zip(&ends) {
-            prop_assert_eq!(&out[from..to], &theirs(&p.join("/"))[..], "{:?}", p);
+            prop_assert_eq!(&first(&out[from..to])[..], &theirs(&p.join("/"))[..], "{:?}", p);
             from = to;
         }
     }

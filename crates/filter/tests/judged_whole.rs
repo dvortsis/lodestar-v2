@@ -302,7 +302,7 @@ const SCRIPTS: &[(&str, &[&str])] = &[
 /// Nine thousand files with paths of up to 120 bytes built from a few
 /// words that repeat, each file numbered, and a name of 4 KB, in any
 /// script, are judged whole: a pair in the last file is caught (measured:
-/// 10,880 in Latin, 9,472 in CJK, 9,344 in Cyrillic and 9,728 in Arabic).
+/// 10,988 in Latin, 9,565 in CJK, 9,444 in Cyrillic and 9,505 in Arabic).
 /// Names that vary from file to file fit fewer, by script
 /// ([`varied_collections_in_each_script_are_judged`]).
 #[test]
@@ -782,14 +782,14 @@ fn varied(from: u32, to: u32, n: usize) -> Vec<FileInfo> {
 
 /// A collection of [`varied`] names is judged whole up to a number of
 /// files that depends on the script, since each word new to the torrent
-/// is charged once: at least 5,000 files in Latin, 5,500 in Cyrillic and
-/// Arabic, 6,000 in Kana, 2,800 in CJK and 2,300 in Hangul (measured:
-/// 5,312, 5,888, 5,760, 6,656, 2,944 and 2,432). A pair in the last file
-/// is caught.
+/// is charged once: at least 5,000 files in Latin, 5,400 in Cyrillic,
+/// 5,500 in Arabic, 6,000 in Kana, 2,800 in CJK and 2,300 in Hangul
+/// (measured: 5,330, 5,470, 5,728, 6,691, 2,956 and 2,441). A pair in the
+/// last file is caught.
 #[test]
 fn varied_collections_in_each_script_are_judged() {
     let c = core();
-    let fits = [5_000, 5_500, 5_500, 6_000, 2_800, 2_300];
+    let fits = [5_000, 5_400, 5_500, 6_000, 2_800, 2_300];
     for ((script, from, to), n) in POOLS.iter().zip(fits) {
         let mut files = varied(*from, *to, n);
         files[n - 1] = file("Collection/rolea lexa.mkv");
