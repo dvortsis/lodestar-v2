@@ -89,9 +89,10 @@ async function collect(page: Page): Promise<{ texts: Text[]; found: Finding[] }>
 		// The boot shell (src/app.html) is static English by design: it paints before the app loads and
 		// the app drops it for any other locale. Its copy is checked by boot-shell.routes.test.ts.
 		const inBoot = (el: Element) => !!el.closest('#boot, #boot-header');
-		// The legal notice's body is the server's English document, shown as it is. Only its text
+		// The legal notice's body and its summary are the server's English, shown as they are. Only the text
 		// is skipped: the section's own label comes from the catalogue and is checked.
-		const inLegal = (el: Element) => !!el.closest('[data-testid="legal-notice"]');
+		const inLegal = (el: Element) =>
+			!!el.closest('[data-testid="legal-notice"], [data-testid="legal-summary"]');
 		const visible = (el: Element) => {
 			if (inBoot(el)) return false;
 			for (let e: Element | null = el; e; e = e.parentElement) {

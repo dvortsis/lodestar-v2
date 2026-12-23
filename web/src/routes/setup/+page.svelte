@@ -11,7 +11,7 @@
 	<AuthGate page="setup">
 		<div class="flex flex-col gap-4">
 			<!-- LEGAL-2: the crawler is held until setup completes. -->
-			<p class="text-body text-muted-text">{m.auth_setup_crawler_waits()}</p>
+			<p class="auth-intro text-body text-muted-text">{m.auth_setup_crawler_waits()}</p>
 			<SetupForm />
 		</div>
 	</AuthGate>
