@@ -90,6 +90,7 @@ fn doc(i: u64) -> TorrentDoc {
         flags: bits,
         size: 1 << (10 + i % 32),
         filter_size: None,
+        filter_files: None,
         files: 1 + i % 7,
         largest: 1 << (10 + i % 32),
         piece_len: 1 << 16,

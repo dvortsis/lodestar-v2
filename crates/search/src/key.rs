@@ -339,6 +339,22 @@ mod tests {
         assert_eq!(w.count(searcher.segment_reader(0)).unwrap(), 1);
     }
 
+    /// The term's own count includes deleted documents, so it isn't used
+    /// where a segment has one.
+    #[test]
+    fn an_older_index_never_counts_a_deleted_document() {
+        let docs = [(1, Some(A), None), (2, Some(A), None), (3, Some(B), None)];
+        let (index, f) = index(&docs, false);
+        let mut w: tantivy::IndexWriter = index.writer_with_num_threads(1, 15 << 20).unwrap();
+        w.delete_term(Term::from_field_u64(f.id, 1));
+        w.commit().unwrap();
+        let searcher = index.reader().unwrap().searcher();
+        assert_eq!(searcher.segment_reader(0).num_deleted_docs(), 1);
+        let q = KeyQuery::sig(&f, A);
+        assert!(q.downcast_ref::<KeyQuery>().unwrap().column.is_none());
+        assert_eq!(q.count(&searcher).unwrap(), 1);
+    }
+
     /// The ids a compiled query finds, sorted.
     fn found(index: &crate::SearchIndex, q: &crate::Compiled) -> Vec<u64> {
         let mut ids: Vec<u64> = index

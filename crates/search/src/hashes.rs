@@ -77,7 +77,12 @@ impl StoreHashes {
             path: path.to_path_buf(),
             idle: Mutex::default(),
         };
-        let first = s.connect()?;
+        // Nothing can stop this one, and a store that's busy for a moment
+        // mustn't fail the start: it waits as long as a look-up does.
+        let first = open_file(path, Access::ReadOnly, BUSY_LIMIT)?;
+        first
+            .busy_timeout(BUSY_STEP)
+            .map_err(lodestar_store::Error::from)?;
         s.put_back(first);
         Ok(s)
     }

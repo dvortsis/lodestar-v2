@@ -435,6 +435,33 @@ fn a_lease_never_mixes_two_answers() {
     assert_eq!(ids, BTreeSet::from([1, 3, 6, 9]));
 }
 
+/// The wide pass a stemmed word can add, in a lease and in a removal's
+/// count, reuses what the first pass's hashes resolved to.
+#[test]
+fn a_stemmed_second_pass_looks_nothing_up_again() {
+    let raws = [
+        raw("Lake.Runner.2008.mkv", 5),
+        raw("Hill.Runner.2009.mkv", 6),
+    ];
+    let mut w = World::new(&raws);
+    // Stems are of parsed titles.
+    lodestar_pipeline::enrich::enrich_stored(&mut w.store, 0, 100)
+        .unwrap()
+        .unwrap();
+    w.catch_up();
+    let cancel = CancelToken::new();
+    let sort = Sort::Discovered { desc: true };
+    let of = |i: usize| parse(&format!("runners hash:{}", hex(&hash_of(&raws[i])))).unwrap();
+    let lookups = || w.ids.lookups.swap(0, Ordering::Relaxed);
+    let lease = Lease::new(w.index.clone(), &of(0), NOW, sort, &cancel).unwrap();
+    assert!(lease.stemmed(), "found by the wide pass alone");
+    assert_eq!(lookups(), 1);
+    let budget = Duration::from_secs(60);
+    let totals = lodestar_search::recovery::totals_on(&lease, &[of(1)], &cancel, budget);
+    assert_eq!(totals.unwrap()[0].unwrap().value, 1);
+    assert_eq!(lookups(), 1);
+}
+
 /// A database another connection locks whole: the look-up stops with the
 /// search's own deadline, long before SQLite's, and works again after.
 #[test]

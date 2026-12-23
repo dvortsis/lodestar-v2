@@ -3807,21 +3807,21 @@ fn adult_as_any(node: &Node) -> Node {
     }
 }
 
-/// `node` with each clause on the torrent's size matching everything, or
-/// nothing where it's excluded (`not`): it matches wherever `node` does,
-/// whatever size each torrent is read at. `file:(size:…)` reads a file's
-/// size, and stays.
+/// `node` with each clause on the torrent's size or file count matching
+/// everything, or nothing where it's excluded (`not`): it matches wherever
+/// `node` does, whatever each torrent is read at. `file:(size:…)` reads a
+/// file's size, and stays.
 fn size_as_any(node: &Node, not: bool) -> Node {
     use lodestar_search::query::NumField;
     match node {
         Node::Range {
-            field: NumField::Size,
+            field: NumField::Size | NumField::Files,
             ..
         } if not => Node::Not {
             of: Box::new(Node::All),
         },
         Node::Range {
-            field: NumField::Size,
+            field: NumField::Size | NumField::Files,
             ..
         } => Node::All,
         Node::And { of } => Node::And {
@@ -4622,8 +4622,8 @@ impl FiltersApi {
     /// ([`for_index`]): a Neutralize entry takes words away, an Is adult
     /// rule or an always-adult source reads a torrent as adult whatever
     /// type it's stored with, and a rule reads swarm health as never
-    /// scraped. While an index without the filter's size serves (one from
-    /// before v10, during the rebuild), a clause on the size matches
+    /// scraped. While an index without the filter's size and file count
+    /// serves (one from before v10, during the rebuild), a clause on either matches
     /// everything ([`size_as_any`]), so more is put aside than the queries
     /// match; where that's too many, the index is searched with the
     /// queries as they are.

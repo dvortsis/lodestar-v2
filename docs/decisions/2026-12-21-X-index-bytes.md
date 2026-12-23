@@ -36,13 +36,14 @@ G-import-50M entry 2 measured the torrent index at 658.6 B a torrent at 46.76M t
 
 ## The filter's size and every content file
 - **The filter's size:** `filter_size`, a fast column. It's the sum of the sizes of the files that don't count as padding by the one shared rule (`lodestar_classify::payload::honoured_padding`). It's **written only where it differs from the stored `size`.** A partial file list keeps the stated size, and so does one the store refuses to read.
-  - **Only a filter rule's own search reads it** (`SearchIndex::query_rule`: `aside_for` and `requeue_marks` in `crates/api/src/filters.rs`): this value where there is one, else `size`. The size shown, sorting and a user's `size:` search read `size`, as before.
+  - **The filter's file count** is `filter_files`, in the same way (the runner, 2026-12-23): how many of the listed files don't count as padding, written only where that isn't the stored `file_count`. A partial list counts what it lists, as the filter does.
+  - **Only a filter rule's own search reads them** (`SearchIndex::query_rule`: `aside_for` in `crates/api/src/filters.rs`): this value where there is one, else `size` or `files`. What's shown, sorting and a user's own `size:` and `files:` read those, as before.
 - **Every content file is findable:** the file index, and the torrent index's size-bucket terms with it, cover every file that doesn't count as padding by the same rule.
 - **This changes architecture §8 (flagged to the owner by the runner):** BEP 47 hidden files were skipped in the file index and are now indexed, since they're content. So a `file:(…)` search and a hit's matched files can now name one. Plain words, `path:` and `ext:` already found them. §8's text is corrected in this PR.
 - **Smart coverage is unchanged:** in a pack of more than 1,000 content files, small documents, images and other files are still left to the torrent's paths.
 - **Both start once v10 is built;** v9 keeps answering meanwhile.
-  - **While an index without the file size serves, a rule on size puts aside more than it matches,** until the filter has judged them (`aside_for`; the runner, 2026-12-23). Where that's more than a change may put aside (`MAX_ASIDE`), it's searched by the size shown, and the re-judge of every stored torrent judges the rest.
-- **The index and the filter agree on the size:** `crates/api/tests/rule_aside.rs` tries exact sizes, negations and limits over whole and partial file lists and every kind of padding. What a rule puts aside is exactly what the filter then hides.
+  - **While an index without the two serves, a rule on the size or the file count puts aside more than it matches,** until the filter has judged them (`aside_for`; the runner, 2026-12-23). Where that's more than a change may put aside (`MAX_ASIDE`), it's searched by what's shown, and the re-judge of every stored torrent judges the rest.
+- **The index and the filter agree on both:** `crates/api/tests/rule_aside.rs` tries exact sizes and counts, negations and limits over whole and partial file lists and every kind of padding. What a rule puts aside is exactly what the filter then hides.
 
 ## The upgrade from v9
 - **The bump goes through the existing schema-version handling.** v10 is a new `v10-t2` folder, built in the background while v9 serves, then swapped in.
@@ -69,7 +70,7 @@ testerbox's 46.8M index held 5.7 GB in 4 segment files that no live segment used
 
 ## Info hashes, sizes and files: the tests
 - `crates/search/tests/hashes.rs`: what each form finds, one look-up per query, a hash stored later (search, alert, live count, promoted torrent), a failed look-up and the alert that then arrives once, the cache, a lease's pages, facets and removal counts, and a locked database.
-- `crates/search/tests/content_files.rs`: a rule's `size:` against a search's, findable files, and a property test that compares both with the store's own file lists, partial ones too.
+- `crates/search/tests/content_files.rs`: a rule's `size:` and `files:` against a search's, findable files, and a property test that compares both with the store's own file lists, partial ones too.
 - `crates/api/tests/rule_aside.rs::a_size_rule_puts_aside_by_the_content_files_sizes`.
 - `crates/api/tests/floor_invariant.rs` checks that the index lets a floored torrent go. It asked the index by hash, which now asks the store, so it keeps its own record of what the index took.
 
@@ -96,7 +97,7 @@ Live segments, B a torrent. v9 is main at c3f0c93d. Both were measured on the sa
 | Default | 1,000,000 | 508.4 | 428.6 | 763 | 763 |
 
 - **The lines are unchanged:** 560 B for the torrent index, 800 B for the file index. v9 was over the first on the open corpus; v10 is under it. The store plus the torrent index at 1M goes from 1,408.6 to 1,328.8 B, against 1,536.
-- **`filter_size` costs next to nothing.** No generated torrent has a value, so it's 0 above. In 500,000 bare documents the column took 0.06 B a torrent where 1% hold a value, and 0.58 B where 10% do. The file index is the same size, since these corpora have no hidden files.
+- **`filter_size` costs next to nothing.** No generated torrent has a value, so it's 0 above. In 500,000 bare documents the column took 0.06 B a torrent where 1% hold a value, and 0.58 B where 10% do. `filter_files` took 0.03 B where 1% hold a value, and up to 0.3 B where 10% do. The file index is the same size, since these corpora have no hidden files.
 - **`hash:` at 1M,** the browse cache emptied before each search, four rounds, on a machine doing other work:
 
 | Search | p50 | p95 |

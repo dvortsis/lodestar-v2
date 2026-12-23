@@ -520,6 +520,8 @@ fn a_size_rule_puts_aside_by_the_content_files_sizes() {
 /// read at another size than the one shown, a limit between the two.
 struct Sized {
     torrents: Vec<(i64, u64)>,
+    /// The file count a rule reads for each, in the same order.
+    counts: Vec<u64>,
     sizes: BTreeSet<u64>,
     limits: BTreeSet<u64>,
 }
@@ -532,6 +534,7 @@ fn store_sized(api: &FiltersApi, lone: i64) -> Sized {
     let mut torrents: Vec<(i64, u64)> = vec![(lone, 1 << 30)];
     let mut sizes = BTreeSet::from([1u64 << 30]);
     let mut limits = BTreeSet::new();
+    let mut counts = vec![1];
     for path in [".pad/7", "_____padding_file_7_", "more.mkv"] {
         for attr in ["", "p"] {
             for to_the_piece in [true, false] {
@@ -555,6 +558,8 @@ fn store_sized(api: &FiltersApi, lone: i64) -> Sized {
                         limits.insert(read.midpoint(shown));
                     }
                     torrents.push((id, read));
+                    // What's listed, whole or not.
+                    counts.push(if padding { 1 } else { 2 });
                     sizes.extend([read, shown, first as u64, (first + second) as u64]);
                 }
             }
@@ -563,6 +568,7 @@ fn store_sized(api: &FiltersApi, lone: i64) -> Sized {
     assert!(!limits.is_empty(), "some are read at another size");
     Sized {
         torrents,
+        counts,
         sizes,
         limits,
     }
@@ -579,7 +585,53 @@ fn a_size_rule_puts_aside_exactly_what_the_filter_hides() {
         torrents,
         sizes,
         limits,
+        ..
     } = store_sized(&api, ids[0]);
+    // Each query with the sizes it matches.
+    let mut rules: Vec<(String, std::ops::RangeInclusive<u64>, bool)> = Vec::new();
+    for n in sizes {
+        rules.push((format!("walk size:{n}B..{n}B"), n..=n, true));
+        rules.push((format!("walk -size:{n}B..{n}B"), n..=n, false));
+    }
+    for n in limits {
+        rules.push((format!("size:<{n}B"), 0..=n - 1, true));
+        rules.push((format!("size:>{n}B"), n + 1..=u64::MAX, true));
+        rules.push((format!("walk -size:<{n}B"), 0..=n - 1, false));
+        rules.push((format!("walk -size:>{n}B"), n + 1..=u64::MAX, false));
+    }
+    puts_aside_what_the_filter_hides(&mut api, &torrents, rules);
+}
+
+/// The same for the number of files.
+#[test]
+fn a_file_count_rule_puts_aside_exactly_what_the_filter_hides() {
+    let (mut api, ids, _dir) = setup(&["Lake Walk 2021"], false);
+    let sized = store_sized(&api, ids[0]);
+    let read: Vec<(i64, u64)> = (sized.torrents.iter().zip(sized.counts))
+        .map(|((id, _), n)| (*id, n))
+        .collect();
+    let store = api.store.lock().unwrap();
+    let shown = |id: i64| store.torrent(id).unwrap().unwrap().file_count;
+    assert!(read.iter().any(|&(id, n)| shown(id) != n), "some differ");
+    drop(store);
+    let rules = vec![
+        ("walk files:1".to_owned(), 1..=1, true),
+        ("walk files:2".to_owned(), 2..=2, true),
+        ("walk -files:2".to_owned(), 2..=2, false),
+        ("files:>1".to_owned(), 2..=u64::MAX, true),
+        ("walk -files:<2".to_owned(), 0..=1, false),
+    ];
+    puts_aside_what_the_filter_hides(&mut api, &read, rules);
+}
+
+/// Adds each rule in turn, with what the torrents it matches are read at
+/// (or, `false`, those it doesn't): it puts aside exactly the torrents the
+/// filter then hides, judging every one.
+fn puts_aside_what_the_filter_hides(
+    api: &mut FiltersApi,
+    torrents: &[(i64, u64)],
+    rules: Vec<(String, std::ops::RangeInclusive<u64>, bool)>,
+) {
     let all: Vec<i64> = torrents.iter().map(|(id, _)| *id).collect();
     let judge_every = |api: &FiltersApi| {
         judge_waiting(api);
@@ -596,18 +648,6 @@ fn a_size_rule_puts_aside_exactly_what_the_filter_hides() {
         }
         judge_waiting(api);
     };
-    // Each query with the sizes it matches.
-    let mut rules: Vec<(String, std::ops::RangeInclusive<u64>, bool)> = Vec::new();
-    for n in sizes {
-        rules.push((format!("walk size:{n}B..{n}B"), n..=n, true));
-        rules.push((format!("walk -size:{n}B..{n}B"), n..=n, false));
-    }
-    for n in limits {
-        rules.push((format!("size:<{n}B"), 0..=n - 1, true));
-        rules.push((format!("size:>{n}B"), n + 1..=u64::MAX, true));
-        rules.push((format!("walk -size:<{n}B"), 0..=n - 1, false));
-        rules.push((format!("walk -size:>{n}B"), n + 1..=u64::MAX, false));
-    }
     for (query, range, inside) in rules {
         let want: Vec<i64> = torrents
             .iter()
@@ -616,7 +656,7 @@ fn a_size_rule_puts_aside_exactly_what_the_filter_hides() {
             .collect();
         // Indexed as stored now, so the change reads the index for
         // every torrent and none from the store.
-        index(&mut api, None);
+        index(api, None);
         {
             let index = api.index.as_ref().unwrap().index();
             let store = api.store.lock().unwrap();
@@ -624,20 +664,16 @@ fn a_size_rule_puts_aside_exactly_what_the_filter_hides() {
             let seq = index.reindex_watermark().unwrap();
             assert!(store.reindex_after(seq, 1).unwrap().is_empty());
         }
-        add_rule(&api, &query, "hide", None);
-        let aside: Vec<i64> = all
-            .iter()
-            .copied()
-            .filter(|&id| !served(&api, id))
-            .collect();
+        add_rule(api, &query, "hide", None);
+        let aside: Vec<i64> = all.iter().copied().filter(|&id| !served(api, id)).collect();
         assert_eq!(aside, want, "put aside for {query}");
-        judge_every(&api);
-        let hides: Vec<i64> = all.iter().copied().filter(|&id| hidden(&api, id)).collect();
+        judge_every(api);
+        let hides: Vec<i64> = all.iter().copied().filter(|&id| hidden(api, id)).collect();
         assert_eq!(hides, want, "hidden by {query}");
         let id = api.store.lock().unwrap().rule_set().unwrap().rules[0].id;
-        apply(&api, Change::RemoveRule { id });
-        judge_every(&api);
-        assert!(all.iter().all(|&id| !hidden(&api, id)));
+        apply(api, Change::RemoveRule { id });
+        judge_every(api);
+        assert!(all.iter().all(|&id| !hidden(api, id)));
     }
 }
 
@@ -659,7 +695,7 @@ fn index_older(api: &mut FiltersApi, dir: &std::path::Path) {
     api.index = Some(handle);
 }
 
-/// While an index without the filter's size serves, a rule on the size
+/// While an index without the filter's size and file count serves, a rule on either
 /// puts aside at least what the filter hides, however the clause is
 /// nested, and nothing the rest of the rule leaves out.
 #[test]
@@ -723,7 +759,22 @@ fn an_older_index_puts_aside_every_torrent_a_size_rule_may_match() {
             assert!(!aside.contains(&garden), "{query}: not a walk");
         }
     }
-    // A rule that doesn't read the size is searched for as it is.
+    // And one on the number of files.
+    for (query, matches) in [
+        ("walk files:1", [true, false]),
+        ("walk files:2", [false, true]),
+        ("walk -files:1", [false, true]),
+        ("walk -(files:2 | tour)", [true, false]),
+    ] {
+        let aside = aside(query);
+        for ((id, _), n) in sized.torrents.iter().zip(&sized.counts) {
+            if matches[usize::from(*n == 2)] {
+                assert!(aside.contains(id), "{query} at {n}");
+            }
+        }
+        assert!(!aside.contains(&garden), "{query}: not a walk");
+    }
+    // A rule that reads neither is searched for as it is.
     assert_eq!(aside("tour"), [garden]);
 }
 

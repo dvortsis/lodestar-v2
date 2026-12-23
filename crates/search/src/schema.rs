@@ -42,8 +42,8 @@
 //! so a collision of the narrow terms can't make a false match; MinHash
 //! band terms are candidates the caller confirms on the stored sizes.
 //! `hash` is gone: the store resolves info hashes ([`crate::hashes`]).
-//! `filter_size` is the filter's size where it differs from `size`, and
-//! the file index holds every file that doesn't count as padding
+//! `filter_size` and `filter_files` are the filter's size and file count
+//! where they differ from `size` and `files`, and the file index holds every file that doesn't count as padding
 //! ([`crate::files`]).
 //!
 //! Only `name` is stored; everything shown comes from SQLite.
@@ -145,6 +145,10 @@ pub struct Fields {
     /// [`SearchIndex::query_rule`]: crate::SearchIndex::query_rule
     pub filter_size: Field,
     pub files: Field,
+    /// v10. The filter's file count, where it isn't `files`: how many of
+    /// the listed files don't count as padding, a partial list's included.
+    /// As [`filter_size`](Self::filter_size) otherwise.
+    pub filter_files: Field,
     pub largest: Field,
     pub piece_len: Field,
     pub discovered: Field,
@@ -267,8 +271,8 @@ pub const V9_FIELDS: [&str; 1] = ["payload_sig_flags"];
 /// The fields v10 added to the torrent index. Not tracked on their own,
 /// nor reported missing on an older index: `payload_sig_key` is written
 /// with `payload_sig`, whose population stands for both, and a document
-/// without `filter_size` reads `size`.
-pub const V10_FIELDS: [&str; 2] = ["payload_sig_key", "filter_size"];
+/// without `filter_size` or `filter_files` reads `size` or `files`.
+pub const V10_FIELDS: [&str; 3] = ["payload_sig_key", "filter_size", "filter_files"];
 
 /// The fast-field name of a category share.
 pub fn share_field(bytes: bool, cat: Category) -> String {
@@ -323,6 +327,7 @@ pub fn build() -> (Schema, Fields) {
         size: b.add_u64_field("size", num()),
         filter_size: b.add_u64_field("filter_size", num()),
         files: b.add_u64_field("files", num()),
+        filter_files: b.add_u64_field("filter_files", num()),
         largest: b.add_u64_field("largest", num()),
         piece_len: b.add_u64_field("piece_len", num()),
         discovered: b.add_i64_field("discovered", num()),

@@ -77,8 +77,9 @@ pub(crate) struct Cx<'a> {
     /// What the query's info hashes resolved to ([`crate::hashes`]);
     /// empty on an index with `hash` terms of its own.
     pub hashes: &'a hashes::Resolved,
-    /// Whether `size:` reads the filter's size where a document has one
-    /// ([`Fields::filter_size`]): a filter rule's search.
+    /// Whether `size:` and `files:` read the filter's own where a document
+    /// has one ([`Fields::filter_size`], [`Fields::filter_files`]): a
+    /// filter rule's search.
     pub rule_sizes: bool,
     /// Whether `name_trigram` is complete in the snapshot searched, so a
     /// `/…/` clause may prefilter on it (RX-1); otherwise it verifies
@@ -956,6 +957,16 @@ fn fast_range(node: &Node, cx: &Cx<'_>, now: i64) -> Option<FastRange> {
             lo: lo.unwrap_or(0),
             hi: hi.unwrap_or(u64::MAX),
         },
+        // And its own file count.
+        Node::Range {
+            field: NumField::Files,
+            lo,
+            hi,
+        } if cx.rule_sizes => FastRange::First {
+            fields: ["filter_files", "files"],
+            lo: lo.unwrap_or(0),
+            hi: hi.unwrap_or(u64::MAX),
+        },
         Node::Range { field, lo, hi } if field.is_fast() => FastRange::U64 {
             field: fast_name(*field).to_owned(),
             lo: lo.unwrap_or(0),
@@ -1355,7 +1366,7 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
         }
         n if always_lifted(n) => checked(n, f, now),
         n @ Node::Range {
-            field: NumField::Size,
+            field: NumField::Size | NumField::Files,
             ..
         } if f.rule_sizes => checked(n, f, now),
         Node::Range { field, lo, hi } => {

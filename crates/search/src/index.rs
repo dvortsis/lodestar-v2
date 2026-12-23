@@ -359,6 +359,7 @@ fn resolve_fields(f: &Fields, r: &Resolver<'_>) -> Fields {
         size: m(f.size),
         filter_size: m(f.filter_size),
         files: m(f.files),
+        filter_files: m(f.filter_files),
         largest: m(f.largest),
         piece_len: m(f.piece_len),
         discovered: m(f.discovered),
@@ -622,7 +623,8 @@ pub(crate) struct How<'a> {
     pub regex: Option<&'a crate::regex_verify::Shared>,
     /// What an earlier compile's info hashes resolved to.
     pub hashes: Option<&'a Resolved>,
-    /// `size:` reads the filter's size ([`Fields::filter_size`]).
+    /// `size:` and `files:` read the filter's own ([`Fields::filter_size`],
+    /// [`Fields::filter_files`]).
     pub rule_sizes: bool,
 }
 
@@ -1611,7 +1613,7 @@ impl SearchIndex {
     /// torrent's size as the filter does. An index without the column
     /// (before v10) reads the size shown.
     pub fn reads_rule_sizes(&self) -> bool {
-        self.fields.filter_size != compile::ABSENT
+        self.fields.filter_size != compile::ABSENT && self.fields.filter_files != compile::ABSENT
     }
 
     /// [`SearchIndex::query_cancelled`] for a filter rule's query, at UTC:

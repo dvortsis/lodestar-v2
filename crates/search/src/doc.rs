@@ -83,6 +83,9 @@ pub struct TorrentDoc {
     pub size: u64,
     /// The filter's size, where it isn't `size` ([`Fields::filter_size`]).
     pub filter_size: Option<u64>,
+    /// The filter's file count, where it isn't `files`
+    /// ([`Fields::filter_files`]).
+    pub filter_files: Option<u64>,
     pub files: u64,
     pub largest: u64,
     pub piece_len: u64,
@@ -460,6 +463,8 @@ impl TorrentDoc {
         let filter_size = whole
             .then(|| sizes.iter().fold(0u64, |n, s| n.saturating_add(*s)))
             .filter(|n| *n != row.size);
+        // The filter counts what's listed, whole or not.
+        let filter_files = Some(sizes.len() as u64).filter(|n| *n != row.file_count);
         let payload_sig = lodestar_classify::payload::payload_sig_of_sizes(sizes);
         TorrentDoc {
             id: row.id as u64,
@@ -470,6 +475,7 @@ impl TorrentDoc {
             size: row.size,
             filter_size,
             files: row.file_count,
+            filter_files,
             largest,
             piece_len: row.piece_len,
             discovered_at: row.discovered_at,
@@ -578,6 +584,9 @@ impl TorrentDoc {
             d.add_u64(f.filter_size, size);
         }
         d.add_u64(f.files, self.files);
+        if let Some(files) = self.filter_files {
+            d.add_u64(f.filter_files, files);
+        }
         d.add_u64(f.largest, self.largest);
         d.add_u64(f.piece_len, self.piece_len);
         d.add_i64(f.discovered, self.discovered_at);

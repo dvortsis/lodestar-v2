@@ -101,6 +101,13 @@ fn filter_size(store: &mut Store, id: i64) -> u64 {
     files.iter().filter(|f| !f.padding).map(|f| f.size).sum()
 }
 
+/// The file count the filter reads: the files it's given, whole list or
+/// not.
+fn filter_files(store: &mut Store, id: i64) -> u64 {
+    let (_, files) = infos(store, id);
+    files.iter().filter(|f| !f.padding).count() as u64
+}
+
 fn found(index: &SearchIndex, q: &str, rule: bool) -> Vec<i64> {
     let node = parse(q).unwrap();
     let cancel = CancelToken::new();
@@ -149,7 +156,6 @@ fn a_rules_size_is_the_content_and_a_searchs_is_the_one_shown() {
         ("size:>5000 size:<6000", vec![2, 4], vec![4]),
     ];
     for (q, rule, search) in shapes {
-        // Twice each way, so one never answers from the other's cache.
         for _ in 0..2 {
             assert_eq!(found(&index, q, true), rule, "rule {q}");
             assert_eq!(found(&index, q, false), search, "search {q}");
@@ -159,9 +165,56 @@ fn a_rules_size_is_the_content_and_a_searchs_is_the_one_shown() {
     let by_size = index.search_page(&all, Sort::Size { desc: true }, 10, 0);
     let order: Vec<u64> = by_size.unwrap().hits.iter().map(|h| h.id).collect();
     assert_eq!(order[..2], [3, 4], "by the size shown");
-    // `largest:` and `files:` are the same either way.
-    for q in ["largest:>=5000", "files:2"] {
-        assert_eq!(found(&index, q, true), found(&index, q, false), "{q}");
+    // `largest:` is the same either way.
+    let largest = "largest:>=5000";
+    let either = [true, false].map(|rule| found(&index, largest, rule));
+    assert_eq!(either[0], either[1]);
+}
+
+/// So does its `files:`, a partial list's included.
+#[test]
+fn a_rules_file_count_is_the_content_and_a_searchs_is_the_one_shown() {
+    let (_, index) = world(&padded());
+    let shapes = [
+        ("files:2", vec![2, 3, 4], vec![4]),
+        ("torrent files:2", vec![2, 3, 4], vec![4]),
+        ("torrent -files:2", vec![1], vec![1, 2, 3]),
+        ("files:1 | files:9", vec![1], vec![1, 2, 3]),
+        ("files:>1 files:<3 size:5100", vec![2, 4], vec![4]),
+    ];
+    for (q, rule, search) in shapes {
+        assert_eq!(found(&index, q, true), rule, "rule {q}");
+        assert_eq!(found(&index, q, false), search, "search {q}");
+    }
+}
+
+/// A sorted page is kept per segment by the query's key: a rule's search
+/// and a search of the same text never answer from each other's.
+#[test]
+fn a_rules_search_and_a_search_never_share_a_cached_page() {
+    let (_, index) = world(&padded());
+    let page = |q: &str, rule: bool| {
+        let node = parse(q).unwrap();
+        let cancel = CancelToken::new();
+        let compiled = if rule {
+            index.query_rule(&node, NOW, &cancel).unwrap()
+        } else {
+            index.query_cancelled(&node, NOW, 0, &cancel).unwrap()
+        };
+        let sort = Sort::Size { desc: true };
+        let hits = index.search_page(&compiled, sort, 10, 0).unwrap().hits;
+        let mut ids: Vec<u64> = hits.iter().map(|h| h.id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    for (q, rule, search) in [
+        ("size:5100", vec![2, 4], vec![4]),
+        ("files:2", vec![2, 3, 4], vec![4]),
+    ] {
+        for _ in 0..2 {
+            assert_eq!(page(q, true), rule, "rule {q}");
+            assert_eq!(page(q, false), search, "search {q}");
+        }
     }
 }
 
@@ -172,10 +225,14 @@ fn a_refused_file_list_keeps_the_stated_size() {
     let (mut store, _) = world(&padded());
     let row = store.torrent(2).unwrap().unwrap();
     let mut tree = store.files(2).unwrap().unwrap();
-    let size = |tree: &lodestar_store::FileTree| TorrentDoc::new(&row, tree).filter_size;
-    assert_eq!(size(&tree), Some(5100));
+    let read = |tree: &lodestar_store::FileTree| {
+        let doc = TorrentDoc::new(&row, tree);
+        (doc.filter_size, doc.filter_files)
+    };
+    assert_eq!(read(&tree), (Some(5100), Some(2)));
     tree.files.clear();
-    assert_eq!(size(&tree), None);
+    // The filter counts none, as it does for such a torrent.
+    assert_eq!(read(&tree), (None, Some(0)));
 }
 
 /// Every content file, a hidden one included, is found by a `file:(…)`
@@ -248,6 +305,11 @@ proptest! {
             .map(|&id| store.torrent(id).unwrap().unwrap().size)
             .collect();
         let filter: Vec<u64> = ids.iter().map(|&id| filter_size(&mut store, id)).collect();
+        let counted: Vec<u64> = ids.iter().map(|&id| filter_files(&mut store, id)).collect();
+        let listed: Vec<u64> = ids
+            .iter()
+            .map(|&id| store.torrent(id).unwrap().unwrap().file_count)
+            .collect();
         let content: Vec<Vec<u64>> = ids
             .iter()
             .map(|&id| {
@@ -265,6 +327,11 @@ proptest! {
             prop_assert_eq!(found(&index, &q, false), with(&shown, n), "search {}", &q);
             let any = format!("nothing | {q}");
             prop_assert_eq!(found(&index, &any, true), with(&filter, n), "rule {}", &any);
+        }
+        for &n in listed.iter().chain(&counted) {
+            let q = format!("files:{n}");
+            prop_assert_eq!(found(&index, &q, true), with(&counted, n), "rule {}", &q);
+            prop_assert_eq!(found(&index, &q, false), with(&listed, n), "search {}", &q);
         }
         prop_assert_eq!(index.num_files(), content.iter().map(Vec::len).sum::<usize>() as u64);
         for &n in content.iter().flatten() {
