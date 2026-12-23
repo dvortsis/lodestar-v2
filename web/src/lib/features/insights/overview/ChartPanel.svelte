@@ -5,6 +5,7 @@
 	import type { Snippet } from 'svelte';
 	import DataTableAlternative from '$lib/charts/DataTableAlternative.svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
+	import { ticketed } from '$lib/api/download';
 	import { m } from '$lib/paraglide/messages.js';
 	import { resolve } from '$app/paths';
 	import type { Route } from './href';
@@ -65,6 +66,7 @@
 					class="ins-link target"
 					href={resolve(csvHref(csv, query) as Route)}
 					download
+					onclick={ticketed}
 					data-testid="{testid}-csv">{m.insights_overview_csv()}</a
 				>
 			{/if}

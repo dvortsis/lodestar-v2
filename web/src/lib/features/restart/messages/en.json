@@ -14,7 +14,7 @@
 	"restart_confirm_title": "Restart Lodestar?",
 	"restart_confirm_body": "Crawling pauses for about {seconds} seconds while Lodestar restarts.",
 	"restart_confirm_address": "Lodestar will be at",
-	"restart_confirm_address_help": "You'll be taken there after the restart and asked to confirm it. If you don't, the old address comes back after 5 minutes.",
+	"restart_confirm_address_help": "You'll be taken there after the restart. Sign in there, then confirm the address, all within 5 minutes. If you don't, the old address comes back.",
 	"restart_keep_title": "Keep this address?",
 	"restart_keep_body": "Lodestar is now at {url}. If you don't confirm, it goes back to the old address.",
 	"restart_keep_countdown": "Going back in {time}",

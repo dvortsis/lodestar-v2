@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::Digest as _;
 
 mod ports;
+mod session;
 use ports::test_port;
 
 const IMAGE: &str = "0.5.0";
@@ -1367,12 +1368,7 @@ fn updates_status(env: &Env) -> Value {
         ),
     );
     assert!(setup.starts_with("HTTP/1.0 200"), "{setup}");
-    let cookie = setup
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .unwrap()
-        .to_string();
+    let cookie = session::of(&setup);
     let updates = send(
         &format!("GET /api/v1/updates HTTP/1.0\r\nCookie: {cookie}"),
         "",

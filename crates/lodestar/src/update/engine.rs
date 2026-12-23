@@ -229,6 +229,8 @@ struct Verified {
     checked: Result<Checked, lodestar_update::Error>,
     /// `trust.json` doesn't verify.
     damaged: bool,
+    /// The next trust state couldn't be saved.
+    unsaved: bool,
     /// The trust state revokes the running overlay's signer.
     revoked: bool,
     /// The store is at a schema the image opens ([`super::overlay::store_fits`]).
@@ -376,6 +378,8 @@ struct Inner {
     /// The keys checks verify with (the embedded ones, or tests').
     keys: Box<dyn Fn() -> Result<lodestar_update::Embedded, lodestar_update::Error> + Send + Sync>,
     overlays: Overlays,
+    /// The trust state until it's saved: nothing installs before that.
+    unsaved: Arc<trust_file::Unsaved>,
     /// The service's stop, once `spawn` has it: an install under way
     /// looks at it just before the switch (X-upd-stop-races).
     stop: Mutex<Option<watch::Receiver<bool>>>,
@@ -494,6 +498,7 @@ impl Engine {
                 rollback_kept: Default::default(),
                 keys,
                 overlays,
+                unsaved: Default::default(),
                 stop: Mutex::new(None),
             }),
         }
@@ -845,6 +850,7 @@ impl Engine {
             damaged,
             revoked,
             store_fits,
+            ..
         } = self.verify(&bin, channel, body.clone(), true).await?;
         let mut f = lock(&self.inner.found);
         f.trust_damaged = damaged;
@@ -882,8 +888,15 @@ impl Engine {
         let embedded = super::floor_for_build(&self.inner.ctx.build_channel, embedded, channel);
         let now = (self.inner.clock)();
         let (bin, installed) = (bin.clone(), self.inner.overlays.clone());
+        let kept = self.inner.unsaved.clone();
         tokio::task::spawn_blocking(move || {
             let (_, loaded) = load_trust(&bin, &embedded, now, &*installed);
+            let loaded = kept.raise(loaded);
+            if kept.any() {
+                let _ = kept
+                    .save(bin.dir(), &loaded, loaded.state())
+                    .map_err(|e| unsaved(trust_file::FILE, e));
+            }
             (loaded.had_manifest(channel), loaded.damaged())
         })
         .await
@@ -891,15 +904,16 @@ impl Engine {
     }
 
     /// Verifies `body` against `trust.json` as it is now, raised to the
-    /// floor; `save` writes the next trust state (forward-only). Also the
-    /// damaged flag, and whether that trust state revokes the running
+    /// floor, and saves the next trust state (forward-only). Also the
+    /// damaged flag, whether the save failed and, for a check (not an
+    /// install's re-check), whether that trust state revokes the running
     /// overlay's signer.
     async fn verify(
         &self,
         bin: &Bin,
         channel: lodestar_update::Channel,
         body: Arc<Vec<u8>>,
-        save: bool,
+        for_check: bool,
     ) -> Result<Verified, &'static str> {
         let embedded = (self.inner.keys)().map_err(lodestar_update::Error::code)?;
         let embedded = super::floor_for_build(&self.inner.ctx.build_channel, embedded, channel);
@@ -909,8 +923,10 @@ impl Engine {
         let running = (ctx.running != ctx.image).then(|| ctx.running.clone());
         let (db, image_schema) = (ctx.db.clone(), ctx.image_schema);
         let installed = self.inner.overlays.clone();
+        let kept = self.inner.unsaved.clone();
         tokio::task::spawn_blocking(move || {
             let (verified, loaded) = load_trust(&bin, &embedded, now, &*installed);
+            let loaded = kept.raise(loaded);
             let damaged = loaded.damaged();
             let checked = lodestar_update::check(
                 &body,
@@ -919,13 +935,16 @@ impl Engine {
                 &embedded,
                 loaded.state(),
             );
-            if save && let Ok(c) = &checked {
-                let _ = trust_file::save(bin.dir(), &loaded, c.next.clone());
-            }
+            // With no list accepted, the floor itself is saved.
+            let next = checked.as_ref().map_or(loaded.state(), |c| &c.next);
+            let unsaved = kept
+                .save(bin.dir(), &loaded, next)
+                .map_err(|e| unsaved(trust_file::FILE, e))
+                .is_err();
             // For the check (not an install's re-check): the supervisor's
             // own test on the saved trust state, and the store's schema,
             // read only for an overlay (the image opens its own store).
-            let (revoked, store_fits) = if save {
+            let (revoked, store_fits) = if for_check {
                 (
                     running_revoked(&bin, &verified, running.as_ref(), &embedded),
                     running.is_some() && super::overlay::store_fits(&db, image_schema),
@@ -936,6 +955,7 @@ impl Engine {
             Verified {
                 checked,
                 damaged,
+                unsaved,
                 revoked,
                 store_fits,
             }
@@ -1007,6 +1027,9 @@ impl Engine {
         }
         if trust_damaged {
             return Err(Reason::TrustDamaged);
+        }
+        if self.inner.unsaved.any() {
+            return Err(Reason::TrustNotSaved);
         }
         let keys = (self.inner.keys)().ok();
         let role = settings.channel.update().role();
@@ -1551,10 +1574,17 @@ impl Engine {
             .ok_or("not_checked")?;
         let channel = self.inner.settings.borrow().channel.update();
         let Verified {
-            checked, damaged, ..
+            checked,
+            damaged,
+            unsaved,
+            ..
         } = self.verify(bin, channel, envelope, false).await?;
         if damaged {
+            lock(&self.inner.found).trust_damaged = true;
             return Err(Notice::TrustDamaged.code());
+        }
+        if unsaved {
+            return Err(Reason::TrustNotSaved.code());
         }
         let checked = checked.map_err(lodestar_update::Error::code)?;
         if !current(&checked, (self.inner.clock)()) {
@@ -1822,16 +1852,21 @@ fn load_trust(
     // only from an overlay verified against the embedded keys
     // (signature, binary hash and size), so a planted directory
     // can't raise a mark and freeze updates.
-    // An overlay whose signer was revoked since, or whose manifest
-    // is dated more than a day ahead, gives no mark either.
+    // Every overlay gives its statements; a mark that doesn't count is
+    // passed as 0.
     // (`trust_file::load` also drops the mark of a signer the
     // trust state revokes.)
     let ahead = (now.max(0) as u64).saturating_add(lodestar_update::MAX_AHEAD);
     let verified = installed(bin);
     let marks: Vec<_> = verified
         .iter()
-        .filter(|o| !o.revoked_later && o.mark.timestamp <= ahead)
-        .map(|o| o.mark.clone())
+        .map(|o| {
+            let mut mark = o.mark.clone();
+            if o.revoked_later || mark.timestamp > ahead {
+                mark.timestamp = 0;
+            }
+            mark
+        })
         .collect();
     let loaded = trust_file::load(bin.dir(), embedded, &marks);
     (verified, loaded)
@@ -3014,6 +3049,146 @@ mod tests {
         assert_eq!(s.releases.len(), 1, "the check still shows what's out");
     }
 
+    /// Every installed overlay that verifies gives its statements, whether or
+    /// not its mark is taken.
+    #[test]
+    fn every_verified_overlay_gives_its_statements() {
+        use lodestar_update::testing::{TestKey, statement};
+        let e = env(Mode::Notify);
+        let role = lodestar_update::Role::Release;
+        let next = TestKey::new(5);
+        let rot = statement(&e.trust.recovery, 1, role, &next.public(), 1);
+        let bin = Bin::open(&e.data).unwrap();
+        let later = NOW + 2 * lodestar_update::DAY as i64;
+        for (signer, dated, mark) in [
+            (&next, NOW - 1_000, NOW - 1_000),
+            (&next, later, 1),
+            (&e.trust.release, NOW - 1_000, 1),
+        ] {
+            install_overlay_at(&e, "0.5.3", signer, std::slice::from_ref(&rot), dated);
+            let trust = e.trust.clone();
+            let installed = move |bin: &Bin| test_overlays(bin, &trust);
+            let (verified, loaded) = load_trust(&bin, &e.trust.embedded(vec![]), NOW, &installed);
+            assert_eq!(verified.len(), 1);
+            assert_eq!(loaded.state().seq, 1);
+            assert!(loaded.state().revokes(&e.trust.release.public()));
+            // Else the statement's own time.
+            assert_eq!(loaded.state().marks(Channel::Stable).hwm_ts, mark as u64);
+        }
+    }
+
+    /// An unsaved trust state is kept until it's saved: each check until
+    /// then judges by it, whatever the file on disk says, and one that finds
+    /// no list saves it too.
+    #[tokio::test]
+    async fn an_unsaved_trust_state_is_kept_until_its_saved() {
+        use lodestar_update::testing::{TestKey, statement};
+        for (start, no_list) in [
+            ("none", false),
+            ("none", true),
+            ("older", false),
+            ("older", true),
+            ("damaged", false),
+            ("damaged", true),
+        ] {
+            let damaged = start == "damaged";
+            let e = env(Mode::Notify);
+            let next = TestKey::new(5);
+            let role = lodestar_update::Role::Release;
+            let rot = statement(&e.trust.recovery, 1, role, &next.public(), 1);
+            let path = e.bin().join(trust_file::FILE);
+            let tmp = e.bin().join(".trust.json.tmp");
+            let bin = Bin::open(&e.data).unwrap();
+            if start == "older" {
+                stored_mark(&bin, NOW as u64 - 7_200);
+            }
+            if damaged {
+                std::fs::write(&path, b"{ damaged").unwrap();
+            } else {
+                std::fs::create_dir(&tmp).unwrap();
+            }
+            let reason = || e.engine.status().capability.reason;
+            let blocked = Some(if damaged {
+                "trust_damaged"
+            } else {
+                "trust_not_saved"
+            });
+            e.serve_with(NOW - 100, "0.6.0", Some(&next), |m| {
+                m["statements"] = serde_json::to_value([rot.clone()]).unwrap();
+            });
+            e.engine.run_check().await.unwrap();
+            assert_eq!(reason().as_deref(), blocked);
+            let last = if no_list {
+                e.fake.serve(STABLE, 404, None, b"");
+                Err("http_status")
+            } else {
+                e.serve(NOW - 90, "0.6.1", Some(&TestKey::new(9)));
+                Err("unknown_key")
+            };
+            assert_eq!(e.engine.run_check().await, last, "{start}");
+            assert_eq!(reason().as_deref(), blocked, "{start}");
+            assert!(e.engine.inner.unsaved.any());
+            // It can be saved again.
+            if damaged {
+                std::fs::remove_file(&path).unwrap();
+            } else {
+                std::fs::remove_dir(&tmp).unwrap();
+            }
+            assert_eq!(e.engine.run_check().await, last);
+            assert_eq!(reason(), None);
+            assert!(!e.engine.inner.unsaved.any());
+            let saved = trust_file::load(&e.bin(), &e.trust.embedded(vec![]), &[]);
+            assert_eq!(saved.state().seq, 1);
+            assert_eq!(
+                saved.state().marks(Channel::Stable).hwm_ts,
+                NOW as u64 - 100
+            );
+        }
+    }
+
+    /// While the trust state can't be saved, the check shows what's out and
+    /// nothing installs, by hand or automatically; a check that saves it
+    /// ends that. An install's own re-check saves it too.
+    #[tokio::test]
+    async fn an_unsaved_trust_state_installs_nothing_until_a_check_saves_it() {
+        for mode in [Mode::Notify, Mode::Auto] {
+            let e = env(mode);
+            let path = e.bin().join(trust_file::FILE);
+            // A folder in the temporary file's place: no write succeeds.
+            let tmp = e.bin().join(".trust.json.tmp");
+            std::fs::create_dir_all(&tmp).unwrap();
+            e.serve(NOW - 100, "0.6.0", None);
+            e.engine.run_check().await.unwrap();
+            let s = e.engine.status();
+            assert_eq!(s.releases.len(), 1);
+            assert_eq!(s.capability.reason.as_deref(), Some("trust_not_saved"));
+            assert_eq!(
+                e.engine
+                    .install_request("0.6.0", InstallWhen::Now, false)
+                    .await,
+                Err(UpdatesError::InstallUnavailable("trust_not_saved"))
+            );
+            assert!(e.downloads.asked.lock().unwrap().is_empty());
+            assert_eq!(e.engine.next_install(), None);
+            assert!(!path.exists());
+            std::fs::remove_dir(&tmp).unwrap();
+            e.engine.run_check().await.unwrap();
+            assert!(e.engine.status().capability.can_install);
+            assert_eq!(e.engine.next_install().is_some(), mode == Mode::Auto);
+            assert!(path.exists());
+            // Between the check and the install.
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&tmp).unwrap();
+            let bin = Bin::open(&e.data).unwrap();
+            let six = Version::new(0, 6, 0);
+            let again = e.engine.reverify(&bin, &six).await;
+            assert_eq!(again.unwrap_err(), "trust_not_saved");
+            std::fs::remove_dir(&tmp).unwrap();
+            assert!(e.engine.reverify(&bin, &six).await.is_ok());
+            assert!(path.exists());
+        }
+    }
+
     /// Damaged trust data refuses Install now and starts no download.
     #[tokio::test]
     async fn a_damaged_trust_file_refuses_install_now() {
@@ -3191,6 +3366,8 @@ mod tests {
             None
         });
         install_fails_with(&e, "trust_damaged").await;
+        let reason = e.engine.status().capability.reason;
+        assert_eq!(reason.as_deref(), Some("trust_damaged"));
     }
 
     /// No room for the binary, the release's index rebuild and the margin.
@@ -3489,10 +3666,21 @@ mod tests {
         key: &lodestar_update::testing::TestKey,
         statements: &[lodestar_update::SignedStatement],
     ) {
+        install_overlay_at(e, version, key, statements, NOW - 1_000);
+    }
+
+    /// [`install_overlay`], its list dated `ts`.
+    fn install_overlay_at(
+        e: &Env,
+        version: &str,
+        key: &lodestar_update::testing::TestKey,
+        statements: &[lodestar_update::SignedStatement],
+        ts: i64,
+    ) {
         let bin = Bin::open(&e.data).unwrap();
         let dir = bin.overlay(&Version::parse(version).unwrap());
         std::fs::create_dir_all(&dir).unwrap();
-        let mut m = manifest(Channel::Stable, (NOW - 1_000) as u64, version, BINARY);
+        let mut m = manifest(Channel::Stable, ts as u64, version, BINARY);
         m["statements"] = serde_json::to_value(statements).unwrap();
         let body = bytes(&m);
         let signed = key.signed(&body);
