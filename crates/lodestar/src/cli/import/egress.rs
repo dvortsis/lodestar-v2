@@ -97,7 +97,7 @@ const SAY_WAITING_AFTER: Duration = Duration::from_secs(2);
 
 /// What a wait for standard input says.
 const LOGIN_STDIN_WAITING: &str = "Waiting for the login on standard input. If you didn't pipe \
-     it in, press Ctrl-C: a password typed here would show on your screen.";
+     it in, press Ctrl-C, or Ctrl-D in Docker: a password typed here would show on your screen.";
 
 /// What standard input that's a terminal says.
 pub(super) const LOGIN_STDIN_TERMINAL: &str = "standard input is a terminal, where the \

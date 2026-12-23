@@ -15,6 +15,8 @@ use ports::test_port;
 
 const USER: &str = "canary-piped-user-7c1b";
 const PASS: &str = "canary-piped-pass-2e9d";
+/// How the word about waiting for a login starts.
+const WAITING: &str = "Waiting for the login on standard input";
 
 fn data() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -88,7 +90,9 @@ fn a_piped_login_is_saved_with_or_without_a_last_line_end() {
             &SET,
             pipe(&format!("{USER}\n{PASS}{end}")).into(),
         );
-        assert!(o.status.success(), "{end:?}: {}", text(&o));
+        let said = text(&o);
+        assert!(o.status.success(), "{end:?}: {said}");
+        assert!(!said.contains(WAITING), "{end:?}: {said}");
         assert_eq!(login_saved(data.path()), "yes", "{end:?}");
     }
 }
@@ -178,7 +182,7 @@ fn a_silent_pipe_gets_a_word_and_a_late_login_is_taken() {
     let start = Instant::now();
     loop {
         match rx.recv_timeout(DEADLINE.saturating_sub(start.elapsed())) {
-            Ok(line) if line.contains("Waiting for the login on standard input") => break,
+            Ok(line) if line.contains(WAITING) => break,
             Ok(_) => {}
             Err(e) => {
                 child.kill().unwrap();

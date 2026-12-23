@@ -9,7 +9,7 @@
 - **It reads the descriptor it was given** (on Windows, the handle), through a copy: `Stdin`'s `try_clone_to_owned`, which needs no `unsafe`. The copy is a `File` of its own.
 - **No unzeroed buffer sits in between, now on Windows too.** The old Windows path read through `std::io::stdin`, whose buffer isn't zeroed. The 1 KiB limit and the zeroed read buffer are unchanged.
 - **A terminal is refused on every system.** Windows used to wait there for a typed login without a word, and show it as it was typed.
-- **A terminal it can't see gets a word.** With `docker run -i` (or `docker exec -i`, or `ssh` without a terminal) and nothing piped in, standard input looks like a pipe nobody has written to, and what's typed shows on the user's own screen. The command can't tell the two apart. After 2 s without the whole login it says it's waiting, and to press Ctrl-C if nothing was piped in. A login piped in at once prints nothing extra, and one that comes late is still taken.
+- **A terminal it can't see gets a word.** With `docker run -i` (or `docker exec -i`, or `ssh` without a terminal) and nothing piped in, standard input looks like a pipe nobody has written to, and what's typed shows on the user's own screen. The command can't tell the two apart. After 2 s without the whole login it says it's waiting, and what to press if nothing was piped in: Ctrl-C, or Ctrl-D in Docker. In a container the command is process 1 and has no handler for Ctrl-C's signal, so Linux drops it; Ctrl-D ends the input, and the empty login is refused. A login piped in at once prints nothing extra, and one that comes late is still taken.
 - **Standard input that's neither a terminal nor a login** (`docker run` without `-i`, or `/dev/null`) says the login must be two lines, where Unix used to call it a terminal.
 
 ## Other readers of standard input
@@ -21,7 +21,7 @@ Checked; none opens it by name, so none has this fault. None is changed.
 ## Tests
 - `crates/lodestar/tests/import_login_stdin.rs`, the real binary:
   - `a_pipe_another_user_made_is_read` (Linux): the pipe has every permission taken off, so an ordinary user can't open it again, its owner included. Run as root, the command drops to 65532 first, as in Docker. It needs no root, so nothing is skipped in CI, and it fails on the old code either way.
-  - `a_piped_login_is_saved_with_or_without_a_last_line_end`
+  - `a_piped_login_is_saved_with_or_without_a_last_line_end`: and nothing is said about waiting.
   - `what_isnt_a_login_is_refused_and_not_quoted`: empty, one line, a password over 255 bytes, and no input at all.
   - `a_login_over_the_limit_is_refused_without_reading_on`: the pipe stays open.
   - `a_silent_pipe_gets_a_word_and_a_late_login_is_taken`
