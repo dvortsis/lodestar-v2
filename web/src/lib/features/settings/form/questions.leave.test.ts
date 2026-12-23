@@ -153,7 +153,7 @@ describe('onSessionEnd (signed-out.ts)', () => {
 		sessionStorage.setItem(SIGN_IN_KEY, 'notice');
 		await onSessionEnd('signin', engine(), login, signal, vi.fn(), vi.fn());
 		const q = JSON.stringify(dialogs.asked);
-		expect(q).toContain('Accept the Legal Notice to save');
+		expect(q).toContain('Confirm the Legal Notice to save');
 		expect(q).toContain('Continue');
 	});
 

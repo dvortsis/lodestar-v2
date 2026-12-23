@@ -58,11 +58,12 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use lodestar_integrations::BoxFuture;
 use lodestar_integrations::net::{ListenerRefusal, PeerCheck};
+use tokio::sync::Semaphore;
 
 use crate::supervise::bind::Bindings;
 pub use crate::supervise::listener::Kin;
@@ -352,6 +353,50 @@ pub fn judge(seen: Option<&Listening>, to: IpAddr, approved: Option<&Listener>) 
     }
 }
 
+/// How many looks at who listens run at once, across every client, and how
+/// long another waits for its turn.
+const LOOKS: usize = 4;
+const TURN: Duration = Duration::from_secs(2);
+
+/// Runs `f`, a look at who listens, on a blocking thread, on Linux a few
+/// at a time. `None`, which is judged as unverified, when it can't tell or
+/// its turn doesn't come. Windows' looks have no such cap: each waits on
+/// other programs, not on `/proc`, for longer than [`TURN`] at times.
+pub(crate) async fn look<T: Send + 'static>(
+    f: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    static AT_ONCE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(LOOKS)));
+    if cfg!(target_os = "linux") {
+        look_in(&AT_ONCE, TURN, f).await
+    } else {
+        tokio::task::spawn_blocking(f).await.ok().flatten()
+    }
+}
+
+/// [`look`], among `at_once`. The turn ends with the look itself, not with
+/// a caller that gives up on it.
+async fn look_in<T: Send + 'static>(
+    at_once: &Arc<Semaphore>,
+    turn: Duration,
+    f: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let permit = match Arc::clone(at_once).try_acquire_owned() {
+        Ok(p) => p,
+        Err(_) => tokio::time::timeout(turn, Arc::clone(at_once).acquire_owned())
+            .await
+            .ok()?
+            .ok()?,
+    };
+    tokio::task::spawn_blocking(move || {
+        let seen = f();
+        drop(permit);
+        seen
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// The listener approved for each loopback port of a companion Lodestar
 /// doesn't run. Shared by whoever records an approval and the clients that
 /// read it; it starts empty, and nothing here adds to it.
@@ -516,10 +561,8 @@ impl PeerGuard {
         }
         let read = Arc::clone(&self.listening);
         let port = addr.port();
-        let seen = tokio::task::spawn_blocking(move || read(port))
+        let seen = look(move || read(port))
             .await
-            .ok()
-            .flatten()
             .map(|s| s.with_run(self.run(port)));
         let approved = self.approved.get(port);
         Some(judge(seen.as_ref(), addr.ip(), approved.as_ref()))
@@ -568,10 +611,8 @@ impl PeerGuard {
             return None;
         }
         let read = Arc::clone(&self.read);
-        let seen = tokio::task::spawn_blocking(move || read(local, remote, since))
+        let seen = look(move || read(local, remote, since))
             .await
-            .ok()
-            .flatten()
             .map(|s| s.with_run(self.run(remote.port())));
         let approved = self.approved.get(remote.port());
         Some(judge(seen.as_ref(), remote.ip(), approved.as_ref()))
@@ -725,11 +766,11 @@ fn text_ok(s: &str) -> bool {
 #[cfg(target_os = "linux")]
 mod imp {
     use std::fs;
-    use std::io::ErrorKind;
     use std::net::{IpAddr, SocketAddr};
     use std::path::Path;
 
     use super::{Account, Holder, Kin, Listening};
+    use crate::supervise::listener::{self, Late};
 
     pub(super) fn listening(port: u16) -> Option<Listening> {
         let own = Account::Uid(rustix::process::geteuid().as_raw());
@@ -738,7 +779,12 @@ mod imp {
 
     /// Each socket as `(address, uid, inode)`, as its holder. Only one
     /// under Lodestar's own account may be a companion's.
-    fn holders(proc: &Path, own: &Account, sockets: Vec<(IpAddr, u32, u64)>) -> Vec<Holder> {
+    fn holders(
+        proc: &Path,
+        own: &Account,
+        sockets: Vec<(IpAddr, u32, u64)>,
+        late: Late<'_>,
+    ) -> Vec<Holder> {
         let ours = |uid: u32| Account::Uid(uid) == *own;
         let inodes: Vec<u64> = (sockets.iter())
             .filter(|(_, uid, _)| ours(*uid))
@@ -746,7 +792,7 @@ mod imp {
             .collect();
         let kin = match inodes.is_empty() {
             true => Default::default(),
-            false => crate::supervise::listener::kin(proc, std::process::id(), &inodes),
+            false => listener::kin(proc, std::process::id(), &inodes, late),
         };
         (sockets.into_iter())
             .map(|(bound, uid, inode)| Holder {
@@ -763,19 +809,13 @@ mod imp {
 
     /// The same against another `/proc` (tests).
     pub(super) fn listening_in(proc: &Path, port: u16, own: Account) -> Option<Listening> {
+        let late = listener::limit();
         let mut sockets = Vec::new();
-        for (file, v6) in [("net/tcp", false), ("net/tcp6", true)] {
-            match fs::read_to_string(proc.join(file)) {
-                Ok(text) => {
-                    sockets.extend(crate::supervise::listener::bound_in_table(&text, v6, port)?)
-                }
-                // A kernel without IPv6 has no tcp6.
-                Err(e) if v6 && e.kind() == ErrorKind::NotFound => {}
-                Err(_) => return None,
-            }
+        for (text, v6) in listener::tables(proc, &late)? {
+            sockets.extend(listener::bound_in_table(&text, v6, port)?);
         }
         Some(Listening {
-            holders: holders(proc, &own, sockets),
+            holders: holders(proc, &own, sockets, &late),
             own,
             console: None,
         })
@@ -799,23 +839,12 @@ mod imp {
         remote: SocketAddr,
         own: Account,
     ) -> Option<Listening> {
+        let late = listener::limit();
         let mut rows = Vec::new();
         let mut listeners = Vec::new();
-        for (file, v6) in [("net/tcp", false), ("net/tcp6", true)] {
-            match fs::read_to_string(proc.join(file)) {
-                Ok(text) => {
-                    rows.extend(crate::supervise::listener::connection_in_table(
-                        &text, v6, remote, local,
-                    )?);
-                    listeners.extend(crate::supervise::listener::bound_in_table(
-                        &text,
-                        v6,
-                        remote.port(),
-                    )?);
-                }
-                Err(e) if v6 && e.kind() == ErrorKind::NotFound => {}
-                Err(_) => return None,
-            }
+        for (text, v6) in listener::tables(proc, &late)? {
+            rows.extend(listener::connection_in_table(&text, v6, remote, local)?);
+            listeners.extend(listener::bound_in_table(&text, v6, remote.port())?);
         }
         let mut sockets = Vec::new();
         for (uid, inode) in rows {
@@ -836,7 +865,7 @@ mod imp {
             }
             sockets.extend(taking);
         }
-        let mut holders = holders(proc, &own, sockets);
+        let mut holders = holders(proc, &own, sockets, &late);
         holders.sort_unstable_by_key(|h| (h.account.as_ref().map(Account::id), h.kin));
         holders.dedup();
         Some(Listening {
@@ -2070,6 +2099,33 @@ mod tests {
                     console: None,
                 })
             }))
+    }
+
+    /// A look keeps its turn until it ends, even when its caller has given
+    /// up on it, and one whose turn doesn't come tells nothing.
+    #[tokio::test]
+    async fn looks_wait_their_turn() {
+        let at_once = Arc::new(Semaphore::new(1));
+        let (began, mut begun) = tokio::sync::mpsc::channel(1);
+        let (go_on, told) = std::sync::mpsc::channel::<()>();
+        let first = tokio::spawn({
+            let at_once = Arc::clone(&at_once);
+            async move {
+                look_in(&at_once, Duration::ZERO, move || {
+                    began.blocking_send(()).unwrap();
+                    let _ = told.recv();
+                    Some(1)
+                })
+                .await
+            }
+        });
+        begun.recv().await.unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert_eq!(look_in(&at_once, Duration::ZERO, || Some(2)).await, None);
+        go_on.send(()).unwrap();
+        let long = Duration::from_secs(60);
+        assert_eq!(look_in(&at_once, long, || Some(3)).await, Some(3));
     }
 
     #[tokio::test]

@@ -1,0 +1,6 @@
+- **What it does.** Lodestar collects descriptions of torrents from public networks, not the files inside them.
+- **Your address is visible.** Others on these networks can see your public IP address, or your VPN's. In some places that can lead to complaints from your internet provider or legal trouble.
+- **Results are unchecked.** They may be unlawful, offensive, fake or harmful. Filters help but make mistakes. Adult material is hidden by default, and Lodestar isn't meant for minors.
+- **You are responsible.** You answer for how you use it, who you let in and obeying your local law. If others can reach your copy, complaints come to you.
+- **Your data.** Lodestar stores it on your server and sends nothing to its makers.
+- **No warranty.** Lodestar comes "as is". As far as the law allows, its makers aren't liable for damages.

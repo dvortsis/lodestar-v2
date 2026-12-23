@@ -11,6 +11,12 @@ repository.workspace = true
 [dependencies]
 encoding_rs = "0.8.35"
 lodestar-bencode.workspace = true
+# `ingest-bench` (M8-PERF-2), `tests/cluster_ingest.rs` and
+# `tests/cluster_grant_latency.rs` (WK-G): the lease authority, the
+# protocol and the cluster server, and its secret store. The pipeline
+# already depends on both.
+lodestar-cluster.workspace = true
+lodestar-integrations.workspace = true
 # The fixture seeds the packs as a server's first start does, and judges
 # what it stores by that filter.
 lodestar-filter.workspace = true
@@ -30,15 +36,12 @@ serde_json = "1.0.157"
 # The bench dataset's digest line (X-sec-S5-08-09).
 sha2 = "0.11"
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "process", "io-util"] }
 
 # `examples/reporting-overhead.rs` drives the API's router in process. As
 # dev-dependencies they stay out of the bench gates' change detection
 # (`.github/scripts/ci_changes.py`), so an API change doesn't start them.
 [dev-dependencies]
-# `tests/cluster_ingest.rs` and `tests/cluster_grant_latency.rs` (WK-G):
-# the lease authority, the protocol and the cluster server.
-lodestar-cluster.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "matched-path"] }
 lodestar-api.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
@@ -50,7 +53,6 @@ lodestar-peer-wire.workspace = true
 # `tests/sources_overhead.rs` (SRC-G): every v0.6 plugin's recorded
 # fixture finds, replayed on a paused clock (`test-util`), mixed into the
 # real ingest path.
-lodestar-integrations.workspace = true
 lodestar-sources-plugins = { workspace = true, features = ["testing"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
 # `extended`: `stats_json`, for `examples/mem-cheap.rs`'s committed bytes.

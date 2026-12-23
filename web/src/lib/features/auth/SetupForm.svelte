@@ -18,7 +18,7 @@
 	import { failureMessage } from './errors';
 	import { createAuthForm } from './form.svelte';
 	import FormAlert from './FormAlert.svelte';
-	import type { FieldName } from './machine';
+	import { noticeError, type FieldName } from './machine';
 	import { resetNoticeCache, type LegalNotice } from './notice';
 	import { toLogin, toWelcome } from './nav';
 	import { checkPassword, isBlocking, MIN_PASSWORD_CHARS } from './password';
@@ -73,13 +73,6 @@
 			? failureMessage(form.state.failure)
 			: undefined;
 	const locked = $derived(form.state.name === 'locked');
-	const noticeError = $derived(
-		form.state.name !== 'error' || form.state.failure.field !== 'notice'
-			? undefined
-			: form.state.failure.kind === 'invalid'
-				? ('unchecked' as const)
-				: ('changed' as const)
-	);
 
 	async function focus(name: FieldName, select = false) {
 		await tick();
@@ -200,15 +193,16 @@
 				<LegalStep
 					bind:notice
 					bind:read
-					error={noticeError}
+					error={noticeError(form.state)}
 					focusOnLoad={noticeVisit > 0}
 					onchange={() => form.edit()}
-				/>
+				>
+					<FormAlert {form} />
+					<Button type="submit" variant="primary" aria-disabled={!notice || undefined}>
+						{m.auth_token_next()}
+					</Button>
+				</LegalStep>
 			{/key}
-			<FormAlert {form} />
-			<Button type="submit" variant="primary" aria-disabled={!notice || undefined}>
-				{m.auth_token_next()}
-			</Button>
 		</form>
 	{:else if step === 'token'}
 		<form method="post" class="flex flex-col gap-4" novalidate onsubmit={continueToPassword}>

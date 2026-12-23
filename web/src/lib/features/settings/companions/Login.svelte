@@ -34,5 +34,7 @@
 		<p>{m.settings_companions_login_managed({ name })}</p>
 	</Banner>
 {:else if login}
-	<p class="text-small text-muted-text" data-login={login.user ?? 'yours'}>{who}</p>
+	<p class="text-small text-muted-text" data-login={login.user ?? 'yours'}>
+		{login.ask === 'not_local' ? m.settings_companions_ask_open() : who}
+	</p>
 {/if}
