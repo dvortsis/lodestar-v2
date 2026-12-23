@@ -61,6 +61,8 @@ The list lives in `state.json` under `watched_sessions`.
 2. **Keep `main` green.** If the latest push run of CI on `main` is red in `ci-ok`, find the merge that broke it. Fix it the fastest way:
    - **Revert:** open a revert PR. Its review checks only that it is a clean revert.
    - **Port a fix:** port the fix if one exists.
+   - **Read a run that tested something.** A push to `main` that changes nothing the heavy jobs test skips them (X-ci-trim), and `skipped` or `cancelled` isn't `success`. Look at the newest run, and at the newest one whose heavy jobs ran: `tools/blockers.py` on `runner-state` prints it as `main tested: <commit>`. `filter budget` isn't among the jobs `ci-ok` needs, so read it by itself.
+   - **A release cut point needs a run of its own** in which every heavy job ran and passed. A red `macOS nightly` that says "not run" means GitHub had no machine; it isn't a failure.
 
    Until `main` is green again, merge nothing else that touches the same crates or `web/`.
 3. **Reconcile every running slice:**
