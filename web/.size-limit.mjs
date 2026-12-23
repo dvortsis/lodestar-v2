@@ -1929,7 +1929,11 @@ export default [
 														? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 															// 27.84 KB → 28,032 B, measured 27,906 B.
 															'28288 B'
-														: '45 KB'
+														: name === 'UpdatesScreen'
+															? // Room for X-sec-SD-06 beside X-sec-SD-01-b and X-sec-SD-23 (runner §2.26, 2026-12-23):
+																// 45 KB → 45,248 B, measured 45,176 B with all three.
+																'45248 B'
+															: '45 KB'
 		)
 	),
 	// Appearance's theme picker and custom theme editor, each beyond the screen's first view.

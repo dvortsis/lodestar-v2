@@ -3502,7 +3502,7 @@ Filtering must **block exactly what it's meant to block** and **avoid false posi
 
 ### 20.4 Matching that resists evasion without catching innocent names
 - **Normalization** (shared with the search tokenizer): Unicode NFKC, case and diacritic folding, look-alike characters mapped to one form (UTS #39 confusables skeleton), common letter-for-number swaps, separator collapsing (`a.b.c`, `a_b_c`), zero-width characters removed.
-  - **Other ways to read a word** (X-filter04-08-fix): its look-alike characters as the ASCII they're drawn like (UTS #39's table, generated into `normalize/confusables.rs`), and the digits in it as letters. They're **evidence for the child-safety core only:** they can add to what the first reading finds, never take away from it, and your rules, packs, exceptions and search don't read them.
+  - **Other ways to read a word** (X-filter04-08-fix): its look-alike characters as the ASCII they're drawn like (UTS #39's table, generated into `normalize/confusables.rs`), and the digits in it as letters. A word spelled out letter by letter is read so too (X-filter19-fix). They're **evidence for the child-safety core only:** they can add to what the first reading finds, never take away from it, and your rules, packs, exceptions and search don't read them.
 - **Precision tools:**
   - **word boundaries by default;**
   - **N-of-M** term combinations within a window;

@@ -592,6 +592,7 @@ pub fn rollback_offline(
              update the update helper installed, which isn't {running}"
         ),
     })?;
+    use crate::update::restore_scrub::{SETTINGS, no_interface};
     let mut summary = match &copy.snapshot {
         Some(name) => {
             let lost = match count_lost(db, &db.with_file_name(name)) {
@@ -601,14 +602,16 @@ pub fn rollback_offline(
             };
             format!(
                 "Roll back Lodestar {running} to {from}: your data goes back to the snapshot \
-                 {name}, taken before the update, and {lost} found since then are removed. The \
-                 service stops, and starts again on {from}.",
+                 {name}, taken before the update, and {lost} found since then are removed. \
+                 {SETTINGS}{} The service stops, and starts again on {from}.",
+                no_interface(&copy.from),
                 from = copy.from
             )
         }
         None => format!(
-            "Roll back Lodestar {running} to {from}: your data stays as it is. The service \
-             stops, and starts again on {from}.",
+            "Roll back Lodestar {running} to {from}: your data stays as it is.{} The \
+             service stops, and starts again on {from}.",
+            no_interface(&copy.from),
             from = copy.from
         ),
     };
@@ -6349,6 +6352,39 @@ mod tests {
         std::fs::write(&request, install.to_string()).unwrap();
         aged(super::super::helper::ROLLBACK_FRESH + 60);
         assert_eq!(waiting(data), Pending::Waiting, "an install's day");
+    }
+
+    /// The command line says what a Roll back does to the settings when it
+    /// restores the snapshot, and what the version it goes to lacks.
+    #[test]
+    fn the_command_line_roll_back_says_what_stays_as_it_is_now() {
+        use crate::update::restore_scrub::SETTINGS;
+        let warning = "can't limit crawling to a VPN interface";
+        for (from, to, snapshot) in [
+            ("0.5.2", "0.5.3", Some(SNAP)),
+            ("0.5.2", "0.5.3", None),
+            ("0.6.0", "0.6.1", Some(SNAP)),
+        ] {
+            let e = Env::installing();
+            stores(&e);
+            plan(&e, from, to, snapshot);
+            let mut said = String::new();
+            let got = rollback_offline(
+                e.dir.path(),
+                &e.dir.path().join("lodestar.db"),
+                &to.parse().unwrap(),
+                Channel::Stable,
+                None,
+                |s| {
+                    said = s.to_string();
+                    Ok(false)
+                },
+                || Ok(()),
+            );
+            assert_eq!(got, Ok(None));
+            assert_eq!(said.contains(SETTINGS), snapshot.is_some(), "{said}");
+            assert_eq!(said.contains(warning), from == "0.5.2", "{said}");
+        }
     }
 
     /// Review P2: the confirmation waits on the administrator, so the

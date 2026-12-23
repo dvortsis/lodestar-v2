@@ -18,10 +18,12 @@
 //! the whole library, `LODESTAR_TORRENTS=1000000` stops after that many
 //! and `LODESTAR_SECONDS=3600` after that long (checked every 1,000).
 //!
-//! Every torrent is judged twice, with the extra tokens and with none made
-//! or charged for, by the shipped lists and the default switches. So one
-//! that only their cost holds as too large to judge counts too. Your
-//! exceptions and own lists aren't read.
+//! Every torrent is judged three times, with the extra tokens, with only
+//! those of words by themselves ([`Extras::Words`]) and with none made or
+//! charged for, by the shipped lists and the default switches. So one that
+//! only their cost holds as too large to judge counts too. Each part's
+//! counts are what it adds to the one before. Your exceptions and own
+//! lists aren't read.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +32,17 @@ use std::time::Instant;
 use lodestar_store::{FilesBound, Store, StoreConfig};
 
 use super::*;
+use crate::normalize::{EXTRAS, Extras};
+
+/// The readings compared, each with the one before, and what it adds.
+const PARTS: [(Extras, Extras, &str); 2] = [
+    (Extras::Words, Extras::None, "words by themselves"),
+    (
+        Extras::All,
+        Extras::Words,
+        "spelled-out words and split ones",
+    ),
+];
 
 struct Torrent {
     name: String,
@@ -45,11 +58,11 @@ fn shipped() -> Core {
     )
 }
 
-/// The rule that holds each of `batch`, now and with no extra tokens.
-fn judged(core: &Core, batch: &[Torrent]) -> [Vec<Option<CoreRule>>; 2] {
-    let judge = |without: bool| {
+/// The rule that holds each of `batch` in each reading, by [`Extras`].
+fn judged(core: &Core, batch: &[Torrent]) -> [Vec<Option<CoreRule>>; 3] {
+    let judge = |extras: Extras| {
         // Before this thread's tokenizers plan anything.
-        normalize::NO_EXTRAS.set(without);
+        EXTRAS.set(extras);
         batch
             .iter()
             .map(|t| {
@@ -64,8 +77,8 @@ fn judged(core: &Core, batch: &[Torrent]) -> [Vec<Option<CoreRule>>; 2] {
             .collect::<Vec<_>>()
     };
     std::thread::scope(|s| {
-        [false, true]
-            .map(|without| s.spawn(move || judge(without)))
+        [Extras::None, Extras::Words, Extras::All]
+            .map(|extras| s.spawn(move || judge(extras)))
             .map(|t| t.join().expect("judged"))
     })
 }
@@ -78,7 +91,6 @@ struct Counts {
     /// Held before by another rule.
     moved: BTreeMap<&'static str, u64>,
     released: u64,
-    unread: u64,
 }
 
 impl Counts {
@@ -100,7 +112,7 @@ impl Counts {
     }
 
     fn print(&self) {
-        println!("judged {}, couldn't be read {}", self.judged, self.unread);
+        println!("judged {}", self.judged);
         for (what, counts) in [
             ("held before", &self.before),
             ("newly held", &self.newly),
@@ -136,6 +148,229 @@ fn counts_by_rule() {
     assert_eq!(of(&c.moved), [(Cs0a.id(), 1)]);
 }
 
+/// Ordinary names full of characters on their own, the same for a seed:
+/// initials, chess moves, formulas, digits, versions, dates, episode
+/// codes, letters of other scripts and words spelled with dots, among
+/// ordinary words.
+struct MadeUp(u64);
+
+impl MadeUp {
+    const WORDS: &[&str] = &[
+        "garden",
+        "river",
+        "winter",
+        "orchestra",
+        "journey",
+        "machine",
+        "summer",
+        "history",
+        "mountain",
+        "island",
+        "secret",
+        "agent",
+        "planet",
+        "ocean",
+        "station",
+        "letters",
+        "music",
+        "theatre",
+        "coffee",
+        "kitchen",
+        "engine",
+        "science",
+        "guitar",
+        "painting",
+        "castle",
+        "desert",
+        "northern",
+        "silver",
+        "bridge",
+        "library",
+        "football",
+        "weather",
+        "Straße",
+        "été",
+        "niño",
+        "żółty",
+        "зима",
+        "музыка",
+        "κήπος",
+        "日本",
+        "東京",
+        "مدينة",
+    ];
+    const SCRIPTS: &[(char, char)] = &[
+        ('А', 'Я'),
+        ('Α', 'Ω'),
+        ('א', 'ת'),
+        ('ا', 'ي'),
+        ('ア', 'ン'),
+        ('一', '龥'),
+    ];
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) % n
+    }
+
+    fn of<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len() as u64) as usize]
+    }
+
+    fn some<T>(&mut self, from: u64, to: u64, mut one: impl FnMut(&mut Self) -> T) -> Vec<T> {
+        let n = from + self.below(to - from + 1);
+        (0..n).map(|_| one(self)).collect()
+    }
+
+    fn part(&mut self) -> String {
+        const UPPER: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        const MIXED: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@$";
+        let gap = self.of(&[".", ".", " ", ". ", "-", "_", " - "]);
+        let number = |r: &mut Self, n| r.below(n).to_string();
+        match self.below(12) {
+            0 => self
+                .some(1, 5, |r| char::from(r.of(UPPER)).to_string())
+                .join(gap),
+            1 => {
+                let square = |r: &mut Self| {
+                    let piece = r.of(&["", "", "N", "B", "R", "Q", "K"]);
+                    let takes = r.of(&["", "", "x"]);
+                    let apart = r.of(&["", "", " "]);
+                    let file = char::from(r.of(b"abcdefgh"));
+                    format!("{piece}{takes}{file}{apart}{}", 1 + r.below(8))
+                };
+                let mut turn = 0;
+                let moves = self.some(1, 6, |r| {
+                    turn += 1;
+                    format!("{turn}. {} {}", square(r), square(r))
+                });
+                moves.join(" ")
+            }
+            2 => {
+                let elements = [
+                    "C", "H", "O", "N", "S", "P", "F", "I", "K", "Na", "Cl", "Fe",
+                ];
+                let atoms = self.some(2, 5, |r| {
+                    let n = r.of(&["", "", "2", "3", "4", "5", "6"]);
+                    format!("{}{n}", r.of(&elements))
+                });
+                atoms.join(self.of(&["", "", " "]))
+            }
+            3 => self.some(1, 6, |r| number(r, 10)).join(gap),
+            4 => self
+                .some(2, 8, |r| char::from(r.of(MIXED)).to_string())
+                .join(gap),
+            5 => format!("v{}", self.some(2, 4, |r| number(r, 20)).join(".")),
+            6 => [
+                1 + self.below(31),
+                1 + self.below(12),
+                1950 + self.below(80),
+            ]
+            .map(|n| n.to_string())
+            .join(gap),
+            7 => format!("S {} E {}", self.below(30), self.below(30)),
+            8 => {
+                let (from, to) = self.of(Self::SCRIPTS);
+                let span = u64::from(to as u32 - from as u32 + 1);
+                let letters = self.some(1, 6, |r| {
+                    char::from_u32(from as u32 + r.below(span) as u32).map(String::from)
+                });
+                letters.into_iter().flatten().collect::<Vec<_>>().join(gap)
+            }
+            9 => {
+                let word = self.of(Self::WORDS);
+                word.chars().map(String::from).collect::<Vec<_>>().join(gap)
+            }
+            10 => {
+                let letters = self.some(1, 3, |r| char::from(r.of(UPPER)).to_string());
+                format!("{}{}", letters.concat(), self.below(400))
+            }
+            _ => self.of(Self::WORDS).to_uppercase(),
+        }
+    }
+
+    fn name(&mut self) -> String {
+        let mut parts = self.some(1, 4, Self::part);
+        parts.push(self.of(Self::WORDS).to_owned());
+        if self.below(3) == 0 {
+            parts.push((1 + self.below(20)).to_string());
+        }
+        let gap = self.of(&[" ", ".", " - ", "_"]);
+        let first = self.below(parts.len() as u64) as usize;
+        parts.rotate_left(first);
+        parts.join(gap)
+    }
+}
+
+/// How many extra tokens each of `names` has with `extras`, and the numbers
+/// in it that are ages.
+fn read_with(core: &Core, names: &[String], extras: Extras) -> Vec<(usize, Vec<u32>)> {
+    let read = || {
+        EXTRAS.set(extras);
+        let read = |name: &String| {
+            let (mut tokens, mut flags) = (Vec::new(), Vec::new());
+            normalize::all_tokens(name, &mut tokens);
+            core.flags_of(&tokens, &mut flags);
+            let s = core.signals(&tokens, &flags, &Neutral::default(), &mut Vec::new());
+            (tokens.iter().filter(|t| t.extra()).count(), s.ages)
+        };
+        names.iter().map(read).collect()
+    };
+    std::thread::scope(|s| s.spawn(read).join().expect("read"))
+}
+
+/// None of `n` made-up names is held only by its extra tokens, and next to
+/// none has a number they make an age.
+fn made_up_names_hold_nothing_new(n: usize) {
+    let core = shipped();
+    let mut made = MadeUp(0x19);
+    let (mut extras, mut aged) = (0, 0);
+    for start in (0..n).step_by(50_000) {
+        let names: Vec<String> = (start..n.min(start + 50_000))
+            .map(|_| made.name())
+            .collect();
+        let [words, all] = [Extras::Words, Extras::All].map(|e| read_with(&core, &names, e));
+        for ((words, all), name) in words.iter().zip(&all).zip(&names) {
+            extras += usize::from(all.0 > words.0);
+            if all.1.iter().any(|p| !words.1.contains(p)) {
+                aged += 1;
+                println!("AGE {name}");
+            }
+        }
+        for content_type in [ContentType::Video, ContentType::Adult] {
+            let batch: Vec<Torrent> = names
+                .iter()
+                .map(|name| Torrent {
+                    name: name.clone(),
+                    files: Vec::new(),
+                    content_type,
+                })
+                .collect();
+            let by = judged(&core, &batch);
+            for (i, name) in names.iter().enumerate() {
+                assert_eq!(by[2][i], by[0][i], "{name}");
+            }
+        }
+    }
+    // Many do have some of the second part's ([`PARTS`]).
+    assert!(extras > n / 50, "{extras} of {n}");
+    assert!(aged <= n / 5_000, "{aged} of {n}");
+    println!("{n} names, {extras} with extra tokens: none newly held, {aged} with a new age");
+}
+
+#[test]
+fn a_few_made_up_names_hold_nothing_new() {
+    made_up_names_hold_nothing_new(10_000);
+}
+
+#[test]
+#[ignore = "a million names: about a minute in release"]
+fn a_million_made_up_names_hold_nothing_new() {
+    made_up_names_hold_nothing_new(1_000_000);
+}
+
 /// Every name in `LODESTAR_NAMES`, a line each, as Video and as Adult.
 #[test]
 #[ignore = "run by hand over a list of names: LODESTAR_NAMES"]
@@ -145,7 +380,7 @@ fn newly_held_names() {
     let names = std::fs::read_to_string(path).unwrap();
     let names: Vec<&str> = names.lines().filter(|n| !n.is_empty()).collect();
     for content_type in [ContentType::Video, ContentType::Adult] {
-        let mut counts = Counts::default();
+        let mut counts = <[Counts; 2]>::default();
         println!("\nas {}", content_type.as_str());
         for names in names.chunks(50_000) {
             let batch: Vec<Torrent> = names
@@ -156,15 +391,21 @@ fn newly_held_names() {
                     content_type,
                 })
                 .collect();
-            let [now, before] = judged(&core, &batch);
-            for ((name, now), before) in names.iter().zip(now).zip(before) {
-                if counts.add(now, before) {
-                    println!("NEW {name}");
+            let by = judged(&core, &batch);
+            for (counts, (now, before, part)) in counts.iter_mut().zip(PARTS) {
+                let pairs = by[now as usize].iter().zip(&by[before as usize]);
+                for (name, (now, before)) in names.iter().zip(pairs) {
+                    if counts.add(*now, *before) {
+                        println!("NEW by {part}: {name}");
+                    }
                 }
             }
         }
-        counts.print();
-        assert_eq!(counts.released, 0);
+        for (counts, (.., part)) in counts.iter().zip(PARTS) {
+            println!("\n{part}");
+            counts.print();
+            assert_eq!(counts.released, 0);
+        }
     }
 }
 
@@ -220,16 +461,19 @@ fn newly_held_in_a_library() {
     let most = number("LODESTAR_TORRENTS").unwrap_or(u64::MAX);
     let seconds = number("LODESTAR_SECONDS").unwrap_or(u64::MAX);
     let core = shipped();
-    let mut counts = Counts::default();
+    let mut counts = <[Counts; 2]>::default();
+    // Every part counts every torrent.
+    let mut unread = 0;
     let started = Instant::now();
     let (mut after, mut said, mut passed) = (0, started, 0u64);
     let whole = loop {
-        if counts.judged + counts.unread >= most || started.elapsed().as_secs() >= seconds {
+        let read = counts[0].judged + unread;
+        if read >= most || started.elapsed().as_secs() >= seconds {
             break false;
         }
         // One in `every`, counted from the first.
         let mut ids = Vec::new();
-        let left = most - counts.judged - counts.unread;
+        let left = most - read;
         while (ids.len() as u64) < left.min(1_000) {
             let next = store.ids_after(after, 1_000).unwrap();
             let Some(&last) = next.last() else { break };
@@ -255,7 +499,7 @@ fn newly_held_in_a_library() {
                 store.files_bounded(id, &bound),
                 store.content_type(id),
             ) else {
-                counts.unread += 1;
+                unread += 1;
                 continue;
             };
             let layout = lodestar_store::hold_sig::layout(row.piece_len, row.flags);
@@ -267,12 +511,14 @@ fn newly_held_in_a_library() {
                     .unwrap_or(ContentType::Other),
             });
         }
-        let [now, before] = judged(&core, &batch);
-        for (now, before) in now.into_iter().zip(before) {
-            counts.add(now, before);
+        let by = judged(&core, &batch);
+        for (counts, (now, before, _)) in counts.iter_mut().zip(PARTS) {
+            for (now, before) in by[now as usize].iter().zip(&by[before as usize]) {
+                counts.add(*now, *before);
+            }
         }
         if said.elapsed().as_secs() >= 30 {
-            println!("{} so far", counts.judged);
+            println!("{} so far", counts[0].judged);
             said = Instant::now();
         }
     };
@@ -285,6 +531,10 @@ fn newly_held_in_a_library() {
         "read to {to}: one torrent in {every}, in {:.0?}",
         started.elapsed()
     );
-    counts.print();
-    assert_eq!(counts.released, 0);
+    println!("couldn't be read {unread}");
+    for (counts, (.., part)) in counts.iter().zip(PARTS) {
+        println!("\n{part}");
+        counts.print();
+        assert_eq!(counts.released, 0);
+    }
 }
