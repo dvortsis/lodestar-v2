@@ -1013,6 +1013,9 @@ impl<'a> Doc<'a> {
     /// The positions of your rules that could match, in order.
     /// `neutral` words never count (CSX-5 *Neutralize term*).
     pub(crate) fn candidates(&self, rules: &RuleList, neutral: &[String]) -> Vec<u32> {
+        if rules.is_empty() {
+            return Vec::new();
+        }
         rules.candidates(self.keys(), &|| self.tag_keys(), |g, clauses| {
             self.passes(g, clauses, neutral)
         })
@@ -2128,7 +2131,10 @@ mod tests {
             prop_assert!(apart.capacity() <= RESERVE_FILES.max(2 * apart.len()));
             // Nothing is reserved that the text doesn't account for.
             let bytes: usize = name.len() + f.iter().map(|f| f.path.iter().map(String::len).sum::<usize>() + 1).sum::<usize>();
-            prop_assert!(tokens.len() <= 2 * bytes + 1);
+            let extra = tokens.iter().filter(|t| t.extra()).count();
+            prop_assert!(tokens.len() - extra <= 2 * bytes + 1);
+            // Each text here is one word.
+            prop_assert!(extra <= crate::normalize::MAX_FORMS * (n + 1));
         }
     }
 

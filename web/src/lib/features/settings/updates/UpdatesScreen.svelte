@@ -89,6 +89,7 @@
 		package_managed: m.settings_updates_cannot_package_managed,
 		image_mode: m.settings_updates_cannot_image_mode,
 		trust_damaged: m.settings_updates_cannot_trust_damaged,
+		trust_not_saved: m.settings_updates_cannot_trust_not_saved,
 		channel_unavailable: m.settings_updates_cannot_channel_unavailable,
 		not_built_yet: m.settings_updates_cannot_not_built_yet,
 		install_kind_unknown: m.settings_updates_cannot_install_kind_unknown,

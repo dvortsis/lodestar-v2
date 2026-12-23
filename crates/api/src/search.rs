@@ -1998,7 +1998,7 @@ impl FromRequestParts<ApiState> for LeaseClient {
 }
 
 /// [`LeaseClient`] for a request from TCP peer `peer`, in order: the
-/// session a verified cookie names, the API key or feed token the guard
+/// session it carries, the API key or feed token the guard
 /// let through, the user a trusted proxy signs in, and the client's
 /// address. Each kind hashes under its own tag, so they never collide.
 pub(crate) fn lease_client(
@@ -2016,11 +2016,7 @@ pub(crate) fn lease_client(
         let d = h.finalize();
         LeaseClient(u64::from_le_bytes(d[..8].try_into().expect("8 bytes")))
     };
-    let session = headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|c| auth.session_id(c));
-    if let Some(id) = session {
+    if let Some(id) = auth::session_id(auth, headers) {
         return key(b"session", id.as_bytes());
     }
     match access {
@@ -3168,7 +3164,9 @@ mod tests {
         }
 
         fn client(auth: &Auth, peer: IpAddr, pairs: &[(&'static str, &str)]) -> LeaseClient {
-            lease_client(auth, peer, None, &headers(pairs))
+            let mut h = headers(pairs);
+            crate::testing::add_page_value(auth, &mut h);
+            lease_client(auth, peer, None, &h)
         }
 
         /// Session values that don't verify: free text, and the signed
@@ -3211,6 +3209,9 @@ mod tests {
             let again = auth.login(BROWSER, "correct horse battery").unwrap();
             let again = again.split(';').next().unwrap();
             assert_ne!(mine, client(&auth, BROWSER, &[("cookie", again)]));
+            // The cookie without the page's own value names no session.
+            let alone = lease_client(&auth, BROWSER, None, &headers(&[("cookie", &cookie)]));
+            assert_eq!(alone, client(&auth, BROWSER, &[]));
         }
 
         /// Each user a trusted proxy signs in is its own client; the
@@ -3269,7 +3270,9 @@ mod tests {
             let user = ("remote-user", "alice");
             let session = client(&auth, BROWSER, &[("cookie", &cookie)]);
             let with = |access: Option<&Access>, pairs: &[(&'static str, &str)]| {
-                lease_client(&auth, PROXY, access, &headers(pairs))
+                let mut h = headers(pairs);
+                crate::testing::add_page_value(&auth, &mut h);
+                lease_client(&auth, PROXY, access, &h)
             };
             assert_eq!(with(None, &[user, ("cookie", &cookie)]), session);
             assert_eq!(with(Some(&key), &[("cookie", &cookie)]), session);

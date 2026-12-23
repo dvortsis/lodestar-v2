@@ -35,6 +35,16 @@ pub struct Crash {
     pub counted: bool,
     /// The worker sends its outcomes after that, and the crash comes:
     pub work: Option<During>,
+    /// A key that changes hands after the save.
+    pub moved: Option<Moved>,
+}
+
+/// A key `from` holds when the queue is saved. `from` is killed and starts
+/// again without it, and another worker gets it and fetches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    pub from: usize,
+    pub key: usize,
 }
 
 /// When a crash comes, while results are being taken in.
@@ -112,6 +122,7 @@ impl Plan {
                 work: rng
                     .chance(75)
                     .then(|| [During::Settled, During::Stored, During::Read][rng.below(3)]),
+                moved: None,
             })
         };
         let mut crashed = false;
@@ -152,6 +163,20 @@ impl Plan {
             skew: [Skew::Live, Skew::Away, Skew::Silent][rng.below(3)],
         };
         steps.insert(rng.below(steps.len() + 1), refused);
+        // Keys that change hands, from a fourth.
+        let mut rng = Rng::new(seed ^ 0x6d_6f76_6564);
+        for s in &mut steps {
+            if let Step::Crash(c) = s
+                && rng.chance(50)
+            {
+                let others = shape.workers - 1;
+                c.moved = Some(Moved {
+                    from: (c.worker + 1 + rng.below(others)) % shape.workers,
+                    key: fates.len(),
+                });
+                fates.push(Fate::Fetches);
+            }
+        }
         Plan {
             seed,
             shape,
