@@ -31,6 +31,7 @@ pub const CREDENTIAL_NAMES: &[&str] = &[
     "api-key",
     "key",
     "token",
+    "ticket",
     "passkey",
     "pass",
     "password",

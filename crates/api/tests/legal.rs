@@ -14,7 +14,8 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use lodestar_api::legal::{NOTICE, NOTICE_VERSION, SUMMARY};
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::{router, send_page_value};
+use lodestar_api::{ApiState, Auth};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -688,13 +689,16 @@ async fn feeds_and_require_session_meet_the_gate() {
     assert_eq!(body["error"]["code"], "notice_required");
 
     let status_app = App {
-        app: Router::new()
-            .route("/api/status", route_get(|| async { "{}" }))
-            .route_layer(axum::middleware::from_fn_with_state(
-                a.state.clone(),
-                lodestar_api::require_session,
-            ))
-            .with_state(a.state.clone()),
+        app: send_page_value(
+            Router::new()
+                .route("/api/status", route_get(|| async { "{}" }))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    a.state.clone(),
+                    lodestar_api::require_session,
+                ))
+                .with_state(a.state.clone()),
+            a.auth.clone(),
+        ),
         auth: a.auth.clone(),
         store: a.store.clone(),
         state: a.state.clone(),

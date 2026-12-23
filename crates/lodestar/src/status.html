@@ -168,7 +168,7 @@ function row(cells) {
 function fill(id, rows) { $(id).replaceChildren(...rows.map(row)); }
 async function refresh() {
   try {
-    const r = await fetch("/api/status");
+    const r = await get("/api/status");
     // 409: signed in, but the Legal Notice isn't accepted yet.
     if (r.status === 401 || r.status === 409) { gate(); return; }
     const s = await r.json();
@@ -217,8 +217,24 @@ async function refresh() {
     $("meta").textContent = "Can't reach the server.";
   }
 }
+// The page's own value for its session. Signing in returns it.
+const PAGE = "lodestar.page";
+let page = "";
+function kept() {
+  try { return localStorage.getItem(PAGE) || page || "none"; } catch (e) { return page || "none"; }
+}
+function keep(value) {
+  page = "";
+  try { localStorage.setItem(PAGE, value); } catch (e) {
+    page = value; // this tab only, and no older value in its place
+    try { localStorage.removeItem(PAGE); } catch (e) { /* blocked */ }
+  }
+}
+function get(url) {
+  return fetch(url, { headers: { "X-Lodestar-Page": kept() } });
+}
 async function post(url, body) {
-  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Lodestar-Page": kept() }, body: JSON.stringify(body) });
   let data = {};
   try { data = await r.json(); } catch (e) { /* empty body */ }
   return { ok: r.ok, data };
@@ -229,7 +245,7 @@ function show(id) {
 }
 async function gate() {
   clearInterval(timer);
-  const a = await (await fetch("/api/v1/auth")).json();
+  const a = await (await get("/api/v1/auth")).json();
   if (a.logged_in && a.notice_required) {
     show("notice");
     $("meta").textContent = "Accept the Legal Notice to continue.";
@@ -246,16 +262,16 @@ $("login").addEventListener("submit", async (e) => {
   e.preventDefault();
   const r = await post("/api/v1/login", { password: $("login-pw").value });
   $("login-err").textContent = r.ok ? "" : r.data.error?.message || "Login failed.";
-  if (r.ok) gate();
+  if (r.ok) { keep(r.data.page_value); gate(); }
 });
 $("logout").addEventListener("click", async () => {
-  await post("/api/v1/logout", {});
+  if ((await post("/api/v1/logout", {})).ok) keep("");
   gate();
 });
 $("search").addEventListener("submit", async (e) => {
   e.preventDefault();
   const q = $("q").value;
-  const r = await fetch("/api/v1/search?q=" + encodeURIComponent(q));
+  const r = await get("/api/v1/search?q=" + encodeURIComponent(q));
   if (r.status === 401 || r.status === 409) { gate(); return; }
   const data = await r.json();
   if (!r.ok) {

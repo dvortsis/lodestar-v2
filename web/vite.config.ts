@@ -140,6 +140,8 @@ export default defineConfig({
 		// (CLAUDE.md), and vitest's defaults (5 s a test, 10 s a hook) would cut them short.
 		// A file's own vi.setConfig still wins.
 		testTimeout: 20_000,
-		hookTimeout: 20_000
+		hookTimeout: 20_000,
+		// `expect.poll` gives up after 1 s by default; vitest-setup.ts does the same for the other waits.
+		expect: { poll: { timeout: 10_000 } }
 	}
 });
