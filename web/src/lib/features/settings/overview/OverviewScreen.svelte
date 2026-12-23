@@ -253,7 +253,7 @@
 				{@const Icon = statusIcons[a.severity]}
 				<li class="flex flex-wrap items-start gap-x-3 gap-y-1">
 					<Icon class="mt-0.5 size-5 shrink-0 {statusInk[a.severity]}" aria-hidden="true" />
-					<span class="min-w-0 flex-1 break-words" data-testid="attention-{a.kind}"
+					<span class="min-w-0 flex-1 basis-3xs break-words" data-testid="attention-{a.kind}"
 						>{sentence(a)}</span
 					>
 					{#if a.href}

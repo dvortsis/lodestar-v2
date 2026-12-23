@@ -149,7 +149,7 @@ test.describe('keyboard: Settings → Blocklist subscriptions', () => {
 		subs.connected[0]!.subscription.status = 'held';
 		await go('/settings');
 		await expect(page.getByTestId('attention-list_held')).toContainText(
-			'A new version of the blocklist BT_BlockLists waits for your decision.'
+			'A new version of the blocklist BT_BlockLists is held back.'
 		);
 		await expectNoA11yViolations(page);
 		const open = page
@@ -168,6 +168,22 @@ test.describe('keyboard: Settings → Blocklist subscriptions', () => {
 			page.getByTestId('attention-empty').or(page.getByTestId('attention-list'))
 		).toBeVisible();
 		await expect(page.getByTestId('attention-list_held')).toHaveCount(0);
+	});
+
+	test('on a phone, a long name wraps and the link goes below it', async ({ page, go }) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		subs = mine();
+		subs.connected[0]!.held = true;
+		subs.connected[0]!.subscription.name = 'x'.repeat(200);
+		await go('/settings');
+		const row = page.getByTestId('attention-list_held');
+		await expect(row).toBeVisible();
+		const text = (await row.boundingBox())!;
+		const link = (await page.getByTestId('attention-list').getByRole('link').boundingBox())!;
+		expect(link.y).toBeGreaterThanOrEqual(text.y + text.height);
+		// Nothing runs past its own box, which keeps clear of the page's edge.
+		expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+		expect(text.x + text.width).toBeLessThanOrEqual(390);
 	});
 
 	test('connecting shows the strictness first and asks for no password', async ({
