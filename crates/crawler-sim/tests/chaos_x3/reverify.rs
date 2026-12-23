@@ -11,8 +11,10 @@
 //! - a named worker, paused as `serve` pauses one, is granted nothing more.
 //!
 //! WK-G's gate has one liar at the real rate of 1 in 200. The quarantine
-//! itself is `serve`'s, in the binary: [`Pauses`] does what its fallback
-//! does (`reverify_failed`). M8-CHAOS-1's coordinator has no peer finder,
+//! itself is `serve`'s, tested beside it (`lodestar`'s `cluster/ops.rs`).
+//! [`Pauses`] does what its fallback does (`reverify_failed`): it takes
+//! the worker's leases and its new work, but unlike a quarantine it doesn't
+//! refuse results already on their way. M8-CHAOS-1's coordinator has no peer finder,
 //! without which nothing can be checked, so this starts its own.
 
 use std::collections::{BTreeMap, HashMap};
@@ -46,13 +48,13 @@ use super::chaos::plan::{Cut, Rng};
 use super::chaos::relay::Relay;
 use super::chaos::worker::Worker;
 use super::chaos::{DEADLINE, wait_until};
-use super::{Folder, accepted, ensure, lock, prep, prepared, token};
+use super::{Folder, accepted, ensure, lock, prep, prepared, stored, token};
 
 /// One result in this many is checked here (1 in 200 in production).
 const ONE_IN: u64 = 2;
-/// From an offer to its check: the row must be in by then. Far past the
-/// writer's flushes, and under [`DEADLINE`].
-const SETTLE: Duration = Duration::from_secs(4);
+/// From an offer to its check, which looks for the row once: the longest
+/// a commit may take here. It's 60 s in production.
+const SETTLE: Duration = Duration::from_secs(10);
 const HONEST: usize = 2;
 const LIARS: usize = 2;
 /// Each worker's own keys, and those two workers report differently.
@@ -323,6 +325,12 @@ impl Checked {
         Worker::join(i, t, Relay::start(self.addr).await, self.clock.clone()).await
     }
 
+    /// How many records the intake has read.
+    fn read(&self) -> u64 {
+        let remote = self.pipeline.monitor().remote().clone();
+        remote.stats.records.load(Ordering::Acquire)
+    }
+
     async fn stop(self) {
         let remote = self.pipeline.monitor().remote().clone();
         remote.stop_reverify();
@@ -360,12 +368,24 @@ struct Run {
     sampler: [u8; 16],
     rng: Rng,
     report: Report,
+    /// Records sent so far, those sent again included.
+    sent: u64,
 }
 
 impl Run {
     fn picked(&self) -> Vec<bool> {
         let s = Sampler::new(self.sampler, ONE_IN);
         self.torrents.iter().map(|t| s.picks(&t.hash)).collect()
+    }
+
+    /// Waits until the intake has read everything sent so far.
+    async fn caught_up(&self) -> Result<(), String> {
+        wait_until("what was sent before to be read", DEADLINE, || {
+            let now = self.c.read();
+            (now >= self.sent, (now, self.sent))
+        })
+        .await
+        .map(drop)
     }
 
     /// Worker `w` finds its torrents and reports them, with one fault.
@@ -398,23 +418,32 @@ impl Run {
                 // again on its return, under leases that ended.
                 worker.relay.cut(Cut::Down);
                 worker.report(says, Vec::new(), false).await;
-                let stored = reader(&self.c.db());
-                wait_until("its results to be stored", DEADLINE, || {
-                    let n = (hashes.iter())
-                        .filter(|h| stored.find(h).expect("a lookup").is_some())
-                        .count();
-                    (n == hashes.len(), n)
-                })
-                .await?;
+                stored(&self.c.db(), &hashes).await?;
                 worker.kill();
                 worker.dead = false;
                 worker.connect().await?;
                 "killed after"
             }
             2 => {
+                // Until the cut has held something back.
                 let cut = [Cut::Up, Cut::Down, Cut::Both][self.rng.below(3)];
+                self.caught_up().await?;
+                let read = self.c.read();
+                let worker = &self.workers[w];
                 worker.relay.cut(cut);
                 worker.report(says, Vec::new(), false).await;
+                if cut == Cut::Down {
+                    stored(&self.c.db(), &hashes).await?;
+                } else {
+                    // Another worker's heartbeat gets through meanwhile.
+                    let other = (w + 1) % self.workers.len();
+                    ensure(self.workers[other].heartbeat().await, || {
+                        format!("worker {other} is gone")
+                    })?;
+                    ensure(self.c.read() == read, || "a cut let results by".to_owned())?;
+                }
+                let worker = &self.workers[w];
+                ensure(!worker.answered(), || "a cut let an answer by".to_owned())?;
                 worker.relay.heal();
                 "cut off"
             }
@@ -427,6 +456,8 @@ impl Run {
                 "sent twice"
             }
         };
+        let times = 1 + u64::from(matches!(fault, "killed after" | "sent twice"));
+        self.sent += times * mine.len() as u64;
         *self.report.faults.entry(fault).or_default() += 1;
         accepted(&self.workers[w]).await?;
         ensure(self.workers[w].heartbeat().await, || {
@@ -461,8 +492,23 @@ impl Run {
             source_adult: false,
         };
         let payload = worker.seal(9_000, &[record]);
+        let stats = self.c.pipeline.monitor().remote().stats.clone();
+        let n = || {
+            let n = |c: &AtomicU64| c.load(Ordering::Acquire);
+            (n(&stats.records), n(&stats.stale))
+        };
+        self.caught_up().await?;
+        let before = n();
+        self.sent += 1;
         worker.send_raw(Some(payload), Vec::new()).await;
-        ensure(worker.heartbeat().await, || format!("worker {by} is gone"))
+        wait_until("the other word to be read", DEADLINE, || {
+            let now = n();
+            (now.0 > before.0, now)
+        })
+        .await?;
+        ensure(n() == (before.0 + 1, before.1 + 1), || {
+            format!("it wasn't refused as stale: {before:?}, then {:?}", n())
+        })
     }
 
     /// Each row's name and whether it's still marked unverified.
@@ -503,12 +549,12 @@ impl Run {
         let stats = remote.reverify_stats.clone();
         let n = |c: &AtomicU64| c.load(Ordering::Acquire);
         let picked = self.picked();
-        // Every report is in. A check of a row verified already ends as
-        // `gone`.
+        // A check of a row verified already ends as `gone`.
+        let want = picked.iter().filter(|p| **p).count() as u64;
         let done = wait_until("every check to be done", SETTLE + DEADLINE, || {
             let ended = n(&stats.passed) + n(&stats.failed) + n(&stats.gone);
             let seen = (ended, n(&stats.sampled));
-            (seen.0 >= seen.1, seen)
+            (seen.1 >= want && seen.0 >= seen.1, seen)
         })
         .await;
         ensure(done.is_ok(), || format!("{done:?}: {stats:?}"))?;
@@ -609,6 +655,7 @@ pub async fn run(seed: u64) -> Result<Report, String> {
         sampler,
         rng,
         report: Report::default(),
+        sent: 0,
     };
     let out = r.all().await;
     r.workers.clear();

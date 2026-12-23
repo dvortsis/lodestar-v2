@@ -35,7 +35,7 @@ use super::chaos::coord::wire_key;
 use super::chaos::plan::Rng;
 use super::chaos::worker::Worker;
 use super::revoke::record;
-use super::state::State;
+use super::state::{State, Taken};
 use super::{Base, Key, ensure, finish, keys, prep};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -346,7 +346,13 @@ impl Run {
             Act::AnothersResults => {
                 let mut l = self.session().await?;
                 let msgs = vec![self.results(1, self.id()), self.results(2, honest)];
+                let read = Taken::now(self.base.coord());
                 self.tell(&mut l, msgs).await?;
+                let more = Taken {
+                    records: 2 * LEASES as u64,
+                    others: 0,
+                };
+                read.and(self.base.coord(), more).await?;
             }
             Act::AnothersLeases => {
                 let mut l = self.session().await?;
@@ -366,7 +372,9 @@ impl Run {
                 for batch in 1..=DRAWS as u64 {
                     let n = self.rng.below(2_000);
                     let bytes = bytes(&mut self.rng, n);
-                    let msg = match self.rng.below(4) {
+                    // Each kind in turn.
+                    let kind = batch % 4;
+                    let msg = match kind {
                         0 => ToCoordinator::Results(Payload { batch, bytes }),
                         1 => ToCoordinator::Counters(Payload { batch, bytes }),
                         2 => ToCoordinator::Reverified(ReverifyReply {
@@ -380,7 +388,13 @@ impl Run {
                         }),
                     };
                     let mut l = self.session().await?;
+                    let read = Taken::now(self.base.coord());
                     self.tell(&mut l, vec![msg]).await?;
+                    let more = Taken {
+                        records: 0,
+                        others: u64::from(kind < 2),
+                    };
+                    read.and(self.base.coord(), more).await?;
                 }
             }
             Act::SecondHello => {
@@ -425,11 +439,11 @@ impl Run {
                 }
             }
             Act::Frames => {
-                for _ in 0..DRAWS {
+                for kind in 0..DRAWS {
                     let n = self.rng.below(300);
                     let body = bytes(&mut self.rng, n);
                     let n = body.len() as u64;
-                    let f = match self.rng.below(5) {
+                    let f = match kind % 5 {
                         // Text, which the protocol never uses.
                         0 => frame(&mut self.rng, 1, n, &body),
                         // Bytes that are no message.

@@ -4,10 +4,12 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use lodestar_cluster::LeaseAuthority;
 use lodestar_store::rusqlite::types::ValueRef;
 
+use super::chaos::check::Funnel;
 use super::chaos::coord::{Coord, reader};
 use super::chaos::{DEADLINE, wait_until};
 
@@ -88,10 +90,16 @@ impl State {
         }
     }
 
-    /// What's there once nothing is on its way to the store any more: the
-    /// same for [`STILL`] looks in a row, several of the writer's flushes.
+    /// What's there once the store has counted every key: the funnel
+    /// reconciles, and it's the same for [`STILL`] looks in a row. A caller
+    /// that sent results waits until they're read first ([`Taken`]).
     pub async fn settled(coord: &Coord) -> Result<State, String> {
         let (db, a) = (coord.db.clone(), coord.authority());
+        wait_until("the funnel to reconcile", DEADLINE, || {
+            let f = Funnel::read(&db, &a);
+            (f.reconciles(), f)
+        })
+        .await?;
         let mut last = State::read(&db, &a);
         let mut same = 0;
         wait_until("the store to settle", DEADLINE, || {
@@ -107,10 +115,12 @@ impl State {
     /// Settles again and compares: `Err` names each change.
     pub async fn unchanged(&self, coord: &Coord, after: &str) -> Result<(), String> {
         let now = State::settled(coord).await?;
-        let d = self.changes(&now);
-        super::ensure(d.is_empty(), || format!("{after} changed {d:#?}"))
+        super::ensure(*self == now, || {
+            format!("{after} changed {:#?}", self.changes(&now))
+        })
     }
 
+    /// For the message alone: [`unchanged`](Self::unchanged) compares whole.
     fn changes(&self, now: &State) -> Vec<String> {
         let mut out = Vec::new();
         let none = Vec::new();
@@ -147,6 +157,40 @@ impl State {
         out.sort();
         out.dedup();
         out
+    }
+}
+
+/// How much of what workers sent the intake has read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Taken {
+    pub records: u64,
+    /// Payloads that hold no records: undecodable, or counters.
+    pub others: u64,
+}
+
+impl Taken {
+    pub fn now(coord: &Coord) -> Taken {
+        let s = coord.remote().stats.clone();
+        let n = |c: &AtomicU64| c.load(Ordering::Acquire);
+        Taken {
+            records: n(&s.records),
+            others: n(&s.undecodable) + n(&s.counters) + n(&s.counters_refused),
+        }
+    }
+
+    /// Waits until `more` was read on top of `self`.
+    pub async fn and(self, coord: &Coord, more: Taken) -> Result<(), String> {
+        let want = Taken {
+            records: self.records + more.records,
+            others: self.others + more.others,
+        };
+        wait_until("what was sent to be read", DEADLINE, || {
+            let now = Taken::now(coord);
+            let done = now.records >= want.records && now.others >= want.others;
+            (done, (now, want))
+        })
+        .await
+        .map(drop)
     }
 }
 

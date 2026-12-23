@@ -178,7 +178,8 @@ fn ensure(ok: bool, why: impl FnOnce() -> String) -> Result<(), String> {
 }
 
 /// Fetches every lease `w` holds, reports the results and waits until
-/// each is accepted. A key is fetched only under a lease the coordinator
+/// each is stored: a coordinator that stops before then forgets it, and the
+/// worker has dropped it (M8-CHAOS-2's `STRANDED`). A key is fetched only under a lease the coordinator
 /// has for this worker, and only while it isn't stored.
 async fn work(b: &Base, w: &Worker, known: &[Key]) -> Result<(), String> {
     let held = w.take_held();
@@ -201,8 +202,28 @@ async fn work(b: &Base, w: &Worker, known: &[Key]) -> Result<(), String> {
             .ok_or_else(|| format!("worker {} holds an unknown key", w.index))?;
         fetched.push((key, token, torrent));
     }
+    let hashes: Vec<_> = (fetched.iter())
+        .map(|f| lodestar_metainfo::InfoHash(f.0))
+        .collect();
     w.report(fetched, Vec::new(), false).await;
-    accepted(w).await
+    accepted(w).await?;
+    stored(&b.coord().db, &hashes).await
+}
+
+/// Waits until every key in `hashes` is stored.
+async fn stored(
+    db: &std::path::Path,
+    hashes: &[lodestar_metainfo::InfoHash],
+) -> Result<(), String> {
+    let store = chaos::coord::reader(db);
+    chaos::wait_until("the results to be stored", chaos::DEADLINE, || {
+        let n = (hashes.iter())
+            .filter(|h| store.find(h).expect("a lookup").is_some())
+            .count();
+        (n == hashes.len(), n)
+    })
+    .await
+    .map(drop)
 }
 
 /// Waits until every batch `w` has sent is accepted; one refused for now

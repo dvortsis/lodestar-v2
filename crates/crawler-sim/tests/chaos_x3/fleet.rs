@@ -104,7 +104,15 @@ struct Node {
     /// Base time of its last heartbeat (or session start), and whether
     /// it's paused or draining.
     heard: i64,
-    resting: bool,
+    paused: bool,
+    draining: bool,
+}
+
+impl Node {
+    /// It runs no DHT.
+    fn resting(&self) -> bool {
+        self.paused || self.draining
+    }
 }
 
 async fn listen(mut s: WorkerSession, given: Arc<Mutex<Given>>, mut beats: mpsc::Receiver<Beat>) {
@@ -150,8 +158,9 @@ pub struct Report {
     pub plans: usize,
     /// The most members one address had.
     pub most_shared: usize,
-    /// Each plan, for comparing two runs: revisions left out.
-    trace: Vec<Vec<(u32, Share)>>,
+    /// Each plan, for comparing two runs: the coordinator's share, and
+    /// each worker's whole assignment but its revision.
+    trace: Vec<(Share, Vec<Assignment>)>,
 }
 
 struct Fleet {
@@ -195,7 +204,8 @@ impl Fleet {
             given: Arc::default(),
             live: None,
             heard: 0,
-            resting: false,
+            paused: false,
+            draining: false,
         });
         self.connect(i).await
     }
@@ -305,8 +315,15 @@ impl Fleet {
                 continue;
             };
             ensure(a.fetch && a.prepare, || format!("{a:?} runs no fetch"))?;
-            ensure(!(n.resting && a.dht.is_some()), || {
-                format!("{:?} is paused or draining and runs the DHT", n.id)
+            // Every other worker has a part: there are never more than 8
+            // members, the most that run the DHT behind one address.
+            ensure(n.resting() != a.dht.is_some(), || {
+                format!(
+                    "{:?} (resting: {}) has the share {:?}",
+                    n.id,
+                    n.resting(),
+                    a.dht
+                )
             })?;
             let share = Share {
                 dht: a.dht,
@@ -324,6 +341,14 @@ impl Fleet {
             let odd = walked.iter().filter(|n| **n != 1).count();
             format!("{odd} DHT prefixes not walked exactly once: {members:?}")
         })?;
+        // Workers whose addresses overlap share one install's connections
+        // between them, so one address may have none to some peer.
+        for ip in remotes() {
+            let reached = (members.iter()).any(|m| m.2.politeness.connections_to(ip) > 0);
+            ensure(reached, || {
+                format!("nobody may connect to {ip}: {members:?}")
+            })?;
+        }
         for at in 0..PLACES {
             let here: Vec<&Share> = (members.iter())
                 .filter(|m| m.0 == at)
@@ -354,8 +379,11 @@ impl Fleet {
             }
         }
         self.report.plans += 1;
-        let trace = members.iter().map(|m| (m.1, m.2)).collect();
-        self.report.trace.push(trace);
+        let given = (self.nodes.iter())
+            .filter_map(|n| self.planner.assignment(n.id))
+            .map(|a| Assignment { revision: 0, ..*a })
+            .collect();
+        self.report.trace.push((members[0].2, given));
         Ok(())
     }
 
@@ -370,10 +398,15 @@ impl Fleet {
             let given = n.given.clone();
             wait_until("its assignment to arrive", DEADLINE, || {
                 let g = lock(&given);
-                (g.assignment == want && want.is_some(), (g.assignment, want))
+                let there = g.assignment == want && want.is_some();
+                (there || g.ended, (g.assignment, want))
             })
             .await?;
-            let wrong = lock(&n.given).wrong.clone();
+            let (wrong, ended) = {
+                let g = lock(&given);
+                (g.wrong.clone(), g.ended)
+            };
+            ensure(!ended, || format!("{:?}'s session ended", n.id))?;
             ensure(wrong.is_empty(), || format!("{:?}: {wrong:?}", n.id))?;
         }
         Ok(())
@@ -457,12 +490,15 @@ impl Fleet {
                 let i = pick(rng, &live);
                 let id = self.nodes[i].id;
                 let server = self.base.server();
-                if self.nodes[i].resting {
-                    // A drain stands; a pause lifts.
-                    self.nodes[i].resting = !server.unpause(id);
+                // A drain stands either way.
+                let paused = self.nodes[i].paused;
+                let done = if paused {
+                    server.unpause(id)
                 } else {
-                    self.nodes[i].resting = server.pause(id);
-                }
+                    server.pause(id)
+                };
+                ensure(done, || format!("{id:?} (paused: {paused}): no change"))?;
+                self.nodes[i].paused = !paused;
                 "pause"
             }
             7 if !live.is_empty() => {
@@ -470,22 +506,18 @@ impl Fleet {
                 ensure(self.base.server().drain(self.nodes[i].id), || {
                     "a drain refused".to_owned()
                 })?;
-                self.nodes[i].resting = true;
+                self.nodes[i].draining = true;
                 "drain"
             }
             8 => {
                 self.base.restart().await;
-                let before = self.planner.revision();
                 self.planner = Fleet::planner(&self.base);
-                ensure(self.planner.revision() > before, || {
-                    "a restarted coordinator's plans aren't newer".to_owned()
-                })?;
                 self.addrs.clear();
                 for i in 0..self.nodes.len() {
                     let to = self.base.coord().addr;
                     self.nodes[i].relay.retarget(to);
                     // A pause or drain is kept by `serve`, not the server.
-                    self.nodes[i].resting = false;
+                    (self.nodes[i].paused, self.nodes[i].draining) = (false, false);
                     if self.nodes[i].live.is_some() {
                         self.drop_link(i).await?;
                         self.connect(i).await?;

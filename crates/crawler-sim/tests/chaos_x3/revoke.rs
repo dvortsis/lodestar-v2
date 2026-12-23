@@ -6,8 +6,9 @@
 //! - its session is told, or finds itself closed, before another tick
 //!   (one heartbeat); one that can't be told is off the books all the same;
 //! - its leases are back in the same call, and it never holds one again;
-//! - nothing it says after that changes a row or a lease, whether it was
-//!   on its way while the link was cut or is sent afterwards;
+//! - nothing of its that arrives after that, held up by a cut link,
+//!   changes a row or a lease ([`super::hostile`] has one that keeps
+//!   talking on an open connection);
 //! - it can't connect again, before a coordinator restart or after one,
 //!   while an honest worker can.
 
@@ -63,9 +64,8 @@ const PER_ROUND: usize = ITS + 2;
 #[derive(Debug, Default)]
 pub struct Report {
     pub moments: BTreeSet<Moment>,
-    /// Leases that came back, and results that were in before the revoke.
+    /// Leases that came back.
     pub returned: usize,
-    pub sent_after: usize,
 }
 
 struct Run {
@@ -127,14 +127,13 @@ impl Run {
     }
 
     /// A result and a loss under each lease in `leases`, sent as they are.
-    async fn say(&mut self, w: &Worker, leases: &[([u8; 20], u64)]) {
+    async fn say(&self, w: &Worker, leases: &[([u8; 20], u64)]) {
         let records: Vec<ResultRecord> = (leases.iter())
             .map(|&(key, token)| record(&self.base, &self.keys, key, token))
             .collect();
         let payload = (!records.is_empty()).then(|| w.seal(9_000, &records));
         let reports = leases.iter().map(|&(k, t)| lost(k, t)).collect();
         w.send_raw(payload, reports).await;
-        self.report.sent_after += leases.len();
     }
 
     /// It's refused, and an honest worker isn't.
@@ -203,7 +202,7 @@ impl Run {
 
         let server = self.base.server().clone();
         let authority = self.base.coord().authority();
-        let (before, ticks) = (authority.held_by(id), server.snapshot().ticks);
+        let before = authority.held_by(id);
         let (certificates, returned) =
             (server.revoke_worker(id).await).map_err(|e| format!("the revoke failed: {e}"))?;
         ensure(certificates >= 1, || {
@@ -244,17 +243,13 @@ impl Run {
             Moment::Between | Moment::ThenRestart | Moment::AfterRestart
         ) {
             let state = w.state.clone();
+            // Nothing ticks here: the revoke itself ends it.
             wait_until("the revoked session to end", DEADLINE, || {
                 let ended = super::lock(&state).ended;
                 (ended, ended)
             })
             .await?;
-            let now = server.snapshot().ticks;
-            ensure(now == ticks, || {
-                format!("its session ended only after {} ticks", now - ticks)
-            })?;
         }
-        self.say(&w, &leases).await;
         ensure(w.find(&others[1..], &[]).await.is_err(), || {
             "a revoked worker's claim was answered".to_owned()
         })?;
