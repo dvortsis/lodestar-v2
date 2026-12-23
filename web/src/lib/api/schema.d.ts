@@ -9045,7 +9045,10 @@ export interface components {
             image_version: string | null;
             /** @description It runs an installed update rather than the image's own code. */
             overlay: boolean;
-            /** @description Its signing key was revoked after it was installed. */
+            /**
+             * @description Its signing key was revoked after it was installed; `false` again
+             *     while a current release list confirms the running file.
+             */
             revoked_key: boolean;
             version: string;
             /**

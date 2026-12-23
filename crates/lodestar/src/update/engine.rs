@@ -1151,11 +1151,14 @@ impl Engine {
 
     /// The running overlay's signer is revoked: by the supervisor's start
     /// (its hint) or by the trust state at the last check. Not while a
-    /// current list confirms the running file: its number counts then.
+    /// current list confirms the running file: its number counts then. A
+    /// damaged trust state confirms nothing, also when the check that found
+    /// it got no list.
     fn running_revoked(&self, found: &Found) -> bool {
         let now = (self.inner.clock)();
-        let confirmed =
-            found.running_confirmed && found.checked.as_ref().is_some_and(|c| current(c, now));
+        let confirmed = found.running_confirmed
+            && !found.trust_damaged
+            && found.checked.as_ref().is_some_and(|c| current(c, now));
         !confirmed && (found.running_revoked || self.hinted_revoked())
     }
 
@@ -3903,12 +3906,15 @@ mod tests {
         let mut ts = NOW - 90;
         let other = lodestar_update::Sha256::of(b"other").to_hex();
         type Edit = Box<dyn Fn(&mut serde_json::Value)>;
-        let edits: [(&str, Edit); 4] = [
+        let edits: [(&str, Edit); 5] = [
             ("sha256", {
                 Box::new(move |r| r["artifacts"][0]["sha256"] = other.clone().into())
             }),
             ("target", {
                 Box::new(|r| r["artifacts"][0]["target"] = "aarch64-unknown-linux-musl".into())
+            }),
+            ("kind", {
+                Box::new(|r| r["artifacts"][0]["kind"] = "msi".into())
             }),
             ("version", Box::new(|r| r["version"] = "0.9.1".into())),
             ("withdrawn", Box::new(|r| r["withdrawn"] = true.into())),
@@ -3963,14 +3969,96 @@ mod tests {
         assert!(e.engine.status().running.revoked_key);
     }
 
-    /// The running file's hash is this process's own.
+    /// The running overlay's signer is the one that counts: a list signed
+    /// by that same key confirms nothing, whoever signed another overlay.
+    #[tokio::test]
+    async fn a_list_signed_by_the_running_overlays_own_key_confirms_nothing() {
+        use lodestar_update::testing::{TestKey, statement};
+        let k5 = TestKey::new(5);
+        let latest = lodestar_store::latest_schema_version();
+        let e = running_overlay(Source::Hint, true, Some(latest)).await;
+        let role = lodestar_update::Role::Release;
+        let rot = statement(&e.trust.recovery, 1, role, &k5.public(), 1);
+        install_overlay(&e, "0.9.0", &k5, &[rot]);
+        install_overlay(&e, "0.8.0", &e.trust.release, &[]);
+        serve_running(&e, NOW - 90, &k5, |_| {});
+        e.engine.run_check().await.unwrap();
+        assert!(flagged(&e));
+        // Signed by the key before, the running overlay is confirmed.
+        install_overlay(&e, "0.9.0", &e.trust.release, &[]);
+        e.engine.run_check().await.unwrap();
+        assert!(!flagged(&e));
+    }
+
+    /// A trust state found damaged ends the confirmation, also by a check
+    /// that got no list.
+    #[tokio::test]
+    async fn a_damaged_trust_file_ends_the_confirmation_without_a_list() {
+        let k5 = lodestar_update::testing::TestKey::new(5);
+        let latest = lodestar_store::latest_schema_version();
+        let e = running_overlay(Source::TrustFile, true, Some(latest)).await;
+        serve_running(&e, NOW - 90, &k5, |_| {});
+        e.engine.run_check().await.unwrap();
+        assert!(!flagged(&e));
+        std::fs::write(e.bin().join(trust_file::FILE), b"{ damaged").unwrap();
+        e.fake.serve(STABLE, 404, None, b"");
+        e.engine.run_check().await.unwrap_err();
+        let s = e.engine.status();
+        assert!(s.running.revoked_key);
+        for n in ["revoked_key", "trust_damaged"] {
+            assert!(s.notices.contains(&n.to_string()), "{n}: {:?}", s.notices);
+        }
+    }
+
+    /// After a switch to another channel, its answer decides: with no list,
+    /// or one that doesn't name the running file, nothing confirms it.
+    #[tokio::test]
+    async fn another_channels_answer_ends_the_confirmation() {
+        use crate::settings::updates::Channel as Setting;
+        let k5 = lodestar_update::testing::TestKey::new(5);
+        let latest = lodestar_store::latest_schema_version();
+        let e = running_overlay(Source::TrustFile, true, Some(latest)).await;
+        let follow = |c: Setting| e.settings.send_modify(|s| s.channel = c);
+        let shows = || e.engine.status().running.revoked_key;
+        serve_running(&e, NOW - 90, &k5, |_| {});
+        e.engine.run_check().await.unwrap();
+        assert!(!shows());
+        // The rotation marks Beta too, so its missing list fails the check.
+        follow(Setting::Beta);
+        assert_eq!(e.engine.run_check().await, Err("http_status"));
+        assert!(shows());
+        follow(Setting::Stable);
+        e.engine.run_check().await.unwrap();
+        assert!(!shows());
+        let beta = STABLE.replace("stable.json", "beta.json");
+        let body = bytes(&manifest(Channel::Beta, NOW as u64 - 50, "0.7.0", BINARY));
+        let signed = k5.signed(&body);
+        e.fake.serve(&beta, 200, None, &envelope(&signed, None));
+        follow(Setting::Beta);
+        e.engine.run_check().await.unwrap();
+        assert!(shows());
+    }
+
+    /// The hash is of the file a process was started from. A small program
+    /// shows it, because a debug build of these tests can be over the size
+    /// limit; this process's own hash is there exactly when it isn't.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_running_file_is_the_one_this_process_started_from() {
-        let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-        let want = (exe.len() as u64 <= lodestar_update::doc::MAX_ARTIFACT_SIZE)
-            .then(|| lodestar_update::Sha256::of(&exe));
-        assert_eq!(super::super::overlay::running_sha256(), want);
+        use super::super::overlay::{exe_sha256, running_sha256};
+        let sleep = std::fs::canonicalize("/bin/sleep").unwrap();
+        let mut child = std::process::Command::new(&sleep)
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let got = exe_sha256(&child.id().to_string());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let of = |path| lodestar_update::Sha256::of(&std::fs::read(path).unwrap());
+        assert_eq!(got, Some(of(sleep)));
+        let own = std::env::current_exe().unwrap();
+        let fits = own.metadata().unwrap().len() <= lodestar_update::doc::MAX_ARTIFACT_SIZE;
+        assert_eq!(running_sha256(), fits.then(|| of(own)));
     }
 
     /// Whichever source revokes the running overlay's signer, a store at a

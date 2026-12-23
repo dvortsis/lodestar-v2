@@ -23663,7 +23663,7 @@
           },
           "revoked_key": {
             "type": "boolean",
-            "description": "Its signing key was revoked after it was installed."
+            "description": "Its signing key was revoked after it was installed; `false` again\nwhile a current release list confirms the running file."
           },
           "version": {
             "type": "string"
