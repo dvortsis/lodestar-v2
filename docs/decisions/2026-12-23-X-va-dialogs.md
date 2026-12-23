@@ -8,6 +8,6 @@ Visual audit VA-025, VA-030, VA-079 and VA-091. The runner approved the plan on 
 - **Every footer button is on screen** (VA-025). A footer wraps when its buttons don't fit one row. Below 480 px, three or more stack at full width, and that dialog scrolls as a whole, so a short window (the on-screen keyboard) can still reach them. A long label wraps inside its button.
 - **Cancel is on top of the stack and the main action at the bottom** (runner). The order on screen, for Tab and for a screen reader is then the same (WCAG 2.4.3), and the same as on a wide window. Focus still starts on Cancel. The audit had asked for Cancel last.
 - **Dialogs keep 16 px at each side** on a phone (VA-079).
-- **One rule for footers** (VA-079): Cancel first and outlined, other choices next, one filled main action last. Red is for what deletes, revokes or can't be undone. The outputs' 18+ dialog and the question about logging searches follow it now. **Filters' two dialogs follow once #1680 has merged.**
+- **One rule for footers** (VA-079): Cancel first and outlined, other choices next, one filled main action last. Red is for what deletes, revokes or can't be undone. The two 18+ dialogs, Filters' change dialog and the question about logging searches now follow it.
   - Leaving a screen with unsaved changes keeps "Discard" outlined, because Save is its filled action (runner).
 - **The command palette keeps its top edge** at 15% of the window while its list changes (VA-091): `placement="top"` on `Dialog`.
