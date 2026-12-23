@@ -502,7 +502,7 @@ async fn start_with(
     // server side is trusted (`lodestar_companions::loopback::PeerGuard`).
     // Set once per process, like the gate.
     let approved = Arc::new(Approved::new());
-    let peer = Arc::new(peer_guard(approved.clone()));
+    let peer = Arc::new(peer_guard(approved.clone(), bindings.clone()));
     let _ = lodestar_integrations::net::set_peer_check(peer.clone());
     let http = CompanionHttp::new().ok().map(|h| {
         Arc::new(
@@ -624,9 +624,13 @@ async fn start_with(
     })
 }
 
-/// The process's peer check, over `approved`.
-fn peer_guard(approved: Arc<Approved>) -> lodestar_companions::loopback::PeerGuard {
-    let guard = lodestar_companions::loopback::PeerGuard::new(approved);
+/// The process's peer check, over `approved` and the companions Lodestar
+/// runs.
+fn peer_guard(
+    approved: Arc<Approved>,
+    bindings: Arc<Bindings>,
+) -> lodestar_companions::loopback::PeerGuard {
+    let guard = lodestar_companions::loopback::PeerGuard::new(approved).with_bindings(bindings);
     // Tests' servers run in this process; where the system can't tell
     // (macOS, where no companion runs natively), they're taken as its own.
     #[cfg(all(test, not(any(target_os = "linux", windows))))]
@@ -657,6 +661,7 @@ pub(crate) fn own_peer(
             bound: remote.ip(),
             account: Some(own.clone()),
             program: None,
+            kin: lodestar_companions::loopback::Kin::Apart,
         }],
         own,
         console: None,
@@ -4776,6 +4781,7 @@ mod tests {
                             bound: remote.ip(),
                             account: Some(held.clone()),
                             program: None,
+                            kin: lodestar_companions::loopback::Kin::Apart,
                         }],
                         console: None,
                     })
@@ -4854,17 +4860,20 @@ mod tests {
         });
         let approved = Arc::new(Approved::new());
         // Every connection's server side is held by another account.
-        let guard = peer_guard(approved.clone()).with_read(Arc::new(|_, remote, _| {
-            Some(Listening {
-                own: Account::Uid(7),
-                holders: vec![Holder {
-                    bound: remote.ip(),
-                    account: Some(OTHER),
-                    program: None,
-                }],
-                console: None,
-            })
-        }));
+        let guard = peer_guard(approved.clone(), Arc::new(Bindings::new())).with_read(Arc::new(
+            |_, remote, _| {
+                Some(Listening {
+                    own: Account::Uid(7),
+                    holders: vec![Holder {
+                        bound: remote.ip(),
+                        account: Some(OTHER),
+                        program: None,
+                        kin: lodestar_companions::loopback::Kin::Apart,
+                    }],
+                    console: None,
+                })
+            },
+        ));
         let client = GuardedClient::new(
             NetPolicy::download_client(),
             std::time::Duration::from_secs(15),

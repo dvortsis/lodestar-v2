@@ -10,12 +10,15 @@
 //!   the host's administrator (`root` or LocalSystem, which can already
 //!   read everything Lodestar keeps), or the one [`Listener`] you approved
 //!   for that port ([`Approved`]).
-//! - **Untrusted:** at least one runs under another account. The one
-//!   other listener, when there is exactly one, is named, so you can
-//!   approve it.
+//!   On Linux, a companion Lodestar runs is under that account too, and
+//!   isn't trusted for it ([`Kin`]): only the one that runs on that port
+//!   is, there ([`Listening::with_run`]).
+//! - **Untrusted:** at least one runs under another account, or is a
+//!   companion's. The one other listener, when there is exactly one, is
+//!   named, so you can approve it; a companion's never is.
 //! - **Unverified:** a listener's account can't be read, nor (on Windows)
-//!   a program path to approve in its place. Nothing is offered to
-//!   approve.
+//!   a program path to approve in its place, or whether it's a companion's
+//!   can't be told. Nothing is offered to approve.
 //! - **Nobody:** nothing listens there.
 //!
 //! Approval is never automatic: [`Approved`] holds only what the caller
@@ -23,7 +26,9 @@
 //!
 //! **Where the accounts come from:**
 //! - **Linux:** the `uid` column of `/proc/net/tcp` and `tcp6`, which the
-//!   kernel fills in for every socket and shows to every user.
+//!   kernel fills in for every socket and shows to every user. For one
+//!   under Lodestar's own account, the process that has the socket open,
+//!   by its inode ([`crate::supervise::listener`]).
 //! - **Windows:** a port whose every listener `netstat -ano` shows in this
 //!   process is this process's account. Otherwise each listener's owning
 //!   process, from `Get-NetTCPConnection`, then its owner SID from `Win32_Process`'s
@@ -58,6 +63,9 @@ use std::time::SystemTime;
 
 use lodestar_integrations::BoxFuture;
 use lodestar_integrations::net::{ListenerRefusal, PeerCheck};
+
+use crate::supervise::bind::Bindings;
+pub use crate::supervise::listener::Kin;
 
 /// The account a process runs under.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -231,6 +239,9 @@ pub struct Holder {
     pub account: Option<Account>,
     /// Its program's run, read only where the account couldn't be.
     pub program: Option<Program>,
+    /// Whether it's a companion Lodestar runs, read only for one under
+    /// Lodestar's own account.
+    pub kin: Kin,
 }
 
 /// Every listener on a port, and the account this process runs under.
@@ -240,6 +251,19 @@ pub struct Listening {
     pub holders: Vec<Holder>,
     /// The active console session, where it could be read (Windows only).
     pub console: Option<u32>,
+}
+
+impl Listening {
+    /// The same on the port of the companion whose process is `run`: its
+    /// own listener there is what's meant to answer.
+    pub fn with_run(mut self, run: Option<u32>) -> Listening {
+        for h in &mut self.holders {
+            if run.is_some_and(|pid| h.kin == Kin::Child(pid)) {
+                h.kin = Kin::Apart;
+            }
+        }
+        self
+    }
 }
 
 /// Whether `ip` is a loopback address as the network guard classifies it
@@ -275,10 +299,11 @@ pub enum Verdict {
     /// Nothing listens there.
     Nobody,
     /// A listener there isn't trusted: the one to approve, when exactly
-    /// one listener is, and `None` when several are.
+    /// one listener is, and `None` when several are, or one is a
+    /// companion's.
     Untrusted(Option<Listener>),
     /// The listeners couldn't be read, or one's account (or program) can't
-    /// be.
+    /// be, or whether it's a companion's can't be told.
     Unverified,
 }
 
@@ -289,11 +314,21 @@ pub fn judge(seen: Option<&Listening>, to: IpAddr, approved: Option<&Listener>) 
         return Verdict::Unverified;
     };
     let mut any = false;
+    let mut companion = false;
     let mut others: Vec<Listener> = Vec::new();
     for h in seen.holders.iter().filter(|h| takes(h.bound, to)) {
         any = true;
         let who = match (&h.account, &h.program) {
-            (Some(a), _) if a == &seen.own || a.privileged() => continue,
+            (Some(a), _) if a == &seen.own => match h.kin {
+                Kin::Apart => continue,
+                // Never one to approve: that would be Lodestar's own account.
+                Kin::Child(_) => {
+                    companion = true;
+                    continue;
+                }
+                Kin::Unknown => return Verdict::Unverified,
+            },
+            (Some(a), _) if a.privileged() => continue,
             (Some(a), _) => Listener::Account(a.clone()),
             // A program stands in for its account only in the active
             // console session.
@@ -310,6 +345,7 @@ pub fn judge(seen: Option<&Listening>, to: IpAddr, approved: Option<&Listener>) 
     }
     match (any, others.len()) {
         (false, _) => Verdict::Nobody,
+        _ if companion => Verdict::Untrusted(None),
         (true, 0) => Verdict::Trusted,
         (true, 1) => Verdict::Untrusted(others.pop()),
         (true, _) => Verdict::Untrusted(None),
@@ -409,6 +445,8 @@ pub struct PeerGuard {
     /// Who listens on a port, for a proxy judged ahead of connecting.
     listening: Arc<dyn Fn(u16) -> Option<Listening> + Send + Sync>,
     host: HostRead,
+    /// The companions Lodestar runs, each trusted on its own port.
+    runs: Option<Arc<Bindings>>,
 }
 
 impl std::fmt::Debug for PeerGuard {
@@ -426,7 +464,20 @@ impl PeerGuard {
             read: Arc::new(peer),
             listening: Arc::new(listening),
             host: Arc::new(host_addresses),
+            runs: None,
         }
+    }
+
+    /// The same, with the companions Lodestar runs in `runs`: each is
+    /// trusted on its own port, and none anywhere else.
+    pub fn with_bindings(mut self, runs: Arc<Bindings>) -> PeerGuard {
+        self.runs = Some(runs);
+        self
+    }
+
+    /// The process of the companion on `port`, if one runs there.
+    fn run(&self, port: u16) -> Option<u32> {
+        self.runs.as_ref()?.process(port)
     }
 
     /// The same, reading approvals from `approved`.
@@ -468,7 +519,8 @@ impl PeerGuard {
         let seen = tokio::task::spawn_blocking(move || read(port))
             .await
             .ok()
-            .flatten();
+            .flatten()
+            .map(|s| s.with_run(self.run(port)));
         let approved = self.approved.get(port);
         Some(judge(seen.as_ref(), addr.ip(), approved.as_ref()))
     }
@@ -519,7 +571,8 @@ impl PeerGuard {
         let seen = tokio::task::spawn_blocking(move || read(local, remote, since))
             .await
             .ok()
-            .flatten();
+            .flatten()
+            .map(|s| s.with_run(self.run(remote.port())));
         let approved = self.approved.get(remote.port());
         Some(judge(seen.as_ref(), remote.ip(), approved.as_ref()))
     }
@@ -599,6 +652,7 @@ pub fn listening_or_own(port: u16) -> Option<Listening> {
                 bound: b.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
                 account: Some(own.clone()),
                 program: None,
+                kin: Kin::Apart,
             })
             .collect();
         Some(Listening {
@@ -675,35 +729,54 @@ mod imp {
     use std::net::{IpAddr, SocketAddr};
     use std::path::Path;
 
-    use super::{Account, Holder, Listening};
+    use super::{Account, Holder, Kin, Listening};
 
     pub(super) fn listening(port: u16) -> Option<Listening> {
         let own = Account::Uid(rustix::process::geteuid().as_raw());
         listening_in(Path::new("/proc"), port, own)
     }
 
+    /// Each socket as `(address, uid, inode)`, as its holder. Only one
+    /// under Lodestar's own account may be a companion's.
+    fn holders(proc: &Path, own: &Account, sockets: Vec<(IpAddr, u32, u64)>) -> Vec<Holder> {
+        let ours = |uid: u32| Account::Uid(uid) == *own;
+        let inodes: Vec<u64> = (sockets.iter())
+            .filter(|(_, uid, _)| ours(*uid))
+            .map(|(_, _, inode)| *inode)
+            .collect();
+        let kin = match inodes.is_empty() {
+            true => Default::default(),
+            false => crate::supervise::listener::kin(proc, std::process::id(), &inodes),
+        };
+        (sockets.into_iter())
+            .map(|(bound, uid, inode)| Holder {
+                bound,
+                account: Some(Account::Uid(uid)),
+                program: None,
+                kin: match ours(uid) {
+                    true => kin.get(&inode).copied().unwrap_or(Kin::Unknown),
+                    false => Kin::Apart,
+                },
+            })
+            .collect()
+    }
+
     /// The same against another `/proc` (tests).
     pub(super) fn listening_in(proc: &Path, port: u16, own: Account) -> Option<Listening> {
-        let mut holders = Vec::new();
+        let mut sockets = Vec::new();
         for (file, v6) in [("net/tcp", false), ("net/tcp6", true)] {
             match fs::read_to_string(proc.join(file)) {
-                Ok(text) => holders.extend(
-                    crate::supervise::listener::bound_in_table(&text, v6, port)?
-                        .into_iter()
-                        .map(|(bound, uid)| Holder {
-                            bound,
-                            account: Some(Account::Uid(uid)),
-                            program: None,
-                        }),
-                ),
+                Ok(text) => {
+                    sockets.extend(crate::supervise::listener::bound_in_table(&text, v6, port)?)
+                }
                 // A kernel without IPv6 has no tcp6.
                 Err(e) if v6 && e.kind() == ErrorKind::NotFound => {}
                 Err(_) => return None,
             }
         }
         Some(Listening {
+            holders: holders(proc, &own, sockets),
             own,
-            holders,
             console: None,
         })
     }
@@ -744,37 +817,31 @@ mod imp {
                 Err(_) => return None,
             }
         }
-        let mut uids = Vec::new();
+        let mut sockets = Vec::new();
         for (uid, inode) in rows {
             if inode != 0 {
-                uids.push(uid);
+                sockets.push((remote.ip(), uid, inode));
                 continue;
             }
             // Not accepted yet: no process holds the socket, and its uid
             // column doesn't name one. It's the listener's that takes the
             // address; with none there, it can't be told.
-            let taking: Vec<u32> = listeners
+            let taking: Vec<_> = listeners
                 .iter()
-                .filter(|(bound, _)| super::takes(*bound, remote.ip()))
-                .map(|(_, uid)| *uid)
+                .filter(|(bound, _, _)| super::takes(*bound, remote.ip()))
+                .map(|(_, uid, inode)| (remote.ip(), *uid, *inode))
                 .collect();
             if taking.is_empty() {
                 return None;
             }
-            uids.extend(taking);
+            sockets.extend(taking);
         }
-        uids.sort_unstable();
-        uids.dedup();
+        let mut holders = holders(proc, &own, sockets);
+        holders.sort_unstable_by_key(|h| (h.account.as_ref().map(Account::id), h.kin));
+        holders.dedup();
         Some(Listening {
             own,
-            holders: uids
-                .into_iter()
-                .map(|uid| Holder {
-                    bound: remote.ip(),
-                    account: Some(Account::Uid(uid)),
-                    program: None,
-                })
-                .collect(),
+            holders,
             console: None,
         })
     }
@@ -819,6 +886,7 @@ mod imp {
                     bound: "127.0.0.1".parse().unwrap(),
                     account: Some(Account::Uid(1001)),
                     program: None,
+                    kin: Kin::Apart,
                 }]
             );
             let none = listening_in(dir.path(), 8081, Account::Uid(7)).unwrap();
@@ -863,6 +931,7 @@ mod imp {
                     bound: server.ip(),
                     account: Some(Account::Uid(1001)),
                     program: None,
+                    kin: Kin::Apart,
                 }]
             );
             // Another pair has no holder.
@@ -893,6 +962,15 @@ mod imp {
                     Account::Uid(1001)
                 )))
             );
+            // Under Lodestar's own account, whose it is goes by the
+            // listener's socket. No process under this `/proc` has it.
+            let own = peer_in(dir.path(), client, server, Account::Uid(1001)).unwrap();
+            assert_eq!(own.holders[0].kin, Kin::Unknown);
+            let me = dir.path().join(std::process::id().to_string()).join("fd");
+            fs::create_dir_all(&me).unwrap();
+            std::os::unix::fs::symlink("socket:[5151]", me.join("3")).unwrap();
+            let own = peer_in(dir.path(), client, server, Account::Uid(1001)).unwrap();
+            assert_eq!(own.holders[0].kin, Kin::Apart);
             // With no listener there to name, it can't be told.
             fs::write(net.join("tcp"), format!("{header}{waiting}")).unwrap();
             assert_eq!(peer_in(dir.path(), client, server, Account::Uid(7)), None);
@@ -981,6 +1059,7 @@ mod imp {
                     bound: remote.ip(),
                     account: Some(own.clone()),
                     program: None,
+                    kin: Kin::Apart,
                 }],
                 own,
                 console: None,
@@ -1056,6 +1135,7 @@ mod imp {
                     bound,
                     account: Some(own.clone()),
                     program: None,
+                    kin: Kin::Apart,
                 })
                 .collect(),
             own,
@@ -1334,6 +1414,7 @@ fn parse_windows(out: &str) -> Option<Listening> {
                 bound,
                 account: None,
                 program: None,
+                kin: Kin::Apart,
             });
             continue;
         }
@@ -1360,6 +1441,7 @@ fn parse_windows(out: &str) -> Option<Listening> {
             bound,
             account,
             program,
+            kin: Kin::Apart,
         });
     }
     Some(Listening {
@@ -1521,6 +1603,7 @@ mod tests {
             bound: ip(bound),
             account,
             program: program.map(run),
+            kin: Kin::Apart,
         }
     }
 
@@ -1591,6 +1674,39 @@ mod tests {
         for n in ["10.0.0.5", "::", "0.0.0.0", "2606:2800:220:1::1"] {
             assert!(!is_loopback(ip(n)), "{n}");
         }
+    }
+
+    /// A companion under Lodestar's own account is trusted on the port it
+    /// runs on, and is never one to approve.
+    #[test]
+    fn a_companion_is_trusted_only_as_the_run_on_its_port() {
+        let at = ip("127.0.0.1");
+        let seen = |own: u32, kin: Kin| Listening {
+            own: Account::Uid(own),
+            holders: vec![Holder {
+                kin,
+                ..holder("127.0.0.1", Some(Account::Uid(own)), None)
+            }],
+            console: None,
+        };
+        // As root too.
+        for own in [7, 0] {
+            let approved = Listener::Account(Account::Uid(own));
+            let judged = |l: Listening| judge(Some(&l), at, Some(&approved));
+            assert_eq!(judged(seen(own, Kin::Apart)), Verdict::Trusted);
+            assert_eq!(judged(seen(own, Kin::Child(40))), Verdict::Untrusted(None));
+            assert_eq!(judged(seen(own, Kin::Unknown)), Verdict::Unverified);
+            let on = |kin, run| judged(seen(own, kin).with_run(run));
+            assert_eq!(on(Kin::Child(40), Some(40)), Verdict::Trusted);
+            assert_eq!(on(Kin::Child(40), Some(41)), Verdict::Untrusted(None));
+            assert_eq!(on(Kin::Child(40), None), Verdict::Untrusted(None));
+            assert_eq!(on(Kin::Unknown, Some(40)), Verdict::Unverified);
+        }
+        // Beside another account's listener, nothing is named to approve.
+        let mut both = seen(7, Kin::Child(40));
+        both.holders
+            .push(holder("0.0.0.0", Some(Account::Uid(8)), None));
+        assert_eq!(judge(Some(&both), at, None), Verdict::Untrusted(None));
     }
 
     #[test]
@@ -1691,6 +1807,7 @@ mod tests {
                 bound: ip("0.0.0.0"),
                 account: None,
                 program: Some(other.clone()),
+                kin: Kin::Apart,
             }]);
             assert_eq!(
                 judge(Some(&again), v4, Some(&p)),
@@ -1711,6 +1828,7 @@ mod tests {
             bound: ip("0.0.0.0"),
             account: None,
             program: Some(elsewhere.clone()),
+            kin: Kin::Apart,
         }]);
         assert_eq!(judge(Some(&away), v4, None), Verdict::Unverified);
         assert_eq!(
@@ -1947,6 +2065,7 @@ mod tests {
                         bound: remote.ip(),
                         account: account.clone(),
                         program: None,
+                        kin: Kin::Apart,
                     }],
                     console: None,
                 })
@@ -2088,6 +2207,7 @@ mod tests {
                                 bound: ip("0.0.0.0"),
                                 account: account.clone(),
                                 program: None,
+                                kin: Kin::Apart,
                             })
                             .into_iter()
                             .collect(),

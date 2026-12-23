@@ -1732,7 +1732,9 @@ export default [
 	// waiting for a saved address).
 	// X-secret-set-refresh (runner §2.26, 2026-12-20): 18,438 → 18,560 B, measured 18,453 B (+15 B):
 	// the section re-read after Generate, so the routes see the secret as set at once.
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '18578 B'),
+	// The listener refusal says what to do beside a companion (X-sec-SD-14): 18,578 → 18,670 B,
+	// measured 18,661 B.
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '18670 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(
@@ -2459,7 +2461,8 @@ export default [
 	// + the install sandbox notice (X-sec-S6-16): 60.97 → 62.24 KB, measured 61.99 kB.
 	// + the listener steps on the client cards (X-sec-S6-18b, runner §2.26): 62.24 → 63.96 KB,
 	// measured 63.71 kB.
-	entry('Wizard steps (on demand)', wizardLazy, '63.96 KB'),
+	// + the listener refusal's longer sentence (X-sec-SD-14): 63.96 → 63.98 KB, measured 63.97 kB.
+	entry('Wizard steps (on demand)', wizardLazy, '63.98 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

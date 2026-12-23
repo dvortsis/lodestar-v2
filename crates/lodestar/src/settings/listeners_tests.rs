@@ -28,6 +28,7 @@ fn account(uid: u32) -> Option<Holder> {
         bound: "::".parse().unwrap(),
         account: Some(Account::Uid(uid)),
         program: None,
+        kin: lodestar_companions::loopback::Kin::Apart,
     })
 }
 
@@ -41,6 +42,7 @@ fn program(pid: u32) -> Option<Holder> {
             created: 7,
             session: CONSOLE,
         }),
+        kin: lodestar_companions::loopback::Kin::Apart,
     })
 }
 
@@ -190,6 +192,7 @@ fn a_different_listener_is_not_approved_by_its_port() {
         bound: "::".parse().unwrap(),
         account: None,
         program: None,
+        kin: lodestar_companions::loopback::Kin::Apart,
     });
     assert_eq!(l.approve(8080, &first), Err(ListenerRefusal::Unverified));
     assert_eq!(l.named("http://127.0.0.1:8080/"), None);
