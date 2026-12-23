@@ -1154,6 +1154,26 @@ fn token_value(t: &TokenRecord) -> String {
     out
 }
 
+/// The workers with a certificate that stands at `now` (unix seconds), as
+/// the store has them: to know before the cluster opens, without its keys.
+/// A row that can't be read counts nobody; opening the cluster reports it.
+pub fn enrolled(store: &Store, now: i64) -> Result<Vec<WorkerId>, ClusterError> {
+    let rows = store.settings_with_prefix("cluster.cert.")?;
+    let mut workers: Vec<WorkerId> = (rows.iter())
+        .filter_map(|(_, value)| {
+            let fields: Vec<&str> = value.split_ascii_whitespace().collect();
+            let ["v1", worker, _, _, _, not_after, "0"] = fields[..] else {
+                return None;
+            };
+            let stands = not_after.parse::<i64>().is_ok_and(|end| end > now);
+            stands.then(|| worker.parse().ok().map(WorkerId))?
+        })
+        .collect();
+    workers.sort_unstable();
+    workers.dedup();
+    Ok(workers)
+}
+
 fn cert_key(serial: &[u8; 16]) -> String {
     format!("cluster.cert.{}", hex::encode(serial))
 }

@@ -24,19 +24,24 @@
 //! the whole fleet is planned as one IP: polite always, slower until the
 //! addresses are known.
 //!
+//! **A share outlives its session.** [`Membership`] follows the fleet: a
+//! worker that's gone keeps its share until its last dials must have ended
+//! ([`crate::cutoff`]).
+//!
 //! [`Planner`] keeps the membership and the per-worker settings, and makes
 //! a new plan, with a new revision, on every join, leave, pin or setting.
 //! With no worker joined, the coordinator's share is the full keyspace and
 //! a single install's limits: exactly today's behaviour (§19.8).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::time::{Duration, Instant};
 
-use crate::WorkerId;
 use crate::assign::{
     ALL_SLOTS, Assignment, Budget, DEFAULT_POOL_CAP, INSTALL_PER_PEER_IP, Intensity, Politeness,
     ShardSpec,
 };
+use crate::{WorkerId, WorkerStatus};
 
 /// BEP 42 gives one address 8 id slots, so at most 8 DHT members per IP.
 pub const MAX_DHT_PER_IP: usize = 8;
@@ -421,6 +426,19 @@ impl Planner {
         Some(self.replan())
     }
 
+    /// [`join`](Self::join) of several workers at addresses nobody knows,
+    /// in one plan.
+    fn join_unknown(&mut self, workers: impl IntoIterator<Item = WorkerId>) {
+        for w in workers {
+            if w != WorkerId::LOCAL && self.workers.len() < self.max_members {
+                self.workers.entry(w).or_default();
+            }
+        }
+        if !self.workers.is_empty() {
+            self.replan();
+        }
+    }
+
     /// A worker's session ended (disconnected, drained). Its pin and
     /// settings are kept for when it reconnects.
     pub fn leave(&mut self, worker: WorkerId) -> Option<Replan> {
@@ -556,6 +574,162 @@ impl Planner {
             coordinator: self.coordinator_share,
             workers: out,
         }
+    }
+}
+
+/// The planner's members, kept in line with the fleet.
+#[derive(Debug)]
+pub struct Membership {
+    pub planner: Planner,
+    /// Each member's last reported addresses.
+    addrs: BTreeMap<WorkerId, Vec<IpAddr>>,
+    /// What each member's `last_seen_ms` was, and when it changed last.
+    heard: BTreeMap<WorkerId, (i64, Instant)>,
+    /// Members that are gone, not known to have stopped, and until when
+    /// their share is kept.
+    held: BTreeMap<WorkerId, Instant>,
+    /// Workers revoked or removed: never members again. A revoked id
+    /// can't come back (its certificates are refused), so a fleet
+    /// snapshot taken before the revocation must not rejoin it with the
+    /// defaults (the #560 delta review).
+    forgotten: BTreeSet<WorkerId>,
+}
+
+impl Membership {
+    pub fn new(planner: Planner) -> Membership {
+        Membership {
+            planner,
+            addrs: BTreeMap::new(),
+            heard: BTreeMap::new(),
+            held: BTreeMap::new(),
+            forgotten: BTreeSet::new(),
+        }
+    }
+
+    /// Counts `workers` as members for `after` from `now`, at an unknown
+    /// address, unless they report in before: a coordinator that just
+    /// started can't tell which of its workers still dial. An unknown
+    /// address plans the whole fleet as one ([`plan`]). For a coordinator's
+    /// start, before anyone has joined.
+    pub fn expect(
+        &mut self,
+        workers: impl IntoIterator<Item = WorkerId>,
+        now: Instant,
+        after: Duration,
+    ) {
+        debug_assert!(self.addrs.is_empty(), "only at the start");
+        self.planner.join_unknown(workers);
+        for w in self.planner.workers() {
+            self.addrs.insert(w, Vec::new());
+            self.held.insert(w, now + after);
+        }
+    }
+
+    /// The server closed, so no [`update`](Self::update) comes until it's
+    /// open again: every member is gone, and keeps its share for `after`.
+    pub fn closed(&mut self, now: Instant, after: Duration) {
+        for w in self.addrs.keys() {
+            self.held.entry(*w).or_insert(now + after);
+        }
+    }
+
+    /// Whether any member that's gone still has its share.
+    pub fn holding(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Hands over the shares whose time is up, while the server is closed.
+    pub fn expire(&mut self, now: Instant) {
+        let due: Vec<WorkerId> = (self.held.iter())
+            .filter(|(_, until)| **until <= now)
+            .map(|(w, _)| *w)
+            .collect();
+        for w in due {
+            self.release(w);
+        }
+    }
+
+    /// `worker` is no member any more.
+    fn release(&mut self, worker: WorkerId) -> Option<Replan> {
+        self.addrs.remove(&worker);
+        self.heard.remove(&worker);
+        self.held.remove(&worker);
+        match self.forgotten.contains(&worker) {
+            true => self.planner.forget(worker),
+            false => self.planner.leave(worker),
+        }
+    }
+
+    /// `worker` was revoked or removed: it's never planned again. It may
+    /// not have heard, so a member keeps its share as one that's gone does,
+    /// then goes with its pin and settings.
+    pub fn forget(&mut self, worker: WorkerId) {
+        self.forgotten.insert(worker);
+        if !self.addrs.contains_key(&worker) {
+            self.planner.forget(worker);
+        }
+    }
+
+    /// Brings the members in line with `workers`, the server's own list
+    /// `at` this time: the last plan made, if anything changed, and the
+    /// workers there was no room for ([`MAX_WORKERS`]).
+    ///
+    /// One that's gone keeps its share for `after`
+    /// ([`hand_over`](crate::cutoff::hand_over)) since it was last heard
+    /// from; one that said it had stopped goes at once.
+    pub fn update(
+        &mut self,
+        workers: &[WorkerStatus],
+        at: Instant,
+        after: Duration,
+    ) -> (Option<Replan>, Vec<WorkerId>) {
+        // A draining worker stays a member: it's still fetching the keys it
+        // holds, so its IP's per-peer connections stay divided (§19.6). A
+        // paused one is planned the same way: it takes no new keys, so its
+        // DHT shard goes to the others rather than going uncovered.
+        let now: BTreeMap<WorkerId, (&Vec<IpAddr>, bool)> = (workers.iter())
+            .filter(|w| {
+                w.connected && w.worker != WorkerId::LOCAL && !self.forgotten.contains(&w.worker)
+            })
+            .map(|w| (w.worker, (&w.external_ips, w.draining || w.paused)))
+            .collect();
+        for w in workers {
+            if self.addrs.contains_key(&w.worker) {
+                let heard = self.heard.entry(w.worker).or_insert((w.last_seen_ms, at));
+                if heard.0 != w.last_seen_ms {
+                    *heard = (w.last_seen_ms, at);
+                }
+            }
+        }
+        let (mut last, mut refused) = (None, Vec::new());
+        let gone: Vec<WorkerId> = (self.addrs.keys().copied())
+            .filter(|w| !now.contains_key(w))
+            .collect();
+        for w in gone {
+            let stopped = (workers.iter()).any(|s| s.worker == w && s.stopped && !s.connected);
+            let heard = self.heard.get(&w).map(|h| h.1 + after);
+            let until = self.held.entry(w).or_insert(heard.unwrap_or(at + after));
+            // Heard from since: back and gone again between two looks.
+            *until = (*until).max(heard.unwrap_or(*until));
+            if stopped || at >= *until {
+                last = self.release(w).or(last);
+            }
+        }
+        for (w, (ips, draining)) in now {
+            self.held.remove(&w);
+            if self.addrs.get(&w) != Some(ips) {
+                last = self.planner.join(w, ips.clone()).or(last);
+                if !self.planner.is_member(w) {
+                    // Its addresses aren't recorded, so the next update
+                    // tries again once there's room.
+                    refused.push(w);
+                    continue;
+                }
+                self.addrs.insert(w, ips.clone());
+            }
+            last = self.planner.set_draining(w, draining).or(last);
+        }
+        (last, refused)
     }
 }
 

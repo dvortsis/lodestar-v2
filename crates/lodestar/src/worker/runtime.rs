@@ -520,12 +520,15 @@ impl Runtime {
         let counts = Arc::new(Counts::default());
         let dht_counts = Arc::new(super::dht::DhtCounts::default());
         let (dht_want, want_rx) = watch::channel(super::dht::Desired::Stop);
+        let session = watch::channel(None).0;
         let mut dht = None;
         let mut peer_requests = None;
         if let Some(mut base) = config.dht.clone() {
             // The crawl interface's guard, whatever the base carried: the
             // node's sockets are pinned to it, or to none without one.
             base.guard = config.vpn.clone();
+            let gate = may_dial(session.subscribe());
+            base.may_start = Some(lodestar_dht::node::MayStart(gate));
             // One request per DHT slot, as the pool try_sends to it. With
             // `dht.preset_slots` on (CR-1c) the node's count follows the
             // intensity `Assign` gives it, not this file's, so room for
@@ -558,7 +561,7 @@ impl Runtime {
             judge: Arc::new(Judge::new(config.worker)),
             leases: Arc::new(WorkerLeases::tracking_out(out_horizon(&config))),
             counts: counts.clone(),
-            session: watch::channel(None).0,
+            session,
             assignment: Mutex::new(None),
             snapshots: Mutex::new(Snapshots {
                 filter: Incoming::new(SnapshotKind::Filter),
@@ -859,9 +862,10 @@ impl Work for Runtime {
         self.shared.generation.fetch_add(1, Ordering::AcqRel);
         // Leases marked for release belong to the session that held them.
         lock(&self.shared.release).clear();
-        self.shared.session.send_replace(Some(session));
+        self.shared.session.send_replace(Some(session.clone()));
         want_dht(&self.shared);
         self.shared.refresh_pause();
+        tokio::spawn(follow_contact(self.shared.clone(), session));
     }
 
     fn disconnected(&mut self) {
@@ -869,24 +873,10 @@ impl Work for Runtime {
         self.shared.session.send_replace(None);
         lock(&self.shared.release).clear();
 
-        // The pool opens no new connection, then the DHT pauses: the
-        // coordinator re-plans without this worker and widens the others'
-        // shares (WK-5); the DHT stops if no session is back within its
-        // linger. The pool goes first so it isn't still asking a paused
-        // DHT, whose queued lookups would finish empty and each cost a key
-        // an attempt (#601's review).
-        let s = self.shared.clone();
-        s.refresh_pause();
-        tokio::spawn(async move {
-            if *s.started.borrow() {
-                let mut told = s.pool_told.subscribe();
-                // Bounded: a session back meanwhile leaves the pool running.
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(1), told.wait_for(|paused| *paused))
-                        .await;
-            }
-            want_dht(&s);
-        });
+        // The coordinator re-plans without this worker and widens the
+        // others' shares (WK-5); the DHT stops if no session is back within
+        // its linger.
+        tokio::spawn(pause_dialling(self.shared.clone()));
     }
 
     fn event(&mut self, event: WorkerEvent) {
@@ -991,6 +981,8 @@ impl Drop for Runtime {
         // can't start a node during the teardown (#601's delta review).
         want_dht(&self.shared);
         close_dht(&self.shared);
+        // Ends `follow_contact`.
+        self.shared.session.send_replace(None);
         if let Some(stages) = lock(&self.shared.stages).take() {
             let _ = stages.stop.send(true);
             stages.prepare.abort();
@@ -1363,9 +1355,10 @@ fn start_if_ready(s: &Arc<Shared>) {
             max_sockets: limits.max_sockets.min(s.config.pool.max_sockets),
             // From its first dial (WK-10e); later changes by the pause task.
             ip_cap: lodestar_sources::IpCap(Some(Arc::new(ShareCap(a.politeness)))),
+            gate: lodestar_sources::DialGate(Some(may_dial(s.session.subscribe()))),
             ..s.config.pool.clone()
         },
-        fetcher: s.config.fetcher.clone(),
+        fetcher: Arc::new(InTime(s.config.fetcher.clone())),
         peer_finders: s.peer_requests.iter().cloned().collect(),
         weights: Default::default(),
         restore: Vec::new(),
@@ -1433,7 +1426,7 @@ fn want_dht(s: &Shared) {
         let Some(shard) = a.dht else {
             return Desired::Stop;
         };
-        let up = s.session.borrow().as_ref().is_some_and(|h| !h.is_closed());
+        let up = s.may_dial();
         // A full spool keeps only the routing too (WK-11).
         if !up || s.fresh_session.load(Ordering::Acquire) || s.spool_full() {
             return Desired::Pause;
@@ -1451,6 +1444,52 @@ fn want_dht(s: &Shared) {
             *w = now;
             changed
         });
+    }
+}
+
+/// [`Shared::may_dial`], for the pool and the DHT to ask themselves.
+fn may_dial(
+    session: watch::Receiver<Option<SessionHandle>>,
+) -> Arc<dyn Fn() -> bool + Send + Sync> {
+    Arc::new(move || (session.borrow().as_ref()).is_some_and(SessionHandle::may_dial))
+}
+
+/// The pool opens no new connection, then the DHT pauses. The pool goes
+/// first so it isn't still asking a paused DHT, whose queued lookups would
+/// finish empty and each cost a key an attempt (#601's review).
+async fn pause_dialling(s: Arc<Shared>) {
+    s.refresh_pause();
+    if *s.started.borrow() {
+        let mut told = s.pool_told.subscribe();
+        // Bounded: a session back meanwhile leaves the pool running.
+        let _ = tokio::time::timeout(Duration::from_secs(1), told.wait_for(|paused| *paused)).await;
+    }
+    want_dht(&s);
+}
+
+/// Pauses the dialling while `session`'s coordinator answers no heartbeat,
+/// and resumes it with the next answer, until the session is no longer this
+/// worker's ([`lodestar_cluster::cutoff`]). What else pauses it (a full
+/// spool, the crawl interface, a drain) still does.
+async fn follow_contact(s: Arc<Shared>, session: SessionHandle) {
+    let mut current = s.session.subscribe();
+    let mut seen = lodestar_cluster::cutoff::Seen::default();
+    loop {
+        // Worked out anew at every answer, so a cutoff too short to be seen
+        // leaves nothing paused.
+        let live = tokio::select! {
+            live = session.contact().news(&mut seen) => live,
+            gone = current.wait_for(|c| !c.as_ref().is_some_and(|c| c.same_session(&session))) => {
+                drop(gone);
+                return;
+            }
+        };
+        if live {
+            want_dht(&s);
+            s.refresh_pause();
+        } else {
+            pause_dialling(s.clone()).await;
+        }
     }
 }
 
@@ -1674,19 +1713,22 @@ impl Shared {
         want_dht(self);
     }
 
+    /// Whether a session is up and its coordinator answered lately: past
+    /// that, others may have this worker's share. Asked before each round
+    /// of dials too, so a machine back from sleep doesn't dial first.
+    fn may_dial(&self) -> bool {
+        (self.session.borrow().as_ref()).is_some_and(SessionHandle::may_dial)
+    }
+
     /// Pauses the pool while a result waits for a sealable key or no
-    /// session is up, and resumes it otherwise. Worked out from the state
+    /// coordinator answers, and resumes it otherwise. Worked out from the state
     /// now, under the watch's write lock, so calls in any order leave it
     /// right. Paused, the pool opens no new connection; fetches under way
     /// finish (WK-5: a worker without a session stops opening connections,
     /// since the coordinator re-plans without it).
     fn refresh_pause(&self) {
         self.pool_paused.send_if_modified(|told| {
-            let up = self
-                .session
-                .borrow()
-                .as_ref()
-                .is_some_and(|h| !h.is_closed());
+            let up = self.may_dial();
             // A new session's first `Assign` may re-plan this worker: until
             // it comes, the pool waits, as the DHT does.
             let fresh = self.fresh_session.load(Ordering::Acquire);
@@ -1704,6 +1746,49 @@ impl Shared {
                 || self.vpn_down();
             std::mem::replace(told, pause) != pause
         });
+    }
+}
+
+/// A fetcher whose fetches end in time though the machine slept meanwhile:
+/// one that goes on after a wake could connect again, with this worker's
+/// share long gone to others.
+struct InTime(Arc<dyn lodestar_sources::Fetcher>);
+
+impl InTime {
+    fn bound(
+        fetch: lodestar_sources::BoxFuture<'static, Fetch>,
+    ) -> lodestar_sources::BoxFuture<'static, Fetch> {
+        use lodestar_cluster::cutoff::{LONGEST_DIAL, TICK, within_real_time};
+        Box::pin(async move {
+            // A little later than its own deadline, which names the step.
+            let done = within_real_time(LONGEST_DIAL + TICK / 2, fetch).await;
+            done.unwrap_or(Err(lodestar_peer_wire::FailureKind::TimedOut))
+        })
+    }
+}
+
+type Fetch = Result<lodestar_peer_wire::Fetched, lodestar_peer_wire::FailureKind>;
+
+impl lodestar_sources::Fetcher for InTime {
+    fn allows(&self, peer: std::net::SocketAddr) -> bool {
+        self.0.allows(peer)
+    }
+
+    fn fetch(
+        &self,
+        peer: std::net::SocketAddr,
+        key: InfoHash,
+    ) -> lodestar_sources::BoxFuture<'static, Fetch> {
+        InTime::bound(self.0.fetch(peer, key))
+    }
+
+    fn fetch_reserving(
+        &self,
+        peer: std::net::SocketAddr,
+        key: InfoHash,
+        reservation: lodestar_sources::pool::Reservation,
+    ) -> lodestar_sources::BoxFuture<'static, Fetch> {
+        InTime::bound(self.0.fetch_reserving(peer, key, reservation))
     }
 }
 
@@ -3214,6 +3299,57 @@ pub(crate) mod tests {
             (paused(&rt) == Some(false), paused(&rt))
         })
         .await;
+        rt.shutdown().await;
+    }
+
+    /// While the coordinator answers no heartbeat the pool and the DHT
+    /// pause, on the same session, and the next answer resumes both, time
+    /// after time. An answer lifts no other pause.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unanswered_worker_pauses_until_the_next_answer() {
+        let (mut rt, _coord, session) = started_with_dht(super::super::dht::LINGER).await;
+        let contact = session.handle().contact().clone();
+        let paused = |rt: &Runtime| *rt.shared.pool_told.borrow();
+        let counts = rt.dht_counts();
+        until("the pool runs", || (!paused(&rt), paused(&rt))).await;
+        for n in 1..=4u64 {
+            contact.cut(true);
+            assert!(!rt.shared.may_dial(), "at once, whatever was told");
+            until("both paused", || {
+                let now = (paused(&rt), counts.pauses.load(Ordering::Relaxed));
+                (now == (true, n), now)
+            })
+            .await;
+            contact.cut(false);
+            until("both resumed", || {
+                let now = (paused(&rt), counts.resumes.load(Ordering::Relaxed));
+                (now == (false, n), now)
+            })
+            .await;
+        }
+        assert_eq!(counts.starts.load(Ordering::Relaxed), 1, "one node");
+        assert_eq!(counts.stops.load(Ordering::Relaxed), 0);
+        // Something else pauses the pool meanwhile: a result that waits.
+        contact.cut(true);
+        until("paused", || (paused(&rt), paused(&rt))).await;
+        rt.shared.waiting.fetch_add(1, Ordering::AcqRel);
+        contact.cut(false);
+        until("the DHT resumed", || {
+            let n = counts.resumes.load(Ordering::Relaxed);
+            (n == 5, n)
+        })
+        .await;
+        rt.shared.refresh_pause();
+        assert!(*rt.shared.pool_paused.borrow(), "still waiting");
+        rt.shared.waiting.fetch_sub(1, Ordering::AcqRel);
+        rt.shared.refresh_pause();
+        until("the pool runs", || (!paused(&rt), paused(&rt))).await;
+        // A session that's gone is followed no more.
+        rt.disconnected();
+        until("paused", || (paused(&rt), paused(&rt))).await;
+        contact.cut(true);
+        contact.cut(false);
+        assert!(!rt.shared.may_dial());
         rt.shutdown().await;
     }
 

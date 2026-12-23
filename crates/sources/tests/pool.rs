@@ -16,8 +16,8 @@ use lodestar_sources::pool::{
     address_caps, spawn, wait_caps, wanted_ceiling, wanted_floor,
 };
 use lodestar_sources::{
-    BoxFuture, Discovery, FetchedKey, Fetcher, Found, Funnel, FunnelCounts, Loss, PeerIpCap,
-    PoolConfig, PoolHandle, PoolIo, Shutdown, Stage,
+    BoxFuture, DialGate, Discovery, FetchedKey, Fetcher, Found, Funnel, FunnelCounts, Loss,
+    PeerIpCap, PoolConfig, PoolHandle, PoolIo, Shutdown, Stage,
 };
 use lodestar_store::{QueuedKey, SourceId};
 use tokio::sync::{mpsc, watch};
@@ -2065,6 +2065,45 @@ async fn late_peer_replies_are_ignored() {
     h.send(reply);
     assert_eq!(h.out.recv().await.unwrap().key, key(9));
     assert_eq!(h.funnel.total(Stage::Harvested, None), 1);
+    h.stop().await;
+}
+
+/// A gate that shuts stops the dials at once, before any pause arrives, and
+/// loses nothing; once it's open again the pool goes on by itself.
+#[tokio::test(start_paused = true)]
+async fn a_shut_gate_dials_nothing_and_loses_nothing() {
+    let open = Arc::new(AtomicBool::new(false));
+    let gate = open.clone();
+    let cfg = PoolConfig {
+        gate: DialGate(Some(Arc::new(move || gate.load(Ordering::Acquire)))),
+        ..config()
+    };
+    let mut h = Harness::start(cfg, &[], vec![]);
+    for round in 0..3u8 {
+        open.store(false, Ordering::Release);
+        for n in 0..2 {
+            let key = u32::from(10 * round + n);
+            h.send(found(0, key, vec![peer(n + 1, 1)]));
+        }
+        sleep(Duration::from_secs(3_600)).await;
+        h.send(found(0, 100 + u32::from(round), vec![]));
+        sleep(Duration::from_secs(60)).await;
+        let before = 2 * usize::from(round);
+        assert_eq!(h.fake.started.lock().unwrap().len(), before, "dialled");
+        assert!(h.drain_lookups().is_empty(), "looked up");
+        open.store(true, Ordering::Release);
+        // Nobody says so: it finds out.
+        sleep(Duration::from_secs(2)).await;
+        // An earlier round's key may be asked for again beside it.
+        let asked = h.drain_lookups();
+        assert!(asked.contains(&key(100 + u32::from(round))), "{asked:?}");
+        for _ in 0..2 {
+            h.out.recv().await.unwrap();
+        }
+    }
+    let stats = h.handle.stats();
+    let lost: u64 = stats.lost.iter().map(|n| n.load(Ordering::Relaxed)).sum();
+    assert_eq!(lost, 0);
     h.stop().await;
 }
 

@@ -192,6 +192,8 @@ pub struct PoolConfig {
     /// never dials before it has it; `None` (the default) is `per_ip`
     /// alone. [`PoolHandle::set_ip_cap`] changes it.
     pub ip_cap: IpCap,
+    /// Whether it may dial now; `None` (the default) is always.
+    pub gate: DialGate,
     /// Keys queued or in flight; beyond this the oldest idle key is evicted.
     pub max_pending: usize,
     pub max_peers_per_key: usize,
@@ -1235,6 +1237,7 @@ impl Default for PoolConfig {
             max_sockets: 400,
             per_ip: 2,
             ip_cap: IpCap::default(),
+            gate: DialGate::default(),
             max_pending: 200_000,
             max_peers_per_key: 32,
             max_lookups: 256,
@@ -1414,6 +1417,29 @@ impl std::fmt::Debug for IpCap {
         } else {
             "IpCap(None)"
         })
+    }
+}
+
+/// Whether the pool may dial now, asked before each round of dials, so it
+/// must be cheap: `None` is always. While it says no, nothing is dialled or
+/// looked up and nothing dropped, as in a pause ([`PoolHandle::set_paused`]).
+/// It stops the pool at once, where a pause has to arrive first. The pool
+/// looks again every second while it's shut.
+#[derive(Clone, Default)]
+pub struct DialGate(pub Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+/// How often a pool whose gate is shut looks whether it opened.
+const GATE_LOOK: Duration = Duration::from_secs(1);
+
+impl DialGate {
+    fn open(&self) -> bool {
+        self.0.as_ref().is_none_or(|open| open())
+    }
+}
+
+impl std::fmt::Debug for DialGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("DialGate").field(&self.0.is_some()).finish()
     }
 }
 
@@ -1607,6 +1633,7 @@ pub fn spawn(
         lookups: 0,
         requests: RequestMap::default(),
         per_ip: HashMap::new(),
+        shut: false,
         vouched: places,
         limit_addresses,
         tasks: JoinSet::new(),
@@ -2393,6 +2420,8 @@ struct Pool {
     lookups: usize,
     requests: RequestMap,
     per_ip: HashMap<IpAddr, usize>,
+    /// [`PoolConfig::gate`] was shut at the last dispatch.
+    shut: bool,
     /// Public keys in `entries` per address and per network their peers
     /// are at.
     vouched: Places,
@@ -2557,6 +2586,8 @@ impl Pool {
                     }
                 }
                 _ = replies.tick(), if !self.requests.is_empty() => self.poll_replies(),
+                // Nothing tells the pool that its gate opened.
+                () = tokio::time::sleep(GATE_LOOK), if self.shut && !self.cfg.paused => {}
                 Some(cmd) = cmds.recv() => self.on_cmd(cmd),
                 (finder, permit) = admission::acquire(credit.clone()), if credit.is_some() => {
                     self.stats.admission_wakeups.fetch_add(1, Ordering::Relaxed);
@@ -3210,6 +3241,7 @@ impl Pool {
             self.wanted_backlog.push_back(key);
             return;
         }
+        let held_back = self.held_back();
         let e = self.entries.get_mut(&key).expect("present");
         if e.state == State::LookupQueued {
             self.waiting -= 1;
@@ -3219,7 +3251,7 @@ impl Pool {
         // admission): its share is bounded by [`Pool::wanted_may_look_up`].
         let permitted = !e.private && self.admission.as_ref().is_some_and(Admission::active);
         let coordinated = !wanted && permitted;
-        if self.cfg.paused || self.lookups >= self.cfg.max_lookups {
+        if held_back || self.lookups >= self.cfg.max_lookups {
             // `drain_admission` only grants while neither holds.
             debug_assert!(grant.is_none(), "a grant while paused or at the cap");
             if coordinated {
@@ -3509,7 +3541,7 @@ impl Pool {
     /// wait for one and the pool could use it.
     fn credit_target(&self) -> Option<admission::WaitTarget> {
         let a = self.admission.as_ref()?;
-        if self.cfg.paused
+        if self.held_back()
             || self.lookups >= self.cfg.max_lookups
             || !(a.has_waiters() || self.wanted_starved)
         {
@@ -3973,8 +4005,15 @@ impl Pool {
         }
     }
 
+    /// Nothing may be started: paused, or the gate was shut at this turn's
+    /// dispatch.
+    fn held_back(&self) -> bool {
+        self.cfg.paused || self.shut
+    }
+
     fn dispatch_round(&mut self) {
-        if self.cfg.paused {
+        self.shut = !self.cfg.gate.open();
+        if self.held_back() {
             return;
         }
         // Wanted keys below their floor first: under coordinated admission
@@ -4190,7 +4229,7 @@ impl Pool {
     /// crawl key always takes a free slot first otherwise, and a wanted
     /// lookup lasts at most `lookup_wait`, so none is ever taken back.
     fn wanted_may_look_up(&mut self) -> bool {
-        if self.cfg.paused || self.lookups >= self.cfg.max_lookups {
+        if self.held_back() || self.lookups >= self.cfg.max_lookups {
             return false;
         }
         let out = self.wanted_out.len();
