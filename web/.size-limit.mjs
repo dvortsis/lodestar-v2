@@ -1630,9 +1630,9 @@ export default [
 			onDemand: [/^chunk:keys$/, /features\/discover\/commands\.ts$/],
 			byChunk: true
 		}),
-		// X-va-results-list (runner grant, 2026-12-23): 35,366 → 36,706 B, measured 36,706 B (+1,340 B): the page
+		// X-va-results-list (runner grant, 2026-12-23): 35,366 → 36,731 B, measured 36,731 B (+1,365 B): the page
 		// scrolls the list, the shared row's fixes, and "Load more" in one column, which hands its focus on.
-		'36706 B'
+		'36731 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -1664,9 +1664,9 @@ export default [
 	// row's actions on the dense control token and 44 px tall under a coarse pointer (I23, P8).
 	// X-notify-dispatch (runner §2.26, 2026-12-18): 35,932 → 36,050 B, measured 36,050 B (+118 B): the U20 notifications link,
 	// shown now that alerts send.
-	// X-va-results-list (runner grant, 2026-12-23): 36,050 → 37,128 B, measured 37,128 B (+1,078 B): the page scrolls the
+	// X-va-results-list (runner grant, 2026-12-23): 36,050 → 37,148 B, measured 37,148 B (+1,098 B): the page scrolls the
 	// list and keeps the reader's place when alerts arrive, and the shared row's fixes.
-	routeEntry('Alert route (own JS + CSS)', alertView, '37128 B'),
+	routeEntry('Alert route (own JS + CSS)', alertView, '37148 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -2128,10 +2128,10 @@ export default [
 	// X-aud-search-tz (runner §2.26 grant, 2026-12-13): 45,590 → 45,819 B, measured 45,819 B (+229 B): every
 	// search request sends the display time zone's UTC offset as `tz` (query/zone.ts, read per request),
 	// so `time:` matches the hours the rows show (audit F-023).
-	// X-va-results-list (runner grant, 2026-12-23): 45,819 → 48,207 B, measured 48,207 B (+2,388 B): the page scrolls
+	// X-va-results-list (runner grant, 2026-12-23): 45,819 → 48,264 B, measured 48,264 B (+2,445 B): the page scrolls
 	// the rows, still virtualised, and keeps the reader's place; the toolbar and filter rail stay on screen;
 	// rows that cut no fact, two lines in a narrow Compact row, and rows that grow with the text.
-	entry('Search results (lazy)', resultsFirst, '48207 B'),
+	entry('Search results (lazy)', resultsFirst, '48264 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2145,9 +2145,9 @@ export default [
 	// RX-2 (runner §2.26): 2,849 → 2,906 B measured (+57 B): the results store this chunk carries keeps a
 	// search's `stopped` seconds and marks its count "≈". Limit at measured + 32 B.
 	entry('Search home (lazy)', homeLazy, '2938 B'),
-	// X-va-results-list (runner grant, 2026-12-23): 3,400 → 3,754 B, measured 3,754 B (3,215 B on main): `pinBars`, which
+	// X-va-results-list (runner grant, 2026-12-23): 3,400 → 3,785 B, measured 3,785 B (3,215 B on main): `pinBars`, which
 	// measures what is pinned, loads with the keys, after the rows.
-	entry('Search results key commands (on demand)', resultsKeysLazy, '3754 B'),
+	entry('Search results key commands (on demand)', resultsKeysLazy, '3785 B'),
 	// Over the 15 KB target (§10.1; runner, 2026-10-24: 16.8 KB). The self-review added Release year,
 	// the unavailable and stale-lease states, the staged-count announcement and day-snapped brushes.
 	// The FacetRail chunk is 9.9 KB, the host 3.1 KB, facets.css 0.9 KB, Checkbox and input 1.1 KB.

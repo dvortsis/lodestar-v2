@@ -28,8 +28,11 @@ The visual audit of 2026-12-22 found that 50 results looked like 11, and that so
 - A row brought into view (arrows, Page keys, Home, End, Tab, Skip to results) stops clear of what is pinned, by the least scrolling. The list works this out itself: the virtualiser takes the page's end for the list's, which on Discover is far below the last row.
 - `pinBars` (`results/commands.ts`) measures the bars and sets them on the page's frame, not on the root element: applying a theme clears the root's own custom properties.
 
-- **"N new results" lies over the rows, so only the rows allow for it.** When it arrives over the focused row, the row is brought out from under it (WCAG 2.4.11); nobody else is moved. Its height isn't part of the page's scroll padding: with it there, focus going to the drawer, or to the banner's own Show, scrolled the page.
-- The restart tray's room at the page's end is kept when the bars are measured.
+- **What the bars cover is the results' own scroll margin, not the page's scroll padding.** With the page's padding, the browser took the bars themselves for covered: a click in the pinned search box moved a page scrolled to 1,500 px up to 1,055, and each key moved it further. The same goes for the toolbar, the bulk bar, the banner's Show and the drawer, which now leave the page where it is.
+- **"N new results" lies over the rows, so only they allow for it.** When it arrives over the focused row, the row is brought out from under it (WCAG 2.4.11); nobody else is moved.
+- **Nothing the keyboard reaches is covered.** A test walks the whole page both ways, with and without the bulk bar, at 390, 768 and 1366 px and at 200% text. Older browsers (Chrome 141) leave what is on screen where it is, whatever its margin, so `pinBars` moves what has keyboard focus clear by itself; the same walk passes with every margin switched off. Table's rows rely on that too, as their own box would take the margin for itself.
+- Find in page and the `#results` anchor land clear of the bars. Rows far off screen aren't in the page, so find in page doesn't reach them, as before.
+- **"On screen" means clear of the bars** wherever the code asks: Load more's focus, the failed-search and started-over messages, and Cards when its columns change.
 
 ## A new answer starts at its first row
 - With a reader far down, a new sort or query landed mid-list when something above the list came or went with it, such as the notice about hidden adult results: the list took the page back to a position it remembered from the old rows. Going to the first row now updates what it remembers.
@@ -71,22 +74,22 @@ Measured with `size:ci`, `main` at `0a0dd284`.
 
 | Budget | `main` | This change | |
 |---|---|---|---|
-| Search results (lazy) | 45,819 B | 48,207 B | +2,388 B |
-| Discover route | 35,366 B | 36,706 B | +1,340 B |
-| Alert route | 36,050 B | 37,128 B | +1,078 B |
-| Search results key commands | 3,215 B | 3,754 B | +539 B |
+| Search results (lazy) | 45,819 B | 48,264 B | +2,445 B |
+| Discover route | 35,366 B | 36,731 B | +1,365 B |
+| Alert route | 36,050 B | 37,148 B | +1,098 B |
+| Search results key commands | 3,215 B | 3,785 B | +570 B |
 | Detail sections | 51,117 B | 51,369 B | +252 B |
 | Search table mode | 6,726 B | 6,801 B | +75 B |
 | Detail drawer | 28,476 B | 28,546 B | +70 B |
 | Logs route (within its limit) | 31,898 B | 32,158 B | +260 B |
 | **Search's total first load** | **81,867 B** | **81,871 B** | **+4 B** |
 
-- **What it buys:** about 1,080 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
+- **What it buys:** about 1,100 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
 - **The last round's four rises,** granted by the runner:
-  - Search results, +152 B: an expired list hands focus to row 1, a late page doesn't pull the reader back, and only the rows allow for the new-results banner.
-  - Search results key commands, +196 B: a focused row comes out from under the banner, and the restart tray keeps its room.
-  - Discover, +100 B: a late page doesn't pull the reader back, and a new answer starts at its first row.
-  - Alert, +64 B: the page-scroll module it shares with the other two.
+  - Search results, +209 B: an expired list hands focus to row 1, a late page doesn't pull the reader back, and the results, not the page, allow for the bars.
+  - Search results key commands, +227 B: what has keyboard focus comes out from under the bars and the banner, in any browser.
+  - Discover, +125 B: a late page doesn't pull the reader back, a new answer starts at its first row, and the shared measure of what is covered.
+  - Alert, +84 B: the page-scroll module it shares with the other two.
 - **The first load's 4 B** come from the route table and chunk names.
 - One trimming round took about 0.3 kB off Search and 0.6 kB off Discover. Measuring the pinned bars moved to the key commands' chunk, which loads after the rows.
 

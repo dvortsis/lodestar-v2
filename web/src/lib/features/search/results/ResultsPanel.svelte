@@ -17,7 +17,7 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
-	import { createPageScroll, onScreen } from '$lib/ui/lists/page-scroll.svelte';
+	import { createPageScroll, onScreen, pads } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
 	import { setCommandTarget } from '$lib/features/detail/target';
 	import {
@@ -322,6 +322,7 @@
 	});
 	let listEl = $state<HTMLElement>();
 	let section: HTMLElement;
+	let pins: ReturnType<typeof import('./commands').pinBars> | undefined;
 	// Closing the drawer gives focus to its row, and Back puts the page where it was when the drawer
 	// opened. That is the row's own place, unless j/k moved on since: then the row is brought in.
 	let openedOn: { active: number; width: number; cols?: number } | undefined;
@@ -350,7 +351,7 @@
 					if (list?.columns?.() !== was.cols)
 						list?.returnTo?.(y); // Cards: once its columns are back
 					// "N new results" may have come meanwhile, over the row's old place.
-					else (el as HTMLElement).scrollIntoView?.({ block: 'nearest' });
+					else pins?.clear();
 				});
 		};
 	});
@@ -378,10 +379,9 @@
 			() => {}
 		);
 		let offKeys: (() => void) | undefined;
-		let unpin: (() => void) | undefined;
 		void Promise.all([import('$lib/keys'), import('./commands')]).then(([{ keys }, cmd]) => {
 			if (gone) return;
-			unpin = cmd.pinBars(section);
+			pins = cmd.pinBars(section);
 			offKeys = cmd.registerResultsCommands(keys, {
 				next: () => move(1),
 				previous: () => move(-1),
@@ -402,7 +402,7 @@
 			cancelAnimationFrame(saying);
 			detail?.cancelDetailPrefetch();
 			offKeys?.();
-			unpin?.();
+			pins?.stop();
 			setCommandTarget(null);
 		};
 	});
@@ -448,7 +448,8 @@
 	$effect(() => {
 		if (!(results.error || results.expired) || !rowsUp) return;
 		void tick().then(() => {
-			if (section.getBoundingClientRect().top >= 0) return;
+			// On screen is clear of the pinned bars, not only inside the window.
+			if (section.getBoundingClientRect().top >= pads(section)[0]) return;
 			list?.reveal?.(0); // first, so the list has taken in the message above it
 			section.scrollIntoView?.();
 		});

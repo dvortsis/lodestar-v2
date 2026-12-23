@@ -5,7 +5,7 @@
 	// a click or focus on a tile all move `active`. Styles: cards.css.
 	import { tick, untrack } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import { createPageScroll } from '$lib/ui/lists/page-scroll.svelte';
+	import { createPageScroll, pads } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
 	import { tokenPx } from '$lib/ui/overlays/motion';
 	import type { SearchHit } from '../results/ResultRow.svelte';
@@ -98,11 +98,12 @@
 		const tiles = [...host.querySelectorAll<HTMLElement>('[data-hash]')];
 		const at = (el?: Element) => el?.getBoundingClientRect() ?? new DOMRect();
 		const own = at(tiles.find((t) => t.dataset.hash === results.hits[active]?.hash));
-		const first = tiles.find((t) => at(t).top >= 0)?.dataset.hash;
+		const [above, below] = pads(host);
+		const first = tiles.find((t) => at(t).top >= above)?.dataset.hash;
 		const keep =
-			own.height && own.top >= 0 && own.bottom <= innerHeight
+			own.height && own.top >= above && own.bottom <= innerHeight - below
 				? active
-				: at(host).top < 0
+				: at(host).top < above
 					? results.hits.findIndex((h) => h.hash === first)
 					: -1;
 		void tick().then(async () => {
