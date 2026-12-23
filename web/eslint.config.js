@@ -4,6 +4,7 @@ import globals from 'globals';
 import ts from 'typescript-eslint';
 import svelteConfig from './svelte.config.js';
 import { noBannedLiterals } from './scripts/bans.mjs';
+import { SHORT_WAITS } from './scripts/short-waits.mjs';
 
 export default ts.config(
 	{
@@ -40,5 +41,10 @@ export default ts.config(
 		ignores: ['src/lib/theme/**', 'src/**/*.test.ts'],
 		plugins: { lodestar: { rules: { 'no-banned-literals': noBannedLiterals } } },
 		rules: { 'lodestar/no-banned-literals': 'error' }
+	},
+	{
+		// Vitest's tests; Playwright's have their own default (playwright.config.ts).
+		files: ['src/**/*.test.ts', 'scripts/**/*.test.ts', 'vitest-setup.ts'],
+		rules: { 'no-restricted-syntax': ['error', ...SHORT_WAITS] }
 	}
 );

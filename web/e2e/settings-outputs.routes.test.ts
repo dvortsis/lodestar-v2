@@ -73,6 +73,9 @@ test.describe('Settings → Outputs', () => {
 						}
 					};
 		});
+		on('createDownloadTicket', (r: { postDataJSON(): { path: string } }) => ({
+			url: `${r.postDataJSON().path}&ticket=1.a`
+		}));
 		// A download is a navigation, which the mock doesn't answer; the job is what the screen shows.
 		on('listJobs', async () => {
 			if (holdFirstRead) {
@@ -187,7 +190,7 @@ test.describe('Settings → Outputs', () => {
 				exporting = true;
 				await start.click();
 			}
-			expect((await download).url()).toMatch(/\/api\/v1\/export\?format=bitmagnet$/);
+			expect((await download).url()).toMatch(/\/api\/v1\/export\?format=bitmagnet&ticket=1\.a$/);
 			await expect(page.getByTestId('outputs-bitmagnet-count')).toHaveText(
 				'Done: 42 torrents in the file.'
 			);

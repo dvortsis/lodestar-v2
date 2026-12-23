@@ -26,7 +26,8 @@ use lodestar_api::settings::{
     Imported, Saved, SectionValues, SettingSource, SettingValue, SettingsApi, SettingsBatch,
     SettingsError, SettingsFailure, SettingsImport, SettingsIndex, SettingsPreview,
 };
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_store::unverified::{PurgeCursor, PurgeStep};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::{Value, json};

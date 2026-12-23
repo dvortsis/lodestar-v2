@@ -85,9 +85,8 @@ async function openWith(assessment = weakening()) {
 	render(ChangeDialog, { props: { flow, title: 'Turn off CS-4a', onapplied } });
 	flow.start(off);
 	await screen.findByRole('dialog', { name: 'Turn off CS-4a' });
-	await waitFor(
-		() => expect(screen.getByTestId('change-dialog').dataset.state).toMatch(/^(review|confirm)$/),
-		{ timeout: 2000 }
+	await waitFor(() =>
+		expect(screen.getByTestId('change-dialog').dataset.state).toMatch(/^(review|confirm)$/)
 	);
 	return { flow, onapplied };
 }

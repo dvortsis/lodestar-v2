@@ -39,7 +39,7 @@ function previewsBy(answer: (change: Change) => Assessment) {
 }
 
 const state = () => screen.getByTestId('change-dialog').dataset.state;
-const settledIn = (s: string) => waitFor(() => expect(state()).toBe(s), { timeout: 2000 });
+const settledIn = (s: string) => waitFor(() => expect(state()).toBe(s));
 
 describe('OverrideDialog', () => {
 	const OVERRIDE = preview({ quarantine: 214, core_caught_30d: 9 });

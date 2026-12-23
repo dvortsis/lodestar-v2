@@ -132,14 +132,22 @@ export default defineConfig({
 		stableNames
 	],
 	resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
+	// Vitest bundles Bits UI (`test.deps` below), the dialogs, menus and sheets: it's hundreds of
+	// modules that every test file would load again, on its first dialog and inside a wait. The Svelte
+	// plugin adds Svelte's client entries to this list, which bundled and unbundled code must share. An
+	// `include` under `test.deps` would replace that list.
+	optimizeDeps: process.env.VITEST ? { include: ['bits-ui'] } : undefined,
 	test: {
 		environment: 'jsdom',
+		deps: { optimizer: { client: { enabled: true } } },
 		include: ['src/**/*.test.ts', 'scripts/**/*.test.ts'],
 		setupFiles: ['./vitest-setup.ts'],
 		// A test's (and a hook's) timeout exceeds the waits inside it: the repo's waits are at least 10 s
 		// (CLAUDE.md), and vitest's defaults (5 s a test, 10 s a hook) would cut them short.
 		// A file's own vi.setConfig still wins.
 		testTimeout: 20_000,
-		hookTimeout: 20_000
+		hookTimeout: 20_000,
+		// `expect.poll` gives up after 1 s by default; vitest-setup.ts does the same for the other waits.
+		expect: { poll: { timeout: 10_000 } }
 	}
 });

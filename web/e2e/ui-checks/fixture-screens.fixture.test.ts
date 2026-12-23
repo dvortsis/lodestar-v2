@@ -24,7 +24,7 @@ import { readFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { WCAG_22_AA } from '../a11y';
-import { fixtureCookies } from '../support/fixture-session';
+import { fixtureSignIn } from '../support/fixture-session';
 
 const url = process.env.E2E_FIXTURE_URL;
 const password = process.env.E2E_FIXTURE_PASSWORD;
@@ -46,7 +46,7 @@ interface Manifest {
 const manifest = (): Manifest => JSON.parse(readFileSync(`${dir}/fixture.json`, 'utf8'));
 
 test.beforeEach(async ({ page }) => {
-	await page.context().addCookies(fixtureCookies());
+	await fixtureSignIn(page.context());
 	// The fixture's own "now": relative times ("2 days ago") are computed from the clock.
 	await page.clock.setFixedTime(manifest().anchor * 1000);
 });

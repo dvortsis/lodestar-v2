@@ -13,7 +13,8 @@ use axum::routing::{get, post};
 use axum::{Extension, Router};
 use lodestar_api::auth::{self, Access};
 use lodestar_api::keys::{self, scope};
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::{router, send_page_value};
+use lodestar_api::{ApiState, Auth};
 use lodestar_store::{KeyKind, NewApiKey, SavedSearchInput, Store, StoreConfig};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -101,9 +102,10 @@ fn fixture_with(frozen: bool) -> Fixture {
         .merge(auth::feed_token(
             Router::new().route("/feeds/{id}", get(feed)),
         ));
+    let mounted = send_page_value(auth::mount(guarded, state.clone()), auth.clone());
     let app = Router::new()
-        .nest("/api/v1", router(state.clone()))
-        .nest("/test", auth::mount(guarded, state));
+        .nest("/api/v1", router(state))
+        .nest("/test", mounted);
     Fixture {
         app,
         auth,
@@ -964,7 +966,7 @@ async fn revoking_other_sessions_keeps_this_one() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body, json!({ "ok": true }));
+    assert_eq!(r.body["ok"], true);
     let mine = r.cookie.unwrap();
     for (c, ok) in [(&first, false), (&second, false), (&mine, true)] {
         let r = send(

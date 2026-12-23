@@ -75,6 +75,18 @@ async function blockChunk(page: Page, marker: string) {
 	return gate;
 }
 
+/**
+ * Lets the marker chunk through from the next page load on: for the cases that press Retry, which
+ * reloads. The failed page tries its load again by itself on the first interaction and whenever the
+ * URL's query changes, and a browser that refetches a failed import (Chromium 159 does) then shows
+ * the results if the chunk is let through any earlier, so Retry is gone before the test presses it.
+ */
+function unblockOnReload(page: Page, gate: { blocked: boolean }) {
+	page.on('request', (request) => {
+		if (request.isNavigationRequest()) gate.blocked = false;
+	});
+}
+
 test.describe('a lazy chunk fails to load', () => {
 	test('Insights overview: the page says so, and Retry brings it back', async ({
 		page,
@@ -225,7 +237,7 @@ test.describe('a lazy chunk fails to load', () => {
 		mock
 	}) => {
 		const { errors, failed, gate } = await failSearch(page, go, mock as OpenApiMock);
-		gate.blocked = false;
+		unblockOnReload(page, gate);
 		// Keyboard only: Retry is within a few Tab stops of the query bar (the bar's Syntax button
 		// comes first), and Enter runs it.
 		const retry = failed.getByRole('button', { name: 'Retry' });
@@ -246,6 +258,77 @@ test.describe('a lazy chunk fails to load', () => {
 		expect(errors).toEqual([]);
 	});
 
+	// The page tries again by itself on the first interaction. A failed stylesheet fails the set once:
+	// Vite doesn't ask for it again, so the next try succeeds without it, in every browser. A failed
+	// script may be kept (see `failSearch`).
+	async function failOnce(page: Page, go: (path: string) => Promise<unknown>, mock: OpenApiMock) {
+		server(mock, () => body(hits(2)));
+		mock.on('searchIndexState', indexState(5_000_000));
+		let blocked = 0;
+		await page.route('**/_app/immutable/**/*.css', async (route) => {
+			try {
+				const response = await fetchChunk(route);
+				if (!response) return await route.abort('connectionreset');
+				const text = await response.text();
+				if (blocked || !text.includes('.rp-hairline'))
+					return await route.fulfill({ response, body: text });
+				blocked++;
+				await route.abort('connectionrefused');
+			} catch (error) {
+				// The page closed with the request in flight, as in `blockChunk`.
+				if (!page.isClosed() && !/closed|disposed/i.test(String(error))) throw error;
+			}
+		});
+		await go('/search?q=lantern');
+		const failed = page.locator('#results [role="alert"]');
+		await expect(failed).toHaveText("Results couldn't load.Retry");
+		expect(blocked).toBe(1);
+		return failed;
+	}
+
+	test('Search results: when they load by themselves while Retry has focus, focus goes to them', async ({
+		page,
+		go,
+		mock
+	}) => {
+		const failed = await failOnce(page, go, mock as OpenApiMock);
+		// Reaching Retry is the interaction that starts the load.
+		await failed.getByRole('button', { name: 'Retry' }).focus();
+		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toBeVisible();
+		await expect(failed).toHaveCount(0);
+		await expect.poll(() => focusInResults(page)).toBe(true);
+	});
+
+	test('Search results: when they load by themselves and nothing has focus, nothing gets it', async ({
+		page,
+		go,
+		mock
+	}) => {
+		const failed = await failOnce(page, go, mock as OpenApiMock);
+		// An interaction that starts the load and moves no focus.
+		await page.evaluate(() => {
+			document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		});
+		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toBeVisible();
+		await expect(failed).toHaveCount(0);
+		await page.evaluate(() => new Promise((resolve) => setTimeout(resolve))); // the page's own timer ran
+		expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+	});
+
+	test('Search results: when they load by themselves, focus elsewhere stays where it is', async ({
+		page,
+		go,
+		mock
+	}) => {
+		const failed = await failOnce(page, go, mock as OpenApiMock);
+		const box = page.getByRole('combobox', { name: 'Search torrents' });
+		await box.focus();
+		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toBeVisible();
+		await expect(failed).toHaveCount(0);
+		await page.evaluate(() => new Promise((resolve) => setTimeout(resolve))); // the page's own timer ran
+		await expect(box).toBeFocused();
+	});
+
 	test('Search results: a new query typed in the failed state, then Retry, shows its results', async ({
 		page,
 		go,
@@ -261,7 +344,7 @@ test.describe('a lazy chunk fails to load', () => {
 		await expect(page).toHaveURL(/[?&]q=harbor/);
 		await expect(page.locator('#results [role="alert"][data-first]')).toHaveCount(1);
 		await expect(failed).toHaveCount(1);
-		gate.blocked = false;
+		unblockOnReload(page, gate);
 		await failed.getByRole('button', { name: 'Retry' }).click();
 		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toBeVisible();
 		await expect(page).toHaveURL(/[?&]q=harbor/);
@@ -335,7 +418,7 @@ test.describe('a lazy chunk fails to load', () => {
 		mock
 	}) => {
 		const { errors, failed, gate } = await failSearch(page, go, mock as OpenApiMock);
-		gate.blocked = false;
+		unblockOnReload(page, gate);
 		const box = page.getByRole('combobox', { name: 'Search torrents' });
 		await box.click();
 		await page.keyboard.press('ControlOrMeta+a');
@@ -355,7 +438,7 @@ test.describe('a lazy chunk fails to load', () => {
 		mock
 	}) => {
 		const { errors, failed, gate } = await failSearch(page, go, mock as OpenApiMock);
-		gate.blocked = false;
+		unblockOnReload(page, gate);
 		// Parse requests hang until the reload; the reloaded page's are answered as usual. The
 		// stand-in's canonical form collapses spaces, so the raw text (two spaces) is told apart.
 		let slow = true;

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { ticketed } from '$lib/api/download';
 	import { PAGE_BODY_FULL, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
 	// The Insights overview (§10.9): one story, top to bottom. This file only composes: the data and
 	// the crawler controls live in `state.svelte.ts`, the URL contract in `query.ts`.
@@ -340,6 +341,7 @@
 									class="ins-link target"
 									href={resolve(csvHref('exceptions', query) as Route)}
 									download
+									onclick={ticketed}
 									data-testid="insights-exceptions-csv">{m.insights_overview_csv()}</a
 								>
 							{/if}

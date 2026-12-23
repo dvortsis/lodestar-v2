@@ -2029,18 +2029,22 @@ mod tests {
         assert_eq!(store.notify_alerts_through().unwrap(), ids.last().copied());
     }
 
+    /// Claims an alert's delivery with `begun` sends begun, in one write: a
+    /// running dispatcher never reads it as claimed and not yet begun.
     fn claim_alert(store: &mut Store, key: &str, search: i64, torrent: i64, begun: u32) {
         let payload = serde_json::to_vec(&Payload::Alert {
             saved_search_id: search,
             torrent_ids: vec![torrent],
         })
         .unwrap();
+        store.connection().execute_batch("BEGIN IMMEDIATE").unwrap();
         store
             .notify_claim(key, code(Channel::Ntfy), &payload, crate::unix_now())
             .unwrap();
         for _ in 0..begun {
             store.notify_begin(key, code(Channel::Ntfy)).unwrap();
         }
+        store.connection().execute_batch("COMMIT").unwrap();
     }
 
     /// A paused search's alerts aren't claimed, and one claimed before its
