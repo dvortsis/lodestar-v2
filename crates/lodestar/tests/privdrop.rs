@@ -320,6 +320,8 @@ fn an_empty_folder_of_roots_gets_the_command_that_fixes_it() {
     }
     assert!(!e.contains("-R"), "{e}");
     assert_eq!(owner(&data), (0, 0));
+    // The folder itself with a slash at the end is the same folder.
+    assert!(refused(as_user(&data.join(""))).contains("chown -h"));
 }
 
 /// Anywhere else the message says whose it is and gives no command.
@@ -341,6 +343,8 @@ fn no_other_folder_gets_a_command() {
     let real = folder(t, "real", (0, 0), 0o755);
     let link = t.join("link");
     symlink(&real, &link).unwrap();
+    // As `/data/`: the slash would follow the link.
+    let slash = t.join("link/");
     let above = t.join("above");
     symlink(t, &above).unwrap();
     for (dir, said) in [
@@ -350,6 +354,7 @@ fn no_other_folder_gets_a_command() {
         (&others, "entries: 1"),
         (&below, "(0:0)"),
         (&link, "(0:0)"),
+        (&slash, "(0:0)"),
         (&above.join("real"), "(0:0)"),
         (&t.join("missing"), "doesn't exist"),
         (&closed.join("below"), "can't be reached"),

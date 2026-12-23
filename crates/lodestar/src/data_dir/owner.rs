@@ -91,7 +91,9 @@ pub fn message(dir: &Path, found: &Found, need: Owner, role: Role) -> String {
 /// root's own folders above it, which nobody else can write in. Only there
 /// can a command do nothing but what it's for.
 fn fresh(dir: &Path) -> Option<PathBuf> {
-    let full = std::path::absolute(dir).ok()?;
+    // Without a slash at the end: with one, a link there is followed, by the
+    // check here and by `chown -h`.
+    let full: PathBuf = std::path::absolute(dir).ok()?.components().collect();
     let real = |p: &Path, above: bool| {
         rustix::fs::lstat(p).is_ok_and(|m| {
             rustix::fs::FileType::from_raw_mode(m.st_mode).is_dir()
@@ -207,8 +209,8 @@ fn fix(at: &Path, new: bool, need: Owner, role: Role, container: bool) -> String
     }
     let _ = write!(
         out,
-        "\nIt's empty. To give it to {who}, stop {who}, run this on the server, then start it \
-         again:"
+        "\nIt's empty. To give it to {who}, stop {who}, run this in a terminal on the server, then \
+         start it again:"
     );
     let _ = match container {
         true => write!(

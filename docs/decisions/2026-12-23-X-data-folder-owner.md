@@ -5,7 +5,8 @@ When the data folder, or a file of Lodestar's in it, belongs to another user and
 ## What the server does
 - **One text for every case** (`crates/lodestar/src/data_dir/owner.rs`), the reason on one line. It covers the folder, at a start as an ordinary user or at a hand-over that isn't allowed; a folder of others' files, with how many it holds; a missing folder in someone else's parent, or one behind a closed folder; and Lodestar's own files, by name, in a folder that's fine.
 - **One case gets a command** (the runner): the empty folder Docker makes as root when a mapped folder is missing, the commonest mistake. The folder is real and not a link, root's, empty and not mounted read-only; every folder above it is root's too, real, and closed to other writers; and user numbers aren't mapped. The command is `chown -h` on that one path.
-  - **In a container it's printed for Docker and for Unraid.** The rule is checked inside the container, where `/data` has only `/` above it. The folders above it on the server don't show from inside, and `-h` changes a link itself, not what it leads to.
+  - **In a container it's printed for Docker and for Unraid.** The rule is checked inside the container, where `/data` has only `/` above it. The folders above it on the server don't show from inside.
+  - **Unraid's `appdata` is accepted as it is** (the runner). Someone who can write in all of `appdata` could, with exact timing, get another app's private folder handed to Lodestar's user. That needs write access to every app's folder already.
   - **There, `PUID` and `PGID` come first,** since Lodestar then takes the folder over itself. Never group 0, which `PGID` refuses.
 - **Everything else gets the reason and the guide.** Whether a command is safe depends on what's in the folder, above it and mounted in it, so section 2.3 checks first.
 - **A worker says the same,** of its own folder and files, and is never told that it would take one over.
