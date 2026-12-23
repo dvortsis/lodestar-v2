@@ -62,11 +62,15 @@
 			)
 	});
 	$effect(() => live.start());
-	// A new query (or sort) replaces the rows: whatever was counted new is moot.
-	// The query now shown is the one registered for live counts (the old registration is released).
+	// A new query (or sort) replaces the rows: whatever was counted new is moot. Its own effect: the
+	// one below also runs when the drawer closes (Back), which changes no row and must lose no news.
 	$effect(() => {
 		void results.shown;
 		live.reset();
+	});
+	// The query now shown is the one registered for live counts (the old registration is released).
+	$effect(() => {
+		void results.shown;
 		const s = results.status === 'ready' ? queryShown() : null;
 		if (s?.ast && results.showing(s)) void live.follow(s);
 		else if (results.shown === null) void live.follow(null); // nothing shown: release the id

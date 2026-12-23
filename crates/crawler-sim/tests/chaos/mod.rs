@@ -875,31 +875,41 @@ impl Harness {
             }
             self.advance(Duration::from_secs(TTL_SECS as u64 + 1))
                 .await?;
+            self.regrants().await?;
         }
         Err("still in flight after 8 rounds of work and expiry".into())
     }
 
-    /// Whether every key in flight is one whose results a worker's
-    /// accepted batch carried (its commit is on the way).
+    /// Lets the keys an expiry ended be granted again. Their saved rows are
+    /// updated first, which takes real time, however fast base time moves.
+    async fn regrants(&mut self) -> Result<(), String> {
+        let authority = self.coord().authority();
+        wait_until("the saved rows of keys to grant again", DEADLINE, || {
+            let left = authority.regrants_unsaved();
+            (left.is_empty(), left)
+        })
+        .await?;
+        drop(authority);
+        self.coord().server.clone().tick().await;
+        Ok(())
+    }
+
+    /// Whether every lease in flight is one whose results a worker's
+    /// accepted batch carried (its commit is on the way). The key's results
+    /// under an earlier lease don't count: a new one still needs its fetch.
     fn settling(&self) -> bool {
         let authority = self.coord().authority();
         if authority.pending() > 0 {
             return false;
         }
-        let accepted: std::collections::HashSet<[u8; 20]> = self
+        let accepted: std::collections::HashSet<([u8; 20], u64)> = self
             .workers
             .iter()
-            .flat_map(|w| {
-                w.state()
-                    .accepted_leases
-                    .iter()
-                    .map(|&(k, _)| k)
-                    .collect::<Vec<_>>()
-            })
+            .flat_map(|w| w.state().accepted_leases.clone())
             .collect();
         self.keys.iter().all(|k| match authority.get(&k.hash) {
             None => true,
-            Some(l) => l.holder != WorkerId::LOCAL && accepted.contains(&k.hash.0),
+            Some(l) => l.holder != WorkerId::LOCAL && accepted.contains(&(k.hash.0, l.token.0)),
         })
     }
 

@@ -349,8 +349,6 @@
 					scrollTo(0, y); // last: the list has taken in the layout without the drawer
 					if (list?.columns?.() !== was.cols)
 						list?.returnTo?.(y); // Cards: once its columns are back
-					// "N new results" may have come meanwhile, over the row's old place.
-					else (el as HTMLElement).scrollIntoView?.({ block: 'nearest' });
 				});
 		};
 	});

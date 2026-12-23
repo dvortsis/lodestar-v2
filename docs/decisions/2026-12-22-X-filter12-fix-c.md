@@ -1,0 +1,14 @@
+# X-filter12-fix-c decisions (PR pending)
+
+FILTER-12 follow-ups (important, child-safety core; detail held, `docs/security/v1/README.md` §5). The runner made the calls by message (2026-12-22Z).
+
+- **In a filter query, `size:` counts the torrent's own files,** as `files:` and `largest:` do. The size shown in the app and searched can differ. An import candidate's is the size its source states.
+- **An exception, an override entry or its scope waits for the whole file list** when it reads what only that tells: the size, the number of files, the largest, the piece size, a share of the content, the junk score, or what's worked out from the main files (type, titles, year, season, episode, quality, language, group); or that something isn't in the files. Without the list it doesn't match (`lodestar_filter::waits_for_files`, one exhaustive match). The Filters screen says so once, when there is such an entry.
+- **A Neutralize entry whose scope the missing files could still change** counts, below the core, by the files listed so far. The core also judges its worst case for every such entry: their words are evidence and not context, and reading is charged at its most. The firmer of the two judgments stands. An exception to a child-safety rule that waits asks for the same worst case.
+- **While such an exception waits, the torrent is under the core's hold,** as with no exception, even where a rule of yours or a subscribed list would have dropped it. Once the list is whole, that decides (runner's call).
+- **An exception to one of your own rules that waits** leaves the rules after it in play: the stronger of them applies.
+- **What that costs:** wherever such a torrent is judged, its core rules are judged once more, however many entries wait, within the core's reading budget.
+- **Where a torrent is judged more than once, the firmest hold stands** (`lodestar_filter::stricter`, the one place verdicts are joined). In order: the locked floor, too large to judge, the action, an Adult-only rule (on a torrent made Adult it leaves a tombstone). Between equals the core's rule is named, then the earlier one, so the order they come in never matters. The store keeps the firmer of two quarantines, and of two tombstones, by the same order: a core rule's before your rules', the packs' and the lists' (`hold_rank`). A rollback's merge uses it too. A claim's texts are joined that way, child-safety holds first and one too large to judge last among them.
+- **Within one judgment the core still names its first rule that hits.** A person can release either kind of hold the same way.
+- **Your rules, their `unless` and Always allow** read the stated size and the files known while the list is incomplete (runner's call: they never reach the core).
+- **SP-4 finds a clone by either of its payload signatures** (§20.6) and takes the stronger action of the originals that still apply.

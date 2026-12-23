@@ -911,13 +911,15 @@ impl Driver {
     }
 
     /// Saves the fetch queue as the pipeline's saver does every few
-    /// minutes of wall time, through the same calls.
+    /// minutes of wall time, through the same calls: the authority knows
+    /// what the saved rows say.
     async fn save_queue(&self) {
         let monitor = self.run().coord.pipeline.monitor();
-        let mut queue = monitor.remote().queue_rows();
+        let mut queue = monitor.remote().begin_save();
         queue.extend(monitor.pool().snapshot().await);
         let mut store = Store::open(self.db(), StoreConfig::default()).expect("the store");
         store.save_fetch_queue(&queue).expect("a saved queue");
+        self.authority().end_save(true);
     }
 
     /// Waits until one of these results is stored, sending batches refused
@@ -1203,6 +1205,7 @@ impl Driver {
             }
             self.advance(Duration::from_secs(TTL_SECS as u64 + 1))
                 .await?;
+            self.regrants().await?;
             // A result the coordinator accepted and lost in a crash leaves
             // its lease with a worker that's done with it: past the grace,
             // its next session no longer lists it.
@@ -1211,6 +1214,19 @@ impl Driver {
             }
         }
         Err("still in flight after 8 rounds of work and expiry".into())
+    }
+
+    /// Lets the keys an expiry ended be granted again. Their saved rows are
+    /// updated first, which takes real time, however fast base time moves.
+    async fn regrants(&mut self) -> Result<(), String> {
+        let authority = self.authority();
+        wait_until("the saved rows of keys to grant again", DEADLINE, || {
+            let left = authority.regrants_unsaved();
+            (left.is_empty(), left)
+        })
+        .await?;
+        drop(authority);
+        self.tick().await
     }
 
     /// Every lease reaches its holder, but for those a crash left with a

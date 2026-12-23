@@ -900,7 +900,67 @@ test('"N new results" uncovers the focused row in Table', async ({ page, mock })
 	await arrive();
 	await clearOf(page);
 	await expect(rowAt(page, 3)).toBeFocused();
+	await page.keyboard.press('ArrowUp');
+	await expect(rowAt(page, 2)).toBeFocused();
+	await clearOf(page);
 });
+
+for (const [width, height] of [
+	[1024, 768],
+	[1366, 768],
+	[1920, 1080]
+] as const) {
+	test(`in Table, Show can be clicked over the column names at ${width} × ${height}`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height });
+		const { banner, arrive } = await liveRows(page, mock, '&view=table');
+		await rowAt(page, 0).focus();
+		await pressTo(page, 'ArrowDown', 25);
+		await pressTo(page, 'ArrowUp', 17);
+		await arrive();
+		const calls = mock.calls('searchPost').length;
+		// What a press there reaches. Checked first: click() would scroll the page until it's free.
+		const show = page.getByTestId('results-live-show');
+		await settledScroll(page);
+		expect(
+			await show.evaluate((el) => {
+				const r = el.getBoundingClientRect();
+				const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+				return el.contains(at) ? 'Show' : at?.outerHTML.slice(0, 80);
+			})
+		).toBe('Show');
+		await show.click();
+		await expect(banner).toHaveCount(0);
+		expect(mock.calls('searchPost').length).toBeGreaterThan(calls);
+		await expect(rowAt(page, 0)).toBeFocused();
+	});
+}
+
+for (const width of [390, 1366]) {
+	test(`news that comes while the drawer is open is still there after it, over no row, ${width} px`, async ({
+		page,
+		mock
+	}) => {
+		// As in Chrome 141: a row on screen stays where it is, whatever its scroll margin.
+		await page.addInitScript(() => (Element.prototype.scrollIntoView = () => {}));
+		await page.setViewportSize({ width, height: 800 });
+		const { banner, arrive } = await liveRows(page, mock);
+		await rowAt(page, 0).focus();
+		await page.keyboard.press('End');
+		await expect(rowAt(page, 49)).toBeFocused();
+		await pressTo(page, 'ArrowUp', 15);
+		await page.keyboard.press('Enter');
+		await expect(drawer(page)).toBeVisible();
+		await arrive();
+		await page.keyboard.press('Escape');
+		await expect(drawer(page)).toHaveCount(0);
+		await expect(rowAt(page, 15)).toBeFocused();
+		await expect(banner).toBeVisible();
+		await clearOf(page);
+	});
+}
 
 for (const width of [390, 1366]) {
 	test(`focus on Show, or in the drawer, moves no row under the banner at ${width} px`, async ({
@@ -923,24 +983,6 @@ for (const width of [390, 1366]) {
 		await expect(drawer(page).locator('h2').first()).toBeFocused();
 		await expect(banner).toBeAttached();
 		expect(await settledScroll(page)).toBe(y);
-		await page.keyboard.press('Escape');
-		await expect(drawer(page)).toHaveCount(0);
-		await focusedInView(page, 15);
-	});
-
-	test(`closing the drawer clears its row of a banner that came meanwhile, ${width} px`, async ({
-		page,
-		mock
-	}) => {
-		await page.setViewportSize({ width, height: 800 });
-		const { arrive } = await liveRows(page, mock);
-		await rowAt(page, 0).focus();
-		await page.keyboard.press('End');
-		await expect(rowAt(page, 49)).toBeFocused();
-		await pressTo(page, 'ArrowUp', 15);
-		await page.keyboard.press('Enter');
-		await expect(drawer(page)).toBeVisible();
-		await arrive();
 		await page.keyboard.press('Escape');
 		await expect(drawer(page)).toHaveCount(0);
 		await focusedInView(page, 15);

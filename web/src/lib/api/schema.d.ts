@@ -7903,6 +7903,12 @@ export interface components {
             core: components["schemas"]["CoreRuleState"][];
             /** @description Hashes in the child-abuse list. */
             cs1_entries: number;
+            /**
+             * @description An exception's, an override entry's or its scope's query waits for
+             *     a torrent's whole file list: it may not apply to one whose list is
+             *     incomplete. Left out when false.
+             */
+            entries_wait_for_files?: boolean;
             exceptions: components["schemas"]["ExceptionEntry"][];
             /** @description Ranges in the IP lists. */
             ip_ranges: number;

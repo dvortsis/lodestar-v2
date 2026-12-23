@@ -25,6 +25,7 @@ const WAIT: Duration = Duration::from_secs(15);
 const SECRETS_KEY: [u8; 32] = [7; 32];
 
 struct Coord {
+    authority: Arc<LeaseAuthority>,
     server: Arc<ClusterServer>,
     addr: String,
     clock: Arc<ManualClock>,
@@ -75,8 +76,9 @@ async fn coordinator_hooks(
         secrets,
     };
     let epoch = u32::try_from(clock.now_secs().rem_euclid(1 << 32)).unwrap_or(0);
+    let authority = Arc::new(LeaseAuthority::new(epoch, config.lease_ttl_secs, events));
     let hooks = ServerHooks {
-        authority: Arc::new(LeaseAuthority::new(epoch, config.lease_ttl_secs, events)),
+        authority: authority.clone(),
         stored,
         sink: None,
         admission,
@@ -89,6 +91,7 @@ async fn coordinator_hooks(
         server,
         addr,
         clock,
+        authority,
         db,
         _dir: dir,
     }
@@ -334,6 +337,39 @@ async fn the_same_lifecycle_over_the_in_process_link() {
         let vps = c.join("vps").await;
         let b = c.session(&vps).await;
         lifecycle(&c, a, b).await;
+    })
+    .await;
+}
+
+/// A key whose saved row still names an ended lease is granted again as
+/// soon as that row is updated, with no heartbeat tick in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_is_granted_again_once_its_saved_row_is_updated() {
+    guard(async {
+        let c = coordinator(ServerConfig {
+            heartbeat: Duration::from_secs(3_600),
+            auto_tick: true,
+            ..config()
+        })
+        .await;
+        c.authority.follow_saves(&[]);
+        let (one, two) = (c.join("one").await, c.join("two").await);
+        let a = c.session(&one).await;
+        let old = token_of(&a.claim(found(&*c.clock, &[1])).await.unwrap()[0]);
+        c.authority.begin_save();
+        c.authority.end_save(true);
+        let mut b = c.session(&two).await;
+        c.server.revoke(one.worker()).await.unwrap();
+        let s = c.server.snapshot();
+        assert_eq!((s.regrants, s.pending), (0, 1), "it waits for its row");
+        let rows = c.authority.take_ended(10);
+        assert_eq!(rows, [(InfoHash(key(1)), Token(old))]);
+        c.authority.ended_saved(&rows, true);
+        let WorkerEvent::Regranted(items) = event(&mut b).await else {
+            panic!("no re-grant");
+        };
+        assert_eq!(items[0].key(), key(1));
+        assert!(token_of(&items[0]) > old);
     })
     .await;
 }

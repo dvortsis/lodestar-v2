@@ -17,6 +17,10 @@ The second half of the visual audit's package VP-1 (2026-12-22): VA-006, VA-007 
 - A grouped row lost its seeders and age. The row's actions show only on hover or focus, but held about 170 px all the time. Up to 480 px they already lay over the row's end instead (DR-a-10); they now do so up to 720 px, where the first facts start to drop. Under touch they always show, and lose their words from 600 px down.
 - A grouped row drops its file count from 720 px down, and the badges that may give way from 600 px down, before its seeders or age.
 
+## "N new results" after the drawer
+- Closing the drawer lost the banner, on `main` too: its reset ran whenever the page's address object changed, as Back does, not only when the rows changed. It now stays until the rows change or Show is pressed.
+- The row can't end up under it: the page goes back to where it was when the drawer opened, and the banner's arrival moves the rows down by more than it covers. The extra `scrollIntoView` on closing is gone, so nothing there depends on how a browser treats a scroll margin.
+
 ## Large text and alerts
 - **Cards grow with the reader's text size,** by the same measure as the rows (`rowHeightOf`). At 200% text they lay over each other.
 - **"Suspect seeders" in an alert's row** shrinks to its icon in a row 480 px wide or less, as in Compact, where it could drop whole. Its words are still read out.
