@@ -1894,11 +1894,10 @@ fn all_verified_whole(tx: &Transaction<'_>, id: i64, under: Option<&[[u8; 20]]>)
 /// - the child-safety core's stands otherwise, also beneath another
 ///   ([`Decision::core_beneath`]), and so does a hash rule's on a hash the
 ///   record only claims;
-/// - the rest are a hit only when they reach a torrent you corrected, or
-///   any with verified details. A record with files (`files`) was judged
-///   with your correction of the row keyed by one of its own hashes, so
-///   only the others' corrections count for it, and only verified details
-///   under a paired hash.
+/// - the rest are a hit only when they reach any torrent with verified
+///   details, or one you corrected. A record with files (`files`) was
+///   judged with your correction of the row keyed by one of its own hashes,
+///   so only the others' corrections count for it.
 fn spares_stored(
     tx: &Transaction<'_>,
     own: &[[u8; 20]],
@@ -1922,10 +1921,6 @@ fn spares_stored(
     if d.core_beneath || held().any(|f| by_hash_rule(f.rule) || f.rule.starts_with("CS-")) {
         return Ok(false);
     }
-    let mut direct = Vec::new();
-    for h in own {
-        direct.extend(crate::all_by_hash(tx, h)?);
-    }
     let mut rows: Vec<i64> = over.map(|o| o.id).into_iter().collect();
     for h in &reach {
         rows.extend(crate::all_by_hash(tx, h)?);
@@ -1934,10 +1929,10 @@ fn spares_stored(
         tx.prepare_cached("SELECT 1 FROM class_corrections WHERE torrent_id = ?1")?;
     let mut key = tx.prepare_cached("SELECT info_hash FROM torrents WHERE id = ?1")?;
     for id in rows {
-        // Not the row `Store::correction_over` read.
+        // `Store::correction_over` reads one such row, and no importer's
+        // record has two: a record with files names a v1 hash only.
         let read = files && own.contains(&key.query_row([id], |r| r.get::<_, [u8; 20]>(0))?);
-        let details = !files || !direct.contains(&id);
-        if (!read && corrected.exists([id])?) || (details && verified_whole(tx, id)?) {
+        if (!read && corrected.exists([id])?) || verified_whole(tx, id)? {
             return Ok(true);
         }
     }
@@ -3160,12 +3155,23 @@ mod tests {
                 "{rule}"
             );
         }
-        // A content rule's hold on a hybrid torrent record over a partial
-        // row: both rows under its hashes go (a v1-only row and a row under
-        // its truncated v2 hash alone), as its hold covers both.
+        // A hold on a hybrid torrent record over two rows, a v1-only one and
+        // one under its truncated v2 hash alone, one of them partial. A
+        // rule's or a pack's leaves both: one has verified details. The
+        // core's takes both, as its hold covers both, also beneath a rule.
         // Either row may be the partial one: which row a lookup finds first
         // never decides it.
-        for partial_first in [true, false] {
+        for (partial_first, (rule, core_beneath, stays)) in
+            [true, false].into_iter().flat_map(|p| {
+                [
+                    ("P-1", false, true),
+                    ("U-1", false, true),
+                    ("U-1", true, false),
+                    ("CS-4a", false, false),
+                ]
+                .map(|c| (p, c))
+            })
+        {
             use lodestar_bencode::{OwnedValue, to_vec};
             let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
             let leaf = OwnedValue::Dict(
@@ -3225,7 +3231,7 @@ mod tests {
                 .unwrap();
             let hit = [Filtered {
                 hashes: &hs,
-                rule: "P-1",
+                rule,
                 action: 4,
                 held: Some(Held::Tombstone),
                 sealed: None,
@@ -3246,7 +3252,7 @@ mod tests {
                     hits: &hit,
                     marks: 0,
                     matched: None,
-                    core_beneath: false,
+                    core_beneath,
                 },
             })];
             store
@@ -3262,15 +3268,18 @@ mod tests {
                     records: &records,
                 })
                 .unwrap();
-            // Both go, the verified, whole one too: nothing stays stored
-            // under a held hash.
-            assert_eq!(
-                n(&store, "SELECT count(*) FROM torrents"),
-                0,
-                "{partial_first}"
-            );
-            assert_eq!(n(&store, "SELECT count(*) FROM tombstones"), 2);
-            assert_eq!(n(&store, "SELECT count(*) FROM reindex_log"), 2);
+            // Both or neither: nothing stays stored under a held hash.
+            let what = format!("{partial_first} {rule} {core_beneath}");
+            let gone = if stays { 0 } else { 2 };
+            for (table, rows) in [
+                ("torrents", 2 - gone),
+                ("tombstones", gone),
+                ("reindex_log", gone),
+                ("filter_hits", 1),
+            ] {
+                let sql = format!("SELECT count(*) FROM {table}");
+                assert_eq!(n(&store, &sql), rows, "{table}: {what}");
+            }
         }
         // A hash already held: the record is refused and the stored torrent
         // under it deleted, as the hold's own write would have.

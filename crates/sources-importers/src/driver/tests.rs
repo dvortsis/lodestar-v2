@@ -1430,6 +1430,9 @@ enum Entry {
     Adult,
     /// Both.
     DropAdult,
+    /// The classification rule, and a rule that drops the name, junk or
+    /// not.
+    NameAdult,
     /// The classification rule, and an exception to a list that has it.
     ListAdult,
     /// An exception, by query and by scope.
@@ -1446,6 +1449,17 @@ fn imported_twice(
     own: Option<lodestar_store::ClassCorrection>,
     before: bool,
     entry: Entry,
+) -> (Store, bool) {
+    imported_over(name, own, before, entry, |_| {})
+}
+
+/// [`imported_twice`], with `then` run on the store after the first dump.
+fn imported_over(
+    name: &str,
+    own: Option<lodestar_store::ClassCorrection>,
+    before: bool,
+    entry: Entry,
+    then: impl Fn(&Store),
 ) -> (Store, bool) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("lodestar.db");
@@ -1472,7 +1486,14 @@ fn imported_twice(
         hits: 0,
     };
     let mut set = lodestar_store::RuleSet::default();
-    if [Entry::Adult, Entry::DropAdult, Entry::ListAdult].contains(&entry) {
+    if [
+        Entry::Adult,
+        Entry::DropAdult,
+        Entry::NameAdult,
+        Entry::ListAdult,
+    ]
+    .contains(&entry)
+    {
         strict.load_class_rules(&[(1, "junk:>0".into(), true)]);
     }
     match entry {
@@ -1490,14 +1511,21 @@ fn imported_twice(
                 value: b"junk:<1".to_vec(),
             });
         }
-        Entry::Drop | Entry::DropAdult => set.rules.push(lodestar_store::RuleRow {
-            id: 1,
-            query: "junk:>0".into(),
-            action: lodestar_filter::Action::Drop.code(),
-            enabled: true,
-            shadow_until: None,
-            unless_query: None,
-        }),
+        Entry::Drop | Entry::DropAdult | Entry::NameAdult => {
+            set.rules.push(lodestar_store::RuleRow {
+                id: 1,
+                query: if entry == Entry::NameAdult {
+                    "studiox"
+                } else {
+                    "junk:>0"
+                }
+                .into(),
+                action: lodestar_filter::Action::Drop.code(),
+                enabled: true,
+                shadow_until: None,
+                unless_query: None,
+            })
+        }
         Entry::Query => set.overrides.push(exception(
             lodestar_filter::load::KIND_QUERY,
             "junk:<1",
@@ -1552,6 +1580,9 @@ fn imported_twice(
         assert_eq!(r.records, if n == 0 { 1 } else { u64::from(ROWS) });
         torrent = torrent.or_else(|| store.find(&lodestar_metainfo::InfoHash(hash(1))).unwrap());
         assert!(torrent.is_some());
+        if n == 0 {
+            then(&store);
+        }
     }
     let last = lodestar_metainfo::InfoHash(hash(ROWS));
     assert!(store.find(&last).unwrap().is_some(), "every batch is in");
@@ -1619,6 +1650,94 @@ fn the_cores_hold_on_an_import_stands_with_your_correction() {
             }
         }
     }
+}
+
+/// A rule of yours that drops a record with your correction too keeps its
+/// place over the core's quarantine beneath it: the hold never ends.
+#[test]
+fn a_drop_with_your_correction_stands_over_the_cores_quarantine() {
+    let not_junk = lodestar_store::ClassCorrection {
+        adult: None,
+        not_junk: true,
+    };
+    for before in [true, false] {
+        for own in [None, Some(not_junk)] {
+            let (store, kept) = imported_twice(SPREAD, own, before, Entry::NameAdult);
+            let n =
+                |sql: &str| -> i64 { store.connection().query_row(sql, [], |r| r.get(0)).unwrap() };
+            assert!(!kept, "{own:?} {before}");
+            let dropped = "SELECT count(*) FROM tombstones WHERE rule = 'U-1'";
+            assert_eq!(n(dropped), 1, "{own:?} {before}");
+            assert_eq!(n("SELECT count(*) FROM quarantine"), 0, "{own:?} {before}");
+        }
+    }
+}
+
+/// A core hold only your Is adult makes counts beneath a rule of yours too:
+/// it covers the hash paired with the record's.
+#[test]
+fn a_core_hold_your_correction_makes_counts_beneath_a_rule() {
+    let other = [0x5a; 20];
+    let own = |adult| lodestar_store::ClassCorrection {
+        adult,
+        not_junk: false,
+    };
+    for (own, kept) in [(own(Some(true)), false), (own(Some(false)), true)] {
+        let (store, _) = imported_over(SPREAD, Some(own), true, Entry::Drop, |s| {
+            let c = s.connection();
+            c.execute(
+                "INSERT INTO swarm_pair_keys (k, sealed)
+                 VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
+                [&hash(1)[..], &other[..]],
+            )
+            .unwrap();
+            // Fetched: its details are verified.
+            c.execute(
+                "INSERT INTO torrents (id, info_hash, name, size, piece_len, piece_count,
+                     file_count, info_size, flags, discovered_at, metadata_at,
+                     last_seen_at)
+                 VALUES (1000000, ?1, 'x', 1, 1, 1, 1, 1, 0, 0, 0, 0)",
+                [&other[..]],
+            )
+            .unwrap();
+        });
+        let found = store.find(&lodestar_metainfo::InfoHash(other)).unwrap();
+        assert_eq!(found.is_some(), kept, "{own:?}");
+    }
+}
+
+/// Core holds rank as the filter ranks them.
+#[test]
+fn core_holds_rank_as_the_filter_ranks_them() {
+    let by = |rule: &str, held, adult_hold| {
+        let action = match held {
+            Held::Tombstone => lodestar_filter::Action::Drop,
+            Held::Quarantine => lodestar_filter::Action::Quarantine,
+        };
+        let hit = Hit {
+            rule: rule.into(),
+            action: action.code(),
+            held: Some(held),
+            sealed: None,
+            evidence: Vec::new(),
+            adult_hold,
+        };
+        Judged {
+            hits: vec![hit],
+            ..Judged::default()
+        }
+        .core_hold()
+    };
+    let ranks = [
+        by("U-1", Held::Tombstone, false),
+        by("CS-4a", Held::Quarantine, false),
+        by("CS-5a", Held::Quarantine, false),
+        by("CS-5a", Held::Quarantine, true),
+        by("CS-0a", Held::Quarantine, false),
+        by("CS-1a", Held::Tombstone, false),
+    ];
+    assert!(ranks[0].is_none());
+    assert!(ranks.is_sorted_by(|a, b| a < b), "{ranks:?}");
 }
 
 /// A later dump that lists a torrent you corrected with no file list, under

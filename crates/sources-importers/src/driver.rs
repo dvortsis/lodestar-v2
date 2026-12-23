@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use lodestar_classify::{Correction, file_infos};
 use lodestar_filter::reclassify::{self, adult_hold, enrich_corrected};
-use lodestar_filter::{Action, Engine, Facts, Item, Sealer, Verdict};
+use lodestar_filter::{Action, CoreRule, Engine, Facts, Item, Sealer, Verdict};
 use lodestar_store::import::{
     BatchCommitted, Control, Decision, ImportBatch, ImportCandidate, ImportCounters, ImportJob,
     ImportRecord, ImportTorrent, Phase, Reason,
@@ -419,11 +419,20 @@ impl Judged {
         self.hits.iter().find(|h| h.held.is_some())
     }
 
-    /// How firm the child-safety core's hold on it is: its action, a drop
-    /// above a quarantine, then an adult hold. `None` without one.
-    fn core_hold(&self) -> Option<(u8, bool)> {
-        let held = self.hold().filter(|h| h.rule.starts_with("CS-"))?;
-        Some((held.action, held.adult_hold))
+    /// How firm the child-safety core's hold on it is, as the filter ranks
+    /// them (`lodestar_filter::stricter`): the floor, too large to judge
+    /// (CS-0a), the action, an Adult-only rule. Of equals, an adult hold.
+    /// `None` without one.
+    fn core_hold(&self) -> Option<(bool, bool, u8, bool, bool)> {
+        let held = self.hold()?;
+        let rule = CoreRule::from_id(&held.rule)?;
+        Some((
+            rule.floor(),
+            rule == CoreRule::Cs0a,
+            held.action,
+            rule.adult_only(),
+            held.adult_hold,
+        ))
     }
 }
 
@@ -826,7 +835,7 @@ fn core_only(engine: &Engine) -> Engine {
 
 /// Looks beneath each hold in `staged` that a rule of yours, a pack or a
 /// list names, where it reaches a stored torrent: whether the child-safety
-/// core holds the record too.
+/// core holds the record too, with your correction or without it.
 fn cores_beneath(
     store: &Store,
     filter: &Filter<'_>,
@@ -836,7 +845,7 @@ fn cores_beneath(
 ) -> Result<(), DriverError> {
     let core = std::cell::OnceCell::new();
     let rows = records.iter().zip(&mut staged.prepared);
-    for ((rec, p), j) in rows.zip(&mut staged.judged) {
+    for ((rec, p), (j, own)) in rows.zip(staged.judged.iter_mut().zip(&staged.corrected)) {
         j.core_beneath = false;
         if j.hold().is_none() || j.core_hold().is_some() || !store.stored_under(&j.hashes)? {
             continue;
@@ -845,16 +854,19 @@ fn cores_beneath(
             engine: core.get_or_init(|| core_only(filter.engine)),
             ..*filter
         };
-        let beneath = match (p, rec.info()) {
+        j.core_beneath = match (p, rec.info()) {
             (Some(p), Some(info)) => {
                 let hashes: Vec<_> = p.swarm_hashes().collect();
                 let adult = store.adult_finders(&hashes).map_or(true, |b| b != 0);
                 let none = ClassCorrection::default();
-                judge_torrent(&core, p, &info, rec, adult, none, now)
+                let mut holds = |own| {
+                    let j = judge_torrent(&core, p, &info, rec, adult, own, now);
+                    j.core_hold().is_some()
+                };
+                holds(none) || (*own != none && holds(*own))
             }
-            _ => judge_candidate(&core, rec, now),
+            _ => judge_candidate(&core, rec, now).core_hold().is_some(),
         };
-        j.core_beneath = beneath.core_hold().is_some();
     }
     Ok(())
 }

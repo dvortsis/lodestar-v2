@@ -882,16 +882,18 @@ impl Holds {
 
     /// Holds `h`. Returns the torrents it says it deleted, when it does.
     fn hold(self, s: &mut Store, h: [u8; 20], held: crate::Held) -> Option<Vec<i64>> {
-        self.hold_by(s, h, held, "U-1")
+        self.hold_by(s, h, held, "U-1", false)
     }
 
-    /// [`Holds::hold`] by `rule`.
+    /// [`Holds::hold`] by `rule`, over a core hold for an import record
+    /// with `core_beneath`.
     fn hold_by(
         self,
         s: &mut Store,
         h: [u8; 20],
         held: crate::Held,
         rule: &str,
+        core_beneath: bool,
     ) -> Option<Vec<i64>> {
         use crate::unverified::{RefiledClaims, RefiledUnverified};
         let hashes = [h];
@@ -967,31 +969,28 @@ impl Holds {
                 let id = s.waiting_candidates(0, 10).unwrap()[0].id;
                 let r = crate::import::RefiledCandidate {
                     id,
-                    core_beneath: false,
+                    core_beneath,
                     filtered: f,
                 };
                 s.refile_import_candidates(&[r], 1, || true).unwrap();
                 None
             }
             Holds::ImportTorrent | Holds::ImportCandidate | Holds::ImportClaimed => {
-                self.import(s, h, f);
+                self.import(s, h, f, None, core_beneath);
                 None
             }
         }
     }
 
-    /// Commits an import record the filter holds with `f`.
-    fn import(self, s: &mut Store, h: [u8; 20], f: crate::Filtered<'_>) {
-        self.import_matched(s, h, f, None);
-    }
-
-    /// [`Holds::import`], by a hash rule that matched `matched`.
-    fn import_matched(
+    /// Commits an import record the filter holds with `f`, by a hash rule
+    /// that matched `matched`, or over a core hold.
+    fn import(
         self,
         s: &mut Store,
         h: [u8; 20],
         f: crate::Filtered<'_>,
         matched: Option<[u8; 20]>,
+        core_beneath: bool,
     ) {
         use crate::import::{
             Completeness, Decision, ImportBatch, ImportCandidate, ImportRecord, ImportTorrent,
@@ -1004,7 +1003,7 @@ impl Holds {
             hits: &hits,
             marks: 0,
             matched,
-            core_beneath: false,
+            core_beneath,
         };
         let (raw, _) = plain("imported");
         let mut info = lodestar_metainfo::Info::parse(&raw).unwrap();
@@ -1156,7 +1155,13 @@ fn a_records_hold_and_the_torrents_it_reaches() {
     ] {
         for rows in [Rows::Own, Rows::Partner, Rows::Both] {
             for held in [crate::Held::Tombstone, crate::Held::Quarantine] {
-                for rule in ["U-1", "CS-4a", "CS-1a", "L-1"] {
+                for (rule, beneath) in [
+                    ("U-1", false),
+                    ("U-1", true),
+                    ("CS-4a", false),
+                    ("CS-1a", false),
+                    ("L-1", false),
+                ] {
                     for (corrected, verified) in
                         [(false, false), (true, false), (false, true), (true, true)]
                     {
@@ -1181,17 +1186,19 @@ fn a_records_hold_and_the_torrents_it_reaches() {
                             assert!(s.set_correction(id, c).unwrap());
                         }
                         let found = rows == Rows::Own && write != Holds::RefileCandidate;
+                        // One over a core hold stands where the core's does.
                         let kept = match rule {
-                            "U-1" => {
+                            "U-1" if !beneath => {
                                 let read = write == Holds::ImportTorrent && rows == Rows::Own;
                                 verified || (corrected && !read)
                             }
-                            "CS-4a" => verified && found,
+                            "U-1" | "CS-4a" => verified && found,
                             _ => false,
                         };
-                        write.hold_by(&mut s, x, held, rule);
-                        let what =
-                            format!("{write:?} {rows:?} {held:?} {rule} {corrected} {verified}");
+                        write.hold_by(&mut s, x, held, rule, beneath);
+                        let what = format!(
+                            "{write:?} {rows:?} {held:?} {rule} {beneath} {corrected} {verified}"
+                        );
                         assert!(ids.iter().all(|id| is_stored(&s, *id) == kept), "{what}");
                         assert_eq!(held_under(&s, x), !kept, "{what}");
                         // Held as the rule says, never harder.
@@ -1227,7 +1234,7 @@ fn a_lists_match_on_a_paired_hash_stands() {
         expires_at: T + 1,
         adult_hold: false,
     };
-    Holds::ImportCandidate.import_matched(&mut s, x, f, Some(y));
+    Holds::ImportCandidate.import(&mut s, x, f, Some(y), false);
     assert!(!is_stored(&s, id) && held_under(&s, x));
 }
 
@@ -1260,7 +1267,7 @@ fn a_release_lets_a_torrent_a_records_hold_took_back_in() {
                     let other = stored(&s, h, None);
                     imported(&s, &[other]);
                 }
-                write.hold_by(&mut s, h, crate::Held::Quarantine, "CS-4a");
+                write.hold_by(&mut s, h, crate::Held::Quarantine, "CS-4a", false);
                 let what = format!("{write:?} {both} {side}");
                 assert!(!is_stored(&s, id), "{what}");
                 assert!(
