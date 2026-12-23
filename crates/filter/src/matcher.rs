@@ -24,9 +24,9 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use lodestar_classify::{Category, Classification, FileInfo, Record};
-use lodestar_search::DocEnrichment;
 use lodestar_search::query::{DateField, NumField, ShareBy, TextField, When};
 use lodestar_search::tokenizer::{Tok, TokKind, tokenize};
+use lodestar_search::{DocEnrichment, RuleEnrichment};
 use lodestar_search::{Node, flag_names};
 
 use crate::core::Item;
@@ -738,7 +738,7 @@ pub struct Doc<'a> {
     /// as found's ([`Doc::as_adult`]).
     texts: Texts<'a>,
     titles: OnceCell<Vec<Text>>,
-    enrichment: OnceCell<Option<DocEnrichment>>,
+    enrichment: OnceCell<Option<RuleEnrichment>>,
     /// The Adult reading's: the reading as found's enrichment, with its
     /// own tags ([`Doc::as_adult`]).
     adult: Option<AdultTags<'a>>,
@@ -813,7 +813,7 @@ enum Texts<'a> {
 }
 
 /// A torrent's tags read as Adult, from its tags as found (`rest`):
-/// [`DocEnrichment::for_rules`] writes the content type first and then the
+/// [`RuleEnrichment::new`] writes the content type first and then the
 /// adult kind, and nothing else in it reads the classification
 /// differently as Adult ([`Classification::as_adult`]).
 struct AdultTags<'a> {
@@ -926,7 +926,7 @@ impl<'a> Doc<'a> {
             }
             None => {
                 let _ = enrichment.set(facts.map(|f| {
-                    DocEnrichment::for_rules(&Record::new(f.class), Some(&f.class.composition))
+                    RuleEnrichment::new(&Record::new(f.class), Some(&f.class.composition))
                 }));
                 None
             }
@@ -1253,12 +1253,12 @@ impl<'a> Doc<'a> {
         self.enrichment
             .get_or_init(|| {
                 let f = self.facts?;
-                Some(DocEnrichment::for_rules(
+                Some(RuleEnrichment::new(
                     &Record::new(f.class),
                     Some(&f.class.composition),
                 ))
             })
-            .as_ref()
+            .as_deref()
     }
 
     fn titles(&self) -> &[Text] {
@@ -1767,7 +1767,7 @@ impl<'a> Doc<'a> {
 }
 
 /// The tags of a torrent read as Adult, and their keys, from its
-/// enrichment as found (`e`, with keys `keys`): [`DocEnrichment::for_rules`]
+/// enrichment as found (`e`, with keys `keys`): [`RuleEnrichment::new`]
 /// reads the classification only for its first tags, the content type and
 /// then the adult kind, and [`Classification::as_adult`] changes nothing
 /// else it reads (`adult` is `found.as_adult()`). `None` where the tags
@@ -1811,7 +1811,7 @@ fn adult_tags<'a>(
     );
     #[cfg(debug_assertions)]
     {
-        let fresh = DocEnrichment::for_rules(&Record::new(adult), Some(&adult.composition));
+        let fresh = RuleEnrichment::new(&Record::new(adult), Some(&adult.composition));
         let derived: Vec<&String> = tags.iter().collect();
         assert_eq!(
             derived,
@@ -1821,7 +1821,7 @@ fn adult_tags<'a>(
         assert_eq!(
             DocEnrichment {
                 tags: Vec::new(),
-                ..fresh.clone()
+                ..(*fresh).clone()
             },
             DocEnrichment {
                 tags: Vec::new(),
@@ -2194,9 +2194,9 @@ mod tests {
         /// those of the enrichment made from its record.
         #[test]
         fn a_classification_reads_as_its_enrichment(class in any_class()) {
-            let e = DocEnrichment::for_rules(&Record::new(&class), Some(&class.composition));
+            let e = RuleEnrichment::new(&Record::new(&class), Some(&class.composition));
             prop_assert_eq!(prefilter::class_tag_keys(&class), prefilter::tag_keys(Some(&e)));
-            prop_assert_eq!(lodestar_search::class_titles(&class).collect::<Vec<_>>(), e.titles);
+            prop_assert_eq!(lodestar_search::class_titles(&class).collect::<Vec<_>>(), &e.titles[..]);
         }
 
         /// Every rule matches as the reference has it, which makes the whole

@@ -228,13 +228,12 @@ impl DocEnrichment {
     pub fn new(record: &Record, comp: Option<&Composition>) -> DocEnrichment {
         DocEnrichment {
             title_identity: title_identity(record),
-            ..DocEnrichment::for_rules(record, comp)
+            ..DocEnrichment::without_identity(record, comp)
         }
     }
 
-    /// Every field but [`DocEnrichment::title_identity`], which no filter
-    /// rule reads: it takes the title through the tokenizer.
-    pub fn for_rules(record: &Record, comp: Option<&Composition>) -> DocEnrichment {
+    /// Every field but [`DocEnrichment::title_identity`].
+    fn without_identity(record: &Record, comp: Option<&Composition>) -> DocEnrichment {
         let mut e = DocEnrichment {
             junk: u64::from(record.junk.score),
             ambiguous: record.ambiguous,
@@ -291,6 +290,26 @@ impl DocEnrichment {
             }
         }
         e
+    }
+}
+
+/// The enrichment a filter rule reads: every field of [`DocEnrichment`] but
+/// the title identity, which no rule reads and which takes the title through
+/// the tokenizer. A type of its own, so it's never indexed as a document's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleEnrichment(DocEnrichment);
+
+impl RuleEnrichment {
+    pub fn new(record: &Record, comp: Option<&Composition>) -> RuleEnrichment {
+        RuleEnrichment(DocEnrichment::without_identity(record, comp))
+    }
+}
+
+impl std::ops::Deref for RuleEnrichment {
+    type Target = DocEnrichment;
+
+    fn deref(&self) -> &DocEnrichment {
+        &self.0
     }
 }
 
@@ -961,7 +980,7 @@ mod tests {
         ]);
         let (index, rules) = (
             DocEnrichment::new(&r, None),
-            DocEnrichment::for_rules(&r, None),
+            RuleEnrichment::new(&r, None).0,
         );
         assert_eq!(index.title_identity, title_identity(&r));
         assert!(index.title_identity.is_some());
