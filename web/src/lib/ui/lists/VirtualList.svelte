@@ -136,14 +136,15 @@
 		...untrack(() => pageScroll?.options)
 	});
 	function reveal(i: number) {
-		pageScroll?.sync($virt);
-		$virt.scrollToIndex(i, { align: 'auto' });
+		if (pageScroll) pageScroll.reveal($virt, i);
+		else $virt.scrollToIndex(i, { align: 'auto' });
 	}
 
 	// Remembered after every render: the first visible row and how far into it the view is.
 	let anchor: { key: string; delta: number } | null = null;
 	let lastItems: T[] | undefined;
-	let fresh = false; // the rows start over: no place to keep
+	/** The rows start over, so there is no place to keep; a row to bring in once they're drawn. */
+	let fresh: number | true | undefined;
 	let lastReset: unknown = untrack(() => resetKey);
 
 	$effect.pre(() => {
@@ -186,7 +187,8 @@
 				if (kept !== undefined && at !== undefined) {
 					activeKey = kept;
 					activeIndex = at;
-					reveal(at);
+					if (pageScroll) fresh = at;
+					else reveal(at);
 				} else {
 					activeKey = null;
 					activeIndex = 0;
@@ -206,8 +208,9 @@
 		if (!first || !scroller) return;
 		if (pageScroll) {
 			const list = items;
-			untrack(() => pageScroll.keep($virt, list, getKey, fresh));
-			fresh = false;
+			untrack(() => pageScroll.keep($virt, list, getKey, fresh !== undefined));
+			if (typeof fresh === 'number') untrack(() => reveal(fresh as number));
+			fresh = undefined;
 			return;
 		}
 		anchor = {
@@ -261,8 +264,8 @@
 	export function move(delta: number) {
 		setActive(activeIndex + delta);
 	}
-	export function moveTo(index: number) {
-		setActive(index);
+	export function moveTo(index: number, focus = true) {
+		setActive(index, focus);
 	}
 
 	let typed = '';

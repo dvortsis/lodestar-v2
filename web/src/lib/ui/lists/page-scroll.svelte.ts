@@ -8,10 +8,7 @@
 import { observeWindowOffset, observeWindowRect, type Virtualizer } from '@tanstack/svelte-virtual';
 
 type Whole = Virtualizer<HTMLElement, HTMLElement>;
-type Virtual = Pick<
-	Whole,
-	'options' | 'scrollOffset' | 'getTotalSize' | 'getVirtualItems' | 'measurementsCache'
->;
+type Virtual = Pick<Whole, 'options' | 'getTotalSize' | 'getVirtualItems' | 'measurementsCache'>;
 const near = (a: number, b: number) => Math.abs(a - b) < 1;
 
 export function createPageScroll() {
@@ -75,11 +72,22 @@ export function createPageScroll() {
 				root.overflowAnchor = '';
 			};
 		},
-		/** Before a row is scrolled to: the page as it is now, and what its sticky bars cover. */
-		sync(virt: Virtual) {
+		/**
+		 * Row `i` into view, clear of what is pinned, by the least scrolling. Not the virtualiser's own:
+		 * the window's end is the page's, which can be far under the last row.
+		 */
+		reveal(virt: Virtual, i: number) {
 			place();
-			virt.scrollOffset = scrollY; // it hears of a scroll only with the next frame's event
-			[virt.options.scrollPaddingStart, virt.options.scrollPaddingEnd] = pads();
+			virt.getTotalSize(); // brings the rows' places up to date
+			const row = virt.measurementsCache[i];
+			if (!row) return;
+			const [above, below] = pads();
+			const from = row.start - virt.options.scrollMargin + top - above;
+			const to = from + above + row.size + below - innerHeight;
+			// A row taller than the room shows its start.
+			const y = Math.min(from, Math.max(to, scrollY));
+			if (!near(y, scrollY)) scrollTo(0, y);
+			seen = scrollY;
 		},
 		/** A new list: back to its first row, unless what is above the list is on screen. */
 		reset() {

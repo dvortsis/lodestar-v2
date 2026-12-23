@@ -117,6 +117,68 @@ test.describe('paging', () => {
 		expect(mock.calls('getDiscover')).toHaveLength(2);
 	});
 
+	for (const [width, height, rows] of [
+		[390, 800, 20],
+		[390, 664, 20],
+		[1366, 650, 6]
+	] as const) {
+		test(`at ${width} × ${height} the last row takes focus on screen, with sections under or beside it`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height });
+			mock.on('getSettings', showAdultSettings(false));
+			const side = (from: number) =>
+				group({ hits: Array.from({ length: 10 }, (_, i) => hit(from + i)) });
+			mock.on('getDiscover', () =>
+				response({
+					newest: newest({ hits: page1.slice(0, rows), total: rows }),
+					rising: side(70),
+					recently_resolved: side(90)
+				})
+			);
+			await go('/discover');
+			const last = page.locator(`main [data-index="${rows - 1}"]`);
+			await page.locator('main [data-index="0"]').focus();
+			await page.keyboard.press('End');
+			await expect(last).toBeFocused();
+			await expect(last).toBeInViewport({ ratio: 1 });
+			await page.keyboard.press('ArrowUp');
+			await page.keyboard.press('ArrowDown');
+			await expect(last).toBeFocused();
+			await expect(last).toBeInViewport({ ratio: 1 });
+		});
+	}
+
+	test('Load more hands focus on: to the first new row, or to Retry when the page fails', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		mock.on('getSettings', showAdultSettings(false));
+		let failing = true;
+		mock.on('getDiscover', (request) => {
+			if (!cursorOf(request))
+				return response({ newest: newest({ hits: page1, total: 51, next_cursor: 'c1' }) });
+			return failing
+				? { status: 502, body: { error: { code: 'bad_gateway', message: 'bad gateway' } } }
+				: response({ newest: newest({ hits: [hit(51)], total: 51 }) });
+		});
+		await go('/discover');
+		const more = page.getByRole('button', { name: 'Load more torrents' });
+		await more.focus();
+		await page.keyboard.press('Enter');
+		await expect(page.getByRole('button', { name: 'Try again' })).toBeFocused();
+		failing = false;
+		await page.reload();
+		await more.focus();
+		await page.keyboard.press('Enter');
+		await expect(page.locator('main [data-index="50"]')).toBeFocused();
+		await expect(page.locator('main [data-index="50"]')).toBeInViewport({ ratio: 1 });
+	});
+
 	test('scrolling to the end asks for the next page with the same type, and appends', async ({
 		page,
 		go,

@@ -19,7 +19,8 @@ export function chunk<T extends { hash: string }>(items: readonly T[], cols: num
 	const out: CardRow<T>[] = [];
 	for (let i = 0; i < items.length; i += cols) {
 		const slice = items.slice(i, i + cols);
-		out.push({ key: slice[0]!.hash, start: i, items: slice });
+		// `cols` too: another column count is another set of rows, none of them the one the list held.
+		out.push({ key: `${cols}:${slice[0]!.hash}`, start: i, items: slice });
 	}
 	return out;
 }

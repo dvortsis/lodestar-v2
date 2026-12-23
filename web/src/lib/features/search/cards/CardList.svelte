@@ -27,7 +27,7 @@
 	let host = $state<HTMLElement>();
 	let cols = $state(1);
 	let at = $state(0);
-	let vl = $state<{ moveTo: (i: number) => void }>();
+	let vl = $state<{ moveTo: (i: number, focus?: boolean) => void }>();
 	const rows = $derived(chunk(results.hits, cols));
 	// Four comfortable rows tall: the title (two lines), the raw name (when it differs), the badges,
 	// the facts (they wrap on a narrow tile) and the actions, which are 44 px under a coarse pointer.
@@ -71,7 +71,7 @@
 		const i = Math.min(Math.max(index, 0), results.hits.length - 1);
 		if (i < 0) return;
 		active = i;
-		vl?.moveTo(Math.floor(i / cols)); // scrolls the row in (and focuses it)
+		vl?.moveTo(Math.floor(i / cols), focus); // scrolls the row in (and focuses it)
 		await tick();
 		if (!focus) return;
 		const hash = results.hits[i]?.hash;
@@ -79,6 +79,15 @@
 			?.querySelector<HTMLElement>(`[data-hash="${CSS.escape(hash ?? '')}"]`)
 			?.focus({ preventScroll: true });
 	}
+	// The drawer opening or closing changes the columns, and every row with them: the active tile
+	// stays in view, and keeps the focus it had.
+	let was = untrack(() => cols);
+	$effect.pre(() => {
+		if (cols === was) return;
+		was = cols;
+		const focused = !!host?.contains(document.activeElement);
+		void tick().then(() => go(active, focused));
+	});
 	export const move = (delta: number) => go(active + delta, true);
 	export const moveTo = (i: number) => go(i, true);
 

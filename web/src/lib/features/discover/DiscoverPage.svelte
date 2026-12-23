@@ -3,7 +3,7 @@
 	// Discover (§10.7): Newest with a tab per content type, then Rising and Recently resolved.
 	// The URL is the state: `?type=<tab>` and `?density=`. Every count, section and the Adult rule
 	// come from `GET /discover`; the client names, lays out and links, and never filters or counts.
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import Info from '~icons/ph/info-bold';
@@ -156,8 +156,21 @@
 		if (href) void goto(resolve(href as Route));
 	}
 
-	let list = $state<{ move(delta: number): void; focusActive(): void }>();
+	let list = $state<{
+		move(delta: number): void;
+		moveTo(index: number): void;
+		focusActive(): void;
+	}>();
 	let listBox = $state<HTMLElement>();
+	// "Load more" goes with the last page, or when a page fails: focus goes on to the first new row,
+	// or to Retry.
+	let more = $state<HTMLElement>();
+	let retryMore = $state<HTMLElement>();
+	let rowsBefore = 0;
+	$effect.pre(() => {
+		if (d.hasMore || document.activeElement !== more) return;
+		void tick().then(() => (d.moreFailed ? retryMore?.focus() : list?.moveTo(rowsBefore)));
+	});
 	function step(delta: number) {
 		if (!list) return;
 		if (listBox?.contains(document.activeElement)) list.move(delta);
@@ -317,6 +330,7 @@
 										<button
 											type="button"
 											class="btn btn-sm btn-outline border-field-border {FOCUS_RING} {TARGET_MIN}"
+											bind:this={retryMore}
 											onclick={() => d.retryMore()}>{m.discover_retry()}</button
 										>
 									{/snippet}
@@ -399,7 +413,11 @@
 							</div>
 							{#if !wide && d.hasMore}
 								<div class="dsc-more">
-									<button class={linkButton} aria-disabled={d.loadingMore} onclick={() => d.more()}
+									<button
+										class={linkButton}
+										aria-disabled={d.loadingMore}
+										bind:this={more}
+										onclick={() => ((rowsBefore = d.hits.length), d.more())}
 										>{d.loadingMore
 											? m.discover_loading_more()
 											: m.search_results_load_more()}</button

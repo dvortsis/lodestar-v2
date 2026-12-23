@@ -364,3 +364,114 @@ test.describe('the filter rail', () => {
 		).toEqual([false, false, false]);
 	});
 });
+
+const rect = (page: Page) =>
+	page.evaluate(() => {
+		const r = document.activeElement!.getBoundingClientRect();
+		return { top: Math.round(r.top), bottom: Math.round(r.bottom), window: innerHeight };
+	});
+/** Presses `key` until row `index` has focus. */
+async function pressTo(page: Page, key: string, index: number) {
+	for (let i = 0; i < 60; i++) {
+		if (await rowAt(page, index).evaluateAll((els) => els[0] === document.activeElement)) return;
+		const from = await page.evaluate(() => document.activeElement?.getAttribute('data-index'));
+		await page.keyboard.press(key);
+		await expect
+			.poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-index')))
+			.not.toBe(from);
+	}
+	throw new Error(`row ${index} never took focus`);
+}
+
+for (const [width, height] of [
+	[390, 800],
+	[1366, 900],
+	[683, 384],
+	[812, 320]
+] as const) {
+	test(`at ${width} × ${height} the arrows and Home stop a row at the bars, not short of them`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height });
+		server(mock, () => body(hits(50)));
+		await go('/search?q=lantern');
+		await ready(page);
+		await rowAt(page, 0).focus();
+		await page.keyboard.press('End');
+		await expect(rowAt(page, 49)).toBeFocused();
+		await expect.poll(async () => (await rect(page)).bottom).toBe(height);
+		await pressTo(page, 'ArrowUp', 30);
+		const top = Math.round(await pinned(page));
+		await expect.poll(async () => (await rect(page)).top).toBe(top);
+		await page.keyboard.press('Home');
+		await expect(rowAt(page, 0)).toBeFocused();
+		await expect.poll(async () => (await rect(page)).top).toBe(top);
+	});
+}
+
+test('a row brought in at the bottom is clear of the bulk bar', async ({ page, go, mock }) => {
+	await page.setViewportSize({ width: 1366, height: 900 });
+	server(mock, () => body(hits(50)));
+	await go('/search?q=lantern');
+	await ready(page);
+	await rowAt(page, 0).focus();
+	await page.keyboard.press('x');
+	const bar = page.locator('.bb');
+	await expect(bar).toBeVisible();
+	await pressTo(page, 'ArrowDown', 25);
+	await expect
+		.poll(async () => Math.round((await bar.boundingBox())!.y) - (await rect(page)).bottom)
+		.toBe(0);
+});
+
+for (const width of [1024, 1366, 1920]) {
+	for (const [way, moves] of [
+		['Escape', 0],
+		['Escape', 2],
+		['Back', 0],
+		['Back', 2]
+	] as const) {
+		test(`Cards at ${width} px: ${way} after ${moves} × j returns to the drawer's tile`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 900 });
+			server(mock, () => body(hits(50)));
+			await page.goto('/search?q=lantern&density=cards');
+			await ready(page);
+			const tile = (n: number) => page.locator(`main .cd-tile[data-hash="${hashOf(n)}"]`);
+			await expect(tile(1)).toBeVisible();
+			const scrolled = 1300;
+			await page.evaluate((y) => scrollTo(0, y), scrolled);
+			await expect.poll(() => page.evaluate(() => scrollY)).toBe(scrolled);
+			// The first tile whole on screen, and not the row's own: any column may be the one opened.
+			const open = await page.locator('main .cd-tile').evaluateAll((els) => {
+				const seen = els.filter((e) => {
+					const r = e.getBoundingClientRect();
+					return r.top > 150 && r.bottom < innerHeight;
+				});
+				return seen[Math.min(1, seen.length - 1)]!.getAttribute('data-hash')!;
+			});
+			const n = Array.from({ length: 50 }, (_, i) => i + 1).find((i) => hashOf(i) === open)!;
+			const before = Math.round((await tile(n).boundingBox())!.y);
+			await tile(n).locator('.cd-title').click();
+			await expect(drawer(page)).toBeVisible();
+			// While it's open, its tile stays in view however the columns change.
+			await expect(tile(n)).toBeInViewport();
+			for (let i = 0; i < moves; i++) {
+				await page.keyboard.press('j');
+				await expect(page).toHaveURL(new RegExp(hashOf(n + i + 1)));
+			}
+			if (way === 'Back') await page.goBack();
+			else await page.keyboard.press('Escape');
+			await expect(drawer(page)).toHaveCount(0);
+			await expect(tile(n + moves)).toBeFocused();
+			await expect(tile(n + moves)).toBeInViewport({ ratio: 1 });
+			if (!moves)
+				await expect.poll(async () => Math.round((await tile(n).boundingBox())!.y)).toBe(before);
+		});
+	}
+}

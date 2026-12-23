@@ -322,20 +322,29 @@
 	});
 	let listEl = $state<HTMLElement>();
 	let section: HTMLElement;
-	// Closing the drawer gives focus to its row, then Back puts the page where it was when the drawer
-	// opened: j/k may have moved on since, so bring the row back in. The row with focus, which isn't
-	// the active one after a plain focus(); a card's tile makes itself the active one.
+	// Closing the drawer gives focus to its row, and Back puts the page where it was when the drawer
+	// opened. That is the row's own place, unless j/k moved on since: then the row is brought in.
+	let openedOn: number | undefined;
 	$effect(() => {
 		if (!('detail' in page.state)) return;
-		// Also runs as j/k moves the open drawer on: focus is in the drawer then, not the list.
-		return () =>
-			void tick().then(() => {
-				const el = document.activeElement;
-				if (!listEl?.contains(el)) return;
-				nav()?.moveTo(
-					cards ? active : Number(el?.closest<HTMLElement>('[data-index]')?.dataset.index ?? active)
-				);
-			});
+		untrack(() => (openedOn ??= active));
+		return () => {
+			const y = scrollY;
+			// After the drawer's own focus call, a tick away too, which may scroll.
+			void tick()
+				.then(tick)
+				.then(() => {
+					if ('detail' in page.state) return; // j/k: the drawer is still open
+					const moved = openedOn !== active;
+					openedOn = undefined;
+					const el = document.activeElement;
+					if (!listEl?.contains(el)) return;
+					// The row with focus: not the active one after a plain focus().
+					const row = el?.closest<HTMLElement>('[data-index]')?.dataset.index;
+					nav()?.moveTo(cards ? active : Number(row ?? active));
+					if (!moved) scrollTo(0, y); // last: the list has taken in the layout without the drawer
+				});
+		};
 	});
 	type Detail = typeof import('$lib/features/detail/open');
 	let detail: Detail | undefined;
@@ -463,11 +472,14 @@
 		const mod = await detailMod();
 		if (gone) return;
 		detail = mod;
-		const el = listEl?.querySelector<HTMLElement>(`[data-hash="${CSS.escape(hit.hash)}"]`);
-		const rowEl = cards ? el : el?.closest<HTMLElement>('[role="row"], tr');
+		// Found when it's needed: Cards draws its tiles anew when the drawer changes its columns.
+		const rowEl = () => {
+			const el = listEl?.querySelector<HTMLElement>(`[data-hash="${CSS.escape(hit.hash)}"]`);
+			return cards ? el : el?.closest<HTMLElement>('[role="row"], tr');
+		};
 		mod.openDetail(hit.hash, {
 			hit,
-			returnFocus: () => rowEl ?? null,
+			returnFocus: rowEl,
 			replace: 'detail' in page.state,
 			section
 		});
