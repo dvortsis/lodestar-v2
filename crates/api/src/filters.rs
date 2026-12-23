@@ -3462,8 +3462,18 @@ const MAX_SAMPLES: usize = 50;
 const MAX_CORRECTIONS: usize = 10_000;
 /// Corrections read per lock by `GET /classify`.
 const CORRECTIONS_CHUNK: usize = 500;
-/// Stored torrents one classification rule change re-queues at most.
+/// Matches one classification rule change re-queues one by one: past them,
+/// every stored torrent is.
 const MAX_REQUEUE: usize = 1_000_000;
+
+/// [`MAX_REQUEUE`], or what a test sets.
+fn max_requeue() -> usize {
+    #[cfg(test)]
+    if let Some(n) = tests::REQUEUE_CAP.with(std::cell::Cell::get) {
+        return n;
+    }
+    MAX_REQUEUE
+}
 /// Stored torrents [`FiltersApi::pre_scan`] reads per store lock, at most.
 const PRE_SCAN_CHUNK: usize = 256;
 /// Bytes of file paths [`FiltersApi::pre_scan`] reads per store lock, at
@@ -3711,6 +3721,57 @@ fn never_scraped(node: &Node) -> Node {
             of: Box::new(never_scraped(of)),
         },
         n => n.clone(),
+    }
+}
+
+/// `node` for the search index with each part that reads the junk score
+/// or the number of the torrent's files matching everything: a
+/// rule reads detection's own score and the files themselves, which the
+/// stored values can differ from. So does a part that excludes the largest
+/// file: a rule reads none in a torrent that is only padding, the index a
+/// size of 0. It matches wherever `node` does.
+fn stored_as_any(node: &Node) -> Node {
+    use lodestar_search::query::NumField;
+    fn reads_stored(node: &Node) -> bool {
+        match node {
+            Node::Range { field, .. } => {
+                matches!(field, NumField::Junk | NumField::Files | NumField::Largest)
+            }
+            Node::And { of } | Node::Or { of } => of.iter().any(reads_stored),
+            Node::Not { of } => reads_stored(of),
+            _ => false,
+        }
+    }
+    match node {
+        Node::Range {
+            field: NumField::Junk | NumField::Files,
+            ..
+        } => Node::All,
+        Node::Not { of } if reads_stored(of) => Node::All,
+        Node::And { of } => Node::And {
+            of: of.iter().map(stored_as_any).collect(),
+        },
+        Node::Or { of } => Node::Or {
+            of: of.iter().map(stored_as_any).collect(),
+        },
+        n => n.clone(),
+    }
+}
+
+/// Whether what `node` matches in the search index can differ from what it
+/// matches on detection's own reading for a torrent with claims: an
+/// identification replaces the stored title's release (`year:`, `season:`,
+/// `episode:` and the tags), and adds titles, which a part that excludes
+/// words would read.
+fn reads_claims(node: &Node) -> bool {
+    use lodestar_search::query::NumField;
+    match node {
+        Node::Range { field, .. } => {
+            matches!(field, NumField::Year | NumField::Season | NumField::Episode)
+        }
+        Node::Tag { .. } | Node::Flag { .. } | Node::Not { .. } => true,
+        Node::And { of } | Node::Or { of } => of.iter().any(reads_claims),
+        _ => false,
     }
 }
 
@@ -4199,11 +4260,11 @@ impl FiltersApi {
             self.rules_changed(&mut store)?;
             id
         };
-        let (queued, truncated) = self.requeue(&node, &text, now)?;
+        let queued = self.requeue(&node, &text, now)?;
         Ok(ClassRuleAdded {
             id,
             queued,
-            truncated,
+            truncated: false,
         })
     }
 
@@ -4249,8 +4310,11 @@ impl FiltersApi {
         }
         self.rules_changed(&mut store)?;
         drop(store);
-        let (queued, truncated) = self.requeue_text(&q, now)?;
-        Ok(ClassRuleRemoved { queued, truncated })
+        let queued = self.requeue_text(&q, now)?;
+        Ok(ClassRuleRemoved {
+            queued,
+            truncated: false,
+        })
     }
 
     /// After a classification-rule change: the engine first, then a new
@@ -4267,11 +4331,11 @@ impl FiltersApi {
     }
 
     /// Marks the stored torrents `node` matches for background enrichment,
-    /// plus every torrent the index hasn't reached yet, and starts a pass.
+    /// plus every torrent the index hasn't caught up with
+    /// ([`FiltersApi::requeue_marks`]), and starts a pass.
     /// The search runs without the store lock, and marks go in chunks.
-    /// `(None, false)` without a search index: nothing is marked now, and
-    /// the entry stays for the first start with search on; `true` when the
-    /// cap cut it short.
+    /// `None` without a search index: nothing is marked now, and the entry
+    /// stays for the first start with search on.
     ///
     /// `text` is the pending entry it clears once done: only when a search
     /// index did the marking, and no rule change came after the marking
@@ -4281,23 +4345,23 @@ impl FiltersApi {
     /// (`server_stopping`); stopped or failed, the entry stays, and
     /// [`FiltersApi::resume_requeues`] redoes it at the next start. Marking
     /// again is harmless: it only queues a torrent for one more enrichment.
-    fn requeue(&self, node: &Node, text: &str, now: i64) -> ApiResult<(Option<usize>, bool)> {
+    fn requeue(&self, node: &Node, text: &str, now: i64) -> ApiResult<Option<usize>> {
         // Every rule change up to this generation is in force before the
         // search starts, so these marks cover them all.
         let generation = self.store().class_gen().map_err(internal)?;
-        let out = self.requeue_marks(node, now)?;
-        if out.0.is_some() {
+        let marked = self.requeue_marks(node, now)?;
+        if marked.is_some() {
             let mut store = self.store();
             if store.class_gen().map_err(internal)? == generation {
                 drop_pending_requeue(&mut store, text)?;
             }
         }
-        Ok(out)
+        Ok(marked)
     }
 
     /// [`FiltersApi::requeue`] for a stored query text; one that no longer
     /// parses re-queues everything.
-    fn requeue_text(&self, text: &str, now: i64) -> ApiResult<(Option<usize>, bool)> {
+    fn requeue_text(&self, text: &str, now: i64) -> ApiResult<Option<usize>> {
         #[cfg(test)]
         if tests::FAIL_REQUEUE.with(|f| f.borrow().as_deref() == Some(text)) {
             return Err(internal("injected"));
@@ -4788,45 +4852,201 @@ impl FiltersApi {
         Some(out)
     }
 
-    fn requeue_marks(&self, node: &Node, now: i64) -> ApiResult<(Option<usize>, bool)> {
+    /// The marks of [`FiltersApi::requeue`]: every stored torrent `node`
+    /// may match, however far the index is behind the store.
+    /// - Those the index finds, searched with the query as the filter reads
+    ///   it ([`for_index`]).
+    /// - Those with claims, when the query reads what a claim can change in
+    ///   the index ([`reads_claims`]): a rule reads detection's own.
+    /// - Those stored after the lower of the two indexes' watermarks,
+    ///   those whose re-index is pending, and those put aside until the
+    ///   filter judges them: the index doesn't have them, or has them as
+    ///   they were.
+    /// - Every one ([`FiltersApi::mark_all`]) while the index is catching up
+    ///   with the store, when the log no longer holds every change since
+    ///   the index's last, or when more than [`MAX_REQUEUE`] match.
+    fn requeue_marks(&self, node: &Node, now: i64) -> ApiResult<Option<usize>> {
         let Some(index) = self.index.as_ref().map(|h| h.index()) else {
-            return Ok((None, false));
+            return Ok(None);
         };
-        let stop = &self.shutdown;
-        let check = || {
-            if stop.is_stopped() {
-                Err(stopping())
-            } else {
-                Ok(())
-            }
+        let Some((ids, watermark)) = self.requeue_ids(&index, node, now)? else {
+            return self.mark_all().map(Some);
         };
-        check()?;
-        // The watermark before the search: what's past it isn't searchable
-        // yet, so it's all marked.
-        let watermark = index.watermark().map_err(internal)?;
+        let mut n = 0;
+        for chunk in ids.chunks(lodestar_store::MARK_CHUNK) {
+            self.running()?;
+            n += self.store().mark_unenriched(chunk).map_err(internal)?;
+        }
+        n += self.mark_after(watermark)?;
+        self.reenrich.store(true, Ordering::Release);
+        Ok(Some(n))
+    }
+
+    /// The stored torrents up to the index's watermark that
+    /// [`FiltersApi::requeue_marks`] marks one by one, and that watermark;
+    /// `None` when it marks every one.
+    fn requeue_ids(
+        &self,
+        index: &lodestar_search::SearchIndex,
+        node: &Node,
+        now: i64,
+    ) -> ApiResult<Option<(Vec<i64>, i64)>> {
+        self.running()?;
+        if index.resyncing() {
+            return Ok(None);
+        }
+        // The log is held from where the prune has taken it to until it's
+        // read below. Without the record, a prune in between shows in
+        // `reindex_pruned_through`.
+        let mut pin = PinGuard {
+            api: self,
+            key: None,
+        };
+        pin.key = self.store().pin_aside().ok();
+        // The watermarks before the refresh and the search: what's past
+        // them may not be searchable yet, so it's all marked.
+        let watermark = index
+            .watermark()
+            .map_err(internal)?
+            .min(index.files_watermark().map_err(internal)?);
+        let reindexed = index.reindex_watermark().map_err(internal)?;
         index.refresh().map_err(internal)?;
+        if index.resyncing() {
+            return Ok(None);
+        }
+        let claimed = reads_claims(node);
+        let node = {
+            let engine = self.engine.current();
+            let adult = engine.reads_adult() || self.adult_sources != 0;
+            stored_as_any(&for_index(node, engine.neutralizes(), adult))
+        };
         let compiled = index
-            .query_cancelled(node, now, 0, stop)
+            .query_cancelled(&node, now, 0, &self.shutdown)
             .map_err(|e| match e {
                 lodestar_search::Error::Cancelled | lodestar_search::Error::OutOfTime => stopping(),
                 e => internal(e),
             })?;
-        check()?;
+        self.running()?;
         let (ids, truncated) = index
-            .matching_ids(&compiled, MAX_REQUEUE)
+            .matching_ids(&compiled, max_requeue())
             .map_err(internal)?;
-        let ids: Vec<i64> = ids.into_iter().map(|id| id as i64).collect();
-        let mut n = 0;
-        for chunk in ids.chunks(lodestar_store::MARK_CHUNK) {
-            check()?;
-            n += self.store().mark_unenriched(chunk).map_err(internal)?;
+        if truncated {
+            return Ok(None);
         }
-        n += self
-            .store()
-            .mark_unenriched_after(watermark)
-            .map_err(internal)?;
+        #[cfg(test)]
+        if let Some(hook) = tests::SEARCHED.with(std::cell::Cell::take) {
+            hook(self);
+        }
+        let mut ids: Vec<i64> = ids
+            .into_iter()
+            .map(|id| id as i64)
+            .filter(|id| *id <= watermark)
+            .collect();
+        let mut after = if claimed { 0 } else { watermark };
+        while after < watermark {
+            self.running()?;
+            let page = self
+                .store()
+                .claimed_after(after, lodestar_store::MARK_CHUNK)
+                .map_err(internal)?;
+            let Some(&last) = page.last() else {
+                break;
+            };
+            after = last;
+            ids.extend(page.into_iter().filter(|id| *id <= watermark));
+            if ids.len() > max_requeue() {
+                return Ok(None);
+            }
+        }
+        // Those put aside until the filter judges them, which the index
+        // leaves out. Read after the search and before the log: one judged
+        // since the search is in the log.
+        let mut after = 0;
+        while after < watermark {
+            self.running()?;
+            let page = self
+                .store()
+                .list_pending_after(after, lodestar_store::MARK_CHUNK)
+                .map_err(internal)?;
+            let Some(&last) = page.last() else {
+                break;
+            };
+            after = last;
+            ids.extend(page.into_iter().filter(|id| *id <= watermark));
+            if ids.len() > max_requeue() {
+                return Ok(None);
+            }
+        }
+        // The changes logged up to now: a later one is enriched, or
+        // marked, under the rules in force by then.
+        let head = self.store().reindex_head().map_err(internal)?;
+        let mut seq = reindexed;
+        while seq < head {
+            self.running()?;
+            let page = self
+                .store()
+                .reindex_after(seq, lodestar_store::MARK_CHUNK)
+                .map_err(internal)?;
+            let Some(&(last, _)) = page.last() else {
+                break;
+            };
+            seq = last;
+            ids.extend(
+                page.into_iter()
+                    .map(|(_, id)| id)
+                    .filter(|id| *id <= watermark),
+            );
+            if ids.len() > max_requeue() {
+                return Ok(None);
+            }
+        }
+        // Read after the entries: one the prune took before they were read
+        // is a torrent changed since the index, unseen.
+        if self.store().reindex_pruned_through().map_err(internal)? > reindexed {
+            return Ok(None);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(Some((ids, watermark)))
+    }
+
+    /// `server_stopping` once the server's shutdown has begun.
+    fn running(&self) -> ApiResult<()> {
+        if self.shutdown.is_stopped() {
+            Err(stopping())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Marks every stored torrent for background enrichment, and starts a
+    /// pass. Returns how many are marked.
+    fn mark_all(&self) -> ApiResult<usize> {
+        let n = self.mark_after(0)?;
         self.reenrich.store(true, Ordering::Release);
-        Ok((Some(n), truncated))
+        Ok(n)
+    }
+
+    /// Marks every stored torrent with an id above `after`, up to the
+    /// highest stored now, a chunk per store lock, with the shutdown
+    /// checked between chunks. A torrent stored later is enriched under
+    /// the rules in force by then. One already marked isn't written again.
+    fn mark_after(&self, after: i64) -> ApiResult<usize> {
+        self.running()?;
+        let last = self.store().max_id().map_err(internal)?;
+        let (mut lo, mut n) = (after, 0);
+        while lo < last {
+            self.running()?;
+            let hi = lo
+                .saturating_add(lodestar_store::MARK_CHUNK as i64)
+                .min(last);
+            n += self
+                .store()
+                .mark_unenriched_range(lo, hi)
+                .map_err(internal)?;
+            lo = hi;
+        }
+        Ok(n)
     }
 
     /// Runs the pending sweep of torrents with another reading, if any:
@@ -4899,42 +5119,14 @@ impl FiltersApi {
         if self.index.is_none() {
             return Ok(None);
         }
-        let stop = || {
-            if self.shutdown.is_stopped() {
-                Err(stopping())
-            } else {
-                Ok(())
-            }
-        };
-        stop()?;
+        self.running()?;
         let generation = self.store().class_gen().map_err(internal)?;
-        // Every id up to the highest stored now, a chunk per lock, with
-        // the shutdown checked between chunks. A torrent stored later is
-        // enriched under the rules in force by then.
-        let last = self.store().max_id().map_err(internal)?;
-        let chunk = lodestar_store::MARK_CHUNK as i64;
-        let (mut lo, mut n) = (0_i64, 0);
-        while lo < last {
-            stop()?;
-            let hi = lo.saturating_add(chunk).min(last);
-            // One range UPDATE per chunk, as `mark_unenriched_after` does.
-            n += self
-                .store()
-                .connection()
-                .execute(
-                    "UPDATE torrent_parsed SET parser_ver = 0
-                     WHERE torrent_id > ?1 AND torrent_id <= ?2",
-                    [lo, hi],
-                )
-                .map_err(internal)?;
-            lo = hi;
-        }
-        self.reenrich.store(true, Ordering::Release);
+        let n = self.mark_all()?;
         #[cfg(test)]
         if let Some(hook) = tests::ALL_MARKED.with(std::cell::Cell::get) {
             hook(self);
         }
-        stop()?;
+        self.running()?;
         let mut store = self.store();
         if store.class_gen().map_err(internal)? == generation
             && pending_requeues(&store)? == Pending::All
@@ -4976,8 +5168,8 @@ impl FiltersApi {
         let mut done = 0;
         for text in &pending {
             match self.requeue_text(text, now) {
-                Ok((Some(_), _)) => done += 1,
-                Ok((None, _)) => {}
+                Ok(Some(_)) => done += 1,
+                Ok(None) => {}
                 Err(e) if self.shutdown.is_stopped() => return Err(e),
                 Err(_) => {}
             }
@@ -5236,14 +5428,21 @@ pub(crate) async fn add_class_rule(
 ) -> Result<Json<ClassRuleAdded>, SearchFailure> {
     same_origin_json(&headers)?;
     let gate = gate.map(|Extension(g)| g).unwrap_or_default();
-    let f = filters(&s)?;
-    let sweep = f.clone();
-    let added = in_requeue_slot(&gate, &f.clone(), move || {
-        f.add_class_rule(&body, crate::unix_now()).map(Json)
+    Ok(add_rule(filters(&s)?, gate, body).await?)
+}
+
+async fn add_rule(
+    f: Arc<FiltersApi>,
+    gate: SearchGate,
+    body: ClassRuleBody,
+) -> ApiResult<Json<ClassRuleAdded>> {
+    in_requeue_slot(&gate, &f.clone(), move || {
+        let added = f.add_class_rule(&body, crate::unix_now()).map(Json);
+        // Started here, so it runs whether or not the client still waits.
+        spawn_sweep(f);
+        added
     })
-    .await?;
-    spawn_sweep(sweep);
-    Ok(added?)
+    .await?
 }
 
 /// Runs a classification rule's change on the blocking pool. Its re-queue
@@ -5296,34 +5495,34 @@ pub(crate) async fn remove_class_rule(
 ) -> Result<Json<ClassRuleRemoved>, SearchFailure> {
     same_origin_json(&headers)?;
     let gate = gate.map(|Extension(g)| g).unwrap_or_default();
-    Ok(remove_rule(s, gate, body).await?)
+    Ok(remove_rule(filters(&s)?, gate, body).await?)
 }
 
 async fn remove_rule(
-    s: ApiState,
+    f: Arc<FiltersApi>,
     gate: SearchGate,
     body: IdBody,
 ) -> ApiResult<Json<ClassRuleRemoved>> {
-    let f = filters(&s)?;
-    let api = f.clone();
-    let removed = in_requeue_slot(&gate, &f.clone(), move || {
-        // An unreadable rule's removal re-queues every stored torrent.
-        let unreadable = f
-            .store()
-            .class_rules()
-            .map_err(internal)?
-            .iter()
-            .any(|r| r.0 == body.id && !stored_rule_reads(&r.1));
-        f.remove_class_rule(body.id, crate::unix_now())
-            .map(|r| (r, unreadable))
+    in_requeue_slot(&gate, &f.clone(), move || {
+        // Read on its own: the removal takes the store lock itself.
+        let rules = f.store().class_rules().map_err(internal);
+        let removed = rules.and_then(|rules| {
+            // An unreadable rule's removal re-queues every stored torrent.
+            let unreadable = rules
+                .iter()
+                .any(|r| r.0 == body.id && !stored_rule_reads(&r.1));
+            let removed = f.remove_class_rule(body.id, crate::unix_now())?;
+            Ok((removed, unreadable))
+        });
+        // Started here, so they run whether or not the client still waits.
+        spawn_sweep(f.clone());
+        let (removed, requeued_all) = removed?;
+        // The engine is reloaded: what stand-ins of rows that read again
+        // did is judged again, after this change.
+        f.undo_in_background(requeued_all);
+        Ok(Json(removed))
     })
-    .await?;
-    spawn_sweep(api.clone());
-    let (removed, requeued_all) = removed?;
-    // The engine is reloaded: what stand-ins of rows that read again did
-    // is judged again, after this request.
-    api.undo_in_background(requeued_all);
-    Ok(Json(removed))
+    .await?
 }
 
 /// Starts a preview in the background; poll it by its id.
@@ -5588,6 +5787,12 @@ mod tests {
         /// Runs in `apply` once what the change puts aside is searched
         /// for, before the store lock.
         pub(super) static PLANNED: std::cell::Cell<Option<fn(&FiltersApi)>> =
+            const { std::cell::Cell::new(None) };
+        /// Runs in a re-queue between its search and its read of the log.
+        pub(super) static SEARCHED: std::cell::Cell<Option<fn(&FiltersApi)>> =
+            const { std::cell::Cell::new(None) };
+        /// Stands in for [`MAX_REQUEUE`].
+        pub(super) static REQUEUE_CAP: std::cell::Cell<Option<usize>> =
             const { std::cell::Cell::new(None) };
         /// A pending re-queue text that fails every time it's redone.
         pub(super) static FAIL_REQUEUE: std::cell::RefCell<Option<String>> =
@@ -8452,6 +8657,479 @@ mod tests {
                     "{} → {}", typed, stored
                 );
             }
+        }
+    }
+
+    /// What a classification rule marks, against an index that lags the
+    /// store.
+    mod requeue_lag {
+        use super::*;
+        use lodestar_search::SearchIndex;
+
+        /// Three stored torrents, enriched, and the ids: the first and the
+        /// last hold a file `a` and a file `b`.
+        fn library() -> (tempfile::TempDir, FiltersApi, Vec<i64>) {
+            let (dir, api, ids) = sig_library(&["First Set", "Second Set", "Third Set"]);
+            enrich(&api);
+            index_all(&api);
+            assert!(unenriched(&api.store()).is_empty());
+            (dir, api, ids)
+        }
+
+        fn enrich(api: &FiltersApi) {
+            let mut store = api.store();
+            for id in unenriched(&store) {
+                let row = store.torrent(id).unwrap().unwrap();
+                let tree = store.files(id).unwrap().unwrap();
+                let files = lodestar_classify::file_infos(
+                    &tree.files,
+                    tree.encoding,
+                    lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+                );
+                let (e, _) = lodestar_filter::reclassify::enrich_corrected(
+                    &row.name,
+                    &files,
+                    Default::default(),
+                );
+                store.set_enrichments(&[(id, e)]).unwrap();
+            }
+        }
+
+        fn index_all(api: &FiltersApi) {
+            let index = api.index.as_ref().unwrap().index();
+            let mut w = index.writer(15 << 20).unwrap();
+            w.catch_up(&mut api.store(), 100).unwrap();
+            w.commit().unwrap();
+            w.finish().unwrap();
+        }
+
+        fn rename(api: &FiltersApi, id: i64, name: &str) {
+            let store = api.store();
+            let c = store.connection();
+            c.execute(
+                "UPDATE torrents SET name = ?2 WHERE id = ?1",
+                lodestar_store::rusqlite::params![id, name],
+            )
+            .unwrap();
+            c.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])
+                .unwrap();
+        }
+
+        /// Puts a stored torrent aside until the filter judges it.
+        fn put_aside(api: &FiltersApi, id: i64) {
+            let store = api.store();
+            let c = store.connection();
+            c.execute(
+                "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
+                [id, lodestar_store::flags::LIST_PENDING],
+            )
+            .unwrap();
+            c.execute("INSERT INTO list_pending (id) VALUES (?1)", [id])
+                .unwrap();
+            c.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [id])
+                .unwrap();
+        }
+
+        /// Adds the rule and returns what it says it queued, with every
+        /// torrent now marked; nothing stays pending, and no hold on the
+        /// log is left.
+        fn rule(api: &FiltersApi, query: &str) -> (usize, Vec<i64>) {
+            let added = api
+                .add_class_rule(
+                    &ClassRuleBody {
+                        query: query.into(),
+                        adult: true,
+                    },
+                    1_000,
+                )
+                .unwrap();
+            assert!(!added.truncated);
+            let store = api.store();
+            assert_eq!(pending_requeues(&store).unwrap(), texts(&[]));
+            assert_eq!(aside_pins(&store), 0);
+            assert!(api.reenrich.load(Ordering::Acquire));
+            (added.queued.unwrap(), unenriched(&store))
+        }
+
+        /// The control: an index that has caught up marks the matches and
+        /// nothing else.
+        #[test]
+        fn a_caught_up_index_marks_the_matches_only() {
+            let (_dir, api, ids) = library();
+            assert_eq!(rule(&api, "second"), (1, vec![ids[1]]));
+            let (_dir, api, _) = library();
+            assert_eq!(rule(&api, "nomatch"), (0, vec![]));
+            let (_dir, api, ids) = library();
+            assert_eq!(rule(&api, "file:(size:>80KB)"), (3, ids));
+        }
+
+        #[test]
+        fn a_row_waiting_for_its_reindex_is_marked() {
+            let (_dir, api, ids) = library();
+            rename(&api, ids[1], "Renamed Garden");
+            assert_eq!(rule(&api, "garden"), (1, vec![ids[1]]));
+        }
+
+        /// Sends `request`, and leaves while its change is under way: the
+        /// store is held from before it starts until the client is gone.
+        /// Then waits for `done`.
+        async fn leave<F: std::future::Future>(
+            api: &FiltersApi,
+            request: F,
+            done: impl Fn(&Store) -> bool,
+        ) {
+            let store = api.store();
+            {
+                let mut request = Box::pin(request);
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(request.as_mut().poll(&mut cx).is_pending());
+            }
+            drop(store);
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while !done(&api.store()) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the change finishes");
+        }
+
+        /// A client that leaves changes nothing: the rule added, its marks
+        /// and the sweep that follows all finish.
+        #[tokio::test]
+        async fn a_rule_finishes_once_its_client_has_left() {
+            let (_dir, api, ids) = library();
+            let api = Arc::new(api);
+            let body = ClassRuleBody {
+                query: "second".into(),
+                adult: true,
+            };
+            let request = add_rule(api.clone(), SearchGate::default(), body);
+            leave(&api, request, |store| {
+                store.class_rules().unwrap().len() == 1
+                    && pending_requeues(store).unwrap() == texts(&[])
+                    && readings_sweep(store).unwrap().is_none()
+                    && unenriched(store) == [ids[1]]
+            })
+            .await;
+        }
+
+        /// So do a rule's removal, the sweep, and undoing what the
+        /// stand-in of a rule that reads again did.
+        #[tokio::test]
+        async fn a_removal_finishes_once_its_client_has_left() {
+            let (_dir, api, _) = library();
+            let api = Arc::new(api);
+            let body = ClassRuleBody {
+                query: "second".into(),
+                adult: false,
+            };
+            let id = api.add_class_rule(&body, 1_000).unwrap().id;
+            api.sweep_readings().unwrap();
+            enrich(&api);
+            index_all(&api);
+            api.store()
+                .set_settings_text(&[(STAND_INS_KEY, "C-99@100")])
+                .unwrap();
+            let request = remove_rule(api.clone(), SearchGate::default(), IdBody { id });
+            leave(&api, request, |store| {
+                store.class_rules().unwrap().is_empty()
+                    && readings_sweep(store).unwrap().is_none()
+                    && store
+                        .setting_text(STAND_INS_KEY)
+                        .unwrap()
+                        .is_none_or(|t| t.is_empty())
+                    && pending_requeues(store).unwrap() == texts(&[])
+                    // Undoing it classifies every torrent again.
+                    && unenriched(store).len() == 3
+            })
+            .await;
+        }
+
+        /// A row put aside until the filter judges it isn't in the index.
+        #[test]
+        fn a_row_waiting_to_be_judged_is_marked() {
+            let (_dir, api, ids) = library();
+            put_aside(&api, ids[1]);
+            index_all(&api);
+            assert_eq!(rule(&api, "second"), (1, vec![ids[1]]));
+        }
+
+        #[test]
+        fn a_row_only_the_file_index_lacks_is_marked() {
+            let (_dir, api, _) = library();
+            // A file index lost and begun again: it takes the log's head at
+            // once, and its ids start from the first.
+            let dir = tempfile::tempdir().unwrap();
+            let at = dir.path().join("index");
+            let catch_up = |limit: usize| {
+                let index = SearchIndex::open(&at).unwrap();
+                let mut w = index.writer(15 << 20).unwrap();
+                w.catch_up(&mut api.store(), limit).unwrap();
+                w.commit().unwrap();
+                w.finish().unwrap();
+                index
+            };
+            catch_up(100);
+            std::fs::remove_dir_all(at.join("files")).unwrap();
+            let index = catch_up(1);
+            let head = api.store().reindex_head().unwrap();
+            assert_eq!(index.reindex_watermark().unwrap(), head);
+            assert!(index.files_watermark().unwrap() < index.watermark().unwrap());
+            let api = FiltersApi {
+                index: Some(index.into()),
+                ..api
+            };
+            assert_eq!(rule(&api, "file:(size:>80KB)").1.len(), 3);
+        }
+
+        #[test]
+        fn an_index_catching_up_marks_every_row() {
+            for files in [false, true] {
+                let (_dir, api, ids) = library();
+                let index = api.index.as_ref().unwrap().index();
+                index.start_resync_for_test(files, ids[2]);
+                assert_eq!(rule(&api, "nomatch"), (3, ids));
+            }
+        }
+
+        /// The log pruned past what the index has committed: what changed
+        /// in between isn't known.
+        #[test]
+        fn a_log_pruned_past_the_index_marks_every_row() {
+            let (_dir, api, ids) = library();
+            rename(&api, ids[1], "Renamed Garden");
+            change_last_and_prune(&api);
+            assert_eq!(rule(&api, "garden"), (3, ids));
+        }
+
+        /// A prune while the re-queue searches takes nothing it reads.
+        #[test]
+        fn a_prune_during_the_search_loses_nothing() {
+            let (_dir, api, ids) = library();
+            rename(&api, ids[1], "Renamed Garden");
+            SEARCHED.with(|h| h.set(Some(change_last_and_prune)));
+            assert_eq!(rule(&api, "garden"), (2, vec![ids[1], ids[2]]));
+        }
+
+        /// More matches than are marked one by one: every row is.
+        #[test]
+        fn matches_past_the_cap_mark_every_row() {
+            let (_dir, api, ids) = library();
+            REQUEUE_CAP.with(|c| c.set(Some(1)));
+            assert_eq!(rule(&api, "set"), (3, ids));
+            let (_dir, api, ids) = library();
+            assert_eq!(rule(&api, "second"), (1, vec![ids[1]]));
+            // Nor are those the index doesn't have, or has as they were.
+            let (_dir, api, ids) = library();
+            put_aside(&api, ids[0]);
+            put_aside(&api, ids[1]);
+            index_all(&api);
+            assert_eq!(rule(&api, "nomatch"), (3, ids));
+            let (_dir, api, ids) = library();
+            rename(&api, ids[0], "Renamed Garden");
+            rename(&api, ids[1], "Renamed Garden");
+            assert_eq!(rule(&api, "nomatch"), (3, ids));
+            // Nor are those with claims, for a query a claim can change.
+            let (_dir, api, ids) = library();
+            for id in &ids[..2] {
+                let mut store = api.store();
+                let src = store.register_source("feed", "1", 0).unwrap();
+                let claims = lodestar_store::claims::Claims {
+                    name: Some("Claimed".into()),
+                    ..Default::default()
+                };
+                assert!(store.put_claims(*id, src, &claims, false).unwrap());
+            }
+            index_all(&api);
+            assert_eq!(rule(&api, "nomatch year:1999"), (3, ids));
+            REQUEUE_CAP.with(|c| c.set(None));
+        }
+
+        /// A rule reads swarm health as never scraped, and so does the
+        /// search for its matches.
+        #[test]
+        fn a_rule_that_excludes_swarm_health_marks_what_it_matches() {
+            let (_dir, api, ids) = library();
+            let hot = Arc::new(lodestar_store::HotColumns::new());
+            hot.set_swarm(
+                ids[1] as u64,
+                lodestar_store::SwarmHot {
+                    seeders: 9,
+                    leechers: 0,
+                    trackers: 1,
+                    dht: 0,
+                },
+            );
+            let index = SearchIndex::in_memory().unwrap().with_hot(hot);
+            let api = FiltersApi {
+                index: Some(index.into()),
+                ..api
+            };
+            index_all(&api);
+            assert_eq!(rule(&api, "second -seeders:>5"), (1, vec![ids[1]]));
+        }
+
+        /// The second torrent with its stored `column` as `stated`, indexed.
+        fn stating(column: &str, stated: i64) -> (tempfile::TempDir, FiltersApi, Vec<i64>) {
+            let (dir, api, ids) = library();
+            {
+                let store = api.store();
+                let c = store.connection();
+                c.execute(
+                    &format!("UPDATE torrents SET {column} = ?2 WHERE id = ?1"),
+                    [ids[1], stated],
+                )
+                .unwrap();
+                c.execute("INSERT INTO reindex_log (torrent_id) VALUES (?1)", [ids[1]])
+                    .unwrap();
+            }
+            index_all(&api);
+            (dir, api, ids)
+        }
+
+        /// A rule's `files:` is how many files there are, whatever number the
+        /// torrent states.
+        #[test]
+        fn a_files_rule_marks_by_the_files_own_number() {
+            for (stated, q) in [
+                (9, "second files:<3"),
+                (9, "second -files:>2"),
+                (1, "second files:>1"),
+            ] {
+                let (_dir, api, ids) = stating("file_count", stated);
+                assert_eq!(rule(&api, q), (1, vec![ids[1]]), "{q}");
+            }
+        }
+
+        /// `largest:` and `piece:` read the same in a rule and the index,
+        /// also for a torrent that is only padding.
+        #[test]
+        fn largest_and_piece_rules_mark_what_they_match() {
+            use lodestar_bencode::{OwnedValue, to_vec};
+            let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
+            let pad = OwnedValue::Dict(
+                [
+                    (b"attr".to_vec(), b(b"p")),
+                    (b"length".to_vec(), OwnedValue::Int(0)),
+                    (
+                        b"path".to_vec(),
+                        OwnedValue::List(vec![b(b".pad"), b(b"0")]),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let raw = to_vec(&OwnedValue::Dict(
+                [
+                    (b"files".to_vec(), OwnedValue::List(vec![pad])),
+                    (b"name".to_vec(), b(b"Padding Alone")),
+                    (b"piece length".to_vec(), OwnedValue::Int(16_384)),
+                    (b"pieces".to_vec(), b(&[0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            for (q, matches) in [
+                ("largest:>80KB", 3),
+                ("largest:<80KB", 0),
+                ("-largest:>80KB", 1),
+                ("-largest:<80KB", 4),
+                ("piece:16KB", 4),
+                ("-piece:16KB", 0),
+            ] {
+                let (_dir, api, _) = library();
+                let info = lodestar_metainfo::Info::parse(&raw).unwrap();
+                api.store()
+                    .insert(&[lodestar_store::NewTorrent {
+                        info: &info,
+                        raw_info: Some(&raw),
+                        discovered_at: 1,
+                        metadata_at: 1,
+                        extra_flags: 0,
+                        source: lodestar_store::SourceId::new(0).unwrap(),
+                    }])
+                    .unwrap();
+                enrich(&api);
+                index_all(&api);
+                let ids = api.store().unenriched(0, -1, 10).unwrap();
+                let nodes = [lodestar_filter::load::rule_query(q).unwrap()];
+                let engine = api.engine.current();
+                let read = api.pre_scan(&engine, &nodes, &ids, 1_000).unwrap();
+                assert_eq!(read.len(), matches, "{q}: what the rule matches");
+                let marked = rule(&api, q).1;
+                assert!(read.iter().all(|id| marked.contains(id)), "{q}");
+            }
+        }
+
+        /// A rule reads detection's own junk score and title, whatever a
+        /// claim made of the stored record.
+        #[test]
+        fn a_stored_record_a_claim_changed_is_marked_as_detected() {
+            let changed = |edit: fn(&mut lodestar_classify::Record)| {
+                let (dir, api, ids) = library();
+                {
+                    let mut store = api.store();
+                    let src = store.register_source("feed", "1", 0).unwrap();
+                    let claims = lodestar_store::claims::Claims {
+                        name: Some("Claimed".into()),
+                        ..Default::default()
+                    };
+                    assert!(store.put_claims(ids[1], src, &claims, false).unwrap());
+                    let mut e = store.enrichment(ids[1]).unwrap().unwrap();
+                    let mut record = lodestar_classify::Record::decode(&e.data).unwrap();
+                    edit(&mut record);
+                    e.junk_score = record.junk.score;
+                    e.data = record.encode();
+                    store.set_enrichments(&[(ids[1], e)]).unwrap();
+                }
+                index_all(&api);
+                (dir, api, ids)
+            };
+            let mismatch: fn(&mut lodestar_classify::Record) =
+                |r| r.junk.add(lodestar_classify::JunkReason::ClaimMismatch);
+            let junk = {
+                let (_dir, api, ids) = library();
+                api.store().enrichment(ids[1]).unwrap().unwrap().junk_score
+            };
+            for q in [
+                format!("second -junk:>{junk}"),
+                format!("second junk:<{}", junk + 1),
+            ] {
+                let (_dir, api, ids) = changed(mismatch);
+                assert_eq!(rule(&api, &q), (1, vec![ids[1]]), "{q}");
+            }
+            // And one stored below detection's: a lower bound.
+            let (_dir, api, ids) = changed(|r| {
+                r.junk.reasons.clear();
+                r.junk.score = 0;
+            });
+            assert_eq!(rule(&api, "second junk:>=0"), (1, vec![ids[1]]));
+            assert_eq!(rule(&api, "second junk:>0"), (1, vec![ids[1]]));
+            let retitled: fn(&mut lodestar_classify::Record) = |r| {
+                r.release.retain(|(k, _)| k != "year");
+                r.release.push(("year".into(), "1999".into()));
+            };
+            let (_dir, api, ids) = changed(retitled);
+            assert_eq!(rule(&api, "second -year:1999"), (1, vec![ids[1]]));
+        }
+
+        /// Rows already marked aren't written again, and are still counted.
+        #[test]
+        fn marking_again_writes_nothing() {
+            let (_dir, api, ids) = library();
+            let index = api.index.as_ref().unwrap().index();
+            index.start_resync_for_test(false, ids[2]);
+            assert_eq!(rule(&api, "one"), (3, ids.clone()));
+            api.store()
+                .connection()
+                .execute_batch(
+                    "CREATE TEMP TRIGGER no_writes BEFORE UPDATE ON main.torrent_parsed
+                     BEGIN SELECT RAISE(ABORT, 'written again'); END",
+                )
+                .unwrap();
+            assert_eq!(rule(&api, "two"), (3, ids.clone()));
+            assert_eq!(api.store().mark_unenriched(&ids).unwrap(), 3);
         }
     }
 }
