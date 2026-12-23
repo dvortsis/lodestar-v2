@@ -1430,7 +1430,8 @@ impl ClusterServer {
     /// Relays peer hints to the worker holding `key` under `token` (in
     /// memory only, §18.7): the built-in worker's go to the sink, a remote
     /// worker's to its session. Best effort: a hint that doesn't fit, or
-    /// whose lease has moved, is dropped. `true` if it was passed on.
+    /// whose lease has moved or waits for the key's saved row, is dropped.
+    /// `true` if it was passed on.
     pub fn relay_hints(
         &self,
         key: InfoHash,
@@ -1440,7 +1441,7 @@ impl ClusterServer {
         if hints.is_empty() {
             return false;
         }
-        let Some(holder) = self.leases.current(&key, token).map(|l| l.holder) else {
+        let Some(holder) = self.leases.hint_holder(&key, token) else {
             return false;
         };
         let mut hints = hints;
@@ -1508,6 +1509,9 @@ impl ClusterServer {
                     tokio::select! {
                         _ = stopped(&mut stop) => return,
                         _ = every.tick() => me.tick().await,
+                        // Keys that waited for their saved row don't wait
+                        // for the next tick too.
+                        _ = me.leases.keys_freed() => me.regrant().await,
                     }
                 }
             }));
@@ -2446,7 +2450,8 @@ impl ClusterServer {
         }
         let claims: Vec<Claim> = asks.iter().map(|(_, c)| *c).collect();
         // Admission applies to new leases only, under the authority's lock;
-        // keys held elsewhere still merge their source and relay hints.
+        // keys held elsewhere still merge their source and relay hints (one
+        // waiting for its saved row does on a later claim).
         let admit = self
             .admission
             .as_ref()

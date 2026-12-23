@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lodestar_dht::node::{self as dht, HarvestConfig, Intensity};
+use lodestar_log::url::scrub_text;
 use lodestar_network_policy::iface::{Interface, InvalidName};
 use lodestar_peer_wire::{Encryption, FetchOptions};
 use lodestar_pipeline::PipelineConfig;
@@ -164,9 +165,11 @@ impl Http {
     /// entry that isn't a host name.
     pub fn allowed_hosts(&self) -> Result<lodestar_api::extract::AllowedHosts, ConfigError> {
         lodestar_api::extract::AllowedHosts::new(&self.allowed_hosts).map_err(|bad| {
+            let entry = self.allowed_hosts.iter().position(|h| h.trim() == bad);
             ConfigError(format!(
-                "http.allowed_hosts: {bad:?} isn't a host name (write a name such as \
-                 lodestar.example.com, or .example.com for a whole domain)"
+                "http.allowed_hosts entry {} isn't a host name (write a name such as \
+                 lodestar.example.com, or .example.com for a whole domain)",
+                entry.unwrap_or_default() + 1
             ))
         })
     }
@@ -773,8 +776,11 @@ impl Updates {
                 self.wait_days
             )));
         }
-        crate::update::window::Window::parse(&self.window)
-            .map_err(|e| ConfigError(format!("updates.window: {e}")))?;
+        crate::update::window::Window::parse(&self.window).map_err(|_| {
+            ConfigError(
+                "updates.window isn't a window like 03:00-05:00, with two different times".into(),
+            )
+        })?;
         if self.mode == UpdateMode::Image {
             crate::settings::updates::image_ok(crate::system::info::deployment_here().kind)
                 .map_err(|e| ConfigError(format!("updates.mode: {e}")))?;
@@ -1070,6 +1076,103 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// The line `offset` falls on, counting from 1.
+pub(crate) fn line_of(text: &str, offset: usize) -> usize {
+    text.as_bytes()[..offset.min(text.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
+}
+
+/// Why `text`, a config file, was refused: the line, the key and what was
+/// expected there, never a value. Starts with `, line N: ` (or `: `), to
+/// follow the file's path.
+fn toml_error(text: &str, e: &toml::de::Error) -> String {
+    let at = e.span().map(|s| s.start);
+    let line = at.map_or_else(String::new, |at| format!(", line {}", line_of(text, at)));
+    let Ok(table) = toml::de::DeTable::parse(text) else {
+        // Not TOML: the parser's message is its own words.
+        return format!("{line}: {}", scrub_text(e.message()));
+    };
+    let key = at
+        .and_then(|at| key_in(table.get_ref(), at))
+        .map_or_else(|| "a value".to_owned(), |k| format!("`{k}`"));
+    let message = e.message();
+    // What was expected is always the code's own text, and comes last.
+    let expected = message.rsplit_once(", expected ").map(|(_, x)| match x {
+        "a sequence" => "a list in square brackets",
+        x if x.starts_with("struct ") => "a table",
+        x => x,
+    });
+    let why = if message.starts_with("unknown field ") {
+        match expected {
+            Some(x) => format!("{key} isn't a setting; expected {x}"),
+            None => format!("{key} isn't a setting"),
+        }
+    } else if let Some(field) = message
+        .strip_prefix("missing field `")
+        .and_then(|m| m.strip_suffix('`'))
+    {
+        format!("{key} needs `{field}`")
+    } else {
+        // Only serde's own forms end with what was expected.
+        let known = [
+            "invalid type: ",
+            "invalid value: ",
+            "invalid length ",
+            "unknown variant ",
+        ];
+        match expected.filter(|_| known.iter().any(|k| message.starts_with(k))) {
+            Some(x) => format!("{key} isn't valid; expected {x}"),
+            // What a wrong address says, whatever it holds.
+            None if message == "invalid socket address syntax" => {
+                format!("{key} isn't valid; expected an address and port like 0.0.0.0:8090")
+            }
+            None => format!("{key} isn't valid"),
+        }
+    };
+    format!("{line}: {why}")
+}
+
+/// The dotted key whose name or value holds the byte at `at`.
+fn key_in(table: &toml::de::DeTable<'_>, at: usize) -> Option<String> {
+    table.iter().find_map(|(k, v)| {
+        let name = shown_key(k.get_ref());
+        match below(v, at) {
+            Some(rest) => Some(name + &rest),
+            None => (k.span().contains(&at) || v.span().contains(&at)).then_some(name),
+        }
+    })
+}
+
+/// What follows a key's name when `at` is inside its value: `.name` in a
+/// table, `[N]` (from 1) in a list.
+fn below(value: &toml::Spanned<toml::de::DeValue<'_>>, at: usize) -> Option<String> {
+    match value.get_ref() {
+        toml::de::DeValue::Table(t) => key_in(t, at).map(|k| format!(".{k}")),
+        toml::de::DeValue::Array(a) => a.iter().enumerate().find_map(|(i, v)| {
+            let n = i + 1;
+            match below(v, at) {
+                Some(rest) => Some(format!("[{n}]{rest}")),
+                None => v.span().contains(&at).then(|| format!("[{n}]")),
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// A key's name as an error shows it: a plain word as it is, anything else
+/// hidden.
+fn shown_key(name: &str) -> String {
+    let plain = (1..=40).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && scrub_text(name) == name;
+    if plain { name } else { lodestar_log::HIDDEN }.to_owned()
+}
+
 /// The most of a config file read.
 const CONFIG_MAX: u64 = 4 << 20;
 
@@ -1147,9 +1250,9 @@ impl Config {
             Some((p, follow)) => {
                 let text = read_file(&p, follow)
                     .map_err(|e| ConfigError(format!("reading {}: {e}", p.display())))?;
-                file_table = toml::from_str(&text)
-                    .map_err(|e| ConfigError(format!("{}: {e}", p.display())))?;
-                toml::from_str(&text).map_err(|e| ConfigError(format!("{}: {e}", p.display())))?
+                let refused = |e| ConfigError(format!("{}{}", p.display(), toml_error(&text, &e)));
+                file_table = toml::from_str(&text).map_err(refused)?;
+                toml::from_str(&text).map_err(refused)?
             }
             None => Config::default(),
         };
@@ -2132,7 +2235,7 @@ mod tests {
 
     /// `http.allowed_hosts` from the file, replaced by the environment's
     /// comma-separated list; an entry that isn't a host name stops the
-    /// load and is named.
+    /// load and is named by its place.
     #[test]
     fn allowed_hosts_come_from_the_file_or_the_environment() {
         let dir = tempfile::tempdir().unwrap();
@@ -2171,7 +2274,7 @@ mod tests {
         let bad = |k: &str| (k == "LODESTAR_HTTP_ALLOWED_HOSTS").then(|| "*.example.com".into());
         let e = Config::load(None, bad).unwrap_err();
         assert!(
-            e.0.contains("http.allowed_hosts") && e.0.contains("*.example.com"),
+            e.0.contains("http.allowed_hosts entry 1 ") && !e.0.contains("*.example.com"),
             "{}",
             e.0
         );
@@ -2323,6 +2426,117 @@ mod tests {
         let bad = |k: &str| (k == "LODESTAR_INTENSITY").then(|| "turbo".to_string());
         assert!(Config::load(None, bad).is_err());
         assert!(Config::load(Some(&dir.path().join("missing.toml")), no_env).is_err());
+    }
+
+    /// A refused file is named with the line, the key and what goes there.
+    #[test]
+    fn a_refused_file_is_named_with_its_line_and_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (text, says) in [
+            (
+                "log = \"info\"\n[http]\nbind = \"word\"\n",
+                ", line 3: `http.bind` isn't valid; expected an address and port",
+            ),
+            (
+                "[http]\nbnd = 1\n",
+                ", line 2: `http.bnd` isn't a setting; expected one of `bind`",
+            ),
+            (
+                "[dht]\nenabled = 5\n",
+                ", line 2: `dht.enabled` isn't valid; expected a boolean",
+            ),
+            (
+                "[[subscriptions.lists]]\nurl = \"word\"\n",
+                ", line 1: `subscriptions.lists[1]` needs `kind`",
+            ),
+            // What was expected follows the value, whatever that says.
+            (
+                "[dht]\nintensity = \"one, expected two\"\n",
+                ", line 2: `dht.intensity` isn't valid; expected one of `low`",
+            ),
+            // A key's name is shown only when it's a plain word.
+            (
+                "[http]\n\"two words\" = 1\n",
+                ", line 2: `http.[hidden]` isn't a setting",
+            ),
+            (
+                "[http]\n0123456789abcdef0123456789abcdef01234567 = 1\n",
+                ", line 2: `http.[hidden]` isn't a setting",
+            ),
+            ("\n[http\n", ", line 2: "),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let e = Config::load(Some(&path), no_env).unwrap_err().0;
+            assert!(e.starts_with(&format!("{}{says}", path.display())), "{e}");
+        }
+    }
+
+    /// The keys a table of the config takes, by its header, as the type
+    /// itself lists them; `None` when `header` names no such table.
+    fn keys_of(header: &str) -> Option<Vec<String>> {
+        let e = toml::from_str::<Config>(&format!("{header}\nnosuchkey = 1\n")).unwrap_err();
+        let known = e.message().strip_prefix("unknown field `nosuchkey`, ")?;
+        Some(
+            known
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
+    /// Every key that isn't a table, with its table's header.
+    fn every_key(header: &str, within: &str, out: &mut Vec<(String, String)>) {
+        for key in keys_of(header).unwrap() {
+            let path = format!("{within}{key}");
+            let table = [format!("[{path}]"), format!("[[{path}]]")]
+                .into_iter()
+                .find(|h| keys_of(h).is_some());
+            match table {
+                Some(h) => every_key(&h, &format!("{path}."), out),
+                None => out.push((header.to_owned(), key)),
+            }
+        }
+    }
+
+    /// Every key the config has, one added later included: a random word in
+    /// its value never shows in a refusal, however its line is broken.
+    #[test]
+    fn no_key_of_a_refused_file_shows_its_value() {
+        let mut keys = Vec::new();
+        every_key("", "", &mut keys);
+        assert!(keys.len() >= 60, "{} keys: {keys:?}", keys.len());
+        // Letters alone, which nothing else hides, so only the refusal's own
+        // words can keep it out.
+        let mut raw = [0u8; 16];
+        getrandom::fill(&mut raw).unwrap();
+        let marker: String = raw.iter().map(|b| char::from(b'g' + b % 16)).collect();
+        assert_eq!(scrub_text(&marker), marker);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for (header, key) in &keys {
+            // One value and a list: whichever the key takes, the other is
+            // the wrong type.
+            for (value, always_refused) in [
+                (format!("\"{marker}\""), false),
+                (format!("[\"{marker}\"]"), false),
+                // Without its closing quote.
+                (format!("\"{marker}"), true),
+                (format!("[\"{marker}]"), true),
+                // Beside a key there's no setting for.
+                (format!("\"{marker}\"\nnosuchkey = \"{marker}\""), true),
+                (format!("[\"{marker}\"]\nnosuchkey = \"{marker}\""), true),
+            ] {
+                let text = format!("{header}\n{key} = {value}\n");
+                std::fs::write(&path, &text).unwrap();
+                match Config::load(Some(&path), no_env) {
+                    Err(e) => assert!(!e.0.contains(&marker), "{header} {key}: {e}"),
+                    Ok(_) => assert!(!always_refused, "loaded: {text}"),
+                }
+            }
+        }
     }
 
     #[test]

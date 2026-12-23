@@ -55,6 +55,21 @@ pub(crate) static MANIFEST: Manifest = Manifest {
     finds_private: false,
 };
 
+/// The DHT's source id in `store`, registered as the pipeline registers it
+/// if it isn't yet (a coordinator whose own DHT is off). A remote worker's
+/// finds count under it.
+pub fn register(
+    store: &mut lodestar_store::Store,
+    now: i64,
+) -> Result<lodestar_store::SourceId, lodestar_store::Error> {
+    store.register_source_as(
+        MANIFEST.id,
+        MANIFEST.version,
+        lodestar_store::SourceState::Enabled,
+        now,
+    )
+}
+
 const PIN_RETRY_FIRST: Duration = Duration::from_secs(2);
 const PIN_RETRY_MAX: Duration = Duration::from_secs(60);
 

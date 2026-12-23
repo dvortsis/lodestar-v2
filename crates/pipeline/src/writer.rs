@@ -191,13 +191,27 @@ impl WriteFailures {
     }
 }
 
+/// A write to the saved fetch queue. `done` hears whether it's durable.
+pub(crate) enum QueueWrite {
+    /// The periodic save: these rows replace the saved ones.
+    Save {
+        rows: Vec<QueuedKey>,
+        done: oneshot::Sender<bool>,
+    },
+    /// Leases of these keys ended: their rows name no holder any more.
+    Ended {
+        keys: Vec<lodestar_metainfo::InfoHash>,
+        done: oneshot::Sender<bool>,
+    },
+}
+
 pub(crate) struct WriterIo {
     /// Prepared results, byte-capped ([`crate::stages::RESULTS_BYTES`]):
     /// each one's bytes stay counted until the batch it's in is committed.
     pub results: crate::stages::ByteReceiver<Results>,
     pub touches: mpsc::Receiver<Discovery>,
-    /// Periodic snapshots of the fetch queue, to persist.
-    pub queues: mpsc::Receiver<Vec<QueuedKey>>,
+    /// Writes to the saved fetch queue.
+    pub queues: mpsc::Receiver<QueueWrite>,
     /// Have-filter false positives go back to intake, to be claimed.
     pub retry: mpsc::Sender<Discovery>,
     /// The pool's queue at shutdown.
@@ -216,7 +230,18 @@ pub(crate) struct WriterIo {
     pub stop: lodestar_sources::Shutdown,
 }
 
+/// The least time between two `pipeline.queue_save_failed` events.
+const QUEUE_FAILED_EVERY: Duration = Duration::from_secs(60);
+
+/// Whether a failure at `now` is logged, the last one logged being at
+/// `last`.
+fn queue_failed_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.duration_since(at) >= QUEUE_FAILED_EVERY)
+}
+
 pub(crate) struct Writer {
+    /// When `pipeline.queue_save_failed` was last logged.
+    pub queue_failed: Option<Instant>,
     /// Offers each touched row to the verify feeder, never waiting
     /// (X-import-verify-refetch); `None` while it doesn't run.
     pub sightings: Option<crate::verify_feed::Sightings>,
@@ -804,9 +829,14 @@ impl Writer {
                     }
                     self.commit_cache(batch, &io.retry).await;
                 }
-                Some(queue) = io.queues.recv() => {
-                    self.save_queue(queue).await;
-                }
+                Some(write) = io.queues.recv() => match write {
+                    QueueWrite::Save { rows, done } => {
+                        let _ = done.send(self.save_queue(rows).await);
+                    }
+                    QueueWrite::Ended { keys, done } => {
+                        let _ = done.send(self.clear_holders(keys).await);
+                    }
+                },
                 // Always ready until done; the unbiased select gives it a
                 // fair share between ingest batches.
                 () = std::future::ready(()), if self.backfill_ready() => self.backfill().await,
@@ -3091,9 +3121,23 @@ impl Writer {
 
     /// Whether the queue is saved.
     async fn save_queue(&mut self, queue: Vec<QueuedKey>) -> bool {
+        self.write_queue(move |store| store.save_fetch_queue(&queue))
+            .await
+    }
+
+    /// Whether these keys' saved rows name no holder now.
+    async fn clear_holders(&mut self, keys: Vec<lodestar_metainfo::InfoHash>) -> bool {
+        self.write_queue(move |store| store.clear_queue_holders(&keys))
+            .await
+    }
+
+    async fn write_queue(
+        &mut self,
+        write: impl FnOnce(&mut Store) -> lodestar_store::Result<()> + Send + 'static,
+    ) -> bool {
         let mut store = self.store.take().expect("store");
         let (store, result) = tokio::task::spawn_blocking(move || {
-            let result = store.save_fetch_queue(&queue);
+            let result = write(&mut store);
             (store, result)
         })
         .await
@@ -3101,10 +3145,14 @@ impl Writer {
         self.store = Some(store);
         if let Err(e) = result {
             self.stats.errors.fetch_add(1, Ordering::Relaxed);
-            lodestar_log::log_event!(
-                crate::log_events::QUEUE_SAVE_FAILED,
-                error = crate::log_events::store_error(&e)
-            );
+            let now = Instant::now();
+            if queue_failed_due(self.queue_failed, now) {
+                self.queue_failed = Some(now);
+                lodestar_log::log_event!(
+                    crate::log_events::QUEUE_SAVE_FAILED,
+                    error = crate::log_events::store_error(&e)
+                );
+            }
             return false;
         }
         true
@@ -4311,8 +4359,18 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn a_failing_queue_is_logged_once_a_minute() {
+        let first = Instant::now();
+        assert!(queue_failed_due(None, first));
+        let after = |secs| queue_failed_due(Some(first), first + Duration::from_secs(secs));
+        assert!(!after(0) && !after(5) && !after(59));
+        assert!(after(60) && after(600));
+    }
+
     fn writer(store: Store, coordinator: Arc<Coordinator>, gate: Arc<GateStats>) -> Writer {
         Writer {
+            queue_failed: None,
             sightings: None,
             store: Some(store),
             adult: AdultSources::default(),
@@ -10240,7 +10298,7 @@ mod tests {
         struct Io {
             results: crate::stages::ByteSender<Results>,
             touches: mpsc::Sender<Discovery>,
-            queues: mpsc::Sender<Vec<QueuedKey>>,
+            queues: mpsc::Sender<QueueWrite>,
             swarm: mpsc::Sender<Vec<SwarmUpdate>>,
             claims: mpsc::Sender<unverified::Claimed>,
             finish: oneshot::Sender<Vec<QueuedKey>>,

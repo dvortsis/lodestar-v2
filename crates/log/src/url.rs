@@ -50,6 +50,8 @@ pub const CREDENTIAL_NAMES: &[&str] = &[
     "username",
     "info_hash",
     "peer_id",
+    "pin",
+    "otp",
 ];
 
 /// Parts of a query name that make it a credential (`x-api-key`,
@@ -6094,6 +6096,24 @@ mod tests {
             scrub("https://host/a/b", Form::Absolute),
             "https://host/a/b"
         );
+    }
+
+    proptest::proptest! {
+        /// The value of either name goes, in a link and in free text.
+        #[test]
+        fn a_code_under_its_name_is_removed(
+            name in proptest::sample::select(vec!["pin", "otp"]),
+            value in "[g-z]{4,8}",
+        ) {
+            proptest::prop_assert_eq!(
+                scrub(&format!("https://h.example/l?{name}={value}&page=2"), Form::Absolute),
+                format!("https://h.example/l?{name}={REDACTED}&page=2")
+            );
+            proptest::prop_assert_eq!(
+                scrub_text(&format!("{name}={value}")),
+                format!("{name}={REDACTED}")
+            );
+        }
     }
 
     #[test]
