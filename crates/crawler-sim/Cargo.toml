@@ -37,4 +37,8 @@ tower = { version = "0.5", features = ["util"] }
 # crates only: no new package.
 lodestar-cluster.workspace = true
 lodestar-integrations.workspace = true
+# M8-CHAOS-3 (`chaos_fleet`): raw requests on the cluster port under a
+# worker's own certificate. The version lodestar-cluster uses, already in
+# the lockfile: no new package.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 tokio = { version = "1.54.1", features = ["sync", "time", "rt", "rt-multi-thread", "macros", "net", "test-util"] }
