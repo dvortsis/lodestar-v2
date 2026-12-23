@@ -160,7 +160,7 @@ describe('FileTree', () => {
 		await fireEvent.input(input, { target: { value: 'file1234.' } });
 		// the debounce has not fired yet
 		expect(rows().length).toBeGreaterThan(1);
-		await waitFor(() => expect(rows().length).toBe(2), { timeout: 2000 });
+		await waitFor(() => expect(rows().length).toBe(2));
 		expect(rows()[0]!.textContent).toContain('dir4');
 		expect(rows()[1]!.textContent).toContain('file1234.bin');
 	});

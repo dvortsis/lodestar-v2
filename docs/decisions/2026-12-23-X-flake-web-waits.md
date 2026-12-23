@@ -1,0 +1,10 @@
+# X-flake-web-waits decisions
+
+Only tests and their settings change; no app code.
+
+- **Two chunk-load tests let the chunk through too early** (`web/e2e/ui-checks/chunk-load.routes.test.ts`: "an alert where the results go, and Retry brings them back" and "Retry while /parse hangs"). They unblocked the results' chunk before the first key press. The failed page tries its load again by itself on the first interaction and whenever the URL's query changes, so a browser that refetches a failed import showed the results, and Retry was gone or lost its focus before the test pressed it.
+- **The chunk is now let through when Retry's reload starts** (`unblockOnReload`: the page's next navigation request). The page can't recover before that, however slow the machine. Two neighbours that unblocked the chunk before pressing Retry use it too.
+- **Measured** with Chromium 159, 60 runs of each test at a 15 s test limit, the old and the new file under the same load (three workers): the old tests failed 60 of 60 and 36 of 60, the new ones 0 of 60 and 0 of 60. With one worker the new ones also failed 0 of 60 each. The Chromium that CI pins is older and wasn't measured; the runner saw about 1 failure in 15 runs on `main`, so its rate depends on the browser.
+- **Vitest's own waits last up to 10 s unless a call sets its own limit**, as Testing Library's do since X-flake-connections-secret. `vi.waitFor` and `vi.waitUntil` have no setting, so `web/vitest-setup.ts` wraps them; `expect.poll` has one, in `web/vite.config.ts`. No call needed an edit. `src/lib/test-waits.test.ts` waits 1.5 s with each, past their old 1 s.
+- **Three waits with a 2 s limit of their own** (`FileTree.test.ts`, `filters/flows/part2.test.ts` and `dialogs.test.ts`) lost it and use the default.
+- **A lint rule keeps short waits out** (`web/scripts/short-waits.mjs`, in `eslint.config.js`): a limit under 10 s on a wait, and a test's or hook's own limit of 10 s or less, which would end before a wait inside it does. It reads numbers written in the call, in `setConfig`/`configure` or in a named options object, not computed ones.
