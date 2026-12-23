@@ -120,6 +120,8 @@ for (const mode of ['light', 'dark'] as const) {
 		test.beforeEach(({ page }) => freeze(page));
 
 		test(`search-${mode}`, async ({ page, go, mock }) => {
+			// The filter rail is as tall as the window: tall enough here to show it whole.
+			await page.setViewportSize({ width: 1366, height: 1200 });
 			serveSearch(mock);
 			await go('/search?q=lantern+res%3A1080p');
 			await expect(page.getByTestId('facet-rail')).toBeVisible();
@@ -129,6 +131,7 @@ for (const mode of ['light', 'dark'] as const) {
 		});
 
 		test(`detail-${mode}`, async ({ page, go, mock }) => {
+			await page.setViewportSize({ width: 1366, height: 1200 });
 			serveSearch(mock);
 			await go('/search?q=lantern+res%3A1080p');
 			await page.getByTestId('result-' + 'a'.repeat(39) + '1').click();

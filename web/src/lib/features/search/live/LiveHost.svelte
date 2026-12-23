@@ -48,7 +48,11 @@
 		// Scrolled deep, or a selection held (S-search-5): nothing should change under the user.
 		paused: () => {
 			const g = grid();
-			return selection.mode || selection.count > 0 || (!!g && g.scrollTop > g.clientHeight * 2);
+			return (
+				selection.mode ||
+				selection.count > 0 ||
+				(!!g && -g.getBoundingClientRect().top > innerHeight * 2)
+			);
 		},
 		announce: (n) =>
 			announce(
@@ -72,8 +76,6 @@
 		await results.reload();
 		live.reset();
 		void live.follow(queryShown(), true); // the count starts again from 0
-		const g = grid();
-		if (g) g.scrollTop = 0;
 		await tick();
 		list()?.moveTo(0);
 	}
