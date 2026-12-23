@@ -367,7 +367,7 @@ describe('Newest', () => {
 		await screen.findByTestId('discover-newest-total');
 		await scrollPage(100_000);
 		await waitFor(() => expect(discoverCalls()).toContainEqual({ type: 'movie', cursor: 'c1' }));
-		await waitFor(() => expect(list.getAttribute('aria-busy')).toBeNull());
+		await waitFor(() => expect(screen.getByRole('listbox').getAttribute('aria-busy')).toBeNull());
 		expect(discoverCalls().filter((q) => q.cursor)).toHaveLength(1);
 	});
 
