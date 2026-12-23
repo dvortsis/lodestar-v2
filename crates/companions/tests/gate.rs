@@ -481,6 +481,8 @@ struct Recorder {
     refuse: Mutex<Option<&'static str>>,
     /// What the check after a configuration says of its listener.
     listener: Mutex<Option<&'static str>>,
+    /// That check never answers.
+    recheck_hangs: AtomicBool,
     status: Mutex<Option<watch::Sender<Status>>>,
 }
 
@@ -533,12 +535,19 @@ impl Run for Recorder {
             .as_ref()
             .map(|s| s.subscribe())
     }
+    /// The run its start's check found ready, whatever runs since.
     fn ready_run(&self, id: &CompanionId) -> Option<u64> {
-        self.status(id).map(|s| s.borrow().run)
+        self.status(id).map(|_| 0)
     }
     fn recheck<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
         let ours = self.listener.lock().unwrap().is_none();
-        Box::pin(async move { ours })
+        let unanswered = self.recheck_hangs.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if unanswered {
+                std::future::pending::<()>().await;
+            }
+            ours
+        })
     }
     fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
         *self.listener.lock().unwrap()
@@ -1502,6 +1511,28 @@ async fn a_try_with_no_answer_ends_at_the_deadline() {
     .await
     .expect("it was never stopped");
     assert!(began.elapsed() < deadline, "{:?}", began.elapsed());
+    assert_eq!(m.not_configured(&prowlarr()), Some("timed_out"));
+}
+
+/// The health check after a configuration is part of the try, so one that
+/// never answers is cut off at the deadline too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_with_no_answer_ends_at_the_deadline() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    m.set_live_deadline(Duration::from_secs(2));
+    w.run.recheck_hangs.store(true, Ordering::SeqCst);
+    let status = || w.run.status.lock().unwrap();
+    status().as_ref().unwrap().send_modify(|s| s.run = 10);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while status().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it was never stopped");
     assert_eq!(m.not_configured(&prowlarr()), Some("timed_out"));
 }
 

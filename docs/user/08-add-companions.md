@@ -451,6 +451,8 @@ If Lodestar had to turn the login on, the row says what changed and why. If you 
 
 If Prowlarr doesn't start because it refuses one of its own settings, its row says so. For a setting kept in Prowlarr's file, the row gives the file and the line to delete. Deleting it puts that setting back to normal and changes nothing else.
 
+If the file itself is damaged, the row says how to rename it, and Prowlarr then starts with a new one. If you had connected Prowlarr to Postgres, copy those lines from the old file into the new one. On Windows, open both files with Notepad, started with **Run as administrator**, and never open their folder in File Explorer.
+
 ## 8.7 Add a companion you already run
 <!-- index: Companions you already run; Look for companions; hand-over; guided; temporary password -->
 

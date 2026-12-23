@@ -2071,13 +2071,20 @@ impl Manager {
                 .await
                 .map_err(|e| failed("configure")(configure::code(&e)))
         };
-        let done = match tokio::time::timeout(limit, configured).await {
-            Ok(done) => done,
-            Err(_) => Err(failed("configure")("timed_out")),
+        let checked = async {
+            let done = configured.await;
+            self.0.set_unset(id, done.as_ref().err());
+            done?;
+            self.recheck(id, target).await
         };
-        self.0.set_unset(id, done.as_ref().err());
-        done?;
-        self.recheck(id, target).await
+        match tokio::time::timeout(limit, checked).await {
+            Ok(done) => done,
+            Err(_) => {
+                let e = failed("configure")("timed_out");
+                self.0.set_unset(id, Some(&e));
+                Err(e)
+            }
+        }
     }
 
     /// A managed companion with a web login of its own asks everyone for
