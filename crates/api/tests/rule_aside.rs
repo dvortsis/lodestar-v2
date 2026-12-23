@@ -430,50 +430,188 @@ fn the_pre_scan_matches_by_hash_and_puts_aside_what_wont_read() {
     assert!(served(&api, other));
 }
 
-/// A rule's `size:` puts aside what the filter reads that size for: the
-/// content files' sizes, not the size shown, where the two differ.
-#[test]
-fn a_size_rule_puts_aside_by_the_content_files_sizes() {
-    let (mut api, ids, _dir) = setup(&["Garden Tour 2022"], true);
-    let bytes = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
-    let file = |name: &str, length: i64, attr: &str| {
-        OwnedValue::Dict(
-            [
-                (b"attr".to_vec(), bytes(attr)),
-                (b"length".to_vec(), OwnedValue::Int(length)),
-                (b"path".to_vec(), OwnedValue::List(vec![bytes(name)])),
-            ]
-            .into_iter()
-            .collect(),
-        )
-    };
-    // Both are content files by the rule.
-    let files = vec![file("walk.mkv", 1_000, ""), file("more.mkv", 500, "p")];
-    let raw = to_vec(&OwnedValue::Dict(
+/// The info dict of a torrent of `files`: each one's path, length and
+/// `attr`. Its pieces are 64 KiB.
+fn raw_listed(name: &str, files: &[(&str, i64, &str)]) -> Vec<u8> {
+    let b = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
+    let list = files
+        .iter()
+        .map(|(path, length, attr)| {
+            OwnedValue::Dict(
+                [
+                    (b"attr".to_vec(), b(attr)),
+                    (b"length".to_vec(), OwnedValue::Int(*length)),
+                    (
+                        b"path".to_vec(),
+                        OwnedValue::List(path.split('/').map(b).collect()),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            )
+        })
+        .collect();
+    to_vec(&OwnedValue::Dict(
         [
-            (b"files".to_vec(), OwnedValue::List(files)),
-            (b"name".to_vec(), bytes("Lake Walk 2021")),
+            (b"files".to_vec(), OwnedValue::List(list)),
+            (b"name".to_vec(), b(name)),
             (b"piece length".to_vec(), OwnedValue::Int(1 << 16)),
             (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
         ]
         .into_iter()
         .collect(),
-    ));
+    ))
+}
+
+/// Stores a torrent of `files`, whole or as a `partial` list; its id and
+/// the size shown. A partial list's torrent states 12,345 bytes more than
+/// the list holds.
+fn store_listed(
+    api: &FiltersApi,
+    name: &str,
+    files: &[(&str, i64, &str)],
+    partial: bool,
+) -> (i64, u64) {
+    let raw = raw_listed(name, files);
     let info = Info::parse(&raw).unwrap();
-    assert_eq!(info.total_size, 1_000, "the size shown");
     let new = NewTorrent {
         info: &info,
-        raw_info: Some(&raw),
+        raw_info: (!partial).then_some(raw.as_slice()),
         discovered_at: NOW - 100,
         metadata_at: NOW - 100,
-        extra_flags: 0,
+        extra_flags: if partial { flags::FILES_PARTIAL } else { 0 },
         source: SourceId::new(0).unwrap(),
     };
-    let walk = api.store.lock().unwrap().insert(&[new]).unwrap()[0].id();
+    let mut store = api.store.lock().unwrap();
+    let id = store.insert(&[new]).unwrap()[0].id();
+    if partial {
+        store
+            .connection()
+            .execute(
+                "UPDATE torrents SET size = size + 12345 WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+    }
+    (id, store.torrent(id).unwrap().unwrap().size)
+}
+
+/// A rule's `size:` puts aside what the filter reads that size for: the
+/// content files' sizes, not the size shown, where the two differ.
+#[test]
+fn a_size_rule_puts_aside_by_the_content_files_sizes() {
+    let (mut api, ids, _dir) = setup(&["Garden Tour 2022"], true);
+    // Both are content files by the rule.
+    let files = [("walk.mkv", 1_000, ""), ("more.mkv", 500, "p")];
+    let (walk, shown) = store_listed(&api, "Lake Walk 2021", &files, false);
+    assert_eq!(shown, 1_000, "the size shown");
     index(&mut api, None);
     add_rule(&api, "size:1500", "hide", None);
     assert!(!served(&api, walk), "found by the index");
     assert!(served(&api, ids[0]));
+}
+
+/// The index and the filter read one size. Over whole and partial file
+/// lists, with a file that has padding's attribute, name and place in the
+/// pieces in every combination, a `size:` rule, its negation, and one on
+/// each side of a limit between the size read and the size shown put aside
+/// exactly the torrents the filter then hides, judging every one.
+#[test]
+fn a_size_rule_puts_aside_exactly_what_the_filter_hides() {
+    const PIECE: i64 = 1 << 16;
+    let (mut api, ids, _dir) = setup(&["Lake Walk 2021"], false);
+    // Each torrent with the size a rule reads, worked out here.
+    let mut torrents: Vec<(i64, u64)> = vec![(ids[0], 1 << 30)];
+    let mut sizes = std::collections::BTreeSet::from([1u64 << 30]);
+    let mut limits = std::collections::BTreeSet::new();
+    for path in [".pad/7", "_____padding_file_7_", "more.mkv"] {
+        for attr in ["", "p"] {
+            for to_the_piece in [true, false] {
+                for partial in [false, true] {
+                    // A length of its own, 1,000 bytes into a piece.
+                    let n = torrents.len() as i64;
+                    let first = n * PIECE + 1_000;
+                    let second = PIECE - 1_000 - i64::from(!to_the_piece);
+                    let files = [("walk.mkv", first, ""), (path, second, attr)];
+                    let name = format!("Lake Walk {n}");
+                    let (id, shown) = store_listed(&api, &name, &files, partial);
+                    // A padding name claims padding as the attribute does;
+                    // the attribute alone doesn't make it so.
+                    let padding = path != "more.mkv" && to_the_piece;
+                    let read = match (partial, padding) {
+                        (true, _) => shown,
+                        (false, true) => first as u64,
+                        (false, false) => (first + second) as u64,
+                    };
+                    if read != shown {
+                        limits.insert(read.midpoint(shown));
+                    }
+                    torrents.push((id, read));
+                    sizes.extend([read, shown, first as u64, (first + second) as u64]);
+                }
+            }
+        }
+    }
+    assert!(!limits.is_empty(), "some are read at another size");
+    let all: Vec<i64> = torrents.iter().map(|(id, _)| *id).collect();
+    let judge_every = |api: &FiltersApi| {
+        judge_waiting(api);
+        {
+            let store = api.store.lock().unwrap();
+            let c = store.connection();
+            c.execute(
+                "UPDATE torrents SET flags = flags | ?1",
+                [flags::LIST_PENDING],
+            )
+            .unwrap();
+            c.execute("INSERT INTO list_pending (id) SELECT id FROM torrents", [])
+                .unwrap();
+        }
+        judge_waiting(api);
+    };
+    // Each query with the sizes it matches.
+    let mut rules: Vec<(String, std::ops::RangeInclusive<u64>, bool)> = Vec::new();
+    for n in sizes {
+        rules.push((format!("walk size:{n}B..{n}B"), n..=n, true));
+        rules.push((format!("walk -size:{n}B..{n}B"), n..=n, false));
+    }
+    for n in limits {
+        rules.push((format!("size:<{n}B"), 0..=n - 1, true));
+        rules.push((format!("size:>{n}B"), n + 1..=u64::MAX, true));
+        rules.push((format!("walk -size:<{n}B"), 0..=n - 1, false));
+        rules.push((format!("walk -size:>{n}B"), n + 1..=u64::MAX, false));
+    }
+    for (query, range, inside) in rules {
+        let want: Vec<i64> = torrents
+            .iter()
+            .filter(|(_, read)| range.contains(read) == inside)
+            .map(|(id, _)| *id)
+            .collect();
+        // Indexed as stored now, so the change reads the index for
+        // every torrent and none from the store.
+        index(&mut api, None);
+        {
+            let index = api.index.as_ref().unwrap().index();
+            let store = api.store.lock().unwrap();
+            assert_eq!(index.watermark().unwrap(), store.max_id().unwrap());
+            let seq = index.reindex_watermark().unwrap();
+            assert!(store.reindex_after(seq, 1).unwrap().is_empty());
+        }
+        add_rule(&api, &query, "hide", None);
+        let aside: Vec<i64> = all
+            .iter()
+            .copied()
+            .filter(|&id| !served(&api, id))
+            .collect();
+        assert_eq!(aside, want, "put aside for {query}");
+        judge_every(&api);
+        let hides: Vec<i64> = all.iter().copied().filter(|&id| hidden(&api, id)).collect();
+        assert_eq!(hides, want, "hidden by {query}");
+        let id = api.store.lock().unwrap().rule_set().unwrap().rules[0].id;
+        apply(&api, Change::RemoveRule { id });
+        judge_every(&api);
+        assert!(all.iter().all(|&id| !hidden(&api, id)));
+    }
 }
 
 /// More than `MAX_ASIDE` torrents to put aside: none are, and the re-judge
