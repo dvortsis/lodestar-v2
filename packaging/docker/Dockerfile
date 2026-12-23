@@ -45,6 +45,7 @@ ENV RUSTUP_TOOLCHAIN=1.100.1 \
 # zig is the C compiler and linker for the musl targets (ring needs a C
 # compiler). It comes from the PyPI `ziglang` wheel (a zip holding a static zig
 # binary), checked against a pinned SHA-256. No apt or pip is needed.
+# The download is tried again after any error, a cut TLS connection included.
 ARG ZIG_WHEEL_AMD64=https://files.pythonhosted.org/packages/fe/6f/e1c380fe61db36cb464d5d4d18c557338812500986885373e2550d4ebf6b/ziglang-0.17.0-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl
 ARG ZIG_SHA256_AMD64=97079827064a7492cce5541ceb438ae8003ce1e54e399676da2d62fb7a5dc08b
 ARG ZIG_WHEEL_ARM64=https://files.pythonhosted.org/packages/02/21/abee2f0524f54fe3e8783748b9df79bb07d4b955e6b465677d1cfbda335c/ziglang-0.17.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl
@@ -55,7 +56,8 @@ RUN case "$BUILDARCH" in \
       arm64) url=$ZIG_WHEEL_ARM64; sha=$ZIG_SHA256_ARM64 ;; \
       *) echo "unsupported BUILDARCH: $BUILDARCH" >&2; exit 1 ;; \
     esac \
-    && curl --fail --silent --show-error --location --retry 3 --output /tmp/ziglang.whl "$url" \
+    && curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
+         --connect-timeout 30 --max-time 300 --output /tmp/ziglang.whl "$url" \
     && echo "$sha  /tmp/ziglang.whl" | sha256sum --check - \
     && unzip -q /tmp/ziglang.whl 'ziglang/*' -d /opt \
     && chmod +x /opt/ziglang/zig \
