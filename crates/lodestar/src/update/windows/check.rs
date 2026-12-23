@@ -592,6 +592,7 @@ pub fn rollback_offline(
              update the update helper installed, which isn't {running}"
         ),
     })?;
+    use crate::update::restore_scrub::{SETTINGS, no_interface};
     let mut summary = match &copy.snapshot {
         Some(name) => {
             let lost = match count_lost(db, &db.with_file_name(name)) {
@@ -601,14 +602,16 @@ pub fn rollback_offline(
             };
             format!(
                 "Roll back Lodestar {running} to {from}: your data goes back to the snapshot \
-                 {name}, taken before the update, and {lost} found since then are removed. The \
-                 service stops, and starts again on {from}.",
+                 {name}, taken before the update, and {lost} found since then are removed. \
+                 {SETTINGS}{} The service stops, and starts again on {from}.",
+                no_interface(&copy.from),
                 from = copy.from
             )
         }
         None => format!(
-            "Roll back Lodestar {running} to {from}: your data stays as it is. The service \
-             stops, and starts again on {from}.",
+            "Roll back Lodestar {running} to {from}: your data stays as it is.{} The \
+             service stops, and starts again on {from}.",
+            no_interface(&copy.from),
             from = copy.from
         ),
     };
@@ -818,6 +821,11 @@ struct Inner {
     /// A pause failed to save: automatic installs are held in this
     /// process until a pause or resume is saved (DUR-26, as on Unix).
     held: std::sync::atomic::AtomicBool,
+    /// The trust state until it's saved. The portable build installs
+    /// nothing before that, nor while the file is damaged (`damaged`, as
+    /// the last check read it); the MSI's helper keeps a state of its own.
+    unsaved: Arc<trust_file::Unsaved>,
+    damaged: std::sync::atomic::AtomicBool,
     /// The service's stop, once `spawn` has it: an automatic install
     /// looks at it during its downloads and before the helper starts.
     stop: Mutex<Option<watch::Receiver<bool>>>,
@@ -826,6 +834,22 @@ struct Inner {
     /// build's install), for the tests.
     #[cfg(test)]
     before_start: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+/// Saves the trust state `next`, or keeps it in memory and logs why.
+fn save_trust(
+    kept: &trust_file::Unsaved,
+    bin: &Bin,
+    loaded: &trust_file::Loaded,
+    next: &lodestar_update::TrustState,
+) {
+    if let Err(e) = kept.save(bin.dir(), loaded, next) {
+        log_event!(
+            UPDATE_STATE_UNSAVED,
+            file = trust_file::FILE,
+            error = lodestar_log::Error::io(&e)
+        );
+    }
 }
 
 impl Notifier {
@@ -906,6 +930,8 @@ impl Notifier {
                 lost: Mutex::new(None),
                 trust: Mutex::new(None),
                 held: std::sync::atomic::AtomicBool::new(false),
+                unsaved: Default::default(),
+                damaged: std::sync::atomic::AtomicBool::new(false),
                 stop: Mutex::new(None),
                 #[cfg(test)]
                 before_start: Mutex::new(None),
@@ -1508,9 +1534,13 @@ impl Notifier {
                 Err(_) => (false, false),
                 Ok(embedded) => {
                     let build = self.inner.ctx.build_channel.clone();
+                    let kept = self.inner.unsaved.clone();
                     blocking(move || {
                         let embedded = crate::update::floor_for_build(&build, embedded, channel);
-                        let loaded = trust_file::load(bin.dir(), &embedded, &[]);
+                        let loaded = kept.raise(trust_file::load(bin.dir(), &embedded, &[]));
+                        if kept.any() {
+                            save_trust(&kept, &bin, &loaded, loaded.state());
+                        }
                         (loaded.had_manifest(channel), loaded.damaged())
                     })
                     .await
@@ -1531,6 +1561,7 @@ impl Notifier {
                     f.notices.clear();
                 }
                 f.trust_damaged = damaged;
+                self.set_damaged(damaged);
                 return Err(CheckError::Status(404).code());
             }
             // Nothing published for this channel yet.
@@ -1538,23 +1569,26 @@ impl Notifier {
             f.envelope = None;
             f.notices.clear();
             f.trust_damaged = false;
+            self.set_damaged(false);
             return Ok(());
         };
         let embedded = (self.inner.keys)().map_err(lodestar_update::Error::code)?;
         let now = (self.inner.clock)().max(0) as u64;
         let envelope = body.clone();
         let build_channel = self.inner.ctx.build_channel.clone();
+        let kept = self.inner.unsaved.clone();
         let (checked, damaged) = blocking(move || {
             // No overlays on Windows: the floor is the embedded statements.
             let embedded = crate::update::floor_for_build(&build_channel, embedded, channel);
-            let loaded = trust_file::load(bin.dir(), &embedded, &[]);
+            let loaded = kept.raise(trust_file::load(bin.dir(), &embedded, &[]));
             let checked = lodestar_update::check(&body, channel, now, &embedded, loaded.state());
-            if let Ok(c) = &checked {
-                let _ = trust_file::save(bin.dir(), &loaded, c.next.clone());
-            }
+            // With no list accepted, the state itself is saved.
+            let next = checked.as_ref().map_or(loaded.state(), |c| &c.next);
+            save_trust(&kept, &bin, &loaded, next);
             (checked, loaded.damaged())
         })
         .await;
+        self.set_damaged(damaged);
         let mut f = lock(&self.inner.found);
         f.trust_damaged = damaged;
         match checked {
@@ -1573,6 +1607,11 @@ impl Notifier {
                 Err(e.code())
             }
         }
+    }
+
+    fn set_damaged(&self, damaged: bool) {
+        let flag = &self.inner.damaged;
+        flag.store(damaged, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Saves a check's times; kept in memory only when they can't be
@@ -1648,7 +1687,13 @@ impl Notifier {
                     return Some(Reason::Platform("bin_unavailable"));
                 };
                 return super::portable::cannot_install(&**sys, &ctx.data_dir, &bin)
-                    .map(Reason::Platform);
+                    .map(Reason::Platform)
+                    .or_else(|| {
+                        let flag = &self.inner.damaged;
+                        let damaged = flag.load(std::sync::atomic::Ordering::Relaxed);
+                        damaged.then_some(Reason::TrustDamaged)
+                    })
+                    .or_else(|| self.inner.unsaved.any().then_some(Reason::TrustNotSaved));
             }
         }
         if !ctx.checked_data {
@@ -1893,7 +1938,14 @@ impl Notifier {
             return Err(UpdatesError::InstallUnavailable("busy"));
         }
         let (n, w) = (self.clone(), v.clone());
-        let (pins, envelope, channel) = blocking(move || n.may_install(&w, confirm_manual)).await?;
+        let (pins, envelope, channel) = blocking(move || {
+            // Again now that no check runs: the last one may have changed it.
+            match n.cannot_install(Notifier::skipped(n.bin().as_ref()).is_some()) {
+                Some(reason) => Err(UpdatesError::InstallUnavailable(reason)),
+                None => n.may_install(&w, confirm_manual),
+            }
+        })
+        .await?;
         *lock(&self.inner.installing) = Some((v.clone(), InstallWhen::Now));
         let n = self.clone();
         tokio::spawn(async move {
@@ -4090,6 +4142,138 @@ mod tests {
         }
     }
 
+    /// A portable build's notifier, its app folder beside its data.
+    fn portable_env(mode: Mode) -> (Env, Arc<PortableSys>, PathBuf) {
+        let mut e = Env::new(mode, InstallKind::Portable);
+        let app = e.dir.path().join("app");
+        std::fs::create_dir_all(app.join("data")).unwrap();
+        std::fs::write(app.join("lodestar.exe"), b"old").unwrap();
+        let sys = Arc::new(PortableSys {
+            program: app.join("lodestar.exe"),
+            private: true.into(),
+            restarts: Default::default(),
+        });
+        e.installer = true;
+        e.portable = Some(sys.clone());
+        e.data = Some(app.join("data"));
+        e.n = None;
+        e.n = Some(e.open(InstallKind::Portable));
+        let bin = app.join("data").join("bin");
+        (e, sys, bin)
+    }
+
+    /// An unsaved trust state is kept until it's saved: each check until
+    /// then judges by it, one that finds no list too, and the portable
+    /// build installs nothing.
+    #[tokio::test]
+    async fn an_unsaved_trust_state_is_kept_until_its_saved() {
+        use lodestar_update::testing::statement;
+        for (start, no_list) in [
+            ("none", false),
+            ("none", true),
+            ("older", false),
+            ("older", true),
+            ("damaged", false),
+            ("damaged", true),
+        ] {
+            let damaged = start == "damaged";
+            let (e, _, bin) = portable_env(Mode::Notify);
+            let path = bin.join(trust_file::FILE);
+            let tmp = bin.join(".trust.json.tmp");
+            if start == "older" {
+                let mut older = lodestar_update::TrustState::default();
+                let mark = older.channels.entry(Channel::Stable).or_default();
+                mark.hwm_ts = NOW as u64 - 7_200;
+                std::fs::write(&path, older.to_bytes().unwrap()).unwrap();
+            }
+            if damaged {
+                std::fs::write(&path, b"{ damaged").unwrap();
+            } else {
+                std::fs::create_dir(&tmp).unwrap();
+            }
+            let blocked = json!(if damaged {
+                "trust_damaged"
+            } else {
+                "trust_not_saved"
+            });
+            let reason = || e.status()["capability"]["reason"].clone();
+            let error = || e.status()["status"]["error"].clone();
+            let role = lodestar_update::Role::Release;
+            let rot = statement(&e.trust.recovery, 1, role, &successor().public(), 1);
+            let mut m = manifest(Channel::Stable, NOW as u64 - 100, "0.0.1", b"x");
+            m["releases"] = json!([release_with("0.5.5", &["portable"])]);
+            m["statements"] = json!([rot]);
+            let list = successor().signed(&bytes(&m));
+            e.fake.serve(STABLE, 200, None, &envelope(&list, None));
+            e.recheck().await;
+            assert_eq!((error(), reason()), (Value::Null, blocked.clone()));
+            let last = if no_list {
+                e.fake.serve(STABLE, 404, None, b"");
+                "http_status"
+            } else {
+                let unknown = lodestar_update::testing::TestKey::new(9).signed(&bytes(&m));
+                e.fake.serve(STABLE, 200, None, &envelope(&unknown, None));
+                "unknown_key"
+            };
+            e.recheck().await;
+            assert_eq!((error(), reason()), (json!(last), blocked), "{start}");
+            assert!(e.n().inner.unsaved.any());
+            // It can be saved again.
+            if damaged {
+                std::fs::remove_file(&path).unwrap();
+            } else {
+                std::fs::remove_dir(&tmp).unwrap();
+            }
+            e.recheck().await;
+            assert_eq!((error(), reason()), (json!(last), Value::Null));
+            let saved = trust_file::load(&bin, &e.trust.embedded(vec![]), &[]);
+            assert_eq!(saved.state().seq, 1);
+            let mark = saved.state().marks(Channel::Stable).hwm_ts;
+            assert_eq!(mark, NOW as u64 - 100);
+        }
+    }
+
+    /// Install now asks again whether this installation can install once no
+    /// check runs.
+    #[tokio::test]
+    async fn install_now_asks_again_once_no_check_runs() {
+        /// A `bin` that's private for the first question only.
+        struct Once(Arc<PortableSys>, std::sync::atomic::AtomicBool);
+        impl super::super::portable::Sys for Once {
+            fn program(&self) -> PathBuf {
+                self.0.program()
+            }
+            fn version(&self) -> String {
+                self.0.version()
+            }
+            fn bin_private(&self, _: &Path) -> Result<(), String> {
+                let first = self.1.swap(false, std::sync::atomic::Ordering::SeqCst);
+                first.then_some(()).ok_or_else(|| "shared".into())
+            }
+            fn create_bin(&self, dir: &Path) -> std::io::Result<()> {
+                self.0.create_bin(dir)
+            }
+            fn restart(&self) -> std::io::Result<()> {
+                self.0.restart()
+            }
+        }
+        let (mut e, sys, _) = portable_env(Mode::Notify);
+        let once = Arc::new(Once(sys, true.into()));
+        e.portable = Some(once.clone());
+        e.n = None;
+        e.n = Some(e.open(InstallKind::Portable));
+        e.serve(Channel::Stable, vec![release_with("0.5.5", &["portable"])]);
+        e.recheck().await;
+        once.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        let n = e.n();
+        let refused = n.install_request("0.5.5".into(), InstallWhen::Now, false);
+        assert_eq!(
+            refused.await.unwrap_err(),
+            UpdatesError::InstallUnavailable("bin_not_private")
+        );
+        assert!(!once.1.load(std::sync::atomic::Ordering::SeqCst), "asked");
+    }
+
     /// The portable build: Install offered only with a private `bin`, the
     /// zip downloaded and handed to its own steps, which refuse a zip that
     /// isn't the release's; nothing restarts and the program stays.
@@ -4123,7 +4307,28 @@ mod tests {
         e.serve(Channel::Stable, vec![release_with("0.5.5", &["portable"])]);
         let url = "https://github.com/dvortsis/lodestar-v2/releases/download/v0.5.5/lodestar.zip";
         e.downloads.serve(url, 200, None, b"x");
-        let status = e.check().await;
+        // Not while the trust state is damaged, nor while it can't be
+        // saved (a folder in the temporary file's place).
+        let trust = app.join("data").join("bin").join(trust_file::FILE);
+        let tmp = trust.with_file_name(".trust.json.tmp");
+        std::fs::write(&trust, b"{ damaged").unwrap();
+        e.check().await;
+        for reason in ["trust_damaged", "trust_not_saved"] {
+            let status = e.status();
+            assert_eq!(status["capability"]["reason"], reason, "{status}");
+            let n = e.n();
+            let refused = n.install_request("0.5.5".into(), InstallWhen::Now, false);
+            let refused = refused.await.unwrap_err();
+            assert_eq!(refused, UpdatesError::InstallUnavailable(reason));
+            if trust.exists() {
+                std::fs::remove_file(&trust).unwrap();
+                std::fs::create_dir(&tmp).unwrap();
+                e.recheck().await;
+            }
+        }
+        std::fs::remove_dir(&tmp).unwrap();
+        e.recheck().await;
+        let status = e.status();
         assert_eq!(status["capability"]["reason"], Value::Null, "{status}");
         sys.private
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -5822,6 +6027,21 @@ mod tests {
         }
     }
 
+    /// A list counts only while its own key is in force: one the release key
+    /// signed, naming the installed file, no longer ends the notice once
+    /// that key is rotated out.
+    #[tokio::test]
+    async fn a_list_by_a_replaced_key_doesnt_end_the_notice() {
+        let e = Env::installing();
+        signed(&e, &[("0.5.3", &e.trust.release.public().id())]);
+        e.serve(Channel::Stable, vec![release_with("0.5.3", &["msi"])]);
+        assert_eq!(e.check().await["running"]["revoked_key"], false);
+        rotate(&e);
+        let s = e.status();
+        assert_eq!(s["running"]["revoked_key"], true, "{s}");
+        assert!(Env::notices(&s).contains(&REVOKED_KEY), "{s}");
+    }
+
     /// A check whose list carries the rotation shows the notice at once.
     #[tokio::test]
     async fn a_check_that_learns_of_the_rotation_shows_the_notice() {
@@ -6132,6 +6352,39 @@ mod tests {
         std::fs::write(&request, install.to_string()).unwrap();
         aged(super::super::helper::ROLLBACK_FRESH + 60);
         assert_eq!(waiting(data), Pending::Waiting, "an install's day");
+    }
+
+    /// The command line says what a Roll back does to the settings when it
+    /// restores the snapshot, and what the version it goes to lacks.
+    #[test]
+    fn the_command_line_roll_back_says_what_stays_as_it_is_now() {
+        use crate::update::restore_scrub::SETTINGS;
+        let warning = "can't limit crawling to a VPN interface";
+        for (from, to, snapshot) in [
+            ("0.5.2", "0.5.3", Some(SNAP)),
+            ("0.5.2", "0.5.3", None),
+            ("0.6.0", "0.6.1", Some(SNAP)),
+        ] {
+            let e = Env::installing();
+            stores(&e);
+            plan(&e, from, to, snapshot);
+            let mut said = String::new();
+            let got = rollback_offline(
+                e.dir.path(),
+                &e.dir.path().join("lodestar.db"),
+                &to.parse().unwrap(),
+                Channel::Stable,
+                None,
+                |s| {
+                    said = s.to_string();
+                    Ok(false)
+                },
+                || Ok(()),
+            );
+            assert_eq!(got, Ok(None));
+            assert_eq!(said.contains(SETTINGS), snapshot.is_some(), "{said}");
+            assert_eq!(said.contains(warning), from == "0.5.2", "{said}");
+        }
     }
 
     /// Review P2: the confirmation waits on the administrator, so the

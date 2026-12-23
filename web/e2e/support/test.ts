@@ -87,6 +87,26 @@ export const test = base.extend<
 				skewed: 0,
 				workers: []
 			});
+			// No blocklist is connected, so the Overview has no row for one that waits for a decision
+			// (X-list-held-notice).
+			mock.on('getFilterSubscriptions', {
+				catalog: [],
+				connected: [],
+				strictness: {
+					categories: [],
+					estimate: false,
+					floor_hashes: 0,
+					hashes: 0,
+					ipv4_public_share: 0,
+					ipv4_share: 0,
+					ipv6_ranges: 0,
+					ipv6_share: 0,
+					level: 'none',
+					lists: [],
+					text: '',
+					unknown: []
+				}
+			});
 			// The documented `/system` example has a change waiting for a restart, which the status pill
 			// shows as "Restart needed" (§10.10.6). Nothing is pending by default; the restart specs
 			// override this.

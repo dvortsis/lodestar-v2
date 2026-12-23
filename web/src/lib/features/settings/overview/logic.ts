@@ -8,6 +8,7 @@ import type { FieldKey, FieldSpec, SectionValues, SettingSource } from '../form/
 type System = components['schemas']['SystemInfo'];
 type NetworkCheck = components['schemas']['NetworkCheck'];
 type WorkerList = components['schemas']['WorkerList'];
+type Lists = components['schemas']['Subscriptions'];
 export type StartFailure = components['schemas']['ClusterStartFailure'];
 
 export interface ChangedRow {
@@ -65,6 +66,7 @@ export type AttentionKind =
 	| 'workers_start_failing'
 	| 'workers_offline'
 	| 'workers_skewed'
+	| 'list_held'
 	| 'rebuilding';
 
 export interface Attention {
@@ -88,7 +90,8 @@ export function needsAttention(
 	system: System,
 	network?: NetworkCheck,
 	screenOf: (section: string) => string | undefined = () => undefined,
-	workers?: WorkerList
+	workers?: WorkerList,
+	lists?: Pick<Lists, 'connected'>
 ): Attention[] {
 	const out: Attention[] = [];
 	const rebuild = system.data_formats.rebuild;
@@ -151,6 +154,17 @@ export function needsAttention(
 			screen: 'logging',
 			href: '/logs',
 			count: errors
+		});
+	// A new version of a blocklist the checks held back (§20.13): nothing has stopped, so it comes
+	// after what has. One row for all of them; it names the list when there's one.
+	const held = lists?.connected.filter((l) => l.held) ?? [];
+	if (held.length > 0)
+		out.push({
+			kind: 'list_held',
+			severity: 'warning',
+			screen: 'blocklists',
+			count: held.length,
+			...(held.length === 1 ? { detail: held[0]!.subscription.name } : {})
 		});
 	if (
 		rebuild &&
