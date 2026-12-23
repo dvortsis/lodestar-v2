@@ -38,9 +38,10 @@
 //! - **The allocator is the system's,** as in WK-G's benches; `serve` uses
 //!   mimalloc.
 //!
-//! `--gate` exits 1 when a budget is missed or couldn't be judged. It means
-//! something only on a known machine: CI runs `--smoke`
-//! (`tests/ingest_bench.rs`), which judges the record size and no time.
+//! `--gate` exits 1 unless the report's verdict is `pass`: a budget was
+//! missed (`fail`) or couldn't be judged (`incomplete`). It means something
+//! only on a known machine: CI runs `--smoke` (`tests/ingest_bench.rs`),
+//! which judges the record size and no time.
 //!
 //! **Credentials** are made for each phase and never printed: the secret
 //! store's key and the key results are sealed with are random, and the CA
@@ -793,8 +794,8 @@ fn rows(paced: &Phase, max: &Phase, timed: bool) -> Vec<Row> {
         None => Row::without(id, INGEST, "ms/torrent", budget(1e3 / RATE), too_short()),
     };
     let record = Some(RECORD_BYTES);
-    let why = "a stand-in's memory says nothing: crates/lodestar/tests/worker_rss.rs measures it";
-    let rss = Status::Unmeasured(why.into());
+    // Not this bench's, so it doesn't count towards the verdict.
+    let rss = Status::Off("measured by crates/lodestar/tests/worker_rss.rs".into());
     rows.extend([
         each,
         Row::measured("wire.record.median", WORKER, max.record_median, "B", record),
@@ -810,14 +811,10 @@ fn rows(paced: &Phase, max: &Phase, timed: bool) -> Vec<Row> {
     rows
 }
 
-/// Rows that keep `--gate` from passing: missed, or not judged though this
-/// bench should have.
+/// Rows that keep the verdict from `pass`, and so the gate: missed, or not
+/// judged though this bench should have.
 fn blocking(rows: &[Row]) -> Vec<&Row> {
-    let blocks = |r: &&Row| match r.status {
-        Status::Fail => true,
-        Status::Unmeasured(_) => r.id != "worker.rss",
-        _ => false,
-    };
+    let blocks = |r: &&Row| matches!(r.status, Status::Fail | Status::Unmeasured(_));
     rows.iter().filter(blocks).collect()
 }
 
@@ -915,6 +912,7 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lodestar_bench::dataset::verdict;
 
     fn phase(rate: Option<f64>, grant_ms: f64) -> Phase {
         Phase {
@@ -935,6 +933,7 @@ mod tests {
     fn the_gate_blocks_what_it_should() {
         let blocked = |paced: Phase, max: Phase| -> Vec<String> {
             let rows = rows(&paced, &max, true);
+            assert_eq!(verdict(&rows) == "pass", blocking(&rows).is_empty());
             blocking(&rows).iter().map(|r| r.id.clone()).collect()
         };
         let paced = |ms| phase(Some(1_000.0), ms);

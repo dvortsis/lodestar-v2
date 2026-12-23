@@ -117,7 +117,7 @@ trigram field, the file index or the caches down, so those rows are
 | `rows` | Each `{id, budget_row, value, unit, budget, status, reason}`. |
 
 A row passes when `value <= budget`. `status` is one of `pass`, `fail`,
-`reported` (no budget in §3), `off` (not offered in this mode),
+`reported` (no budget in §3), `off` (not offered in this mode, or measured by another tool),
 `unavailable` (the build can't do it yet) or `unmeasured` (the value can't
 be trusted);
 the last three carry a `reason`. With `--gate`, a `--dataset` run exits 1

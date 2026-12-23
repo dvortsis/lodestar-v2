@@ -29,7 +29,9 @@ fn the_smoke_lands_everything_and_judges_no_time() {
         with.map(|r| r["id"].as_str().unwrap()).collect()
     };
     assert_eq!(status("pass"), ["wire.record.median"], "{said}");
-    assert_eq!(status("unmeasured"), ["worker.rss"], "{said}");
+    assert_eq!(status("unmeasured"), [""; 0], "{said}");
+    assert!(status("off").contains(&"worker.rss"), "{said}");
+    assert_eq!(report["verdict"], "pass", "{said}");
     assert_eq!(status("fail"), [""; 0], "{said}");
     let shares = rows.iter().filter(|r| {
         let id = r["id"].as_str().unwrap();
