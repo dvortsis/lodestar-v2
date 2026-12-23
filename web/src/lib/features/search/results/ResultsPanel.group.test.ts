@@ -131,7 +131,8 @@ describe('ResultsPanel, grouped', () => {
 	it('opens a group in place from "+N other versions", and closes it again', async () => {
 		render(ResultsPanel, { focusBar: () => {} });
 		const others = await screen.findByTestId(`result-${best.hash}-others`, {}, WAIT);
-		expect(others.textContent?.trim()).toBe('+2 other versions');
+		// The short text is for a narrow Compact row's eyes only; the words are the name.
+		expect(others).toBe(screen.getByRole('button', { name: '+2 other versions' }));
 		// Only grouped rows carry it.
 		expect(screen.queryByTestId(`result-${hit(2).hash}-others`)).toBeNull();
 		await fireEvent.click(others);

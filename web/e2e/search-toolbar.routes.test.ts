@@ -150,26 +150,36 @@ test('Create alert saves the shown query and sort, and stays on the page', async
 	await expect(page).toHaveURL(/\/search\?q=lantern&sort=-size/);
 });
 
-test('Load more asks for the next page once, then the end line takes focus', async ({
+test('Load more asks for the next page once, then its first row takes focus', async ({
 	page,
 	go,
 	mock,
 	kbd
 }) => {
 	await page.setViewportSize({ width: 1366, height: 900 });
-	server(mock, (sent) =>
-		(sent as { cursor?: string | null }).cursor === 'p2'
-			? body(hits(10, 50))
-			: body(hits(50), { next_cursor: 'p2', total: 60 })
-	);
+	server(mock, () => body(hits(50), { next_cursor: 'p2', total: 60 }));
+	// The next page waits for the test. Reaching the button brings the page's end into view, which
+	// asks for it already; pressing the button meanwhile asks no second time.
+	let answer = () => {};
+	const held = new Promise<void>((resolve) => (answer = resolve));
+	mock.on('searchPost', async (request) => {
+		if ((request.postDataJSON() as { cursor?: string | null }).cursor !== 'p2')
+			return body(hits(50), { next_cursor: 'p2', total: 60 });
+		await held;
+		return body(hits(10, 50));
+	});
 	await go('/search?q=lantern');
 	await expect(row(page, 1)).toBeVisible();
 	const more = page.getByRole('button', { name: 'Load more torrents' });
 	await kbd.tabTo(more);
 	await kbd.press('Enter');
-	const end = page.getByTestId('results-end');
-	await expect(end).toBeFocused();
+	await expect(more).toBeFocused(); // it keeps focus while the page loads
+	answer();
+	// The page's first row, so none of its rows is passed over; the end line comes after them.
+	await expect(rowOf(page, 51)).toBeFocused();
+	await expect(rowOf(page, 51)).toBeInViewport({ ratio: 1 });
 	await expect(more).toHaveCount(0);
+	await expect(page.getByTestId('results-end')).toBeAttached();
 	expect(resultsCalls(mock).filter((c) => c.cursor === 'p2')).toHaveLength(1);
 });
 

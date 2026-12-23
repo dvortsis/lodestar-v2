@@ -492,6 +492,7 @@ placement:
   - X-flake-spool-replay
   - X-flake-dht-restored-sample
   - X-flake-web-waits
+  - X-va-results-list
   - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-plugin-panic-status
@@ -1224,6 +1225,7 @@ placement:
   - X-sec-S6-17
   - X-sec-S6-18
   - X-sec-S6-18b
+  - X-sec-SD-06
   - X-sec-S8-25
   - X-floor-renew-metrics-nits
   - X-import-progress-visible

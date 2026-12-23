@@ -208,6 +208,12 @@ fn refusal_message(code: &str) -> &'static str {
         "busy" => "Another change to this companion is under way. Try again when it's done.",
         "already_current" => "That version is already installed.",
         "not_installed" => "Lodestar didn't install it.",
+        "login_yours" => {
+            "You made this login in the companion itself, so change its password there."
+        }
+        "login_not_set" => {
+            "The companion didn't confirm the new password. Make sure it's running, then make a new one again."
+        }
         "credential_present" => "A key or password you added is stored for it. Remove that first.",
         "unsandboxed_unconfirmed" => {
             "This program would run without a sandbox, so it could read Lodestar's data. Confirm that you accept this, then try again."
@@ -756,7 +762,7 @@ pub(crate) async fn reveal_credential(
         (status = 202, body = CompanionAccepted),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`, `no_credential`.", body = ErrorEnvelope),
-        (status = 409, description = "`not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first).", body = ErrorEnvelope),
+        (status = 409, description = "`not_installed`, `not_wired`, `busy`, `login_yours` (the web login is one you made in the companion: change it there), `login_not_set` (the companion didn't confirm the new password), `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first).", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),
     )
