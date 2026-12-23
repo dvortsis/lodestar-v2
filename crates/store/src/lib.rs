@@ -219,6 +219,10 @@ pub enum Error {
     /// sent again after the job resumes. Unlike a sequence gap, it isn't
     /// a fault.
     ImportNotRunning,
+    /// Your corrections or classification rules changed since a batch that
+    /// holds a stored torrent read them ([`WriteBatch::holds_gen`]):
+    /// that write wrote nothing, and the caller judges it again.
+    CorrectionsMoved,
     /// A usenet item met a promote or verify path: nothing verifies one
     /// (UN-0, `unverified::Network::Usenet`).
     NeverVerified,
@@ -269,6 +273,7 @@ impl fmt::Display for Error {
             Error::NotFound(what) => write!(f, "not found: {what}"),
             Error::Full(what) => write!(f, "over a limit: {what}"),
             Error::ImportNotRunning => write!(f, "the import job isn't taking batches"),
+            Error::CorrectionsMoved => write!(f, "a correction changed since it was read"),
             Error::NeverVerified => write!(f, "a usenet item is never verified"),
             Error::WalUnavailable => write!(
                 f,
@@ -730,6 +735,11 @@ pub struct WriteBatch<'a> {
     /// made under (§20.9). If it has changed since, the torrents are
     /// written but marked for enriching again ([`Written::stale_class`]).
     pub class_gen: Option<i64>,
+    /// The classification generation your corrections were read at, when
+    /// `filtered` holds a torrent already stored: if it has changed since,
+    /// nothing is written ([`Error::CorrectionsMoved`]) and the caller
+    /// reads them again. `None` skips the check.
+    pub holds_gen: Option<i64>,
     /// The lists epoch ([`list_pending::LISTS_EPOCH_KEY`]) of the engine
     /// that judged the batch's torrents, read before it judged them; `None`
     /// counts as an engine that saw no list change. When the store's lists
@@ -1056,6 +1066,11 @@ impl Store {
             workers::check_attributed(pt, batch.prepared_by.get(i).copied().unwrap_or(0))?;
         }
         let tx = begin_write(conn)?;
+        if let Some(g) = batch.holds_gen
+            && rules::class_gen(&tx)? != g
+        {
+            return Err(Error::CorrectionsMoved);
+        }
         let max_before = blob_check::max_id(&tx)?;
         // What the floor-marked lists hold now, for `is_held`: a list
         // version applied after this batch was judged keeps it out.
