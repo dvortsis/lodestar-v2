@@ -162,14 +162,19 @@
 		focusActive(): void;
 	}>();
 	let listBox = $state<HTMLElement>();
-	// "Load more" goes with the last page, or when a page fails: focus goes on to the first new row,
-	// or to Retry.
-	let more = $state<HTMLElement>();
-	let retryMore = $state<HTMLElement>();
+	// Under the rows: "Load more", or a failed page's Retry. Focus on one goes to the other when they
+	// change places, and to the first new row after the last page.
+	let foot = $state<HTMLElement>();
 	let rowsBefore = 0;
 	$effect.pre(() => {
-		if (d.hasMore || document.activeElement !== more) return;
-		void tick().then(() => (d.moreFailed ? retryMore?.focus() : list?.moveTo(rowsBefore)));
+		void [d.hasMore, d.moreFailed];
+		if (!foot?.contains(document.activeElement)) return;
+		void tick().then(() => {
+			const next = foot?.querySelector('button');
+			if (!next) return list?.moveTo(rowsBefore);
+			next.focus();
+			foot?.scrollIntoView?.({ block: 'nearest' }); // the message too, not only its button
+		});
 	});
 	function step(delta: number) {
 		if (!list) return;
@@ -322,22 +327,6 @@
 								<Banner kind="info">{m.discover_error_restart()}</Banner>
 							</div>
 						{/if}
-						{#if d.moreFailed}
-							<div class="dsc-notice-box">
-								<Banner kind="error">
-									{m.discover_error_more()}
-									{#snippet action()}
-										<button
-											type="button"
-											class="btn btn-sm btn-outline border-field-border {FOCUS_RING} {TARGET_MIN}"
-											bind:this={retryMore}
-											onclick={() => d.retryMore()}>{m.discover_retry()}</button
-										>
-									{/snippet}
-								</Banner>
-							</div>
-						{/if}
-
 						{#if showSkeleton}
 							<div class="dsc-skeletons" data-testid="discover-skeleton">
 								{#each skeletonRows as i (i)}
@@ -411,19 +400,31 @@
 									{/snippet}
 								</VirtualList>
 							</div>
-							{#if !wide && d.hasMore}
-								<div class="dsc-more">
+							<div bind:this={foot} class="dsc-foot">
+								{#if d.moreFailed}
+									<Banner kind="error">
+										{m.discover_error_more()}
+										{#snippet action()}
+											<button
+												type="button"
+												class="btn btn-sm btn-outline border-field-border {FOCUS_RING} {TARGET_MIN}"
+												onclick={() => ((rowsBefore = d.hits.length), d.retryMore())}
+												>{m.discover_retry()}</button
+											>
+										{/snippet}
+									</Banner>
+								{:else if !wide && d.hasMore}
 									<button
+										type="button"
 										class={linkButton}
 										aria-disabled={d.loadingMore}
-										bind:this={more}
 										onclick={() => ((rowsBefore = d.hits.length), d.more())}
 										>{d.loadingMore
 											? m.discover_loading_more()
 											: m.search_results_load_more()}</button
 									>
-								</div>
-							{/if}
+								{/if}
+							</div>
 						{/if}
 					</section>
 
@@ -599,7 +600,7 @@
 	.dsc-notice-box {
 		padding: 0 calc(var(--spacing) * 4) calc(var(--spacing) * 3);
 	}
-	.dsc-more {
+	.dsc-foot:not(:empty) {
 		display: flex;
 		justify-content: center;
 		padding: calc(var(--spacing) * 3);

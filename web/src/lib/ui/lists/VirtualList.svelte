@@ -135,7 +135,8 @@
 		overscan: 6,
 		...untrack(() => pageScroll?.options)
 	});
-	function reveal(i: number) {
+	/** Scrolls row `i` into view; the active row stays the one it is. */
+	export function reveal(i: number) {
 		if (pageScroll) pageScroll.reveal($virt, i);
 		else $virt.scrollToIndex(i, { align: 'auto' });
 	}

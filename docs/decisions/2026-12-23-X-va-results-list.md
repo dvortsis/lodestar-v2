@@ -7,7 +7,7 @@ The visual audit of 2026-12-22 found that 50 results looked like 11, and that so
 - **Why not a list that fills the rest of the window:** on a touch phone the rows would get about 420 px of 800 in Search and 344 px in an alert, less in a real browser or at 200% zoom.
 - **Rows stay virtualised,** against the window. `VirtualList` takes an optional `pageScroll` (`ui/lists/page-scroll.svelte.ts`). A list that passes none, as Logs and the file tree do, scrolls itself as before.
 - **The reader's place is kept by the list itself,** not by the browser's scroll anchoring, which the list turns off while it's on the page. Rows that arrive above, a banner that comes or goes, and a toolbar that wraps move the page by as much. As far as we know Safari has no scroll anchoring; `results-scroll.routes.test.ts` runs these cases with it on and off.
-- **Back and closing the drawer** return to the same row at the same place. After `j`/`k` in the drawer, the row it ended on is brought into view. Cards draws its tiles anew when the drawer changes its columns, so it finds its tile again and keeps it in view.
+- **Back and closing the drawer** return to the same row at the same place. After `j`/`k` in the drawer, the row it ended on is brought into view. Cards draws its tiles anew when the drawer changes its columns, so it finds its tile again and keeps it in view. When the window's width changes the columns, it keeps the tile that has focus or shows whole, else the first tile on screen.
 
 ## What stays on screen (§10.4, §10.15)
 | Window | Pinned |
@@ -17,13 +17,15 @@ The visual audit of 2026-12-22 found that 50 results looked like 11, and that so
 | From 1024 px wide | The query bar, the toolbar with the count, the filter rail and the drawer |
 | 640 px or wider, under 640 px tall | Nothing, so the rows keep the room (200% zoom on a laptop) |
 
-- §10 settles only the phone. On wider windows, what stayed in view while the old box scrolled still does.
+- §10 settles only the phone. On wider windows, what stayed in view while the old box scrolled still does. `search-query.routes.test.ts` held that the query bar scrolls away from 640 px up; it now holds that it stays, and scrolls away in a short window.
 - **The rail and the drawer scroll inside themselves,** beside the page and at most a window tall. The wheel moves on to the page at the rail's end.
 - A row brought into view (arrows, Page keys, Home, End, Tab, Skip to results) stops clear of what is pinned, by the least scrolling. The list works this out itself: the virtualiser takes the page's end for the list's, which on Discover is far below the last row.
 - `pinBars` (`results/commands.ts`) measures the bars and sets them on the page's frame, not on the root element: applying a theme clears the root's own custom properties.
 
 ## Discover in one column
-Below 1024 px, Rising and Recently resolved come under Newest. Rows that kept arriving would keep them out of reach, so there a **Load more** button asks for the next page. When it goes, focus moves to the first new row, or to Retry if the page failed. From 1024 px the next page still loads by itself.
+Below 1024 px, Rising and Recently resolved come under Newest. Rows that kept arriving would keep them out of reach, so there a **Load more** button asks for the next page. When it goes, focus moves to the first new row, or to Retry if the page failed.
+
+A failed page's message and Retry are now under the rows, at every width, as on Search. `2026-10-23-S-discover.md` put them above the list, which was in view while the list was a box; now a reader at the end of the page would never see them. From 1024 px the next page still loads by itself.
 
 ## No row is cut (VA-002, VA-003, VA-016)
 - **The cause of VA-002:** a global rule makes every button 44 px tall under touch, inside a facts line that is 18 px tall. It hit the versions control and, at every width, the badges that filter.
@@ -52,17 +54,17 @@ Measured with `size:ci`, `main` at `0a0dd284`.
 
 | Budget | `main` | This change | |
 |---|---|---|---|
-| Search results (lazy) | 45,819 B | 47,790 B | +1,971 B |
-| Discover route | 35,366 B | 36,572 B | +1,206 B |
-| Alert route | 36,050 B | 36,995 B | +945 B |
+| Search results (lazy) | 45,819 B | 47,796 B | +1,977 B |
+| Discover route | 35,366 B | 36,546 B | +1,180 B |
+| Alert route | 36,050 B | 37,000 B | +950 B |
 | Search results key commands | 3,215 B | 3,545 B | +330 B |
-| Detail sections | 51,117 B | 51,349 B | +232 B |
+| Detail sections | 51,117 B | 51,355 B | +238 B |
 | Search table mode | 6,726 B | 6,801 B | +75 B |
 | Detail drawer | 28,476 B | 28,546 B | +70 B |
-| Logs route (within its limit) | 31,898 B | 32,140 B | +242 B |
+| Logs route (within its limit) | 31,898 B | 32,146 B | +248 B |
 | **Search's total first load** | **81,867 B** | **81,871 B** | **+4 B** |
 
-- **What it buys:** about 945 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
+- **What it buys:** about 950 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
 - **The first load's 4 B** come from the route table and chunk names.
 - One trimming round took about 0.3 kB off Search and 0.6 kB off Discover. Measuring the pinned bars moved to the key commands' chunk, which loads after the rows.
 

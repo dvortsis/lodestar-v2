@@ -27,7 +27,10 @@
 	let host = $state<HTMLElement>();
 	let cols = $state(1);
 	let at = $state(0);
-	let vl = $state<{ moveTo: (i: number, focus?: boolean) => void }>();
+	let vl = $state<{
+		moveTo: (i: number, focus?: boolean) => void;
+		reveal: (i: number) => void;
+	}>();
 	const rows = $derived(chunk(results.hits, cols));
 	// Four comfortable rows tall: the title (two lines), the raw name (when it differs), the badges,
 	// the facts (they wrap on a narrow tile) and the actions, which are 44 px under a coarse pointer.
@@ -53,7 +56,8 @@
 	});
 	$effect(() => {
 		const el = host?.closest<HTMLElement>('.rp-list');
-		return el ? observeColumns(el, (n) => (cols = n)) : undefined;
+		// The first count is the layout, not a change of it.
+		return el ? observeColumns(el, (n) => ((was ??= n), (cols = n))) : undefined;
 	});
 	// The list row follows the active hit (and the other way, for a row focused by the list itself).
 	$effect(() => {
@@ -79,14 +83,24 @@
 			?.querySelector<HTMLElement>(`[data-hash="${CSS.escape(hash ?? '')}"]`)
 			?.focus({ preventScroll: true });
 	}
-	// The drawer opening or closing changes the columns, and every row with them: the active tile
-	// stays in view, and keeps the focus it had.
-	let was = untrack(() => cols);
+	// The drawer, or the window's width, changes the columns and every row with them. What stays in
+	// view is the active tile if it has focus or shows whole; else the first tile on screen, once the
+	// reader is down in the rows.
+	let was: number | undefined;
 	$effect.pre(() => {
-		if (cols === was) return;
-		was = cols;
-		const focused = !!host?.contains(document.activeElement);
-		void tick().then(() => go(active, focused));
+		const now = cols;
+		if (was === undefined || now === was || !host) return;
+		was = now;
+		const focused = host.contains(document.activeElement);
+		const tiles = [...host.querySelectorAll<HTMLElement>('[data-hash]')];
+		const at = (el?: Element) => el?.getBoundingClientRect() ?? new DOMRect();
+		const own = at(tiles.find((t) => t.dataset.hash === results.hits[active]?.hash));
+		if (focused || (own.height && own.top >= 0 && own.bottom <= innerHeight))
+			return void tick().then(() => go(active, focused));
+		if (at(host).top >= 0) return;
+		const first = tiles.find((t) => at(t).top >= 0)?.dataset.hash;
+		const i = results.hits.findIndex((h) => h.hash === first);
+		if (i >= 0) void tick().then(() => vl?.reveal(Math.floor(i / now)));
 	});
 	export const move = (delta: number) => go(active + delta, true);
 	export const moveTo = (i: number) => go(i, true);

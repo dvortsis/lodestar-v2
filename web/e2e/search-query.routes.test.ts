@@ -264,7 +264,10 @@ test('the Syntax popover tries an example', async ({ page, go }) => {
 	await expect(editor(page)).toBeFocused();
 });
 
-test('below large the bar stays at the top while the page scrolls', async ({ page, go }) => {
+test('the bar stays at the top while the page scrolls, but for a short window from large up', async ({
+	page,
+	go
+}) => {
 	await page.setViewportSize({ width: 390, height: 700 });
 	await go('/search?q=res%3A1080p');
 	await expect(editor(page)).toHaveText('res:1080p');
@@ -278,9 +281,13 @@ test('below large the bar stays at the top while the page scrolls', async ({ pag
 		.poll(async () => (await page.getByRole('search').boundingBox())!.y)
 		.toBeLessThanOrEqual(1);
 	expect(await page.evaluate(() => scrollY)).toBeGreaterThan(400);
-	// From large up it scrolls away with the page.
+	// From large up too, now that the page scrolls the rows (X-va-results-list) ...
+	const top = async () => (await page.getByRole('search').boundingBox())!.y;
 	await page.setViewportSize({ width: 1024, height: 700 });
-	await expect.poll(async () => (await page.getByRole('search').boundingBox())!.y).toBeLessThan(0);
+	await expect.poll(async () => Math.abs(await top())).toBeLessThanOrEqual(1);
+	// ... but not in a short window, where it would leave the rows no room: there it scrolls away.
+	await page.setViewportSize({ width: 1024, height: 600 });
+	await expect.poll(top).toBeLessThan(0);
 });
 
 test('the bare page does not shift, and fetches nothing for the query', async ({

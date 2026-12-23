@@ -170,10 +170,12 @@ test.describe('paging', () => {
 		const more = page.getByRole('button', { name: 'Load more torrents' });
 		await more.focus();
 		await page.keyboard.press('Enter');
-		await expect(page.getByRole('button', { name: 'Try again' })).toBeFocused();
+		const again = page.getByRole('button', { name: 'Try again' });
+		await expect(again).toBeFocused();
+		await expect(again).toBeInViewport({ ratio: 1 });
+		await expect(page.getByText("Couldn't load more torrents")).toBeInViewport({ ratio: 1 });
+		// Retry takes its place under the rows, so focus never leaves it: here it loads the last page.
 		failing = false;
-		await page.reload();
-		await more.focus();
 		await page.keyboard.press('Enter');
 		await expect(page.locator('main [data-index="50"]')).toBeFocused();
 		await expect(page.locator('main [data-index="50"]')).toBeInViewport({ ratio: 1 });
@@ -220,7 +222,8 @@ test.describe('paging', () => {
 		const list = page.getByRole('listbox', { name: 'Newest torrents' });
 		await expect(list.getByRole('option').first()).toBeVisible();
 		await toEnd(page);
-		await expect(page.getByText("Couldn't load more torrents")).toBeVisible();
+		// Under the rows, where the reader is (1280 px wide: the page's end asked for the page).
+		await expect(page.getByText("Couldn't load more torrents")).toBeInViewport({ ratio: 1 });
 		await expect(list.getByRole('option').first()).toBeVisible(); // stale rows stay
 		// hasMore is cleared: the sentinel that would re-ask is gone, so there is no retry loop.
 		await expect(list.locator('[role="presentation"][aria-hidden="true"]')).toHaveCount(0);

@@ -474,3 +474,71 @@ for (const width of [1024, 1366, 1920]) {
 		});
 	}
 }
+
+test.describe('Cards: the columns change', () => {
+	const cards = async (page: Page, mock: OpenApiMock, width: number, height: number) => {
+		await page.setViewportSize({ width, height });
+		server(mock, () => body(hits(50)));
+		await page.goto('/search?q=lantern&density=cards');
+		await ready(page);
+		await expect(page.locator('main .cd-tile').first()).toBeVisible();
+	};
+	const columns = (page: Page) =>
+		page
+			.locator('main .cd-row')
+			.first()
+			.evaluate((r) => getComputedStyle(r).gridTemplateColumns.split(' ').length);
+	/** The first tile whose top is on screen. */
+	const first = (page: Page) =>
+		page
+			.locator('main .cd-tile')
+			.evaluateAll((els) =>
+				els.find((e) => e.getBoundingClientRect().top >= 0)!.getAttribute('data-hash')!
+			);
+
+	test('a reader far from the active tile keeps the tiles on screen', async ({ page, mock }) => {
+		await cards(page, mock, 1366, 900);
+		const before = await columns(page);
+		await page.evaluate(() => scrollTo(0, 1800));
+		await expect.poll(() => page.evaluate(() => scrollY)).toBe(1800);
+		await expect(page.locator('main .cd-tile').last()).toBeInViewport();
+		const tile = page.locator(`main .cd-tile[data-hash="${await first(page)}"]`);
+		await page.setViewportSize({ width: 1100, height: 900 });
+		await expect.poll(() => columns(page)).toBeLessThan(before);
+		await expect(tile).toBeInViewport({ ratio: 1 });
+	});
+
+	for (const [width, height] of [
+		[844, 390],
+		[683, 384]
+	] as const) {
+		test(`a first load at ${width} × ${height} starts at the page's top`, async ({
+			page,
+			mock
+		}) => {
+			await cards(page, mock, width, height);
+			await expect.poll(() => columns(page)).toBeGreaterThan(1);
+			expect(await page.evaluate(() => scrollY)).toBe(0);
+		});
+	}
+
+	test('coming from the List at the page’s top stays there', async ({ page, go, mock }) => {
+		await page.setViewportSize({ width: 1366, height: 900 });
+		server(mock, () => body(hits(50)));
+		await go('/search?q=lantern');
+		await ready(page);
+		await bring(page, 26);
+		await rowAt(page, 26)
+			.locator('.rr-title')
+			.click({ position: { x: 5, y: 5 } });
+		await expect(drawer(page)).toBeVisible();
+		await page.goBack();
+		await expect(drawer(page)).toHaveCount(0);
+		await focusedInView(page, 26);
+		await page.evaluate(() => scrollTo(0, 0));
+		await page.locator('.tb select').last().selectOption('cards');
+		await expect(page.locator('main .cd-tile').first()).toBeVisible();
+		await expect.poll(() => columns(page)).toBeGreaterThan(1);
+		expect(await page.evaluate(() => scrollY)).toBe(0);
+	});
+});
