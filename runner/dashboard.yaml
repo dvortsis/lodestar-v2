@@ -694,6 +694,7 @@ placement:
   - X-rollback-guide
   - X-requeue-size-v10
   - X-release-publish-needs
+  - X-release-download-retry
   - X-range-docset-overflow
   - X-bench-vocab-baseline
   - X-filter-budget-rederive
