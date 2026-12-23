@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-22T23:26:36Z",
+  "updated_at": "2026-12-23T00:40:10Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-22T21:39:37Z",
+  "last_heartbeat": "2026-12-23T00:40:10Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11933,14 +11933,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-22T23:26:36Z",
+    "updated": "2026-12-23T00:40:10Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-filter06-07-09-fix",
+        "slice": "X-filter12-fix-c",
         "role": "build",
         "agent": "claude",
-        "doing": "Private content-filter fixes: one being tested on GitHub, one in review, the last being built",
+        "doing": "Private content-filter fixes: one in its last tests, the next one built",
         "since": "2026-12-22T09:40:21Z",
         "status": "active",
         "owner": "runner",
@@ -11973,7 +11973,7 @@
         "slice": "X-sec-SD-02",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for release 0.6.1",
+        "doing": "A private fix for release 0.6.1, being tested",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11984,7 +11984,7 @@
         "slice": "X-sec-SD-09",
         "role": "build",
         "agent": "claude",
-        "doing": "Small private fixes for release 0.6.1",
+        "doing": "Four small private fixes for release 0.6.1, in their last tests",
         "since": "2026-12-22T22:53:27Z",
         "status": "active",
         "owner": "runner",
@@ -12006,7 +12006,7 @@
         "slice": "X-va-results-list",
         "role": "build",
         "agent": "claude",
-        "doing": "Search shows every result, and no row is cut off",
+        "doing": "Search shows every result, and no row is cut off: last measurements",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-22T23:06:19Z"
@@ -12016,7 +12016,7 @@
         "slice": "X-va-legal-summary",
         "role": "build",
         "agent": "claude",
-        "doing": "A short summary for the Legal Notice step",
+        "doing": "The Legal Notice summary: wording approved by the owner; waits for a fix it builds on",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-22T23:06:19Z"
@@ -12154,8 +12154,8 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-22T21:39:37Z",
-  "updated": "2026-12-22T23:26:36Z",
+  "heartbeat": "2026-12-23T00:40:10Z",
+  "updated": "2026-12-23T00:40:10Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
     "partial": true,
