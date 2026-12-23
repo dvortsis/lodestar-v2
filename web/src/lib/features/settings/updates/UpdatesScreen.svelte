@@ -313,6 +313,12 @@
 			if (store.signal.aborted) return;
 			for (;;) {
 				const lost = status?.rollback.lost_torrents;
+				// The container image's own version does the restore, an update installed over it or not;
+				// from 0.6.1 on it keeps the settings the dialog names. Null: it's the running version.
+				const image = status?.running.image_version ?? '';
+				const all = /^0\.([0-5]\.|6\.0(\D|$))/.test(image);
+				// 0.6.0 is the first release that can limit the crawl to a VPN interface.
+				const noInterface = /^0\.[0-5]\./.test(to === 'image' ? image : to);
 				// While the password is on its way, and once an answer closes the dialog, the status
 				// can change but the dialog stays as it is. A password refused meanwhile asks again
 				// with the new words.
@@ -336,15 +342,23 @@
 					title: m.settings_updates_rollback_title({ version: name }),
 					body: [
 						restores === true
-							? m.settings_updates_rollback_body_restores({ version: name })
+							? all
+								? m.settings_updates_rollback_body_restores_all({ version: name })
+								: m.settings_updates_rollback_body_restores({ version: name })
 							: restores === false
 								? m.settings_updates_rollback_body_keeps({ version: name })
-								: m.settings_updates_rollback_body_unknown({ version: name }),
-						// 0.6.0 is the first release that can limit the crawl to a VPN interface. `to` is
-						// "image" when the version isn't known, which says nothing.
-						...(/^0\.[0-5]\./.test(to)
-							? [m.settings_updates_rollback_no_interface({ version: name })]
-							: []),
+								: all
+									? m.settings_updates_rollback_body_unknown_all({ version: name })
+									: m.settings_updates_rollback_body_unknown({ version: name }),
+						...(noInterface
+							? [
+									m.settings_updates_rollback_no_interface({
+										version: to === 'image' ? image : to
+									})
+								]
+							: all && restores !== false
+								? [m.settings_updates_rollback_check_interface()]
+								: []),
 						...(restores !== true
 							? []
 							: [

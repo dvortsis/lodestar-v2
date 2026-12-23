@@ -28,7 +28,10 @@ use crate::cli::util;
 /// What a restore does to the settings ([`snapshots::purge_for_restore`]),
 /// as every command that asks before one says it.
 pub const SETTINGS: &str = "Most settings go back to what they were then. The VPN interface, each \
-     source's own network setting and the webhook tokens stay as they are now.";
+     source's and companion's own network setting and the webhook tokens stay as they are now.";
+/// What to do before going back to a version without the VPN interface
+/// setting.
+pub const KILL_SWITCH: &str = "If you use a VPN, turn on its kill switch first.";
 
 /// What going back to `version` means for the VPN interface, to follow
 /// other text: empty for 0.6.0, the first release with the setting, and
@@ -36,7 +39,10 @@ pub const SETTINGS: &str = "Most settings go back to what they were then. The VP
 pub fn no_interface(version: &str) -> String {
     match super::layout::parse_version(version) {
         Some(v) if (v.major, v.minor) < (0, 6) => {
-            format!(" Version {v} can't limit crawling to a VPN interface: it uses any route.")
+            format!(
+                " Version {v} can't limit crawling to a VPN interface: it uses any route. \
+                 {KILL_SWITCH}"
+            )
         }
         _ => String::new(),
     }
@@ -414,6 +420,34 @@ mod tests {
         );
     }
 
+    /// Each companion's own route is kept, under the key the companions'
+    /// code reads.
+    #[test]
+    fn a_companions_route_stays_as_it_is_now() {
+        use lodestar_companions::inputs::CompanionId;
+
+        let s = setup();
+        let keys: Vec<String> = ["prowlarr", "qbittorrent", "flaresolverr"]
+            .iter()
+            .map(|id| crate::companions::egress_key(&CompanionId::parse(id).unwrap()))
+            .collect();
+        let row = |db: &Path, key: &str| {
+            let store = Store::open(db, StoreConfig::default()).unwrap();
+            store.setting_text(key).unwrap()
+        };
+        let route = "socks5 10.8.0.1 1080 proxy";
+        for (db, value) in [(&s.live, route), (&s.snap, "direct")] {
+            let mut store = Store::open(db, StoreConfig::default()).unwrap();
+            for key in &keys {
+                store.set_settings_text(&[(key, value)]).unwrap();
+            }
+        }
+        scrub(&s.live, &s.snap, NOW).unwrap();
+        for key in &keys {
+            assert_eq!(row(&s.snap, key).as_deref(), Some(route), "{key}");
+        }
+    }
+
     /// What a restore keeps is read by the restored version as any saved
     /// value is: an interface it refuses stops its start, and a source's
     /// route it can't read is down.
@@ -470,7 +504,8 @@ mod tests {
     fn only_a_version_without_the_interface_setting_is_said_to_lack_it() {
         for version in ["0.5.0", "0.5.1", "0.5.2-rc.1"] {
             let want = format!(
-                " Version {version} can't limit crawling to a VPN interface: it uses any route."
+                " Version {version} can't limit crawling to a VPN interface: it uses any route. \
+                 If you use a VPN, turn on its kill switch first."
             );
             assert_eq!(no_interface(version), want);
         }

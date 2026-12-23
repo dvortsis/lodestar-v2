@@ -894,7 +894,7 @@ describe('the Updates screen', () => {
 				'Roll back to 0.5.0'
 			);
 			expect(screen.getByTestId('password-dialog-body-1').textContent).toBe(
-				"Version 0.5.0 can't limit crawling to a VPN interface: it uses any route."
+				"Version 0.5.0 can't limit crawling to a VPN interface: it uses any route. If you use a VPN, turn on its kill switch first."
 			);
 			expect(mutations()).toEqual([]);
 			await fireEvent.input(input, { target: { value: PW } });
@@ -908,7 +908,10 @@ describe('the Updates screen', () => {
 			['0.6.0', null],
 			['0.10.2', null],
 			['image', null],
-			['0.5.1', "Version 0.5.1 can't limit crawling to a VPN interface: it uses any route."]
+			[
+				'0.5.1',
+				"Version 0.5.1 can't limit crawling to a VPN interface: it uses any route. If you use a VPN, turn on its kill switch first."
+			]
 		])('to %s, the dialog says what stays and what that version lacks', async (to, lacks) => {
 			offer();
 			status.rollback = { ...status.rollback, restores_store: true, to_version: to };
@@ -917,7 +920,7 @@ describe('the Updates screen', () => {
 			await fireEvent.click(await screen.findByTestId('updates-rollback'));
 			const first = await screen.findByTestId('password-dialog-body-0');
 			expect(first.textContent).toContain(
-				"Your VPN interface, each source's own network setting and your webhook tokens stay as they are now"
+				"Your VPN interface, each source's and companion's own network setting and your webhook tokens stay as they are now"
 			);
 			const body = screen.getAllByTestId(/^password-dialog-body-/).map((p) => p.textContent);
 			expect(body.slice(1)).toEqual([
@@ -927,6 +930,48 @@ describe('the Updates screen', () => {
 			await fireEvent.click(screen.getByTestId('password-dialog-cancel'));
 			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
 			expect(mutations()).toEqual([]);
+		});
+
+		// The container image's version does the restore; from 0.6.1 on it keeps the settings.
+		it.each<[image: string | null, to: string, restores: boolean | undefined, says: string[]]>([
+			['0.6.0', '0.6.1', true, ['all', 'check']],
+			['0.6.0', '0.6.1', undefined, ['all', 'check']],
+			['0.6.0', '0.6.1', false, []],
+			['0.6.0', 'image', true, ['all', 'check']],
+			['0.5.1', 'image', true, ['all', 'lacks']],
+			['0.5.1', '0.6.1', true, ['all', 'check']],
+			['0.6.1', '0.6.2', true, ['most']],
+			['0.6.1', 'image', undefined, ['most']],
+			['0.6.10', '0.6.11', true, ['most']],
+			['0.10.0', '0.10.1', true, ['most']],
+			[null, '0.6.1', true, ['most']],
+			[null, '0.6.1', undefined, ['most']]
+		])('image %s, back to %s, restoring %s: it says %j', async (image, to, restores, says) => {
+			offer();
+			status.running = { ...status.running, image_version: image };
+			status.rollback = {
+				...status.rollback,
+				to_version: to,
+				...(restores === undefined ? {} : { restores_store: restores })
+			};
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			await screen.findByTestId('password-dialog-body-0');
+			const body = screen
+				.getAllByTestId(/^password-dialog-body-/)
+				.map((p) => p.textContent)
+				.join('\n');
+			const texts = {
+				all: 'settings and data changed since then are lost',
+				most: 'most settings go back to what they were',
+				check: 'Check VPN interface in Settings afterwards.',
+				lacks: `Version ${image} can't limit crawling to a VPN interface`
+			};
+			const said = Object.entries(texts).filter(([, text]) => body.includes(text));
+			expect(said.map(([name]) => name)).toEqual(says);
+			await fireEvent.click(screen.getByTestId('password-dialog-cancel'));
+			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
 		});
 
 		it('the password dialog: Cancel sends nothing', async () => {

@@ -414,10 +414,13 @@ pub fn restore(
         count(cur_torrents),
         crate::update::restore_scrub::SETTINGS,
         if snap_schema <= NO_INTERFACE_SCHEMA && interface_set(config, lock.conn())? {
-            " The version that uses this snapshot can't limit crawling to a VPN interface: it \
-             uses any route."
+            format!(
+                " The version that uses this snapshot can't limit crawling to a VPN interface: \
+                 it uses any route. {}",
+                crate::update::restore_scrub::KILL_SWITCH
+            )
         } else {
-            ""
+            String::new()
         },
         kept.display(),
     );
@@ -667,18 +670,21 @@ mod tests {
             assert!(r.unwrap().is_none());
             text
         };
-        let set = |config: &Config, value: &str| {
+        let set = |config: &Config, value: Option<&str>| {
+            const KEY: &str = "settings.crawler.interface";
             let mut s = lodestar_store::Store::open(
                 config.db_path(),
                 lodestar_store::StoreConfig::default(),
             )
             .unwrap();
-            s.set_settings_text(&[("settings.crawler.interface", value)])
-                .unwrap();
+            match value {
+                Some(value) => s.set_settings_text(&[(KEY, value)]).unwrap(),
+                None => s.update_settings_text(&[], &[KEY]).unwrap(),
+            }
         };
         let dir = tempfile::tempdir().unwrap();
         let (mut config, snap) = deleted_after_snapshot(dir.path());
-        set(&config, "\"wg0\"");
+        set(&config, Some("\"wg0\""));
         let text = summary(&config, &snap);
         assert!(text.contains(STAY) && !text.contains(WARNS), "{text}");
 
@@ -700,16 +706,21 @@ mod tests {
             .find(|s| s.path == old)
             .unwrap();
         for (saved, file, warns) in [
-            ("\"wg0\"", None, true),
-            ("not json", None, true),
-            ("\"\"", Some("wg0"), false),
-            ("\"\"", None, false),
+            (Some("\"wg0\""), None, true),
+            (Some("not json"), None, true),
+            (Some("\"\""), Some("wg0"), false),
+            (Some("\"\""), None, false),
+            // Nothing saved: `config.toml` decides.
+            (None, Some("wg0"), true),
+            (None, Some(""), false),
+            (None, None, false),
         ] {
             set(&config, saved);
             config.dht.interface = file.map(str::to_owned);
             let text = summary(&config, &old);
             assert!(text.contains(STAY), "{text}");
-            assert_eq!(text.contains(WARNS), warns, "{saved} {file:?}: {text}");
+            assert_eq!(text.contains(WARNS), warns, "{saved:?} {file:?}: {text}");
+            assert_eq!(text.contains("kill switch"), warns, "{text}");
         }
     }
 
