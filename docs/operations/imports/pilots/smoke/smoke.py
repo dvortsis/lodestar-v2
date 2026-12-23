@@ -100,6 +100,7 @@ class Lodestar:
                         LODESTAR_DHT_ENABLED="false", LODESTAR_SCRAPE_ENABLED="false")
         self.proc = None
         self.cookie = None
+        self.page = None
         self.n = 0
 
     def cli(self, *args, check=True):
@@ -172,6 +173,7 @@ class Lodestar:
         h = {"Content-Type": "application/json", "Origin": BASE}
         if self.cookie:
             h["Cookie"] = self.cookie
+        h["X-Lodestar-Page"] = self.page or "none"
         data = json.dumps(body).encode() if body is not None else None
         return urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, headers=h),
                                       timeout=timeout)
@@ -185,6 +187,11 @@ class Lodestar:
     def get(self, path):
         return json.load(self.req(path))
 
+    def keep(self, r):
+        """The session a setup or login answered with."""
+        self.cookie = r.headers["Set-Cookie"].split(";")[0]
+        self.page = json.load(r).get("page_value")
+
     def login(self):
         """Sets up or logs in, accepting the Legal Notice the way the UI
         does: setup sends the version `GET /api/v1/legal/notice` shows
@@ -197,10 +204,10 @@ class Lodestar:
         if m:
             r = self.req("/api/v1/setup", {"token": m.group(1), "password": PASSWORD,
                                            "notice_version": version})
-            self.cookie = r.headers["Set-Cookie"].split(";")[0]
+            self.keep(r)
             return
         r = self.req("/api/v1/login", {"password": PASSWORD})
-        self.cookie = r.headers["Set-Cookie"].split(";")[0]
+        self.keep(r)
         if self.get("/api/v1/auth")["notice_required"]:
             self.req("/api/v1/legal/accept", {"version": version}).read()
 

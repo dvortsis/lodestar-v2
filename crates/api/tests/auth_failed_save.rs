@@ -90,7 +90,7 @@ fn run(auth: &Auth, op: Op) -> Result<Option<String>, AuthError> {
             auth.setup(ip, &token, OLD).map(Some)
         }
         Op::ChangePassword => auth.change_password(ip, OLD, NEW).map(Some),
-        Op::RotateSessions => auth.rotate_sessions().map(Some),
+        Op::RotateSessions => auth.rotate_sessions().map(|s| Some(s.cookie)),
         Op::SetProxy => match auth.set_proxy(proxy_on()) {
             Ok(_) => Ok(None),
             Err(SetProxyError::Storage(e)) => Err(e),

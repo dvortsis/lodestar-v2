@@ -31,7 +31,7 @@ const SMOKE_BUDGET: Duration = Duration::from_secs(40);
 fn line(seed: u64, r: &Report) -> String {
     let u = &r.uncounted;
     format!(
-        "seed {seed:#x}: CRASHES {} UNSAVED {} ENDED_SINCE {} UNCOUNTED_ROWS {} \
+        "seed {seed:#x}: CRASHES {} UNSAVED {} ENDED_SINCE {} MOVED {} MOVES_SKIPPED {} UNCOUNTED_ROWS {} \
          UNCOUNTED_LOSSES {} UNCOUNTED_FINDS {} STRANDED {} REPLAYED {} SEGMENTS {} SKIPPED {} \
          AT_END {} STALE {} STALE_AT_END {} STALE_SKIPPED {} \
          MINOR {:?} OVERLAP_RESULTS {} OVERLAP_LOSSES {} UNNAMED {} \
@@ -39,6 +39,8 @@ fn line(seed: u64, r: &Report) -> String {
         r.crashes,
         r.unsaved,
         r.ended_since,
+        r.moved,
+        r.moves_skipped,
         u.rows,
         u.losses,
         u.finds,
@@ -69,7 +71,7 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
     let mut refused: HashMap<&str, u64> = HashMap::new();
     let (mut results, mut losses, mut unnamed) = (0, 0, 0);
     let mut minors = Vec::new();
-    let (mut unsaved, mut ended_since) = (0, 0);
+    let (mut unsaved, mut ended_since, mut moved) = (0, 0, 0);
     for seed in SMOKE_SEEDS {
         let r = (chaos_x2::run(seed, Shape::SMOKE).await).unwrap_or_else(|e| panic!("{e}"));
         println!("{}", line(seed, &r));
@@ -90,6 +92,7 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
         segments += r.segments_replayed;
         unsaved += r.unsaved;
         ended_since += r.ended_since;
+        moved += r.moved;
         expired += r.ends.get("expired").copied().unwrap_or(0);
     }
     for at in ["spooled", "sent", "answered", "torn"] {
@@ -115,6 +118,7 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
     // when `ledger::crash_gap` returns 0.
     assert!(unsaved > 0, "no crash found a lease unsaved");
     assert!(ended_since > 0, "no crash brought a lost key's lease back");
+    assert!(moved > 0, "no key changed hands between a save and a crash");
     let took = start.elapsed();
     assert!(
         took < SMOKE_BUDGET,
@@ -152,6 +156,9 @@ fn the_smoke_seeds_hold_every_kind_of_fault() {
                     if c.after.is_some() {
                         seen.insert(format!("unsaved lease, counted {}", c.counted));
                     }
+                    if c.moved.is_some() {
+                        seen.insert("a key that changes hands".into());
+                    }
                 }
                 Step::Refused { skew, .. } => {
                     seen.insert(format!("refused {skew:?}"));
@@ -181,6 +188,7 @@ fn the_smoke_seeds_hold_every_kind_of_fault() {
         "sever",
         "expiry",
         "stale send",
+        "a key that changes hands",
     ]
     .map(String::from)
     .to_vec();

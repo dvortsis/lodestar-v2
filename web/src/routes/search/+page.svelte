@@ -58,9 +58,10 @@
 	// reloads the page at the current URL, as Insights does. The tab's `window.name` carries a
 	// one-shot marker across the reload, never into the URL; it is read and cleared here, and the
 	// load it starts at mount sends focus to the results, if nothing else has focus. No later load
-	// (the 30 s timer, a browse-mode key) can use it. The alert node stays while a retry fails
+	// (the 30 s timer, a browse-mode key) can use it: one that works after a failure sends focus
+	// there only if something had it and lost it. The alert node stays while a retry fails
 	// again, so it is announced once. Retry writes the bar's typed text into the URL first.
-	let retried = window.name == 'retry';
+	let retried: boolean | undefined = window.name == 'retry';
 	if (retried) window.name = '';
 	let loadingResults: Promise<unknown> | undefined;
 	let failed = $state<boolean>();
@@ -75,17 +76,17 @@
 			import('$lib/features/search/home/Home.svelte')
 		]).then(
 			([panel, host, , , bar, , home]) => {
+				// A focused Retry goes away with the alert: focus then moves to the results.
+				retried ||= failed && document.activeElement != document.body;
 				Home = home.default;
 				Results = panel.default;
 				Facets = host.default;
 				Toolbar = bar.default;
 				// Only while nothing has focus: a slow load never pulls it from typing (QueryBar's rule).
 				if (retried) setTimeout(() => document.activeElement == document.body && focusResults());
-				retried = false;
 			},
 			() => {
-				loadingResults = undefined;
-				retried = false;
+				loadingResults = retried = undefined;
 				failed = true;
 			}
 		);
@@ -119,7 +120,7 @@
 		if (!region) return;
 		const row = region.querySelector<HTMLElement>('[role$=grid] [role=row][tabindex="0"]');
 		if (row) return row.focus();
-		region.setAttribute('tabindex', '-1');
+		region.tabIndex = -1;
 		region.focus();
 	}
 

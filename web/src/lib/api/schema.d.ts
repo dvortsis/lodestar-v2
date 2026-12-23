@@ -791,6 +791,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/download-ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The address to open for a download: with a ticket good for one minute,
+         *     for this address and this session only, as its last parameter.
+         */
+        post: operations["createDownloadTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/events": {
         parameters: {
             query?: never;
@@ -5628,6 +5648,21 @@ export interface components {
          * @enum {string}
          */
         DownloadClientKind: "qbittorrent" | "transmission" | "deluge" | "rtorrent" | "aria2";
+        /** @description `Debug` redacts the address: it may hold a ticket. */
+        DownloadTicket: {
+            /** @description The address to open within a minute, by GET, in the same browser. */
+            url: string;
+        };
+        /** @description `POST /download-ticket`. */
+        DownloadTicketRequest: {
+            /**
+             * @description The download's address on this server: its path and query, exactly
+             *     as it will be opened. A log file, the log archive, an Insights CSV
+             *     or `GET /export`.
+             * @example /api/v1/logs/archive.zip?format=text
+             */
+            path: string;
+        };
         /**
          * @description A source's egress setting.
          * @example {
@@ -9111,6 +9146,12 @@ export interface components {
              *     the rollback begins.
              */
             restores_store?: boolean | null;
+            /**
+             * @description The version a rollback reinstalls was signed with a key that has
+             *     been rotated out since: the dialog warns, and Roll back stays
+             *     offered. Windows only; absent when false.
+             */
+            revoked_key?: boolean;
             /** @description `image` or a version. */
             to_version: string | null;
         };
@@ -10471,6 +10512,19 @@ export interface components {
              *     torrents may be missing from `similar_payload`.
              */
             similar_payload_partial: boolean;
+        };
+        /**
+         * @description A new session: `/login`, `/setup`, `/password` and
+         *     `/sessions/revoke-others`. `Debug` redacts the value.
+         */
+        SignedInResponse: {
+            /** @description Always `true`. */
+            ok: boolean;
+            /**
+             * @description This session's own value for the page: keep it, and send it as
+             *     `X-Lodestar-Page` with every request that sends the cookie.
+             */
+            page_value: string;
         };
         /** @description `POST /updates/skip`. */
         SkipRequest: {
@@ -12125,7 +12179,9 @@ export interface components {
              *     only) and `rollback_unavailable` (an
              *     update is offered, but a failed one couldn't be rolled back: the
              *     signed list has no installer for the running version and the update
-             *     helper isn't known to keep one; display only), …
+             *     helper isn't known to keep one; display only) and
+             *     `revoked_key_windows` (Windows' `revoked_key`, with its own steps:
+             *     `running.revoked_key` is true; display only), …
              */
             notices: string[];
             pending: null | components["schemas"]["PendingInstall"];
@@ -15061,6 +15117,48 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    createDownloadTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadTicketRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadTicket"];
+                };
+            };
+            /** @description Not a download's address (`bad_download_path`, `field: "path"`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No session (`login_required`). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getEvents: {
         parameters: {
             query?: {
@@ -15174,6 +15272,15 @@ export interface operations {
             };
             /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `hashes_need_post` (any `hashes`; POST them), `query_syntax`, `unknown_sort`, `one_source`, `unknown_field`, `fields_unused`, `sort_unused` or `hidden_unused` (`hidden=true` with `bitmagnet`). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`). */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15903,6 +16010,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };
@@ -16532,7 +16648,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OkResponse"];
+                    "application/json": components["schemas"]["SignedInResponse"];
+                };
+            };
+            /** @description The request has an `Origin` and no `X-Lodestar-Page` (`reload_page`): a page from before an update. Send the header, `none` without a value. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];
@@ -16670,7 +16795,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description No session (`login_required`). */
+            /** @description No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`). */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -16867,7 +16992,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description No session (`login_required`). */
+            /** @description No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`). */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -17104,7 +17229,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OkResponse"];
+                    "application/json": components["schemas"]["SignedInResponse"];
                 };
             };
             default: components["responses"]["Error"];
@@ -17771,7 +17896,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OkResponse"];
+                    "application/json": components["schemas"]["SignedInResponse"];
                 };
             };
             default: components["responses"]["Error"];
@@ -18417,7 +18542,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OkResponse"];
+                    "application/json": components["schemas"]["SignedInResponse"];
                 };
             };
             default: components["responses"]["Error"];

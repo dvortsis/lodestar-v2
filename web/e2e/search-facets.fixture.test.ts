@@ -3,7 +3,7 @@
 // unless E2E_FIXTURE_URL is set, and imports @playwright/test directly so no mock is installed. Run
 // it as search-query.fixture.test.ts says.
 import { expect as base, test, type Page } from '@playwright/test';
-import { FIXTURE_STATE } from './support/fixture-session';
+import { FIXTURE_STATE, fixtureHeaders } from './support/fixture-session';
 
 const expect = base.configure({ timeout: 10_000 });
 const BASE = process.env.E2E_FIXTURE_URL;
@@ -41,6 +41,7 @@ test('lantern lists rows; type:movie is checked in Type with the server’s coun
 
 	// The count the rail shows for Movie is the one /facets sends for this query.
 	const facets = await page.request.post('/api/v1/facets', {
+		headers: fixtureHeaders(),
 		data: { q: 'lantern', limits: {} }
 	});
 	const counts = (await facets.json()) as {

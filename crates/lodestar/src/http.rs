@@ -496,6 +496,18 @@ mod tests {
         ));
     }
 
+    /// The page keeps its session's value and sends it with every request:
+    /// each `fetch` is in one of the two helpers that do.
+    #[test]
+    fn the_status_page_sends_its_own_value() {
+        assert_eq!(STATUS_PAGE.matches("fetch(").count(), 2);
+        assert_eq!(
+            STATUS_PAGE.matches("\"X-Lodestar-Page\": kept()").count(),
+            2
+        );
+        assert!(STATUS_PAGE.contains("keep(r.data.page_value)"));
+    }
+
     /// The page reads errors through the API's envelope
     /// (`{ "error": { "message", "start", "end" } }`), not as a string.
     #[test]
@@ -605,6 +617,7 @@ mod not_stored_tests {
                 events: None,
             },
         );
+        let app = lodestar_api::testing::send_page_value(app, auth.clone());
         (dir, app, auth, pipeline)
     }
 

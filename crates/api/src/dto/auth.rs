@@ -32,6 +32,51 @@ impl OkResponse {
     pub const OK: OkResponse = OkResponse { ok: true };
 }
 
+/// A new session: `/login`, `/setup`, `/password` and
+/// `/sessions/revoke-others`. `Debug` redacts the value.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SignedInResponse {
+    /// Always `true`.
+    pub ok: bool,
+    /// This session's own value for the page: keep it, and send it as
+    /// `X-Lodestar-Page` with every request that sends the cookie.
+    pub page_value: String,
+}
+
+impl fmt::Debug for SignedInResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignedInResponse")
+            .field("ok", &self.ok)
+            .field("page_value", &REDACTED)
+            .finish()
+    }
+}
+
+/// `POST /download-ticket`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DownloadTicketRequest {
+    /// The download's address on this server: its path and query, exactly
+    /// as it will be opened. A log file, the log archive, an Insights CSV
+    /// or `GET /export`.
+    #[schema(example = "/api/v1/logs/archive.zip?format=text")]
+    pub path: String,
+}
+
+/// `Debug` redacts the address: it may hold a ticket.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DownloadTicket {
+    /// The address to open within a minute, by GET, in the same browser.
+    pub url: String,
+}
+
+impl fmt::Debug for DownloadTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DownloadTicket")
+            .field("url", &REDACTED)
+            .finish()
+    }
+}
+
 /// `POST /setup`: claims the instance.
 /// `Debug` redacts the secrets.
 #[derive(Clone, Serialize, Deserialize, ToSchema)]

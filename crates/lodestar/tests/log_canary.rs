@@ -45,6 +45,7 @@ const WRONG: &str = "canary-wrong-password-3";
 
 mod common;
 mod ports;
+mod session;
 use ports::test_port;
 
 fn now() -> i64 {
@@ -714,12 +715,7 @@ impl Server {
 }
 
 fn cookie(response: &str) -> String {
-    response
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .expect("a session cookie")
-        .to_string()
+    session::of(response)
 }
 
 /// The fixture's identifying values, by the kind that may show them.
@@ -1191,7 +1187,6 @@ fn run_4_full_and_both_opt_ins_never_show_a_secret_or_a_sealed_name() {
     let h = hex(&s.hash);
     let api = s.api(&open);
     let (console, file) = s.stop();
-    let value = |c: &str| c.split_once('=').map(|(_, v)| v.to_string()).unwrap();
     let mut outputs = vec![("console", console.as_str()), ("file", file.as_str())];
     outputs.extend(api.all());
     absent(
@@ -1200,13 +1195,14 @@ fn run_4_full_and_both_opt_ins_never_show_a_secret_or_a_sealed_name() {
             PASSWORD.to_string(),
             PASSWORD_2.to_string(),
             WRONG.to_string(),
-            value(&first_cookie),
-            value(&cookie_2),
             PASSKEY.to_string(),
             SEALED_NAME.to_string(),
         ],
         "Full plus both opt-ins",
     );
+    for s in [&first_cookie, &cookie_2] {
+        absent(&outputs, &session::secrets(s), "a session");
+    }
     // The setup token only in its start-up line, which stops working at
     // setup; through the API, only in an unredacted download.
     for out in [&console, &file] {
@@ -1397,11 +1393,12 @@ fn run_4_keys_tokens_and_the_proxy_user_never_show_either() {
             PASSWORD.to_string(),
             PASSKEY.to_string(),
             SEALED_NAME.to_string(),
-            first_cookie.split_once('=').unwrap().1.to_string(),
-            cookie_now.split_once('=').unwrap().1.to_string(),
         ],
         "keys, tokens and the proxy user",
     );
+    for s in [&first_cookie, &cookie_now] {
+        absent(&outputs, &session::secrets(s), "a session");
+    }
     for bad in ["notarealsecret", "notarealtoken"] {
         absent(&outputs, &[bad.to_string()], "a refused key's secret");
     }
