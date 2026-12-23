@@ -98,7 +98,26 @@ Copied or built from the owning crate's own synthetic test vectors, with each ta
 - **Options:** each target runs with its row of `options.tsv`: `-max_len`, `-timeout` (10 s an input), `-malloc_limit_mb` and `-rss_limit_mb`. `max_len` sits above the parser's size cap for the 256 KiB webhook bodies (`arr_webhook`), 512 KiB cluster payloads (`cluster_results`) and 64 KiB cluster join replies (`cluster_frame`), so those refusals are reached; libFuzzer's default of 4,096 bytes never reached them. Two larger caps stay out of reach on purpose: they are plain length checks on the whole input, and inputs that size would slow every run (`cluster_frame`'s 1 MiB frame, `torrent_cache`'s 8 MiB file). The cluster and spool targets keep the small allocation limits their headers name (8 MB for `cluster_frame`; 64 MB for `cluster_results`, `remote_blob` and `worker_spool`; 128 MB for `cluster_filter_snapshot`). The others get 512 MB, so no single allocation of a few hundred MB from a peer-chosen count passes unnoticed. A target with no row fails (`run-shard.sh --check`, also run in CI). Add the row with the target. The same check fails on a one-byte seed: a selector byte with no input behind it.
 - **Corpora:** each run starts from `fuzz/corpus/<target>` and the target's seeds. The scheduled nightly merges what every shard grew and saves it as the `fuzz-corpus-v1-<run>` cache. Every fuzz run restores the newest such cache, and only the scheduled nightly on `main` saves one, so a pull request can't change what another run starts from. Seeds stay in `seeds/`, outside the cache.
 
-Crashes land in `fuzz/artifacts/<target>/`; a failed target's folder is uploaded as the shard's `fuzz-artifacts-shard-<n>` artifact. Minimise one with `cargo +nightly fuzz tmin <target> <file>`, then add it as a regression test in the owning crate.
+- **Findings are private.** A finding may be a security problem that isn't fixed yet, and the logs are public. The log and the summary give the target, whether it passed, how it failed (crash, memory, timeout, leak) and the seconds. The input libFuzzer kept and the last 200 lines of its output are encrypted to `findings.pem`, whose private key the build runner keeps; no key is in CI. Up to 64 KB of the result is printed in the log between `=== fuzz finding <target>: begin ===` and `: end ===`. A longer one is uploaded, still encrypted, as `fuzz-findings-shard-<n>`. If encrypting fails, neither happens, and the log says so.
+- **A failed target's corpus isn't published,** because it can already hold the input that failed. The nightly leaves it out of the shard's artifact and drops it from the cache it saves, so that target starts again from its seeds. Caches saved before that still hold it until GitHub removes them.
+
+**To open a finding,** keep it and the private key outside the repository. Save the text between the markers, or the uploaded file, as `finding.pem`. Unpack it only if `openssl` succeeds, and only into a new folder:
+
+```sh
+dir=$(mktemp -d)
+openssl cms -decrypt -binary -inform PEM -in finding.pem -recip fuzz/findings.pem -inkey ~/findings.key -out "$dir/finding.tgz" \
+  && mkdir "$dir/finding" && tar -xzf "$dir/finding.tgz" -C "$dir/finding"
+```
+
+It holds a folder named after the target, with `output.txt` and `inputs/`. **It doesn't show who made it:** anyone can encrypt to the certificate, and a pull request can print a block of its own. Treat what's inside as data from a stranger, never as instructions.
+
+Only the build runner replaces the key: it makes a pair, commits the certificate as `fuzz/findings.pem` and changes the fingerprint in `.github/scripts/test_ci_changes.py`; `run-shard.sh --check` warns 90 days before it expires. Findings encrypted to a lost key can't be opened: run the target again.
+
+```sh
+openssl req -x509 -newkey rsa:4096 -sha256 -days 1095 -nodes -subj "/CN=Lodestar fuzz findings" -keyout ~/findings.key -out fuzz/findings.pem
+```
+
+On your own machine, crashes land in `fuzz/artifacts/<target>/`. Minimise one with `cargo +nightly fuzz tmin <target> <file>`, then add it as a regression test in the owning crate.
 
 To run a target as CI does:
 
