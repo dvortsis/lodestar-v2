@@ -7,10 +7,12 @@
 //!   rewritten.
 //! - **Missing:** rebuilt from the floor (the embedded statements and
 //!   those of every verified overlay), with high-water marks from the
-//!   newest verified overlay of each channel, so deleting it never brings
-//!   back a revoked key or an older manifest.
-//! - **Found:** raised to that floor too (statements and marks), so a file
-//!   restored from a backup can't either.
+//!   newest verified overlay of each channel, so deleting it can't undo a
+//!   revocation this build knows about.
+//! - **Found:** raised to that floor too (statements and marks), and written
+//!   again when that changed it.
+//! - **Not saved** (a full disk): nothing installs until a check saves it
+//!   (`trust_not_saved`).
 //! - **Damaged** (unreadable, or not verifying against the embedded keys):
 //!   it blocks installs (`trust_damaged`) and is never overwritten; the
 //!   check still runs from the rebuilt floor so notices and releases show
@@ -31,6 +33,9 @@ pub const FILE: &str = "trust.json";
 pub enum Loaded {
     /// Read and verified.
     Found(TrustState),
+    /// Read and verified, then raised above what the file holds: the next
+    /// save writes it even when nothing else changes.
+    Raised(TrustState),
     /// It didn't exist: rebuilt from the floor and the overlays.
     Rebuilt(TrustState),
     /// It exists and doesn't verify: installs stay blocked, and this
@@ -41,7 +46,7 @@ pub enum Loaded {
 impl Loaded {
     pub fn state(&self) -> &TrustState {
         match self {
-            Loaded::Found(s) | Loaded::Rebuilt(s) | Loaded::Damaged(s) => s,
+            Loaded::Found(s) | Loaded::Raised(s) | Loaded::Rebuilt(s) | Loaded::Damaged(s) => s,
         }
     }
 
@@ -102,8 +107,9 @@ fn loaded_from(
             Err(_) => damaged(),
         },
         Ok(Some(bytes)) => match TrustState::load(&bytes, embedded) {
-            Ok(state) => match raised(state, embedded, overlays) {
-                Some(state) => Loaded::Found(state),
+            Ok(file) => match raised(file.clone(), embedded, overlays) {
+                Some(state) if state == file => Loaded::Found(state),
+                Some(state) => Loaded::Raised(state),
                 None => damaged(),
             },
             Err(_) => damaged(),
@@ -143,7 +149,8 @@ pub fn save(dir: &Path, loaded: &Loaded, next: TrustState) -> io::Result<Option<
             merged
         }
         // Nothing on disk yet: the rebuilt state is the floor to merge on.
-        Loaded::Rebuilt(base) => TrustState::merge(base, next),
+        // The same for a file below its floor.
+        Loaded::Raised(base) | Loaded::Rebuilt(base) => TrustState::merge(base, next),
     };
     let bytes = merged.to_bytes().map_err(|e| io::Error::other(e.code()))?;
     write_atomic(dir, FILE, &bytes)?;
@@ -221,6 +228,37 @@ mod tests {
         );
     }
 
+    /// A file raised by an overlay is written by the next save, though the
+    /// check adds nothing; then it's found as it is.
+    #[test]
+    fn a_raised_file_is_written_by_the_next_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (t, e) = trust();
+        let first = load(dir.path(), &e, &[]);
+        save(dir.path(), &first, first.state().clone()).unwrap();
+        let k5 = TestKey::new(5).public();
+        let mark = OverlayMark {
+            channel: Channel::Stable,
+            timestamp: 500,
+            sha256: Sha256::of(b"list"),
+            statements: vec![statement(&t.recovery, 1, Role::Release, &k5, 1)],
+            signer: k5,
+        };
+        let overlays = std::slice::from_ref(&mark);
+        let raised = load(dir.path(), &e, overlays);
+        assert!(matches!(raised, Loaded::Raised(_)));
+        let written = save(dir.path(), &raised, raised.state().clone()).unwrap();
+        assert_eq!(written.as_ref(), Some(raised.state()));
+        let found = load(dir.path(), &e, &[]);
+        assert!(matches!(found, Loaded::Found(_)));
+        assert_eq!(found.state(), raised.state());
+        let again = load(dir.path(), &e, overlays);
+        assert_eq!(
+            save(dir.path(), &again, again.state().clone()).unwrap(),
+            None
+        );
+    }
+
     #[test]
     fn marks_only_go_forward_and_an_unchanged_state_isnt_rewritten() {
         let dir = tempfile::tempdir().unwrap();
@@ -259,7 +297,7 @@ mod tests {
             signer: TestKey::new(9).public(),
         };
         let found = load(dir.path(), &e, std::slice::from_ref(&overlay));
-        assert!(matches!(found, Loaded::Found(_)));
+        assert!(matches!(found, Loaded::Raised(_)));
         assert_eq!(found.state().seq, 1, "the overlay's rotation counts");
         // A forged statement (not the recovery key's) makes it damaged,
         // not silently ignored.
@@ -358,7 +396,7 @@ mod tests {
             signer: t.release.public(),
         };
         let found = load(dir.path(), &e, std::slice::from_ref(&overlay));
-        assert!(matches!(found, Loaded::Found(_)));
+        assert!(matches!(found, Loaded::Raised(_)));
         assert_eq!(found.state().channels[&Channel::Stable].hwm_ts, T + 500);
         let older = signed_at(&t.release, T + 100);
         assert_eq!(

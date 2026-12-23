@@ -20,6 +20,7 @@ export const failedWords: Record<string, () => string> = {
 	bin_unavailable: m.settings_updates_failed_bin_unavailable,
 	rebuild_running: m.settings_updates_failed_rebuild_running,
 	trust_damaged: m.settings_updates_failed_trust_damaged,
+	trust_not_saved: m.settings_updates_cannot_trust_not_saved,
 	not_current: m.settings_updates_failed_not_current
 };
 

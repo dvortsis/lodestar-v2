@@ -818,6 +818,9 @@ struct Inner {
     /// A pause failed to save: automatic installs are held in this
     /// process until a pause or resume is saved (DUR-26, as on Unix).
     held: std::sync::atomic::AtomicBool,
+    /// Why the last check's trust state lets the portable build install
+    /// nothing: damaged, or not saved. The MSI's helper keeps its own.
+    trust_block: Mutex<Option<Reason>>,
     /// The service's stop, once `spawn` has it: an automatic install
     /// looks at it during its downloads and before the helper starts.
     stop: Mutex<Option<watch::Receiver<bool>>>,
@@ -906,6 +909,7 @@ impl Notifier {
                 lost: Mutex::new(None),
                 trust: Mutex::new(None),
                 held: std::sync::atomic::AtomicBool::new(false),
+                trust_block: Mutex::new(None),
                 stop: Mutex::new(None),
                 #[cfg(test)]
                 before_start: Mutex::new(None),
@@ -1531,6 +1535,7 @@ impl Notifier {
                     f.notices.clear();
                 }
                 f.trust_damaged = damaged;
+                self.trust_judged(damaged, None);
                 return Err(CheckError::Status(404).code());
             }
             // Nothing published for this channel yet.
@@ -1538,23 +1543,33 @@ impl Notifier {
             f.envelope = None;
             f.notices.clear();
             f.trust_damaged = false;
+            self.trust_judged(false, Some(false));
             return Ok(());
         };
         let embedded = (self.inner.keys)().map_err(lodestar_update::Error::code)?;
         let now = (self.inner.clock)().max(0) as u64;
         let envelope = body.clone();
         let build_channel = self.inner.ctx.build_channel.clone();
-        let (checked, damaged) = blocking(move || {
+        let (checked, damaged, unsaved) = blocking(move || {
             // No overlays on Windows: the floor is the embedded statements.
             let embedded = crate::update::floor_for_build(&build_channel, embedded, channel);
             let loaded = trust_file::load(bin.dir(), &embedded, &[]);
             let checked = lodestar_update::check(&body, channel, now, &embedded, loaded.state());
-            if let Ok(c) = &checked {
-                let _ = trust_file::save(bin.dir(), &loaded, c.next.clone());
-            }
-            (checked, loaded.damaged())
+            let unsaved = checked.as_ref().is_ok_and(|c| {
+                trust_file::save(bin.dir(), &loaded, c.next.clone())
+                    .inspect_err(|e| {
+                        log_event!(
+                            UPDATE_STATE_UNSAVED,
+                            file = trust_file::FILE,
+                            error = lodestar_log::Error::io(e)
+                        );
+                    })
+                    .is_err()
+            });
+            (checked, loaded.damaged(), unsaved)
         })
         .await;
+        self.trust_judged(damaged, checked.is_ok().then_some(unsaved));
         let mut f = lock(&self.inner.found);
         f.trust_damaged = damaged;
         match checked {
@@ -1573,6 +1588,18 @@ impl Notifier {
                 Err(e.code())
             }
         }
+    }
+
+    /// Sets [`Inner::trust_block`] after a check. `unsaved` is `None` when it
+    /// accepted no list, which doesn't make up for one that wasn't saved.
+    fn trust_judged(&self, damaged: bool, unsaved: Option<bool>) {
+        let mut block = lock(&self.inner.trust_block);
+        let unsaved = unsaved.unwrap_or(*block == Some(Reason::TrustNotSaved));
+        *block = if damaged {
+            Some(Reason::TrustDamaged)
+        } else {
+            unsaved.then_some(Reason::TrustNotSaved)
+        };
     }
 
     /// Saves a check's times; kept in memory only when they can't be
@@ -1648,7 +1675,8 @@ impl Notifier {
                     return Some(Reason::Platform("bin_unavailable"));
                 };
                 return super::portable::cannot_install(&**sys, &ctx.data_dir, &bin)
-                    .map(Reason::Platform);
+                    .map(Reason::Platform)
+                    .or_else(|| *lock(&self.inner.trust_block));
             }
         }
         if !ctx.checked_data {
@@ -1893,7 +1921,14 @@ impl Notifier {
             return Err(UpdatesError::InstallUnavailable("busy"));
         }
         let (n, w) = (self.clone(), v.clone());
-        let (pins, envelope, channel) = blocking(move || n.may_install(&w, confirm_manual)).await?;
+        let (pins, envelope, channel) = blocking(move || {
+            // Again now that no check runs: the last one may have changed it.
+            match n.cannot_install(Notifier::skipped(n.bin().as_ref()).is_some()) {
+                Some(reason) => Err(UpdatesError::InstallUnavailable(reason)),
+                None => n.may_install(&w, confirm_manual),
+            }
+        })
+        .await?;
         *lock(&self.inner.installing) = Some((v.clone(), InstallWhen::Now));
         let n = self.clone();
         tokio::spawn(async move {
@@ -4123,7 +4158,28 @@ mod tests {
         e.serve(Channel::Stable, vec![release_with("0.5.5", &["portable"])]);
         let url = "https://github.com/dvortsis/lodestar-v2/releases/download/v0.5.5/lodestar.zip";
         e.downloads.serve(url, 200, None, b"x");
-        let status = e.check().await;
+        // Not while the trust state is damaged, nor while it can't be
+        // saved (a folder in the temporary file's place).
+        let trust = app.join("data").join("bin").join(trust_file::FILE);
+        let tmp = trust.with_file_name(".trust.json.tmp");
+        std::fs::write(&trust, b"{ damaged").unwrap();
+        e.check().await;
+        for reason in ["trust_damaged", "trust_not_saved"] {
+            let status = e.status();
+            assert_eq!(status["capability"]["reason"], reason, "{status}");
+            let n = e.n();
+            let refused = n.install_request("0.5.5".into(), InstallWhen::Now, false);
+            let refused = refused.await.unwrap_err();
+            assert_eq!(refused, UpdatesError::InstallUnavailable(reason));
+            if trust.exists() {
+                std::fs::remove_file(&trust).unwrap();
+                std::fs::create_dir(&tmp).unwrap();
+                e.recheck().await;
+            }
+        }
+        std::fs::remove_dir(&tmp).unwrap();
+        e.recheck().await;
+        let status = e.status();
         assert_eq!(status["capability"]["reason"], Value::Null, "{status}");
         sys.private
             .store(false, std::sync::atomic::Ordering::SeqCst);
