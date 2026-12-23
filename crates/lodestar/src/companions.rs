@@ -283,7 +283,14 @@ fn prowlarr_still_handed(store: &Mutex<Store>) -> Result<bool, ()> {
         .map_err(|_| ())?
         .source_secret_names("prowlarr")
         .map_err(|_| ())?;
-    Ok(names.iter().any(|n| n == "api_key"))
+    if names.iter().any(|n| n == "api_key") {
+        return Ok(true);
+    }
+    if config.is_none() {
+        // It names no address and came with no key: nothing was handed.
+        crate::companion_wiring::set_marker(store, None)?;
+    }
+    Ok(false)
 }
 
 impl ApiConfigure for Releasing {
@@ -4687,6 +4694,25 @@ mod tests {
             .unwrap()
             .set_settings_text(&[(key, value)])
             .unwrap();
+    }
+
+    /// The command line's removal of a Prowlarr whose marker stands beside
+    /// no address: refused while the source has a key, which came with it;
+    /// with none, nothing was handed and the marker goes.
+    #[test]
+    fn a_marker_beside_no_address_goes_once_there_is_no_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = store(dir.path());
+        let marked = || crate::companion_wiring::source_and_marker(&st).unwrap().1;
+        crate::companion_wiring::set_marker(&st, Some("http://127.0.0.1:9696")).unwrap();
+        set_row(&st, "sources.secret.prowlarr/api_key", "sealed");
+        assert_eq!(prowlarr_still_handed(&st), Ok(true));
+        assert!(marked().is_some());
+        let gone = ["sources.secret.prowlarr/api_key"];
+        let cleared = st.lock().unwrap().update_settings_text(&[], &gone);
+        cleared.unwrap();
+        assert_eq!(prowlarr_still_handed(&st), Ok(false));
+        assert_eq!(marked(), None);
     }
 
     /// Q18: a companion's route is set from the plugin it serves the first
