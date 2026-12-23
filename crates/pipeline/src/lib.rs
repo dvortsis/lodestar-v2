@@ -83,7 +83,7 @@ use crate::worker::WorkerLeases;
 
 pub use control::Control;
 pub use coordinator::LeaseStats;
-pub use dht::{DhtSource, strategy};
+pub use dht::{DhtSource, register as register_dht, strategy};
 pub use have::Have;
 pub use have::{Bloom, FillGate, HaveObserver, new_key};
 pub use rollups::{Rollups, metric};
@@ -110,7 +110,8 @@ pub const EPOCH_FLOOR_SETTING: &str = "lease_epoch_floor";
 /// This run's lease-token epoch: its start second, unless an earlier run
 /// took that one or later ([`EPOCH_FLOOR_SETTING`]) or a saved holder's
 /// token is from that one or later; then one past the latest of those.
-/// Saved as the next start's floor before any token is issued.
+/// Saved as the next start's floor, on disk even if the power is lost,
+/// before any token is issued.
 fn run_epoch(store: &mut Store, queue: &[QueuedKey], now: i64) -> Result<u32, Error> {
     let floor = store
         .setting_i64(EPOCH_FLOOR_SETTING)?
@@ -124,7 +125,7 @@ fn run_epoch(store: &mut Store, queue: &[QueuedKey], now: i64) -> Result<u32, Er
     let epoch = (now.clamp(0, i64::from(u32::MAX)) as u32)
         .max(after(floor))
         .max(after(held));
-    store.set_setting_i64(EPOCH_FLOOR_SETTING, i64::from(epoch))?;
+    store.set_setting_i64_durably(EPOCH_FLOOR_SETTING, i64::from(epoch))?;
     Ok(epoch)
 }
 /// How long a plugin gets to stop before it's aborted, unless the config
@@ -136,6 +137,11 @@ pub const STOPPED_UNEXPECTEDLY: &str = "stopped unexpectedly";
 /// A worker silent this long loses its leases (§19.3).
 const LEASE_TTL_SECS: i64 = 600;
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
+/// Saved rows of ended leases updated per write.
+const ENDED_ROWS: usize = 4_096;
+/// How long updates of saved rows gather before a write: the least time
+/// between two, unless the first was full.
+const ENDED_GATHER: Duration = Duration::from_millis(100);
 
 /// The cohort a queued refetch carries instead of an hour. A refetch
 /// completes an import's record; it isn't a crawl discovery, so no funnel
@@ -739,6 +745,7 @@ pub struct Pipeline {
     /// The verify feeder, while it runs; stopped with the heartbeat.
     verify_feed: Option<JoinHandle<()>>,
     saver: JoinHandle<()>,
+    ender: JoinHandle<()>,
     finish: oneshot::Sender<Vec<QueuedKey>>,
     writer: JoinHandle<Stopped>,
     /// The scrape scheduler, stopped first.
@@ -973,6 +980,14 @@ impl Pipeline {
             }
             leases.insert(q.info_hash, token);
         }
+        // The saved rows stay until the first save: those of the leases just
+        // restored, and those that name a holder whose lease wasn't.
+        let not_restored: Vec<_> = queue
+            .iter()
+            .filter(|q| !held_back.contains(&q.info_hash))
+            .filter_map(|q| Some((q.info_hash, lodestar_cluster::Token(q.held?.token))))
+            .collect();
+        coordinator.authority().follow_saves(&not_restored);
         queue.retain(|q| !refused.contains(&q.info_hash) && !held_back.contains(&q.info_hash));
         let preparer = store.preparer();
         // One parse pool for every untrusted dict this node parses.
@@ -1382,6 +1397,7 @@ impl Pipeline {
 
         let saver = {
             let (pool, remote) = (pool.clone(), remote.clone());
+            let (queue_tx, authority) = (queue_tx.clone(), coordinator.authority().clone());
             let every = config.save_queue_every;
             tokio::spawn(async move {
                 loop {
@@ -1391,10 +1407,49 @@ impl Pipeline {
                     // a key the heartbeat hands to the pool in between is
                     // then in both, and saved once (the first row wins),
                     // never in neither.
-                    let mut queue = remote.queue_rows();
-                    queue.extend(pool.snapshot().await);
-                    if queue_tx.send(queue).await.is_err() {
+                    let mut rows = remote.begin_save();
+                    rows.extend(pool.snapshot().await);
+                    let (done, saved) = oneshot::channel();
+                    let sent = queue_tx.send(writer::QueueWrite::Save { rows, done }).await;
+                    let saved = sent.is_ok() && saved.await.unwrap_or(false);
+                    authority.end_save(saved);
+                    if sent.is_err() {
                         break;
+                    }
+                }
+            })
+        };
+
+        // Between saves: a saved row that names a lease that has ended is
+        // updated before its key goes to another remote worker (§19.8,
+        // `LeaseAuthority::follow_saves`). Only that key waits for the write.
+        let ender = {
+            let authority = coordinator.authority().clone();
+            tokio::spawn(async move {
+                loop {
+                    let ended = authority.take_ended(ENDED_ROWS);
+                    if ended.is_empty() {
+                        authority.rows_to_update().await;
+                        // What else ends meanwhile goes in the same write:
+                        // each one is synced to the disk.
+                        tokio::time::sleep(ENDED_GATHER).await;
+                        continue;
+                    }
+                    let keys = ended.iter().map(|(k, _)| *k).collect();
+                    let (done, updated) = oneshot::channel();
+                    let sent = queue_tx
+                        .send(writer::QueueWrite::Ended { keys, done })
+                        .await;
+                    let ok = sent.is_ok() && updated.await.unwrap_or(false);
+                    authority.ended_saved(&ended, ok);
+                    if sent.is_err() {
+                        break;
+                    }
+                    if !ok {
+                        // The store failed (logged by the writer).
+                        tokio::time::sleep(HEARTBEAT_EVERY).await;
+                    } else if ended.len() < ENDED_ROWS {
+                        tokio::time::sleep(ENDED_GATHER).await;
                     }
                 }
             })
@@ -1475,6 +1530,7 @@ impl Pipeline {
         let authority = coordinator.authority().clone();
         let rollups_handle = rollups.clone();
         let writer = writer::Writer {
+            queue_failed: None,
             sightings: sightings.clone(),
             store: Some(store),
             adult,
@@ -1580,6 +1636,7 @@ impl Pipeline {
             heartbeat,
             verify_feed,
             saver,
+            ender,
             finish: finish_tx,
             writer,
             health: health_task,
@@ -1800,11 +1857,12 @@ impl Pipeline {
         // Before the writer's last save. The heartbeat (which hands parked
         // keys to the pool) stopped above, and the intake let go of the
         // pool, so a key is either in the pool's queue or here, once.
-        queue.extend(self.monitor.remote.queue_rows());
+        queue.extend(self.monitor.remote.begin_save());
         // Prepare finishes what the pool fetched, then closes the writer's
         // input.
         self.prepare.await.map_err(Error::Join)?;
         self.saver.abort();
+        self.ender.abort();
         let _ = self.finish.send(queue);
         let mut stopped = self.writer.await.map_err(Error::Join)?;
         failed.append(&mut stopped.failed);
@@ -1971,6 +2029,11 @@ fn prepare(
         }
     };
     let mut queue = store.load_fetch_queue()?;
+    let saved_holders: Vec<_> = queue
+        .iter()
+        .filter(|q| q.held.is_some())
+        .map(|q| q.info_hash)
+        .collect();
     // A key committed after its row was saved is stored: not restored, so
     // it's neither fetched nor counted again. A remote result still in the
     // writer's queue at shutdown leaves one (its lease was held when the
@@ -1992,6 +2055,16 @@ fn prepare(
         .map(|(_, id)| *id)
         .collect();
     queue.retain(|q| !saved_refetch(q, &finders));
+    // A row left out here names no holder either from now on: the saved
+    // rows stay until the first save (`LeaseAuthority::follow_saves`).
+    let kept: std::collections::HashSet<_> = queue.iter().map(|q| q.info_hash).collect();
+    let left_out: Vec<_> = saved_holders
+        .into_iter()
+        .filter(|k| !kept.contains(k))
+        .collect();
+    if !left_out.is_empty() {
+        store.clear_queue_holders(&left_out)?;
+    }
     let epoch = run_epoch(&mut store, &queue, now)?;
     // Every start: whatever is stored under a held hash (the floor, a
     // tombstone, quarantine) is deleted before anything is queued from the

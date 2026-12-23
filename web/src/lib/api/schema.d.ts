@@ -7944,6 +7944,12 @@ export interface components {
             core: components["schemas"]["CoreRuleState"][];
             /** @description Hashes in the child-abuse list. */
             cs1_entries: number;
+            /**
+             * @description An exception's, an override entry's or its scope's query waits for
+             *     a torrent's whole file list: it may not apply to one whose list is
+             *     incomplete. Left out when false.
+             */
+            entries_wait_for_files?: boolean;
             exceptions: components["schemas"]["ExceptionEntry"][];
             /** @description Ranges in the IP lists. */
             ip_ranges: number;
@@ -9028,6 +9034,12 @@ export interface components {
              *     the rollback begins.
              */
             restores_store?: boolean | null;
+            /**
+             * @description The version a rollback reinstalls was signed with a key that has
+             *     been rotated out since: the dialog warns, and Roll back stays
+             *     offered. Windows only; absent when false.
+             */
+            revoked_key?: boolean;
             /** @description `image` or a version. */
             to_version: string | null;
         };
@@ -12055,7 +12067,9 @@ export interface components {
              *     only) and `rollback_unavailable` (an
              *     update is offered, but a failed one couldn't be rolled back: the
              *     signed list has no installer for the running version and the update
-             *     helper isn't known to keep one; display only), …
+             *     helper isn't known to keep one; display only) and
+             *     `revoked_key_windows` (Windows' `revoked_key`, with its own steps:
+             *     `running.revoked_key` is true; display only), …
              */
             notices: string[];
             pending: null | components["schemas"]["PendingInstall"];

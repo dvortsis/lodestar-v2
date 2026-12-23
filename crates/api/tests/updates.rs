@@ -132,6 +132,7 @@ fn status(e: &FakeEngine) -> UpdatesStatus {
                 to_version: Some("image".into()),
                 lost_torrents: Some(12),
                 restores_store: Some(true),
+                revoked_key: false,
             }
         } else {
             RollbackInfo {
@@ -140,6 +141,7 @@ fn status(e: &FakeEngine) -> UpdatesStatus {
                 to_version: Some("image".into()),
                 lost_torrents: Some(12),
                 restores_store: Some(true),
+                revoked_key: false,
             }
         },
         notices: vec![],

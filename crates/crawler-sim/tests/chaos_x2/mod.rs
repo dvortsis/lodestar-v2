@@ -8,7 +8,8 @@
 //! - **the spool** ([`spool`]): the real one, with kills between its write,
 //!   the send, the answer and the segment's removal, and during a write;
 //! - **coordinator crashes** ([`coord`]): nothing saved, flushed or
-//!   stopped since the fetch queue's last save;
+//!   stopped since the fetch queue's last save. In some, a key has changed
+//!   hands since that save;
 //! - **the ledger** ([`ledger`]): every lease the coordinator ends is
 //!   recorded with what ended it, and only a recorded end excuses a second
 //!   fetch;
@@ -53,7 +54,7 @@ use chaos::worker::Worker;
 use chaos::{DEADLINE, wait_until};
 use coord::Running;
 use ledger::{Cause, CrashView, Hash, Ledger, Made, Since, Table, Uncounted, Why};
-use plan::{Crash, During, KillAt, Plan, Step};
+use plan::{Crash, During, KillAt, Moved, Plan, Step};
 use spool::Spooled;
 
 /// §19.3's lease TTL, the server's default.
@@ -134,6 +135,11 @@ pub struct Report {
     /// The crashes' views, counted and summed.
     pub unsaved: usize,
     pub ended_since: usize,
+    /// Keys a remote worker held at a crash whose saved row named no
+    /// holder: the plan's own, and any other that changed hands with it.
+    pub moved: usize,
+    /// The plan's moves with no second worker to take the key.
+    pub moves_skipped: u64,
     pub uncounted: Uncounted,
     /// Leases left with a worker that's done with them: their results were
     /// accepted, and lost with a crash.
@@ -911,13 +917,15 @@ impl Driver {
     }
 
     /// Saves the fetch queue as the pipeline's saver does every few
-    /// minutes of wall time, through the same calls.
+    /// minutes of wall time, through the same calls: the authority knows
+    /// what the saved rows say.
     async fn save_queue(&self) {
         let monitor = self.run().coord.pipeline.monitor();
-        let mut queue = monitor.remote().queue_rows();
+        let mut queue = monitor.remote().begin_save();
         queue.extend(monitor.pool().snapshot().await);
         let mut store = Store::open(self.db(), StoreConfig::default()).expect("the store");
         store.save_fetch_queue(&queue).expect("a saved queue");
+        self.authority().end_save(true);
     }
 
     /// Waits until one of these results is stored, sending batches refused
@@ -943,6 +951,57 @@ impl Driver {
         }
     }
 
+    /// The worker a planned move takes the key from: the plan's, or another
+    /// that's reachable, but never `w`, who can take it.
+    fn mover(&self, m: Moved, w: usize) -> Option<usize> {
+        let live = self.reachable();
+        (live.iter().copied())
+            .find(|&i| i == m.from && i != w)
+            .or_else(|| live.into_iter().find(|&i| i != w))
+    }
+
+    /// `from` is killed and starts again without `key`, then goes offline,
+    /// so another worker gets the key. Given back to `from` before its
+    /// session's end is seen, the key is taken from it again. Returns the
+    /// worker that has it, and the results it then fetched, unsent. One the
+    /// coordinator can't reach never hears of it, and fetches nothing.
+    async fn change_hands(
+        &mut self,
+        from: usize,
+        key: Hash,
+    ) -> Result<(usize, Vec<(Hash, u64)>), String> {
+        let start = Instant::now();
+        loop {
+            self.workers[from].kill();
+            self.restart_worker(from).await?;
+            self.end_session(from).await?;
+            self.regrants().await?;
+            let authority = self.authority();
+            let to = wait_until("the key to reach a worker", DEADLINE, || {
+                let lease = authority.get(&InfoHash(key));
+                let to = lease.and_then(|l| {
+                    let i = self.workers.iter().position(|w| w.w.id == l.holder)?;
+                    let has = self.workers[i].w.state().held.get(&key) == Some(&l.token.0);
+                    (has || i == from || self.workers[i].w.relay.is_cut()).then_some(i)
+                });
+                (to.is_some(), (lease, to))
+            })
+            .await?;
+            drop(authority);
+            self.observe(&Cause::Nothing)?;
+            match to.1 {
+                Some(to) if to != from && self.workers[to].w.relay.is_cut() => {
+                    return Ok((to, Vec::new()));
+                }
+                Some(to) if to != from => return Ok((to, self.fetch(to).await?)),
+                _ if start.elapsed() > DEADLINE => {
+                    return Err(format!("the key kept going back to worker {from}"));
+                }
+                _ => {}
+            }
+        }
+    }
+
     async fn crash(&mut self, c: &Crash) -> Result<(), String> {
         let live = self.reachable();
         let w = if live.contains(&c.worker) {
@@ -952,16 +1011,31 @@ impl Driver {
         };
         self.ensure_connected(w).await?;
         self.find(w, &c.before, &[]).await?;
+        let mover = c.moved.and_then(|m| Some((m, self.mover(m, w)?)));
+        self.report.moves_skipped += u64::from(c.moved.is_some() && mover.is_none());
+        if let Some((m, from)) = mover {
+            self.ensure_connected(from).await?;
+            // What it has fetched goes out before the save.
+            self.send(from).await?;
+            self.find(from, &[m.key], &[]).await?;
+        }
         // Earlier steps' commits aren't this crash's to lose.
         self.wait_commits().await?;
         self.wait_counted().await?;
         self.save_queue().await;
         let (finds, rows, losses) = (self.finds, self.stored().len() as i64, self.losses);
         let held = self.ledger.table().clone();
-        let fetched = match c.work {
-            Some(_) => self.fetch(w).await?,
-            None => Vec::new(),
-        };
+        let mut fetched = Vec::new();
+        if let Some((m, from)) = mover {
+            let (to, results) = self.change_hands(from, self.keys[m.key].hash).await?;
+            if to == w {
+                fetched = results;
+            }
+        }
+        let regranted = self.ledger.table().clone();
+        if c.work.is_some() {
+            fetched.extend(self.fetch(w).await?);
+        }
         if let Some(k) = c.after {
             self.find(w, &[k], &[]).await?;
             if c.counted {
@@ -1004,10 +1078,11 @@ impl Driver {
         };
         let since = Since {
             found: c.after.map(key).into_iter().collect(),
-            lost: (held.iter())
+            lost: (held.iter().chain(&regranted))
                 .filter(|(_, l)| self.ledger.why(l.1) == Some(Why::Lost))
                 .map(|(&k, _)| k)
                 .collect(),
+            kept: ledger::kept(&held, self.ledger.table()),
             // Settled, every count was seen on disk.
             made: if settled { Uncounted::default() } else { made },
         };
@@ -1015,6 +1090,11 @@ impl Driver {
         self.gap += ledger::crash_gap(&view);
         self.report.unsaved += view.unsaved.len();
         self.report.ended_since += view.ended_since.len();
+        let moved: HashSet<Hash> = (self.ledger.table().iter())
+            .filter(|(k, l)| l.0 != WorkerId::LOCAL && view.unnamed.contains(*k))
+            .map(|(&k, _)| k)
+            .collect();
+        self.report.moved += moved.len();
         let u = &mut self.report.uncounted;
         u.rows += view.uncounted.rows;
         u.losses += view.uncounted.losses;
@@ -1026,7 +1106,9 @@ impl Driver {
         self.finds = disk.harvested;
         self.losses = disk.lost;
         self.rows_uncounted = self.stored().len() as i64 - disk.stored;
-        self.start_again(&since.found, &since.lost).await
+        let forgotten = since.found.union(&moved).copied().collect();
+        let revived = self.ledger.may_come_back(&view.named);
+        self.start_again(&forgotten, &revived).await
     }
 
     /// What the crash left, from the store alone and what the run did.
@@ -1036,9 +1118,11 @@ impl Driver {
             return Err("the coordinator stopped cleanly: no crash".into());
         }
         let stored = self.stored();
-        let saved: HashSet<Hash> = (store.load_fetch_queue().expect("the saved queue").iter())
+        let mut queue = store.load_fetch_queue().expect("the saved queue");
+        queue.retain(|q| !stored.contains(&q.info_hash.0));
+        let saved: HashSet<Hash> = queue.iter().map(|q| q.info_hash.0).collect();
+        let unnamed = (queue.iter().filter(|q| q.held.is_none()))
             .map(|q| q.info_hash.0)
-            .filter(|k| !stored.contains(k))
             .collect();
         let disk = counts(&self.db());
         let rows = stored.len() as i64 - self.rows_uncounted;
@@ -1047,6 +1131,10 @@ impl Driver {
                 .filter(|k| !stored.contains(k) && !saved.contains(k))
                 .collect(),
             ended_since: saved.difference(in_flight).copied().collect(),
+            unnamed,
+            named: (queue.iter())
+                .filter_map(|q| Some((q.info_hash.0, q.held?.token)))
+                .collect(),
             uncounted: Uncounted {
                 rows: rows - disk.stored,
                 losses: self.losses - disk.lost,
@@ -1203,6 +1291,7 @@ impl Driver {
             }
             self.advance(Duration::from_secs(TTL_SECS as u64 + 1))
                 .await?;
+            self.regrants().await?;
             // A result the coordinator accepted and lost in a crash leaves
             // its lease with a worker that's done with it: past the grace,
             // its next session no longer lists it.
@@ -1211,6 +1300,19 @@ impl Driver {
             }
         }
         Err("still in flight after 8 rounds of work and expiry".into())
+    }
+
+    /// Lets the keys an expiry ended be granted again. Their saved rows are
+    /// updated first, which takes real time, however fast base time moves.
+    async fn regrants(&mut self) -> Result<(), String> {
+        let authority = self.authority();
+        wait_until("the saved rows of keys to grant again", DEADLINE, || {
+            let left = authority.regrants_unsaved();
+            (left.is_empty(), left)
+        })
+        .await?;
+        drop(authority);
+        self.tick().await
     }
 
     /// Every lease reaches its holder, but for those a crash left with a

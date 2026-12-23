@@ -70,11 +70,12 @@ use std::hash::BuildHasher;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use lodestar_classify::FileInfo;
 use lodestar_store::{RawSetting, Store};
 
 use crate::core::Action;
 use crate::packs::PackRule;
-use crate::payload::PayloadSig;
+use crate::payload::{PayloadSig, payload_sig_by_flags};
 
 /// At most this many signatures (Q12: 1M, 8 MB stored).
 pub const CAP: usize = 1_000_000;
@@ -976,6 +977,15 @@ impl SpamSigs {
             .map(|l| Original::from_flags(l.flags()))
     }
 
+    /// The originals `files` are a clone of. `own`: their signature, where
+    /// it's [`usable`].
+    pub fn clone_of(&self, own: Option<u64>, files: &[FileInfo]) -> [Option<Original>; 2] {
+        if self.is_empty() {
+            return [None; 2];
+        }
+        [own, usable(payload_sig_by_flags(files))].map(|s| s.and_then(|s| self.get(s)))
+    }
+
     /// Adds a signature in memory, in commit order; [`SpamSigs::flush`]
     /// writes it. Added again, it takes the newer original and counts
     /// from now for the cap.
@@ -1322,6 +1332,41 @@ mod tests {
 
     fn sig(i: u64) -> u64 {
         crate::hash::fmix64(i + 1)
+    }
+
+    proptest::proptest! {
+        /// A torrent is a clone by either of its signatures.
+        #[test]
+        fn a_clone_is_found_by_either_signature(
+            files in proptest::collection::vec(
+                (1u64..1 << 32, proptest::bool::ANY, proptest::bool::ANY), 1..6),
+            actions in (0usize..3, 0usize..3),
+        ) {
+            let f: Vec<FileInfo> = files
+                .iter()
+                .map(|&(size, claims, counts)| {
+                    let mut f = FileInfo::new(vec!["f".to_owned()], size);
+                    f.claims_padding = claims;
+                    f.padding = claims && counts;
+                    f
+                })
+                .collect();
+            let of = |i: usize| {
+                [None, Some(Action::Demote), Some(Action::Hide)][i]
+                    .map(|action| Original { rule: PackRule::Sp3, action })
+            };
+            let own = usable(crate::payload_sig(&f));
+            let flagged = usable(payload_sig_by_flags(&f)).filter(|s| Some(*s) != own);
+            let set = SpamSigs::default();
+            let mut want = [None; 2];
+            for (at, (sig, i)) in [(own, actions.0), (flagged, actions.1)].into_iter().enumerate() {
+                if let (Some(s), Some(o)) = (sig, of(i)) {
+                    set.add(s, o);
+                    want[at] = Some(o);
+                }
+            }
+            proptest::prop_assert_eq!(set.clone_of(own, &f), want);
+        }
     }
 
     #[test]

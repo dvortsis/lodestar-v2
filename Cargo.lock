@@ -1897,6 +1897,7 @@ dependencies = [
  "lodestar-search",
  "lodestar-sources",
  "lodestar-store",
+ "rustls",
  "serde_json",
  "tokio",
  "tower",

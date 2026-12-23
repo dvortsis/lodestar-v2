@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use lodestar_companions::catalogue::{Catalogue, NotAvailable, PortName};
 use lodestar_companions::compose::{
-    Bind, DataFolder, DataFolders, GluetunPaths, Paths, Publish, Route, ServiceInput,
+    Bind, DataFolder, DataFolders, GluetunPaths, MountRole, Paths, Publish, Route, ServiceInput,
     TemplateError, compose,
 };
 use lodestar_companions::inputs::{
@@ -506,6 +506,53 @@ fn refuses_overlaps_with_lodestar_data() {
         },
         TemplateError::OtherCompanion,
     );
+}
+
+/// A companion's own folders are apart, for Compose and Unraid alike:
+/// neither is the other or inside it, by any of Unraid's paths.
+#[test]
+fn a_companions_own_folders_are_separate() {
+    let set = |config: &'static str, downloads: &'static str| {
+        move |i: &mut ServiceInput| {
+            i.paths.config = Some(path(config));
+            i.paths.downloads = Some(path(downloads));
+        }
+    };
+    for (config, downloads) in [
+        ("/srv/q", "/srv/q"),
+        ("/srv/q", "/srv/Q"),
+        ("/srv/q/config", "/srv/q"),
+        ("/srv/q", "/srv/q/downloads"),
+        ("/mnt/user/media/q", "/mnt/cache/media/q"),
+        ("/mnt/user/media/q", "/mnt/disk1/media"),
+        ("/mnt/cache/media", "/mnt/user/media/q"),
+        ("/mnt/user0/media", "/mnt/user/media"),
+        ("/mnt/user0/media/q", "/mnt/cache/media/q"),
+        ("/mnt/tank/q", "/mnt/tank/q/downloads"),
+    ] {
+        refuse(
+            "qbittorrent",
+            set(config, downloads),
+            TemplateError::FoldersOverlap(MountRole::Config, MountRole::Downloads),
+        );
+    }
+    let cat = golden_catalogue();
+    for (config, downloads) in [
+        ("/srv/q", "/srv/q-downloads"),
+        ("/srv/q/config", "/srv/q/downloads"),
+        ("/mnt/user/appdata/qbittorrent", "/mnt/user/downloads"),
+        ("/mnt/user/appdata/qbittorrent", "/mnt/cache/downloads"),
+        // Mounts of an ordinary Linux server, and two pools.
+        ("/mnt/config/q", "/mnt/downloads/q"),
+        ("/mnt/ssd/appdata/qbittorrent", "/mnt/downloads/q"),
+        ("/mnt/tank/qbittorrent", "/mnt/media/qbittorrent"),
+        ("/mnt/cache/q", "/mnt/disk1/q"),
+    ] {
+        let mut inp = input("qbittorrent", Route::Direct);
+        set(config, downloads)(&mut inp);
+        compose(&cat, &id("qbittorrent"), &inp).expect("compose");
+        unraid(&cat, &id("qbittorrent"), &inp).expect("unraid");
+    }
 }
 
 /// The running instance's folder is compared after resolving links.

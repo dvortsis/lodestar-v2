@@ -205,7 +205,8 @@ struct Seams {
 }
 
 /// The installed overlays that verify, as the supervisor verifies them.
-type Overlays = Arc<dyn Fn(&Bin) -> Vec<lodestar_update::Overlay> + Send + Sync>;
+type Overlays = Arc<OverlaysFn>;
+type OverlaysFn = dyn Fn(&Bin) -> Vec<lodestar_update::Overlay> + Send + Sync;
 
 /// [`Overlays`] for this build: each overlay in `bin` through
 /// [`super::overlay::verify`].
@@ -813,8 +814,25 @@ impl Engine {
             .await
             .map_err(CheckError::code)?;
         let Some(body) = body else {
-            // Nothing published for this channel yet.
+            let (had_one, damaged) = self.had_manifest(&bin, channel).await?;
             let mut f = lock(&self.inner.found);
+            let here = f
+                .checked
+                .as_ref()
+                .is_some_and(|c| c.manifest.channel == channel);
+            if had_one || damaged || here {
+                // This channel has had a manifest, or that can't be told:
+                // a failed check, and what the last one found stays,
+                // unless it was another channel's.
+                if !here {
+                    f.checked = None;
+                    f.envelope = None;
+                    f.notices.clear();
+                }
+                f.trust_damaged = damaged;
+                return Err(CheckError::Status(404).code());
+            }
+            // Nothing published for this channel yet.
             f.checked = None;
             f.envelope = None;
             f.notices.clear();
@@ -850,6 +868,28 @@ impl Engine {
         }
     }
 
+    /// Whether the trust state says `channel` has had a manifest, and
+    /// whether it's damaged (so it can't say).
+    async fn had_manifest(
+        &self,
+        bin: &Bin,
+        channel: lodestar_update::Channel,
+    ) -> Result<(bool, bool), &'static str> {
+        // Without keys no manifest was ever accepted.
+        let Ok(embedded) = (self.inner.keys)() else {
+            return Ok((false, false));
+        };
+        let embedded = super::floor_for_build(&self.inner.ctx.build_channel, embedded, channel);
+        let now = (self.inner.clock)();
+        let (bin, installed) = (bin.clone(), self.inner.overlays.clone());
+        tokio::task::spawn_blocking(move || {
+            let (_, loaded) = load_trust(&bin, &embedded, now, &*installed);
+            (loaded.had_manifest(channel), loaded.damaged())
+        })
+        .await
+        .map_err(|_| "internal")
+    }
+
     /// Verifies `body` against `trust.json` as it is now, raised to the
     /// floor; `save` writes the next trust state (forward-only). Also the
     /// damaged flag, and whether that trust state revokes the running
@@ -870,23 +910,7 @@ impl Engine {
         let (db, image_schema) = (ctx.db.clone(), ctx.image_schema);
         let installed = self.inner.overlays.clone();
         tokio::task::spawn_blocking(move || {
-            // The floor (§12.2): every installed overlay's statements and
-            // marks count whether or not trust.json exists. A mark comes
-            // only from an overlay verified against the embedded keys
-            // (signature, binary hash and size), so a planted directory
-            // can't raise a mark and freeze updates.
-            // An overlay whose signer was revoked since, or whose manifest
-            // is dated more than a day ahead, gives no mark either.
-            // (`trust_file::load` also drops the mark of a signer the
-            // trust state revokes.)
-            let ahead = (now.max(0) as u64).saturating_add(lodestar_update::MAX_AHEAD);
-            let verified = installed(&bin);
-            let marks: Vec<_> = verified
-                .iter()
-                .filter(|o| !o.revoked_later && o.mark.timestamp <= ahead)
-                .map(|o| o.mark.clone())
-                .collect();
-            let loaded = trust_file::load(bin.dir(), &embedded, &marks);
+            let (verified, loaded) = load_trust(&bin, &embedded, now, &*installed);
             let damaged = loaded.damaged();
             let checked = lodestar_update::check(
                 &body,
@@ -1217,6 +1241,7 @@ impl Engine {
             to_version: active.map(|a| a.previous),
             lost_torrents: super::probation::current().and_then(|c| c.lost_torrents()),
             restores_store,
+            revoked_key: false,
         }
     }
 
@@ -1782,6 +1807,34 @@ fn outcome_name(o: history::Outcome) -> &'static str {
         history::Outcome::Failed => "failed",
         history::Outcome::Skipped => "skipped",
     }
+}
+
+/// `trust.json` raised to the floor, and the installed overlays it was
+/// raised by.
+fn load_trust(
+    bin: &Bin,
+    embedded: &lodestar_update::Embedded,
+    now: i64,
+    installed: &OverlaysFn,
+) -> (Vec<lodestar_update::Overlay>, trust_file::Loaded) {
+    // The floor (§12.2): every installed overlay's statements and
+    // marks count whether or not trust.json exists. A mark comes
+    // only from an overlay verified against the embedded keys
+    // (signature, binary hash and size), so a planted directory
+    // can't raise a mark and freeze updates.
+    // An overlay whose signer was revoked since, or whose manifest
+    // is dated more than a day ahead, gives no mark either.
+    // (`trust_file::load` also drops the mark of a signer the
+    // trust state revokes.)
+    let ahead = (now.max(0) as u64).saturating_add(lodestar_update::MAX_AHEAD);
+    let verified = installed(bin);
+    let marks: Vec<_> = verified
+        .iter()
+        .filter(|o| !o.revoked_later && o.mark.timestamp <= ahead)
+        .map(|o| o.mark.clone())
+        .collect();
+    let loaded = trust_file::load(bin.dir(), embedded, &marks);
+    (verified, loaded)
 }
 
 /// Whether a check's result still counts now: current when it was
@@ -2863,6 +2916,84 @@ mod tests {
         // A restart: the rollback was announced; probation still runs.
         e.engine.announce_start().await;
         assert_eq!(e.states(), [UpdatesState::CheckingHealth]);
+    }
+
+    /// Once a channel has had a manifest, a missing one is a failed check:
+    /// the last releases stay, and lapse at their manifest's expiry.
+    #[tokio::test]
+    async fn a_missing_manifest_is_a_failed_check_once_one_was_accepted() {
+        let e = env(Mode::Notify);
+        e.serve(NOW - 100, "0.6.0", None);
+        e.engine.run_check().await.unwrap();
+        e.fake.serve(STABLE, 404, None, b"");
+        assert_eq!(e.engine.run_check().await, Err("http_status"));
+        let s = e.engine.status();
+        assert_eq!(s.status.state, CheckState::Failed);
+        assert_eq!(s.releases.len(), 1);
+        assert!(!s.notices.contains(&"manifest_lapsed".to_string()));
+        assert_eq!(e.states().last(), Some(&UpdatesState::Failed));
+        e.set_clock(NOW + 31 * 86_400);
+        assert_eq!(e.engine.run_check().await, Err("http_status"));
+        let s = e.engine.status();
+        assert_eq!(s.releases.len(), 1);
+        assert!(s.notices.contains(&"manifest_lapsed".to_string()));
+        // After a restart the saved trust state still says so.
+        assert_eq!(e.restart().engine.run_check().await, Err("http_status"));
+        // And without it, what this process accepted does.
+        std::fs::remove_file(e.bin().join(trust_file::FILE)).unwrap();
+        assert_eq!(e.engine.run_check().await, Err("http_status"));
+    }
+
+    /// A check that finds no manifest never keeps another channel's
+    /// releases, whether or not its own channel had one.
+    #[tokio::test]
+    async fn a_missing_manifest_keeps_no_other_channels_releases() {
+        use crate::settings::updates::Channel as Setting;
+        let e = env(Mode::Notify);
+        let beta = STABLE.replace("stable.json", "beta.json");
+        let body = bytes(&manifest(Channel::Beta, NOW as u64 - 50, "0.7.0", BINARY));
+        let signed = e.trust.release.signed(&body);
+        let follow = |c: Setting| e.settings.send_modify(|s| s.channel = c);
+        e.serve(NOW - 100, "0.6.0", None);
+        e.engine.run_check().await.unwrap();
+        // Beta never had one.
+        follow(Setting::Beta);
+        assert_eq!(e.engine.run_check().await, Ok(()));
+        assert!(e.engine.status().releases.is_empty());
+        // Beta has one, then Stable, which had one, has none.
+        e.fake.serve(&beta, 200, None, &envelope(&signed, None));
+        e.engine.run_check().await.unwrap();
+        assert_eq!(e.engine.status().releases[0].version, "0.7.0");
+        follow(Setting::Stable);
+        e.fake.serve(STABLE, 404, None, b"");
+        assert_eq!(e.engine.run_check().await, Err("http_status"));
+        let s = e.engine.status();
+        assert_eq!(s.status.state, CheckState::Failed);
+        assert!(s.releases.is_empty(), "{:?}", s.releases);
+    }
+
+    /// An installed overlay's own manifest counts, with no saved trust
+    /// state.
+    #[tokio::test]
+    async fn an_installed_overlay_says_its_channel_had_a_manifest() {
+        let e = env(Mode::Notify);
+        install_overlay(&e, "0.6.0", &e.trust.release, &[]);
+        assert!(!e.bin().join(trust_file::FILE).exists());
+        assert_eq!(e.engine.run_check().await, Err("http_status"));
+    }
+
+    /// A channel that never had a manifest has nothing published yet; a
+    /// damaged trust state can't say that.
+    #[tokio::test]
+    async fn a_missing_manifest_is_a_good_check_only_when_none_was_accepted() {
+        let e = env(Mode::Notify);
+        assert_eq!(e.engine.run_check().await, Ok(()));
+        assert_eq!(e.engine.status().status.state, CheckState::Ok);
+        std::fs::write(e.bin().join(trust_file::FILE), b"{ damaged").unwrap();
+        assert_eq!(e.engine.run_check().await, Err("http_status"));
+        let s = e.engine.status();
+        assert_eq!(s.status.state, CheckState::Failed);
+        assert!(s.notices.contains(&"trust_damaged".to_string()));
     }
 
     #[tokio::test]

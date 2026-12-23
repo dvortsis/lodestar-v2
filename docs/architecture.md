@@ -3501,6 +3501,7 @@ Filtering must **block exactly what it's meant to block** and **avoid false posi
 
 ### 20.4 Matching that resists evasion without catching innocent names
 - **Normalization** (shared with the search tokenizer): Unicode NFKC, case and diacritic folding, look-alike characters mapped to one form (UTS #39 confusables skeleton), common letter-for-number swaps, separator collapsing (`a.b.c`, `a_b_c`), zero-width characters removed.
+  - **Other ways to read a word** (X-filter04-08-fix): its look-alike characters as the ASCII they're drawn like (UTS #39's table, generated into `normalize/confusables.rs`), and the digits in it as letters. They're **evidence for the child-safety core only:** they can add to what the first reading finds, never take away from it, and your rules, packs, exceptions and search don't read them.
 - **Precision tools:**
   - **word boundaries by default;**
   - **N-of-M** term combinations within a window;
@@ -3674,7 +3675,7 @@ Packs are signed and versioned. **All six are on by default and shown, checked, 
 | SP-1 | Site-advert prefixes/suffixes (`www.site.com - Title`, `[site.org]`) | demote (light) + cleaned from the resolved title | never hidden; the site tag is kept as a facet |
 | SP-2 | Keyword-stuffed names (many unrelated high-demand titles, or > 300 characters of repeated tokens) | hide | discographies and complete collections excluded through the file structure |
 | SP-3 | Flooding: one publisher or source emitting near-duplicate names above a rate | flag → demote | per publisher |
-| SP-4 | Clones of hidden spam (same payload signature) | inherits | none needed |
+| SP-4 | Clones of hidden spam (a payload signature in common) | inherits | none needed |
 
 **`scams`**
 
@@ -3695,7 +3696,7 @@ The pack hides names that follow the conventions of unauthorised copies; it cann
 
 **As built (store migration V7, `lodestar_filter` rules, packs and engine):**
 - **Engine layers:** precedence follows §20.1. Within the pack layer (packs and subscribed lists) the strongest action wins.
-- **Your rules:** a query, an action, an optional `unless`, and shadow mode. They're evaluated in memory with the search tokenizer, so a rule matches what the same search finds.
+- **Your rules:** a query, an action, an optional `unless`, and shadow mode. They're evaluated in memory with the search tokenizer, so a rule matches what the same search finds. `size:` in a filter query is the exception (`docs/decisions/2026-12-22-X-filter12-fix-c.md`).
 - **CSX-5:**
   - entries are exact torrents, keywords (normalized the same way the core normalizes, so evasion doesn't help) or queries, with an optional scope, an expiry and a shadow period;
   - *Neutralize term* takes one word. It removes that word's evidence from the core and from query rules.

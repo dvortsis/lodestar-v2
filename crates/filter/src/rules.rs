@@ -5,9 +5,8 @@
 
 use lodestar_search::Node;
 
-use crate::core::{Action, Item};
+use crate::core::{Action, Item, Neutral};
 use crate::engine::RuleRef;
-use crate::hash::TermSet;
 use crate::matcher::{Doc, Reading};
 use crate::normalize::{self, Token};
 use crate::payload::payload_sig;
@@ -378,6 +377,7 @@ pub(crate) fn keyword_tokens(k: &str) -> Vec<Token> {
 fn keyword_tokens_split(k: &str) -> Vec<Token> {
     let mut all = Vec::new();
     normalize::Tokenizer::splitting().text(k, &mut all);
+    all.retain(|t| !t.extra());
     let mut out: Vec<Token> = Vec::new();
     for t in all {
         if out.iter().all(|o| o.pos != t.pos) {
@@ -403,9 +403,11 @@ pub(crate) fn in_a_row(words: &[Token], tokens: &[Token]) -> bool {
     let Some(first) = words.first() else {
         return false;
     };
+    // An extra token is evidence for the core, never a keyword's.
+    let is = |t: &Token, w: &Token| t.hash == w.hash && !t.extra();
     let mut starts: Vec<u32> = tokens
         .iter()
-        .filter(|t| t.hash == first.hash)
+        .filter(|t| is(t, first))
         .map(|t| t.pos)
         .collect();
     steps(tokens.len());
@@ -418,7 +420,7 @@ pub(crate) fn in_a_row(words: &[Token], tokens: &[Token]) -> bool {
     for (i, w) in words.iter().enumerate().skip(1) {
         found.truncate(starts.len());
         found.fill(false);
-        for t in tokens.iter().filter(|t| t.hash == w.hash) {
+        for t in tokens.iter().filter(|t| is(t, w)) {
             steps(usize::BITS as usize - starts.len().leading_zeros() as usize);
             if let Some(s) = t.pos.checked_sub(i as u32)
                 && let Ok(k) = starts.binary_search(&s)
@@ -469,19 +471,10 @@ pub(crate) fn exception_matches(e: &Exception, item: &Item, doc: &Doc, reading: 
     match &e.what {
         Match::Payload(_) if e.names_core_payload() => false,
         Match::Payload(sig) => {
-            complete_list(doc)
-                && payload_sig(item.files).is_some_and(|p| p.specific && p.sig == *sig)
+            doc.whole_list() && payload_sig(item.files).is_some_and(|p| p.specific && p.sig == *sig)
         }
         what => matches(what, item, doc, reading),
     }
-}
-
-/// Whether the torrent's file list is complete: not a partial import
-/// ([`lodestar_store::flags::FILES_PARTIAL`]). One judged without facts
-/// is a fetched info dict, whose list is always whole.
-fn complete_list(doc: &Doc) -> bool {
-    doc.facts
-        .is_none_or(|f| f.flags & lodestar_store::flags::FILES_PARTIAL == 0)
 }
 
 /// [`matches`] for an entry whose keyword tokens are worked out.
@@ -512,7 +505,7 @@ fn matches_prepared(
         // Only an exception matches by payload ([`exception_matches`]).
         Match::Payload(_) => false,
         Match::Keyword(_) => keyword_in(keyword, keyword_split, doc, reading),
-        Match::Query(q) => doc.matches_within(q, &[]),
+        Match::Query(q) => doc.releases(q),
     }
 }
 
@@ -533,13 +526,14 @@ fn keyword_in(words: &[Token], split: Option<&[Token]>, doc: &Doc, reading: Read
     }
 }
 
-/// The neutral sets of the active Neutralize entries.
-pub(crate) fn neutral_sets(entries: &[&Prepared]) -> (TermSet, Vec<String>) {
-    let mut set = TermSet::default();
+/// What the active Neutralize entries take away: from the core, and as
+/// words from the layers below it.
+pub(crate) fn neutral_sets(entries: &[&Prepared]) -> (Neutral, Vec<String>) {
+    let mut set = Neutral::default();
     let mut words = Vec::new();
     for e in entries {
         if let Some((h, w)) = &e.neutral {
-            set.insert(*h);
+            set.words.insert(*h);
             // A word of no letters or digits has no key to compare.
             if !w.is_empty() {
                 words.push(w.clone());
@@ -547,6 +541,22 @@ pub(crate) fn neutral_sets(entries: &[&Prepared]) -> (TermSet, Vec<String>) {
         }
     }
     (set, words)
+}
+
+/// What the core's worst case ([`crate::Engine`]) leaves out: the words of
+/// the `applied` entries that don't wait, and of the `waiting` ones as
+/// context alone.
+pub(crate) fn worst_neutral(applied: &[&Prepared], waiting: &[&Prepared]) -> Neutral {
+    let settled: Vec<&Prepared> = applied
+        .iter()
+        .copied()
+        .filter(|p| !waiting.iter().any(|w| std::ptr::eq(*w, *p)))
+        .collect();
+    let (mut set, _) = neutral_sets(&settled);
+    for (h, _) in waiting.iter().filter_map(|e| e.neutral.as_ref()) {
+        set.no_context.insert(*h);
+    }
+    set
 }
 
 #[cfg(test)]
@@ -616,6 +626,28 @@ mod tests {
         assert!(!has_keyword(&w, "alphabet"));
     }
 
+    /// A keyword isn't met by a word that's only another way to read what
+    /// the text has.
+    #[test]
+    fn a_keyword_reads_no_extra_token() {
+        use normalize::tests::{digits_for_letters, spellings};
+        let w = keyword_tokens("plain garden");
+        let mut seen = 0;
+        for text in spellings("garden").chain(digits_for_letters("garden")) {
+            let mut tokens = Vec::new();
+            normalize::all_tokens(&format!("plain {text}"), &mut tokens);
+            let is = |extra: bool| {
+                let is = |t: &&Token| t.hash == w[1].hash && t.extra() == extra;
+                tokens.iter().any(|t| is(&t))
+            };
+            assert!(is(true) || is(false), "{text}");
+            assert_eq!(in_a_row(&w, &tokens), is(false), "{text}");
+            assert_eq!(in_a_row(&w[1..], &tokens), is(false), "{text}");
+            seen += usize::from(!is(false));
+        }
+        assert!(seen > 30, "{seen}");
+    }
+
     proptest::proptest! {
         /// A keyword of one word in the earlier reading has the same first
         /// word joined, so a Neutralize entry neutralizes the same word in
@@ -651,7 +683,7 @@ mod tests {
         Token {
             pos,
             hash,
-            num: None,
+            kind: normalize::Kind::Word,
         }
     }
 
