@@ -1639,12 +1639,10 @@ class EnvForms(unittest.TestCase):
         self.assertEqual(unsafe_policy.CMD_CARGO_FUZZ, {
             (".github/workflows/ci.yml", build),
             (".github/workflows/fuzz-nightly.yml", build),
-            (".github/workflows/gates-v1.yml", build),
             ("fuzz/run-shard.sh", run.replace(b'"', b"")),
         })
         allowed = [(".github/workflows/ci.yml", b"      - run: " + build + b"\n"),
                    (".github/workflows/fuzz-nightly.yml", b"      - run: " + build + b"\n"),
-                   (".github/workflows/gates-v1.yml", b"      - run: " + build + b"\n"),
                    ("fuzz/run-shard.sh", b"#!/usr/bin/env bash\n    if " + run + b"\n")]
         for rel, text in allowed:
             n = text.count(b"\n")

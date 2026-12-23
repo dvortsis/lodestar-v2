@@ -75,7 +75,7 @@ jobs:
     needs: plan
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # The build, then eight targets of 30 minutes. GitHub's own limit is 6 h.
+    # Eight targets of 30 minutes, each with its build. GitHub's own limit is 6 h.
     timeout-minutes: 340
     strategy:
       fail-fast: false
@@ -96,8 +96,6 @@ jobs:
           workspaces: fuzz
           shared-key: fuzz
           save-if: "false"
-      # Every target once, so a target's time below is its run alone.
-      - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
       - run: fuzz/run-shard.sh --check
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

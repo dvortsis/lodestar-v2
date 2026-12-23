@@ -177,11 +177,8 @@ class Fuzz(Scratch):
         minutes = int(re.search(r"(?s)\n  fuzz:.*?timeout-minutes: (\d+)", WORKFLOW).group(1))
         self.assertLess(minutes, 360)
         for s in shards:
-            # Ten minutes a target for the build and any slow inputs.
+            # Ten minutes a target for its build and any slow inputs.
             self.assertLessEqual(len(s["targets"]) * (gates.FUZZ_SECONDS // 60 + 10), minutes)
-        # Built first, so the time a target took is its run's.
-        job = WORKFLOW.split("\n  fuzz:\n")[1]
-        self.assertLess(job.index("fuzz build --target"), job.index("gates_v1.py fuzz"))
 
 
 class Relevance(Scratch):
