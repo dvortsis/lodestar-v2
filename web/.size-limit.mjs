@@ -1784,9 +1784,9 @@ export default [
 	// 0.13 of it a line that came to the templates meanwhile (X-sec-SD-09).
 	// + what they share with the login setting (X-sec-S6-05-b): 35.47 → 35.5 KB, measured 35.47 kB;
 	// the route editor 6 → 6.15 KB, measured 6.11 kB.
-	// X-va-dialogs (runner grant, 2026-12-23): 35.5 KB → 35,701 B, measured 35,701 B: the shared modal's
+	// X-va-dialogs (runner grant, 2026-12-23): 35.5 KB → 35,732 B, measured 35,732 B: the shared modal's
 	// backdrop, stacked footer, layers and keyboard scrolling.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35701 B'),
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35732 B'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
@@ -1979,9 +1979,9 @@ export default [
 	// there); Block dialog +1.4 KB. Was 34.4 KB.
 	// X-safety-undo-danger (runner §2.26): +133 B for Undo's loosening derivation and its Apply
 	// label (measured 36,031 B); the pack panels' +1 B is chunk-hash and gzip drift (7,912 B).
-	// X-va-dialogs (runner grant, 2026-12-23): 36.04 KB → 36,241 B, measured 36,241 B: the same modal
+	// X-va-dialogs (runner grant, 2026-12-23): 36.04 KB → 36,272 B, measured 36,272 B: the same modal
 	// changes as Settings companions parts.
-	entry('Filters dialogs (on demand)', filtersDialogsLazy, '36241 B'),
+	entry('Filters dialogs (on demand)', filtersDialogsLazy, '36272 B'),
 	entry('Filters review queue (on demand)', filtersQueueLazy, '3.1 KB'),
 	// X-safety-toggles (runner §2.26): the rules' and packs' names, measured 4,013 B; it replaces
 	// "Filters pack descriptions" (1.6 KB). The packs list (1,557 B) and the pack panels (7,907 B)
@@ -2000,15 +2000,17 @@ export default [
 	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6 KB'),
 	// WK-16: a worker's drawer with its budget form, and the add, release, revoke and purge dialogs,
 	// measured 45,010 B; limit = measured + ~1%.
-	// X-va-dialogs (runner grant, 2026-12-23): 45.46 KB → 45,681 B, measured 45,681 B: the same modal
+	// X-va-dialogs (runner grant, 2026-12-23): 45.46 KB → 45,712 B, measured 45,712 B: the same modal
 	// changes as Settings companions parts.
-	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45681 B'),
+	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45712 B'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
 	// X-crfix-companions part 2 (runner §2.26): 27.5 → 29.25 KB, measured 29.06 kB (+1.65 kB): the
 	// same install dialog's downloads folder (CMP-02).
 	// + the install sandbox notice (X-sec-S6-16): 29.25 → 31.18 KB, measured 30.93 kB.
 	// + the restart's sandbox acceptance (X-companion-sandbox-start): 31.18 → 31.48 KB, measured 31.23 kB.
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31.48 KB'),
+	// X-va-dialogs (runner grant, 2026-12-23): 31.48 KB → 31,543 B, measured 31,543 B: the same modal
+	// changes as Settings companions parts.
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31543 B'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.

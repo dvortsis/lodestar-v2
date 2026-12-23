@@ -60,7 +60,11 @@
 	// Asked at each key, before Tab moves on, since what's in it changes while it's open.
 	function onkeydowncapture(event: KeyboardEvent & { currentTarget: HTMLElement }) {
 		const body = event.currentTarget.querySelector<HTMLElement>('.ls-body')!;
-		body.tabIndex = body.scrollHeight > body.clientHeight ? 0 : -1;
+		const scrolls = body.scrollHeight > body.clientHeight;
+		body.tabIndex = scrolls ? 0 : -1;
+		// Named only then: a group around every dialog's controls would say its title twice.
+		body.role = scrolls ? 'group' : null;
+		body.ariaLabel = scrolls ? title : null;
 	}
 
 	const panel: Record<Props['placement'], string> = {

@@ -236,6 +236,8 @@ for (const [width, height, size] of [
 				if (!stacked) {
 					await page.keyboard.press('Tab');
 					await expect(body).toBeFocused();
+					const title = open === openDialog ? 'Remove torrent' : 'Keep these filters?';
+					await expect(dialog.getByRole('group', { name: title, exact: true })).toBeFocused();
 				}
 				// Whichever part scrolls, from where focus is.
 				const scroller = stacked ? dialog : body;
@@ -249,12 +251,25 @@ for (const [width, height, size] of [
 			});
 	});
 
+test('a dialog whose body scrolls still opens on its first control', async ({ page, go }) => {
+	await page.setViewportSize({ width: 390, height: 220 });
+	await go(PATH);
+	const dialog = await openDialog(page);
+	const body = dialog.locator('.ls-body');
+	expect(await body.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+	await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused();
+	await page.keyboard.press('Tab');
+	await expect(body).toBeFocused();
+	await expectNoA11yViolations(page);
+});
+
 test("a body that fits isn't a Tab stop", async ({ page, go }) => {
 	await go(PATH);
 	const dialog = await openDialog(page);
 	await dialog.getByRole('button', { name: 'Close' }).focus();
 	await page.keyboard.press('Tab');
 	await expect(dialog.getByRole('textbox')).toBeFocused();
+	await expect(dialog.getByRole('group')).toHaveCount(0);
 });
 
 test.describe('hidden text in a footer', () => {
