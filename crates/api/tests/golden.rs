@@ -1186,6 +1186,15 @@ async fn filters_and_classify_endpoints() {
         ),
     )
     .await;
+    // The index takes in the changes above first: a row it hasn't caught
+    // up with is re-queued too.
+    {
+        let mut store = f.api.store.lock().unwrap();
+        let index = f.api.index.as_ref().unwrap().index();
+        let mut w = index.writer(15 << 20).unwrap();
+        w.catch_up(&mut store, 10).unwrap();
+        w.commit().unwrap();
+    }
     let rule = golden(
         &f,
         "classify_add_rule",
