@@ -327,6 +327,8 @@
 	let openedOn: { active: number; width: number; cols?: number } | undefined;
 	$effect(() => {
 		if (!('detail' in page.state)) return;
+		// Opened again before the columns came back: the last closing's place is not this one's.
+		untrack(() => list?.returnTo?.());
 		untrack(() => (openedOn ??= { active, width: innerWidth, cols: list?.columns?.() }));
 		return () => {
 			const y = scrollY;
@@ -407,7 +409,7 @@
 		move: (delta: number) => void;
 		moveTo: (index: number) => void;
 		columns?: () => number;
-		returnTo?: (y: number) => void;
+		returnTo?: (y?: number) => void;
 	}>();
 	let grid = $state<{ move: (delta: number) => void; moveTo: (index: number) => void }>();
 	const nav = () => (tableView ? grid : list);

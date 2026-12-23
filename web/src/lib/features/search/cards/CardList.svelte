@@ -115,7 +115,7 @@
 	});
 	export const columns = () => cols;
 	/** The columns are about to change back to what they were when the page was at `y`. */
-	export const returnTo = (y: number) => void (back = y);
+	export const returnTo = (y?: number) => void (back = y);
 	export const move = (delta: number) => go(active + delta, true);
 	export const moveTo = (i: number) => go(i, true);
 
