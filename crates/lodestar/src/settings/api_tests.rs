@@ -23,7 +23,8 @@ use lodestar_api::settings::{
     Imported, Saved, SettingsApi, SettingsBatch, SettingsFailure, SettingsImport, SettingsIndex,
     SettingsPreview,
 };
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::{Value, json};
 use tower::ServiceExt;

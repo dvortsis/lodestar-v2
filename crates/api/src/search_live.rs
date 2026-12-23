@@ -797,7 +797,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::events::{EventSources, EventsConfig};
-    use crate::{Auth, router};
+    use crate::{Auth, testing::router};
 
     /// "Show adult content", flipped by the test.
     fn adult() -> (Arc<AtomicBool>, AdultVisibility) {

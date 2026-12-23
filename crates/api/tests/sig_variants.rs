@@ -321,7 +321,8 @@ mod siblings {
     use axum::body::Body;
     use axum::extract::ConnectInfo;
     use axum::http::{Request, StatusCode, header};
-    use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+    use lodestar_api::testing::router;
+    use lodestar_api::{AdultVisibility, ApiState, Auth};
     use lodestar_metainfo::Info;
     use lodestar_search::SearchIndex;
     use lodestar_store::{NewTorrent, SourceId, Store, StoreConfig};

@@ -18,7 +18,7 @@
 //!   ([`LeaseClient`], as `/events` and the search lease count), and in
 //!   all; past either, a 429.
 //! - **It ends with its session:** at each heartbeat it re-checks what
-//!   let it in, the cookie or the trusted proxy's header from the same
+//!   let it in, the session or the trusted proxy's header from the same
 //!   TCP peer.
 
 use std::convert::Infallible;
@@ -348,7 +348,7 @@ pub(crate) async fn stream(
     };
     let (out, rx) = mpsc::channel(source.transport().config().queue.max(1));
     // The guard's check, repeated at each heartbeat on what it let in:
-    // the cookie, or a trusted proxy's user header from the same peer.
+    // the session, or a trusted proxy's user header from the same peer.
     let signed_in = move || auth::logged_in(&auth, &headers, peer);
     tokio::spawn(run(source, filter, start, out, signed_in, slot));
     Ok((

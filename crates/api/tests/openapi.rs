@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
-use lodestar_api::{ApiState, Auth, openapi, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth, openapi};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -25,6 +26,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/auth/proxy"),
     ("PUT", "/auth/proxy"),
     ("POST", "/sessions/revoke-others"),
+    ("POST", "/download-ticket"),
     ("GET", "/legal/notice"),
     ("POST", "/legal/accept"),
     ("GET", "/keys"),
@@ -333,6 +335,87 @@ fn it_lists_exactly_the_served_routes() {
         .map(|(m, p)| (m.to_string(), p.to_string()))
         .collect();
     assert_eq!(documented, served);
+}
+
+/// The routes a source file adds, as (method, path): each `.route(` with a
+/// literal path, and the method routers in it. Its test module is left out.
+fn routes_in(text: &str) -> Vec<(String, String)> {
+    // A Windows checkout can have `\r\n`.
+    let text = text.replace('\r', "");
+    let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+    let mut out = Vec::new();
+    for call in text.split(".route(").skip(1) {
+        // The call's own arguments: up to its closing bracket.
+        let mut depth = 1;
+        let end = call.find(|c| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            depth == 0
+        });
+        let args = call[..end.unwrap()].trim_start();
+        let path = args
+            .strip_prefix('"')
+            .and_then(|a| a.split_once('"'))
+            .unwrap_or_else(|| panic!("a route's path must be a literal: {args}"));
+        let mut methods = 0;
+        for (at, _) in path.1.match_indices('(') {
+            let before = &path.1[..at];
+            let word = before
+                .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap();
+            assert!(!["any", "on"].contains(&word), "{args}: name its methods");
+            if METHODS.contains(&word) {
+                out.push((word.to_uppercase(), path.0.to_owned()));
+                methods += 1;
+            }
+        }
+        assert!(methods > 0, "no method found: {args}");
+    }
+    out
+}
+
+fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if path.is_dir() {
+            sources(&path, out);
+        } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// [`ROUTES`] is written by hand, and so is the document. A route in the
+/// source that neither names is one no other test asks about.
+#[test]
+fn every_route_in_the_source_is_listed() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let added: BTreeSet<(String, String)> = files
+        .iter()
+        .flat_map(|f| routes_in(&std::fs::read_to_string(f).unwrap()))
+        .collect();
+    // Torznab has its own document, its own guard and its own tests.
+    let listed: BTreeSet<(String, String)> = ROUTES
+        .iter()
+        .chain(&[("GET", "/torznab/api")])
+        .map(|(m, p)| (m.to_string(), p.to_string()))
+        .collect();
+    assert_eq!(added, listed);
+
+    // What the server adds beside the API: `/api/status` needs a session
+    // (`tests/page_value.rs`), the others are open.
+    let server = src.join("../../lodestar/src/http.rs");
+    let mut beside = routes_in(&std::fs::read_to_string(server).unwrap());
+    beside.sort();
+    let open = ["/api/status", "/healthz", "/metrics", "/status"];
+    assert_eq!(beside, open.map(|p| ("GET".to_owned(), p.to_owned())));
 }
 
 fn app() -> (tempfile::TempDir, Router) {
