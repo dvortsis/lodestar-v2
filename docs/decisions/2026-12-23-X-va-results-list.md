@@ -31,6 +31,7 @@ The visual audit of 2026-12-22 found that 50 results looked like 11, and that so
 - **What the bars cover is the results' own scroll margin, not the page's scroll padding.** With the page's padding, the browser took the bars themselves for covered: a click in the pinned search box moved a page scrolled to 1,500 px up to 1,055, and each key moved it further. The same goes for the toolbar, the bulk bar, the banner's Show and the drawer, which now leave the page where it is.
 - **"N new results" lies over the rows, so only they allow for it.** When it arrives over the focused row, the row is brought out from under it (WCAG 2.4.11); nobody else is moved.
 - **Nothing the keyboard reaches is covered.** A test walks the whole page both ways, with and without the bulk bar, at 390, 768 and 1366 px and at 200% text. Older browsers (Chrome 141) leave what is on screen where it is, whatever its margin, so `pinBars` moves what has keyboard focus clear by itself; the same walk passes with every margin switched off. Table's rows rely on that too, as their own box would take the margin for itself.
+- **The bulk bar comes for the row just selected,** so that row is brought out from under it. When something is pinned, only what has focus and fits the room moves: "N hidden · Show" and Skip to results can give focus to the results as a whole, and a reader far down in them stays there.
 - Find in page and the `#results` anchor land clear of the bars. Rows far off screen aren't in the page, so find in page doesn't reach them, as before.
 - **"On screen" means clear of the bars** wherever the code asks: Load more's focus, the failed-search and started-over messages, and Cards when its columns change.
 
@@ -77,7 +78,7 @@ Measured with `size:ci`, `main` at `922b79db`.
 | Search results (lazy) | 45,825 B | 48,270 B | +2,445 B |
 | Discover route | 35,672 B | 37,028 B | +1,356 B |
 | Alert route | 36,358 B | 37,444 B | +1,086 B |
-| Search results key commands | 3,215 B | 3,785 B | +570 B |
+| Search results key commands | 3,215 B | 3,830 B | +615 B |
 | Detail sections | 51,118 B | 51,370 B | +252 B |
 | Search table mode | 6,726 B | 6,801 B | +75 B |
 | Detail drawer | 28,809 B | 28,879 B | +70 B |
@@ -87,7 +88,7 @@ Measured with `size:ci`, `main` at `922b79db`.
 - **What it buys:** about 1,100 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
 - **The last round's four rises,** granted by the runner:
   - Search results, +209 B: an expired list hands focus to row 1, a late page doesn't pull the reader back, and the results, not the page, allow for the bars.
-  - Search results key commands, +227 B: what has keyboard focus comes out from under the bars and the banner, in any browser.
+  - Search results key commands, +272 B: what has keyboard focus comes out from under the bars and the banner, in any browser.
   - Discover, +125 B: a late page doesn't pull the reader back, a new answer starts at its first row, and the shared measure of what is covered.
   - Alert, +84 B: the page-scroll module it shares with the other two.
 - **The first load's 3 B** come from the route table and chunk names.

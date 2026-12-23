@@ -2154,9 +2154,9 @@ export default [
 	// RX-2 (runner §2.26): 2,849 → 2,906 B measured (+57 B): the results store this chunk carries keeps a
 	// search's `stopped` seconds and marks its count "≈". Limit at measured + 32 B.
 	entry('Search home (lazy)', homeLazy, '2938 B'),
-	// X-va-results-list (runner grant, 2026-12-23): 3,400 → 3,785 B, measured 3,785 B (3,215 B on main): `pinBars`, which
+	// X-va-results-list (runner grant, 2026-12-23): 3,400 → 3,830 B, measured 3,830 B (3,215 B on main): `pinBars`, which
 	// measures what is pinned, loads with the keys, after the rows.
-	entry('Search results key commands (on demand)', resultsKeysLazy, '3785 B'),
+	entry('Search results key commands (on demand)', resultsKeysLazy, '3830 B'),
 	// Over the 15 KB target (§10.1; runner, 2026-10-24: 16.8 KB). The self-review added Release year,
 	// the unavailable and stale-lease states, the staged-count announcement and day-snapped brushes.
 	// The FacetRail chunk is 9.9 KB, the host 3.1 KB, facets.css 0.9 KB, Checkbox and input 1.1 KB.

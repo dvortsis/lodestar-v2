@@ -53,15 +53,18 @@ export function pinBars(panel: HTMLElement) {
 	let above = 0;
 	let below = 0;
 	/**
-	 * Scrolls what has focus in the results, their toolbar too, out from under what is pinned, if any of it was in sight
-	 * below `was`. By itself: Chrome 141's scrolling leaves what is on screen, whatever its margin.
+	 * Scrolls what has focus in the results, or their toolbar, out from under what is pinned. By
+	 * itself: Chrome 141's scrolling leaves what is on screen, whatever its margin. When something
+	 * has just been pinned, `was` is where the bars ended: only what was in sight below that moves,
+	 * and nothing taller than the room, such as the results as a whole (after "N hidden · Show").
 	 */
-	const clear = (was = 0) => {
+	const clear = (was?: number) => {
 		const el = document.activeElement!;
 		// Not what is pinned itself. The toolbar is on wide windows, and under the query bar on others.
 		if (!results.contains(el) || height(el.closest('.tb, .lv-banner, .bb, .sticky'))) return;
 		const { top, bottom } = el.getBoundingClientRect();
-		if (bottom <= was || top >= innerHeight) return;
+		if (bottom <= (was ?? 0) || top >= innerHeight) return;
+		if (was !== undefined && bottom - top > innerHeight - above - below) return;
 		const up = top - above;
 		const by = up < 0 ? up : Math.min(up, Math.max(0, bottom - innerHeight + below));
 		if (by) scrollBy(0, by);
@@ -72,7 +75,7 @@ export function pinBars(panel: HTMLElement) {
 		const over = height(document.querySelector('#results > .sticky'));
 		const top = first + Math.max(over, height(document.querySelector('.tb')));
 		const bulk = document.querySelector('.bb');
-		const was = above;
+		const [was, under] = [above, below];
 		// "N new results" waits under them, over the rows alone.
 		above = top + height(document.querySelector('.lv-banner'));
 		below = bulk ? height(bulk) + (parseFloat(getComputedStyle(bulk).bottom) || 0) : 0;
@@ -81,7 +84,9 @@ export function pinBars(panel: HTMLElement) {
 		frame?.setProperty('--clear-top', `${above}px`);
 		frame?.setProperty('--clear-bottom', `${below}px`);
 		// In the next frame: the list first makes up for the room the banner took above it.
-		if (above > was) requestAnimationFrame(() => clear(was));
+		// The bulk bar comes for the row just selected. For the keyboard alone, as `focused` below.
+		const covers = below > under && document.activeElement?.matches(':focus-visible');
+		if (above > was || covers) requestAnimationFrame(() => clear(was));
 	};
 	// The keyboard's focus alone: a press must not move what it is on before it ends.
 	const focused = (e: FocusEvent) => {

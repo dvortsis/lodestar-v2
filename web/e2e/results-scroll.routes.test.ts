@@ -1052,6 +1052,63 @@ for (const width of [390, 1366]) {
 	}
 }
 
+for (const width of [390, 1366]) {
+	test(`"N new results" leaves a reader whose focus is on the whole results, ${width} px`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		mock.on('searchHiddenCount', { hidden_total: 2 });
+		const { arrive } = await liveRows(page, mock);
+		// "2 hidden · Show" goes with its count, and hands its focus to the results as a whole.
+		await page.locator('.tb').getByRole('button', { name: 'Show', exact: true }).click();
+		await expect(page.locator('#results')).toBeFocused();
+		await expect(page).toHaveURL(/hidden/);
+		await expect(rowAt(page, 0)).toBeVisible();
+		await bring(page, 18);
+		const y = await settledScroll(page);
+		expect(y).toBeGreaterThan(800);
+		const at = await topOf(page, 18);
+		await arrive();
+		await settledScroll(page);
+		expect(await topOf(page, 18)).toBe(at);
+	});
+}
+
+for (const [width, density] of [
+	[390, 'comfortable'],
+	[390, 'compact'],
+	[390, 'cards'],
+	[768, 'comfortable'],
+	[1366, 'comfortable'],
+	[1366, 'compact']
+] as const) {
+	test(`the bulk bar doesn't cover the row it came for, ${width} px, ${density}`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		server(mock, () => body(hits(50)));
+		await page.goto(`/search?q=lantern&density=${density}`);
+		await ready(page);
+		await expect(rowAt(page, 0)).toBeVisible();
+		// The arrows bring each row in by the least, so the focused one ends at the window's end.
+		const first = density === 'cards' ? rowAt(page, 0).locator('.cd-tile') : rowAt(page, 0);
+		await first.focus();
+		for (let i = 0; i < 20; i++) {
+			await page.keyboard.press('ArrowDown');
+			await settledScroll(page);
+		}
+		await expect.poll(async () => (await rect(page)).bottom).toBeGreaterThan(700);
+		await page.keyboard.press('x');
+		const bar = page.locator('.bb');
+		await expect(bar).toBeVisible();
+		await expect
+			.poll(async () => (await rect(page)).bottom - (await bar.boundingBox())!.y)
+			.toBeLessThanOrEqual(1);
+	});
+}
+
 /** What lies over the focused element at its middle, near its top or near its bottom, if anything. */
 const covered = (page: Page) =>
 	page.evaluate(() => {
