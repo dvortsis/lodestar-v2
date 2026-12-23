@@ -75,6 +75,18 @@ async function blockChunk(page: Page, marker: string) {
 	return gate;
 }
 
+/**
+ * Lets the marker chunk through from the next page load on: for the cases that press Retry, which
+ * reloads. The failed page tries its load again by itself on the first interaction and whenever the
+ * URL's query changes, and a browser that refetches a failed import (Chromium 159 does) then shows
+ * the results if the chunk is let through any earlier, so Retry is gone before the test presses it.
+ */
+function unblockOnReload(page: Page, gate: { blocked: boolean }) {
+	page.on('request', (request) => {
+		if (request.isNavigationRequest()) gate.blocked = false;
+	});
+}
+
 test.describe('a lazy chunk fails to load', () => {
 	test('Insights overview: the page says so, and Retry brings it back', async ({
 		page,
@@ -225,7 +237,7 @@ test.describe('a lazy chunk fails to load', () => {
 		mock
 	}) => {
 		const { errors, failed, gate } = await failSearch(page, go, mock as OpenApiMock);
-		gate.blocked = false;
+		unblockOnReload(page, gate);
 		// Keyboard only: Retry is within a few Tab stops of the query bar (the bar's Syntax button
 		// comes first), and Enter runs it.
 		const retry = failed.getByRole('button', { name: 'Retry' });
@@ -261,7 +273,7 @@ test.describe('a lazy chunk fails to load', () => {
 		await expect(page).toHaveURL(/[?&]q=harbor/);
 		await expect(page.locator('#results [role="alert"][data-first]')).toHaveCount(1);
 		await expect(failed).toHaveCount(1);
-		gate.blocked = false;
+		unblockOnReload(page, gate);
 		await failed.getByRole('button', { name: 'Retry' }).click();
 		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toBeVisible();
 		await expect(page).toHaveURL(/[?&]q=harbor/);
@@ -335,7 +347,7 @@ test.describe('a lazy chunk fails to load', () => {
 		mock
 	}) => {
 		const { errors, failed, gate } = await failSearch(page, go, mock as OpenApiMock);
-		gate.blocked = false;
+		unblockOnReload(page, gate);
 		const box = page.getByRole('combobox', { name: 'Search torrents' });
 		await box.click();
 		await page.keyboard.press('ControlOrMeta+a');
@@ -355,7 +367,7 @@ test.describe('a lazy chunk fails to load', () => {
 		mock
 	}) => {
 		const { errors, failed, gate } = await failSearch(page, go, mock as OpenApiMock);
-		gate.blocked = false;
+		unblockOnReload(page, gate);
 		// Parse requests hang until the reload; the reloaded page's are answered as usual. The
 		// stand-in's canonical form collapses spaces, so the raw text (two spaces) is told apart.
 		let slow = true;
