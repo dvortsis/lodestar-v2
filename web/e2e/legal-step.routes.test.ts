@@ -29,6 +29,14 @@ const inView = (page: Page) =>
 		})
 	);
 
+/**
+ * Where the first point starts above the bar when the step opens. Left out: a window at 400% zoom,
+ * and twice the text where the page's own headings and the sentence before the points fill the room.
+ */
+const startsInView = (path: string, width: number, height: number, size: number) =>
+	height !== 256 &&
+	(size === 1 || height === 1100 || (path === '/login' && width >= 390 && height >= 768));
+
 for (const [path, status] of Object.entries(PAGES))
 	for (const [width, height] of [
 		[320, 568],
@@ -54,8 +62,20 @@ for (const [path, status] of Object.entries(PAGES))
 				await expect(summary).toBeVisible();
 				await expect(summary.getByRole('listitem')).toHaveCount(6);
 				await expect.poll(() => inView(page)).toBe(true);
-				// What takes focus, and the end of the page, are never behind the bar.
 				const bar = page.getByTestId('legal-bar');
+				// The box isn't all there is to see: the first point has started above the bar.
+				if (startsInView(path, width, height, size)) {
+					const y = await summary
+						.getByRole('listitem')
+						.first()
+						.evaluate((li) => {
+							const range = document.createRange();
+							range.selectNodeContents(li);
+							return range.getClientRects()[0]!.bottom;
+						});
+					expect(y).toBeLessThanOrEqual((await bar.boundingBox())!.y);
+				}
+				// What takes focus, and the end of the page, are never behind the bar.
 				const above = async (y: number) =>
 					expect(y).toBeLessThanOrEqual((await bar.boundingBox())!.y);
 				await expect
@@ -71,9 +91,25 @@ for (const [path, status] of Object.entries(PAGES))
 				await open.focus();
 				const at = (await open.boundingBox())!;
 				await above(at.y + at.height);
+				// Its words fit inside it, on as many lines as they take.
+				const words = (await open.locator('span').boundingBox())!;
+				expect(words.y).toBeGreaterThanOrEqual(at.y);
+				expect(words.y + words.height).toBeLessThanOrEqual(at.y + at.height);
+				const heading = page.getByRole('heading', { level: 1 });
+				const top = () => heading.evaluate((h) => h.getBoundingClientRect().top + scrollY);
+				const before = await top();
 				await page.keyboard.press('Enter');
 				const full = page.getByRole('region', { name: 'Legal Notice', exact: true });
 				await expect(full).toBeInViewport();
+				expect(await top()).toBe(before);
+				// It's brought in: whole above the bar, or from its top when there's no room for that.
+				await expect
+					.poll(async () => {
+						const [text, edge] = [(await full.boundingBox())!, (await bar.boundingBox())!.y];
+						const whole = text.y >= -1 && text.y + text.height <= edge + 1;
+						return whole || (text.height > edge && Math.abs(text.y) <= 1);
+					})
+					.toBe(true);
 				await expect.poll(() => inView(page)).toBe(true);
 				await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
 				await expect.poll(() => inView(page)).toBe(true);
@@ -99,6 +135,25 @@ for (const [path, status] of Object.entries(PAGES))
 		await expect.poll(() => inView(page)).toBe(true);
 		const bar = (await page.getByTestId('legal-bar').boundingBox())!;
 		expect(bar.height).toBeLessThanOrEqual(568 / 2 + 1);
+	});
+
+for (const [path, status] of Object.entries(PAGES))
+	test(`${path}: a late notice moves nothing above it`, async ({ page, go, mock }) => {
+		mock.on('getAuthStatus', status);
+		let release!: () => void;
+		const held = new Promise<void>((r) => (release = r));
+		await page.route('**/api/v1/legal/notice', async (route) => {
+			await held;
+			await route.fulfill({ json: NOTICE });
+		});
+		await go(path);
+		await expect(page.getByText('Loading the Legal Notice')).toBeVisible();
+		await page.evaluate(() => document.fonts.ready);
+		const heading = page.getByRole('heading', { level: 1 });
+		const before = await heading.boundingBox();
+		release();
+		await expect(page.getByRole('region', { name: 'Summary of the Legal Notice' })).toBeVisible();
+		expect(await heading.boundingBox()).toEqual(before);
 	});
 
 test('confirming without opening the full text sends the notice version', async ({
@@ -144,7 +199,11 @@ test('a failed request in a very short window leaves room to read, and the box i
 	const next = page.getByRole('button', { name: 'Continue' });
 	await next.click();
 	const bar = page.getByTestId('legal-bar');
-	await expect(bar.getByRole('alert')).toBeVisible();
+	const alert = bar.getByRole('alert');
+	await expect(alert).toBeVisible();
+	// Above the box and Continue, which share a row.
+	const [a, b, c] = await Promise.all([alert, box, next].map((l) => l.boundingBox()));
+	expect(a!.y + a!.height).toBeLessThanOrEqual(Math.min(b!.y, c!.y));
 	expect((await bar.boundingBox())!.height).toBeLessThanOrEqual(129);
 	for (const control of [box, next]) {
 		await control.focus();

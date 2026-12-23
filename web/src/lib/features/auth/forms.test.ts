@@ -312,14 +312,14 @@ describe('SetupForm', () => {
 		replies = [ok, fail(409, 'notice_required')];
 		notices = [
 			{ status: 200, body: NOTICE },
-			{ status: 200, body: { version: 3, text: 'Version three.' } }
+			{ status: 200, body: { ...NOTICE, version: 3, summary: '- **Three.** New.' } }
 		];
 		await toPasswordStep();
 		await fill('correct horse battery');
 		expect(
 			await screen.findByText(/The Legal Notice changed while this page was open/)
 		).toBeTruthy();
-		expect(await screen.findByText('Version three.')).toBeTruthy();
+		expect(await screen.findByText('Three.')).toBeTruthy();
 		expect(current()).toContain('Legal Notice');
 		expect(readBox().checked).toBe(false);
 		await fireEvent.click(readBox());
@@ -585,8 +585,20 @@ describe('NoticeGate', () => {
 		expect(sentBody()).toEqual({ version: 2 });
 	});
 
-	it("offers a retry when the notice can't be loaded", async () => {
-		notices = [fail(500, 'internal')];
+	it("opens the full text under the page's heading, one level down", async () => {
+		render(NoticeGate, { next: '/' });
+		await fireEvent.click(
+			await screen.findByRole('button', { name: 'Read the full Legal Notice' })
+		);
+		expect(screen.getByRole('heading', { level: 2, name: 'Lodestar Legal Notice' })).toBeTruthy();
+		expect(screen.getByRole('heading', { level: 3, name: '1. Who' })).toBeTruthy();
+	});
+
+	it.each([
+		['the server fails', fail(500, 'internal')],
+		['the summary is missing', { status: 200, body: { ...NOTICE, summary: undefined } }]
+	])("offers a retry when the notice can't be loaded: %s", async (_, reply) => {
+		notices = [reply];
 		render(NoticeGate, { next: '/' });
 		await screen.findByText(/Couldn't load the Legal Notice/);
 		expect(box().disabled).toBe(true);
@@ -613,7 +625,7 @@ describe('NoticeGate', () => {
 		replies = [fail(409, 'notice_required'), ok];
 		notices = [
 			{ status: 200, body: NOTICE },
-			{ status: 200, body: { version: 3, text: 'Version three.' } }
+			{ status: 200, body: { ...NOTICE, version: 3, summary: '- **Three.** New.' } }
 		];
 		render(NoticeGate, { next: '/' });
 		await screen.findByRole('region', { name: SUMMARY });
@@ -624,11 +636,9 @@ describe('NoticeGate', () => {
 			'The Legal Notice changed while this page was open'
 		);
 		await waitFor(() =>
-			expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Legal Notice' }))
+			expect(document.activeElement).toBe(screen.getByRole('region', { name: SUMMARY }))
 		);
-		// An answer without a summary shows its full text.
-		expect(await screen.findByText('Version three.')).toBeTruthy();
-		expect(screen.queryByRole('button', { name: /full Legal Notice/ })).toBeNull();
+		expect(screen.getByText('Three.')).toBeTruthy();
 		expect(box().checked).toBe(false);
 		await fireEvent.click(box());
 		await fireEvent.click(cont());

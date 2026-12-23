@@ -26,24 +26,22 @@
 	}
 </script>
 
-{#if notice.summary}
-	<div class="flex flex-col gap-3">
-		<p id="{uid}-intro" class="text-body text-base-content">{m.auth_notice_summary_intro()}</p>
-		<LegalNotice
-			text={notice.summary}
-			label={m.auth_notice_summary_label()}
-			describedby="{uid}-intro"
-			scroll={false}
-			summary
-		/>
-	</div>
-	<!-- Its words say whether the text is open, so it has no `aria-expanded` to say it twice. -->
-	<Button onclick={toggle}>
-		{open ? m.auth_notice_full_hide() : m.auth_notice_full_show()}
-	</Button>
-{/if}
-<!-- An answer without a summary shows the full text, never nothing. -->
-{#if !notice.summary || open}
+<div class="flex flex-col gap-3">
+	<p id="{uid}-intro" class="text-body text-base-content">{m.auth_notice_summary_intro()}</p>
+	<LegalNotice
+		text={notice.summary}
+		label={m.auth_notice_summary_label()}
+		describedby="{uid}-intro"
+		scroll={false}
+		summary
+	/>
+</div>
+<!-- Its words say whether the text is open, so it has no `aria-expanded` to say it twice. It grows
+     with them: on a phone with large text they take two lines. -->
+<Button class="h-auto min-h-(--control-height) py-2" onclick={toggle}>
+	{open ? m.auth_notice_full_hide() : m.auth_notice_full_show()}
+</Button>
+{#if open}
 	<div bind:this={full}>
 		<LegalNotice text={notice.text} label={m.auth_notice_label()} {level} />
 	</div>

@@ -1,7 +1,18 @@
 # X-va-legal-summary decisions
 
 - **The Legal Notice step shows a summary, with the full text one click away** (owner, 2026-12-22T04:49Z: "Show a summary"; visual audit VA-037; `docs/owner-decisions.md` §2.126, which refines §2.38 and §2.40). The notice itself doesn't change, so `NOTICE_VERSION` stays 6 and nobody is asked again because of this change. What's confirmed and stored is still the notice's version.
-- **The owner approved the summary's wording** (2026-12-22, to the runner: "Approve the wording"). The approved words are `crates/api/src/legal/summary.md`, the sentence "This is a short summary. The full Legal Notice is what counts, and what you confirm you have read.", the link "Read the full Legal Notice" and the unchanged checkbox "I have read the Legal Notice". **Any later change to them goes back to the owner.**
+- **These words were approved by the owner on 2026-12-22** (to the runner: "Approve the wording"). **Any later change to them goes back to the owner.**
+  - The sentence before the points: "This is a short summary. The full Legal Notice is what counts, and what you confirm you have read."
+  - The button: "Read the full Legal Notice". The checkbox, unchanged: "I have read the Legal Notice".
+  - The points, as `crates/api/src/legal/summary.md` holds them:
+
+    > - **What it does.** Lodestar collects descriptions of torrents from public networks, not the files inside them.
+    > - **Your address is visible.** Others on these networks can see your public IP address, or your VPN's. In some places that can lead to complaints from your internet provider or legal trouble.
+    > - **Results are unchecked.** They may be unlawful, offensive, fake or harmful. Filters help but make mistakes. Adult material is hidden by default, and Lodestar isn't meant for minors.
+    > - **You are responsible.** You answer for how you use it, who you let in and obeying your local law. If others can reach your copy, complaints come to you.
+    > - **Your data.** Lodestar stores it on your server and sends nothing to its makers.
+    > - **No warranty.** Lodestar comes "as is". As far as the law allows, its makers aren't liable for damages.
+
   - The owner was told that the summary leaves out the notice's licence, reporting, changes and closing sections (1, 9, 10 and 11).
   - The step says "confirm", not "accept", because the notice says "You don't have to accept anything to run it" (its section 1).
 - **The summary is in English only, like the notice** (runner; the owner was told). The sentence, link and checkbox around it are in both languages.
@@ -15,5 +26,8 @@
 - **Words added around the approved ones:** "Hide the full Legal Notice" on the open button, "Summary of the Legal Notice" for screen readers only, and the lead "Read the Legal Notice, then confirm to continue." where the notice is asked about again. Settings' question before that page says "Confirm the Legal Notice to save" where it said "Accept".
 - **"Read the full Legal Notice" is a button,** since it opens the text in place instead of going to another page.
 - **When the notice changed meanwhile,** the page that asks again starts the step over, as setup does: focus goes to the new text, and a screen reader hears that it changed.
-- **An answer without a summary shows the full text,** never an empty step.
+- **Only a whole notice is shown:** a version, a summary and a text. Any other answer reads "Couldn't load the Legal Notice" with "Try again", and the checkbox stays disabled.
+- **The page's head is small on this step** (runner), so the sentence and the start of the first point show above the bar when the step opens: a 64 px logo and the lead in small text, and a 32 px logo with tighter gaps in a window under 480 px tall. Exceptions, where the headings and the sentence alone fill the room:
+  - 320 × 256 (1280 × 1024 at 400% zoom);
+  - text at 200%: setup at every tested size except 1366 × 1100, and the page that asks again at 320 × 568 and 844 × 390.
 - **The user guide** (chapter 2 and its picture) follows once #1644 has merged.

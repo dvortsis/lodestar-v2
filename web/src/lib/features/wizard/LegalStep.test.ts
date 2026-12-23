@@ -128,13 +128,6 @@ describe('LegalStep', () => {
 		expect(document.documentElement.style.scrollPaddingBottom).toBe('');
 	});
 
-	it('shows the full text when the server sends no summary', async () => {
-		render(LegalStep, { notice: { ...NOTICE, summary: '' } });
-		expect(screen.getByRole('region', { name: 'Legal Notice' })).toBeTruthy();
-		expect(screen.queryByText(/This is a short summary/)).toBeNull();
-		expect(screen.queryByRole('button', { name: /full Legal Notice/ })).toBeNull();
-	});
-
 	it('uses the notice it was given without fetching again', async () => {
 		render(LegalStep, { notice: NOTICE });
 		expect(box().disabled).toBe(false);
