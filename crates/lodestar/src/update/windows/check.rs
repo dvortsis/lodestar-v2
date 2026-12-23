@@ -276,6 +276,8 @@ pub fn select(
 struct InstallPins {
     pin: lodestar_update::Pin,
     running: Option<lodestar_update::Pin>,
+    /// The id of the key that signed the list `pin` is from.
+    signer: String,
 }
 
 /// The running version's MSI, set aside in `<data>\bin` between its
@@ -1973,7 +1975,11 @@ impl Notifier {
             _ => None,
         };
         Ok((
-            InstallPins { pin, running },
+            InstallPins {
+                pin,
+                running,
+                signer: c.manifest.signer.id(),
+            },
             envelope.clone(),
             c.manifest.channel,
         ))
@@ -2236,7 +2242,17 @@ impl Notifier {
             // (Restart now's relaunch), or the old one goes back.
             let (sys, data, pin) = (sys.clone(), self.inner.ctx.data_dir.clone(), pin.clone());
             let db = self.inner.ctx.db.clone();
+            let signed = super::signer::Signer {
+                version: pin.version.to_string(),
+                sha256: pin.sha256.to_hex(),
+                key: pins.signer.clone(),
+            };
+            let running = self.inner.ctx.running.clone();
             return blocking(move || {
+                use super::signer::{SIGNERS, read, with};
+                // Best effort, for a notice: no install waits on it.
+                let record = with(read(&bin.path(SIGNERS)), &running, signed);
+                let _ = bin.write(SIGNERS, &record);
                 super::portable::install(&*sys, &data, &db, &bin, &part, &pin)?;
                 sys.restart().map_err(|_| {
                     super::portable::abandon(&*sys, &data);
@@ -2357,12 +2373,13 @@ impl Notifier {
     /// out later, by its record ([`super::signer`]). For a notice: nothing
     /// decides an install or a rollback from it.
     fn signer_revoked(&self, found: &Found, version: &Version) -> bool {
-        use super::signer::{Trust, published};
+        use super::signer::{SIGNERS, Trust, published, read};
         let ctx = &self.inner.ctx;
         let bin = ctx.data_dir.join("bin");
         let (record, kind) = match ctx.kind {
             InstallKind::Msi => (published(&ctx.data_dir), ArtifactKind::Msi),
-            InstallKind::Portable | InstallKind::Unknown => return false,
+            InstallKind::Portable => (read(&bin.join(SIGNERS)), ArtifactKind::Portable),
+            InstallKind::Unknown => return false,
         };
         let Some(entry) = record.as_ref().and_then(|r| r.of(version)) else {
             return false;
@@ -4132,6 +4149,29 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
+        // Who signed the list is recorded beside it, for a later notice.
+        let signers = app.join("data").join("bin");
+        let signers = signers.join(super::super::signer::SIGNERS);
+        let old = e.trust.release.public().id();
+        let read: Value = serde_json::from_slice(&std::fs::read(&signers).unwrap()).unwrap();
+        assert_eq!(read, record(&[("0.5.5", &old)]));
+        std::fs::write(&signers, record(&[("0.5.3", &old)]).to_string()).unwrap();
+        assert_eq!(e.status()["running"]["revoked_key"], false);
+        let state = lodestar_update::TrustState::rebuild(
+            &e.trust.embedded(vec![lodestar_update::testing::statement(
+                &e.trust.recovery,
+                1,
+                lodestar_update::Role::Release,
+                &successor().public(),
+                1,
+            )]),
+            &[],
+        )
+        .unwrap();
+        let trust = signers.with_file_name(trust_file::FILE);
+        std::fs::write(trust, state.to_bytes().unwrap()).unwrap();
+        *lock(&e.n().inner.trust) = None;
+        assert!(Env::notices(&e.status()).contains(&REVOKED_KEY));
         assert!(!app.join("data").join("bin").join("portable.json").exists());
         assert_eq!(sys.restarts.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(

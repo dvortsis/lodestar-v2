@@ -6,8 +6,11 @@
 //!   signer of the list it was installed from in staging ([`record`]), for
 //!   the MSIs it keeps. It copies the entries where the service can read
 //!   them ([`publish`]).
+//! - **The portable build** has no helper: it records its own updates in
+//!   `<data>\bin` ([`with`]).
 //! - **A notice only.** Nothing decides an install or a rollback from the
-//!   published copy. A damaged file is read as none.
+//!   published copy or the portable build's record. A damaged file is read
+//!   as none.
 //! - **A file of its own:** the helper's other files refuse fields they
 //!   don't know, and an older helper reads them after a rollback.
 
@@ -23,7 +26,8 @@ use super::msi::{ENVELOPE, PINS, Pins, UPDATES};
 use crate::update::layout::{self, parse_version};
 use crate::update::trust_file;
 
-/// The record in staging, and its copy in `<data>\updates\`.
+/// The record in staging, its copy in `<data>\updates\`, and the portable
+/// build's in `<data>\bin`.
 pub const SIGNERS: &str = "signers.json";
 const FORMAT: u32 = 1;
 /// The most entries read; three are written.
@@ -33,7 +37,7 @@ const MAX_ENTRIES: usize = 8;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signer {
     pub version: String,
-    /// SHA-256 of the installed file (the MSI).
+    /// SHA-256 of the installed file (the MSI or the portable zip).
     pub sha256: String,
     /// The signing key's id.
     pub key: String,
@@ -161,6 +165,14 @@ pub(super) fn publish(ctx: &Context, updates: &layout::Pin) {
     }
 }
 
+/// The portable build's record with `new` in it, keeping only `running`'s
+/// entry beside it.
+pub fn with(known: Option<Signers>, running: &Version, new: Signer) -> Signers {
+    let kept = known.and_then(|k| k.of(running).cloned());
+    let entries = kept.into_iter().filter(|k| k.version != new.version);
+    Signers::new(entries.chain([new.clone()]).collect())
+}
+
 /// The trust state a signer is judged by: `trust.json` in `<data>\bin`,
 /// raised to the embedded statements.
 #[derive(Debug)]
@@ -256,6 +268,20 @@ mod tests {
         }
         let many = Signers::new(vec![entry("0.6.0", "0123456789ABCDEF"); MAX_ENTRIES + 1]);
         assert_eq!(many.valid(), None);
+    }
+
+    /// The portable build's record keeps the running version's entry
+    /// beside the new one, and nothing older.
+    #[test]
+    fn the_portable_record_keeps_the_running_version() {
+        let running = Version::new(0, 6, 1);
+        let key = "0123456789ABCDEF";
+        let one = with(None, &running, entry("0.6.1", key));
+        let two = with(Some(one), &running, entry("0.6.2", key));
+        assert!(two.of(&running).is_some() && two.of(&Version::new(0, 6, 2)).is_some());
+        let three = with(Some(two), &Version::new(0, 6, 2), entry("0.6.3", key));
+        assert_eq!(three.entries.len(), 2);
+        assert!(three.of(&running).is_none());
     }
 
     /// A key is judged rotated out by the statements the trust state
