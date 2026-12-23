@@ -372,9 +372,12 @@ fn a_hand_over_that_isnt_allowed_says_so() {
             "(4242:4343)",
             "wasn't allowed to give it to 1500:100",
             "sudo chown -R 1500:100 /path/to/data",
+            "add CHOWN back",
         ] {
             assert!(e.contains(part), "{part}: {e}");
         }
+        let unseen = e.contains("can't be seen from here");
+        assert_eq!(unseen, mode == 0o700, "{e}");
         assert_eq!(owner(&data), (4242, 4343));
     }
 }
@@ -436,7 +439,7 @@ fn files_of_another_users_are_named() {
         "lodestar.db in the data folder",
         "(0:0)",
         "runs as 1500:100",
-        "sudo chown 1500:100 /path/to/data/lodestar.db",
+        "sudo chown -h 1500:100 /path/to/data/lodestar.db",
         "/mnt/cache/appdata/lodestar/lodestar.db",
     ] {
         assert!(e.contains(part), "{part}: {e}");
@@ -453,10 +456,165 @@ fn files_of_another_users_are_named() {
     std::fs::set_permissions(data.join("bin"), PermissionsExt::from_mode(0o700)).unwrap();
     let e = start();
     assert!(
-        e.contains("sudo chown 1500:100 /path/to/data/seal.key\n"),
+        e.contains("sudo chown -h 1500:100 /path/to/data/seal.key\n"),
         "{e}"
     );
     assert!(e.contains("fix the whole folder"), "{e}");
+}
+
+/// A folder of 1500:100's with a database of its own, and `start`, which
+/// runs the server on it with PUID and PGID until it's refused.
+fn right_folder(tmp: &Path) -> (std::path::PathBuf, impl Fn() -> String + use<>) {
+    let data = folder(tmp, "data", (1500, 100), 0o700);
+    let db = data.join("lodestar.db");
+    drop(lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap());
+    for f in std::fs::read_dir(&data).unwrap() {
+        std::os::unix::fs::chown(f.unwrap().path(), Some(1500), Some(100)).unwrap();
+    }
+    let dir = data.clone();
+    let start = move || {
+        let mut c = lodestar(&dir);
+        c.env("PUID", "1500")
+            .env("PGID", "100")
+            .env("LODESTAR_DEPLOYMENT", "docker");
+        refused(c)
+    };
+    (data, start)
+}
+
+/// Each file that a restore by root can leave closed, alone: `config.toml`
+/// and `auth.json` can't be read, and a database that can be read still
+/// can't be written.
+#[test]
+fn each_closed_file_is_named_on_its_own() {
+    if !root() {
+        return;
+    }
+    for (name, mode) in [
+        ("config.toml", 0o600),
+        ("auth.json", 0o600),
+        ("seal.key", 0o600),
+        ("lodestar.db", 0o644),
+    ] {
+        let tmp = open_tmp();
+        let (data, start) = right_folder(tmp.path());
+        let file = data.join(name);
+        if !file.exists() {
+            std::fs::write(&file, b"").unwrap();
+        }
+        std::os::unix::fs::chown(&file, Some(0), Some(0)).unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+        let e = start();
+        for part in [
+            format!("{name} in the data folder {} belongs to", data.display()),
+            "another user (0:0), and Lodestar runs as 1500:100".into(),
+            format!("sudo chown -h 1500:100 /path/to/data/{name}\n"),
+        ] {
+            assert!(e.contains(&part), "{part}: {e}");
+        }
+        assert_eq!(owner(&file), (0, 0));
+    }
+}
+
+/// A link where a file of Lodestar's should be is never named in a
+/// command: what it leads to may be anything.
+#[test]
+fn a_link_among_the_files_is_never_named() {
+    if !root() {
+        return;
+    }
+    let tmp = open_tmp();
+    let (data, start) = right_folder(tmp.path());
+    let target = tmp.path().join("target");
+    std::fs::write(&target, b"").unwrap();
+    std::fs::set_permissions(&target, PermissionsExt::from_mode(0o600)).unwrap();
+    for name in ["lodestar.db", "seal.key"] {
+        let file = data.join(name);
+        let _ = std::fs::remove_file(&file);
+        symlink(&target, &file).unwrap();
+    }
+    let e = start();
+    assert!(!e.contains("chown"), "{e}");
+    assert_eq!(owner(&target), (0, 0));
+}
+
+/// The user decides, not the group: a file of Lodestar's own user that it
+/// can't write isn't called another's.
+#[test]
+fn a_file_of_the_right_user_is_never_anothers() {
+    if !root() {
+        return;
+    }
+    let tmp = open_tmp();
+    let (data, start) = right_folder(tmp.path());
+    let db = data.join("lodestar.db");
+    std::os::unix::fs::chown(&db, Some(1500), Some(0)).unwrap();
+    std::fs::set_permissions(&db, PermissionsExt::from_mode(0o400)).unwrap();
+    let e = start();
+    assert!(!e.contains("belongs to") && !e.contains("chown"), "{e}");
+}
+
+/// Root that lost its rights (`cap_drop: ALL`) isn't told to give the
+/// files to root.
+#[test]
+fn root_without_its_rights_is_never_told_to_take_the_files() {
+    if !root() || !has_setpriv() {
+        return;
+    }
+    let tmp = open_tmp();
+    let data = folder(tmp.path(), "data", (0, 0), 0o700);
+    let db = data.join("lodestar.db");
+    drop(lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap());
+    std::os::unix::fs::chown(&db, Some(1500), Some(100)).unwrap();
+    std::fs::set_permissions(&db, PermissionsExt::from_mode(0o600)).unwrap();
+    let plain = lodestar(&data);
+    let mut c = Command::new("setpriv");
+    c.args(["--bounding-set=-all", "--inh-caps=-all"])
+        .arg(plain.get_program());
+    envs(&mut c, &plain);
+    let e = refused(c);
+    assert!(!e.contains("chown"), "{e}");
+    assert_eq!(owner(&db), (1500, 100));
+}
+
+/// A worker says it too: for a folder it can't make, and for its own key.
+#[test]
+fn a_worker_names_its_parent_folder_and_its_key() {
+    if !root() || !has_setpriv() {
+        return;
+    }
+    let tmp = open_tmp();
+    let worker = |data: &Path| {
+        let mut c = lodestar(data);
+        c.arg("worker");
+        refused(user(&c))
+    };
+    let e = worker(&tmp.path().join("missing"));
+    for part in [
+        "doesn't exist, and the worker, running as 1500:100, can't make it",
+        "mkdir -p /mnt/cache/appdata/lodestar-worker && chown -R 1500:100",
+    ] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    let data = folder(tmp.path(), "worker", (1500, 100), 0o700);
+    let key = data.join("secrets.key");
+    std::fs::write(&key, [7; 32]).unwrap();
+    std::fs::set_permissions(&key, PermissionsExt::from_mode(0o600)).unwrap();
+    let cluster = data.join("cluster");
+    std::fs::create_dir(&cluster).unwrap();
+    std::fs::write(cluster.join("credentials"), b"x").unwrap();
+    for p in [&cluster, &cluster.join("credentials")] {
+        std::os::unix::fs::chown(p, Some(1500), Some(100)).unwrap();
+    }
+    let e = worker(&data);
+    for part in [
+        "secrets.key in the data folder",
+        "and the worker runs as 1500:100",
+        "/mnt/cache/appdata/lodestar-worker/secrets.key\n",
+    ] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    assert_eq!(owner(&key), (0, 0));
 }
 
 /// Root without CAP_SETUID/CAP_SETGID (compose `cap_drop: ALL`): refused

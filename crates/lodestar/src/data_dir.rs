@@ -19,7 +19,9 @@ use std::path::Path;
 #[cfg(unix)]
 pub mod owner;
 #[cfg(unix)]
-use owner::{Owner, Role};
+use owner::Owner;
+#[cfg(unix)]
+pub use owner::Role;
 
 /// The mode the data folder gets on Unix.
 #[cfg(unix)]

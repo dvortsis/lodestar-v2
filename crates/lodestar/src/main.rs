@@ -231,7 +231,7 @@ fn run() -> ExitCode {
             }
             let config = match load(config_path.clone()) {
                 Ok(c) => c,
-                Err(e) => return cli::report(&e),
+                Err(e) => return cli::report_load(&e, config_path.as_deref(), None, false),
             };
             // The start-up checks the hook left here, once the service's
             // folder passed: run once either way.
@@ -251,7 +251,7 @@ fn run() -> ExitCode {
             // on Windows, once the folder is made private (below).
             #[cfg(unix)]
             if let Err(e) = config.install_pair_key() {
-                let e = match data_dir::owner::closed(&config.data_dir) {
+                let e = match data_dir::owner::closed(&config.data_dir, data_dir::Role::Server) {
                     Some(why) => format!("{why}\n({e})"),
                     None => e,
                 };
@@ -744,7 +744,7 @@ fn command_failed(
     let text = lodestar_log::url::scrub_text(&e.to_string());
     // Another user's folder or database (X-data-folder-owner).
     #[cfg(unix)]
-    let owner = data_dir.and_then(|dir| data_dir::owner::explain(dir, e));
+    let owner = data_dir.and_then(|dir| data_dir::owner::explain(dir, e, data_dir::Role::Server));
     #[cfg(not(unix))]
     let owner = None::<String>;
     match (data_dir.filter(|_| full), owner) {

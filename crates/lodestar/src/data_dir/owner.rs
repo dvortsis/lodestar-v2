@@ -55,6 +55,8 @@ pub enum Found {
     /// The data folder, holding this many files and folders and none of
     /// Lodestar's.
     OthersFiles(Owner, usize),
+    /// The data folder is the whole filesystem.
+    Root(Owner),
     /// The folder the missing data folder would be made in.
     Parent(PathBuf, Owner),
     /// Lodestar's own files, by name, in a folder that's fine; `more` when
@@ -72,15 +74,38 @@ pub enum Found {
 enum Place {
     Container,
     Native,
+    /// Either, where user numbers aren't the server's own (rootless
+    /// Docker, `userns-remap`): one read here is wrong in a command there.
+    Mapped,
+}
+
+/// Whether `map`, a `/proc/<pid>/uid_map`, gives every user its own number.
+fn identity(map: &str) -> bool {
+    map.split_whitespace().eq(["0", "0", "4294967295"])
 }
 
 /// The message, where this process runs.
 pub fn message(dir: &Path, found: &Found, need: Owner, role: Role) -> String {
+    let mapped = std::fs::read_to_string("/proc/self/uid_map").is_ok_and(|m| !identity(&m));
     let place = match crate::companions::host().in_container {
+        _ if mapped => Place::Mapped,
         true => Place::Container,
         false => Place::Native,
     };
-    message_for(dir, found, need, role, place)
+    // Never a command on the whole filesystem.
+    let root = (rustix::fs::stat(dir).ok())
+        .zip(rustix::fs::stat("/").ok())
+        .is_some_and(|(d, r)| super::same_dir(&d, &r));
+    match found {
+        Found::Folder { owner, .. }
+        | Found::NotHandedOver { owner, .. }
+        | Found::OthersFiles(owner, _)
+            if root =>
+        {
+            message_for(dir, &Found::Root(*owner), need, role, place)
+        }
+        found => message_for(dir, found, need, role, place),
+    }
 }
 
 /// The reason on the first line, then the fix, then the guide.
@@ -127,6 +152,11 @@ fn message_for(dir: &Path, found: &Found, need: Owner, role: Role, place: Place)
                 Role::Worker => "The worker",
             }
         ),
+        Found::Root(owner) => format!(
+            "the data folder {shown} is the whole filesystem and belongs to {}, and {who} \
+             runs as {need}.",
+            theirs(owner)
+        ),
         Found::Parent(p, owner) => format!(
             "the data folder {shown} doesn't exist, and {who}, running as {need}, can't make \
              it: {} belongs to {}.",
@@ -141,9 +171,9 @@ fn message_for(dir: &Path, found: &Found, need: Owner, role: Role, place: Place)
         ),
     };
     // Never a command here: it could give away a whole share.
-    if let Found::OthersFiles(..) = found {
+    if let Found::OthersFiles(..) | Found::Root(..) = found {
         let _ = match place {
-            Place::Container => write!(
+            Place::Container | Place::Mapped => write!(
                 out,
                 "\nMap an empty folder to it instead (on Unraid, the {field} path, such as \
                  {unraid})."
@@ -151,6 +181,17 @@ fn message_for(dir: &Path, found: &Found, need: Owner, role: Role, place: Place)
             Place::Native => write!(out, "\nPoint it at an empty folder instead."),
         };
         let _ = write!(out, "\nMore: {GUIDE}");
+        return out;
+    }
+    if place == Place::Mapped {
+        let _ = write!(
+            out,
+            "\nUser numbers here aren't the server's own (rootless Docker or userns-remap), so \
+             a command with {need} would be wrong there. Use a named volume for {shown}, or \
+             give what's named above to the number that /etc/subuid on the server makes of \
+             user {}.\nMore: {GUIDE}",
+            need.0
+        );
         return out;
     }
     // Root's group is no answer: PGID=0 is refused at the start.
@@ -176,8 +217,9 @@ fn message_for(dir: &Path, found: &Found, need: Owner, role: Role, place: Place)
         Found::Folder { seen: false, .. } | Found::NotHandedOver { seen: false, .. } => {
             let _ = write!(
                 out,
-                ". What's in the folder can't be seen from here: use this only if it's empty \
-                 or holds {own}, and not on appdata or a whole share:"
+                ". What's in the folder can't be seen from here: list it with sudo ls -A, and \
+                 use this only if it's empty or holds {own}, and not on appdata or a whole \
+                 share:"
             );
         }
         _ => {
@@ -192,7 +234,8 @@ fn message_for(dir: &Path, found: &Found, need: Owner, role: Role, place: Place)
         match found {
             Found::Files { names, .. } => {
                 let each = names.iter().map(|n| quoted(&format!("{target}/{n}")));
-                format!("{root}chown {to} {}", each.collect::<Vec<_>>().join(" "))
+                // Never through a link: `-h` changes the link itself.
+                format!("{root}chown -h {to} {}", each.collect::<Vec<_>>().join(" "))
             }
             Found::Parent(..) => format!("{root}mkdir -p {t} && {root}chown -R {to} {t}"),
             _ => format!("{root}chown -R {to} {t}"),
@@ -206,10 +249,15 @@ fn message_for(dir: &Path, found: &Found, need: Owner, role: Role, place: Place)
             command("sudo ", "/path/to/data"),
             command("", unraid),
         ),
-        Place::Native => write!(out, "\n  {}", command("sudo ", &full(dir))),
+        Place::Native | Place::Mapped => {
+            write!(out, "\n  {}", command("sudo ", &full(dir)))
+        }
     };
     if let Found::NotHandedOver { .. } = found {
         out.push_str("\nIf the server doesn't allow that either, use a folder on a local disk.");
+        if place == Place::Container {
+            out.push_str(" With cap_drop: ALL, add CHOWN back (cap_add).");
+        }
     }
     if let Found::Files { more: true, .. } = found {
         out.push_str(
@@ -234,17 +282,19 @@ fn full(dir: &Path) -> String {
 /// Why a start failed with `e`, when the cause is an owner: `None` for any
 /// other failure, or when this account can use what it needs. Looks only
 /// after the failure, at the data folder and Lodestar's own files in it.
-pub fn explain(dir: &Path, e: &(dyn Error + 'static)) -> Option<String> {
-    if denied(e) { closed(dir) } else { None }
+pub fn explain(dir: &Path, e: &(dyn Error + 'static), role: Role) -> Option<String> {
+    if denied(e) { closed(dir, role) } else { None }
 }
 
 /// [`explain`], for a failure known only by its text.
-pub fn closed(dir: &Path) -> Option<String> {
+pub fn closed(dir: &Path, role: Role) -> Option<String> {
     let need = current();
+    // Root without its rights (`cap_drop: ALL`): giving it the files is no
+    // answer.
     if need.0 == 0 {
         return None;
     }
-    found(dir, need).map(|f| message(dir, &f, need, Role::Server))
+    found(dir, need, role).map(|f| message(dir, &f, need, role))
 }
 
 /// Whether `e` can come from a file this account mayn't use: an OS
@@ -264,12 +314,16 @@ fn denied(e: &(dyn Error + 'static)) -> bool {
 }
 
 /// What in `dir` belongs to a user other than `need` and is closed to it.
-fn found(dir: &Path, need: Owner) -> Option<Found> {
+fn found(dir: &Path, need: Owner, role: Role) -> Option<Found> {
     let all = Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK;
     let theirs = |p: &Path, access| {
         let m = rustix::fs::stat(p).ok()?;
-        let closed = m.st_uid != need.0 && rustix::fs::access(p, access).is_err();
-        closed.then_some(Owner(m.st_uid, m.st_gid))
+        // Not a read-only mount, which no owner changes.
+        let shut = matches!(
+            rustix::fs::access(p, access),
+            Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM)
+        );
+        (m.st_uid != need.0 && shut).then_some(Owner(m.st_uid, m.st_gid))
     };
     if matches!(rustix::fs::stat(dir), Err(rustix::io::Errno::NOENT)) {
         // The nearest folder above it that exists.
@@ -278,11 +332,19 @@ fn found(dir: &Path, need: Owner) -> Option<Found> {
         return Some(Found::Parent(above.to_path_buf(), o));
     }
     if let Some(o) = theirs(dir, all) {
-        return Some(folder(dir, o, &super::MARKERS));
+        let markers: &[&std::ffi::CStr] = match role {
+            Role::Server => &super::MARKERS,
+            Role::Worker => &super::WORKER_MARKERS,
+        };
+        return Some(folder(dir, o, markers));
     }
     let mut owner = None;
     let mut closed = |name: &str, access| {
-        let o = theirs(&dir.join(name), access);
+        // Itself, and only an ordinary file: a link's target may be
+        // anything.
+        let p = dir.join(name);
+        let file = std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file());
+        let o = file.then(|| theirs(&p, access)).flatten();
         owner = owner.or(o);
         o.is_some()
     };
@@ -303,9 +365,11 @@ fn found(dir: &Path, need: Owner) -> Option<Found> {
     .map(|(name, _)| name.to_owned())
     .collect();
     let owner = owner.filter(|_| !names.is_empty())?;
-    let more = ["index", "bin", "logs"]
-        .iter()
-        .any(|d| theirs(&dir.join(d), all).is_some());
+    let more = ["index", "bin", "logs", "cluster"].iter().any(|d| {
+        let p = dir.join(d);
+        let folder = std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir());
+        folder && theirs(&p, all).is_some()
+    });
     Some(Found::Files { names, owner, more })
 }
 
@@ -526,7 +590,7 @@ mod tests {
         );
         for part in [
             "lodestar.db, lodestar.db-wal in the data folder /data belong to",
-            "sudo chown 1500:100 /path/to/data/lodestar.db /path/to/data/lodestar.db-wal\n",
+            "sudo chown -h 1500:100 /path/to/data/lodestar.db /path/to/data/lodestar.db-wal\n",
             "/mnt/cache/appdata/lodestar/lodestar.db-wal\n",
         ] {
             assert!(m.contains(part), "{part}: {m}");
@@ -540,6 +604,55 @@ mod tests {
             m.contains("the guide shows how to fix the whole folder"),
             "{m}"
         );
+    }
+
+    /// The whole filesystem as the data folder: named, with no command.
+    #[test]
+    fn the_filesystem_root_gets_no_command() {
+        for found in [SEEN, Found::OthersFiles(ROOT, 20)] {
+            for role in [Role::Server, Role::Worker] {
+                let m = message(Path::new("/"), &found, NEED, role);
+                assert!(m.contains("/ is the whole filesystem"), "{m}");
+                assert!(m.contains("empty folder") && !m.contains("chown"), "{m}");
+            }
+        }
+    }
+
+    /// Where user numbers are mapped, one read here is another there.
+    #[test]
+    fn mapped_user_numbers_get_no_command() {
+        assert!(identity("         0          0 4294967295\n"));
+        assert!(!identity("         0     100000      65536\n"));
+        assert!(!identity("0 1000 1\n1 100000 65536\n"));
+        for found in [
+            SEEN,
+            Found::NotHandedOver {
+                owner: ROOT,
+                seen: false,
+            },
+            Found::Parent("/srv".into(), ROOT),
+            files(&["lodestar.db"], true),
+        ] {
+            let m = text(&found, Place::Mapped);
+            assert!(!m.contains("chown") && !m.contains("PUID to"), "{m}");
+            for part in ["userns-remap", "a named volume", "/etc/subuid", "(0:0)"] {
+                assert!(m.contains(part), "{part}: {m}");
+            }
+            assert!(m.ends_with(GUIDE), "{m}");
+        }
+    }
+
+    /// One that can't be opened wasn't seen into.
+    #[test]
+    fn a_folder_that_cant_be_opened_wasnt_seen() {
+        let gone = tempfile::tempdir().unwrap().path().join("gone");
+        let unseen = Found::Folder {
+            owner: ROOT,
+            seen: false,
+        };
+        assert_eq!(folder(&gone, ROOT, &crate::data_dir::MARKERS), unseen);
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(folder(empty.path(), ROOT, &crate::data_dir::MARKERS), SEEN);
     }
 
     #[test]
