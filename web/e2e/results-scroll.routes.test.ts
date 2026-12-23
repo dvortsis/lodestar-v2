@@ -435,7 +435,6 @@ for (const width of [1024, 1366, 1920]) {
 	] as const) {
 		test(`Cards at ${width} px: ${way} after ${moves} × j returns to the drawer's tile`, async ({
 			page,
-			go,
 			mock
 		}) => {
 			await page.setViewportSize({ width, height: 900 });
