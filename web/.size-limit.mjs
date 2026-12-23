@@ -1630,9 +1630,9 @@ export default [
 			onDemand: [/^chunk:keys$/, /features\/discover\/commands\.ts$/],
 			byChunk: true
 		}),
-		// X-va-results-list (runner grant, 2026-12-23): 35,366 → 36,689 B, measured 36,689 B (+1,323 B): the page
+		// X-va-results-list (runner grant, 2026-12-23): 35,366 → 36,706 B, measured 36,706 B (+1,340 B): the page
 		// scrolls the list, the shared row's fixes, and "Load more" in one column, which hands its focus on.
-		'36689 B'
+		'36706 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -1664,9 +1664,9 @@ export default [
 	// row's actions on the dense control token and 44 px tall under a coarse pointer (I23, P8).
 	// X-notify-dispatch (runner §2.26, 2026-12-18): 35,932 → 36,050 B, measured 36,050 B (+118 B): the U20 notifications link,
 	// shown now that alerts send.
-	// X-va-results-list (runner grant, 2026-12-23): 36,050 → 37,111 B, measured 37,111 B (+1,061 B): the page scrolls the
+	// X-va-results-list (runner grant, 2026-12-23): 36,050 → 37,128 B, measured 37,128 B (+1,078 B): the page scrolls the
 	// list and keeps the reader's place when alerts arrive, and the shared row's fixes.
-	routeEntry('Alert route (own JS + CSS)', alertView, '37111 B'),
+	routeEntry('Alert route (own JS + CSS)', alertView, '37128 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -2128,10 +2128,10 @@ export default [
 	// X-aud-search-tz (runner §2.26 grant, 2026-12-13): 45,590 → 45,819 B, measured 45,819 B (+229 B): every
 	// search request sends the display time zone's UTC offset as `tz` (query/zone.ts, read per request),
 	// so `time:` matches the hours the rows show (audit F-023).
-	// X-va-results-list (runner grant, 2026-12-23): 45,819 → 48,194 B, measured 48,194 B (+2,375 B): the page scrolls
+	// X-va-results-list (runner grant, 2026-12-23): 45,819 → 48,207 B, measured 48,207 B (+2,388 B): the page scrolls
 	// the rows, still virtualised, and keeps the reader's place; the toolbar and filter rail stay on screen;
 	// rows that cut no fact, two lines in a narrow Compact row, and rows that grow with the text.
-	entry('Search results (lazy)', resultsFirst, '48194 B'),
+	entry('Search results (lazy)', resultsFirst, '48207 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).

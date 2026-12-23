@@ -1018,6 +1018,53 @@ for (const width of [390, 1366]) {
 			expect(await topOf(page, 0)).toBeGreaterThanOrEqual(Math.round(await pinned(page)) - 1);
 		});
 	}
+
+	// Without a new answer, everyone stays where they are.
+	for (const [where, past] of [
+		['a little past the first row', 30],
+		['mid-list', 1200]
+	] as const) {
+		test(`a notice that comes and goes leaves a reader ${where}, ${width} px`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 800 });
+			server(mock, () => body(hits(50)));
+			await go('/search?q=lantern');
+			await ready(page);
+			await expect(rowAt(page, 0)).toBeVisible();
+			// Past the place where the first row stands at the bars.
+			await page.evaluate(() => scrollTo(0, 300));
+			const bars = await pinned(page);
+			await page.evaluate(
+				([bars, past]) => {
+					const first = document
+						.querySelector('main [data-index="0"]')!
+						.getBoundingClientRect().top;
+					scrollBy(0, first - bars! + past!);
+				},
+				[bars, past]
+			);
+			await expect.poll(() => topOf(page, 0).then((y) => y <= bars - past + 1)).toBe(true);
+			const y = await settledScroll(page);
+			const seen = Math.ceil(past / 64) + 1;
+			const before = await topOf(page, seen);
+			await page.evaluate(() => {
+				const notice = document.createElement('div');
+				notice.id = 'notice';
+				notice.style.cssText = 'height: 60px; flex: none';
+				document.querySelector('.rp-list')!.before(notice);
+			});
+			expect(await settledScroll(page)).toBeGreaterThanOrEqual(y);
+			const at = await topOf(page, seen);
+			// Near the first row the notice shows, so the rows make room; further down nothing moves.
+			if (past > 1000) expect(at).toBe(before);
+			await page.evaluate(() => document.getElementById('notice')!.remove());
+			await settledScroll(page);
+			expect(await topOf(page, seen)).toBe(at);
+		});
+	}
 }
 
 for (const width of [390, 1366]) {

@@ -21,9 +21,6 @@ The second half of the visual audit's package VP-1 (2026-12-22): VA-006, VA-007 
 - Closing the drawer lost the banner, on `main` too: its reset ran whenever the page's address object changed, as Back does, not only when the rows changed. It now goes when the search in the address changes or Show is pressed. The next page of the same rows keeps it, as before: what is new belongs above them. Opening and closing the drawer keeps the one live registration.
 - The row can't end up under it: the page goes back to where it was when the drawer opened, and the banner's arrival moves the rows down by more than it covers. The extra `scrollIntoView` on closing is gone, so nothing there depends on how a browser treats a scroll margin.
 
-## A new answer starts at its first row
-- With a reader far down, a new sort or query landed mid-list when something above the list came or went in the same moment, such as the notice about hidden adult results. The list took the page back to a position it remembered from the old rows. Going to the first row now updates what it remembers, and the first row can't slip under the bars when the notice goes.
-
 ## Large text and alerts
 - **Cards grow with the reader's text size,** by the same measure as the rows (`rowHeightOf`). At 200% text they lay over each other.
 - **"Suspect seeders" in an alert's row** shrinks to its icon in a row 480 px wide or less, as in Compact, where it could drop whole. Its words are still read out.

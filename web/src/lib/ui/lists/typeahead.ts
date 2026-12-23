@@ -9,16 +9,16 @@ export function typeahead<T>(text: (item: T) => string) {
 		const now = Date.now();
 		typed = now - typedAt > 700 ? char : typed + char;
 		typedAt = now;
-		const needle = typed.toLowerCase();
-		const same = typed.length > 1 && [...typed].every((c) => c === typed[0]);
-		const from = same ? active + 1 : active + (typed.length > 1 ? 0 : 1);
+		const again = typed === char.repeat(typed.length); // the first character counts too
+		const needle = (again ? char : typed).toLowerCase();
+		const from = again ? active + 1 : active;
 		const n = items.length;
 		for (let step = 0; step < n; step++) {
 			const i = (from + step) % n;
 			if (
 				text(items[i] as T)
 					.toLowerCase()
-					.startsWith(same ? needle[0]! : needle)
+					.startsWith(needle)
 			)
 				return i;
 		}

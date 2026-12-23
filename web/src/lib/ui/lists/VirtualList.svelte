@@ -250,7 +250,8 @@
 	});
 
 	// --- keyboard ----------------------------------------------------------------------------
-	function setActive(index: number, focus = true) {
+	/** Row `index` becomes the active one, in view, and takes the focus unless told not to. */
+	export function moveTo(index: number, focus = true) {
 		if (!items.length) return;
 		const i = Math.min(Math.max(index, 0), items.length - 1);
 		const item = items[i] as T;
@@ -268,10 +269,7 @@
 		focusRow(activeIndex);
 	}
 	export function move(delta: number) {
-		setActive(activeIndex + delta);
-	}
-	export function moveTo(index: number, focus = true) {
-		setActive(index, focus);
+		moveTo(activeIndex + delta);
 	}
 
 	function pageSize() {
@@ -308,7 +306,7 @@
 									: k.length === 1 && plain && k !== ' '
 										? find?.(k, items, activeIndex)
 										: undefined;
-		if (to !== undefined) setActive(to);
+		if (to !== undefined) moveTo(to);
 		else if (k === 'Enter') onActivate?.(index, item);
 		else return;
 		event.preventDefault();
@@ -324,7 +322,7 @@
 		// A click on a control inside the row (a checkbox) makes the row active and takes focus
 		// back to it, so the arrow keys keep working; it does not activate the row.
 		const onControl = target !== rowEl && !!target.closest('input,button,a,select,textarea');
-		setActive(index, onControl);
+		moveTo(index, onControl);
 		if (!onControl) onActivate?.(index, item);
 	}
 

@@ -138,7 +138,6 @@
 /* §10.2: 4 px tags in caption type. One line, with an icon too. */
 .rr-badge {
 	display: inline-flex;
-	min-width: 0;
 	align-items: center;
 	gap: var(--spacing);
 	padding-inline: var(--spacing);
