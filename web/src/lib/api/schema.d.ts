@@ -4094,10 +4094,7 @@ export interface components {
              *     search index (only torrents arriving later are affected).
              */
             queued: number | null;
-            /**
-             * @description More stored torrents matched than are queued at once (1,000,000):
-             *     the rest are classified again when next re-enriched.
-             */
+            /** @description Always false: every stored torrent that matches is queued. */
             truncated: boolean;
         };
         /** @description `POST /classify/rules`. */
