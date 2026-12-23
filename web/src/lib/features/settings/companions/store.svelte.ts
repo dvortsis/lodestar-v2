@@ -179,6 +179,8 @@ export class CompanionsStore {
 			path: { id, field },
 			body: { password }
 		});
+		// Its row stops saying what Lodestar changed about the login.
+		void this.refresh(id);
 		return r.value;
 	}
 

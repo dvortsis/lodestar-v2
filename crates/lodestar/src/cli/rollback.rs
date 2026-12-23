@@ -31,6 +31,8 @@ use super::util::{
     schema_version, sync_dir, sync_file, torrent_count, unix_now, vacuum_into,
 };
 use crate::config::Config;
+use lodestar_store::rusqlite::OptionalExtension;
+use lodestar_store::rusqlite::types::Value;
 use lodestar_store::snapshots::{self, RETAIN_DAYS};
 
 /// One snapshot of the store: a `<stem>.pre-v<N>[.<k>].db` file, or the
@@ -305,6 +307,32 @@ pub struct Restored {
     pub schema: i64,
 }
 
+/// The newest schema of a release from before the VPN interface setting:
+/// v0.5.1's. 0.6.0 is the first with the setting.
+const NO_INTERFACE_SCHEMA: i64 = 12;
+
+/// Whether the crawl is limited to a VPN interface: the setting saved in
+/// the store, else `config.toml`'s. A saved value that isn't readable
+/// counts, as it does at a start.
+fn interface_set(config: &Config, conn: &lodestar_store::rusqlite::Connection) -> Outcome<bool> {
+    let saved = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'settings.crawler.interface'",
+            [],
+            |r| r.get::<_, Value>(0),
+        )
+        .optional()
+        .map_err(failed("reading the VPN interface setting"))?;
+    Ok(match saved {
+        Some(saved) => saved != Value::Text("\"\"".into()),
+        None => config
+            .dht
+            .interface
+            .as_deref()
+            .is_some_and(|i| !i.is_empty()),
+    })
+}
+
 /// Restores `snapshot` over the store, once `confirm` (given a summary)
 /// agrees; `None` when it doesn't.
 pub fn restore(
@@ -378,14 +406,23 @@ pub fn restore(
         "Restore {} (schema v{snap_schema}, {} torrents, {})\n\
          over the current store (schema v{cur_schema}, {} torrents).\n\
          Torrents stored since the snapshot won't be in the restored store, and torrents \
-         deleted since stay deleted. The current store is kept as {}, and the search index is \
-         rebuilt.",
+         deleted since stay deleted. {}{} The current store is kept as {}, and the search index is rebuilt.",
         snapshot.name,
         count(snap_torrents),
         snapshot
             .modified
             .map_or_else(|| "unknown time".into(), format_time),
         count(cur_torrents),
+        crate::update::restore_scrub::SETTINGS,
+        if snap_schema <= NO_INTERFACE_SCHEMA && interface_set(config, lock.conn())? {
+            format!(
+                " The version that uses this snapshot can't limit crawling to a VPN interface: \
+                 it uses any route. {}",
+                crate::update::restore_scrub::KILL_SWITCH
+            )
+        } else {
+            String::new()
+        },
         kept.display(),
     );
     if !confirm(&summary)? {
@@ -617,6 +654,120 @@ mod tests {
         assert_eq!(hashes(&db, "snapshot_deletions"), [vec![1; 20]]);
         // The undo copy is the store as it was.
         assert_eq!(hashes(&r.kept, "torrents"), [vec![2; 20]]);
+    }
+
+    /// The summary says which settings stay, and warns when the VPN
+    /// interface that's set won't be followed by the snapshot's version.
+    #[test]
+    fn the_summary_says_what_stays_as_it_is_now() {
+        const STAY: &str = crate::update::restore_scrub::SETTINGS;
+        const WARNS: &str = "can't limit crawling to a VPN interface";
+        let summary = |config: &Config, snap: &Snapshot| {
+            let mut text = String::new();
+            let r = restore(config, snap, unix_now(), |s| {
+                text = s.to_owned();
+                Ok(false)
+            });
+            assert!(r.unwrap().is_none());
+            text
+        };
+        let set = |config: &Config, value: Option<&str>| {
+            const KEY: &str = "settings.crawler.interface";
+            let mut s = lodestar_store::Store::open(
+                config.db_path(),
+                lodestar_store::StoreConfig::default(),
+            )
+            .unwrap();
+            match value {
+                Some(value) => s.set_settings_text(&[(KEY, value)]).unwrap(),
+                None => s.update_settings_text(&[], &[KEY]).unwrap(),
+            }
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (mut config, snap) = deleted_after_snapshot(dir.path());
+        set(&config, Some("\"wg0\""));
+        let text = summary(&config, &snap);
+        assert!(text.contains(STAY) && !text.contains(WARNS), "{text}");
+
+        // A snapshot of v0.5.1's schema.
+        let old = dir.path().join("lodestar.pre-v13.1.db");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v051/data/lodestar.db.gz");
+        std::io::copy(
+            &mut flate2::read::GzDecoder::new(std::fs::File::open(fixture).unwrap()),
+            &mut std::fs::File::create(&old).unwrap(),
+        )
+        .unwrap();
+        let conn = open_read_only(&old).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), NO_INTERFACE_SCHEMA);
+        drop(conn);
+        let old = snapshots(&config.db_path())
+            .unwrap()
+            .into_iter()
+            .find(|s| s.path == old)
+            .unwrap();
+        for (saved, file, warns) in [
+            (Some("\"wg0\""), None, true),
+            (Some("not json"), None, true),
+            (Some("\"\""), Some("wg0"), false),
+            (Some("\"\""), None, false),
+            // Nothing saved: `config.toml` decides.
+            (None, Some("wg0"), true),
+            (None, Some(""), false),
+            (None, None, false),
+        ] {
+            set(&config, saved);
+            config.dht.interface = file.map(str::to_owned);
+            let text = summary(&config, &old);
+            assert!(text.contains(STAY), "{text}");
+            assert_eq!(text.contains(WARNS), warns, "{saved:?} {file:?}: {text}");
+            assert_eq!(text.contains("kill switch"), warns, "{text}");
+        }
+    }
+
+    /// A restore, then its undo with the copy it kept: the settings stay
+    /// as they are set at each.
+    #[test]
+    fn a_restore_and_its_undo_keep_the_settings_set_now() {
+        const KEYS: [&str; 3] = [
+            "settings.crawler.interface",
+            "webhooks.sonarr.token_sha256",
+            "sources.egress.bitmagnet",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let (config, snap) = deleted_after_snapshot(dir.path());
+        let db = config.db_path();
+        let set = |value: &str| {
+            let mut s =
+                lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap();
+            s.set_settings_text(&KEYS.map(|k| (k, value))).unwrap();
+        };
+        let check = |value: &str| {
+            let conn = open_read_only(&db).unwrap();
+            for key in KEYS {
+                let got: String = conn
+                    .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                        r.get(0)
+                    })
+                    .unwrap();
+                assert_eq!(got, value, "{key}");
+            }
+        };
+        set("first");
+        let r = restore(&config, &snap, unix_now(), |_| Ok(true))
+            .unwrap()
+            .unwrap();
+        check("first");
+        set("second");
+        let kept = snapshots(&db)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.path == r.kept)
+            .unwrap();
+        restore(&config, &kept, unix_now() + 1, |_| Ok(true))
+            .unwrap()
+            .unwrap();
+        check("second");
     }
 
     /// While another connection holds the store open (the server's), no

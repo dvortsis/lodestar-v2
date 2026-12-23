@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 
 use lodestar_companions::CompanionId;
 use lodestar_companions::config_files::{
-    ConfigDir, ConfigError, PasswordHash, Username, prowlarr_config, write_prowlarr,
+    ConfigDir, ConfigError, PasswordHash, ReplacedLogin, Username, prowlarr_config, write_prowlarr,
     write_qbittorrent,
 };
 use lodestar_companions::credentials::{
@@ -237,37 +237,51 @@ fn usernames_are_checked() {
 
 // ---- Prowlarr ----
 
+/// Every element Lodestar writes.
+const PROWLARR_OURS: [&str; 5] = [
+    "BindAddress",
+    "ApiKey",
+    "AuthenticationMethod",
+    "AuthenticationRequired",
+    "AuthenticationEnabled",
+];
+
+/// The login part of what's written.
+const LOGIN: &str = "<AuthenticationMethod>Forms</AuthenticationMethod>\n  <AuthenticationRequired>Enabled</AuthenticationRequired>\n  <AuthenticationEnabled>False</AuthenticationEnabled>";
+
 const PROWLARR_EXISTING: &str = "<Config>\n  <BindAddress>*</BindAddress>\n  <Port>9696</Port>\n  <SslPort>6969</SslPort>\n  <EnableSsl>False</EnableSsl>\n  <LaunchBrowser>True</LaunchBrowser>\n  <ApiKey>ffffffffffffffffffffffffffffffff</ApiKey>\n  <AuthenticationMethod>None</AuthenticationMethod>\n  <Branch>master</Branch>\n  <UrlBase></UrlBase>\n  <InstanceName>Prowl &amp; co</InstanceName>\n  <!-- kept -->\n</Config>";
 
 #[test]
 fn prowlarr_golden_new_file() {
-    let out = prowlarr_config(None, &Secret::new(KEY)).unwrap();
+    let (out, open) = prowlarr_config(None, &Secret::new(KEY)).unwrap();
     assert_eq!(
         out.expose(),
         format!(
-            "<Config>\n  <BindAddress>127.0.0.1</BindAddress>\n  <ApiKey>{KEY}</ApiKey>\n</Config>\n"
+            "<Config>\n  <BindAddress>127.0.0.1</BindAddress>\n  <ApiKey>{KEY}</ApiKey>\n  {LOGIN}\n</Config>\n"
         )
     );
+    assert_eq!(open, None, "nothing was changed");
 }
 
 #[test]
 fn prowlarr_updates_only_its_keys() {
-    let out = prowlarr_config(Some(PROWLARR_EXISTING), &Secret::new(KEY)).unwrap();
+    let (out, open) = prowlarr_config(Some(PROWLARR_EXISTING), &Secret::new(KEY)).unwrap();
+    let rest = LOGIN.split_once("\n").unwrap().1;
     let want = PROWLARR_EXISTING
         .replace("<BindAddress>*", "<BindAddress>127.0.0.1")
-        .replace("ffffffffffffffffffffffffffffffff", KEY);
+        .replace("ffffffffffffffffffffffffffffffff", KEY)
+        .replace(">None<", ">Forms<")
+        .replace("\n</Config>", &format!("\n{rest}\n</Config>"));
     assert_eq!(out.expose(), want);
-    assert_eq!(
-        prowlarr_config(Some(out.expose()), &Secret::new(KEY))
-            .unwrap()
-            .expose(),
-        want
-    );
+    assert_eq!(open, Some(ReplacedLogin::None));
+    let (again, open) = prowlarr_config(Some(out.expose()), &Secret::new(KEY)).unwrap();
+    assert_eq!(again.expose(), want);
+    assert_eq!(open, None);
 }
 
 #[test]
 fn prowlarr_adds_missing_keys_and_drops_duplicates() {
-    let out = prowlarr_config(
+    let (out, _) = prowlarr_config(
         Some("<?xml version=\"1.0\"?>\n<Config>\n  <Port>9696</Port>\n  <ApiKey/>\n  <ApiKey>old</ApiKey>\n</Config>\n"),
         &Secret::new(KEY),
     )
@@ -275,16 +289,66 @@ fn prowlarr_adds_missing_keys_and_drops_duplicates() {
     assert_eq!(
         out.expose(),
         format!(
-            "<?xml version=\"1.0\"?>\n<Config>\n  <Port>9696</Port>\n  <ApiKey>{KEY}</ApiKey>\n  \n  <BindAddress>127.0.0.1</BindAddress>\n</Config>\n"
+            "<?xml version=\"1.0\"?>\n<Config>\n  <Port>9696</Port>\n  <ApiKey>{KEY}</ApiKey>\n  \n  <BindAddress>127.0.0.1</BindAddress>\n  {LOGIN}\n</Config>\n"
         )
     );
-    let out = prowlarr_config(Some("<Config/>"), &Secret::new(KEY)).unwrap();
+    let (out, _) = prowlarr_config(Some("<Config/>"), &Secret::new(KEY)).unwrap();
     assert_eq!(
         out.expose(),
         format!(
-            "<Config>\n  <BindAddress>127.0.0.1</BindAddress>\n  <ApiKey>{KEY}</ApiKey>\n</Config>"
+            "<Config>\n  <BindAddress>127.0.0.1</BindAddress>\n  <ApiKey>{KEY}</ApiKey>\n  {LOGIN}\n</Config>"
         )
     );
+}
+
+/// Whatever login settings a file has, what's written asks everyone for a
+/// login, and the setting it replaced is named, read as Prowlarr reads it.
+#[test]
+fn prowlarr_always_asks_for_a_login() {
+    let m = |v: &str| format!("<AuthenticationMethod>{v}</AuthenticationMethod>");
+    let req = |v: &str| format!("<AuthenticationRequired>{v}</AuthenticationRequired>");
+    let on = "<AuthenticationEnabled>True</AuthenticationEnabled>";
+    let (none, external, local) = (
+        Some(ReplacedLogin::None),
+        Some(ReplacedLogin::External),
+        Some(ReplacedLogin::Local),
+    );
+    for (was, open, basic) in [
+        (String::new(), none, false),
+        (m("None"), none, false),
+        (m("none"), none, false),
+        (m("0"), none, false),
+        (m("Other"), none, false),
+        (m("Forms") + &m("Forms"), none, false),
+        (m("External"), external, false),
+        (m(" external "), external, false),
+        (m("3"), external, false),
+        (m("<![CDATA[External]]>"), external, false),
+        (m("<![CDATA[Basic]]>"), None, true),
+        (m("Forms"), None, false),
+        (m("Forms") + &req("Enabled"), None, false),
+        (m("Forms") + &req("DisabledForLocalAddresses"), local, false),
+        (m("2") + &req("1"), local, false),
+        (m("Basic") + &req("disabledforlocaladdresses"), local, true),
+        (m("Basic"), None, true),
+        (m("None") + on, None, true),
+    ] {
+        let file = format!("<Config>{was}</Config>");
+        let (out, told) = prowlarr_config(Some(&file), &Secret::new(KEY)).unwrap();
+        assert_eq!(told, open, "{was}");
+        let got = xml_descendants(out.expose());
+        for (k, v) in [
+            (
+                "AuthenticationMethod",
+                if basic { "Basic" } else { "Forms" },
+            ),
+            ("AuthenticationRequired", "Enabled"),
+            ("AuthenticationEnabled", "False"),
+        ] {
+            let all: Vec<_> = got.iter().filter(|(n, _)| n == k).map(|(_, v)| v).collect();
+            assert_eq!(all, [v], "{was}: {k}");
+        }
+    }
 }
 
 #[test]
@@ -350,7 +414,7 @@ fn files_are_written_atomically_and_privately() {
     assert!(!text.contains(PASSWORD));
 
     let prowlarr = dir.path().join("config.xml");
-    write_prowlarr(&d, "config.xml", &Secret::new(KEY)).unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())).unwrap();
     assert!(std::fs::read_to_string(&prowlarr).unwrap().contains(KEY));
 
     // No temporary file is left behind.
@@ -406,7 +470,7 @@ fn a_bad_existing_file_is_left_alone() {
     let dir = TestDir::new();
     let p = dir.path().join("config.xml");
     let d = opened(&dir);
-    let write = |name: &str| write_prowlarr(&d, name, &Secret::new(KEY));
+    let write = |name: &str| write_prowlarr(&d, name, &Secret::new(KEY), |_| Ok(()));
     std::fs::write(&p, "<Config><Port>1</Port>").unwrap();
     assert!(matches!(
         write("config.xml"),
@@ -444,7 +508,7 @@ fn a_symlink_is_refused() {
     std::os::unix::fs::symlink(&target, &link).unwrap();
     let d = opened(&dir);
     assert_eq!(
-        write_prowlarr(&d, "config.xml", &Secret::new(KEY)),
+        write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())),
         Err(ConfigError::NotAFile)
     );
     assert_eq!(
@@ -456,7 +520,7 @@ fn a_symlink_is_refused() {
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&gone, &link).unwrap();
     assert_eq!(
-        write_prowlarr(&d, "config.xml", &Secret::new(KEY)),
+        write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())),
         Err(ConfigError::NotAFile)
     );
     assert!(!gone.exists());
@@ -505,7 +569,7 @@ fn a_link_at_any_folder_is_refused() {
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     // All missing: made, private, and the write lands at the end.
     let d = ConfigDir::open(root.path(), &below).unwrap();
-    write_prowlarr(&d, "config.xml", &Secret::new(KEY)).unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())).unwrap();
     let mut end = root.path().to_path_buf();
     end.extend(below);
     assert!(end.join("config.xml").is_file());
@@ -523,7 +587,7 @@ fn the_data_folder_itself_may_be_a_link() {
     let data = holder.path().join("data");
     std::os::unix::fs::symlink(real.path(), &data).unwrap();
     let d = ConfigDir::open(&data, &["companions", "prowlarr", "home"]).unwrap();
-    write_prowlarr(&d, "config.xml", &Secret::new(KEY)).unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())).unwrap();
     assert!(
         real.path()
             .join("companions/prowlarr/home/config.xml")
@@ -695,7 +759,7 @@ fn no_plaintext_reaches_logs_or_debug_output() {
         &change.next.secret,
     )
     .unwrap();
-    write_prowlarr(&d, "config.xml", &again.secret).unwrap();
+    write_prowlarr(&d, "config.xml", &again.secret, |_| Ok(())).unwrap();
     let bad_xml = prowlarr_config(
         Some(&format!(
             "<Config><ApiKey>{}</ApiKey>",
@@ -816,7 +880,7 @@ fn xml_children() -> impl Strategy<Value = Vec<(bool, String, String)>> {
     prop::collection::vec(
         (
             prop::bool::weighted(0.1),
-            "(Port|ApiKey|BindAddress|Branch|LogLevel|UrlBase)",
+            "(Port|ApiKey|BindAddress|AuthenticationMethod|AuthenticationRequired|AuthenticationEnabled|Branch|LogLevel|UrlBase)",
             "[a-zA-Z0-9 *.]{0,10}",
         ),
         0..8,
@@ -922,15 +986,15 @@ proptest! {
             }
         }
         existing.push_str("\n</Config>");
-        let nested_ours = children.iter().any(|(nested, n, _)| *nested && (n == "ApiKey" || n == "BindAddress"));
+        let nested_ours = children.iter().any(|(nested, n, _)| *nested && PROWLARR_OURS.contains(&n.as_str()));
         let out = match prowlarr_config(Some(&existing), &Secret::new(KEY)) {
-            Ok(out) => out,
+            Ok((out, _)) => out,
             Err(ConfigError::Malformed { .. }) if nested_ours => return Ok(()),
             Err(e) => panic!("{e:?}"),
         };
         prop_assert!(!nested_ours);
         assert_prowlarr_keys_once(out.expose());
-        let others = |v: Vec<(String, String)>| v.into_iter().filter(|(n, _)| n != "ApiKey" && n != "BindAddress").collect::<Vec<_>>();
+        let others = |v: Vec<(String, String)>| v.into_iter().filter(|(n, _)| !PROWLARR_OURS.contains(&n.as_str())).collect::<Vec<_>>();
         let before = children.iter().flat_map(|(nested, n, v)| {
             let mut e = Vec::new();
             if *nested {
@@ -947,14 +1011,14 @@ proptest! {
         "(?s).{0,200}",
         "(<|>|/|=|\"|&|;|!|-|\\?| |\n|Config|ApiKey|BindAddress|Port|amp|x){0,60}",
     ]) {
-        if let Ok(out) = prowlarr_config(Some(&text), &Secret::new(KEY)) {
+        if let Ok((out, _)) = prowlarr_config(Some(&text), &Secret::new(KEY)) {
             assert_prowlarr_keys_once(out.expose());
         }
     }
 
     #[test]
     fn api_keys_are_refused_or_round_trip(s in "(?s).{0,40}") {
-        if let Ok(out) = prowlarr_config(None, &Secret::new(s.clone())) {
+        if let Ok((out, _)) = prowlarr_config(None, &Secret::new(s.clone())) {
             let got = xml_descendants(out.expose());
             prop_assert!(got.contains(&("ApiKey".to_owned(), s.clone())));
         }

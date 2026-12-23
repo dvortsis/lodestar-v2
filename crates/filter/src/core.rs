@@ -624,9 +624,9 @@ pub fn with_budget_scale<T>(scale: u64, f: impl FnOnce() -> T) -> T {
 /// 6: X-filter12-fix part 1. 7: X-filter12-fix part 2. 8: X-sec-S1-46b,
 /// which judges each torrent's other readings as well (the pipeline's
 /// `readings`). 9: X-sec-S4-05-06-14 (detail held, docs/security/v1 §5).
-/// 10: X-filter04-08-fix, with the X-filter fixes before it since 9
-/// (detail held likewise).
-pub const CORE_VERSION: i64 = 10;
+/// 10: X-filter04-08-fix, with the X-filter fixes before it since 9. 11:
+/// X-filter19-fix (detail held likewise).
+pub const CORE_VERSION: i64 = 11;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
 const V1_TOKENS: usize = 128;
@@ -776,6 +776,8 @@ const AFTER_FIRST: u16 = 1 << 6;
 const AFTER_SECOND: u16 = 1 << 7;
 /// `age NN`.
 const BEFORE: u16 = 1 << 8;
+/// The end of an [`AFTER_FIRST`] word that takes several positions.
+const AFTER_SPLIT: u16 = 1 << 9;
 /// What an extra token can be ([`Kind`]): a term, or a word that makes a
 /// number an age. Never context, nor a rating.
 const EVIDENCE: u16 = SEXUAL | ROLE | CODE | AFTER | AFTER_FIRST | AFTER_SECOND | BEFORE;
@@ -877,6 +879,24 @@ fn lexicon(lists: &Lists) -> IdMap<u16> {
         }
     }
     map
+}
+
+/// The words that by themselves mark the number beside them as an age,
+/// before it or as the first of two after it, with their hashes.
+pub(crate) fn age_words() -> &'static [(&'static str, u64)] {
+    static WORDS: std::sync::OnceLock<Vec<(&str, u64)>> = std::sync::OnceLock::new();
+    WORDS.get_or_init(|| {
+        let marks = |bit: &u16| matches!(*bit, AFTER_FIRST | BEFORE);
+        let lists = PLAIN.iter().filter(|(bit, _)| marks(bit));
+        // One of a single letter always stands in one place.
+        let words = lists.flat_map(|(_, w)| w.iter()).filter(|w| w.len() > 1);
+        words.map(|w| (*w, term_hash(w))).collect()
+    })
+}
+
+/// Whether `hash` is one of [`age_words`].
+pub(crate) fn marks_an_age(hash: u64) -> bool {
+    age_words().iter().any(|w| w.1 == hash)
 }
 
 /// Pairs worth a sorted index ([`near_index`]) rather than a scan: one
@@ -1193,9 +1213,13 @@ impl Fixture {
         let mut out = vec![FIXTURE_V1, self.content_type.code()];
         out.extend_from_slice(&(files.len() as u16).to_le_bytes());
         for text in std::iter::once(&self.name).chain(files) {
-            let text = &text[..text.len().min(MAX_FIXTURE_TOKENS)];
-            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
-            for t in text {
+            let kept = text.len().min(MAX_FIXTURE_TOKENS);
+            out.extend_from_slice(&(kept as u32).to_le_bytes());
+            // Where there are more, the first reading's before the extra ones.
+            let cut = kept < text.len();
+            let first = text.iter().filter(|t| !cut || !t.extra());
+            let extra = text.iter().filter(|t| cut && t.extra());
+            for t in first.chain(extra).take(kept) {
                 out.extend_from_slice(&t.pos.to_le_bytes());
                 out.extend_from_slice(&t.hash.to_le_bytes());
                 out.extend_from_slice(&t.stored().to_le_bytes());
@@ -1289,7 +1313,12 @@ impl Core {
             return 0;
         }
         let f = self.lexicon.get(&t.hash).copied().unwrap_or(0);
-        if t.extra() { f & EVIDENCE } else { f }
+        match t.kind {
+            // Before a number, or the first of two words after one.
+            Kind::ExtraEnd(_) => (f & BEFORE) | if f & AFTER_FIRST != 0 { AFTER_SPLIT } else { 0 },
+            _ if t.extra() => f & EVIDENCE,
+            _ => f,
+        }
     }
 
     /// The first hit of a switched-on rule, in evaluation order. A floor
@@ -1517,7 +1546,8 @@ impl Core {
         table: &mut Vec<u16>,
     ) -> Signals {
         let mut s = Signals::default();
-        if flags.iter().all(|f| *f == 0) {
+        let any = flags.iter().fold(0, |any, f| any | f);
+        if any == 0 {
             return s;
         }
         let end = tokens.iter().map(|t| t.pos as usize + 3).max().unwrap_or(0);
@@ -1539,6 +1569,22 @@ impl Core {
                     .any(|(t, f)| t.pos == pos && f & bit != 0)
             }
         };
+        // Where a first word of two starts that ends right before the second.
+        let mut split = Vec::new();
+        if any & AFTER_SPLIT != 0 {
+            for (t, _) in tokens
+                .iter()
+                .zip(flags)
+                .filter(|(_, f)| **f & AFTER_SPLIT != 0)
+            {
+                if let Kind::ExtraEnd(after) = t.kind
+                    && at(t.pos.saturating_add(1), AFTER_SECOND)
+                {
+                    split.push(t.pos.saturating_add_signed(-i32::from(after)));
+                }
+            }
+            split.sort_unstable();
+        }
         for (t, &f) in tokens.iter().zip(flags) {
             if let Some(n) = t.num() {
                 // CSX-4: only 1 to 17 can be a minor age.
@@ -1551,8 +1597,10 @@ impl Core {
                 let before = t.pos.checked_sub(1);
                 // CSX-3: a number after a rating system is a rating,
                 // unless an age marker follows it.
-                let after = at(t.pos + 1, AFTER)
-                    || (at(t.pos + 1, AFTER_FIRST) && at(t.pos + 2, AFTER_SECOND));
+                let after = at(t.pos.saturating_add(1), AFTER)
+                    || (at(t.pos.saturating_add(1), AFTER_FIRST)
+                        && at(t.pos.saturating_add(2), AFTER_SECOND))
+                    || split.binary_search(&t.pos.saturating_add(1)).is_ok();
                 let rated = !after && before.is_some_and(|b| at(b, RATING));
                 let marked = after || before.is_some_and(|b| at(b, BEFORE));
                 if marked && !rated {
@@ -1991,6 +2039,7 @@ mod newly_held_tests;
 mod tests {
     use super::*;
     use crate::normalize::tests::{digits_for_letters, spellings};
+    use crate::normalize::{EXTRAS, Extras};
     use proptest::prelude::*;
 
     /// The store never expires the hold of a torrent too large to judge.
@@ -2782,10 +2831,7 @@ mod tests {
             assert!(ages(marked), "{marked}");
             let words: Vec<&str> = marked.split(' ').collect();
             for (i, word) in words.iter().enumerate().filter(|w| *w.1 != "12") {
-                // The last word written with digits too.
-                let last = i > 0 && i + 1 == words.len();
-                let digits = digits_for_letters(word).filter(|_| last);
-                for spelled in spellings(word).chain(digits) {
+                for spelled in spellings(word).chain(digits_for_letters(word)) {
                     let mut w = words.clone();
                     w[i] = &spelled;
                     // A lone digit is a number.
@@ -2796,11 +2842,211 @@ mod tests {
                 }
             }
         }
+        // Beside every number it can be, spelled out or split by a digit,
+        // and in text that isn't ASCII, whatever else stands around.
+        let out = |w: &str| {
+            let letters: Vec<String> = w.chars().map(String::from).collect();
+            letters.join(".")
+        };
+        let digits = |w| std::iter::once(String::from(w)).chain(digits_for_letters(w));
+        for n in MINOR_AGES {
+            for w in digits("aged") {
+                for w in [w.clone(), out(&w)] {
+                    assert!(ages(&format!("{w} {n}")), "{w} {n}");
+                    assert!(ages(&format!("été aged {w} {n}")), "{w} {n}");
+                }
+            }
+            for w in digits("years").chain(digits("yrs")) {
+                for w in [w.clone(), out(&w)] {
+                    assert!(ages(&format!("{n} {w} old")), "{n} {w}");
+                    for far in 0..10 {
+                        let text = format!("years {}{n} {w} old", "plain ".repeat(far));
+                        assert!(ages(&text), "{text}");
+                        assert!(ages(&format!("été {text}")), "{text}");
+                    }
+                }
+            }
+        }
+        for spelled in spellings("aged").chain(spellings("years")) {
+            let text = match spelled.chars().count() {
+                4 => format!("{} 12", out(&spelled)),
+                _ => format!("12 {} old", out(&spelled)),
+            };
+            assert!(ages(&text), "{text}");
+        }
+        // Only the number right before it, and no digit of its own.
+        for w in digits("years").flat_map(|w| [out(&w), w]) {
+            assert!(!ages(&format!("12 plain {w} old")), "{w}");
+            assert!(!ages(&format!("12 {w} plain old")), "{w}");
+            assert!(!ages(&format!("12 years {w} old")), "{w}");
+        }
+        // Signs between them, and two digits one of which stands for a letter.
+        for text in [
+            "a.g.e.d @ 12",
+            "a g e d @12",
+            "a.g.3.d $ 12",
+            "12 @ y.r.s old",
+            "ag3d@ 12",
+            "@ @ g e d 12",
+            "$ @ g e d 12",
+            "@.@.g.3.d.12",
+            "12 y r $ $ old",
+            "12 Y r old",
+            "12 y R old",
+        ] {
+            assert!(ages(text), "{text}");
+        }
+        for text in [
+            "\u{096B}\u{096A}ged 12",
+            "plain \u{096B}\u{096A}ged 12",
+            "54ged 12",
+            "54ged@ 12",
+            "54ged$ 12",
+        ] {
+            assert!(ages(text), "{text}");
+        }
+        // Not the number after a code's own.
+        for text in ["ag35 12", "ag30 10", "4g33 05", "5 yr55 old"] {
+            assert!(!ages(text), "{text}");
+        }
+        // A sign that's part of the word before is no letter of the row's.
+        assert!(ages("plain @ g.e.d 12") && !ages("plain@ g.e.d 12"));
         // A rating in an extra token takes no age away, and marks none.
         for rated in spellings("rated") {
             assert!(ages(&format!("aged {rated} 12 yo")), "{rated}");
             assert!(ages(&format!("{rated} aged 12")), "{rated}");
             assert!(!ages(&format!("{rated} 12")), "{rated}");
+        }
+    }
+
+    /// Ages are found in tokens of any order, as a stored example may have.
+    #[test]
+    fn ages_do_not_depend_on_the_order_of_tokens() {
+        let c = core();
+        let text =
+            "12 y.3.a.r.s old plain 13 y.3.a.r.s old plain 14 y.r.s old plain 15 y.3.a.r old";
+        let mut t = Vec::new();
+        Tokenizer::default().text(text, &mut t);
+        let ages = |t: &[Token]| {
+            let mut flags = Vec::new();
+            c.flags_of(t, &mut flags);
+            let s = c.signals(t, &flags, &Neutral::default(), &mut Vec::new());
+            s.ages
+                .into_iter()
+                .collect::<std::collections::BTreeSet<u32>>()
+        };
+        let found = ages(&t);
+        assert_eq!(found.len(), 4);
+        t.reverse();
+        assert_eq!(ages(&t), found);
+        for k in 1..t.len() {
+            t.rotate_left(k);
+            assert_eq!(ages(&t), found, "{k}");
+        }
+    }
+
+    /// A stored example keeps what the first reading finds before the extra
+    /// tokens, where a text has more than it stores.
+    #[test]
+    fn a_stored_example_keeps_the_first_reading() {
+        let c = core();
+        let name = format!("{}rolea lexa", "g4rd3n1 ".repeat(500));
+        let of = Fixture::of(&name, &[], ContentType::Video);
+        let first = of.name.iter().filter(|t| !t.extra()).count();
+        assert!(first <= MAX_FIXTURE_TOKENS && of.name.len() > MAX_FIXTURE_TOKENS);
+        let stored = Fixture::decode(&of.encode()).expect("reads back");
+        assert_eq!(stored.name.len(), MAX_FIXTURE_TOKENS);
+        let rules = |f: &Fixture| c.fixture_hits(f).iter().map(|h| h.rule).collect::<Vec<_>>();
+        assert!(!rules(&of).is_empty());
+        assert_eq!(rules(&stored), rules(&of));
+    }
+
+    /// Each word that marks an age, with any two of its letters written in
+    /// any way that stands for them, whole and spelled out: the number
+    /// beside it is one, and a number further on isn't through it.
+    #[test]
+    fn every_writing_of_an_age_word_marks_its_neighbour() {
+        let c = core();
+        let ages = |text: &str| {
+            let (mut t, mut flags) = (Vec::new(), Vec::new());
+            Tokenizer::default().text(text, &mut t);
+            c.flags_of(&t, &mut flags);
+            c.signals(&t, &flags, &Neutral::default(), &mut Vec::new())
+                .ages
+        };
+        for word in ["age", "aged", "yr", "yrs", "year", "years"] {
+            let written = crate::normalize::tests::writings(word).into_iter();
+            // Signs alone are no word.
+            for written in written.filter(|w| w.contains(char::is_alphanumeric)) {
+                let out: Vec<String> = written.chars().map(String::from).collect();
+                // Spelled out, none of its own digits is a number beside it.
+                let alone = out.join(".");
+                assert!(ages(&alone).is_empty(), "{alone}");
+                assert!(ages(&format!("{alone} old")).is_empty(), "{alone}");
+                // A word starts at a letter or digit.
+                let whole = Some(written.clone()).filter(|w| !w.starts_with(['@', '$']));
+                // A number of any script right beside it, in one word.
+                for n in ["5", "12", "\u{0966}\u{096B}", "\u{096C}"] {
+                    let (beside, text) = match word {
+                        "age" | "aged" => (written.chars().last(), format!("{written}{n}")),
+                        _ => (written.chars().next(), format!("{n}{written} old")),
+                    };
+                    let own = |c: char| c.is_numeric() || matches!(c, '@' | '$');
+                    if whole.is_none() || beside.is_some_and(own) {
+                        continue;
+                    }
+                    for text in [text.clone(), format!("plain {text}")] {
+                        assert!(!ages(&text).is_empty(), "{text}");
+                    }
+                }
+                for w in whole.into_iter().chain([out.join(".")]) {
+                    for n in [5, 6, 12] {
+                        let (near, far) = match word {
+                            "age" | "aged" => (format!("{w} {n}"), format!("{w} plain plain {n}")),
+                            _ => (format!("{n} {w} old"), format!("{n} plain {w} old")),
+                        };
+                        assert!(!ages(&near).is_empty(), "{near}");
+                        let last = |text: &str| {
+                            let mut t = Vec::new();
+                            Tokenizer::default().text(text, &mut t);
+                            t.iter()
+                                .rfind(|t| !t.extra() && t.num() == Some(n))
+                                .unwrap()
+                                .pos
+                        };
+                        let marked = ages(&far);
+                        let there = if word.starts_with('a') { last(&far) } else { 0 };
+                        assert!(!marked.contains(&there), "{far}");
+                    }
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
+
+        /// Reading spelled-out and split words only adds ages: each one
+        /// read without them is still one.
+        #[test]
+        fn split_words_only_add_ages(
+            text in "(y|yr|yrs|year|ye4r|y3ar|years|y3ars|old|0ld|o|yo|age|ag3|aged|rated|[0-9]|1[0-7]|[a-z]|@|é|[ ./-]|[ ./-]){1,14}",
+        ) {
+            let c = core();
+            let ages = |extras: Extras| {
+                let (c, text) = (c.clone(), text.clone());
+                std::thread::spawn(move || {
+                    EXTRAS.set(extras);
+                    let (mut t, mut flags) = (Vec::new(), Vec::new());
+                    Tokenizer::default().text(&text, &mut t);
+                    c.flags_of(&t, &mut flags);
+                    c.signals(&t, &flags, &Neutral::default(), &mut Vec::new()).ages
+                })
+                .join()
+                .unwrap()
+            };
+            let (words, all) = (ages(Extras::Words), ages(Extras::All));
+            proptest::prop_assert!(words.iter().all(|p| all.contains(p)), "{words:?} {all:?}");
         }
     }
 
@@ -2877,8 +3123,10 @@ mod tests {
         let names = spellings("lexa")
             .map(|w| format!("{w} rolea"))
             .chain(spellings("rolea").map(|w| format!("plain {w} lexa")))
-            .chain(spellings("yo").map(|w| format!("lexa 12 {w}")));
-        for name in names.step_by(3) {
+            .chain(spellings("yo").map(|w| format!("lexa 12 {w}")))
+            .step_by(3)
+            .chain(digits_for_letters("years").map(|w| format!("lexa 12 {w} old")));
+        for name in names {
             let name = name.as_str();
             let item = Item {
                 hashes: &[],
