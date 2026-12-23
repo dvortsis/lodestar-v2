@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { initLocale } from '$lib/i18n/locale.svelte';
 import CompanionsScreen from './CompanionsScreen.svelte';
 import { interfaceWords, wordsFor } from './logic';
+import { CompanionsStore } from './store.svelte';
 
 const clip = vi.hoisted(() => ({
 	result: 'copied' as 'copied' | 'manual',
@@ -415,6 +416,140 @@ describe('the sandbox (owner cq3)', () => {
 	});
 });
 
+describe('a start that failed', () => {
+	const failed = (failure: unknown) =>
+		row({ id: 'prowlarr', name: 'Prowlarr', installed: '1.28.2', health: 'unhealthy', failure });
+	const text = () => document.body.textContent ?? '';
+
+	it('names the file and the line to delete', async () => {
+		companions[1] = failed({
+			code: 'host_settings_refused',
+			file: '/data/companions/prowlarr/home/config.xml',
+			setting: 'LogSizeLimit'
+		});
+		await open();
+		await until(() => expect(text()).toContain("Prowlarr didn't start"));
+		expect(text()).toContain('/data/companions/prowlarr/home/config.xml');
+		expect(text()).toContain('<LogSizeLimit>');
+		expect(text()).toContain('choose Restart');
+	});
+	it('says how to open the file on Windows', async () => {
+		const file = 'C:\\ProgramData\\Lodestar\\companions\\prowlarr\\home\\config.xml';
+		companions[1] = failed({ code: 'host_settings_refused', file, setting: 'Branch' });
+		await open();
+		await until(() => expect(text()).toContain('Run as administrator'));
+		expect(text()).toContain(file);
+	});
+	it('says to make a new key when there is none', async () => {
+		companions[1] = failed({ code: 'api_key_missing', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain('has no API key for Prowlarr'));
+	});
+	it('names a damaged settings file', async () => {
+		companions[1] = failed({ code: 'settings_damaged', file: '/data/config.xml', setting: null });
+		await open();
+		await until(() => expect(text()).toContain('settings file is damaged'));
+		expect(text()).toContain('/data/config.xml');
+		expect(text()).toContain('Rename this file');
+		expect(text()).not.toContain('PowerShell');
+		expect(text()).toContain('If it uses Postgres');
+	});
+	it('gives a command to rename a damaged file on Windows', async () => {
+		const file = "C:\\ProgramData\\Ann's ‘Lodestar’ $(x)\\config.xml";
+		companions[1] = failed({ code: 'settings_damaged', file, setting: null });
+		await open();
+		await until(() => expect(text()).toContain('PowerShell with Run as administrator'));
+		expect(text()).toContain(
+			"Rename-Item -LiteralPath 'C:\\ProgramData\\Ann''s ‘‘Lodestar’’ $(x)\\config.xml' " +
+				'-NewName "config-$(Get-Date -Format yyyyMMdd-HHmmss).xml"'
+		);
+		expect(text()).toContain("Don't open the folder in File Explorer");
+		expect(text()).not.toContain('Rename this file');
+	});
+	it('points to the log when no setting is known', async () => {
+		companions[1] = failed({ code: 'host_settings_refused', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain("Prowlarr's log names the setting"));
+	});
+	it('says it was stopped when its page asked for no login', async () => {
+		companions[1] = failed({ code: 'login_not_asked', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain('its web page opened without a login'));
+	});
+});
+
+describe('the web login', () => {
+	const prowlarr = (login: unknown) =>
+		row({ id: 'prowlarr', name: 'Prowlarr', installed: '1.28.2', health: 'healthy', login });
+	const text = () => document.body.textContent ?? '';
+
+	it('says who signs in and where the password is', async () => {
+		companions[1] = prowlarr({ user: 'lodestar', changed: null });
+		await open();
+		await until(() => expect(text()).toContain("Sign in to Prowlarr's web page as lodestar."));
+		expect(text()).toContain('Passwords and keys');
+		expect(text()).not.toContain('Lodestar turned on');
+	});
+	it('names your own login when you made it', async () => {
+		companions[1] = prowlarr({ user: null, changed: null });
+		await open();
+		await until(() => expect(text()).toContain('with the login you made there'));
+	});
+	it.each([
+		['none', 'had no login set'],
+		['external', 'left its login to another program'],
+		['local', "login didn't cover local addresses"]
+	])('says what changed from %s, and that Lodestar looks after it', async (changed, words) => {
+		companions[1] = prowlarr({ user: 'lodestar', changed });
+		await open();
+		await until(() => expect(text()).toContain("Lodestar turned on Prowlarr's login"));
+		expect(text()).toContain(words);
+		expect(text()).toContain('it goes back at the next start');
+		expect(text()).toContain('as lodestar');
+	});
+	it.each([
+		['login_yours', "Lodestar can't change its password"],
+		['login_not_set', "didn't confirm the new password"]
+	])('says why a new password was not set: %s', async (code, words) => {
+		companions[1] = row({
+			id: 'prowlarr',
+			name: 'Prowlarr',
+			installed: '1.28.2',
+			health: 'healthy',
+			credentials: ['webui_password']
+		});
+		answers['POST /companions/prowlarr/credentials/webui_password/regenerate'] = () =>
+			fail(409, code);
+		await open();
+		const its = within(document.querySelector<HTMLElement>('[data-companion="prowlarr"]')!);
+		await fireEvent.click(its.getByRole('button', { name: 'Passwords and keys' }));
+		await fireEvent.click(
+			await its.findByRole('button', { name: 'Make a new one' }, { timeout: 10_000 })
+		);
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Make a new one' }));
+		await until(() => expect(text()).toContain(words));
+	});
+	it('drops the notice once the password is shown', async () => {
+		companions[1] = prowlarr({ user: 'lodestar', changed: 'none' });
+		answers['POST /companions/prowlarr/credentials/webui_password/reveal'] = () => {
+			companions[1] = prowlarr({ user: 'lodestar', changed: null });
+			return reply(200, { field: 'webui_password', id: 'prowlarr', value: 'made-up' });
+		};
+		answers['GET /companions/prowlarr'] = () => reply(200, companions[1]);
+		const store = new CompanionsStore();
+		await store.load();
+		expect(store.items[1]?.login?.changed).toBe('none');
+		expect(await store.reveal('prowlarr', 'webui_password', 'x')).toBe('made-up');
+		await until(() => expect(store.items[1]?.login?.changed).toBeNull());
+	});
+	it('shows nothing without one', async () => {
+		companions[0] = row({ installed: '5.0.0', login: null });
+		await open();
+		expect(text()).not.toContain('Sign in to');
+	});
+});
+
 describe('a companion held below its confirmed sandbox level (X-companion-sandbox-start)', () => {
 	const held = (o: Record<string, unknown> = {}) =>
 		row({
@@ -760,6 +895,19 @@ describe('detect, add and templates', () => {
 			kind: 'compose',
 			route: 'gluetun'
 		});
+	});
+	it('says in words that the two folders overlap', async () => {
+		companions[0] = row({ installed: '5.0.0', templates: ['compose'] });
+		answers['POST /companions/qbittorrent/template'] = () => fail(400, 'folders_overlap');
+		await open();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Run as its own container' })[0]!);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Compose service' }));
+		await until(() =>
+			expect(document.body.textContent).toContain(
+				'The settings folder and the downloads folder overlap.'
+			)
+		);
+		expect(document.body.textContent).not.toContain('folders_overlap');
 	});
 	it("sends Lodestar's host data folder, and says in words when it's missing", async () => {
 		companions[0] = row({ installed: '5.0.0', templates: ['compose'] });

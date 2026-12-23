@@ -196,6 +196,7 @@ fn companion(data: &Path, name: &str, mode: &str, extra: &[(&str, &str)]) -> Com
         probe: None,
         secrets: vec![Secret::new(SECRET)],
         stop: None,
+        prepare: None,
     }
 }
 
@@ -363,6 +364,46 @@ async fn crashes_back_off_then_need_attention_until_restarted() {
     })
     .await;
     assert_eq!(s.state, State::NeedsAttention(Attention::CrashLoop));
+    sup.shutdown().await;
+}
+
+/// What has to be done before a start is done before each one, a restart
+/// after a crash included, and the program runs only if it worked.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_starts_until_its_preparation_worked() {
+    let data = data_dir();
+    let mut sup = Supervisor::new(data.path().to_owned(), Arc::new(NoHook), fast())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (asked, ready) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let mut c = companion(data.path(), "prowlarr", "crash", &[]);
+    let (n, ok) = (asked.clone(), ready.clone());
+    c.prepare = Some(Arc::new(move || {
+        n.fetch_add(1, Ordering::SeqCst);
+        ok.load(Ordering::SeqCst) == 1
+    }));
+    sup.add(c).unwrap_or_else(|e| panic!("{e}"));
+    let mut rx = sup
+        .status(&id("prowlarr"))
+        .unwrap_or_else(|| panic!("no status"));
+    wait_restarts(&mut rx, 5).await;
+    let s = wait_status(&mut rx, "needs attention", |s| {
+        matches!(s.state, State::NeedsAttention(_))
+    })
+    .await;
+    assert_eq!((s.restarts, s.last_exit), (5, None), "it never ran");
+    assert_eq!(asked.load(Ordering::SeqCst), 5);
+
+    ready.store(1, Ordering::SeqCst);
+    assert!(sup.restart(&id("prowlarr")));
+    wait_status(&mut rx, "restart 6", |s| s.restarts >= 6).await;
+    wait_restarts(&mut rx, 10).await;
+    let s = wait_status(&mut rx, "a second crash loop", |s| {
+        s.restarts == 10 && matches!(s.state, State::NeedsAttention(_))
+    })
+    .await;
+    assert_eq!(s.last_exit, Some(3), "it ran");
+    assert_eq!(asked.load(Ordering::SeqCst), 10, "once before each run");
     sup.shutdown().await;
 }
 

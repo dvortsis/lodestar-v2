@@ -96,6 +96,9 @@ pub enum TemplateError {
     OtherCompanion,
     /// A folder has a component starting with `.` (`~/.ssh`, `.config`).
     DotFolder,
+    /// Two of the companion's own folders are the same, or one holds the
+    /// other.
+    FoldersOverlap(MountRole, MountRole),
     /// A Lodestar data folder that isn't an absolute, clean path.
     BadDataFolder(InputError),
     /// A published port the companion doesn't have.
@@ -145,6 +148,7 @@ impl TemplateError {
             TemplateError::DataFolder => "inside_data_folder",
             TemplateError::OtherCompanion => "inside_other_companion",
             TemplateError::DotFolder => "dot_folder",
+            TemplateError::FoldersOverlap(..) => "folders_overlap",
             TemplateError::BadDataFolder(_) => "bad_data_folder",
             TemplateError::UnknownPort => "unknown_port",
             TemplateError::DuplicatePort => "duplicate_port",
@@ -173,6 +177,13 @@ impl fmt::Display for TemplateError {
             TemplateError::UnexpectedPath(r) => {
                 write!(f, "this companion has no {} folder", r.name())
             }
+            TemplateError::FoldersOverlap(a, b) => write!(
+                f,
+                "the {} folder and the {} folder overlap; choose two separate folders, neither \
+                 inside the other",
+                a.name(),
+                b.name()
+            ),
             other => f.write_str(match other {
                 TemplateError::UnknownCompanion => "no companion has this id",
                 TemplateError::NoTemplate => "this companion has no such template",
@@ -626,6 +637,13 @@ pub(crate) fn check<'a>(
         check_path(catalogue, entry, path, input)?;
         mounts.push((m, path));
     }
+    for (i, (a, first)) in mounts.iter().enumerate() {
+        for (b, second) in &mounts[i + 1..] {
+            if own_overlap(&components(first), &components(second)) {
+                return Err(TemplateError::FoldersOverlap(a.role, b.role));
+            }
+        }
+    }
     for role in [MountRole::Config, MountRole::Downloads] {
         if paths.get(role).is_some() && !profile.mounts.iter().any(|m| m.role == role) {
             return Err(TemplateError::UnexpectedPath(role));
@@ -747,6 +765,21 @@ fn overlaps(a: &[String], b: &[String]) -> bool {
     let (ma, ka) = key(a);
     let (mb, kb) = key(b);
     a.starts_with(b) || b.starts_with(a) || (ma && mb && (ka.starts_with(kb) || kb.starts_with(ka)))
+}
+
+/// [`overlaps`] for a companion's own two folders. Unraid's `/mnt/user`
+/// and `/mnt/user0` show every pool's shares, so a folder under one of them
+/// is compared from its share. Two others under `/mnt` are compared as they
+/// are: `/mnt/ssd/q` and `/mnt/hdd/q` are separate, and so are two
+/// pools.
+fn own_overlap(a: &[String], b: &[String]) -> bool {
+    let merged =
+        |c: &[String]| matches!(c, [m, u, ..] if m == "mnt" && (u == "user" || u == "user0"));
+    if merged(a) || merged(b) {
+        overlaps(a, b)
+    } else {
+        a.starts_with(b) || b.starts_with(a)
+    }
 }
 
 fn components(path: &HostPath) -> Vec<String> {
@@ -1323,6 +1356,7 @@ mod tests {
             TemplateError::DataFolder,
             TemplateError::OtherCompanion,
             TemplateError::DotFolder,
+            TemplateError::FoldersOverlap(MountRole::Config, MountRole::Downloads),
             TemplateError::BadDataFolder(InputError::Length),
             TemplateError::UnknownPort,
             TemplateError::DuplicatePort,

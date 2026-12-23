@@ -79,6 +79,7 @@ Changes from the 2026-11-13 scripts:
 - **Waits:** every wait is a condition with a deadline of at least 10 s: no API request in flight (the live event stream aside), fonts loaded and no DOM change for 300 ms (`lib.mjs` `settle`), or `until()` for a named condition. A page that doesn't settle is logged with the condition that failed, and `sweep.mjs` records it per capture. There are no fixed sleeps. In the final run every capture settled except `/logs` (at 320 px and from 1024 px up; a later spot check also missed it at 390 px), where the live log keeps changing the page: those captures were taken at the 10 s deadline.
 - **Themes:** `context()` takes a theme id. It writes the cache the pre-paint script reads (`{mode, light|dark: {id, vars}}`). Signed in, the server's preferences choose the family, so a theme cell also answers the browser's read of `/api/v1/settings/preferences` with that family, as if the user had picked it in Appearance. Nothing on the server changes.
 - **Routes:** the settings sections and help pages are read from the app, so the list follows `main`. Workers is left out.
+- **Sign-in (2026-12-23):** `signIn()` gives a starting state for the browser: the session cookie and the page's own value (`lodestar.page`), which a session needs since X-sec-SD-01-b. Servers without the value work too.
 - **Fixture data:** torrent hashes are read from `fixture.json`.
 - **The wizard:** `flow-wizard-widths.mjs` is new. The setup token check is rate-limited, so Setup is captured by resizing one page per pointer type, not by reloading per width.
 

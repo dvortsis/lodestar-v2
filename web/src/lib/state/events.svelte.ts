@@ -29,7 +29,8 @@ import {
 	errorFromResponse,
 	handleUnauthorized,
 	isAbort,
-	onSessionOk
+	onSessionOk,
+	pageFetch
 } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
 import { SseParser } from './sse';
@@ -192,7 +193,7 @@ export function createEvents(deps: Partial<EventsDeps> = {}) {
 			c.abort();
 		}, CONNECT_TIMEOUT_MS);
 		try {
-			const res = await fetch(`${URL_PATH}?topics=${encodeURIComponent(connectedTopics)}`, {
+			const res = await pageFetch(`${URL_PATH}?topics=${encodeURIComponent(connectedTopics)}`, {
 				headers,
 				credentials: 'same-origin',
 				signal: c.signal

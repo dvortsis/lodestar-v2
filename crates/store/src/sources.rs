@@ -133,7 +133,7 @@ const CONSENT_KEY: &str = "sources.consent.";
 /// Where a source's sealed credentials live in `settings`: this, the
 /// plugin's manifest id, `/`, then the credential's name. The value is the
 /// sealed blob; the key file that opens it is outside the database.
-const SECRET_KEY: &str = "sources.secret.";
+pub(crate) const SECRET_KEY: &str = "sources.secret.";
 
 /// A source's own settings beyond its state and priority (§18.4), each
 /// kept in `settings` under its prefix, then the plugin's manifest id.
@@ -160,7 +160,7 @@ impl SourceSetting {
         SourceSetting::Config,
     ];
 
-    fn key(self, plugin: &str) -> String {
+    pub(crate) fn key(self, plugin: &str) -> String {
         let prefix = match self {
             SourceSetting::Egress => "sources.egress.",
             SourceSetting::Schedule => "sources.schedule.",
@@ -222,6 +222,12 @@ pub(crate) fn purging_or_purged(conn: &Connection, id: SourceId) -> Result<bool>
         .is_some())
 }
 
+/// The importers whose egress and proxy login the CLI saves
+/// (`lodestar import egress`), by plugin id. An import registers its
+/// importer in `sources`; no plugin of that id runs in the server, so
+/// [`Store::set_plugin_egress`] is the one way either is saved.
+const IMPORTERS: &[&str] = &["bitmagnet"];
+
 /// The `settings` keys of a source's consent record and own settings: what
 /// a purge drops besides its credentials (under [`secret_prefix`]).
 pub(crate) fn record_keys(plugin: &str) -> Vec<String> {
@@ -241,6 +247,18 @@ pub(crate) fn drop_records(conn: &Connection, plugin: &str) -> rusqlite::Result<
     conn.execute(
         "DELETE FROM settings WHERE substr(key, 1, ?2) = ?1",
         params![prefix, prefix.chars().count() as i64],
+    )?;
+    Ok(())
+}
+
+/// Changes a row, so the commit has something to write: one that changes
+/// nothing writes nothing to the log, and syncs none of the commits before
+/// it either.
+fn synced(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "INSERT INTO settings (key, value) VALUES ('fetch_queue_writes', 1)
+         ON CONFLICT (key) DO UPDATE SET value = value + 1",
+        [],
     )?;
     Ok(())
 }
@@ -514,16 +532,17 @@ impl Store {
         Ok(())
     }
 
-    /// Saves the egress of `plugin`, an importer with no row in `sources`
-    /// (the Bitmagnet importer, which runs only from the CLI), with the
-    /// login for its proxy, in one transaction: `egress` sets (`Some`) or
-    /// removes (`None`) `sources.egress.<plugin>`, then each of
+    /// Saves the egress of `plugin`, an importer that runs only from the
+    /// CLI, with the login for its proxy, in one transaction: `egress` sets
+    /// (`Some`) or removes (`None`) `sources.egress.<plugin>`, then each of
     /// `secrets_set` is stored under `plugin`'s credential name and each of
     /// `secrets_remove` deleted, as [`Store::update_source_secrets`] keeps
     /// a source's. The caller has already checked the egress text decodes,
     /// and the secrets are sealed bytes: nothing here reads or echoes them.
     ///
-    /// Refused ([`Error::Invalid`]) for a plugin that has a row: a
+    /// An importer ([`IMPORTERS`]) is saved for whether or not it has a row
+    /// in `sources`: its first import gives it one, which nothing in the
+    /// app edits. Refused ([`Error::Invalid`]) for any other plugin that has a row: a
     /// registered source's settings and credentials go through its own
     /// checks.
     pub fn set_plugin_egress(
@@ -550,7 +569,7 @@ impl Store {
             [plugin],
             |r| r.get(0),
         )?;
-        if registered {
+        if registered && !IMPORTERS.contains(&plugin) {
             return Err(Error::Invalid(
                 "a registered source's egress and login are saved through its own settings",
             ));
@@ -611,7 +630,51 @@ impl Store {
     /// Replaces the persisted fetch queue (called on shutdown and
     /// periodically, so a crash loses little). Keys of a disabled or
     /// purged source are left out: the writer would refuse their fetches.
+    /// Durable once it returns, a power loss included.
     pub fn save_fetch_queue(&mut self, keys: &[QueuedKey]) -> Result<()> {
+        self.durably(|s| s.replace_fetch_queue(keys))
+    }
+
+    /// Takes the holder, whoever it is, off the saved rows of `keys`, in one
+    /// transaction: they go to the built-in worker at the next start.
+    /// Durable once it returns, a power loss included.
+    pub fn clear_queue_holders(&mut self, keys: &[InfoHash]) -> Result<()> {
+        self.durably(|s| {
+            let tx = crate::begin_write(&mut s.conn)?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE fetch_queue SET holder = NULL, token = NULL
+                     WHERE info_hash = ?1",
+                )?;
+                for key in keys {
+                    stmt.execute([&key.0[..]])?;
+                }
+            }
+            synced(&tx)?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// [`set_setting_i64`](Self::set_setting_i64), durable once it returns,
+    /// a power loss included. For a value the store doesn't hold yet: one
+    /// that changes nothing may have nothing to sync.
+    pub fn set_setting_i64_durably(&mut self, key: &str, value: i64) -> Result<()> {
+        self.durably(|s| s.set_setting_i64(key, value))
+    }
+
+    /// Runs `write` with its commit synced to the disk (`synchronous=FULL`),
+    /// which the store's other commits aren't. `write` changes a row, by
+    /// [`synced`] if nothing else does.
+    fn durably<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.conn.pragma_update(None, "synchronous", "FULL")?;
+        let done = write(self);
+        // Left at FULL, the next commits are slower, not wrong.
+        let _ = self.conn.pragma_update(None, "synchronous", "NORMAL");
+        done
+    }
+
+    fn replace_fetch_queue(&mut self, keys: &[QueuedKey]) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM fetch_queue", [])?;
         // A disabled or purged source's keys aren't saved (SRC-14b): a
@@ -642,6 +705,7 @@ impl Store {
                 ])?;
             }
         }
+        synced(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -802,6 +866,101 @@ mod tests {
         }
     }
 
+    /// Only the rows named lose their holder. Both writes to the queue are
+    /// synced, whether or not they change a row of it, and the store's other
+    /// commits keep their own setting.
+    #[test]
+    fn queue_writes_are_durable_and_clear_only_their_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+        let row = |n: u8| QueuedKey {
+            info_hash: InfoHash([n; 20]),
+            source: SourceId(0),
+            cohort: 470_000,
+            strategy: 2,
+            priority: 0,
+            attempts: 0,
+            private_source: false,
+            held: Some(QueueHolder {
+                worker: 3,
+                token: u64::MAX - u64::from(n),
+            }),
+        };
+        let sync = |s: &Store| -> i64 {
+            s.connection()
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap()
+        };
+        let changes = |s: &Store| -> i64 {
+            s.connection()
+                .query_row("SELECT total_changes()", [], |r| r.get(0))
+                .unwrap()
+        };
+        s.save_fetch_queue(&[row(1), row(2), row(3)]).unwrap();
+        s.clear_queue_holders(&[InfoHash([1; 20]), InfoHash([9; 20])])
+            .unwrap();
+        let mut left = s.load_fetch_queue().unwrap();
+        left.sort_by_key(|q| q.info_hash.0);
+        let held: Vec<bool> = left.iter().map(|q| q.held.is_some()).collect();
+        assert_eq!(held, [false, true, true]);
+        // Each write, as it runs, sees its commit set to sync.
+        s.connection()
+            .execute_batch(
+                "CREATE TEMP TABLE seen (sync INTEGER);
+                 CREATE TEMP TRIGGER t1 AFTER INSERT ON main.settings
+                     WHEN new.key = 'fetch_queue_writes'
+                     BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;
+                 CREATE TEMP TRIGGER t2 AFTER UPDATE ON main.settings
+                     WHEN new.key = 'fetch_queue_writes'
+                     BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;",
+            )
+            .unwrap();
+        // Nothing of the queue to change: the commit still writes.
+        s.save_fetch_queue(&[]).unwrap();
+        for write in [
+            |s: &mut Store| s.save_fetch_queue(&[]),
+            |s: &mut Store| s.clear_queue_holders(&[InfoHash([9; 20])]),
+        ] {
+            let before = changes(&s);
+            write(&mut s).unwrap();
+            assert!(changes(&s) > before);
+        }
+        let seen: String = s
+            .connection()
+            .query_row("SELECT group_concat(sync) FROM seen", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seen, "2,2,2", "FULL");
+        assert_eq!(sync(&s), 1, "NORMAL");
+    }
+
+    /// The setting's commit is synced, and the store's other commits keep
+    /// their own setting.
+    #[test]
+    fn a_setting_can_be_written_durably() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+        s.connection()
+            .execute_batch(
+                "CREATE TEMP TABLE seen (key TEXT, sync INTEGER);
+                 CREATE TEMP TRIGGER t1 AFTER INSERT ON main.settings
+                     BEGIN INSERT INTO seen SELECT new.key, synchronous FROM pragma_synchronous; END;
+                 CREATE TEMP TRIGGER t2 AFTER UPDATE ON main.settings
+                     BEGIN INSERT INTO seen SELECT new.key, synchronous FROM pragma_synchronous; END;",
+            )
+            .unwrap();
+        s.set_setting_i64_durably("a", 1).unwrap();
+        s.set_setting_i64_durably("a", 2).unwrap();
+        s.set_setting_i64("b", 1).unwrap();
+        assert_eq!(s.setting_i64("a").unwrap(), Some(2));
+        let seen: String = s
+            .connection()
+            .query_row("SELECT group_concat(key || sync) FROM seen", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(seen, "a2,a2,b1", "FULL, FULL, NORMAL");
+    }
+
     #[test]
     fn source_settings_set_reset_and_purge() {
         let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
@@ -895,7 +1054,38 @@ mod tests {
         );
     }
 
-    /// A registered source's egress and login aren't written this way.
+    /// An importer's are saved after its first import has registered it as
+    /// they were before, in whatever state its row is.
+    #[test]
+    fn a_registered_importers_egress_and_login_are_saved() {
+        for importer in IMPORTERS {
+            let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let id = s.register_source(importer, "0.5.1", 0).unwrap();
+            let route = |s: &Store| s.source_setting(importer, SourceSetting::Egress).unwrap();
+            for state in [None, Some(SourceState::Disabled), Some(SourceState::Purged)] {
+                if let Some(state) = state {
+                    s.set_source_state(id, state).unwrap();
+                }
+                s.set_plugin_egress(importer, Some("direct"), &[("u", b"x")], &[])
+                    .unwrap();
+                assert_eq!(route(&s).as_deref(), Some("direct"));
+                assert_eq!(s.source_secret_names(importer).unwrap(), ["u"]);
+                s.set_plugin_egress(importer, None, &[], &["u"]).unwrap();
+                assert_eq!(route(&s), None);
+                assert!(s.source_secret_names(importer).unwrap().is_empty());
+            }
+        }
+        // Only the exact id: one that starts like it is any other plugin.
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        s.register_source("bitmagnet2", "1", 0).unwrap();
+        assert!(matches!(
+            s.set_plugin_egress("bitmagnet2", Some("direct"), &[], &[]),
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    /// Any other registered source's egress and login aren't written this
+    /// way.
     #[test]
     fn a_registered_source_is_refused() {
         let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();

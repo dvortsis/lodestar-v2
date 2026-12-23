@@ -1,0 +1,196 @@
+// No row's content is cut (VA-002, VA-003): every badge, grouped rows and long names, in List and
+// Compact, with a mouse and by touch. A fact that doesn't fit drops whole; none shows a sliver.
+import type { Page } from '@playwright/test';
+import { hit } from './detail.fixtures';
+import { body, expect, hashOf, server, type Hit } from './search-results.fixtures';
+import { test } from './support/test';
+import { enlarge } from './support/text-size';
+
+const LONG = 'The Remarkable Voyages of the Lantern Keeper and Her Extraordinary Crew';
+const SHAPES: Partial<Hit>[] = [
+	{},
+	{ others: 5 },
+	{ others: 1 },
+	{ others: 1240, title: LONG },
+	{ swarm_suspect: true },
+	{ swarm_suspect: true, others: 5 },
+	{ swarm_suspect: true, title: LONG, size: 1_099_511_627_776_000 },
+	{ verified: false },
+	{ verified: false, others: 3, swarm_suspect: true },
+	{ imported: true, verified: false },
+	{ imported: true, verified: false, others: 12 },
+	{ content_type: 'adult', adult_kind: 'video' },
+	{ content_type: 'adult', adult_kind: 'video', swarm_suspect: true, others: 2 },
+	{ seeders: null, others: 4 },
+	{ seeders: 1_234_567, seeders_approx: true, others: 4 },
+	{ title: null, name: LONG.replaceAll(' ', '.') },
+	{ title: null, others: 7, swarm_suspect: true },
+	{ composition: [], others: 2 },
+	{ flags: ['private', 'v2', 'ambiguous'], others: 2 }
+];
+const rows = (matched: boolean): Hit[] =>
+	SHAPES.map((over, i) =>
+		hit({
+			id: i + 1,
+			hash: hashOf(i + 1),
+			title: `Lantern Keeper ${i + 1}`,
+			name: `Lantern.Keeper.${i + 1}.1080p`,
+			...(matched ? { matched_files: [0], matched_file_count: 1 } : {}),
+			...over
+		})
+	);
+
+/** What is cut in the rows on the page: a line taller than its row, or a fact partly shown. */
+const cut = (page: Page, large = false) =>
+	page.locator('.rr-row').evaluateAll(
+		(els, large) =>
+			els.flatMap((row) => {
+				const id = row.querySelector('.rr-title')!.textContent;
+				const out: string[] = [];
+				const main = row.querySelector('.rr-main')!;
+				if (main.scrollHeight > main.clientHeight)
+					out.push(`${id}: ${main.scrollHeight} px of content in ${main.clientHeight}`);
+				const box = main.getBoundingClientRect();
+				const facts = row.querySelector('.rr-facts')!.getBoundingClientRect();
+				const inside = (el: Element, by: DOMRect, what: string) => {
+					const r = el.getBoundingClientRect();
+					if (r.width < 2 || r.height < 2 || r.top >= by.bottom - 0.5) return; // unseen, or dropped whole
+					if (r.top < by.top - 0.5 || r.bottom > by.bottom + 0.5 || r.right > by.right + 0.5)
+						out.push(`${id}: ${what} "${el.textContent!.trim()}" is cut`);
+				};
+				for (const f of row.querySelectorAll('.rr-facts > *, .rr-badges > *'))
+					inside(f, facts, 'fact');
+				// Words cut by a badge's edge end in an ellipsis, never mid-letter.
+				for (const badge of row.querySelectorAll('.rr-badges > *')) {
+					const b = badge.getBoundingClientRect();
+					const icon = badge.querySelector('svg')?.getBoundingClientRect();
+					if (icon && (icon.width < 12 || Math.abs(icon.width - icon.height) > 0.5))
+						out.push(`${id}: a badge's icon is ${icon.width} × ${icon.height} px`);
+					const walk = document.createTreeWalker(badge, NodeFilter.SHOW_TEXT);
+					for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+						const box = t.parentElement!;
+						if (!t.textContent!.trim() || box.closest('.sr-only')) continue;
+						const range = document.createRange();
+						range.selectNodeContents(t);
+						if (range.getBoundingClientRect().right <= b.right + 0.5) continue;
+						const css = getComputedStyle(box);
+						if (css.textOverflow !== 'ellipsis' || css.display.includes('flex'))
+							out.push(`${id}: "${t.textContent!.trim()}" is cut mid-letter`);
+					}
+				}
+				const versions = row.querySelector('.cl-others');
+				if (versions) {
+					const r = versions.getBoundingClientRect();
+					if (r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5 || r.right > box.right + 0.5)
+						out.push(`${id}: the versions control is cut`);
+				}
+				// The size always shows, but for very large text, where it may drop whole too.
+				const size = row.querySelector('.rr-size')!.getBoundingClientRect();
+				if (
+					!large &&
+					!versions &&
+					size.top >= facts.bottom &&
+					!row.querySelector('[data-testid$="-suspect"]')
+				)
+					out.push(`${id}: no size`);
+				return out;
+			}),
+		large
+	);
+
+for (const width of [320, 390, 1366]) {
+	for (const touch of [false, true]) {
+		for (const colorMode of ['light', 'dark'] as const) {
+			test.describe(`${width} px, ${touch ? 'touch' : 'mouse'}, ${colorMode}`, () => {
+				test.use({
+					viewport: { width, height: 1400 },
+					hasTouch: touch,
+					isMobile: touch,
+					themeId: `riverstone-${colorMode}`,
+					colorMode
+				});
+				for (const [name, query, matched] of [
+					['List', '', false],
+					['List with matched files', '', true],
+					['Compact', '&density=compact', false]
+				] as const) {
+					test(`${name}: nothing is cut`, async ({ page, mock }) => {
+						server(mock, () => body(rows(matched), { collapsed: true, groups: SHAPES.length }));
+						await page.goto(`/search?q=lantern${query || '&density=comfortable'}`);
+						await expect(page.locator('.rr-row')).toHaveCount(SHAPES.length);
+						await page.evaluate(() => document.fonts.ready.then(() => undefined));
+						expect(await cut(page)).toEqual([]);
+						// The title keeps the line's width, Compact on a phone included (VA-016).
+						const title = (await page.locator('.rr-title').nth(1).boundingBox())!;
+						const main = (await page.locator('.rr-main').nth(1).boundingBox())!;
+						if (width < 400) expect(title.width).toBeCloseTo(main.width, 0);
+						// Every kind of badge is on the page, so none is left unchecked.
+						for (const badge of ['unverified-badge', 'imported-badge'])
+							await expect(page.getByTestId(badge).first()).toBeAttached();
+						// The warning is one line, words and icon.
+						const suspect = page.getByTestId(`result-${hashOf(5)}-suspect-badge`);
+						expect((await suspect.boundingBox())!.height).toBeLessThanOrEqual(20);
+						const versions = page.getByTestId(`result-${hashOf(2)}-others`);
+						await expect(versions).toHaveAccessibleName(/5 other versions/);
+						// Only as wide as its words: the rest of the line is the row's.
+						const words = await versions.evaluate((el) => {
+							const r = document.createRange();
+							r.selectNodeContents(el);
+							return el.getBoundingClientRect().width - r.getBoundingClientRect().width;
+						});
+						expect(words).toBeLessThan(8);
+						if (!touch) return;
+						// A badge is too small to touch: a tap on one is the row's.
+						const badge = page.getByTestId(`result-${hashOf(12)}-badge-type`);
+						expect(
+							await badge.evaluate((el) => {
+								const r = el.getBoundingClientRect();
+								const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+								return !!top && !el.contains(top) && !!top.closest('.rr-row');
+							})
+						).toBe(true);
+						// 44 px to touch, all of it the control's.
+						const at = (await versions.boundingBox())!;
+						const hits = await versions.evaluate((el, x) => {
+							const row = el.closest('.rr-row')!.getBoundingClientRect();
+							let n = 0;
+							for (let y = row.top; y < row.bottom; y++)
+								if (el.contains(document.elementFromPoint(x, y + 0.5))) n++;
+							return n;
+						}, at.x + 22);
+						// Rows can start between two pixels, so the count by pixel may miss one.
+						expect(hits).toBeGreaterThanOrEqual(43);
+						expect(
+							await versions.evaluate((el) => parseFloat(getComputedStyle(el, '::after').height))
+						).toBeGreaterThanOrEqual(44);
+						expect(
+							await versions.evaluate((el) => parseFloat(getComputedStyle(el, '::after').width))
+						).toBeGreaterThanOrEqual(44);
+					});
+				}
+				for (const [name, query] of [
+					['List', '&density=comfortable'],
+					['Compact', '&density=compact']
+				] as const) {
+					if (colorMode === 'dark') continue; // the same geometry
+					test(`${name} at 200% text: the rows grow, and nothing is cut`, async ({
+						page,
+						mock
+					}) => {
+						await enlarge(page, 2);
+						server(mock, () => body(rows(false), { collapsed: true, groups: SHAPES.length }));
+						await page.goto(`/search?q=lantern${query}`);
+						await expect(page.locator('.rr-row').first()).toBeVisible();
+						const facts = await page.locator('.rr-facts').first().boundingBox();
+						expect(facts!.height).toBe(36);
+						expect(await cut(page, true)).toEqual([]);
+						// Cut or not to the eye, a badge's whole text is there to be read out.
+						await expect(page.getByTestId(`result-${hashOf(13)}-suspect`)).toHaveText(
+							'Suspect seeders'
+						);
+					});
+				}
+			});
+		}
+	}
+}

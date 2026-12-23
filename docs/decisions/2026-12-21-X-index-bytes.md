@@ -43,6 +43,7 @@ G-import-50M entry 2 measured the torrent index at 658.6 B a torrent at 46.76M t
 - **Smart coverage is unchanged:** in a pack of more than 1,000 content files, small documents, images and other files are still left to the torrent's paths.
 - **Both start once v10 is built;** v9 keeps answering meanwhile.
   - **While an index without the two serves, a rule on the size or the file count puts aside more than it matches,** until the filter has judged them (`aside_for`; the runner, 2026-12-23). Where that's more than a change may put aside (`MAX_ASIDE`), it's searched by what's shown, and the re-judge of every stored torrent judges the rest.
+- **A rule that excludes a `largest:` puts aside more than it matches** in the same way, on any index: the filter reads no largest file where all are padding (`aside_for`).
 - **The index and the filter agree on both:** `crates/api/tests/rule_aside.rs` tries exact sizes and counts, negations and limits over whole and partial file lists and every kind of padding. What a rule puts aside is exactly what the filter then hides.
 
 ## The upgrade from v9

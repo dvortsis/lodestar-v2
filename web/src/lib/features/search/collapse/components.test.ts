@@ -62,13 +62,14 @@ describe('Others', () => {
 		const ontoggle = vi.fn();
 		const { rerender } = render(Others, { others: 3, open: false, testid: 'r', ontoggle });
 		const b = screen.getByTestId('r-others');
-		expect(b.textContent?.trim()).toBe('+3 other versions');
+		// By name: the short "+3" of a narrow Compact row is hidden from it.
+		expect(screen.getByRole('button', { name: '+3 other versions' })).toBe(b);
 		expect(b.getAttribute('aria-expanded')).toBe('false');
 		expect(b.getAttribute('tabindex')).toBe('-1');
 		await fireEvent.click(b);
 		expect(ontoggle).toHaveBeenCalledOnce();
 		await rerender({ others: 1, open: true, testid: 'r', ontoggle });
-		expect(b.textContent?.trim()).toBe('+1 other version');
+		expect(screen.getByRole('button', { name: '+1 other version' })).toBe(b);
 		expect(b.getAttribute('aria-expanded')).toBe('true');
 	});
 });

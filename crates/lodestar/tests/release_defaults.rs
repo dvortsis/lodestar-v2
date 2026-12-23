@@ -110,9 +110,9 @@ fn a_config_key_for_the_verification_cursor_is_refused() {
     let mut err = String::new();
     std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
     assert!(!status.success(), "{err}");
-    // No config section reaches the cursor: `sources` is an unknown field.
+    // No config section reaches the cursor: `sources` isn't a setting.
     assert!(
-        err.contains("unknown field") && err.contains("sources"),
+        err.contains("line 1: `sources` isn't a setting"),
         "refused for the key, not another reason: {err}"
     );
 }

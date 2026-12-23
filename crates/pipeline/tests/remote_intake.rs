@@ -1605,6 +1605,390 @@ async fn a_refused_late_result_is_rebuilt_at_most_once() {
     rig.pipeline.shutdown().await.unwrap();
 }
 
+/// §19.8 on the real pipeline: before a key goes to another remote worker,
+/// the saved fetch queue stops naming the lease that ended. Only that key
+/// waits, and a claim for it is told to come back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_waits_for_its_saved_row() {
+    const OTHER: WorkerId = WorkerId(8);
+    let config = PipelineConfig {
+        save_queue_every: Duration::from_millis(200),
+        ..config()
+    };
+    let rig = Rig::start(&[], 0, config, vec![]).await;
+    let authority = rig.authority();
+    let key = |n: u8| InfoHash([n; 20]);
+    let holder = |k: InfoHash| {
+        let rows = reader(&rig.db).load_fetch_queue().unwrap();
+        let row = rows.into_iter().find(|q| q.info_hash == k)?;
+        row.held.map(|h| (h.worker, h.token))
+    };
+    let claim_of = |k: InfoHash| Claim {
+        key: k,
+        source: src(2),
+        strategy: 3,
+        at: now(),
+    };
+    for (n, evicted) in [(1, true), (2, false)] {
+        let first = rig.lease(W, key(n), 2);
+        until("the lease is saved", || {
+            holder(key(n)) == Some((W.0, first.0))
+        })
+        .await;
+        if evicted {
+            authority.evict(W);
+        } else {
+            authority.report(W, &key(n), first, Some(1)).unwrap();
+        }
+        until("another worker gets it", || {
+            match authority.claim_batch(OTHER, &[claim_of(key(n))], now(), None, None)[0] {
+                BatchAnswer::Busy => false,
+                BatchAnswer::Claimed {
+                    claimed: Claimed::Granted(t),
+                    ..
+                } => {
+                    let saved = holder(key(n));
+                    assert!(saved.is_none_or(|s| s == (OTHER.0, t.0)), "{saved:?}");
+                    true
+                }
+                other => panic!("{other:?}"),
+            }
+        })
+        .await;
+        // A key no save has seen is granted at once.
+        rig.lease(OTHER, key(100 + n), 2);
+    }
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// Only a key that changes hands waits for its saved row: while the store
+/// can't be written, every other key is granted as usual, and the waiting
+/// one is granted once the write is through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_grants_dont_wait_for_a_saved_row() {
+    const OTHER: WorkerId = WorkerId(8);
+    let config = PipelineConfig {
+        save_queue_every: Duration::from_millis(200),
+        ..config()
+    };
+    let rig = Rig::start(&[], 0, config, vec![]).await;
+    let authority = rig.authority();
+    let moving = InfoHash([1; 20]);
+    let claim_moving = || {
+        let c = Claim {
+            key: moving,
+            source: src(2),
+            strategy: 3,
+            at: now(),
+        };
+        authority.claim_batch(OTHER, &[c], now(), None, None)[0]
+    };
+    rig.lease(W, moving, 2);
+    until("the lease is saved", || {
+        let rows = reader(&rig.db).load_fetch_queue().unwrap();
+        rows.iter().any(|q| q.held.is_some())
+    })
+    .await;
+    // Another writer holds the store, as a stalled disk would.
+    let blocker = Store::open(&rig.db, StoreConfig::default()).unwrap();
+    blocker
+        .connection()
+        .execute_batch("BEGIN IMMEDIATE")
+        .unwrap();
+    authority.evict(W);
+    assert_eq!(claim_moving(), BatchAnswer::Busy);
+    let many: Vec<Claim> = (0..500u16)
+        .map(|n| {
+            let mut k = [7; 20];
+            k[..2].copy_from_slice(&n.to_be_bytes());
+            Claim {
+                key: InfoHash(k),
+                source: src(2),
+                strategy: 3,
+                at: now(),
+            }
+        })
+        .collect();
+    let answers = authority.claim_batch(OTHER, &many, now(), None, None);
+    assert!(answers.iter().all(|a| matches!(
+        a,
+        BatchAnswer::Claimed {
+            claimed: Claimed::Granted(_),
+            ..
+        }
+    )));
+    assert_eq!(claim_moving(), BatchAnswer::Busy);
+    blocker.connection().execute_batch("ROLLBACK").unwrap();
+    until("the waiting key is granted", || {
+        matches!(claim_moving(), BatchAnswer::Claimed { .. })
+    })
+    .await;
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// A key whose saved row couldn't be updated is given again once the store
+/// takes writes, by the update's own retry: no restart, and no save, which
+/// keeps failing here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_row_update_is_tried_again() {
+    const OTHER: WorkerId = WorkerId(8);
+    let config = PipelineConfig {
+        save_queue_every: Duration::from_millis(200),
+        ..config()
+    };
+    let rig = Rig::start(&[], 0, config, vec![]).await;
+    let authority = rig.authority();
+    let key = InfoHash([1; 20]);
+    let first = rig.lease(W, key, 2);
+    // Opened once: a store with a trigger it doesn't know isn't opened.
+    let rows = reader(&rig.db);
+    let holder = || {
+        let rows = rows.load_fetch_queue().unwrap();
+        let row = rows.into_iter().find(|q| q.info_hash == key)?;
+        row.held.map(|h| (h.worker, h.token))
+    };
+    until("the lease is saved", || holder() == Some((W.0, first.0))).await;
+    let store = Store::open(&rig.db, StoreConfig::default()).unwrap();
+    let sql = |sql: &str| store.connection().execute_batch(sql).unwrap();
+    // As a full disk would: no write to the saved queue works.
+    sql("CREATE TRIGGER no_save BEFORE INSERT ON fetch_queue
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;
+         CREATE TRIGGER no_update BEFORE UPDATE ON fetch_queue
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;");
+    let errors = || rig.pipeline.writer_stats().errors.load(Ordering::Relaxed);
+    let before = errors();
+    authority.evict(W);
+    until("writes keep failing", || errors() >= before + 5).await;
+    let claim = || {
+        let c = Claim {
+            key,
+            source: src(2),
+            strategy: 3,
+            at: now(),
+        };
+        authority.claim_batch(OTHER, &[c], now(), None, None)[0]
+    };
+    assert_eq!(claim(), BatchAnswer::Busy);
+    assert_eq!(holder(), Some((W.0, first.0)), "the row is as it was");
+    sql("DROP TRIGGER no_update");
+    until("the key is given again", || {
+        matches!(claim(), BatchAnswer::Claimed { .. })
+    })
+    .await;
+    sql("DROP TRIGGER no_save");
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// `key`'s saved row, held by worker 7 under `token`.
+fn held_row(key: InfoHash, token: u64) -> QueuedKey {
+    QueuedKey {
+        info_hash: key,
+        source: src(2),
+        cohort: now().div_euclid(3600),
+        strategy: 3,
+        priority: 0,
+        attempts: 0,
+        private_source: false,
+        held: Some(lodestar_store::QueueHolder { worker: W.0, token }),
+    }
+}
+
+/// Who `key`'s saved row names: `None` without a row.
+fn row_holder(store: &Store, key: InfoHash) -> Option<Option<(u32, u64)>> {
+    let rows = store.load_fetch_queue().unwrap();
+    let row = rows.into_iter().find(|q| q.info_hash == key)?;
+    Some(row.held.map(|h| (h.worker, h.token)))
+}
+
+/// A saved row the start didn't give back is updated before a remote worker
+/// gets its key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_the_start_didnt_give_back_is_updated_before_a_grant() {
+    const OTHER: WorkerId = WorkerId(8);
+    let key = InfoHash([1; 20]);
+    let config = PipelineConfig {
+        remote_workers: false,
+        ..config()
+    };
+    let rig = Rig::start(&[held_row(key, 5)], 0, config, vec![]).await;
+    let authority = rig.authority();
+    let rows = reader(&rig.db);
+    assert_eq!(row_holder(&rows, key), Some(Some((W.0, 5))));
+    let own = authority.get(&key).expect("the built-in worker's");
+    assert_eq!(own.holder, WorkerId::LOCAL);
+    assert!(authority.lost(&key, own.token, 1).is_some());
+    let c = Claim {
+        key,
+        source: src(2),
+        strategy: 3,
+        at: now(),
+    };
+    until("another worker gets it", || {
+        match authority.claim_batch(OTHER, &[c], now(), None, None)[0] {
+            BatchAnswer::Busy => false,
+            BatchAnswer::Claimed { .. } => true,
+            other => panic!("{other:?}"),
+        }
+    })
+    .await;
+    assert_eq!(row_holder(&rows, key), Some(None), "the row names nobody");
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// A saved row the start leaves out, its key being stored, names nobody
+/// once the pipeline runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_the_start_leaves_out_names_nobody() {
+    let rig = Rig::new(&[], 0).await;
+    let t = prepared(&rig.worker_store, &info("Left.Out.2026.mkv", GIB));
+    let key = t.info_hash;
+    let token = rig.lease(W, key, 1);
+    assert!(rig.sink.results(W, payload(1, vec![record(t, token)])));
+    rig.wait_stored(&key).await;
+    let authority = rig.authority();
+    until("its lease ends", || !authority.in_flight(&key)).await;
+    let Rig {
+        _dir, db, pipeline, ..
+    } = rig;
+    let mut store = pipeline.shutdown().await.unwrap();
+    store.save_fetch_queue(&[held_row(key, token.0)]).unwrap();
+    let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+    assert_eq!(row_holder(&reader(&db), key), Some(None));
+    pipeline.shutdown().await.unwrap();
+}
+
+/// A failed update waits before it's tried again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_row_update_pauses_before_the_next() {
+    let key = InfoHash([1; 20]);
+    let rig = Rig::start(&[held_row(key, 5)], 0, config(), vec![]).await;
+    let store = Store::open(&rig.db, StoreConfig::default()).unwrap();
+    let sql = |sql: &str| store.connection().execute_batch(sql).unwrap();
+    sql("CREATE TRIGGER no_update BEFORE UPDATE ON fetch_queue
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;");
+    let errors = || rig.pipeline.writer_stats().errors.load(Ordering::Relaxed);
+    let before = errors();
+    // From before the first try, so the time between the two is no longer.
+    let started = std::time::Instant::now();
+    assert_eq!(rig.authority().evict(W), 1);
+    until("two tries fail", || errors() > before + 1).await;
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    sql("DROP TRIGGER no_update");
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// Keys that change hands one after another share writes: at least 100 ms
+/// lies between two of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn updates_of_saved_rows_share_writes() {
+    const KEYS: u16 = 2_000;
+    let config = PipelineConfig {
+        save_queue_every: Duration::from_secs(5),
+        ..config()
+    };
+    let rig = Rig::start(&[], 0, config, vec![]).await;
+    let authority = rig.authority();
+    let claims: Vec<Claim> = (0..KEYS)
+        .map(|n| {
+            let mut k = [7; 20];
+            k[..2].copy_from_slice(&n.to_be_bytes());
+            Claim {
+                key: InfoHash(k),
+                source: src(2),
+                strategy: 3,
+                at: now(),
+            }
+        })
+        .collect();
+    authority.claim_batch(W, &claims, now(), None, None);
+    let store = reader(&rig.db);
+    let writes = || -> u32 {
+        store
+            .connection()
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'fetch_queue_writes'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    };
+    until("the leases are saved", || {
+        store.load_fetch_queue().unwrap().len() == usize::from(KEYS)
+    })
+    .await;
+    for c in &claims {
+        let l = authority.get(&c.key).unwrap();
+        authority.report(W, &c.key, l.token, Some(1)).unwrap();
+    }
+    let (before, start) = (writes(), std::time::Instant::now());
+    let mut wanted = claims.iter().cycle();
+    until("several writes", || {
+        let c = *wanted.next().unwrap();
+        authority.claim_batch(WorkerId(8), &[c], now(), None, None);
+        writes() - before >= 4
+    })
+    .await;
+    // Four writes, one of them maybe the periodic save's.
+    assert!(
+        start.elapsed() >= Duration::from_millis(200),
+        "{:?}",
+        start.elapsed()
+    );
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// A late result is taken only from a worker its key could be granted to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_result_follows_the_grant_exclusions() {
+    struct Excluding(Reader);
+    impl StoredKeys for Excluding {
+        fn stored(&self, keys: &[InfoHash]) -> Vec<bool> {
+            self.0.stored(keys)
+        }
+        fn excludes(&self, w: WorkerId, _: &InfoHash) -> bool {
+            w == W
+        }
+    }
+    let ws_dir = tempfile::tempdir().unwrap();
+    let ws = Store::open(ws_dir.path().join("w.db"), StoreConfig::default()).unwrap();
+    let t = prepared(&ws, &info("Lantern.Bay.Late.2026.mkv", GIB));
+    let key = t.info_hash;
+    let queue = [QueuedKey {
+        info_hash: key,
+        source: src(5),
+        cohort: now().div_euclid(3600) - 1,
+        strategy: 3,
+        priority: 0,
+        attempts: 0,
+        private_source: false,
+        held: None,
+    }];
+    let rig = Rig::new(&queue, 0).await;
+    let sink = rig.pipeline.monitor().remote().sink(SinkParts {
+        preparer: Mutex::new(reader(&rig.db).preparer()),
+        standing: rig.standing.clone(),
+        keys: test_keys(),
+        stored: Arc::new(Excluding(Reader(Mutex::new(reader(&rig.db))))),
+        clocks: Arc::new(Offset(0)),
+        hints_allow_private: false,
+    });
+    let authority = rig.authority();
+    let l = authority.get(&key).unwrap();
+    assert!(authority.lost(&key, l.token, 1).is_some());
+    let earlier = Token(((now() as u64 - 3_600) << 32) | 9);
+    assert!(sink.results(W, payload(1, vec![record(t.clone(), earlier)])));
+    rig.wait_records(1).await;
+    let remote = rig.remote();
+    assert_eq!(stat(&remote, |s| &s.stale), 1);
+    assert!(rig.stored(&key).is_none());
+    // Its record is still there for a worker that isn't excluded.
+    let other = WorkerId(8);
+    assert!(sink.results(other, payload_as(other, 2, vec![record(t, earlier)])));
+    rig.wait_stored(&key).await;
+    assert_eq!(stat(&remote, |s| &s.late), 1);
+    rig.pipeline.shutdown().await.unwrap();
+}
+
 /// WK-15: each remote worker's admitted rediscovered and dropped counters
 /// are summed again in metric 18 (keys 4 and 5), equal per worker to its
 /// metric-17 rows, which stay the source of truth: over several hours of
@@ -1972,6 +2356,54 @@ async fn each_start_takes_a_later_epoch_than_the_last() {
     let third = pipeline.monitor().lease_authority().epoch();
     assert_eq!(i64::from(third), floor + 1);
     pipeline.shutdown().await.unwrap();
+}
+
+/// A start writes its epoch's floor synced to the disk, whether or not
+/// there was one before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_saves_its_epoch_durably() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+    let key = lodestar_pipeline::EPOCH_FLOOR_SETTING;
+    store
+        .connection()
+        .execute_batch(&format!(
+            "CREATE TEMP TABLE seen (sync INTEGER);
+             CREATE TEMP TRIGGER t1 AFTER INSERT ON main.settings WHEN new.key = '{key}'
+                 BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;
+             CREATE TEMP TRIGGER t2 AFTER UPDATE ON main.settings WHEN new.key = '{key}'
+                 BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;"
+        ))
+        .unwrap();
+    for _ in 0..2 {
+        let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+        store = pipeline.shutdown().await.unwrap();
+    }
+    let seen: String = store
+        .connection()
+        .query_row("SELECT group_concat(sync) FROM seen", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(seen, "2,2", "FULL at each start");
+}
+
+/// A start that can't write its epoch's floor fails, before any token is
+/// issued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_cant_save_its_epoch_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+    let key = lodestar_pipeline::EPOCH_FLOOR_SETTING;
+    store
+        .connection()
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.settings WHEN new.key = '{key}'
+                 BEGIN SELECT RAISE(ABORT, 'no floor'); END;"
+        ))
+        .unwrap();
+    let Err(e) = Pipeline::start(config(), store, vec![]).await else {
+        panic!("it started without its floor saved");
+    };
+    assert!(e.to_string().contains("no floor"), "{e}");
 }
 
 /// No lease is granted to a remote worker while the coordinator's

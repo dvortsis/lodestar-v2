@@ -22,7 +22,12 @@
 	title={help}
 	data-testid={imported ? 'imported-badge' : 'unverified-badge'}
 >
-	<Warning class="size-4 shrink-0 {imported ? '' : 'text-warning'}" aria-hidden="true" />
-	{imported ? m.search_unverified_imported() : m.search_unverified_badge()}
+	<Warning
+		class="size-(--icon-size-row) shrink-0 {imported ? '' : 'text-warning'}"
+		aria-hidden="true"
+	/>
+	<span class="truncate"
+		>{imported ? m.search_unverified_imported() : m.search_unverified_badge()}</span
+	>
 	{#if help}<span class="sr-only">{help}</span>{/if}
 </span>

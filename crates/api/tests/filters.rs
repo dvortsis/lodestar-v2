@@ -10,7 +10,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use lodestar_api::filters::FiltersApi;
 use lodestar_api::keys::{self, scope};
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_classify::ContentType;
 use lodestar_filter::lists::SharedIps;
@@ -1285,6 +1286,15 @@ async fn classification_rules_requeue_matching_torrents_and_corrections_are_fixt
             json!({ "id": id }),
         )
     };
+    // The index takes in the correction first: a row it hasn't caught up
+    // with is re-queued too.
+    {
+        let mut store = f.api.store.lock().unwrap();
+        let index = f.api.index.as_ref().unwrap().index();
+        let mut w = index.writer(15 << 20).unwrap();
+        w.catch_up(&mut store, 10).unwrap();
+        w.commit().unwrap();
+    }
     let (status, _, body) = call(&f.app, remove(rule)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["queued"], json!(1));

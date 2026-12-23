@@ -778,16 +778,114 @@ fn an_older_index_puts_aside_every_torrent_a_size_rule_may_match() {
     assert_eq!(aside("tour"), [garden]);
 }
 
-/// Where an older index finds more than the bound allows with the size
-/// left open, it's searched with the rule as it is.
+/// A classification rule on the size or the number of files marks every
+/// torrent it matches for detection, whichever index serves.
 #[test]
-fn an_older_index_past_the_bound_reads_the_size_shown() {
-    let (mut api, ids, dir) = setup(&["Lake Walk 2021", "Garden Tour 2022"], false);
+fn a_size_rule_marks_what_it_matches_on_either_index() {
+    for older in [false, true] {
+        for (query, one, two) in [
+            ("walk size:1500B..1500B", true, false),
+            ("walk -size:1000B..1000B", true, false),
+            ("walk files:2", true, true),
+            ("walk -files:1", true, true),
+        ] {
+            let (mut api, ids, dir) = setup(&["Garden Tour 2022"], false);
+            // All are content files by the rule.
+            let files = [("walk.mkv", 1_000, ""), ("more.mkv", 500, "p")];
+            let (walk, _) = store_listed(&api, "Lake Walk 2021", &files, false);
+            let files = [("walk.mkv", 600, ""), ("more.mkv", 400, "p")];
+            let (other, _) = store_listed(&api, "Lake Walk 2022", &files, false);
+            for (id, name) in [
+                (ids[0], "Garden Tour 2022"),
+                (walk, "Lake Walk 2021"),
+                (other, "Lake Walk 2022"),
+            ] {
+                set_class(&api, id, name, None);
+            }
+            if older {
+                index_older(&mut api, dir.path());
+            } else {
+                index(&mut api, None);
+            }
+            let marked = || {
+                let store = api.store.lock().unwrap();
+                store
+                    .unenriched(0, lodestar_classify::ENRICHMENT_VERSION, 10)
+                    .unwrap()
+            };
+            assert!(marked().is_empty(), "all are classified");
+            let body = lodestar_api::dto::filters::ClassRuleBody {
+                query: query.into(),
+                adult: true,
+            };
+            let queued = api.add_class_rule(&body, NOW).unwrap().queued;
+            let marked = marked();
+            assert_eq!(queued, Some(marked.len()), "{query}, older: {older}");
+            assert!(!one || marked.contains(&walk), "{query}, older: {older}");
+            assert!(!two || marked.contains(&other), "{query}, older: {older}");
+            assert!(!marked.contains(&ids[0]), "{query}: not a walk");
+        }
+    }
+}
+
+/// A rule that excludes a size of the largest file puts a torrent that is
+/// only padding aside too, whichever index serves: the filter reads no
+/// largest file there. One that asks for a size leaves it.
+#[test]
+fn an_excluded_largest_file_puts_only_padding_aside_too() {
+    for older in [false, true] {
+        for (query, want) in [
+            ("walk -largest:<1KB", [true, true, false]),
+            ("walk -(largest:<1KB | tour)", [true, true, false]),
+            ("walk -largest:>1KB", [true, false, false]),
+            ("walk largest:>1KB", [false, true, false]),
+            ("walk -(tour -largest:<1KB)", [true, true, false]),
+        ] {
+            let (mut api, ids, dir) = setup(&["Lake Walk 2021", "Garden Tour 2022"], false);
+            let (padding, _) = store_listed(&api, "Lake Walk 2022", &[(".pad/0", 0, "p")], false);
+            if older {
+                index_older(&mut api, dir.path());
+            } else {
+                index(&mut api, None);
+            }
+            let torrents = [padding, ids[0], ids[1]];
+            add_rule(&api, query, "hide", None);
+            let aside = torrents.map(|id| !served(&api, id));
+            for (aside, want) in aside.iter().zip(want) {
+                assert!(*aside || !want, "{query}, older: {older}: {aside:?}");
+            }
+            assert!(!aside[2], "{query}: not a walk");
+            if query == "walk largest:>1KB" {
+                assert_eq!(aside, want, "one that asks for a size is as it was");
+            }
+            judge_waiting(&api);
+            // The filter keeps no torrent that is only padding, rule or not.
+            assert_eq!(
+                ids.iter().map(|&id| hidden(&api, id)).collect::<Vec<_>>(),
+                want[1..],
+                "{query}"
+            );
+        }
+    }
+}
+
+/// Past the bound with it left open, the index is searched for the rule as
+/// it is.
+#[test]
+fn an_excluded_largest_file_past_the_bound_is_read_as_indexed() {
+    let (mut api, ids, _dir) = setup(&["Lake Walk 2021", "Garden Tour 2022"], false);
     let files = [("walk.mkv", 1_000, "")];
     let (small, _) = store_listed(&api, "Lake Walk 2022", &files, false);
-    index_older(&mut api, dir.path());
-    // Stored past the watermark, with no file list to read: with one more
-    // torrent they're as many as the bound allows, with two too many.
+    index(&mut api, None);
+    fill_up_to(&api, lodestar_store::MAX_ASIDE - 1);
+    add_rule(&api, "walk -largest:>1MB", "hide", None);
+    assert!(!served(&api, small));
+    assert!(served(&api, ids[0]) && served(&api, ids[1]));
+}
+
+/// Stores `n` torrents past the watermark, with no file list to read, so
+/// each is put aside whatever the rule.
+fn fill_up_to(api: &FiltersApi, n: usize) {
     api.store
         .lock()
         .unwrap()
@@ -797,9 +895,22 @@ fn an_older_index_past_the_bound_reads_the_size_shown() {
              INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
                  file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
              SELECT randomblob(20), 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1 FROM n",
-            [lodestar_store::MAX_ASIDE as i64 - 1],
+            [n as i64],
         )
         .unwrap();
+}
+
+/// Where an older index finds more than the bound allows with the size
+/// left open, it's searched with the rule as it is.
+#[test]
+fn an_older_index_past_the_bound_reads_the_size_shown() {
+    let (mut api, ids, dir) = setup(&["Lake Walk 2021", "Garden Tour 2022"], false);
+    let files = [("walk.mkv", 1_000, "")];
+    let (small, _) = store_listed(&api, "Lake Walk 2022", &files, false);
+    index_older(&mut api, dir.path());
+    // With one more torrent they're as many as the bound allows, with two
+    // too many.
+    fill_up_to(&api, lodestar_store::MAX_ASIDE - 1);
     add_rule(&api, "walk size:<1MB", "hide", None);
     assert!(!served(&api, small));
     assert!(served(&api, ids[0]) && served(&api, ids[1]));
