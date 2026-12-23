@@ -580,7 +580,8 @@ const eventNamesLimits = {
 	// rounded up to 64 B.
 	sources: '1280 B',
 	// runner §2.26, X-worker-service-log: measured 5785 B with the 18 worker progress events, + 10%.
-	workers: '6370 B',
+	// runner §2.26, X-sec-SD-24: measured 6800 B with the four check events, + 10%, rounded up to 64 B.
+	workers: '7488 B',
 	api: '650 B',
 	companions: '1160 B',
 	// runner §2.26, X-tls-root-load-event: measured 1220 B with the two root-load events, + 300 B.
