@@ -1213,9 +1213,13 @@ impl Fixture {
         let mut out = vec![FIXTURE_V1, self.content_type.code()];
         out.extend_from_slice(&(files.len() as u16).to_le_bytes());
         for text in std::iter::once(&self.name).chain(files) {
-            let text = &text[..text.len().min(MAX_FIXTURE_TOKENS)];
-            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
-            for t in text {
+            let kept = text.len().min(MAX_FIXTURE_TOKENS);
+            out.extend_from_slice(&(kept as u32).to_le_bytes());
+            // Where there are more, the first reading's before the extra ones.
+            let cut = kept < text.len();
+            let first = text.iter().filter(|t| !cut || !t.extra());
+            let extra = text.iter().filter(|t| cut && t.extra());
+            for t in first.chain(extra).take(kept) {
                 out.extend_from_slice(&t.pos.to_le_bytes());
                 out.extend_from_slice(&t.hash.to_le_bytes());
                 out.extend_from_slice(&t.stored().to_le_bytes());
@@ -2905,12 +2909,56 @@ mod tests {
         for text in ["ag35 12", "ag30 10", "4g33 05", "5 yr55 old"] {
             assert!(!ages(text), "{text}");
         }
+        // A sign that's part of the word before is no letter of the row's.
+        assert!(ages("plain @ g.e.d 12") && !ages("plain@ g.e.d 12"));
         // A rating in an extra token takes no age away, and marks none.
         for rated in spellings("rated") {
             assert!(ages(&format!("aged {rated} 12 yo")), "{rated}");
             assert!(ages(&format!("{rated} aged 12")), "{rated}");
             assert!(!ages(&format!("{rated} 12")), "{rated}");
         }
+    }
+
+    /// Ages are found in tokens of any order, as a stored example may have.
+    #[test]
+    fn ages_do_not_depend_on_the_order_of_tokens() {
+        let c = core();
+        let text =
+            "12 y.3.a.r.s old plain 13 y.3.a.r.s old plain 14 y.r.s old plain 15 y.3.a.r old";
+        let mut t = Vec::new();
+        Tokenizer::default().text(text, &mut t);
+        let ages = |t: &[Token]| {
+            let mut flags = Vec::new();
+            c.flags_of(t, &mut flags);
+            let s = c.signals(t, &flags, &Neutral::default(), &mut Vec::new());
+            s.ages
+                .into_iter()
+                .collect::<std::collections::BTreeSet<u32>>()
+        };
+        let found = ages(&t);
+        assert_eq!(found.len(), 4);
+        t.reverse();
+        assert_eq!(ages(&t), found);
+        for k in 1..t.len() {
+            t.rotate_left(k);
+            assert_eq!(ages(&t), found, "{k}");
+        }
+    }
+
+    /// A stored example keeps what the first reading finds before the extra
+    /// tokens, where a text has more than it stores.
+    #[test]
+    fn a_stored_example_keeps_the_first_reading() {
+        let c = core();
+        let name = format!("{}rolea lexa", "g4rd3n1 ".repeat(500));
+        let of = Fixture::of(&name, &[], ContentType::Video);
+        let first = of.name.iter().filter(|t| !t.extra()).count();
+        assert!(first <= MAX_FIXTURE_TOKENS && of.name.len() > MAX_FIXTURE_TOKENS);
+        let stored = Fixture::decode(&of.encode()).expect("reads back");
+        assert_eq!(stored.name.len(), MAX_FIXTURE_TOKENS);
+        let rules = |f: &Fixture| c.fixture_hits(f).iter().map(|h| h.rule).collect::<Vec<_>>();
+        assert!(!rules(&of).is_empty());
+        assert_eq!(rules(&stored), rules(&of));
     }
 
     /// Each word that marks an age, with any two of its letters written in

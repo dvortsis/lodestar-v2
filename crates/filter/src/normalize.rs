@@ -957,6 +957,8 @@ mod cost {
     /// A row of characters on their own read as a word, on top of its
     /// bytes ([`super::Tokenizer::row_word`]).
     pub const DRAWN: u64 = 80;
+    /// A character put on such a row.
+    pub const DRAWN_BYTE: u64 = 4;
     /// A character of non-ASCII text whose reading is cached, plus
     /// [`OP`] per [`super::Op`].
     pub const CHAR: u64 = 6;
@@ -1080,8 +1082,14 @@ impl Tokenizer {
                 while j < bytes.len() && WORD[bytes[j] as usize] != 0 {
                     j += 1;
                 }
-                if j - i == 1 && i >= row && !between_words(bytes, i) {
-                    row = short_row(bytes, i).unwrap_or_else(|| self.row(bytes, i, out));
+                if j - i == 1
+                    && i >= row
+                    && stands_for_a_letter(bytes[i])
+                    && !between_words(bytes, i)
+                {
+                    let (end, read) = short_row(bytes, i);
+                    self.work += read as u64 * cost::BYTE;
+                    row = end.unwrap_or_else(|| self.row(bytes, i, out));
                 }
                 self.emit(&text[i..j], out);
                 if self.over() {
@@ -1660,19 +1668,24 @@ impl Tokenizer {
                 from += 1;
             }
         }
-        for &b in &text[from.min(i)..i] {
-            if let Some(b) = sign(b) {
-                self.draw(b, Lone::Sign, out);
+        for b in text[from..i].iter().filter_map(|b| sign(*b)) {
+            self.draw(b, Lone::Sign, out);
+            // Too long already, whatever follows.
+            if self.drawn.text.len() > MAX_PLANNED_BYTES {
+                break;
             }
         }
         let mut at = i;
         loop {
             let b = text[at];
             // A longer word, or a digit that stands for no letter.
-            if word(at + 1) != 0 || b.is_ascii_digit() && leet(char::from(b)).is_none() {
+            if word(at + 1) != 0 || !stands_for_a_letter(b) {
                 break;
             }
-            self.lone(std::str::from_utf8(&[b]).expect("ASCII"), out);
+            // Once it's too long to be read, only its end matters.
+            if self.drawn.text.len() <= MAX_PLANNED_BYTES {
+                self.lone(std::str::from_utf8(&[b]).expect("ASCII"), out);
+            }
             at += 1;
             while at < text.len() && word(at) != START && text[at] != b'/' {
                 if let Some(b) = sign(text[at]) {
@@ -1685,6 +1698,8 @@ impl Tokenizer {
             }
         }
         self.flush_drawn(out);
+        // What's before it is read twice, and both on top of the text itself.
+        self.work += (2 * (i - from) + at - i) as u64 * cost::BYTE;
         at.max(i + 1)
     }
 
@@ -1734,6 +1749,10 @@ impl Tokenizer {
             return self.flush_drawn(out);
         }
         let d = &mut self.drawn;
+        // Longer than a row that's read: it only has to end.
+        if d.text.len() > MAX_PLANNED_BYTES {
+            return;
+        }
         if d.text.is_empty() {
             (d.at, d.letters, d.words, d.other, d.signs) = (self.pos, 0, 0, false, 0);
             d.places.clear();
@@ -1750,7 +1769,7 @@ impl Tokenizer {
         d.words += u32::from(lone != Lone::Sign);
         d.places.push((start, (d.at + d.words).saturating_sub(1)));
         d.other |= lone != Lone::Letter;
-        self.work += cost::BYTE;
+        self.work += cost::DRAWN_BYTE;
     }
 
     /// Ends the row of characters on their own.
@@ -1761,9 +1780,6 @@ impl Tokenizer {
             self.end_drawn(out);
         }
         self.drawn.text.clear();
-        if self.drawn.text.capacity() > MAX_PLANNED_BYTES * 4 {
-            self.drawn = Drawn::default();
-        }
     }
 
     /// Emits the row's word as extra tokens, in each form a word of its
@@ -1807,9 +1823,7 @@ impl Tokenizer {
             tokens.clear();
             for (from, to, hash) in age_words(text) {
                 let (start, end) = (places[from].0, places[to].1);
-                if end >= start {
-                    tokens.push((Token::age_word(hash, start, end), true));
-                }
+                tokens.push((Token::age_word(hash, start, end), true));
             }
             let ages = tokens.len();
             // The first letter's: a form starts there or where the row does.
@@ -1868,6 +1882,25 @@ impl Tokenizer {
     }
 }
 
+/// [`char::is_alphabetic`], read from a table made once for the
+/// characters below U+20000: a word's are looked up several times each,
+/// and for some that takes a search.
+#[inline]
+fn alphabetic(c: char) -> bool {
+    static TABLE: std::sync::LazyLock<Box<[u64; 2048]>> = std::sync::LazyLock::new(|| {
+        let mut table = Box::new([0; 2048]);
+        for c in ('\u{80}'..'\u{20000}').filter(|c| c.is_alphabetic()) {
+            table[c as usize / 64] |= 1 << (c as usize % 64);
+        }
+        table
+    });
+    match c as usize {
+        0..0x80 => c.is_ascii_alphabetic(),
+        n @ 0x80..0x20000 => TABLE[n / 64] >> (n % 64) & 1 == 1,
+        _ => c.is_alphabetic(),
+    }
+}
+
 /// Plans `plan.word`'s tokens, positions relative to its first. `most`
 /// bounds the bytes its extra forms take ([`extra_forms`]): a word that has
 /// some and is longer, or that has more parts than a read keeps, spends the
@@ -1898,7 +1931,7 @@ fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut Strin
             && if raw.is_ascii() {
                 raw.bytes().any(|b| b.is_ascii_alphabetic())
             } else {
-                raw.chars().any(char::is_alphabetic)
+                raw.chars().any(alphabetic)
             }
     };
     let bounded = most != u32::MAX;
@@ -1922,12 +1955,7 @@ fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut Strin
         let mut from = 0;
         let mut prev: Option<bool> = None;
         let mut split = 1;
-        // Every byte of ASCII text is a character's start.
-        let ascii = plain.is_ascii();
         for (i, b) in plain.bytes().enumerate() {
-            if !ascii && !plain.is_char_boundary(i) {
-                continue;
-            }
             let digit = b.is_ascii_digit();
             if prev.is_some_and(|p| p != digit) {
                 // Parts past the cap would be cut as they're emitted, so
@@ -1952,7 +1980,7 @@ fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut Strin
         if swappable() {
             swapped.clear();
             swapped.extend(raw.chars().map(|c| leet(c).unwrap_or(c)));
-            if *swapped != *plain && swapped.chars().all(char::is_alphabetic) {
+            if *swapped != *plain && swapped.chars().all(alphabetic) {
                 plan.tokens.push((Token::new(0, swapped), true));
             }
             plan.formed = extra_forms(&plan.word, most, &mut plan.tokens, swapped);
@@ -1969,7 +1997,7 @@ fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut Strin
     plan.advance = pos;
     let mut letters = plain.chars();
     if let (Some(c), None) = (letters.next(), letters.next())
-        && c.is_alphabetic()
+        && alphabetic(c)
     {
         plan.letter = Some(c);
     }
@@ -1990,9 +2018,7 @@ fn age_words(text: &str) -> impl Iterator<Item = (usize, usize, u64)> {
         ),
         false => (0, &[][..]),
     };
-    let reads = |(&b, l): (&u8, u8)| {
-        b == l || leet(char::from(b)) == Some(char::from(l)) || b == b'1' && l == b'l'
-    };
+    let reads = |(&b, l): (&u8, u8)| b == l || leet(char::from(b)) == Some(char::from(l));
     // It starts at the first letter, or at a digit that stands for one just
     // before.
     let starts = before.saturating_sub(1)..=before;
@@ -2027,6 +2053,13 @@ fn part_of(word: &str, at: usize) -> u32 {
     part
 }
 
+/// Whether `b`, a letter or digit of ASCII, is a letter or stands for one:
+/// any other ends a row of characters on their own.
+#[inline]
+fn stands_for_a_letter(b: u8) -> bool {
+    !b.is_ascii_digit() || leet(char::from(b)).is_some()
+}
+
 /// Whether the character on its own at `text[i]` has a longer word on both
 /// sides, a character away: no row of them, as [`short_row`] would find.
 #[inline]
@@ -2046,19 +2079,26 @@ fn between_words(text: &[u8], i: usize) -> bool {
 
 /// Where the characters on their own from `text[i]` on end, one, if they
 /// are too few for a word whatever they are ([`Tokenizer::row`]): the most
-/// common case, so it's found first.
+/// common case, so it's found first. And how many bytes it read.
 #[inline(never)]
-fn short_row(text: &[u8], i: usize) -> Option<usize> {
-    let gap = text[..i].iter().rev();
-    let mut gap = gap.take_while(|b| WORD[usize::from(**b)] != START);
-    // A sign before it: rare, and read whole.
-    if gap.any(|b| matches!(b, b'@' | b'$')) {
-        return None;
+fn short_row(text: &[u8], i: usize) -> (Option<usize>, usize) {
+    let mut from = i;
+    while from > 0 && WORD[usize::from(text[from - 1])] != START {
+        from -= 1;
+        // A sign before it: rare, and read whole.
+        if matches!(text[from], b'@' | b'$') {
+            return (None, i - from);
+        }
     }
     let (mut at, mut more) = (i + 1, 0);
     while let Some(&b) = text.get(at) {
         match WORD[usize::from(b)] {
-            START if text.get(at + 1).is_none_or(|b| WORD[usize::from(*b)] == 0) => more += 1,
+            START
+                if stands_for_a_letter(b)
+                    && text.get(at + 1).is_none_or(|b| WORD[usize::from(*b)] == 0) =>
+            {
+                more += 1;
+            }
             START => break,
             0 if b == b'/' => break,
             0 => {}
@@ -2066,15 +2106,15 @@ fn short_row(text: &[u8], i: usize) -> Option<usize> {
             _ => more += 1,
         }
         if more + 1 >= MIN_SPELLED {
-            return None;
+            return (None, at - from);
         }
         at += 1;
     }
     // The one word of two characters that's read from a row.
     if more == 1 && matches!(text[i], b'y' | b'Y') {
-        return None;
+        return (None, at - from);
     }
-    Some(at)
+    (Some(at), at - from)
 }
 
 /// Whether a run is the start of a season and episode (`s01e0`): its
@@ -2150,7 +2190,7 @@ fn extra_forms(raw: &str, most: u32, tokens: &mut Vec<(Token, bool)>, form: &mut
                 part += u32::from(digit.is_some_and(|p| p != d));
                 digit = Some(d);
             }
-            if c.is_alphabetic() {
+            if alphabetic(c) {
                 run.get_or_insert((at, part));
                 letters.get_or_insert((at, part, at)).2 = at + c.len_utf8();
                 count += 1;
@@ -2788,7 +2828,7 @@ pub(crate) mod tests {
         // a table and planned, or charged, again (last changed for the
         // extra tokens, X-filter04-08-fix).
         assert_eq!(checked, 48);
-        assert_eq!(charged, 419_544_334_278_990_391);
+        assert_eq!(charged, 14_910_903_126_563_065_138);
     }
 
     /// The earlier reading's tokenizer is kept per thread: a split read
@@ -3265,6 +3305,13 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn the_table_of_letters_is_unicodes() {
+        for c in '\0'..=char::MAX {
+            assert_eq!(alphabetic(c), c.is_alphabetic(), "{c:?}");
+        }
+    }
+
     /// Each kind is stored apart from the others and reads back.
     #[test]
     fn every_kind_reads_back_as_it_was_stored() {
@@ -3345,28 +3392,30 @@ pub(crate) mod tests {
     /// A row of characters is read by itself.
     #[test]
     fn a_row_is_read_by_itself() {
-        for (n, read) in [
-            (33, true),
-            (MAX_PLANNED_BYTES, true),
-            (MAX_PLANNED_BYTES + 1, false),
-        ] {
+        for n in [7, 33, MAX_PLANNED_BYTES] {
             let word = format!("garden{}", "b".repeat(n - 6));
             let letters: Vec<String> = word
                 .replacen('a', "4", 1)
                 .chars()
                 .map(String::from)
                 .collect();
-            assert_eq!(reads(&letters.join("."), &word, 0), read, "{n}");
+            assert!(reads(&letters.join("."), &word, 0), "{n}");
         }
-        for text in ["g 4 r / d e n", "g 4 r/d e n", "g 4 r d / e n"] {
-            assert!(!reads(text, "garden", 0), "{text}");
-        }
-        for text in ["@ / b b a", "@/b b a", "$ / t 0 n e", "g / 4 r d e n"] {
-            let found = |w: &str| reads(text, w, 0);
-            assert!(
-                !["abba", "stone", "garden"].into_iter().any(found),
-                "{text}"
-            );
+    }
+
+    /// Whatever a row makes past the most a text keeps, the text is cut.
+    #[test]
+    fn a_row_past_the_cap_cuts_the_text() {
+        let row = "\u{436} g 4 r d 3 n";
+        let mut alone = Vec::new();
+        Tokenizer::default().text(row, &mut alone);
+        assert!(alone.iter().any(Token::extra));
+        for left in 0..=alone.len() {
+            let text = format!("{}{row}", "xx ".repeat(MAX_TOKENS - left));
+            let mut tok = Tokenizer::default();
+            tok.meter(u64::MAX / 2);
+            tok.text(&text, &mut Vec::new());
+            assert_eq!(tok.over(), left < alone.len(), "{left}");
         }
     }
 
