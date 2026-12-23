@@ -656,9 +656,16 @@ impl Store {
         })
     }
 
+    /// [`set_setting_i64`](Self::set_setting_i64), durable once it returns,
+    /// a power loss included. For a value the store doesn't hold yet: one
+    /// that changes nothing may have nothing to sync.
+    pub fn set_setting_i64_durably(&mut self, key: &str, value: i64) -> Result<()> {
+        self.durably(|s| s.set_setting_i64(key, value))
+    }
+
     /// Runs `write` with its commit synced to the disk (`synchronous=FULL`),
-    /// which the store's other commits aren't. `write` calls [`synced`]
-    /// before it commits.
+    /// which the store's other commits aren't. `write` changes a row, by
+    /// [`synced`] if nothing else does.
     fn durably<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.conn.pragma_update(None, "synchronous", "FULL")?;
         let done = write(self);
@@ -924,6 +931,34 @@ mod tests {
             .unwrap();
         assert_eq!(seen, "2,2,2", "FULL");
         assert_eq!(sync(&s), 1, "NORMAL");
+    }
+
+    /// The setting's commit is synced, and the store's other commits keep
+    /// their own setting.
+    #[test]
+    fn a_setting_can_be_written_durably() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+        s.connection()
+            .execute_batch(
+                "CREATE TEMP TABLE seen (key TEXT, sync INTEGER);
+                 CREATE TEMP TRIGGER t1 AFTER INSERT ON main.settings
+                     BEGIN INSERT INTO seen SELECT new.key, synchronous FROM pragma_synchronous; END;
+                 CREATE TEMP TRIGGER t2 AFTER UPDATE ON main.settings
+                     BEGIN INSERT INTO seen SELECT new.key, synchronous FROM pragma_synchronous; END;",
+            )
+            .unwrap();
+        s.set_setting_i64_durably("a", 1).unwrap();
+        s.set_setting_i64_durably("a", 2).unwrap();
+        s.set_setting_i64("b", 1).unwrap();
+        assert_eq!(s.setting_i64("a").unwrap(), Some(2));
+        let seen: String = s
+            .connection()
+            .query_row("SELECT group_concat(key || sync) FROM seen", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(seen, "a2,a2,b1", "FULL, FULL, NORMAL");
     }
 
     #[test]

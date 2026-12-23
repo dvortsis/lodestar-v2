@@ -110,7 +110,8 @@ pub const EPOCH_FLOOR_SETTING: &str = "lease_epoch_floor";
 /// This run's lease-token epoch: its start second, unless an earlier run
 /// took that one or later ([`EPOCH_FLOOR_SETTING`]) or a saved holder's
 /// token is from that one or later; then one past the latest of those.
-/// Saved as the next start's floor before any token is issued.
+/// Saved as the next start's floor, on disk even if the power is lost,
+/// before any token is issued.
 fn run_epoch(store: &mut Store, queue: &[QueuedKey], now: i64) -> Result<u32, Error> {
     let floor = store
         .setting_i64(EPOCH_FLOOR_SETTING)?
@@ -124,7 +125,7 @@ fn run_epoch(store: &mut Store, queue: &[QueuedKey], now: i64) -> Result<u32, Er
     let epoch = (now.clamp(0, i64::from(u32::MAX)) as u32)
         .max(after(floor))
         .max(after(held));
-    store.set_setting_i64(EPOCH_FLOOR_SETTING, i64::from(epoch))?;
+    store.set_setting_i64_durably(EPOCH_FLOOR_SETTING, i64::from(epoch))?;
     Ok(epoch)
 }
 /// How long a plugin gets to stop before it's aborted, unless the config
