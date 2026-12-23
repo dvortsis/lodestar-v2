@@ -383,6 +383,7 @@ mod imp {
     };
 
     use super::{Ids, Line, Report, Scope, env_data_dir, parse_ids, status_field};
+    use crate::data_dir::owner::{self, Found, Owner};
 
     /// Deeper than anything Lodestar writes; past it, nothing is changed.
     const MAX_DEPTH: usize = 32;
@@ -551,6 +552,24 @@ mod imp {
         Ok(())
     }
 
+    /// What stopped the hand-over, and whether it was for lack of
+    /// permission.
+    #[derive(Debug)]
+    pub(super) struct Stopped {
+        text: String,
+        denied: bool,
+    }
+
+    impl Stopped {
+        fn at(what: String, e: rustix::io::Errno) -> Stopped {
+            use rustix::io::Errno;
+            Stopped {
+                text: format!("{what}: {e}"),
+                denied: matches!(e, Errno::ACCESS | Errno::PERM),
+            }
+        }
+    }
+
     #[derive(Debug, Default, PartialEq, Eq)]
     pub(super) struct Walk {
         pub changed: u64,
@@ -599,6 +618,18 @@ mod imp {
                 ids,
             });
         }
+        // What stopped the hand-over: the owner and the fix, when it wasn't
+        // allowed (a container without CHOWN, a network share).
+        let from = Owner(st.st_uid, st.st_gid);
+        let need = Owner(ids.uid, ids.gid);
+        let stopped = |s: Stopped| match s.denied {
+            true => format!(
+                "{}\n({})",
+                owner::message(dir, &Found::NotHandedOver(from), need),
+                s.text
+            ),
+            false => s.text,
+        };
         // Read access only now that the tree must be walked: the same
         // directory, opened through the O_PATH descriptor.
         let fd = rustix::fs::openat(
@@ -607,7 +638,7 @@ mod imp {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|e| format!("opening {shown}: {e}"))?;
+        .map_err(|e| stopped(Stopped::at(format!("opening {shown}"), e)))?;
         drop(path_fd);
         let root = rustix::fs::stat("/").map_err(|e| format!("stat /: {e}"))?;
         if crate::data_dir::same_dir(&st, &root) {
@@ -615,17 +646,17 @@ mod imp {
                 "the data directory {shown} is the filesystem root; refusing to chown it"
             ));
         }
-        looks_like_data(fd.as_fd(), dir)?;
+        looks_like_data(fd.as_fd(), dir, from, need)?;
         // The directory itself last: a walk that fails part-way is retried
         // on the next start, which only walks while its owner differs.
         let mut walk = Walk::default();
-        chown_tree(fd.as_fd(), dir, ids, 0, &mut walk)?;
+        chown_tree(fd.as_fd(), dir, ids, 0, &mut walk).map_err(stopped)?;
         rustix::fs::fchown(
             &fd,
             Some(Uid::from_raw(ids.uid)),
             Some(Gid::from_raw(ids.gid)),
         )
-        .map_err(|e| format!("chown {shown}: {e}"))?;
+        .map_err(|e| stopped(Stopped::at(format!("chown {shown}"), e)))?;
         walk.changed += 1;
         Ok(Line::Chowned {
             dir: dir.to_path_buf(),
@@ -917,15 +948,15 @@ mod imp {
     pub(super) fn looks_like_data(
         dir: rustix::fd::BorrowedFd<'_>,
         path: &Path,
+        from: Owner,
+        need: Owner,
     ) -> Result<(), String> {
         match crate::data_dir::looks_like_data(dir) {
             Ok(true) => Ok(()),
-            Ok(false) => Err(format!(
-                "the data directory {} belongs to someone else and doesn't look like \
-                 Lodestar's (no lodestar.db, config.toml or index), so its contents \
-                 weren't handed to PUID/PGID. Point LODESTAR_DATA_DIR at an empty \
-                 folder, or change the folder's owner yourself",
-                path.display()
+            Ok(false) => Err(owner::message(
+                path,
+                &Found::OthersFiles(from, owner::entries(dir)),
+                need,
             )),
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
@@ -941,17 +972,16 @@ mod imp {
         ids: Ids,
         depth: usize,
         walk: &mut Walk,
-    ) -> Result<(), String> {
+    ) -> Result<(), Stopped> {
         let (uid, gid) = (Uid::from_raw(ids.uid), Gid::from_raw(ids.gid));
         let fail = |what: &str, name: &CStr, e: rustix::io::Errno| {
-            format!(
-                "{what} {}: {e}",
-                path.join(name.to_string_lossy().as_ref()).display()
-            )
+            let at = path.join(name.to_string_lossy().as_ref());
+            Stopped::at(format!("{what} {}", at.display()), e)
         };
-        let mut entries = Dir::read_from(dir).map_err(|e| format!("{}: {e}", path.display()))?;
+        let here = |e| Stopped::at(path.display().to_string(), e);
+        let mut entries = Dir::read_from(dir).map_err(here)?;
         while let Some(entry) = entries.read() {
-            let entry = entry.map_err(|e| format!("{}: {e}", path.display()))?;
+            let entry = entry.map_err(here)?;
             let name = entry.file_name();
             if name == c"." || name == c".." {
                 continue;

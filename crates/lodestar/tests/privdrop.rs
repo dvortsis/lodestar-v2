@@ -246,6 +246,160 @@ fn bad_ids_and_symlinked_data_dirs_stop_start_up() {
     assert_eq!(owner(&real), (0, 0));
 }
 
+/// The server on `data` as 1500:100 from the start (`docker run --user`).
+fn as_user(data: &Path) -> Command {
+    let plain = lodestar(data);
+    let mut c = Command::new("setpriv");
+    c.args(["--reuid=1500", "--regid=100", "--clear-groups"])
+        .arg(plain.get_program());
+    envs(&mut c, &plain);
+    c
+}
+
+/// Gives `c` the environment of `plain` alone, in a container's words.
+fn envs(c: &mut Command, plain: &Command) {
+    c.env_clear().env("LODESTAR_DEPLOYMENT", "docker");
+    for (k, v) in plain.get_envs() {
+        if let Some(v) = v {
+            c.env(k, v);
+        }
+    }
+}
+
+fn has_setpriv() -> bool {
+    let has = Command::new("setpriv").arg("--version").output().is_ok();
+    if !has {
+        eprintln!("skipping: needs setpriv (util-linux)");
+    }
+    has
+}
+
+/// A folder `name` in `tmp` of `owner`, with mode `mode`.
+fn folder(tmp: &Path, name: &str, owner: (u32, u32), mode: u32) -> std::path::PathBuf {
+    let dir = tmp.join(name);
+    std::fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::chown(&dir, Some(owner.0), Some(owner.1)).unwrap();
+    std::fs::set_permissions(&dir, PermissionsExt::from_mode(mode)).unwrap();
+    dir
+}
+
+/// A temporary folder any user can enter.
+fn open_tmp() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(tmp.path(), PermissionsExt::from_mode(0o755)).unwrap();
+    tmp
+}
+
+/// Wherever the data folder's owner stops a start, the message says whose
+/// it is, who needs it and what to run, and no owner is changed.
+#[test]
+fn a_wrong_owner_is_named_with_the_command_that_fixes_it() {
+    if !root() || !has_setpriv() {
+        return;
+    }
+    let tmp = open_tmp();
+    let t = tmp.path();
+    let theirs = folder(t, "theirs", (4242, 4343), 0o755);
+    let closed = folder(t, "closed", (4242, 4343), 0o700);
+    let roots = folder(t, "roots", (0, 0), 0o755);
+    for (dir, found) in [
+        (&theirs, "4242:4343"),
+        (&closed, "4242:4343"),
+        (&roots, "0:0"),
+        (&t.join("missing"), "0:0"),
+    ] {
+        let e = refused(as_user(dir));
+        assert!(
+            e.contains(&format!("belongs to another user ({found})")),
+            "{e}"
+        );
+        for part in [
+            dir.to_str().unwrap(),
+            "1500:100",
+            "PUID=1500 and PGID=100",
+            "chown -R 1500:100 /path/to/data",
+            "chown -R 1500:100 /mnt/cache/appdata/lodestar",
+            "not on appdata or a whole share",
+        ] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+    }
+    assert_eq!(owner(&theirs), (4242, 4343));
+    assert_eq!(owner(&roots), (0, 0));
+
+    // Someone else's files in it: no command.
+    std::fs::write(theirs.join("a"), b"").unwrap();
+    std::fs::write(theirs.join("b"), b"").unwrap();
+    let mut started_as_root = lodestar(&theirs);
+    started_as_root.env("PUID", "1500").env("PGID", "100");
+    for c in [as_user(&theirs), started_as_root] {
+        let e = refused(c);
+        for part in ["4242:4343", "1500:100", "entries: 2", "empty folder"] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+        assert!(!e.contains("chown"), "{e}");
+    }
+    assert_eq!(owner(&theirs), (4242, 4343));
+}
+
+/// Root that may switch users but not change owners (`cap_drop: ALL` with
+/// only SETUID and SETGID given back).
+#[test]
+fn a_hand_over_that_isnt_allowed_says_so() {
+    if !root() || !has_setpriv() {
+        return;
+    }
+    let tmp = open_tmp();
+    for mode in [0o755, 0o700] {
+        let data = folder(tmp.path(), &format!("m{mode:o}"), (4242, 4343), mode);
+        let mut plain = lodestar(&data);
+        plain.env("PUID", "1500").env("PGID", "100");
+        let mut c = Command::new("setpriv");
+        c.args(["--bounding-set=-all,+setuid,+setgid", "--inh-caps=-all"])
+            .arg(plain.get_program());
+        envs(&mut c, &plain);
+        let e = refused(c);
+        for part in [
+            "(4242:4343)",
+            "wasn't allowed to give it to 1500:100",
+            "sudo chown -R 1500:100 /path/to/data",
+        ] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+        assert_eq!(owner(&data), (4242, 4343));
+    }
+}
+
+/// A database file another user owns, in a folder that's right (a restored
+/// or copied one): that file is named, and stays as it is.
+#[test]
+fn a_database_of_another_users_is_named() {
+    if !root() {
+        return;
+    }
+    let tmp = open_tmp();
+    let data = folder(tmp.path(), "data", (1500, 100), 0o700);
+    let db = data.join("lodestar.db");
+    drop(lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap());
+    std::fs::set_permissions(&db, PermissionsExt::from_mode(0o600)).unwrap();
+    let mut c = lodestar(&data);
+    c.env("PUID", "1500")
+        .env("PGID", "100")
+        .env("LODESTAR_DEPLOYMENT", "docker");
+    let e = refused(c);
+    for part in [
+        "lodestar.db in the data folder",
+        "(0:0)",
+        "runs as 1500:100",
+        "sudo chown 1500:100 /path/to/data/lodestar.db",
+        "/mnt/cache/appdata/lodestar/lodestar.db",
+    ] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    assert!(!e.contains("chown -R"), "{e}");
+    assert_eq!(owner(&db), (0, 0));
+}
+
 /// Root without CAP_SETUID/CAP_SETGID (compose `cap_drop: ALL`): refused
 /// before anything is changed, with what to do instead.
 #[test]

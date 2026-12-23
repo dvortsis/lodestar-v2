@@ -251,6 +251,10 @@ fn run() -> ExitCode {
             // on Windows, once the folder is made private (below).
             #[cfg(unix)]
             if let Err(e) = config.install_pair_key() {
+                let e = match data_dir::owner::closed(&config.data_dir) {
+                    Some(why) => format!("{why}\n({e})"),
+                    None => e,
+                };
                 return cli::report(&cli::LoadError::Folder(cli::util::Failure::Failed(e)));
             }
             // On Unix, `serve` is the supervisor (§12.2), still
@@ -738,9 +742,15 @@ fn command_failed(
         error = lodestar_log::Error::kind(kind)
     );
     let text = lodestar_log::url::scrub_text(&e.to_string());
-    match data_dir.filter(|_| full) {
-        Some(dir) => eprintln!("{}", disk_full_message(command, dir, free, &text)),
-        None => eprintln!("{command}: {text}"),
+    // Another user's folder or database (X-data-folder-owner).
+    #[cfg(unix)]
+    let owner = data_dir.and_then(|dir| data_dir::owner::explain(dir, e));
+    #[cfg(not(unix))]
+    let owner = None::<String>;
+    match (data_dir.filter(|_| full), owner) {
+        (Some(dir), _) => eprintln!("{}", disk_full_message(command, dir, free, &text)),
+        (None, Some(why)) => eprintln!("{command}: {why}\n({text})"),
+        (None, None) => eprintln!("{command}: {text}"),
     }
     ExitCode::FAILURE
 }

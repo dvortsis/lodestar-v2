@@ -160,8 +160,19 @@ users. Either keep them (`cap_add: [SETUID, SETGID, CHOWN]` after
 
 If the log says the data folder **doesn't look like Lodestar's**, the folder
 already holds other files and belongs to someone else. Lodestar won't take
-over a folder it didn't create. Point `/data` at an empty folder, or change
-the folder's owner yourself.
+over a folder it didn't create. Point `/data` at an empty folder.
+
+If the log says the data folder, or `lodestar.db` in it, **belongs to another
+user**, Lodestar couldn't change the owner itself. The message names the owner
+it found, the user it needs and the command to run. Stop the container and run
+that command on the server, for example:
+
+```sh
+sudo chown -R 65532:65532 "$PWD/data"
+```
+
+Use the folder you mapped to `/data`, and the user the message names. Never run
+it on `appdata` or a whole share: it changes the owner of everything inside.
 
 <details><summary>What exactly happens at start-up</summary>
 
@@ -206,9 +217,8 @@ sudo chown <your-uid>:<your-gid> data
 docker run --user <your-uid>:<your-gid> -v "$PWD/data:/data" ghcr.io/dvortsis/lodestar-v2:latest
 ```
 
-If the container stops with a permission error about `/data`, the folder isn't
-writable by the user Lodestar runs as. Remove `--user` and set `PUID`/`PGID`
-instead, or fix the folder's owner as above.
+If the log says the data folder **belongs to another user**, remove `--user`
+and set `PUID`/`PGID` instead, or fix the folder's owner as above.
 
 Keep `/data` on local SSD/NVMe storage; the index does random I/O and the
 database is SQLite. Avoid network shares and FUSE filesystems.
