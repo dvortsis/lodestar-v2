@@ -18,13 +18,13 @@ it('requests the backend file with explicit preferences and preserves its bytes'
 	expect(await (await requestSettingsExport(false, signal)).text()).toBe(body);
 	expect(fetch).toHaveBeenCalledWith('/api/v1/settings/export?preferences=false', {
 		credentials: 'same-origin',
-		headers: { Accept: 'application/toml' },
+		headers: { Accept: 'application/toml', 'X-Lodestar-Page': 'none' },
 		signal
 	});
 	await requestSettingsExport(true, signal);
 	expect(fetch).toHaveBeenNthCalledWith(2, '/api/v1/settings/export?preferences=true', {
 		credentials: 'same-origin',
-		headers: { Accept: 'application/toml' },
+		headers: { Accept: 'application/toml', 'X-Lodestar-Page': 'none' },
 		signal
 	});
 });

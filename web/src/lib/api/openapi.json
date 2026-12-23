@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lodestar API",
-    "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs the session cookie, and the search reads also take an API key (`api_key`).",
+    "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs a session (its cookie, and the `X-Lodestar-Page` header with the `page_value` signing in answered with), and the search reads also take an API key (`api_key`).",
     "version": "0.5.0"
   },
   "servers": [
@@ -1254,7 +1254,7 @@
             }
           },
           "409": {
-            "description": "`not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first).",
+            "description": "`not_installed`, `not_wired`, `busy`, `login_yours` (the web login is one you made in the companion: change it there), `login_not_set` (the companion didn't confirm the new password), `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3029,6 +3029,65 @@
         ]
       }
     },
+    "/download-ticket": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The address to open for a download: with a ticket good for one minute,\nfor this address and this session only, as its last parameter.",
+        "operationId": "createDownloadTicket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadTicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadTicket"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a download's address (`bad_download_path`, `field: \"path\"`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session (`login_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/events": {
       "get": {
         "tags": [
@@ -3260,6 +3319,16 @@
           },
           "400": {
             "description": "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `hashes_need_post` (any `hashes`; POST them), `query_syntax`, `unknown_sort`, `one_source`, `unknown_field`, `fields_unused`, `sort_unused` or `hidden_unused` (`hidden=true` with `bitmagnet`). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4482,6 +4551,16 @@
               }
             }
           },
+          "401": {
+            "description": "No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -5571,7 +5650,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
+                  "$ref": "#/components/schemas/SignedInResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request has an `Origin` and no `X-Lodestar-Page` (`reload_page`): a page from before an update. Send the header, `none` without a value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -5822,7 +5911,7 @@
             }
           },
           "401": {
-            "description": "No session (`login_required`).",
+            "description": "No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6104,7 +6193,7 @@
             }
           },
           "401": {
-            "description": "No session (`login_required`).",
+            "description": "No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6474,7 +6563,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
+                  "$ref": "#/components/schemas/SignedInResponse"
                 }
               }
             }
@@ -7537,7 +7626,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
+                  "$ref": "#/components/schemas/SignedInResponse"
                 }
               }
             }
@@ -8419,7 +8508,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
+                  "$ref": "#/components/schemas/SignedInResponse"
                 }
               }
             }
@@ -12827,7 +12916,7 @@
               "string",
               "null"
             ],
-            "description": "Why not: `not_supervised`, `dev_build`, `noexec`, `not_writable`,\n`package_managed`, `image_mode`, `trust_damaged`,\n`skipped_unreadable`, `noexec_unknown`, `channel_unavailable` or\n`not_built_yet` (Windows: this install path isn't built yet, e.g.\nthe portable build, or no installer wired in); on Windows also\n`install_kind_unknown` (Lodestar couldn't tell whether it's the MSI\nservice or the portable zip, so no artifact is chosen) and\n`data_folder_unchecked` (the data folder isn't the default one\nunder ProgramData whose permissions the installer sets, so nothing\ninstalls from it); or, when `unavailable` is\nset, the same reason (`fixture`, `network`, `windows_helper`).\nInstall automatically then behaves as Check and notify."
+            "description": "Why not: `not_supervised`, `dev_build`, `noexec`, `not_writable`,\n`package_managed`, `image_mode`, `trust_damaged`, `trust_not_saved`\n(the last check's trust state couldn't be saved; the next check tries\nagain),\n`skipped_unreadable`, `noexec_unknown`, `channel_unavailable` or\n`not_built_yet` (Windows: this install path isn't built yet, e.g.\nthe portable build, or no installer wired in); on Windows also\n`install_kind_unknown` (Lodestar couldn't tell whether it's the MSI\nservice or the portable zip, so no artifact is chosen) and\n`data_folder_unchecked` (the data folder isn't the default one\nunder ProgramData whose permissions the installer sets, so nothing\ninstalls from it); or, when `unavailable` is\nset, the same reason (`fixture`, `network`, `windows_helper`).\nInstall automatically then behaves as Check and notify."
           }
         }
       },
@@ -14345,11 +14434,13 @@
           "available",
           "credentials",
           "egress",
+          "failure",
           "health",
           "id",
           "interface",
           "installed",
           "licence",
+          "login",
           "name",
           "opt_in",
           "refusal",
@@ -14372,7 +14463,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The stored credentials, by field (`webui_password`, `api_key`):\nnames only, never values. What `…/reveal` can show."
+            "description": "The stored credentials, by field (`webui_password`, `api_key`):\nnames only, never values. What `…/reveal` can show. Also the one\nLodestar signs in with, for a companion it installed, when it's gone:\n`…/regenerate` makes a new one."
           },
           "egress": {
             "oneOf": [
@@ -14382,6 +14473,17 @@
               {
                 "$ref": "#/components/schemas/CompanionEgress",
                 "description": "Its route (Q18), read from its saved row as its start reads it.\nNull unless `runs` is `lodestar` (elsewhere whatever runs it sets\nits route), and for a companion that takes no route (gluetun).\nRead-only here: `PUT /companions/{id}/egress` changes it."
+              }
+            ]
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CompanionFailure",
+                "description": "Why its last start failed, where the row can say what to do. Null\notherwise."
               }
             ]
           },
@@ -14440,6 +14542,17 @@
           "licence": {
             "type": "string",
             "description": "The SPDX licence id, e.g. `GPL-2.0-or-later`."
+          },
+          "login": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CompanionLogin",
+                "description": "Its web login. Null for a companion with none of its own, one\nLodestar didn't install, and before its first start."
+              }
+            ]
           },
           "name": {
             "type": "string",
@@ -14619,6 +14732,35 @@
         },
         "additionalProperties": false
       },
+      "CompanionFailure": {
+        "type": "object",
+        "description": "Why the last start of a companion Lodestar installed failed, where\nthere's something you can do about it. It's stopped.",
+        "required": [
+          "code",
+          "file",
+          "setting"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`api_key_missing` (Lodestar has no key for it: make a new one) or\n`settings_damaged` (its settings file can't be read)."
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The settings file that holds `setting`, or that's damaged, on this\ncomputer; null when neither is so."
+          },
+          "setting": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The element to delete from `file`, which puts that setting back to\nits default: a name, never its value. Null when the companion named\nnone that can be fixed there."
+          }
+        }
+      },
       "CompanionForgetRequest": {
         "type": "object",
         "description": "`POST /companions/{id}/guided/forget`: `confirm` is the companion's id.",
@@ -14741,6 +14883,40 @@
             "type": "string",
             "description": "When a program's process started, RFC 3339 UTC.",
             "example": "2026-12-16T09:45:38Z"
+          }
+        }
+      },
+      "CompanionLogin": {
+        "type": "object",
+        "description": "The web login of a companion Lodestar installed and keeps asking\neveryone for one (Prowlarr).",
+        "required": [
+          "changed",
+          "user"
+        ],
+        "properties": {
+          "changed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "description": "The login setting Lodestar replaced in a companion it installed.",
+                "enum": [
+                  "none",
+                  "external",
+                  "local"
+                ]
+              }
+            ],
+            "description": "The setting Lodestar replaced so that everyone is asked, until\nyou've shown the password or, for a login of your own, for 30 days;\nnull when it replaced none."
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user name of the login Lodestar made; its password is the\ncredential `webui_password`. Null when you made the login yourself."
           }
         }
       },
@@ -16657,6 +16833,33 @@
           "rtorrent",
           "aria2"
         ]
+      },
+      "DownloadTicket": {
+        "type": "object",
+        "description": "`Debug` redacts the address: it may hold a ticket.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The address to open within a minute, by GET, in the same browser."
+          }
+        }
+      },
+      "DownloadTicketRequest": {
+        "type": "object",
+        "description": "`POST /download-ticket`.",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The download's address on this server: its path and query, exactly\nas it will be opened. A log file, the log archive, an Insights CSV\nor `GET /export`.",
+            "example": "/api/v1/logs/archive.zip?format=text"
+          }
+        }
       },
       "EgressSetting": {
         "type": "object",
@@ -23561,6 +23764,10 @@
             ],
             "description": "Whether a rollback replaces the store with the snapshot taken\nbefore this version upgraded its schema (`false`: the store is\nkept as it is). Sent when Roll back's check found the version to\nroll back; absent otherwise. The snapshot is verified only when\nthe rollback begins."
           },
+          "revoked_key": {
+            "type": "boolean",
+            "description": "The version a rollback reinstalls was signed with a key that has\nbeen rotated out since: the dialog warns, and Roll back stays\noffered. Windows only; absent when false."
+          },
           "to_version": {
             "type": [
               "string",
@@ -25901,6 +26108,24 @@
           "similar_payload_partial": {
             "type": "boolean",
             "description": "The index is still filling in the similarity terms, so some\ntorrents may be missing from `similar_payload`."
+          }
+        }
+      },
+      "SignedInResponse": {
+        "type": "object",
+        "description": "A new session: `/login`, `/setup`, `/password` and\n`/sessions/revoke-others`. `Debug` redacts the value.",
+        "required": [
+          "ok",
+          "page_value"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Always `true`."
+          },
+          "page_value": {
+            "type": "string",
+            "description": "This session's own value for the page: keep it, and send it as\n`X-Lodestar-Page` with every request that sends the cookie."
           }
         }
       },
@@ -28847,7 +29072,7 @@
             "items": {
               "type": "string"
             },
-            "description": "`revoked_key`, `clock_behind`, `clock_ahead`, `trust_damaged`,\n`pending_unwritable`, `bad_overlay`, `rolled_back`,\n`manifest_lapsed`, `channel_unavailable`, `channel_moved` (the\nchannel was set to Nightly, which this version doesn't offer, so\nLodestar follows Beta; shown while Beta is followed, until the next\nstart), `check_not_saved` (the\nlast check's times couldn't be saved and won't survive a\nrestart), `updater_unreadable` (the saved update state couldn't be\nread, so automatic updates are held; pausing or resuming saves a\nnew state, which rewrites the file and ends the hold) and, on\nWindows, `install_failed` (the update helper's last answer, for a version\nnewer than the running one, wasn't `installed`; display only) and\n`install_blocked` (that answer was a blocked install: Windows\nwouldn't start the service, nothing changed, and the helper tries\nagain at the next boot unless updates are switched off or paused\nfirst; display only) and `install_blocked_off` (the same, while\nupdates are already Off: switching to another mode and back to Off\ncancels the retry; display only) and `install_refused_owners` (that\nanswer was the helper's refusal, by itself or its copy, because it\ncouldn't confirm which account owns some running processes: nothing\nwas installed or changed, Install now tries again, and the Windows\nEvent Log entry from the update helper gives their count; display\nonly) and `rollback_unavailable` (an\nupdate is offered, but a failed one couldn't be rolled back: the\nsigned list has no installer for the running version and the update\nhelper isn't known to keep one; display only), …"
+            "description": "`revoked_key`, `clock_behind`, `clock_ahead`, `trust_damaged`,\n`pending_unwritable`, `bad_overlay`, `rolled_back`,\n`manifest_lapsed`, `channel_unavailable`, `channel_moved` (the\nchannel was set to Nightly, which this version doesn't offer, so\nLodestar follows Beta; shown while Beta is followed, until the next\nstart), `check_not_saved` (the\nlast check's times couldn't be saved and won't survive a\nrestart), `updater_unreadable` (the saved update state couldn't be\nread, so automatic updates are held; pausing or resuming saves a\nnew state, which rewrites the file and ends the hold) and, on\nWindows, `install_failed` (the update helper's last answer, for a version\nnewer than the running one, wasn't `installed`; display only) and\n`install_blocked` (that answer was a blocked install: Windows\nwouldn't start the service, nothing changed, and the helper tries\nagain at the next boot unless updates are switched off or paused\nfirst; display only) and `install_blocked_off` (the same, while\nupdates are already Off: switching to another mode and back to Off\ncancels the retry; display only) and `install_refused_owners` (that\nanswer was the helper's refusal, by itself or its copy, because it\ncouldn't confirm which account owns some running processes: nothing\nwas installed or changed, Install now tries again, and the Windows\nEvent Log entry from the update helper gives their count; display\nonly) and `rollback_unavailable` (an\nupdate is offered, but a failed one couldn't be rolled back: the\nsigned list has no installer for the running version and the update\nhelper isn't known to keep one; display only) and\n`revoked_key_windows` (Windows' `revoked_key`, with its own steps:\n`running.revoked_key` is true; display only), …"
           },
           "pending": {
             "oneOf": [
@@ -30004,7 +30229,7 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "lodestar_session",
-        "description": "The session cookie `/setup`, `/login` and `/password` set. HttpOnly, SameSite=Strict."
+        "description": "The session cookie `/setup`, `/login` and `/password` set. HttpOnly, SameSite=Strict. Send it with `X-Lodestar-Page`: the `page_value` the same answer carried."
       }
     }
   },

@@ -88,7 +88,9 @@ Templates are in `packaging/unraid/`:
   a worker for an existing Lodestar. It asks for the main instance's address and
   a one-time join token. The main instance must have `[cluster] enabled = true`.
   A Settings screen for tokens is **(planned)**; today a token comes from the
-  API: `POST /api/v1/workers/tokens` from a signed-in admin browser session (API keys are refused), with a JSON body holding the worker's `name` and your admin `password`.
+  API: `POST /api/v1/workers/tokens`, with a JSON body holding the worker's `name` and your admin `password`.
+  API keys are refused, so sign in first with `POST /api/v1/login`: send its cookie, and the
+  `page_value` from its answer as the header `X-Lodestar-Page`.
   See `lodestar worker` in §10.
 
 The templates default to `latest`. Set **Repository** to a version tag such as
@@ -451,13 +453,13 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
      ```bash
      lodestar import egress set socks5 10.8.0.1 1080 proxy --login-file proxy-login
      ```
-     Change `10.8.0.1 1080` to your proxy's address and port. `proxy` looks names up on the proxy, so the lookup stays inside it; `local` looks them up on this machine. To pipe the login from a password manager instead of a file, use `--login-file -`; in a one-off container, add `-i` to `docker run` so the pipe reaches it. Typing it at the prompt isn't accepted, because the password would show as you type.
+     Change `10.8.0.1 1080` to your proxy's address and port. `proxy` looks names up on the proxy, so the lookup stays inside it; `local` looks them up on this machine. To pipe the login from a password manager instead of a file, use `--login-file -`; in a one-off container, use `-i` instead of `-it` in the `docker run` line, so the pipe reaches it. Don't type it at the prompt: the password would show as you type.
      **Result:** It says it saved the route and its proxy login. The login is stored sealed with your install's key file (`secrets.key`, in the data folder), like the logins you save for sources in the app. It never goes on the command line, so other users can't see it there. Delete the file now: Lodestar doesn't need it again.
   3. Check it: `lodestar import egress show`.
      **Result:** It prints the route and `Proxy login saved: yes`, never the login itself.
   - A login file that other users can read is refused (Linux, Unraid and Docker). On Windows the file's permissions aren't checked, so pipe the login in.
   - Saving the same proxy's route again without `--login-file` keeps the login; `--no-login` removes it. A route to another proxy (another address or port) needs that proxy's login, or `--no-login`: a login is never sent to a proxy it wasn't saved for. `lodestar import egress set direct` and `lodestar import egress clear` remove it too.
-  - With Lodestar stopped, you can change or clear the route and its login, before or after an import. Taking an import back with `lodestar import remove` leaves both saved. When you've finished importing, run `lodestar import egress clear` before you start Lodestar again: it removes both.
+  - With Lodestar stopped, you can change or clear the route and its login, before or after an import. Taking an import back with `lodestar import remove` leaves both saved. When you've finished importing, run `lodestar import egress clear` before you start Lodestar again: it removes both. Save the route again before another import: without it, the import connects without the proxy.
   - If the proxy refuses the login, the import stops with `proxy_login_refused` and sends nothing to the database. If the saved login can't be read (half of it is missing, or the key file was lost or replaced), the import is refused before anything is sent: save the login again.
 - **`lodestar import-bitmagnet`** still works, as the old name for `lodestar import start --source bitmagnet`. Run again, it carries on with its unfinished job. If the old command left a cursor file, the new job carries on from it once.
   - **Torrents the old command imported before this version can't be taken back** with `lodestar import remove`, because it didn't record which import stored them. A backup from before that import is their only undo.

@@ -70,6 +70,7 @@ use crate::{InfoHash, Store};
 
 pub mod backups;
 pub mod claims;
+mod follow;
 mod purges;
 
 pub(crate) use purges::{PURGED_NETWORK_KEY, PURGED_WORKER_KEY, record_purge};
@@ -1670,7 +1671,8 @@ struct Carry<'a> {
     /// has one.
     journal: &'a [([u8; 20], i64)],
     /// The store, whose holds are merged into the copy's when both have
-    /// hold tables (V4+): see [`carry_holds`].
+    /// hold tables (V4+): see [`carry_holds`]. Its settings that a restore
+    /// keeps as they are now go in too ([`follow`]).
     holds: &'a Connection,
 }
 
@@ -1907,6 +1909,12 @@ fn purge_one(
         }
         _ => None,
     };
+    // The settings a rollback's copy takes from the store as they are now
+    // ([`follow`]).
+    let follows = match carry {
+        Some(c) => !follow::changes(&conn, c.holds)?.is_empty(),
+        None => false,
+    };
     let plain_unused = match plain {
         Some(store) => {
             crate::pairs::any_plain_outside(&conn, &crate::pairs::plain_reach(&conn)?, store)?
@@ -1915,6 +1923,7 @@ fn purge_one(
     };
     if purges_due.is_empty()
         && !carry_records
+        && !follows
         && ids.is_empty()
         && !claims_due
         && !raise
@@ -2198,6 +2207,16 @@ fn purge_one(
         }
         n
     });
+    // Last, for a rollback's copy: the settings that follow the store it
+    // replaces, after the source purges above.
+    if let Some(c) = carry
+        && result.is_ok()
+        && failed.is_none()
+        && purge_failed.is_none()
+        && let Err(e) = follow::apply(&mut conn, c.holds)
+    {
+        purge_failed = Some(e);
+    }
     if wal {
         // Copies the new pages into the file and empties the WAL, then
         // goes back to a single file, as `VACUUM INTO` wrote it.
@@ -2788,6 +2807,8 @@ fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
 /// ([`carry_holds`], [`carry_lists`]), so it goes on refusing what they
 /// hold. The copy ends as one file, with no WAL beside
 /// it.
+///
+/// The settings listed in [`follow`] become what they are in `store` now.
 ///
 /// Identify claims past their retention leave the copy, every one, and
 /// its retention marks are raised to the clock that purge used, so the

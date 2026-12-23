@@ -875,6 +875,8 @@ pub fn resume(
             // installing).
             let _ = sys.set_start(journal.start_before.unwrap_or(Start::Auto));
             sys.start_service();
+            let pins = journal.msi.as_ref().map(|r| &r.pins);
+            super::signer::record(ctx, &journal.to, pins);
             probation(ctx, sys, journal, false)
         }
     }))
@@ -3245,6 +3247,8 @@ mod tests {
             snapshot: Some("lodestar.pre-v1.db".into()),
         };
         std::fs::write(updates.join(msi::PLAN), serde_json::to_vec(&lie).unwrap()).unwrap();
+        // Nor does a copy of the signers, whatever it says.
+        std::fs::write(updates.join(super::super::signer::SIGNERS), b"{ a lie").unwrap();
         drop(pin);
         ask_rollback(&env, "0.7.0");
         let fake = Fake::new(Start::Auto);

@@ -8,7 +8,7 @@
 // against `LODESTAR_FIXTURE_PASSWORD=<pw> LODESTAR_HTTP_BIND=127.0.0.1:18092 \
 //   target/debug/lodestar serve --fixture <dir>`, built after `VITE_DEV_ROUTES=1 npm run build`.
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
-import { FIXTURE_STATE } from './support/fixture-session';
+import { FIXTURE_STATE, fixtureHeaders } from './support/fixture-session';
 
 const URL_ = process.env.E2E_FIXTURE_URL ?? '';
 const PASSWORD = process.env.E2E_FIXTURE_PASSWORD ?? '';
@@ -33,8 +33,11 @@ async function signedIn(browser: Browser): Promise<Page> {
 
 /** Removes the values these tests save, so each run starts from the fixture's own. */
 async function resetSaved(page: Page) {
-	const current = await (await page.request.get('/api/v1/settings/crawler')).json();
+	const current = await (
+		await page.request.get('/api/v1/settings/crawler', { headers: fixtureHeaders() })
+	).json();
 	const res = await page.request.patch('/api/v1/settings', {
+		headers: fixtureHeaders(),
 		data: { crawler: { if_revision: current.revision, intensity: null, timeout_secs: null } }
 	});
 	expect(res.ok(), `reset: ${res.status()}`).toBe(true);
@@ -69,7 +72,9 @@ test.describe('settings form on serve --fixture', () => {
 		await conflict.getByRole('button', { name: 'Keep mine' }).click();
 		await a.getByTestId('save-bar').getByRole('button', { name: 'Save changes' }).click();
 		await expect(a.getByTestId('save-bar')).toContainText('Saved');
-		const saved = await (await a.request.get('/api/v1/settings/crawler')).json();
+		const saved = await (
+			await a.request.get('/api/v1/settings/crawler', { headers: fixtureHeaders() })
+		).json();
 		expect(saved.fields.intensity).toMatchObject({ value: 'low', source: 'db' });
 	});
 
@@ -127,7 +132,9 @@ test.describe('settings form on serve --fixture', () => {
 		await expect(field.getByRole('img', { name: 'Changed from default' })).toBeVisible();
 		await page.getByTestId('save-bar').getByRole('button', { name: 'Undo' }).click();
 		await expect(field.getByRole('img', { name: 'Changed from default' })).toHaveCount(0);
-		const now = await (await page.request.get('/api/v1/settings/crawler')).json();
+		const now = await (
+			await page.request.get('/api/v1/settings/crawler', { headers: fixtureHeaders() })
+		).json();
 		expect(now.fields.timeout_secs.source).toBe('default');
 	});
 });

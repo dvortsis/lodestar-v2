@@ -492,6 +492,8 @@ placement:
   - X-flake-spool-replay
   - X-flake-dht-restored-sample
   - X-flake-web-waits
+  - X-va-results-list
+  - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill
@@ -1114,6 +1116,7 @@ placement:
   - X-fixed-sleep-asserts
   - X-rusqlite-041
   - X-importer-schema-limit
+  - X-login-stdin
   - X-importer-route
   - X-filter01-fix
   - X-filter01-rejudge
@@ -1133,6 +1136,7 @@ placement:
   - X-sec-S8-42
   - X-sec-S8-42b
   - X-sec-S5-11-12
+  - X-sec-SD-11
   - X-upd-notice-owners
   - X-upd-notice-owners-guide
   - X-guide-polish
@@ -1245,6 +1249,7 @@ placement:
   - X-sec-S6-17
   - X-sec-S6-18
   - X-sec-S6-18b
+  - X-sec-SD-06
   - X-sec-S8-25
   - X-floor-renew-metrics-nits
   - X-import-progress-visible
@@ -1330,6 +1335,7 @@ placement:
   - X-sec-SD-23
   - X-sec-SD-24
   - X-sec-S6-26
+  - X-lease-epoch-durable
   - X-coldstart-walk
   - X-cr-latency-regimes
   - X-search-load-10m
