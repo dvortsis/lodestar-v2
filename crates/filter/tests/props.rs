@@ -4071,16 +4071,6 @@ fn budget_worst_case() {
                 .iter()
                 .map(|(l, s)| (*l, title(s), &stand_in, ContentType::Adult)),
         )
-        .chain(
-            shapes
-                .iter()
-                .filter(|(l, _)| *l == "ASCII words read anew")
-                .map(|(_, s)| {
-                    let t: Torrent = Box::new(move |n| ("Ti\u{605}tle".into(), s(n)));
-                    let label = "words read anew, a mark in the name";
-                    (label, t, &shipped, ContentType::Video)
-                }),
-        )
         .chain(named.iter().map(|(l, s)| {
             let t: Torrent = Box::new(move |n| (s(n), vec![FileInfo::new(vec!["a".into()], 1)]));
             (*l, t, &shipped, ContentType::Video)

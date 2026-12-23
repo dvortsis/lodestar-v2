@@ -1118,22 +1118,29 @@ impl Tokenizer {
                 self.chars.resize_with(CHARS, CharPlan::default);
             }
             for c in text.chars() {
-                // Between words: nothing there changes what's read.
+                let slot = c as usize % CHARS;
+                let metered = self.limit != 0;
+                // Between words, for a character this read has met and found
+                // in its slot: it's charged as below, and changes nothing.
                 if self.word.is_empty()
                     && self.looks == Looks::Same
                     && c.is_ascii()
                     && c != '/'
                     && (WORD[c as usize] == 0
                         || matches!(c, '@' | '$') && self.drawn.text.len() > MAX_PLANNED_BYTES)
+                    && self.chars[slot].key == c as u32
+                    && (!metered || self.chars[slot].round == self.round)
                 {
-                    self.work += cost::CHAR + cost::OP;
+                    let plan = &self.chars[slot];
+                    self.work += cost::CHAR + plan.ops.len() as u64 * cost::OP;
+                    if metered {
+                        self.cold += cost::CHAR_PLAN + plan.decomposed * cost::DECOMPOSED;
+                    }
                     if self.over() {
                         return;
                     }
                     continue;
                 }
-                let slot = c as usize % CHARS;
-                let metered = self.limit != 0;
                 let fresh = if self.chars[slot].key == c as u32 {
                     metered && self.chars[slot].round != self.round
                 } else if metered && self.chars[slot].round == self.round {
@@ -2872,7 +2879,105 @@ pub(crate) mod tests {
         // a table and planned, or charged, again (last changed for the
         // extra tokens, X-filter04-08-fix).
         assert_eq!(checked, 48);
-        assert_eq!(charged, 17_106_219_446_270_379_146);
+        assert_eq!(charged, 14_910_903_126_563_065_138);
+    }
+
+    /// What a read is charged decides what's too large to judge, so how the
+    /// work is done never changes it. These are the charges of version 11 of
+    /// the core, as numbers: work and cold work in the joined reading, then
+    /// in the earlier one.
+    #[test]
+    fn a_read_is_charged_what_it_was() {
+        type Row = (&'static str, &'static [&'static [&'static str]], [u64; 4]);
+        let rows: &[Row] = &[
+            ("garden road.2024", &[], [756, 680, 756, 680]),
+            ("été", &[], [974, 1330, 974, 1330]),
+            ("é        a", &[], [1696, 3614, 1696, 3614]),
+            ("é - _ . , ! ( ) [ ] a", &[], [4574, 7024, 4574, 7024]),
+            ("é. / . / a", &[], [2234, 3614, 2234, 3614]),
+            ("é@@@@@@@@ $$$$ @ $", &[], [1947, 6052, 1947, 6052]),
+            ("@ $ @ $ y o @ é", &[], [3260, 5376, 3260, 5376]),
+            ("лето дорога сезон лето", &[], [4991, 8058, 4991, 8058]),
+            ("ⅷ ㎏ ﬁ é e\u{301}", &[], [3988, 4720, 3988, 4720]),
+            ("gar\u{605}den ro\u{605}ad", &[], [4010, 4486, 3846, 4902]),
+            (
+                "gar\u{605}den1road2\u{605}garden3road",
+                &[],
+                [5420, 8860, 5196, 9216],
+            ),
+            ("\u{605} \u{605} \u{605}é", &[], [2275, 2162, 1345, 2162]),
+            ("g4rden r0ad 1l1 é", &[], [5707, 6924, 5707, 6924]),
+            ("2@2gardenroad2@2road é", &[], [4477, 7602, 4477, 7602]),
+            ("g a r d e n é r 0 a d", &[], [5141, 8932, 5141, 8932]),
+            (
+                "né",
+                &[&["été", "a.  é"], &["été", "b /é"], &["лето", "a.  é"]],
+                [5974, 9606, 5974, 9606],
+            ),
+            (
+                "name",
+                &[&["gar\u{605}den", "é  1"], &["gar\u{605}den", "é  2"]],
+                [5446, 6134, 5376, 6342],
+            ),
+            // Two characters a table's length apart, which trade places.
+            (
+                "é \u{8E9} é \u{8E9} é \u{8E9}",
+                &[],
+                [1962, 4316, 1962, 4316],
+            ),
+            (
+                "é \u{820} \u{820} \u{820} \u{820}",
+                &[],
+                [1991, 3092, 1991, 3092],
+            ),
+        ];
+        let owned = |paths: &[&[&str]]| -> Vec<Vec<String>> {
+            paths
+                .iter()
+                .map(|p| p.iter().map(|s| s.to_string()).collect())
+                .collect()
+        };
+        // On a new tokenizer, and on one that has read all the rest.
+        let (mut joined, mut split) = (Tokenizer::default(), Tokenizer::splitting());
+        let mut charges = |name: &str, paths: &[Vec<String>]| {
+            let (work, cold, _) = metered(&mut Tokenizer::default(), name, paths);
+            let (split_work, split_cold, _) = metered(&mut Tokenizer::splitting(), name, paths);
+            let found = [work, cold, split_work, split_cold];
+            let (work, cold, _) = metered(&mut joined, name, paths);
+            let (split_work, split_cold, _) = metered(&mut split, name, paths);
+            assert_eq!([work, cold, split_work, split_cold], found, "{name}");
+            found
+        };
+        for (name, paths, charged) in rows {
+            assert_eq!(charges(name, &owned(paths)), *charged, "{name} {paths:?}");
+        }
+        // And of many texts made of such pieces, folded into one number.
+        let pieces = [
+            " ", "  ", ".", "-", "/", "@", "$", "@@@@", "$ ", "a", "y", "1", "garden", "g4rden",
+            "2024", "é", "\u{8E9}", "\u{820}", "лето", "\u{437}", "\u{605}", "\u{2065}", "ﬁ", "½",
+            "سورة", "1l1",
+        ];
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut below = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        let mut folded = 0u64;
+        for _ in 0..4_000 {
+            let mut text = |most: usize| -> String {
+                (0..below(most))
+                    .map(|_| pieces[below(pieces.len())])
+                    .collect()
+            };
+            let name = text(90);
+            let paths: Vec<Vec<String>> = (0..3).map(|_| vec![text(6), text(30)]).collect();
+            for n in charges(&name, &paths) {
+                folded = folded.wrapping_mul(1_000_003).wrapping_add(n);
+            }
+        }
+        assert_eq!(folded, 15_249_017_327_288_663_727);
     }
 
     /// The earlier reading's tokenizer is kept per thread: a split read

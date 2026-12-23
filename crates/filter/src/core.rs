@@ -1036,53 +1036,6 @@ pub(crate) struct AdultLookup {
     /// reading being judged (bits by [`CoreRule::ALL`]): their hits don't
     /// hold it ([`Core::holds`]).
     excepted: std::cell::Cell<u32>,
-    /// What the joined reading found in the texts that read the same in
-    /// both, for the earlier one.
-    same: std::cell::RefCell<Option<Same>>,
-    /// The earlier reading reads every text again, for comparison.
-    #[cfg(test)]
-    whole: std::cell::Cell<bool>,
-    /// What the earlier reading's work was.
-    #[cfg(test)]
-    read_again: std::cell::Cell<u64>,
-}
-
-/// The joined reading's signals in the texts without a mark
-/// ([`normalize::splits`]), which the earlier reading reads alike.
-#[derive(Debug)]
-struct Same {
-    /// The words they were read without: only then are they the same.
-    neutral: Neutral,
-    /// In order, as [`PatternSignals::texts`] has them.
-    texts: Vec<(Field, Signals)>,
-    /// [`PatternSignals::explicit`], for these texts alone.
-    explicit: bool,
-    /// Which files the earlier reading reads again ([`marked`]).
-    marked: Vec<bool>,
-}
-
-/// Which files' paths hold a mark ([`normalize::splits`]). A folder is
-/// looked through once for the files in it, and a few are remembered.
-fn marked(files: &[lodestar_classify::FileInfo]) -> Vec<bool> {
-    let splits = |path: &[String]| normalize::splits(path.iter().map(String::as_str));
-    let mut dirs_of: [(&[String], bool); FOLDERS] = [(&[], false); FOLDERS];
-    let mut next = 0;
-    files
-        .iter()
-        .map(|f| {
-            let Some((name, dirs)) = f.path.split_last() else {
-                return false;
-            };
-            let known = dirs_of.iter().find(|(d, _)| *d == dirs);
-            let folder = known.map(|(_, marks)| *marks).unwrap_or_else(|| {
-                dirs_of[next] = (dirs, splits(dirs));
-                let marks = dirs_of[next].1;
-                next = (next + 1) % FOLDERS;
-                marks
-            });
-            folder || splits(std::slice::from_ref(name))
-        })
-        .collect()
 }
 
 impl AdultLookup {
@@ -1200,10 +1153,6 @@ pub(crate) struct PatternSignals {
     /// A text reads differently in the earlier reading
     /// ([`Core::pattern_hits_split`]).
     marks: bool,
-    /// `explicit`, for the files without a mark alone. Only where `marks`.
-    same_explicit: bool,
-    /// Which files' paths hold a mark. Empty where none does.
-    marked: Vec<bool>,
 }
 
 /// What one text (the name or a file path) contains.
@@ -1474,18 +1423,12 @@ impl Core {
         if !marks {
             return None;
         }
-        let same = lookup.same.borrow();
-        let same = same.as_ref().filter(|s| s.neutral == *neutral);
-        #[cfg(test)]
-        let same = same.filter(|_| !lookup.whole.get());
         let (s, over, read) = normalize::with_splitting(|tok| {
             tok.meter(budget());
             let mut scratch = Scratch::default();
-            let s = self.patterns_with(tok, &mut scratch, item, neutral, None, same);
+            let s = self.patterns_with(tok, &mut scratch, item, neutral, None);
             (s, tok.over(), tok.work())
         });
-        #[cfg(test)]
-        lookup.read_again.set(read);
         if over {
             // Past the budget by itself, or a text of it at the token cap:
             // it isn't read whole, so the torrent is too large to judge.
@@ -1804,8 +1747,6 @@ impl Core {
                 over: true,
                 work: 0,
                 marks,
-                same_explicit: false,
-                marked: Vec::new(),
             };
             if read.over {
                 return over(read.marks);
@@ -1813,19 +1754,13 @@ impl Core {
             let mut s = normalize::with_tokenizer(|tok| {
                 SCRATCH.with(|s| match s.try_borrow_mut() {
                     Ok(mut scratch) => {
-                        let s =
-                            self.patterns_with(tok, &mut scratch, item, neutral, Some(read), None);
+                        let s = self.patterns_with(tok, &mut scratch, item, neutral, Some(read));
                         scratch.trim();
                         s
                     }
-                    Err(_) => self.patterns_with(
-                        tok,
-                        &mut Scratch::default(),
-                        item,
-                        neutral,
-                        Some(read),
-                        None,
-                    ),
+                    Err(_) => {
+                        self.patterns_with(tok, &mut Scratch::default(), item, neutral, Some(read))
+                    }
                 })
             });
             s.marks = read.marks;
@@ -1850,18 +1785,6 @@ impl Core {
             // Without the lookup's own: the earlier reading charges it where
             // this one didn't ask, or where each does.
             lookup.joined_work.set(Some(alone));
-            if read.marks {
-                let same = |field: &Field| match field {
-                    Field::Name => !normalize::splits([item.name]),
-                    Field::File(i) => !s.marked[*i as usize],
-                };
-                *lookup.same.borrow_mut() = Some(Same {
-                    neutral: neutral.clone(),
-                    texts: s.texts.iter().filter(|(f, _)| same(f)).cloned().collect(),
-                    explicit: s.same_explicit,
-                    marked: s.marked.clone(),
-                });
-            }
             s.adult_reading = ask && lookup.answer(item);
             s
         };
@@ -1886,7 +1809,6 @@ impl Core {
         item: &Item,
         neutral: &Neutral,
         read: Option<normalize::Read>,
-        same: Option<&Same>,
     ) -> PatternSignals {
         let Scratch {
             tokens,
@@ -1902,28 +1824,13 @@ impl Core {
         );
         tokens.clear();
         flags.clear();
-        // Which files the earlier reading reads again: known by it, and
-        // worked out by the joined one where there are any.
-        let found_marked = match read {
-            Some(r) if r.marks => marked(item.files),
-            _ => Vec::new(),
-        };
-        let marked = same.map_or(&found_marked, |s| &s.marked);
-        let mut known_texts = same.map_or(&[][..], |s| &s.texts).iter().peekable();
-        let name = known_texts.next_if(|(f, _)| *f == Field::Name);
-        let mut texts = vec![match name {
-            Some(known) => known.clone(),
-            None => {
-                match read {
-                    Some(r) => tokens.extend_from_slice(r.name()),
-                    None => tok.text(item.name, tokens),
-                }
-                self.flags_of(tokens, flags);
-                (Field::Name, self.signals(tokens, flags, neutral, at))
-            }
-        }];
-        let mut explicit = same.is_some_and(|s| s.explicit);
-        let mut same_explicit = false;
+        match read {
+            Some(r) => tokens.extend_from_slice(r.name()),
+            None => tok.text(item.name, tokens),
+        }
+        self.flags_of(tokens, flags);
+        let mut texts = vec![(Field::Name, self.signals(tokens, flags, neutral, at))];
+        let mut explicit = false;
         // Files in one folder share its tokens, and a few folders are
         // remembered: a season's episodes and subtitles alternate
         // between two.
@@ -1936,15 +1843,6 @@ impl Core {
             let Some((name, dirs)) = f.path.split_last() else {
                 continue;
             };
-            // Judged already, and the same as judged here.
-            if same.is_some() && !marked[i] {
-                texts.extend(
-                    known_texts
-                        .next_if(|(k, _)| *k == Field::File(i as u32))
-                        .cloned(),
-                );
-                continue;
-            }
             // Read already, and the same as read here: the tokens of the
             // path's segments read apart.
             if let Some(path) = read.and_then(|r| r.path(i)) {
@@ -1957,9 +1855,7 @@ impl Core {
                 tokens.extend_from_slice(&path[same..]);
                 self.flags_of(&path[same..], flags);
                 let s = self.signals(tokens, flags, neutral, at);
-                let found = !s.sexual.is_empty();
-                explicit |= found;
-                same_explicit |= found && marked.get(i) == Some(&false);
+                explicit |= !s.sexual.is_empty();
                 if s.paired() {
                     texts.push((Field::File(i as u32), s));
                 }
@@ -1997,9 +1893,7 @@ impl Core {
             flags.extend_from_slice(&d.flags);
             self.flags_of(&tokens[d.tokens.len()..], flags);
             let s = self.signals(tokens, flags, neutral, at);
-            let found = !s.sexual.is_empty();
-            explicit |= found;
-            same_explicit |= found && marked.get(i) == Some(&false);
+            explicit |= !s.sexual.is_empty();
             if s.paired() {
                 texts.push((Field::File(i as u32), s));
             }
@@ -2012,8 +1906,6 @@ impl Core {
             over: false,
             work: 0,
             marks: false,
-            same_explicit,
-            marked: found_marked,
         }
     }
 
@@ -3025,187 +2917,6 @@ mod tests {
             assert!(ages(&format!("{rated} aged 12")), "{rated}");
             assert!(!ages(&format!("{rated} 12")), "{rated}");
         }
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
-
-        /// The earlier reading, which takes the joined one's word for the
-        /// texts without a mark, finds what it does reading every text
-        /// again: whichever texts hold marks, wherever they stand, and with
-        /// words neutralized or not.
-        #[test]
-        fn the_earlier_reading_is_the_same_as_read_whole(
-            texts in proptest::collection::vec(proptest::collection::vec((
-                proptest::sample::select(vec![
-                    "lexa", "rolea", "codex", "medical", "documentary", "yo", "years", "old",
-                    "12", "9", "l3xa", "r0lea", "w", "w w w w w w w", "plain", "l", "e", "x", "a",
-                    "le\u{605}xa", "\u{605}lexa", "rolea\u{2065}", "ro\u{2065}lea", "1\u{6DD}2",
-                    "\u{2028}", "\u{437}", "\u{1D00}ged",
-                ]),
-                proptest::sample::select(vec![" ", ".", "-", "", "\u{605}", "\u{2065}"]),
-            ), 0..7), 1..7),
-            dirs in proptest::collection::vec(0usize..4, 7),
-            neutral in proptest::option::of(proptest::sample::select(vec!["lexa", "rolea", "medical"])),
-            waits in proptest::bool::ANY,
-            adult in proptest::bool::ANY,
-        ) {
-            let c = core();
-            let texts: Vec<String> = texts
-                .iter()
-                .map(|t| t.iter().map(|(w, gap)| format!("{w}{gap}")).collect())
-                .collect();
-            let files: Vec<FileInfo> = texts[1..]
-                .iter()
-                .zip(&dirs)
-                .map(|(t, d)| {
-                    let dir = ["", "plain", "lexa", "x\u{605}y"][*d];
-                    let path = [dir, t].into_iter().filter(|s| !s.is_empty());
-                    FileInfo::new(path.map(String::from).collect(), 1)
-                })
-                .collect();
-            let words = TermSet::of(&neutral.into_iter().collect::<Vec<_>>());
-            let neutral = match waits {
-                true => Neutral { no_context: words, ..Neutral::default() },
-                false => Neutral { words, ..Neutral::default() },
-            };
-            let item = Item {
-                hashes: &[],
-                name: &texts[0],
-                files: &files,
-                content_type: if adult { ContentType::Adult } else { ContentType::Video },
-            };
-            let read = |whole: bool| {
-                let lookup = AdultLookup::default();
-                lookup.whole.set(whole);
-                let (joined, marks) = c.patterns_in(&item, &neutral, None, &lookup);
-                let split = c.pattern_hits_split_in(&item, &neutral, marks, &lookup);
-                (joined, split, lookup.answer.get().copied())
-            };
-            proptest::prop_assert_eq!(read(false), read(true));
-            // What was found without a word isn't taken where it counts.
-            let lookup = AdultLookup::default();
-            let (_, marks) = c.patterns_in(&item, &neutral, None, &lookup);
-            let other = Neutral::default();
-            proptest::prop_assert_eq!(
-                c.pattern_hits_split_in(&item, &other, marks, &lookup),
-                c.pattern_hits_split(&item, &other, marks)
-            );
-        }
-    }
-
-    /// Around the budget, with any share of the names marked, a torrent's
-    /// verdict is the one two full reads give.
-    #[test]
-    fn verdicts_near_the_budget_are_those_of_two_full_reads() {
-        let c = core();
-        let words: Vec<&str> = "лето дорога сезон summer road season 1080p x264 سورة تلاوة δρόμος"
-            .split(' ')
-            .collect();
-        let mut x = 0x9E37_79B9_7F4A_7C15u64;
-        let mut below = |n: u64| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            x % n
-        };
-        let (mut held, mut free) = (0, 0);
-        for case in 0..60 {
-            let share = [0, 1, 10, 50, 100][case % 5];
-            let per_name = 12 + below(40);
-            let mut files = |n: u64| -> Vec<FileInfo> {
-                let mut name = |i: u64| {
-                    let mut name: String = (0..per_name)
-                        .map(|_| format!("{} ", words[below(words.len() as u64) as usize]))
-                        .collect();
-                    name += &i.to_string();
-                    // One names a term, so there's a hit to lose.
-                    name += if i == 7 { " rolea lexa" } else { "" };
-                    name += if below(100) < share { "\u{6DD}" } else { "" };
-                    FileInfo::new(vec![name], 1)
-                };
-                (0..n).map(&mut name).collect()
-            };
-            let item = |files| Item {
-                hashes: &[],
-                name: "ti\u{605}tle",
-                files,
-                content_type: ContentType::Video,
-            };
-            let few = files(40);
-            let each = c.read_cost(&item(&few)).expect("small") / 40;
-            // A few names cost more each than many do, so this ends up on both
-            // sides of the budget.
-            let files = files(BUDGET / each * (100 + case as u64 / 2) / 100);
-            let verdict = |whole: bool| {
-                let lookup = AdultLookup::default();
-                lookup.whole.set(whole);
-                c.verdict_in(&item(&files), &lookup)
-            };
-            let found = verdict(false);
-            assert_eq!(found, verdict(true), "case {case}");
-            match found.expect("held").rule {
-                CoreRule::Cs0a => held += 1,
-                _ => free += 1,
-            }
-        }
-        assert!(held > 5 && free > 5, "{held} too large, {free} read whole");
-    }
-
-    /// A file that's explicit in the joined reading alone, as its mark
-    /// stands inside the word, isn't in the earlier one; one without a mark
-    /// is in both.
-    #[test]
-    fn a_marked_file_is_explicit_only_where_it_reads_so() {
-        let c = core();
-        let hits = |file: &str| {
-            let files = [
-                FileInfo::new(vec![file.into()], 1),
-                FileInfo::new(vec!["pla\u{605}in".into()], 1),
-            ];
-            let item = Item {
-                hashes: &[],
-                name: "documentary rolea lexa",
-                files: &files,
-                content_type: ContentType::Video,
-            };
-            let lookup = AdultLookup::default();
-            let (joined, marks) = c.patterns_in(&item, &Neutral::default(), None, &lookup);
-            let split = c.pattern_hits_split_in(&item, &Neutral::default(), marks, &lookup);
-            (!joined.is_empty(), !split.expect("marked").is_empty())
-        };
-        assert_eq!(hits("le\u{605}xa"), (true, false));
-        assert_eq!(hits("lexa"), (true, true));
-        assert_eq!(hits("plain"), (false, false));
-    }
-
-    /// Where the texts without a mark aren't read again, a torrent whose
-    /// name holds one is read whole up to the size it is without.
-    #[test]
-    fn a_mark_in_the_name_costs_the_name_alone() {
-        let c = core();
-        let files: Vec<FileInfo> = (0..40)
-            .map(|i| FileInfo::new(vec![format!("folder {i}/file {i}.mkv")], 1))
-            .collect();
-        let item = Item {
-            hashes: &[],
-            name: "ti\u{605}tle",
-            files: &files,
-            content_type: ContentType::Video,
-        };
-        let units = |whole: bool| {
-            let lookup = AdultLookup::default();
-            lookup.whole.set(whole);
-            let (_, marks) = c.patterns_in(&item, &Neutral::default(), None, &lookup);
-            c.pattern_hits_split_in(&item, &Neutral::default(), marks, &lookup);
-            lookup.read_again.get()
-        };
-        assert!(
-            units(false) * 5 < units(true),
-            "{} {}",
-            units(false),
-            units(true)
-        );
     }
 
     /// Ages are found in tokens of any order, as a stored example may have.
