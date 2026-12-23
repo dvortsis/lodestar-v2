@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-23T06:38:39Z",
+  "updated_at": "2026-12-23T09:06:00Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-23T06:38:39Z",
+  "last_heartbeat": "2026-12-23T09:06:00Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11933,14 +11933,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-23T06:38:39Z",
+    "updated": "2026-12-23T09:06:00Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-filter04-08-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "Private content-filter fixes: one merged, the next in independent review, a third being built",
+        "doing": "Private content-filter fixes: the next one passed review and gets its last tests; another is being finished",
         "since": "2026-12-23T06:38:39Z",
         "status": "active",
         "owner": "runner",
@@ -11948,10 +11948,10 @@
       },
       {
         "slot": 2,
-        "slice": "X-index-bytes",
+        "slice": "X-data-folder-owner",
         "role": "build",
         "agent": "claude",
-        "doing": "A smaller search index for very large libraries: built, waits for review. Two small fixes for imports in their last tests",
+        "doing": "A clearer message when the data folder belongs to someone else: fixing what review found. A smaller search index and new cluster tests wait their turn",
         "since": "2026-12-22T23:26:36Z",
         "status": "active",
         "owner": "runner",
@@ -11962,7 +11962,7 @@
         "slice": "R-sec-cut",
         "role": "build",
         "agent": "claude",
-        "doing": "Security release 0.6.0: the test version is done on GitHub; its 24-hour test runs until 20:15 UTC on 23 December. Meanwhile, the first fix for 0.6.1",
+        "doing": "Security release 0.6.0: its 24-hour test runs until 20:15 UTC on 23 December. Meanwhile, the main fix for 0.6.1: one half in GitHub's tests, the other nearly done",
         "since": "2026-12-22T04:15:32Z",
         "status": "active",
         "owner": "runner",
@@ -11973,7 +11973,7 @@
         "slice": "X-sec-SD-02",
         "role": "build",
         "agent": "claude",
-        "doing": "Two private fixes for release 0.6.1: in their second review. The next one is being planned",
+        "doing": "Private fixes for release 0.6.1: the first is approved and in GitHub's tests, two more are being tested",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11981,10 +11981,10 @@
       },
       {
         "slot": 5,
-        "slice": "X-sec-SD-11",
+        "slice": "X-sec-SD-23",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for release 0.6.1: four merged, one about updates in independent review",
+        "doing": "Private fixes for updates in release 0.6.1: one approved and in GitHub's tests, one in independent review",
         "since": "2026-12-23T06:38:39Z",
         "status": "active",
         "owner": "runner",
@@ -11995,7 +11995,7 @@
         "slice": "X-sec-S6-05",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for remote workers and helper apps: one merged, one in its last tests, one in review",
+        "doing": "Private fixes for remote workers and helper apps: two in independent review",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12006,7 +12006,7 @@
         "slice": "X-va-results-list",
         "role": "build",
         "agent": "claude",
-        "doing": "Search shows every result, and no row is cut off: in its second review",
+        "doing": "Search shows every result, and no row is cut off: in its third review",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-22T23:06:19Z"
@@ -12016,7 +12016,7 @@
         "slice": "X-sec-SD-06",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for release 0.6.1, in independent review; then the Legal Notice summary",
+        "doing": "A private fix for release 0.6.1: fixing what review found; then the Legal Notice summary",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-22T23:06:19Z"
@@ -12154,7 +12154,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-23T06:38:39Z",
+  "heartbeat": "2026-12-23T09:06:00Z",
   "updated": "2026-12-23T00:40:10Z",
   "pause": {
     "since": "2026-12-06T17:45Z",

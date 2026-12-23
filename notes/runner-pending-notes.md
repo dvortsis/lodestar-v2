@@ -279,7 +279,6 @@ Answering the runner's four questions from the audit, each with its recommendati
 - Filter budget on #1663's last CI run: slowest case 48.3 µs of 50.
 - #1668 X-login-stdin approved at c3f90c4e4 (difference read by the runner); merge when green. #1666's guide line goes into r65.
 - X-sec-SD-06 pushed at 90a23a3d (no PR); fresh reviewer running from 05:52Z. Slot 8 goes on with X-flake-notify-dispatch, then X-files-tab-matched (and X-search-retry-focus unless #1664 solved it).
-- X-sec-SD-11 ready-local at 4cffa80a, public text ok'd 05:56Z; one push to slice/X-sec-SD-11 without a PR, then a fresh reviewer (signer::record, and X-sec-SD-06 together). Follow-ups: Linux's notice ends the same way; the guide.
 - 2026-12-23T06:07Z: merged #1665 X-sec-SD-09.
 - X-sec-SD-11 pushed at 14d0e6db (no PR), fresh reviewer from 06:09Z. With X-sec-SD-06: three text conflicts and one compile error, resolution known to slot 5; whichever merges second resolves.
 - X-update-notice-linux (1.0, small, slot 5): Linux's replaced-key notice ends when a current list names exactly the installed file.
@@ -288,3 +287,33 @@ Answering the runner's four questions from the audit, each with its recommendati
 - X-sec-SD-02: a version for the 0.6.0 line passes there (2,913 tests); to be pushed as slice/X-sec-SD-02-v060 after review. Used only if 0.6.1 is cut from that line.
 - X-sec-S6-05-r2 pushed at d620853a (no PR), its reviewer from 06:30Z; "Settings companions parts" limit to 35.55 KB granted. X-lease-epoch-durable: step 0 approved, own PR, not held; the chaos step's proof by message only.
 - #1633 X-index-bytes ready for review at d4707b880 (06:36Z); my fresh review starts when two of the six running ones are done (one 4-core machine).
+- X-sec-SD-01 (a) 66b07debd and (b) 85a369329 pushed (no PRs), both reviews from 06:50Z.
+- FILTER-19: fits the cost line (about 1.7 µs room with X-filter04-08-fix), nothing newly held in its clean-name sets; under its session's review.
+- X-sec-SD-03: step 0 approved, 06:55Z; two branches, slice/X-sec-SD-03 and slice/X-sec-SD-04 on top; both for 0.6.1, detail held.
+- X-update-notice-linux ready-local at a1ed370e (1.0); pushes and opens its PR after X-sec-SD-11 merges; my reviewer looks at `confirms`.
+- 2026-12-23T07:08Z: merged #1666 X-importer-route.
+- 2026-12-23T07:14Z: merged #1667 X-sec-S6-26.
+- SD-23: important; surface: updates (Linux, Docker); for 0.6.1; slice X-sec-SD-23 (slot 5); register row in r65; R-v1-cut and G-v1-security depend on it.
+- #1669 X-flake-notify-dispatch reviewed by the runner, approved at e321764fd; merge when green.
+- X-sec-SD-06: FIX FIRST at 90a23a3d (2 important, 3 nits), no blocking; its reviewer can be resumed. Follow-up X-rollback-guide (guide 4.8 and operations §7: what stays and what goes back), after 0.6.1.
+- #1664: second review FIX FIRST at 0f210f51 (1 blocking, 2 important, all focus and scroll); Search results limit up to 48,400 B.
+- 2026-12-23T07:35Z: fresh reviewer started on #1633 X-index-bytes at d4707b880.
+- X-sec-SD-02: second review: one important fix; relands as slice/X-sec-SD-02-r3; I read the difference, then its PR. Superseded branches later: slice/X-sec-SD-02, slice/X-sec-SD-02-r2.
+- X-data-folder-owner: #1670 at a64fad10b, fresh reviewer started. Slot 2 also takes M8-CHAOS-3 (step 0 first).
+- M8-CHAOS-3 step 0 approved (runner's call): tests v1's stand-ins for the politeness leases, singleton failover and companion rule that moved to 1.1 (§2.93, D1); owns grow by `crates/crawler-sim/Cargo.toml` and `Cargo.lock` (rustls as a dev-dependency). Follow-up X-chaos-cutoff-window (WK-20's harness).
+- New slice X-worker-cutoff-pause (1.0, slot 2, after M8-CHAOS-3): a cut-off worker stops dialling before its share goes to others; politeness, found by reading at M8-CHAOS-3's step 0; replaces X-chaos-cutoff-window. R-v1-cut depends on it.
+- X-sec-SD-11: reviewed MERGE at 14d0e6dba; PR opening. Two missing tests go into X-sec-SD-23's branch; follow-up X-update-notice-guide after 0.6.1. X-sec-SD-06 resolves the overlap, after it.
+- SD-01 (a) reviewed MERGE at 66b07debd; waits for (b)'s review, then both PRs open.
+- X-sec-S6-05 part 1: second review FIX FIRST at d620853a (2 important, 5 minor), nothing in the core code; companions parts limit up to 35.9 KB. Reviewer resumable; worktree rv-s605 kept.
+- SD-24: blocking; surface: the cluster; slice X-sec-SD-24 (slot 2, after M8-CHAOS-3); register row in r65; R-v1-cut and G-v1-security depend on it.
+- #1664 limits granted: Search results 48,192 B, its key commands 3,754 B, Discover 36,689 B, Alert 37,111 B (up to +100 B each).
+- X-lease-epoch-durable: #1672, fresh reviewer started. S6-05 part 1: login/failure limit 3.2 KB, parts 35.47 KB granted.
+- X-filter04-08-fix: reviewed MERGE at 3ae385c9 plus one commit (cost and tests); its session opens the PR; I read the last commit.
+- SD-01 (a): its PR opens now. (b): one more commit, I read the difference, then its PR. New small slice X-restart-page-load (1.0): the Restarting page's code loads before the restart is sent.
+- X-sec-SD-02-r3: difference read by the runner, approved at 6feeb44ea; its PR opens; then slice/X-sec-SD-02-v060 is pushed.
+- #1633 X-index-bytes: FIX FIRST at d4707b880 (1 blocking, solved by X-sec-SD-02-r3's `requeue_marks` plus two tests; 4 nits); it also stores the rule's file count where it differs (in v10). After X-sec-SD-02 merges.
+- M8-CHAOS-3: #1674, fresh reviewer started. For r65: add X-worker-cutoff-pause to slices.yaml; X-funnel-crash-reconcile's notes also get: after a clean stop between accepting a result and writing it, the lease comes back to a worker that has dropped the result (docs/decisions of M8-CHAOS-3).
+- 2026-12-23T09:03Z: merged #1669 X-flake-notify-dispatch.
+- #1670 X-data-folder-owner: FIX FIRST at a64fad10b (3 blocking, 5 important); one push, same reviewer reads the difference.
+- 2026-12-23T09:15Z: the runner cancelled main's CI runs at ec323991 and 631e0785 before their heavy jobs started (superseded by 37686106); neither can be a cut point.
+- X-sec-SD-23 pushed at 15cc1301 (no PR), fresh reviewer from 09:07Z.
