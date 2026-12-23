@@ -30,7 +30,7 @@
 	const fallback = $derived(logo.src.webp.split(' ')[0]);
 </script>
 
-<div class="flex min-h-dvh flex-col items-center justify-center px-4 py-8">
+<div class="page flex min-h-dvh flex-col items-center justify-center px-4 py-8">
 	<div class="flex w-full max-w-sm flex-col gap-6">
 		<picture>
 			<source type="image/avif" srcset={logo.src.avif} />
@@ -51,3 +51,11 @@
 		{@render children()}
 	</div>
 </div>
+
+<style>
+	/* On the Legal Notice step the page starts at the top: centred, it would move when the notice
+	   arrives, and whenever the full text opens or closes. */
+	.page:has(:global(.legal-step)) {
+		justify-content: flex-start;
+	}
+</style>

@@ -11,6 +11,7 @@
 	import Checkbox from '$lib/ui/fields/Checkbox.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import NoticeBox from '../auth/NoticeBox.svelte';
+	import NoticeSummary from '../auth/NoticeSummary.svelte';
 	import type { LegalNotice } from '../auth/notice';
 
 	interface Props {
@@ -70,18 +71,20 @@
 
 <div
 	bind:this={root}
-	style:--legal-bar="{bar}px"
-	class="step flex flex-col gap-4"
+	style:padding-bottom="{bar}px"
+	class="legal-step flex flex-col gap-4"
 	data-testid="legal-step"
 >
-	<NoticeBox bind:notice {level} summary />
+	<NoticeBox bind:notice {level}>
+		{#snippet children(loaded)}<NoticeSummary notice={loaded} {level} />{/snippet}
+	</NoticeBox>
 	<!-- Always drawn, so the notice arriving moves nothing; it can't be ticked before then. -->
 	<div
 		bind:offsetHeight={bar}
-		class="bar sticky bottom-0 z-10 flex flex-col gap-3 border-t border-base-300 bg-base-200 py-3"
+		class="legal-bar fixed inset-x-0 bottom-0 z-10 flex flex-col gap-3 border-t border-base-300 bg-base-200 py-3"
 		data-testid="legal-bar"
 	>
-		<div class="box flex flex-col gap-1">
+		<div class="legal-box flex flex-col gap-1">
 			<Checkbox
 				bind:checked={read}
 				name="notice"
@@ -110,35 +113,26 @@
 </div>
 
 <style>
-	/* Sticky, the bar can't rise above the step, whose top is under the logo and headings: on a phone,
-	   in a short window or with large text that may be out of view. So it's fixed to the window, as wide
-	   as the page's column (AuthPage), and the step ends above it. Only in a window tall enough for all
-	   of that does it stay with the step, whose end may be well above the window's. */
-	@media (width < 30rem) or (height < 60rem) {
-		.step {
-			padding-block-end: var(--legal-bar);
-		}
-		.bar {
-			position: fixed;
-			inset-inline: 0;
-			padding-inline: max(calc(var(--spacing) * 4), calc(50% - var(--container-sm) / 2));
-			/* Never more than half the window: with an alert in it, or very large text, it scrolls. */
-			max-block-size: 50svh;
-			overflow-y: auto;
-		}
+	/* Fixed to the window, not sticky: the step starts under the logo and headings, so in a short window
+	   or with large text a sticky bar could start out of view. As wide as the page's column (AuthPage),
+	   and never more than half the window: with an alert in it, or very large text, it scrolls. */
+	.legal-bar {
+		padding-inline: max(calc(var(--spacing) * 4), calc(50% - var(--container-sm) / 2));
+		max-block-size: 50svh;
+		overflow-y: auto;
 	}
 	/* In a very short window (a zoomed desktop, a phone on its side) the box and Continue share a row,
 	   under any alert. */
 	@media (height < 30rem) {
-		.bar {
+		.legal-bar {
 			flex-flow: row wrap;
 			align-items: center;
 			padding-block: calc(var(--spacing) * 2);
 		}
-		.box {
+		.legal-box {
 			flex: 1 1 10rem;
 		}
-		.bar > :global(:not(.box, button)) {
+		.legal-bar > :global(:not(.legal-box, button)) {
 			order: -1;
 			flex-basis: 100%;
 		}
