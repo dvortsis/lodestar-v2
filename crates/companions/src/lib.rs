@@ -55,6 +55,7 @@ pub mod guided;
 pub mod inputs;
 pub mod layout;
 pub mod log_events;
+pub mod login_ask;
 pub mod loopback;
 pub mod manager;
 pub mod requires;

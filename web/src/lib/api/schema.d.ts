@@ -473,6 +473,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/companions/{id}/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sets whom its web login is asked of, at once and without a restart in
+         *     one that runs. Asking fewer people (`not_local`) needs the admin
+         *     `password` (`428 confirm_required`); going back to `always` doesn't.
+         *     `200` once saved: `applied` says whether the companion does so now; when
+         *     it doesn't, it does from its next start.
+         */
+        put: operations["setCompanionLogin"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/companions/{id}/login/lodestar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Puts Lodestar's own web login, with a new random password, in place of
+         *     one you made in the companion, whose password you've lost, say. That
+         *     one stops working. The password is the credential `webui_password`,
+         *     shown by its reveal.
+         */
+        post: operations["useLodestarLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/companions/{id}/logs": {
         parameters: {
             query?: never;
@@ -4454,6 +4499,8 @@ export interface components {
             /**
              * @description `host_settings_refused` (it refused its own settings),
              *     `login_not_asked` (its web page opened without a login),
+             *     `login_not_saved` (Lodestar couldn't save something about its
+             *     login, as on a full disk),
              *     `api_key_missing` (Lodestar has no key for it: make a new one) or
              *     `settings_damaged` (its settings file can't be read).
              */
@@ -4558,14 +4605,16 @@ export interface components {
             started?: string;
         };
         /**
-         * @description The web login of a companion Lodestar installed and keeps asking
-         *     everyone for one (Prowlarr).
+         * @description The web login of a companion Lodestar installed and looks after
+         *     (Prowlarr).
          */
         CompanionLogin: {
+            /** @description Whom it's asked of, as you chose: `always` unless you changed it. */
+            ask: "always" | "not_local";
             /**
              * @description The setting Lodestar replaced so that everyone is asked, until
              *     you've shown the password or, for a login of your own, for 30 days;
-             *     null when it replaced none.
+             *     null when it replaced none, or when `ask` isn't `always`.
              */
             changed: null | ("none" | "external" | "local");
             /**
@@ -4573,6 +4622,32 @@ export interface components {
              *     credential `webui_password`. Null when you made the login yourself.
              */
             user: string | null;
+        };
+        /** @description The choice was saved. */
+        CompanionLoginChanged: {
+            /**
+             * @description The companion does so now. False: it isn't running or didn't confirm
+             *     it, and it does from its next start.
+             */
+            applied: boolean;
+            /**
+             * @description Whom a companion's web login is asked of.
+             * @enum {string}
+             */
+            ask: "always" | "not_local";
+            id: string;
+        };
+        /**
+         * @description `PUT /companions/{id}/login`: whom to ask for its web login. `password`,
+         *     the admin password entered again, is needed for `not_local`.
+         */
+        CompanionLoginRequest: {
+            /**
+             * @description Whom a companion's web login is asked of.
+             * @enum {string}
+             */
+            ask: "always" | "not_local";
+            password?: string | null;
         };
         /** @description A companion's recent output, redacted again on the way out. */
         CompanionLogs: {
@@ -14028,6 +14103,182 @@ export interface operations {
             };
             /** @description `bad_body`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `companions_unavailable`: companions are off in this process. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    setCompanionLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The catalogue id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionLoginRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionLoginChanged"];
+                };
+            };
+            /** @description `bad_password`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_companion`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `takes_no_login`, `not_installed`, `busy`, `not_wired`. Nothing was saved. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `bad_body`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `confirm_required`: no password. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `rate_limited`: too many password attempts. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `companions_unavailable`: companions are off in this process. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    useLodestarLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The catalogue id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionAccepted"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_companion`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `takes_no_login`, `not_installed`, `busy`, `login_not_set` (the companion didn't confirm it), `sandbox_level_dropped`, `not_wired`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };

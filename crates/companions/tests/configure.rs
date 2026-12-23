@@ -14,7 +14,7 @@ use lodestar_companions::adapter::{
     AdapterError, BoxFuture, ConfigPlan, Configure, ConfigureInput, CredentialError, Credentials,
     EnteredUrl, Target,
 };
-use lodestar_companions::config_files::Username;
+use lodestar_companions::config_files::{ReplacedLogin, Username};
 use lodestar_companions::configure::{
     self, BIND_UNSUITED, Category, CategoryName, ConfigSink, Confirmation, DownloadClientEntry,
     Downloads, IndexerManagerEntry, InstallReceipt, InterfaceName, NOT_CONFIRMED,
@@ -23,6 +23,7 @@ use lodestar_companions::configure::{
 };
 use lodestar_companions::detect::CompanionHttp;
 use lodestar_companions::inputs::{HostPath, PortNumber};
+use lodestar_companions::login_ask::LoginAsk;
 use lodestar_integrations::secret::Secret;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1144,22 +1145,27 @@ async fn a_managed_prowlarr_asks_everyone_for_a_login() {
             let input = ConfigureInput::new(&creds).installed(receipt(&target));
             let asked = (method, required) == ("forms", "enabled");
             let was = prowlarr::login(&http, &target, &input).await.unwrap();
+            assert!(!was.loopback, "it listens everywhere");
             let whose = match user {
                 "" => LoginUser::Nobody,
                 _ => LoginUser::Yours,
             };
-            assert_eq!((was.user, was.asked), (whose, asked), "{method} {required}");
+            assert_eq!(
+                (was.user, was.open.is_none()),
+                (whose, asked),
+                "{method} {required}"
+            );
             // Nobody has no password to go by.
             assert_eq!(was.mark.is_some(), !user.is_empty());
             assert_eq!(prowlarr::asks_for_login(&http, &target).await, Ok(asked));
             let before = state.lock().unwrap().host.clone();
             let new = user.is_empty().then_some(&password);
-            prowlarr::set_login(&http, &target, &input, new)
+            prowlarr::set_login(&http, &target, &input, LoginAsk::Always, new)
                 .await
                 .unwrap();
             assert_eq!(prowlarr::asks_for_login(&http, &target).await, Ok(true));
             let now = prowlarr::login(&http, &target, &input).await.unwrap();
-            assert!(now.asked);
+            assert_eq!((now.open, now.loopback), (None, true));
             assert_eq!(now.mark == was.mark, new.is_none());
             let host = state.lock().unwrap().host.clone();
             if user.is_empty() {
@@ -1170,8 +1176,17 @@ async fn a_managed_prowlarr_asks_everyone_for_a_login() {
                 assert_eq!(host["username"], user);
                 assert_eq!(host["password"], before["password"]);
             }
+            // And as you choose otherwise, with the same login.
+            prowlarr::set_login(&http, &target, &input, LoginAsk::NotLocal, None)
+                .await
+                .unwrap();
+            assert_eq!(prowlarr::asks_for_login(&http, &target).await, Ok(false));
+            let local = prowlarr::login(&http, &target, &input).await.unwrap();
+            assert_eq!(local.open, Some(ReplacedLogin::Local));
+            assert_eq!((local.user, local.mark), (now.user, now.mark));
+            assert_eq!(state.lock().unwrap().host["bindAddress"], "127.0.0.1");
             for (k, v) in &before {
-                let ours = ["authentication", "username", "password"];
+                let ours = ["authentication", "username", "password", "bindAddress"];
                 assert!(
                     ours.iter().any(|o| k.starts_with(o)) || host[k] == *v,
                     "{k}"
@@ -1212,7 +1227,7 @@ async fn prowlarrs_answers_are_told_apart() {
     let creds = Creds(HashMap::from([("api_key", API_KEY)]));
     let input = ConfigureInput::new(&creds).installed(receipt(&target));
     assert_eq!(
-        prowlarr::set_login(&http, &target, &input, None).await,
+        prowlarr::set_login(&http, &target, &input, LoginAsk::Always, None).await,
         Err(AdapterError::Refused("host_setting_log_size"))
     );
 }
@@ -1229,7 +1244,7 @@ async fn your_own_prowlarrs_login_is_left_alone() {
     let input = ConfigureInput::new(&creds).confirmed(Confirmation::of(target.clone()));
     assert!(prowlarr::login(&http, &target, &input).await.is_err());
     assert!(
-        prowlarr::set_login(&http, &target, &input, None)
+        prowlarr::set_login(&http, &target, &input, LoginAsk::Always, None)
             .await
             .is_err()
     );
