@@ -1,6 +1,7 @@
 <script lang="ts">
 	// Loads the Legal Notice and shows it, with a loading line and a retry when it can't be
 	// fetched. `notice` is bound so the form around it knows which version it showed.
+	import type { Snippet } from 'svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import { m } from '$lib/paraglide/messages.js';
@@ -12,9 +13,11 @@
 		scroll?: boolean;
 		/** See LegalNotice: 3 where a screen heading already names the notice. */
 		level?: 2 | 3;
+		/** Draws the loaded notice another way: its summary first, in setup and at sign-in. */
+		children?: Snippet<[Notice]>;
 	}
 
-	let { notice = $bindable(null), scroll = true, level = 2 }: Props = $props();
+	let { notice = $bindable(null), scroll = true, level = 2, children }: Props = $props();
 	let failed = $state(false);
 	let loading = false;
 
@@ -39,7 +42,9 @@
 </script>
 
 {#if notice}
-	<LegalNotice text={notice.text} label={m.auth_notice_label()} {scroll} {level} />
+	{#if children}{@render children(notice)}{:else}
+		<LegalNotice text={notice.text} label={m.auth_notice_label()} {scroll} {level} />
+	{/if}
 {:else if failed}
 	<Banner kind="error">
 		{m.auth_notice_failed()}
@@ -48,8 +53,8 @@
 		{/snippet}
 	</Banner>
 {:else}
-	<!-- In a box, the loading line holds the box's height, so the notice arriving moves nothing
-	     (the notice is always taller than the box). -->
+	<!-- In a box, the loading line holds the box's height, so the notice arriving moves nothing. (The
+	     summary is another height, but what follows it doesn't move either: LegalStep's bar.) -->
 	<p
 		role="status"
 		class={[

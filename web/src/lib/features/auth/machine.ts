@@ -125,3 +125,9 @@ export function classify(e: unknown, now: number): Failure {
 	}
 	return { kind: 'server' };
 }
+
+/** What the Legal Notice step says when a form was refused over it: not ticked, or a new version. */
+export function noticeError(state: State): 'unchecked' | 'changed' | undefined {
+	if (state.name !== 'error' || state.failure.field !== 'notice') return undefined;
+	return state.failure.kind === 'invalid' ? 'unchecked' : 'changed';
+}

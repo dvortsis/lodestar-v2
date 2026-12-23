@@ -442,12 +442,27 @@ To undo step 5, run `certutil -delstore Root "<name>"` with the certificate's na
 
 **Make a new one** replaces it at once, so anything using the old one needs the new one. Treat it like a password. A password you pasted yourself is never shown back.
 
-**Prowlarr's login (newer than v0.5.1).** The Prowlarr Lodestar installed always asks for a login. Its row in **Settings → Companions** says who to sign in as:
+**Prowlarr's login (newer than v0.5.1).** The Prowlarr Lodestar installed asks everyone for a login, unless you choose otherwise below. A Prowlarr you run yourself isn't covered: Lodestar never changes its login. The row in **Settings → Companions** says who to sign in as:
 
 - `lodestar`, with the password under **Passwords and keys**; or
 - the login you made in Prowlarr yourself.
 
-If Lodestar had to turn the login on, the row says what changed and why. If you change this setting in Prowlarr, or the password of `lodestar`, it goes back at the next start. To use a login of your own, change both its user name and its password in Prowlarr. If you change only the user name, the password stays the one under **Passwords and keys**. Apps that use Prowlarr's API key keep working.
+If Lodestar had to turn the login on, the row says what changed and why. If you change this setting in Prowlarr, or the password of `lodestar`, it goes back within a few minutes. To use a login of your own, change both its user name and its password in Prowlarr. If you change only the user name, the password stays the one under **Passwords and keys**. Apps that use Prowlarr's API key keep working.
+
+If you've lost the password of your own login, select **Login setting** on the row, then **Use Lodestar's login instead**, and confirm. Your login stops working, and you sign in as `lodestar` from then on.
+
+**Choose who has to sign in (newer than v0.5.1).** Select **Login setting** on Prowlarr's row, choose one under **Ask for a login**, and select **Save**:
+
+- **Always (recommended).** Everyone signs in, on this computer too. This is how it starts, after an update too.
+- **Not for local addresses.** Nobody has to sign in on this computer. Lodestar asks for **Your Lodestar password** before it saves this.
+
+**Result:** The row says **Saved. It's in effect now.** Prowlarr isn't restarted. Going back to **Always** needs no password. If someone else may have used Prowlarr in the meantime, also make a new API key under **Passwords and keys**.
+
+> [!WARNING]
+> With **Not for local addresses**, anything on this computer can control Prowlarr without a login: every program, every person who uses it, and any Docker container on this computer.
+>
+> - **Keep Always if a program on this computer opens Prowlarr to others,** such as a [reverse proxy](glossary.md#tls-reverse-proxy) or a tunnel. Visitors who come through it may get in without a login, from your home network and possibly from the internet.
+> - Lodestar keeps Prowlarr's web page on this computer. It can't tell whether another program passes visitors on.
 
 If Prowlarr doesn't start because it refuses one of its own settings, its row says so. For a setting kept in Prowlarr's file, the row gives the file and the line to delete. Deleting it puts that setting back to normal and changes nothing else.
 

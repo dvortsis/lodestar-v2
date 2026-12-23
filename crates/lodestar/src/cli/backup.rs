@@ -775,6 +775,27 @@ mod unix_tests {
             & 0o777
     }
 
+    /// A backup holds nothing of whom a companion's login is asked of, so
+    /// restoring one brings no earlier choice back.
+    #[test]
+    fn a_backup_holds_no_companions_login_choice() {
+        use lodestar_companions::login_ask::{LOGIN_FILE, LoginAsk, save};
+        let data = tempfile::tempdir().unwrap();
+        let config = config(data.path());
+        let home = data.path().join("companions").join("prowlarr");
+        std::fs::create_dir_all(&home).unwrap();
+        save(&home, LoginAsk::NotLocal).unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let r = backup(&config, None, Some(to.path()), 1_800_000_000).unwrap();
+        for entry in std::fs::read_dir(&r.dir).unwrap() {
+            let entry = entry.unwrap();
+            assert!(entry.file_type().unwrap().is_file(), "{entry:?}");
+            assert_ne!(entry.file_name(), LOGIN_FILE);
+            let bytes = std::fs::read(entry.path()).unwrap();
+            assert!(!bytes.windows(9).any(|w| w == b"not_local"), "{entry:?}");
+        }
+    }
+
     #[test]
     fn every_backup_file_is_owner_only() {
         let data = tempfile::tempdir().unwrap();
