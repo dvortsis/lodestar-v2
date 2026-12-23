@@ -975,7 +975,9 @@ for (const width of [390, 1366]) {
 		}) => {
 			await page.setViewportSize({ width, height: 800 });
 			server(mock, (sent) =>
-				body(hits(50), { notices: goes === (sent.sort === '-size') ? [] : ['adult_hidden'] })
+				body(hits(50), {
+					notices: goes === ((sent as { sort?: string }).sort === '-size') ? [] : ['adult_hidden']
+				})
 			);
 			await page.goto('/search?q=lantern');
 			await ready(page);
