@@ -56,6 +56,23 @@ describe('buildNodes', () => {
 		expect(ids(files, { showPadding: true })).toEqual(['0:.pad/', '1:.pad/1', '0:a.mkv']);
 	});
 
+	it('lists a matched file flagged as padding, marked, in an open folder, and no other', () => {
+		const files = [
+			file('a.mkv', 10),
+			file('d/b.mkv', 1000, ['padding']),
+			file('d/1', 24, ['padding'])
+		];
+		const { nodes, expanded } = buildNodes(files, options({ matched: [1] }));
+		expect(nodes.map((n) => [n.id, n.marked ?? false])).toEqual([
+			['d/', false],
+			['d/b.mkv', true],
+			['a.mkv', false]
+		]);
+		expect(expanded).toEqual(['d/']);
+		// The folder's size is that of what it lists.
+		expect(nodes[0]!.size).toBe('1,000\u00a0B');
+	});
+
 	it('excludes hidden padding from folder sizes', () => {
 		const files = [file('d/a', 1000), file('d/p', 24, ['padding'])];
 		expect(buildNodes(files, options()).nodes[0]!.size).toBe('1,000 B');
