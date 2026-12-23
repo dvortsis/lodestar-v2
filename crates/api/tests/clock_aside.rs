@@ -216,6 +216,10 @@ fn rejudge_all(api: &FiltersApi) {
     let handle: &Handle = &api.engine;
     let ctx = ctx(handle);
     let mut store = api.store.lock().unwrap();
+    // No torrent here has a claim: the re-judge alone moves the gate.
+    store
+        .set_core_gate_claims(lodestar_store::GATE_DONE, i64::MAX)
+        .unwrap();
     for _ in 0..10_000 {
         match core_rejudge::rejudge_stored(&mut store, handle, 64, &ctx, &|_, _| {}).unwrap() {
             Some(b) if !b.finished => {}

@@ -308,6 +308,7 @@ pub(crate) struct Writer {
     pub stopping: bool,
     /// The unverified-item and claims refile sweep (SRC-2).
     pub sweep: unverified::Sweep,
+    pub gate_claims: GateClaims,
     /// The verification cursor (`sources.verify_unverified`).
     pub verify: unverified::Verify,
     /// Runs between a commit's transaction and its adult reclassification
@@ -435,6 +436,49 @@ pub(crate) struct PendingSweep {
     pub after: i64,
     /// The wait after a store error, or for the engine to catch up.
     pub backoff: Backoff,
+}
+
+/// Judging the claims on stored torrents again while the core gate is set
+/// ([`lodestar_store::CORE_GATE_CLAIMS_KEY`]): beside the core re-judge,
+/// since the store serves a torrent only once both have reached it. Its
+/// place is in the store, so a restart goes on from there.
+#[derive(Debug, Default)]
+pub(crate) struct GateClaims {
+    /// No gate waits for the claims, at the last look: a new engine or a
+    /// start looks again.
+    pub done: bool,
+    /// The engine version it runs under; `None` until the first step.
+    pub version: Option<u64>,
+    /// The last `(torrent_id, source)` reached.
+    pub after: (i64, u8),
+    /// It began at the first claim under `version`.
+    pub whole: bool,
+    /// The engine version it judged every claim under: the ordinary sweep
+    /// needn't judge them again under that one.
+    pub judged: Option<u64>,
+    /// A page held something that won't read: how many claims are still to
+    /// be judged one at a time, to find it.
+    pub single: usize,
+    /// The wait after a store error, or for the engine to catch up.
+    pub backoff: Backoff,
+    /// Fewer rows a step than usual, in tests.
+    pub page: Option<usize>,
+}
+
+impl GateClaims {
+    /// Has a step to take now.
+    fn ready(&self) -> bool {
+        !self.done && self.backoff.ready()
+    }
+
+    /// Looks again under `version`, from the store's place.
+    fn restart(&mut self, version: u64) {
+        *self = GateClaims {
+            version: Some(version),
+            page: self.page,
+            ..GateClaims::default()
+        };
+    }
 }
 
 impl PendingSweep {
@@ -1008,6 +1052,7 @@ impl Writer {
                 () = std::future::ready(()), if self.core_rejudge.yields() && self.candidates.ready() => self.refile_candidates().await,
                 () = std::future::ready(()), if self.list_pending.ready() => self.judge_pending().await,
                 () = std::future::ready(()), if self.core_rejudge.ready() => self.rejudge_core().await,
+                () = std::future::ready(()), if self.gate_claims.ready() => self.judge_gate_claims().await,
                 () = scan_wake.notified() => self.scan_turn().await,
                 () = std::future::ready(()), if self.core_rejudge.yields() && self.sweep.ready() => self.refile_unverified().await,
                 () = std::future::ready(()), if self.hold_retry.ready() => self.retry_holds().await,
@@ -1025,6 +1070,7 @@ impl Writer {
                     // A write may have put torrents aside since: look again.
                     self.list_pending.done = false;
                     self.sweep.backoff.retry_due(unix_now());
+                    self.gate_claims.backoff.retry_due(unix_now());
                     self.backfill_backoff.retry_due(unix_now());
                     self.hold_retry.backoff.retry_due(unix_now());
                     self.ingest_backoff.retry_due(unix_now());
@@ -2637,6 +2683,9 @@ impl Writer {
         if self.sweep.version != Some(version) {
             self.sweep.restart(version);
         }
+        if self.gate_claims.version != Some(version) {
+            self.gate_claims.restart(version);
+        }
     }
 
     /// Judges a batch of discoveries with claims and stores what the rules
@@ -2687,6 +2736,7 @@ impl Writer {
                 enrichers,
                 filter: Some(&filter),
                 reenrich: Some(&reenrich),
+                page: None,
                 consent: Some(&consent),
             };
             let result = unverified::ingest(
@@ -2827,8 +2877,15 @@ impl Writer {
                 self.sweep.after_claims = step.after_claims;
                 if step.end {
                     match phase {
-                        unverified::Phase::Items => self.sweep.phase = unverified::Phase::Claims,
-                        unverified::Phase::Claims => {
+                        // The claims are judged already when the core
+                        // gate had them judged under this engine.
+                        unverified::Phase::Items
+                            if self.gate_claims.judged.is_none()
+                                || self.gate_claims.judged != self.sweep.version =>
+                        {
+                            self.sweep.phase = unverified::Phase::Claims;
+                        }
+                        unverified::Phase::Items | unverified::Phase::Claims => {
                             self.sweep.done = true;
                             self.stats.unverified.sweeps.fetch_add(1, Ordering::Relaxed);
                         }
@@ -2839,6 +2896,73 @@ impl Writer {
                 // The same step again after a backoff, so what the current
                 // rules hold doesn't stay at rest. No claim text in it.
                 self.sweep.backoff.failed(unix_now());
+                self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                lodestar_log::log_event!(
+                    crate::log_events::ENRICHMENT_FAILED,
+                    error = crate::log_events::store_error(&e)
+                );
+            }
+        }
+    }
+
+    /// One step of judging the claims on stored torrents under the core
+    /// gate ([`GateClaims`]), and how far it got is recorded in the store:
+    /// only once a torrent's last claim is judged does its id count.
+    async fn judge_gate_claims(&mut self) {
+        let mut store = self.store.take().expect("store");
+        let filter = self.filter.clone();
+        let engine = filter.current();
+        if self.gate_claims.version != Some(engine.version) {
+            self.gate_claims.restart(engine.version);
+        }
+        let mut state = std::mem::take(&mut self.gate_claims);
+        let sealer = self.sealer.clone();
+        let quarantine_secs = self.cfg.quarantine_secs;
+        let held = self.held.clone();
+        let adult = self.adult;
+        let reenrich = self.reenrich.clone();
+        #[cfg(test)]
+        let marked = self.marked;
+        let (store, state, result) = tokio::task::spawn_blocking(move || {
+            let pending = std::cell::RefCell::new(None);
+            let mark = |_st: &Store, hs: &[[u8; 20]]| {
+                *pending.borrow_mut() = Some(held.pend(hs));
+                #[cfg(test)]
+                if let Some(f) = marked {
+                    f(_st, &held, &filter, hs);
+                }
+            };
+            let ctx = unverified::Ctx {
+                sealer: sealer.as_deref(),
+                quarantine_secs,
+                adult,
+                reenrich: Some(&reenrich),
+                ..Default::default()
+            };
+            let result = gate_claims_step(&mut store, &filter, &engine, &mut state, ctx, &mark);
+            // Committed, rejected or failed: the store says which hold.
+            hold_committed(&store, pending.into_inner(), false);
+            if result.is_err() {
+                // Counted for status where it can be: the gate stays.
+                let _ = store.note_gate_claims_failed();
+            }
+            (store, state, result)
+        })
+        .await
+        .expect("gate claims task");
+        self.store = Some(store);
+        self.gate_claims = state;
+        match result {
+            Ok(removed) => {
+                self.stats
+                    .unverified
+                    .refiled
+                    .fetch_add(removed as u64, Ordering::Relaxed);
+            }
+            Err(e) => {
+                // The same step again after a backoff: what isn't judged
+                // isn't served. No claim text in it.
+                self.gate_claims.backoff.failed(unix_now());
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
                 lodestar_log::log_event!(
                     crate::log_events::ENRICHMENT_FAILED,
@@ -3405,6 +3529,120 @@ impl Writer {
         }
         true
     }
+}
+
+/// [`Writer::judge_gate_claims`]'s work: one page of claims judged by
+/// `engine`, the live one, and the place recorded. Returns how many claims
+/// it removed. Blocking.
+fn gate_claims_step(
+    store: &mut Store,
+    filter: &Handle,
+    engine: &Engine,
+    state: &mut GateClaims,
+    ctx: unverified::Ctx<'_>,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+) -> Result<usize, lodestar_store::Error> {
+    let Some(place) = store.core_gate_claims()? else {
+        state.done = true;
+        state.backoff.succeeded();
+        return Ok(0);
+    };
+    if state.after == (0, 0) {
+        // Every claim up to the store's place is judged.
+        state.after = (place, lodestar_store::MAX_SOURCES - 1);
+        state.whole = place == 0;
+    }
+    let ctx = unverified::Ctx {
+        page: if state.single > 0 {
+            Some(1)
+        } else {
+            state.page
+        },
+        ..ctx
+    };
+    let step = match unverified::refile_step(
+        store,
+        filter,
+        engine.version,
+        unverified::Phase::Claims,
+        0,
+        state.after,
+        ctx,
+        unix_now(),
+        mark,
+    ) {
+        Ok(step) => step,
+        // Something in the page won't read: it's judged one claim at a
+        // time, and what can't be is passed ([`pass_unreadable`]).
+        Err(e) if crate::core_rejudge::row_level(&e) => {
+            if state.single == 0 {
+                state.single = state.page.unwrap_or(unverified::REFILE_PAGE);
+                return Ok(0);
+            }
+            return pass_unreadable(store, state, ctx.reenrich, e);
+        }
+        Err(e) => return Err(e),
+    };
+    if step.rejected {
+        // The rules changed: from the store's place, under the new ones.
+        state.restart(filter.current().version);
+        return Ok(0);
+    }
+    // The last torrent reached may have more claims.
+    let through = if step.end {
+        lodestar_store::GATE_DONE
+    } else {
+        step.after_claims.0 - 1
+    };
+    if !store.set_core_gate_claims(through, engine.core_epoch)? {
+        // The store's core moved on and this engine hasn't read it: judged
+        // again by one that has, once it's loaded.
+        state.restart(engine.version);
+        state.backoff.failed(unix_now());
+        return Ok(step.removed);
+    }
+    state.after = step.after_claims;
+    state.single = state.single.saturating_sub(1);
+    state.backoff.succeeded();
+    if step.end {
+        state.done = true;
+        state.judged = state.whole.then_some(engine.version);
+    }
+    Ok(step.removed)
+}
+
+/// The next claim failed by itself with `e`, about its own or its
+/// torrent's row: finds which one won't read, and takes off the torrent
+/// only what that keeps from being judged. When both read now, or the
+/// claim is gone, nothing is taken, and `e` is tried again after a wait.
+/// Returns how many claims it removed, at least.
+fn pass_unreadable(
+    store: &mut Store,
+    state: &mut GateClaims,
+    reenrich: Option<&AtomicBool>,
+    e: lodestar_store::Error,
+) -> Result<usize, lodestar_store::Error> {
+    let source = SourceId::new(state.after.1).unwrap_or(SourceId::new(0).expect("0"));
+    let Some((id, claim, reads)) = store.next_claim((state.after.0, source))? else {
+        return Err(e);
+    };
+    if !reads {
+        store.drop_unreadable_claims(id, Some(claim))?;
+    } else {
+        let row = store
+            .torrent_swarm_hashes(id)
+            .and_then(|_| store.torrent_any(id));
+        match row {
+            Err(row) if crate::core_rejudge::row_level(&row) => {
+                store.drop_unreadable_claims(id, None)?;
+            }
+            Err(other) => return Err(other),
+            Ok(_) => return Err(e),
+        }
+    }
+    unverified::rearm(true, reenrich);
+    state.single = 0;
+    Ok(1)
 }
 
 /// The authoritative filter check (§19.4, §20.4): a verdict from the
@@ -4969,6 +5207,7 @@ mod tests {
             retained: None,
             ingest_backoff: Default::default(),
             stopping: false,
+            gate_claims: GateClaims::default(),
             sweep: unverified::Sweep {
                 done: true,
                 ..Default::default()
@@ -5592,6 +5831,524 @@ mod tests {
         assert_eq!(held(&engine(), &made), adult);
         assert_eq!(held(&yours, &made), adult);
         assert_eq!(held(&made, &yours), adult);
+    }
+
+    /// What's served while the core re-judge and the claims on stored
+    /// torrents are judged under the core gate, a step at a time.
+    mod gate {
+        use super::*;
+        use lodestar_store::CORE_EPOCH_KEY;
+        use lodestar_store::claims::{Claims, Details};
+
+        /// What CS-4a holds.
+        const NEAR: &str = "Rolea Lexa";
+        /// Torrents stored, those with a claim it holds, and those it holds
+        /// by their own name.
+        const N: usize = 12;
+        const BAD_CLAIM: [usize; 3] = [0, 5, 11];
+        const BAD_NAME: [usize; 2] = [3, 9];
+
+        struct Gate {
+            w: Writer,
+            ids: Vec<i64>,
+            bad: Vec<i64>,
+            db: std::path::PathBuf,
+            _dir: tempfile::TempDir,
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Order {
+            Claims,
+            Rows,
+            Turns,
+        }
+
+        /// What happens part-way.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Midway {
+            Nothing,
+            /// The node restarts.
+            Restart,
+            /// The core is made stricter once more: only then is anything
+            /// here held.
+            Stricter,
+            /// A rule of yours is added, and read a few steps later.
+            Rule,
+            /// The claims can't be read for a while.
+            Unreadable,
+            /// Another torrent is stored.
+            Stored,
+            /// The gate's place for the claims is gone, or isn't a number.
+            Lost(Option<&'static str>),
+        }
+
+        fn load(w: &Writer) {
+            let rules = crate::StoreFilter::read(w.store.as_ref().unwrap()).unwrap();
+            crate::load_filter(&w.filter, &rules);
+        }
+
+        fn writer_over(store: Store) -> Writer {
+            let coordinator = Arc::new(Coordinator::new(1, 600, Arc::default()));
+            let mut w = writer(store, coordinator, Arc::new(GateStats::new(0)));
+            w.gate_claims.page = Some(3);
+            load(&w);
+            w
+        }
+
+        fn add(store: &mut Store, i: usize) -> i64 {
+            let name = if BAD_NAME.contains(&i) {
+                NEAR
+            } else {
+                "Garden Tour"
+            };
+            let raw = info_named(&format!("{name} {i}"));
+            store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &Info::parse(&raw).unwrap(),
+                    raw_info: Some(&raw),
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: 0,
+                    source: SourceId::new(0).unwrap(),
+                }])
+                .unwrap()[0]
+                .id()
+        }
+
+        /// A library judged with CS-4a off, two claims on each torrent, and
+        /// then `rule` switched on.
+        async fn switched_on(rule: &str) -> Gate {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("t.db");
+            let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+            store.register_source("dht", "1", 1).unwrap();
+            let feeds = ["a", "b"].map(|p| store.register_source(p, "1", 1).unwrap());
+            store.set_core_switch("CS-4a", false).unwrap();
+            let ids: Vec<i64> = (0..N).map(|i| add(&mut store, i)).collect();
+            let claimed: Vec<i64> = BAD_CLAIM.iter().map(|i| ids[*i]).collect();
+            for id in &ids {
+                for (n, feed) in feeds.iter().enumerate() {
+                    // The last claim of its torrent is the one held.
+                    let held = n == 1 && claimed.contains(id);
+                    let claims = Claims {
+                        name: Some(if held { NEAR } else { "Garden" }.into()),
+                        // Judged with the torrent's own name.
+                        details: (n == 1).then(|| {
+                            Box::new(Details {
+                                canonical_title: Some("Garden".into()),
+                                ..Details::default()
+                            })
+                        }),
+                        ..Claims::default()
+                    };
+                    assert!(store.put_claims(*id, *feed, &claims, false).unwrap());
+                }
+            }
+            let mut g = Gate {
+                w: writer_over(store),
+                ids,
+                bad: Vec::new(),
+                db,
+                _dir: dir,
+            };
+            g.run_out(Order::Turns).await;
+            assert_eq!(g.served(), g.ids, "all served with the rule off");
+            if rule != "CS-4a" {
+                g.store().set_core_switch(rule, false).unwrap();
+            }
+            g.switch_on(rule);
+            g
+        }
+
+        impl Gate {
+            fn store(&mut self) -> &mut Store {
+                self.w.store.as_mut().unwrap()
+            }
+
+            fn switch_on(&mut self, rule: &str) {
+                self.store().set_core_switch(rule, true).unwrap();
+                assert!(self.served().is_empty(), "at the change");
+                if rule == "CS-4a" {
+                    let bad = BAD_CLAIM.iter().chain(&BAD_NAME);
+                    self.bad = bad.map(|i| self.ids[*i]).collect();
+                }
+            }
+
+            fn served(&mut self) -> Vec<i64> {
+                let ids = self.ids.clone();
+                let store = self.store();
+                ids.into_iter()
+                    .filter(|id| matches!(store.torrent(*id), Ok(Some(_))))
+                    .collect()
+            }
+
+            /// Nothing the core holds, by its name or a claim, is served, and search
+            /// and every other reader stop at the same place.
+            fn check(&mut self, what: &str) {
+                let (served, bad) = (self.served(), self.bad.clone());
+                assert!(!served.iter().any(|id| bad.contains(id)), "{what}");
+                if let Some(gate) = self.store().core_gate_progress().unwrap() {
+                    assert!(served.iter().all(|id| *id <= gate.after), "{what}");
+                }
+            }
+
+            /// One step of the re-judge, one torrent, or of the claims.
+            async fn step(&mut self, claims: bool) {
+                if claims {
+                    self.w.gate_claims.backoff.succeeded();
+                    if !self.w.gate_claims.done {
+                        self.w.judge_gate_claims().await;
+                    }
+                } else {
+                    self.w.core_rejudge.backoff.succeeded();
+                    self.w.core_rejudge.failures = CORE_REJUDGE_SINGLE;
+                    if !self.w.core_rejudge.done {
+                        self.w.rejudge_core().await;
+                    }
+                }
+            }
+
+            fn gated(&mut self) -> bool {
+                self.store().core_gate_progress().unwrap().is_some()
+            }
+
+            /// Steps to the end of both, in `order`.
+            async fn run_out(&mut self, order: Order) {
+                self.w.note_engine();
+                for n in 0..400 {
+                    let over = self.w.core_rejudge.done && self.w.gate_claims.done;
+                    if over && !self.gated() {
+                        return;
+                    }
+                    let claims = match order {
+                        Order::Claims => !self.w.gate_claims.done,
+                        Order::Rows => self.w.core_rejudge.done,
+                        Order::Turns => n % 2 == 0,
+                    };
+                    self.step(claims).await;
+                    self.check(&format!("{order:?} {n}"));
+                }
+                panic!("{order:?}: never over");
+            }
+
+            async fn midway(&mut self, what: Midway) {
+                let place = lodestar_store::CORE_GATE_CLAIMS_KEY;
+                match what {
+                    Midway::Nothing => {}
+                    Midway::Restart => {
+                        let old = self.w.store.take().unwrap();
+                        drop(old);
+                        let store = Store::open(&self.db, StoreConfig::default()).unwrap();
+                        self.w = writer_over(store);
+                    }
+                    Midway::Stricter => {
+                        self.switch_on("CS-4a");
+                        // Judged meanwhile by the engine that hasn't read it.
+                        for claims in [true, false, true, true, true, true, true, true] {
+                            self.step(claims).await;
+                            assert!(self.served().is_empty(), "not by the old engine");
+                        }
+                    }
+                    Midway::Rule => {
+                        let before = self.served();
+                        self.store()
+                            .add_rule("nomatch", Action::Drop.code(), None, None)
+                            .unwrap();
+                        for claims in [true, false, true] {
+                            self.step(claims).await;
+                            self.check("behind the store");
+                        }
+                        let after = self.served();
+                        assert!(before.iter().all(|id| after.contains(id)), "still served");
+                    }
+                    // Nothing to read once they're all judged.
+                    Midway::Unreadable if self.w.gate_claims.done => {}
+                    Midway::Unreadable => {
+                        let before = self.served();
+                        self.store()
+                            .connection()
+                            .execute_batch(
+                                "CREATE TEMP VIEW torrent_claims AS
+                                 SELECT nope(1) AS torrent_id FROM main.torrent_claims",
+                            )
+                            .unwrap();
+                        for _ in 0..3 {
+                            self.w.gate_claims.backoff.succeeded();
+                            self.w.judge_gate_claims().await;
+                            self.step(false).await;
+                            self.check("unreadable");
+                        }
+                        let gate = self.store().core_gate_progress().unwrap().unwrap();
+                        assert_eq!(gate.stalled.map(|s| s.1), Some(3), "status says so");
+                        assert!(self.served().len() <= before.len() + 3);
+                        self.store()
+                            .connection()
+                            .execute_batch("DROP VIEW temp.torrent_claims")
+                            .unwrap();
+                    }
+                    Midway::Stored => {
+                        let id = add(self.store(), N);
+                        assert!(self.store().torrent(id).unwrap().is_none(), "after both");
+                        self.ids.push(id);
+                    }
+                    Midway::Lost(value) => {
+                        let c = self.store().connection();
+                        c.execute("DELETE FROM settings WHERE key = ?1", [place])
+                            .unwrap();
+                        if let Some(v) = value {
+                            c.execute("INSERT INTO settings VALUES (?1, ?2)", [place, v])
+                                .unwrap();
+                        }
+                        assert!(self.served().is_empty(), "nothing on a lost place");
+                        self.w.gate_claims = GateClaims {
+                            page: Some(3),
+                            ..GateClaims::default()
+                        };
+                    }
+                }
+                load(&self.w);
+                self.w.note_engine();
+            }
+        }
+
+        /// The store serves a torrent only once the re-judge and the claims
+        /// have both reached it, whichever goes first and whatever happens
+        /// part-way, and everything is served again once both are over.
+        #[tokio::test]
+        async fn the_gate_follows_both_passes() {
+            for order in [Order::Claims, Order::Rows, Order::Turns] {
+                for what in [
+                    Midway::Nothing,
+                    Midway::Restart,
+                    Midway::Stricter,
+                    Midway::Rule,
+                    Midway::Unreadable,
+                    Midway::Stored,
+                    Midway::Lost(None),
+                    Midway::Lost(Some("gone")),
+                ] {
+                    for steps in [1, 9, 17, 23] {
+                        let rule = if what == Midway::Stricter {
+                            "CS-3a"
+                        } else {
+                            "CS-4a"
+                        };
+                        let mut g = switched_on(rule).await;
+                        load(&g.w);
+                        g.w.note_engine();
+                        for n in 0..steps {
+                            let claims = match order {
+                                Order::Claims => !g.w.gate_claims.done,
+                                Order::Rows => g.w.core_rejudge.done,
+                                Order::Turns => n % 2 == 0,
+                            };
+                            g.step(claims).await;
+                            g.check(&format!("{order:?} {what:?} {n}"));
+                        }
+                        if g.gated() || what == Midway::Stricter {
+                            g.midway(what).await;
+                        }
+                        g.run_out(order).await;
+                        let bad = g.bad.clone();
+                        let good: Vec<i64> =
+                            g.ids.iter().copied().filter(|i| !bad.contains(i)).collect();
+                        assert_eq!(g.served(), good, "{order:?} {what:?} {steps}");
+                        for id in bad {
+                            assert!(g.store().torrent_any(id).unwrap().is_none(), "held");
+                        }
+                        let epoch = g.store().setting_i64(CORE_EPOCH_KEY).unwrap();
+                        assert_eq!(epoch, Some(g.w.filter.current().core_epoch));
+                    }
+                }
+            }
+        }
+
+        fn claims_of(g: &mut Gate, id: i64) -> i64 {
+            g.store()
+                .connection()
+                .query_row(
+                    "SELECT count(*) FROM torrent_claims WHERE torrent_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        }
+
+        /// Damages a row, past the store's own checks.
+        fn damage(g: &mut Gate, sql: &str, id: i64) {
+            let c = g.store().connection();
+            for (pragma, on) in [("ignore_check_constraints", true), ("foreign_keys", false)] {
+                c.pragma_update(None, pragma, on).unwrap();
+            }
+            assert_eq!(c.execute(sql, [id]).unwrap(), 1, "{sql}");
+            c.pragma_update(None, "foreign_keys", true).unwrap();
+        }
+
+        const ODD_ROW: &str = "UPDATE torrents SET name = CAST(x'ff' AS TEXT) WHERE id = ?1";
+
+        /// A claim that won't read, or a torrent whose own row won't,
+        /// doesn't stop the pass: only that claim, or that torrent's, goes
+        /// unjudged, and everything else is judged.
+        #[tokio::test]
+        async fn what_wont_read_is_passed() {
+            // The held claim's torrent, with an unreadable claim before or
+            // after the held one, and a torrent with nothing held.
+            let before = "UPDATE torrent_claims SET source_id = -1
+                          WHERE torrent_id = ?1 AND source_id = 1";
+            let after = "UPDATE torrent_claims SET source_id = 200
+                         WHERE torrent_id = ?1 AND source_id = 1";
+            for (sql, i, left) in [
+                (before, 5, None),
+                (after, 5, None),
+                (before, 4, Some(1)),
+                (after, 4, Some(1)),
+                (ODD_ROW, 4, None),
+            ] {
+                let mut g = switched_on("CS-4a").await;
+                let odd = g.ids[i];
+                damage(&mut g, sql, odd);
+                load(&g.w);
+                g.run_out(Order::Turns).await;
+                let mut want: Vec<i64> = g.ids.clone();
+                want.retain(|id| !g.bad.contains(id) && (*id != odd || left.is_some()));
+                assert_eq!(g.served(), want, "{sql} {i}");
+                assert_eq!(claims_of(&mut g, odd), left.unwrap_or(0), "{sql} {i}");
+                for id in want {
+                    assert_eq!(claims_of(&mut g, id), if id == odd { 1 } else { 2 });
+                }
+            }
+        }
+
+        /// The same for the torrent the claims' place stands at, after a
+        /// restart: no other torrent loses a claim.
+        #[tokio::test]
+        async fn what_wont_read_at_the_place_is_passed() {
+            let mut g = switched_on("CS-4a").await;
+            load(&g.w);
+            g.w.note_engine();
+            while g.store().core_gate_claims().unwrap() < Some(g.ids[4]) {
+                g.step(true).await;
+            }
+            let place = g.store().core_gate_claims().unwrap().unwrap();
+            damage(&mut g, ODD_ROW, place);
+            g.midway(Midway::Restart).await;
+            g.run_out(Order::Claims).await;
+            let mut want = g.ids.clone();
+            want.retain(|id| !g.bad.contains(id) && *id != place);
+            assert_eq!(g.served(), want);
+            for id in want {
+                assert_eq!(claims_of(&mut g, id), 2, "{id}");
+            }
+        }
+
+        /// One claim at a time only as far as the page that failed, also
+        /// when what wouldn't read is gone by then.
+        #[tokio::test]
+        async fn whole_pages_again_after_a_failed_one() {
+            let mut g = switched_on("CS-4a").await;
+            let odd = g.ids[1];
+            damage(&mut g, ODD_ROW, odd);
+            load(&g.w);
+            g.w.note_engine();
+            while g.w.gate_claims.single == 0 {
+                g.step(true).await;
+            }
+            for sql in [
+                "DELETE FROM torrent_claims WHERE torrent_id = ?1",
+                "DELETE FROM torrents WHERE id = ?1",
+            ] {
+                g.store().connection().execute(sql, [odd]).unwrap();
+            }
+            for _ in 0..3 {
+                assert!(g.w.gate_claims.single > 0);
+                g.step(true).await;
+            }
+            assert_eq!(g.w.gate_claims.single, 0);
+            g.run_out(Order::Claims).await;
+        }
+
+        /// The writer's own loop judges both and lifts the gate, past an
+        /// error that clears.
+        #[tokio::test]
+        async fn the_writers_loop_lifts_the_gate() {
+            let mut g = switched_on("CS-4a").await;
+            load(&g.w);
+            g.w.cfg.flush_every = Duration::from_millis(50);
+            let api = Store::open(&g.db, StoreConfig::default()).unwrap();
+            api.connection()
+                .execute_batch("ALTER TABLE torrent_claims RENAME TO claims_away")
+                .unwrap();
+            let (results_tx, results) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 1);
+            let (touches_tx, touches) = mpsc::channel(1);
+            let (queues_tx, queues) = mpsc::channel(1);
+            let (swarm_tx, swarm) = mpsc::channel(1);
+            let (retry, _retry_rx) = mpsc::channel(1);
+            let (finish_tx, finish) = oneshot::channel();
+            let (claims_tx, claims) = mpsc::channel(1);
+            let run = tokio::spawn(g.w.run(WriterIo {
+                results,
+                touches,
+                queues,
+                retry,
+                finish,
+                swarm,
+                claims,
+                cache: mpsc::channel(1).1,
+                stop: lodestar_sources::Shutdown::new().1,
+            }));
+            async fn until(what: &str, mut done: impl FnMut() -> bool) {
+                let deadline = std::time::Instant::now() + Duration::from_secs(60);
+                while !done() {
+                    assert!(std::time::Instant::now() < deadline, "{what}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+            until("the failure is counted", || {
+                api.setting_i64(lodestar_store::CORE_GATE_CLAIMS_FAILED_KEY)
+                    .unwrap()
+                    .is_some()
+            })
+            .await;
+            assert!(api.core_gate_progress().unwrap().is_some());
+            api.connection()
+                .execute_batch("ALTER TABLE claims_away RENAME TO torrent_claims")
+                .unwrap();
+            until("the gate lifts", || {
+                api.core_gate_progress().unwrap().is_none()
+            })
+            .await;
+            for id in &g.ids {
+                assert_eq!(api.torrent(*id).unwrap().is_some(), !g.bad.contains(id));
+            }
+            drop((results_tx, touches_tx, queues_tx, swarm_tx, claims_tx));
+            finish_tx.send(Vec::new()).unwrap();
+            tokio::time::timeout(Duration::from_secs(30), run)
+                .await
+                .expect("shutdown")
+                .unwrap();
+        }
+
+        /// Its progress moves with either pass: once the re-judge is over,
+        /// the claims still move it.
+        #[tokio::test]
+        async fn progress_moves_with_the_claims() {
+            let mut g = switched_on("CS-4a").await;
+            load(&g.w);
+            g.w.note_engine();
+            while !g.w.core_rejudge.done {
+                g.step(false).await;
+            }
+            let mut seen = Vec::new();
+            while let Some(p) = g.store().core_gate_progress().unwrap() {
+                assert_eq!(p.phase, 2);
+                seen.push(p.after);
+                g.step(true).await;
+            }
+            assert_eq!(seen[0], 0);
+            seen.dedup();
+            assert!(seen.len() > N / 2, "{seen:?}");
+            assert!(seen.is_sorted());
+        }
     }
 
     #[test]

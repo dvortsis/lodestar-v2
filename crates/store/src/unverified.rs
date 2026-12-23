@@ -1138,6 +1138,54 @@ impl Store {
         Ok(dropped.is_some())
     }
 
+    /// The first claim after `after`, as [`claims_after`](Store::claims_after)
+    /// goes: its torrent, its source as stored, and whether it reads.
+    pub fn next_claim(&self, after: (i64, SourceId)) -> Result<Option<(i64, i64, bool)>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT torrent_id, source_id, flags, data FROM torrent_claims
+                 WHERE (torrent_id, source_id) > (?1, ?2)
+                 ORDER BY torrent_id, source_id LIMIT 1",
+            )?
+            .query_row(params![after.0, after.1.get()], |r| {
+                let reads = matches!(read_claims(r), Ok(Ok(_)));
+                Ok((r.get(0)?, r.get(1)?, reads))
+            })
+            .optional()?)
+    }
+
+    /// Takes claims that can't be judged off a stored torrent, in one
+    /// transaction: the one stored under `source`, which won't read, or
+    /// with `None` every one, because the torrent's own row won't. That
+    /// torrent is put aside, to be judged by its own details or not served.
+    pub fn drop_unreadable_claims(&mut self, torrent_id: i64, source: Option<i64>) -> Result<()> {
+        let tx = begin_write(&mut self.conn)?;
+        let n = tx
+            .prepare_cached(
+                "DELETE FROM torrent_claims
+                 WHERE torrent_id = ?1 AND (?2 IS NULL OR source_id = ?2)",
+            )?
+            .execute(params![torrent_id, source])?;
+        if n > 0 {
+            // As claims that don't decode: its record and index entry may
+            // have come from them.
+            tx.prepare_cached("UPDATE torrent_parsed SET parser_ver = 0 WHERE torrent_id = ?1")?
+                .execute([torrent_id])?;
+            tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
+                .execute([torrent_id])?;
+            crate::rules::bump_class_gen(&tx)?;
+        }
+        if source.is_none() {
+            crate::list_pending::hide_ids(&tx, &[torrent_id])?;
+        }
+        tx.commit()?;
+        if n > 0 {
+            self.scrub_wal();
+        }
+        Ok(())
+    }
+
     /// A torrent's claims, by source. Claims that don't decode are left
     /// out.
     pub fn torrent_claims(&self, torrent_id: i64) -> Result<Vec<StoredClaims>> {

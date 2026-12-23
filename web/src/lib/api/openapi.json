@@ -15538,7 +15538,7 @@
           "phase": {
             "type": "integer",
             "format": "int32",
-            "description": "1 while it judges the torrents it judges first; 2 while it judges\nevery torrent in id order. The store serves the torrents up to\n`after` in either: a change made while the gate is set starts\nphase 1 again and keeps what's served.",
+            "description": "1 while it judges the torrents it judges first; 2 while it judges\nevery torrent in id order. The store serves the torrents up to\n`after` in either: a change made while the gate is set starts\nphase 1 again and keeps what's served. It stays 2 while only what\nother sources say about them is left to judge.",
             "minimum": 0
           },
           "progress": {
@@ -15555,7 +15555,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Once the re-judge has failed to put aside the stored torrents\nthat wouldn't read in one of its batches three times in a row:\nwhen the first of those failures was (Unix seconds). It tries the\nbatch again, and the store serves no more until it succeeds."
+            "description": "Once the re-judge has failed to put aside the stored torrents\nthat wouldn't read in one of its batches, or to judge what other\nsources say about them, three times in a row: when the first of\nthose failures was (Unix seconds). It tries again, and the store\nserves no more until it succeeds."
           }
         }
       },
@@ -19766,7 +19766,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`index_lag` (the index more than 30 s behind), `cohort_stalled`\n(hashes in progress, the crawler running, and nothing stored for\n2 full hours), `yield_below_baseline`, or `filter_rows_unreadable`\n(stored filter rows that no longer read; filtering fails closed\nfor them until they're fixed in Filters & Safety), or\n`filter_stand_ins_rejudged` (for a week after such rows read\nagain: `value` torrents their stand-ins held were released, and\n`counts` has the rest), `data_filesystem` (the data folder is on\nUnraid's user share, another FUSE filesystem or a network share;\n`filesystem` says which), `ephemeral_ports` (Windows has too\nfew ports left for outgoing connections; `value` ports are left\nand `ports` has the fix), or `filter_core_gate` (a change made the\ncore hold more, and the store serves only the torrents the core\nre-judge has judged: `core_gate` says where the re-judge stands,\nand it has no `value`). `data_filesystem` and\n`ephemeral_ports` are checked at most hourly.\nA client shows a kind it doesn't know generically."
+            "description": "`index_lag` (the index more than 30 s behind), `cohort_stalled`\n(hashes in progress, the crawler running, and nothing stored for\n2 full hours), `yield_below_baseline`, or `filter_rows_unreadable`\n(stored filter rows that no longer read; filtering fails closed\nfor them until they're fixed in Filters & Safety), or\n`filter_stand_ins_rejudged` (for a week after such rows read\nagain: `value` torrents their stand-ins held were released, and\n`counts` has the rest), `data_filesystem` (the data folder is on\nUnraid's user share, another FUSE filesystem or a network share;\n`filesystem` says which), `ephemeral_ports` (Windows has too\nfew ports left for outgoing connections; `value` ports are left\nand `ports` has the fix), or `filter_core_gate` (a change made the\ncore hold more, and the store serves only the torrents judged again\nsince, with what other sources say about them: `core_gate` says\nwhere that stands, and it has no `value`). `data_filesystem` and\n`ephemeral_ports` are checked at most hourly.\nA client shows a kind it doesn't know generically."
           },
           "ports": {
             "oneOf": [
