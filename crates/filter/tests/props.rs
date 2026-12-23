@@ -1779,6 +1779,7 @@ fn at_commit_as(
     let at = lodestar_filter::packs::sp4::AtCommit {
         flood: Some(lodestar_filter::flood::Level::Demote),
         clone_of,
+        also_clone_of: None,
     };
     e.judge_at_commit(item, facts, 0, at, adult)
 }
@@ -1799,6 +1800,7 @@ fn at_commit_reusing(
     let at = lodestar_filter::packs::sp4::AtCommit {
         flood: Some(lodestar_filter::flood::Level::Demote),
         clone_of,
+        also_clone_of: None,
     };
     e.judge_at_commit_reusing(trail, item, facts, 0, at, adult)
 }
@@ -2830,7 +2832,7 @@ mod reuse {
             prop::option::of(0usize..6),
             prop::collection::vec(
                 (
-                    0usize..8,
+                    0..OVERRIDE_WORDS.len(),
                     any::<bool>(),
                     time(),
                     time(),
@@ -2877,7 +2879,15 @@ mod reuse {
     }
 
     const OVERRIDE_WORDS: &[&str] = &[
-        "sample", "web", "holiday", "beacon", "lexa", "free", "x265", "amber",
+        "sample",
+        "web",
+        "holiday",
+        "beacon",
+        "lexa",
+        "free",
+        "x265",
+        "amber",
+        "documentary",
     ];
     const PACK_RULES: &[PackRule] = &[
         PackRule::Sp2,
@@ -3086,6 +3096,8 @@ mod reuse {
             (p, c, d) in (95i64..106, 95i64..106, prop::sample::select(vec![0i64, 95, 100])),
             flood in prop::option::of(prop::sample::select(vec![Level::Flag, Level::Demote])),
             clone_of in prop::option::of((prop::sample::select(vec![PackRule::Sp2, PackRule::Sp3]), prop::sample::select(vec![Action::Demote, Action::Hide]))),
+            also_clone_of in prop::option::of((prop::sample::select(vec![PackRule::Sp2, PackRule::Sp3]), prop::sample::select(vec![Action::Demote, Action::Hide]))),
+            partial in any::<bool>(),
             changed in prop::option::of(0usize..10),
         ) {
             // Prepare and commit share the engine, as the worker and the
@@ -3105,7 +3117,7 @@ mod reuse {
                 class: &class,
                 size: files.iter().map(|f| f.size).sum(),
                 piece_len: 1 << 20,
-                flags: 0,
+                flags: if partial { lodestar_store::flags::FILES_PARTIAL } else { 0 },
                 discovered_at,
                 now,
             };
@@ -3132,7 +3144,8 @@ mod reuse {
             }
             let e = h.current();
             let cf = facts_at(c, d);
-            let at = AtCommit { flood, clone_of: clone_of.map(|(rule, action)| Original { rule, action }) };
+            let original = |o: Option<(PackRule, Action)>| o.map(|(rule, action)| Original { rule, action });
+            let at = AtCommit { flood, clone_of: original(clone_of), also_clone_of: original(also_clone_of) };
             let full = e.judge_at_commit_unshared(&item, &cf, c, at, adult_now);
             prop_assert_eq!(&e.judge_at_commit(&item, &cf, c, at, adult_now), &full, "shared");
             prop_assert_eq!(
@@ -3252,6 +3265,7 @@ mod reuse {
         let at = AtCommit {
             flood: Some(Level::Demote),
             clone_of: None,
+            also_clone_of: None,
         };
         for adult in [false, true] {
             let (_, trail) = prepare(&e, &item, &facts, 0, adult);
@@ -3328,6 +3342,7 @@ mod reuse {
         let at = AtCommit {
             flood: Some(Level::Flag),
             clone_of: None,
+            also_clone_of: None,
         };
         let (_, trail) = prepare(&e, &item_a, &facts(&ca), 0, false);
         assert!(trail.holds_for(&e, &item_a, &facts(&ca), 0));
@@ -3362,6 +3377,80 @@ mod reuse {
         assert!(!trail.holds_for(&e, &item_a, &bigger, 0));
         let adult = ca.as_adult();
         assert!(!trail.holds_for(&e, &item_a, &facts(&adult), 0));
+    }
+
+    /// On a partial list, an entry that waits holds the torrent (its word
+    /// isn't context), and the commit's judgment says the same from the
+    /// first one's trail as in full; so it does once the list is whole and
+    /// the entry's scope doesn't match, when the word is context again.
+    #[test]
+    fn a_waiting_entry_holds_in_the_reused_judgment_too() {
+        let mut e = build(&Setup {
+            pending: false,
+            packs_off: vec![],
+            rules: vec![],
+            stand_in: None,
+            overrides: vec![],
+            allow: None,
+            exceptions: vec![],
+            class: vec![],
+            pack_overrides: vec![],
+            listed: None,
+            heavier_before: false,
+        });
+        e.overrides = vec![Override {
+            id: 1,
+            what: Match::Keyword("documentary".into()),
+            strength: Strength::Neutralize,
+            scope: Some(lodestar_search::parse("ext:nfo").unwrap()),
+            expires_at: None,
+            shadow_until: None,
+        }]
+        .into();
+        let e = Handle::new(e).current();
+        let name = "rolea lexa documentary";
+        let files = vec![FileInfo::new(vec!["a.mkv".into()], 1_234_567_891)];
+        let class = lodestar_classify::classify(name, &files);
+        assert_ne!(class.content_type, lodestar_classify::ContentType::Adult);
+        let hashes = [[3u8; 20]];
+        let item = Item {
+            hashes: &hashes,
+            name,
+            files: &files,
+            content_type: class.content_type,
+        };
+        let partial = lodestar_store::flags::FILES_PARTIAL;
+        for (flags, held) in [(partial, true), (0, false)] {
+            let facts = Facts {
+                class: &class,
+                size: 1,
+                piece_len: 1,
+                flags,
+                discovered_at: 0,
+                now: 0,
+            };
+            for adult in [false, true] {
+                for flood in [None, Some(Level::Flag)] {
+                    let at = AtCommit {
+                        flood,
+                        clone_of: None,
+                        also_clone_of: None,
+                    };
+                    let (first, trail) = prepare(&e, &item, &facts, 0, adult);
+                    let full = e.judge_at_commit_unshared(&item, &facts, 0, at, adult);
+                    let again = e.judge_at_commit_reusing(&trail, &item, &facts, 0, at, adult);
+                    assert_eq!(again, full, "{flags:#x} {adult} {flood:?}");
+                    let core = |v: &Verdict| {
+                        v.decision
+                            .as_ref()
+                            .is_some_and(|d| matches!(d.rule, RuleRef::Core(_)))
+                    };
+                    // Read as Adult too, no context applies: always held.
+                    assert_eq!(core(&full), held || adult, "{flags:#x} {adult}");
+                    assert_eq!(core(&first), held || adult, "{flags:#x} {adult}");
+                }
+            }
+        }
     }
 
     /// A Neutralize entry whose scope reads tags applies in one reading and
@@ -3416,6 +3505,7 @@ mod reuse {
         let at = AtCommit {
             flood: Some(Level::Flag),
             clone_of: None,
+            also_clone_of: None,
         };
         let full = e.judge_at_commit_unshared(&item, &facts, 0, at, true);
         assert_eq!(
@@ -3497,6 +3587,7 @@ mod reuse {
                         rule: PackRule::Sp2,
                         action: Action::Hide,
                     }),
+                    also_clone_of: None,
                 };
                 let mut n = counts.get();
                 n[0] += 1;

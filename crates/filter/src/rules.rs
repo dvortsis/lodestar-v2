@@ -5,9 +5,8 @@
 
 use lodestar_search::Node;
 
-use crate::core::{Action, Item};
+use crate::core::{Action, Item, Neutral};
 use crate::engine::RuleRef;
-use crate::hash::TermSet;
 use crate::matcher::{Doc, Reading};
 use crate::normalize::{self, Token};
 use crate::payload::payload_sig;
@@ -469,19 +468,10 @@ pub(crate) fn exception_matches(e: &Exception, item: &Item, doc: &Doc, reading: 
     match &e.what {
         Match::Payload(_) if e.names_core_payload() => false,
         Match::Payload(sig) => {
-            complete_list(doc)
-                && payload_sig(item.files).is_some_and(|p| p.specific && p.sig == *sig)
+            doc.whole_list() && payload_sig(item.files).is_some_and(|p| p.specific && p.sig == *sig)
         }
         what => matches(what, item, doc, reading),
     }
-}
-
-/// Whether the torrent's file list is complete: not a partial import
-/// ([`lodestar_store::flags::FILES_PARTIAL`]). One judged without facts
-/// is a fetched info dict, whose list is always whole.
-fn complete_list(doc: &Doc) -> bool {
-    doc.facts
-        .is_none_or(|f| f.flags & lodestar_store::flags::FILES_PARTIAL == 0)
 }
 
 /// [`matches`] for an entry whose keyword tokens are worked out.
@@ -512,7 +502,7 @@ fn matches_prepared(
         // Only an exception matches by payload ([`exception_matches`]).
         Match::Payload(_) => false,
         Match::Keyword(_) => keyword_in(keyword, keyword_split, doc, reading),
-        Match::Query(q) => doc.matches_within(q, &[]),
+        Match::Query(q) => doc.releases(q),
     }
 }
 
@@ -533,13 +523,14 @@ fn keyword_in(words: &[Token], split: Option<&[Token]>, doc: &Doc, reading: Read
     }
 }
 
-/// The neutral sets of the active Neutralize entries.
-pub(crate) fn neutral_sets(entries: &[&Prepared]) -> (TermSet, Vec<String>) {
-    let mut set = TermSet::default();
+/// What the active Neutralize entries take away: from the core, and as
+/// words from the layers below it.
+pub(crate) fn neutral_sets(entries: &[&Prepared]) -> (Neutral, Vec<String>) {
+    let mut set = Neutral::default();
     let mut words = Vec::new();
     for e in entries {
         if let Some((h, w)) = &e.neutral {
-            set.insert(*h);
+            set.words.insert(*h);
             // A word of no letters or digits has no key to compare.
             if !w.is_empty() {
                 words.push(w.clone());
@@ -547,6 +538,22 @@ pub(crate) fn neutral_sets(entries: &[&Prepared]) -> (TermSet, Vec<String>) {
         }
     }
     (set, words)
+}
+
+/// What the core's worst case ([`crate::Engine`]) leaves out: the words of
+/// the `applied` entries that don't wait, and of the `waiting` ones as
+/// context alone.
+pub(crate) fn worst_neutral(applied: &[&Prepared], waiting: &[&Prepared]) -> Neutral {
+    let settled: Vec<&Prepared> = applied
+        .iter()
+        .copied()
+        .filter(|p| !waiting.iter().any(|w| std::ptr::eq(*w, *p)))
+        .collect();
+    let (mut set, _) = neutral_sets(&settled);
+    for (h, _) in waiting.iter().filter_map(|e| e.neutral.as_ref()) {
+        set.no_context.insert(*h);
+    }
+    set
 }
 
 #[cfg(test)]

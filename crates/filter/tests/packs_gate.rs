@@ -687,6 +687,7 @@ fn engine_decides(e: &Engine, t: &Held) -> Vec<(&'static str, Option<(RuleRef, A
             rule: PackRule::Sp2,
             action: Action::Hide,
         }),
+        also_clone_of: None,
     };
     let mut out = vec![(
         "at commit",
