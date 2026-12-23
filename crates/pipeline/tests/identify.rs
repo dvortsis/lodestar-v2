@@ -662,6 +662,43 @@ proptest! {
     }
 }
 
+/// A torrent paired with a held hash is held.
+#[test]
+fn a_held_hashs_partner_is_held() {
+    let (mut s, dht, src) = store();
+    let engine = stand_in().current();
+    let flags = Flags::default();
+    let ctx = identify::GateCtx {
+        manifest: &MANIFEST,
+        source: src,
+        kinds: &MediaKind::ALL,
+        adult: AdultSources::default(),
+        switches: &flags,
+    };
+    let (id, key) = put(&mut s, &movie(0, "Plain"), dht, 0, false);
+    let other = [0x5a; 20];
+    s.connection()
+        .execute(
+            "INSERT INTO swarm_pair_keys (k, sealed)
+             VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
+            [&key.0[..], &other[..]],
+        )
+        .unwrap();
+    assert!(
+        identify::check(&mut s, &engine, ctx, id, T)
+            .unwrap()
+            .is_ok()
+    );
+    s.connection()
+        .execute(
+            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'CS-2a', 0)",
+            [&other[..]],
+        )
+        .unwrap();
+    let got = identify::check(&mut s, &engine, ctx, id, T).unwrap();
+    assert_eq!(got.err(), Some(Ineligible::Held));
+}
+
 /// The gate's reasons, one condition at a time, from the store: private,
 /// held, Adult, consent not given.
 #[test]

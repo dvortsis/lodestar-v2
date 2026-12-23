@@ -1438,7 +1438,7 @@ impl Store {
                 .query_row([r.id], |row| row.get(0))
                 .optional()?;
             let Some(job) = job else { continue };
-            filter::write(&tx, std::slice::from_ref(&r.filtered))?;
+            crate::write_holds(&tx, std::slice::from_ref(&r.filtered), &[])?;
             // The hold's trigger deleted it when the hashes are its own;
             // this makes sure whatever the caller passed.
             tx.prepare_cached("DELETE FROM import_candidates WHERE id = ?1")?
@@ -1878,18 +1878,17 @@ fn held_over_stored(
         // A hash rule matched the candidate's own hash: a hold on it, so
         // on what's stored under it, never under the claimed one.
         let own = [hashes[0].0];
-        filter::write(tx, &own_hits(&own, decision.hits))?;
-        deleted.extend(crate::delete_stored_under(tx, &own)?);
+        deleted.extend(crate::write_holds(tx, &own_hits(&own, decision.hits), &[])?);
     } else if by_hash {
-        filter::write(tx, decision.hits)?;
+        deleted.extend(crate::write_holds(tx, decision.hits, &[])?);
         deleted.extend(crate::delete_stored_under(tx, &raw)?);
     } else if !all_verified_whole(tx, id, own_hashes.then_some(&raw[..]))? {
         if own_hashes {
-            filter::write(tx, decision.hits)?;
+            deleted.extend(crate::write_holds(tx, decision.hits, &[])?);
             deleted.extend(crate::delete_stored_under(tx, &raw)?);
         } else {
             let own = [hashes[0].0];
-            filter::write(tx, &own_hits(&own, decision.hits))?;
+            deleted.extend(crate::write_holds(tx, &own_hits(&own, decision.hits), &[])?);
             deleted.extend(crate::delete_stored_ids(tx, &[id])?);
         }
     } else {
@@ -1934,7 +1933,7 @@ fn commit_torrent(
         merge(tx, id, batch, t.privacy)?;
         return Ok(RecordOutcome::Merged(id));
     }
-    filter::write(tx, t.decision.hits)?;
+    deleted.extend(crate::write_holds(tx, t.decision.hits, &[])?);
     if let Some(held) = t.decision.held() {
         return Ok(held_outcome(held));
     }
@@ -2020,7 +2019,11 @@ fn commit_candidate(
     }
     if let Some(held) = cand.decision.held() {
         let own = [cand.hash.0];
-        filter::write(tx, &own_hits(&own, cand.decision.hits))?;
+        deleted.extend(crate::write_holds(
+            tx,
+            &own_hits(&own, cand.decision.hits),
+            &[],
+        )?);
         return Ok(held_outcome(held));
     }
     // Never an empty name or a zero size: those are missing.

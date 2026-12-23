@@ -849,3 +849,238 @@ fn pair_lookup_cost() {
         }
     }
 }
+
+/// A write that records a hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Batch,
+    Claims,
+    RefileItem,
+    RefileClaims,
+    Enrichments,
+    Rejudged,
+    RefileCandidate,
+    ImportTorrent,
+    ImportCandidate,
+    /// A candidate that claims a second hash, over a row stored under that.
+    ImportClaimed,
+}
+
+impl Holds {
+    const ALL: [Holds; 10] = [
+        Holds::Batch,
+        Holds::Claims,
+        Holds::RefileItem,
+        Holds::RefileClaims,
+        Holds::Enrichments,
+        Holds::Rejudged,
+        Holds::RefileCandidate,
+        Holds::ImportTorrent,
+        Holds::ImportCandidate,
+        Holds::ImportClaimed,
+    ];
+
+    /// Holds `h`. Returns the torrents it says it deleted, when it does.
+    fn hold(self, s: &mut Store, h: [u8; 20], held: crate::Held) -> Option<Vec<i64>> {
+        use crate::unverified::{RefiledClaims, RefiledUnverified};
+        let hashes = [h];
+        let f = crate::Filtered {
+            hashes: &hashes,
+            rule: "U-1",
+            action: 2,
+            held: Some(held),
+            sealed: None,
+            evidence: &[],
+            at: 1,
+            expires_at: 99,
+            adult_hold: false,
+        };
+        // Those that judge a stored torrent again have one under `h`.
+        let own = |s: &Store| stored(s, h, None);
+        let src = SourceId::new(0).unwrap();
+        let generation = s.class_gen().unwrap();
+        match self {
+            Holds::Batch => Some(
+                s.write(&WriteBatch {
+                    filtered: &[f],
+                    ..WriteBatch::default()
+                })
+                .unwrap()
+                .deleted,
+            ),
+            Holds::Claims => Some(s.hold_claims(&[f]).unwrap()),
+            Holds::RefileItem => {
+                let id = keyed_by(s, h);
+                let r = RefiledUnverified {
+                    id,
+                    filtered: Some(f),
+                };
+                let done = s.refile_unverified(&[r], || true).unwrap().unwrap();
+                Some(done.torrents_deleted)
+            }
+            Holds::RefileClaims => {
+                let id = own(s);
+                let claims = crate::claims::Claims {
+                    name: Some("x".into()),
+                    ..Default::default()
+                };
+                assert!(s.put_claims(id, src, &claims, false).unwrap());
+                let r = RefiledClaims {
+                    torrent_id: id,
+                    source: src,
+                    filtered: Some(f),
+                };
+                let done = s.refile_claims(&[r], || true).unwrap().unwrap();
+                Some(done.torrents_deleted)
+            }
+            Holds::Enrichments | Holds::Rejudged => {
+                let id = own(s);
+                let r = crate::Refiled {
+                    id,
+                    filtered: f,
+                    flags: 0,
+                };
+                if self == Holds::Enrichments {
+                    s.set_enrichments_at(generation, &[], &[r]).unwrap();
+                } else {
+                    s.set_rejudged_at(generation, 0, &[r], &[id]).unwrap();
+                }
+                assert!(!is_stored(s, id));
+                None
+            }
+            Holds::RefileCandidate => {
+                keyed_by(s, h);
+                s.conn
+                    .execute("UPDATE import_jobs SET candidates = 1", [])
+                    .unwrap();
+                let id = s.waiting_candidates(0, 10).unwrap()[0].id;
+                let r = crate::import::RefiledCandidate { id, filtered: f };
+                s.refile_import_candidates(&[r], 1, || true).unwrap();
+                None
+            }
+            Holds::ImportTorrent | Holds::ImportCandidate | Holds::ImportClaimed => {
+                self.import(s, h, f);
+                None
+            }
+        }
+    }
+
+    /// Commits an import record the filter holds with `f`.
+    fn import(self, s: &mut Store, h: [u8; 20], f: crate::Filtered<'_>) {
+        use crate::import::{
+            Completeness, Decision, ImportBatch, ImportCandidate, ImportRecord, ImportTorrent,
+            NewImportJob, Phase, Privacy, Verification,
+        };
+        let source = s.register_source("magnetico", "1", T).unwrap();
+        let job = s
+            .create_import_job(&NewImportJob {
+                adapter: "magnetico",
+                adapter_ver: 1,
+                dataset: b"ds",
+                schema_sig: b"sig",
+                options: b"",
+                credential: None,
+                at: T,
+            })
+            .unwrap();
+        s.set_import_phase(job.id, job.revision, Phase::Reading, T)
+            .unwrap();
+        let hits = [f];
+        let decision = Decision {
+            hits: &hits,
+            marks: 0,
+            matched: None,
+        };
+        let (raw, _) = plain("imported");
+        let mut info = lodestar_metainfo::Info::parse(&raw).unwrap();
+        info.v1 = Some(lodestar_metainfo::InfoHash(h));
+        let torrent = s.preparer().prepare(&info, None).unwrap();
+        // The other hash it claims, and the partial row stored under it.
+        let claimed = [0x61u8; 32];
+        let over = (self == Holds::ImportClaimed).then(|| {
+            let mut v1 = [0u8; 20];
+            v1.copy_from_slice(&claimed[..20]);
+            let id = stored(s, v1, None);
+            s.conn
+                .execute(
+                    "UPDATE torrents SET flags = ?2 WHERE id = ?1",
+                    [id, flags::FILES_PARTIAL],
+                )
+                .unwrap();
+            id
+        });
+        let record = if self == Holds::ImportTorrent {
+            ImportRecord::Torrent(ImportTorrent {
+                torrent: &torrent,
+                completeness: Completeness::Partial,
+                verification: Verification::Unknown,
+                privacy: Privacy::Unknown,
+                repair: 0,
+                source_at: None,
+                files_dropped: 0,
+                decision,
+            })
+        } else {
+            ImportRecord::Candidate(ImportCandidate {
+                hash: lodestar_metainfo::InfoHash(h),
+                hash_v2: over.map(|_| lodestar_metainfo::InfoHashV2(claimed)),
+                name: Some(b"imported"),
+                size: Some(9),
+                privacy: Privacy::Unknown,
+                source_at: None,
+                decision,
+            })
+        };
+        s.commit_import_batch(&ImportBatch {
+            job: job.id,
+            seq: 1,
+            position: b"1",
+            source,
+            source_bytes: 1,
+            at: T,
+            class_gen: None,
+            lists_epoch: None,
+            records: &[record],
+        })
+        .unwrap();
+        assert!(over.is_none_or(|id| !is_stored(s, id)));
+    }
+}
+
+/// Every write that records a hold deletes, with it, what's stored under
+/// the held hash's partner, whichever of the two it is: the row is gone,
+/// logged for the indexer and among the ids returned.
+///
+/// `Store::tombstone_from_worker` is the exception: a remote worker's
+/// report never removes a row, which this node judges itself.
+#[test]
+fn a_hold_leaves_nothing_stored_under_it() {
+    let mut left = Vec::new();
+    for write in Holds::ALL {
+        for held in [crate::Held::Tombstone, crate::Held::Quarantine] {
+            for side in 0..2 {
+                let mut s = store();
+                unstored_tables(&s);
+                let (x, y) = ([0x41u8; 20], [0x42u8; 20]);
+                pairs::record(&s.conn, &[x, y]).unwrap();
+                let (h, other) = if side == 0 { (x, y) } else { (y, x) };
+                let ids = [stored(&s, [0xee; 20], Some(other)), stored(&s, other, None)];
+                let free = stored(&s, [0xef; 20], None);
+                let deleted = write.hold(&mut s, h, held);
+                let what = format!("{write:?} {held:?} {side}");
+                assert!(held_under(&s, h), "{what}");
+                assert!(is_stored(&s, free), "{what}");
+                let logged = reindexed(&s);
+                let done = |id: &i64| {
+                    !is_stored(&s, *id)
+                        && logged.contains(id)
+                        && deleted.as_ref().is_none_or(|d| d.contains(id))
+                };
+                if !ids.iter().all(done) {
+                    left.push(what);
+                }
+            }
+        }
+    }
+    assert!(left.is_empty(), "{left:#?}");
+}
