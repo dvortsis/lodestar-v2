@@ -83,7 +83,7 @@ use crate::worker::WorkerLeases;
 
 pub use control::Control;
 pub use coordinator::LeaseStats;
-pub use dht::{DhtSource, strategy};
+pub use dht::{DhtSource, register as register_dht, strategy};
 pub use have::Have;
 pub use have::{Bloom, FillGate, HaveObserver, new_key};
 pub use rollups::{Rollups, metric};

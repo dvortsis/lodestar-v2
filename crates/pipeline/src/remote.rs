@@ -716,8 +716,14 @@ impl RemoteIntake {
             bump(&self.stats.undecodable);
             return false;
         };
+        // What a remote worker found counts under the coordinator's source
+        // for it, as its claims do.
+        let source = self.authority.remote_source();
         let mut admit = lock(&self.admit);
-        for c in batch.counters {
+        for mut c in batch.counters {
+            if let (Some(s), metric::REDISCOVERED | metric::DROPPED) = (source, c.metric) {
+                c.dim = u32::from(s.get());
+            }
             let Some(c) = admit.admit(worker, c, offset_ms, now) else {
                 bump(&self.stats.counters_refused);
                 continue;

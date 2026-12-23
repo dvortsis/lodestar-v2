@@ -491,6 +491,7 @@ placement:
   - X-flake-purge-queued
   - X-flake-spool-replay
   - X-flake-dht-restored-sample
+  - X-flake-web-waits
   - X-healthz-store-writes
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill

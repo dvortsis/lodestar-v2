@@ -107,8 +107,8 @@ const INTO_POOL: usize = 4096;
 const RELEASE_MAX: usize = 16_384;
 /// Room left in a `Results` payload for the batch's own header.
 const BATCH_SLACK: usize = 4 << 10;
-/// The source a worker's own finds are counted under (the DHT's). The
-/// coordinator merges the real source bits from its own record.
+/// The source id a worker's finds, and so its claims, carry. Source ids are the coordinator's
+/// own, so it counts every remote claim under its DHT source.
 const DHT_SOURCE: u8 = 1;
 /// One "maybe stored" sighting in this many is still claimed, chosen by a
 /// random draw per sighting (not by the key), so a false positive of the
