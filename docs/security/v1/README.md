@@ -36,9 +36,10 @@ A finding that belongs to another surface is still recorded, in the report of th
    - failures close safely: a filter that can't load hides, it doesn't show; a signature that can't be checked means no install;
    - every `unsafe` block has a stated invariant that holds.
 6. **Fuzzing** (M8-SEC-1, and any other surface with a fuzz target): run the targets for the time the slice gives, and record each target's run time, executions and result. A crash is a finding.
-   - **Where:** the review's long runs happen inside the review session's own container, never in a GitHub Actions job. CI's `fuzz` job and any scheduled long-run workflow are public: libFuzzer prints the crashing input in the log and the job uploads it as an artifact.
-   - **A crash input never goes into** `fuzz/seeds/`, a corpus, a commit or a CI artifact while its finding is held. It travels with the finding's detail (§5) and lands with the exact-input test after the release.
-   - **A crash first seen in public CI counts as already disclosed.** It is still rated, gets an id and a fix slice, and is fixed first; nothing about it is held, because it can't be.
+   - **Where:** the review's long runs happen inside the review session's own container, never in a GitHub Actions job. The release candidate's campaign (M8-CI) does run in GitHub Actions.
+   - **Findings from CI's fuzz jobs come encrypted** (X-fuzz-finds-private; `fuzz/README.md`). The public log gives the target, the kind of failure and the time. The runner opens the rest, and such a finding is held like any other.
+   - **A crash input never goes into** `fuzz/seeds/`, a corpus, a commit or a readable CI artifact while its finding is held. It travels with the finding's detail (§5) and lands with the exact-input test after the release.
+   - **A crash whose input or output did become public counts as disclosed.** It is still rated, gets an id and a fix slice, and is fixed first; nothing about it is held, because it can't be.
 7. **Re-run the checks.** If the review relies on a test passing, it runs that test itself at the pinned head.
 
 ## 3. Severity
