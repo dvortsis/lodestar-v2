@@ -630,10 +630,8 @@ impl CompanionHttp {
     async fn listening(&self, port: u16) -> Option<Listening> {
         let seen = Arc::clone(&self.seen);
         let run = self.bindings.as_ref().and_then(|b| b.process(port));
-        tokio::task::spawn_blocking(move || seen(port))
+        loopback::look(move || seen(port))
             .await
-            .ok()
-            .flatten()
             .map(|s| s.with_run(run))
     }
 
