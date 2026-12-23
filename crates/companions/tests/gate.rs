@@ -395,7 +395,7 @@ struct Memory(
     Mutex<HashMap<String, SealedSecret>>,
     Mutex<HashMap<String, String>>,
     /// How many of the next plain writes fail.
-    AtomicUsize,
+    Mutex<usize>,
     /// How many plain writes there were.
     AtomicUsize,
 );
@@ -418,8 +418,9 @@ impl Rows for Memory {
     }
     fn note(&self, key: &str, value: Option<&str>) -> Result<(), RowError> {
         self.3.fetch_add(1, Ordering::SeqCst);
-        let fails = |n: usize| n.checked_sub(1);
-        if (self.2.try_update(Ordering::SeqCst, Ordering::SeqCst, fails)).is_ok() {
+        let mut failing = self.2.lock().unwrap();
+        if let Some(left) = failing.checked_sub(1) {
+            *failing = left;
             return Err(RowError);
         }
         let mut notes = self.1.lock().unwrap();
@@ -2121,20 +2122,20 @@ async fn a_failed_write_stops_it_only_at_the_deadline() {
 
     // Its row is gone, so it has to be written again.
     let starts = w.run.starts.load(Ordering::SeqCst);
-    w.rows.2.store(2, Ordering::SeqCst);
+    *w.rows.2.lock().unwrap() = 2;
     w.rows.1.lock().unwrap().remove(&login_key(&id));
     let whose = || w.rows.noted(&login_key(&id)).unwrap();
     wait_for("the write", || whose().is_some()).await;
-    assert_eq!(w.rows.2.load(Ordering::SeqCst), 0);
+    assert_eq!(*w.rows.2.lock().unwrap(), 0);
     wait_for("its settings", || m.not_configured(&id).is_none()).await;
     assert!(m.supervised(&id), "it still runs");
     assert_eq!(w.run.starts.load(Ordering::SeqCst), starts);
 
     m.set_live_deadline(Duration::from_secs(5));
-    w.rows.2.store(usize::MAX, Ordering::SeqCst);
+    *w.rows.2.lock().unwrap() = usize::MAX;
     w.rows.1.lock().unwrap().remove(&login_key(&id));
     wait_for("it to stop", || !m.supervised(&id)).await;
-    let tried = usize::MAX - w.rows.2.load(Ordering::SeqCst);
+    let tried = usize::MAX - *w.rows.2.lock().unwrap();
     assert!(tried >= 2, "stopped after {tried} tries");
     assert_eq!(m.not_configured(&id), Some("store"));
 }
