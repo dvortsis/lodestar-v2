@@ -89,9 +89,19 @@
 		setRevealed(null);
 		try {
 			await store.regenerate(id, field);
-			note = m.settings_companions_regen_done();
+			// Prowlarr takes a new web password as it runs; any other change restarts the companion.
+			note =
+				id === 'prowlarr' && field === 'webui_password'
+					? m.settings_companions_regen_done_login()
+					: m.settings_companions_regen_done();
 		} catch (x) {
-			error = failureWords(x);
+			const code = (x as { code?: string }).code;
+			error =
+				code === 'login_yours'
+					? m.settings_companions_code_login_yours()
+					: code === 'login_not_set'
+						? m.settings_companions_code_login_not_set()
+						: failureWords(x);
 		}
 	}
 	async function paste(e: Event) {

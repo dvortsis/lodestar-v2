@@ -16,6 +16,9 @@
 //!   route is and confirmed with the admin password, as a source's route
 //!   change is. Saved, then the companion is restarted on it; the answer
 //!   says whether that restart began (`restarting`), never more.
+//! - `PUT /companions/{id}/login`: whom its web login is asked of. Asking
+//!   fewer people needs the admin password again. `POST …/login/lodestar`:
+//!   Lodestar's own login in place of yours.
 //! - `POST /companions/{id}/template`: CMP-7's compose service or Unraid
 //!   template, from checked inputs. Nothing is stored.
 //! - `POST /companions/{id}/credentials/{field}/reveal`: one stored
@@ -46,9 +49,9 @@ use utoipa::OpenApi;
 
 use crate::dto::companions::{
     Companion, CompanionAccepted, CompanionEgressChanged, CompanionEgressRequest,
-    CompanionInstallRequest, CompanionList, CompanionLogs, CompanionRestartRequest,
-    CompanionTemplate, InstallOffer, RemovalPlan, RemoveRequest, RevealRequest, RevealedCredential,
-    SandboxLevel, TemplateRequest,
+    CompanionInstallRequest, CompanionList, CompanionLoginChanged, CompanionLoginRequest,
+    CompanionLogs, CompanionRestartRequest, CompanionTemplate, InstallOffer, LoginAsk, RemovalPlan,
+    RemoveRequest, RevealRequest, RevealedCredential, SandboxLevel, TemplateRequest,
 };
 use crate::dto::error::ErrorEnvelope;
 use crate::dto::ops::EgressSetting;
@@ -70,6 +73,8 @@ use crate::{ApiState, auth};
         remove_companion,
         restart_companion,
         set_companion_egress,
+        set_companion_login,
+        use_lodestar_login,
         companion_logs,
         companion_template,
         reveal_credential,
@@ -158,6 +163,26 @@ pub trait CompanionsApi: Send + Sync + std::fmt::Debug {
         let _ = (id, egress);
         Box::pin(async { Err(CompanionsError::Refused("not_wired")) })
     }
+    /// Saves whom its web login is asked of, and sets it at once in one
+    /// that runs. For [`LoginAsk::NotLocal`] only called after the
+    /// fresh-password check has passed. Refused, with nothing saved, for
+    /// one without a login Lodestar looks after (`takes_no_login`), one it
+    /// didn't install (`not_installed`) and one another operation holds
+    /// (`busy`).
+    fn set_login(
+        &self,
+        id: String,
+        ask: LoginAsk,
+    ) -> BoxFuture<'_, Result<CompanionLoginChanged, CompanionsError>> {
+        let _ = (id, ask);
+        Box::pin(async { Err(CompanionsError::Refused("not_wired")) })
+    }
+    /// Puts Lodestar's own web login in place of one you made in the
+    /// companion.
+    fn use_lodestar_login(&self, id: String) -> BoxFuture<'_, Result<(), CompanionsError>> {
+        let _ = id;
+        Box::pin(async { Err(CompanionsError::Refused("not_wired")) })
+    }
 }
 
 /// Why a companions route refused. Every variant is a stable code; none
@@ -208,6 +233,12 @@ fn refusal_message(code: &str) -> &'static str {
         "busy" => "Another change to this companion is under way. Try again when it's done.",
         "already_current" => "That version is already installed.",
         "not_installed" => "Lodestar didn't install it.",
+        "login_yours" => {
+            "You made this login in the companion itself, so change its password there."
+        }
+        "login_not_set" => {
+            "The companion didn't confirm the new password. Make sure it's running, then make a new one again."
+        }
         "credential_present" => "A key or password you added is stored for it. Remove that first.",
         "unsandboxed_unconfirmed" => {
             "This program would run without a sandbox, so it could read Lodestar's data. Confirm that you accept this, then try again."
@@ -235,6 +266,7 @@ fn refusal_message(code: &str) -> &'static str {
         "cant_follow_route" => {
             "This companion can't follow that route, so it would never start on it. Choose another route."
         }
+        "takes_no_login" => "Lodestar looks after no web login for this companion.",
         "takes_no_route" => {
             "This companion takes no route of its own: its traffic is the network for the others."
         }
@@ -297,6 +329,8 @@ pub fn routes() -> Router<ApiState> {
             )
             .route("/companions/{id}/restart", post(restart_companion))
             .route("/companions/{id}/egress", put(set_companion_egress))
+            .route("/companions/{id}/login", put(set_companion_login))
+            .route("/companions/{id}/login/lodestar", post(use_lodestar_login))
             .route("/companions/{id}/logs", get(companion_logs))
             .route("/companions/{id}/template", post(companion_template))
             .route(
@@ -624,6 +658,81 @@ pub(crate) async fn set_companion_egress(
     Ok(Json(api.set_egress(id, egress).await?))
 }
 
+/// Sets whom its web login is asked of, at once and without a restart in
+/// one that runs. Asking fewer people (`not_local`) needs the admin
+/// `password` (`428 confirm_required`); going back to `always` doesn't.
+/// `200` once saved: `applied` says whether the companion does so now; when
+/// it doesn't, it does from its next start.
+#[utoipa::path(
+    operation_id = "setCompanionLogin",
+    put,
+    path = "/companions/{id}/login",
+    tag = "companions",
+    params(("id" = String, Path, description = "The catalogue id.")),
+    request_body = CompanionLoginRequest,
+    responses(
+        (status = 200, body = CompanionLoginChanged),
+        (status = 401, description = "`bad_password`.", body = ErrorEnvelope),
+        (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
+        (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
+        (status = 409, description = "`takes_no_login`, `not_installed`, `busy`, `not_wired`. Nothing was saved.", body = ErrorEnvelope),
+        (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
+        (status = 422, description = "`bad_body`.", body = ErrorEnvelope),
+        (status = 428, description = "`confirm_required`: no password.", body = ErrorEnvelope),
+        (status = 429, description = "`rate_limited`: too many password attempts.", body = ErrorEnvelope),
+        (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),
+    )
+)]
+pub(crate) async fn set_companion_login(
+    State(s): State<ApiState>,
+    ClientIp(ip): ClientIp,
+    handle: Handle,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    extract::Json(body): extract::Json<CompanionLoginRequest>,
+) -> ApiResult<Json<CompanionLoginChanged>> {
+    same_origin_json(&headers)?;
+    let api = api(handle)?;
+    let CompanionLoginRequest { ask, password } = body;
+    // Whatever is set now: only `always` can't let anyone in.
+    match ask {
+        LoginAsk::Always => {}
+        LoginAsk::NotLocal => auth::confirm_fresh_password(&s.auth, ip, password).await?,
+    }
+    check_id(&id)?;
+    Ok(Json(api.set_login(id, ask).await?))
+}
+
+/// Puts Lodestar's own web login, with a new random password, in place of
+/// one you made in the companion, whose password you've lost, say. That
+/// one stops working. The password is the credential `webui_password`,
+/// shown by its reveal.
+#[utoipa::path(
+    operation_id = "useLodestarLogin",
+    post,
+    path = "/companions/{id}/login/lodestar",
+    tag = "companions",
+    params(("id" = String, Path, description = "The catalogue id.")),
+    responses(
+        (status = 202, body = CompanionAccepted),
+        (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
+        (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
+        (status = 409, description = "`takes_no_login`, `not_installed`, `busy`, `login_not_set` (the companion didn't confirm it), `sandbox_level_dropped`, `not_wired`.", body = ErrorEnvelope),
+        (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
+        (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),
+    )
+)]
+pub(crate) async fn use_lodestar_login(
+    handle: Handle,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, Json<CompanionAccepted>)> {
+    same_origin_json(&headers)?;
+    check_id(&id)?;
+    api(handle)?.use_lodestar_login(id.clone()).await?;
+    Ok((StatusCode::ACCEPTED, Json(CompanionAccepted { id })))
+}
+
 /// Its recent output, with its credentials redacted.
 #[utoipa::path(
     operation_id = "getCompanionLogs",
@@ -756,7 +865,7 @@ pub(crate) async fn reveal_credential(
         (status = 202, body = CompanionAccepted),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`, `no_credential`.", body = ErrorEnvelope),
-        (status = 409, description = "`not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first).", body = ErrorEnvelope),
+        (status = 409, description = "`not_installed`, `not_wired`, `busy`, `login_yours` (the web login is one you made in the companion: change it there), `login_not_set` (the companion didn't confirm the new password), `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first).", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),
     )

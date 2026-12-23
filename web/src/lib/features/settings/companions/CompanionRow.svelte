@@ -20,7 +20,7 @@
 
 	let { store, c }: { store: CompanionsStore; c: Companion } = $props();
 
-	let panel = $state<'logs' | 'credentials' | 'template' | 'route' | null>(null);
+	let panel = $state<'logs' | 'credentials' | 'template' | 'route' | 'login' | null>(null);
 	/** The route kind chosen in the editor and not saved yet (live SOCKS5 warnings). */
 	let draft = $state<'' | 'direct' | 'socks5'>('');
 	let offer = $state<InstallOffer | null>(null);
@@ -61,7 +61,7 @@
 				: null
 	);
 	// Route.svelte has already cleared the row's last refusal when this try began.
-	async function routeSaved(text: string) {
+	async function panelSaved(text: string) {
 		panel = null;
 		note = text;
 		// The Save button that opened the password dialog is gone: focus goes to the row's name.
@@ -205,6 +205,11 @@
 			})}
 		</p>
 	{/if}
+	{#if c.login || c.failure}
+		{#await import('./Login.svelte') then { default: Login }}
+			<Login {c} />
+		{/await}
+	{/if}
 
 	{#if held && c.sandbox}
 		<!-- Held below its confirmed sandbox level: loads only for such a row. -->
@@ -264,6 +269,11 @@
 				{m.settings_companions_route_change()}
 			</Button>
 		{/if}
+		{#if installed && c.login}
+			<Button dense aria-expanded={panel === 'login'} onclick={() => toggle('login')}>
+				{m.settings_companions_ask_button()}
+			</Button>
+		{/if}
 		{#if hasCredentials}
 			<Button dense aria-expanded={panel === 'credentials'} onclick={() => toggle('credentials')}>
 				{m.settings_companions_credentials()}
@@ -284,7 +294,12 @@
 			/>{/await}{/if}
 	{#if panel === 'route' && routeOffered}
 		{#await import('./Route.svelte') then { default: Route }}
-			<Route {store} {c} bind:draft ondone={routeSaved} onrefused={routeRefused} />
+			<Route {store} {c} bind:draft ondone={panelSaved} onrefused={routeRefused} />
+		{/await}
+	{/if}
+	{#if panel === 'login' && installed && c.login}
+		{#await import('./LoginAsk.svelte') then { default: LoginAsk }}
+			<LoginAsk {store} {c} ondone={panelSaved} />
 		{/await}
 	{/if}
 	{#if panel === 'credentials'}

@@ -133,7 +133,7 @@ const CONSENT_KEY: &str = "sources.consent.";
 /// Where a source's sealed credentials live in `settings`: this, the
 /// plugin's manifest id, `/`, then the credential's name. The value is the
 /// sealed blob; the key file that opens it is outside the database.
-const SECRET_KEY: &str = "sources.secret.";
+pub(crate) const SECRET_KEY: &str = "sources.secret.";
 
 /// A source's own settings beyond its state and priority (§18.4), each
 /// kept in `settings` under its prefix, then the plugin's manifest id.
@@ -160,7 +160,7 @@ impl SourceSetting {
         SourceSetting::Config,
     ];
 
-    fn key(self, plugin: &str) -> String {
+    pub(crate) fn key(self, plugin: &str) -> String {
         let prefix = match self {
             SourceSetting::Egress => "sources.egress.",
             SourceSetting::Schedule => "sources.schedule.",
