@@ -13,7 +13,9 @@ use lodestar_store::import::{
     NewImportJob, Phase, Privacy, Verification,
 };
 use lodestar_store::unverified::{Network, NewUnverified, Promoted};
-use lodestar_store::workers::{MAX_WORKER_PURGE_STEP, RemoteRow, WorkerTorrents};
+use lodestar_store::workers::{
+    MAX_WORKER_PURGE_STEP, RemoteRow, Settled, StoredFacts, WorkerTorrents,
+};
 use lodestar_store::{
     Error, Filtered, Inserted, NewTorrent, Prepared, PreparedTorrent, Refiled, SourceId, Store,
     StoreConfig, Touch, WriteBatch, flags,
@@ -72,6 +74,14 @@ fn prepared(store: &Store, name: &str) -> Prepared {
         .preparer()
         .prepare(&Info::parse(&info_bytes(name, 0)).unwrap(), None)
         .unwrap()
+}
+
+/// What a commit of [`prepared`]'s torrent stores.
+fn facts(store: &Store, name: &str) -> StoredFacts {
+    StoredFacts::of(
+        &prepared(store, name),
+        &Info::parse(&info_bytes(name, 0)).unwrap(),
+    )
 }
 
 fn pt(p: &Prepared, source: SourceId) -> PreparedTorrent<'_> {
@@ -785,19 +795,33 @@ fn a_reverified_row_alone_loses_the_remote_bit() {
     // Another worker, the built-in one, a local row, an unknown key or a
     // private row:
     // nothing written.
-    for (key, w) in [(ka, 8), (ka, 0), (kl, 7), ([9; 20], 7), (kp, 7)] {
-        assert_ne!(
-            store.clear_remote_unverified(&key, w).unwrap(),
-            RemoteRow::Pending(id_a)
+    let own = facts(&store, "worker-a");
+    for (key, w, row) in [
+        (ka, 8, RemoteRow::OtherWorker),
+        (ka, 0, RemoteRow::OtherWorker),
+        (kl, 7, RemoteRow::Verified),
+        ([9; 20], 7, RemoteRow::NotStored),
+        (kp, 7, RemoteRow::Private),
+    ] {
+        assert_eq!(
+            store.settle_remote(&key, w, &own).unwrap(),
+            Settled::Left(row)
         );
     }
+    // Nor for a row that isn't what the dict says: it's handed back.
+    let mut other = own.clone();
+    other.size += 1;
+    assert_eq!(
+        store.settle_remote(&ka, 7, &other).unwrap(),
+        Settled::Differs(Box::new(own.clone()))
+    );
     assert_ne!(flags_of(&store, id_a) & flags::REMOTE_UNVERIFIED, 0);
     assert_ne!(flags_of(&store, id_p) & flags::REMOTE_UNVERIFIED, 0);
     assert_eq!(reindexed(&store, id_a), before);
 
     assert_eq!(
-        store.clear_remote_unverified(&ka, 7).unwrap(),
-        RemoteRow::Pending(id_a)
+        store.settle_remote(&ka, 7, &own).unwrap(),
+        Settled::Cleared(id_a)
     );
     assert_eq!(flags_of(&store, id_a) & flags::REMOTE_UNVERIFIED, 0);
     assert_eq!(reindexed(&store, id_a), before + 1);
@@ -812,10 +836,72 @@ fn a_reverified_row_alone_loses_the_remote_bit() {
     );
     // Once only.
     assert_eq!(
-        store.clear_remote_unverified(&ka, 7).unwrap(),
-        RemoteRow::Verified
+        store.settle_remote(&ka, 7, &own).unwrap(),
+        Settled::Left(RemoteRow::Verified)
     );
     assert_eq!(reindexed(&store, id_a), before + 1);
+}
+
+/// What this server or its owner puts on a row is never a difference, and
+/// stays: every flag of its own, and a correction of the category.
+#[test]
+fn a_rows_own_marks_are_never_a_difference() {
+    let mut store = mem();
+    let src = dht(&mut store);
+    let a = prepared(&store, "marked");
+    let id = commit_remote(&mut store, &a, src, 7);
+    let marks = flags::SET_HERE & !(flags::PRIVATE_SOURCE | flags::FILES_PARTIAL);
+    store
+        .connection()
+        .execute(
+            "UPDATE torrents SET flags = flags | ?2, content_type = 3, junk_score = 9
+             WHERE id = ?1",
+            [id, marks],
+        )
+        .unwrap();
+    let own = facts(&store, "marked");
+    assert_eq!(
+        store.settle_remote(&a.info_hash.0, 7, &own).unwrap(),
+        Settled::Cleared(id)
+    );
+    let left = count(&store, "SELECT flags FROM torrents");
+    assert_eq!(left, a.flags | (marks & !flags::REMOTE_UNVERIFIED));
+}
+
+/// A row that a source's purge emptied isn't a worker's to check.
+#[test]
+fn an_emptied_row_isnt_checked() {
+    let mut store = mem();
+    let src = dht(&mut store);
+    let a = prepared(&store, "emptied");
+    let id = commit_remote(&mut store, &a, src, 7);
+    store
+        .connection()
+        .execute(
+            "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1",
+            [id, flags::FILES_PARTIAL],
+        )
+        .unwrap();
+    let own = facts(&store, "emptied");
+    assert_eq!(
+        store.settle_remote(&a.info_hash.0, 7, &own).unwrap(),
+        Settled::Left(RemoteRow::OtherWorker)
+    );
+}
+
+/// Every flag is sorted: said by the dict, or set by this server.
+#[test]
+fn every_flag_is_sorted_for_the_check() {
+    let source = include_str!("../src/lib.rs");
+    let start = source.find("pub mod flags {").expect("the flags");
+    let body = &source[start..start + source[start..].find("\n}").expect("its end")];
+    let all = (body.lines())
+        .filter_map(|l| l.trim().strip_suffix(';')?.split_once(": i64 = 1 << "))
+        .map(|(_, bit)| 1i64 << bit.parse::<u32>().expect("a bit"))
+        .fold(0, |a, b| a | b);
+    assert!(all.count_ones() >= 17, "{all:b}");
+    assert_eq!(flags::FROM_DICT | flags::SET_HERE, all);
+    assert_eq!(flags::FROM_DICT & flags::SET_HERE, 0);
 }
 
 /// Ruling 4 (c): the rows a pre-V17 build's workers wrote, with

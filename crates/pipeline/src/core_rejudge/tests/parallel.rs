@@ -828,7 +828,7 @@ const WRITES: &[(&str, &str, Reaches)] = &[
     ),
     ("store/unverified.rs", "refile_claims", Reaches::Logs),
     ("store/unverified.rs", "purge_source", Reaches::Logs),
-    ("store/workers.rs", "clear_remote_unverified", Reaches::Logs),
+    ("store/workers.rs", "clear_remote", Reaches::Logs),
     ("store/workers.rs", "delete_ids", Reaches::Logs),
 ];
 

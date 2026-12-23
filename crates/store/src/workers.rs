@@ -307,7 +307,7 @@ impl Store {
 }
 
 /// Where a remote worker's stored row stands for re-verification (WK-13b,
-/// [`Store::remote_unverified`], [`Store::clear_remote_unverified`]).
+/// [`Store::remote_unverified`], [`Store::settle_remote`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteRow {
     /// Stored under that hash, still `REMOTE_UNVERIFIED`, and that worker's
@@ -319,7 +319,7 @@ pub enum RemoteRow {
     /// node's own fetch wrote it).
     Verified,
     /// Stored and `REMOTE_UNVERIFIED`, but another worker's record (or none
-    /// that's recorded) wrote it last.
+    /// that's recorded) wrote it last, or a source's purge emptied it since.
     OtherWorker,
     /// That worker's unverified row, but `PRIVATE` or `PRIVATE_SOURCE`
     /// too: never looked up on a public network (§18.7), so never
@@ -343,6 +343,10 @@ fn remote_row(conn: &Connection, key: &[u8; 20], worker: u32) -> Result<RemoteRo
         Some((id, fl, Some(w))) if worker != 0 && w == i64::from(worker) => {
             if fl & (crate::flags::PRIVATE | crate::flags::PRIVATE_SOURCE) != 0 {
                 RemoteRow::Private
+            } else if fl & crate::flags::FILES_PARTIAL != 0 {
+                // A source's purge took the text out of this row since: no
+                // worker's record leaves a partial one.
+                RemoteRow::OtherWorker
             } else {
                 RemoteRow::Pending(id)
             }
@@ -358,34 +362,220 @@ impl Store {
         remote_row(&self.conn, key, worker)
     }
 
-    /// Clears `REMOTE_UNVERIFIED` on the torrent stored under `key`, when
-    /// it is still [`RemoteRow::Pending`] for `worker`, and logs it for
-    /// reindexing, in one write transaction. The only path that clears the
-    /// bit (WK-13b): the coordinator fetched the info dict itself, and
-    /// everything `worker`'s record said of it matched. Returns what it
-    /// found; `Pending(id)` means row `id` was cleared, and anything else
-    /// that nothing was written. One row only: other torrents of the
-    /// worker's keep the bit until each is checked.
+    /// Compares the row stored under `key` with `own`, what this server read
+    /// of the info dict it fetched itself, and clears `REMOTE_UNVERIFIED`
+    /// when they're the same ([`Settled`]). The only path that clears the
+    /// bit (WK-13b). One row only: other torrents of the worker's keep the
+    /// bit until each is checked.
+    ///
+    /// The file list is read and compared before the write lock is taken.
+    /// Under it, the row must still be [`RemoteRow::Pending`] for `worker`
+    /// and byte for byte what was compared; if it changed meanwhile, it's
+    /// compared again. The clear logs it for reindexing in the same
+    /// transaction.
     ///
     /// A hybrid's pair isn't recorded (`swarm_pairs` takes this node's own
     /// fetches only), so it stays as a remote row's does.
-    pub fn clear_remote_unverified(&mut self, key: &[u8; 20], worker: u32) -> Result<RemoteRow> {
-        let tx = begin_write(&mut self.conn)?;
-        let found = remote_row(&tx, key, worker)?;
-        if let RemoteRow::Pending(id) = found {
-            let n = tx
-                .prepare_cached(
-                    "UPDATE torrents SET flags = flags & ~?2 WHERE id = ?1 AND flags & ?2 != 0",
-                )?
-                .execute(params![id, REMOTE])?;
-            if n != 1 {
-                return Err(Error::Corrupt("remote row changed in its transaction"));
+    pub fn settle_remote(
+        &mut self,
+        key: &[u8; 20],
+        worker: u32,
+        own: &StoredFacts,
+    ) -> Result<Settled> {
+        loop {
+            // Whose it is and what it holds, read as one.
+            let tx = self.conn.transaction()?;
+            let id = match remote_row(&tx, key, worker)? {
+                RemoteRow::Pending(id) => id,
+                other => return Ok(Settled::Left(other)),
+            };
+            // Without its file list, which no commit leaves.
+            let Some(row) = RemoteColumns::read(&tx, id)? else {
+                return Ok(Settled::Left(RemoteRow::NotStored));
+            };
+            drop(tx);
+            let facts = row.facts(&mut self.codec)?;
+            if facts != *own {
+                return Ok(Settled::Differs(Box::new(facts)));
             }
-            tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
-                .execute([id])?;
-            tx.commit()?;
+            if self.clear_remote(key, worker, id, &row)? {
+                return Ok(Settled::Cleared(id));
+            }
         }
-        Ok(found)
+    }
+
+    /// Clears the bit on row `id` and logs it for reindexing, if it's still
+    /// `worker`'s unverified one under `key` and holds `row`. Returns
+    /// whether it did.
+    fn clear_remote(
+        &mut self,
+        key: &[u8; 20],
+        worker: u32,
+        id: i64,
+        row: &RemoteColumns,
+    ) -> Result<bool> {
+        let tx = begin_write(&mut self.conn)?;
+        if remote_row(&tx, key, worker)? != RemoteRow::Pending(id)
+            || RemoteColumns::read(&tx, id)?.as_ref() != Some(row)
+        {
+            return Ok(false);
+        }
+        tx.prepare_cached("UPDATE torrents SET flags = flags & ~?2 WHERE id = ?1")?
+            .execute(params![id, REMOTE])?;
+        tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
+            .execute([id])?;
+        tx.commit()?;
+        Ok(true)
+    }
+}
+
+/// What [`Store::settle_remote`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settled {
+    /// The row is what the dict says: the bit is cleared on this row.
+    Cleared(i64),
+    /// It isn't: what the row says. Nothing was written.
+    Differs(Box<StoredFacts>),
+    /// No row of that worker's to settle (never [`RemoteRow::Pending`]).
+    /// Nothing was written.
+    Left(RemoteRow),
+}
+
+/// Everything a torrent's row says of its info dict, as a commit stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredFacts {
+    pub hashes: StoredHashes,
+    pub name: String,
+    /// The name's bytes and encoding id, when it isn't plain UTF-8.
+    pub name_raw: Option<(Vec<u8>, u8)>,
+    pub legacy_enc: Option<u8>,
+    pub size: u64,
+    pub piece_len: u64,
+    pub piece_count: u64,
+    pub file_count: u64,
+    pub info_size: u64,
+    /// [`flags::FROM_DICT`](crate::flags::FROM_DICT) alone.
+    pub flags: i64,
+    pub files: crate::FileTree,
+}
+
+impl StoredFacts {
+    /// What a commit of `p`, prepared from `info`, would store.
+    pub fn of(p: &crate::Prepared, info: &lodestar_metainfo::Info) -> StoredFacts {
+        StoredFacts {
+            hashes: StoredHashes {
+                primary: p.info_hash.0,
+                v2: p.info_hash_v2.map(|h| h.0),
+            },
+            name: p.name.clone(),
+            name_raw: crate::stored_name_raw(p).map(|(raw, enc)| (raw.to_vec(), enc)),
+            legacy_enc: crate::stored_legacy(p),
+            size: p.size,
+            piece_len: p.piece_len,
+            piece_count: p.piece_count,
+            file_count: p.file_count,
+            info_size: p.info_size,
+            flags: p.flags & crate::flags::FROM_DICT,
+            files: crate::FileTree {
+                encoding: info.path_encoding,
+                files: crate::stored_files(info).into_owned(),
+            },
+        }
+    }
+}
+
+/// What [`StoredFacts`] is read from, as it's stored: whether a row
+/// changed is then told without reading its file list twice.
+#[derive(Debug, PartialEq)]
+struct RemoteColumns {
+    primary: Vec<u8>,
+    v2: Option<Vec<u8>>,
+    name: String,
+    name_raw: Option<Vec<u8>>,
+    name_enc: Option<u8>,
+    legacy_enc: Option<u8>,
+    size: i64,
+    piece_len: i64,
+    piece_count: i64,
+    file_count: i64,
+    info_size: i64,
+    flags: i64,
+    /// Codec, dictionary and blob.
+    files: (i64, Option<i64>, Vec<u8>),
+}
+
+impl RemoteColumns {
+    /// `None` when row `id` is gone. [`Error::FileListRefused`] for a file
+    /// list past the cap, before it's read.
+    fn read(conn: &Connection, id: i64) -> Result<Option<RemoteColumns>> {
+        let fits: Option<bool> = conn
+            .prepare_cached(
+                "SELECT typeof(data) = 'blob' AND length(data) <= ?2 FROM torrent_files
+                 WHERE torrent_id = ?1",
+            )?
+            .query_row(params![id, crate::compress::MAX_STORED as i64], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        match fits {
+            None => return Ok(None),
+            Some(false) => return Err(Error::FileListRefused),
+            Some(true) => {}
+        }
+        Ok(conn
+            .prepare_cached(
+                "SELECT t.info_hash, t.info_hash_v2, t.name, t.name_raw, t.name_enc,
+                        t.legacy_enc, t.size, t.piece_len, t.piece_count, t.file_count,
+                        t.info_size, t.flags & ?2, f.codec, f.dict_id, f.data
+                 FROM torrents t JOIN torrent_files f ON f.torrent_id = t.id
+                 WHERE t.id = ?1",
+            )?
+            .query_row(params![id, crate::flags::FROM_DICT], |r| {
+                Ok(RemoteColumns {
+                    primary: r.get(0)?,
+                    v2: r.get(1)?,
+                    name: r.get(2)?,
+                    name_raw: r.get(3)?,
+                    name_enc: r.get(4)?,
+                    legacy_enc: r.get(5)?,
+                    size: r.get(6)?,
+                    piece_len: r.get(7)?,
+                    piece_count: r.get(8)?,
+                    file_count: r.get(9)?,
+                    info_size: r.get(10)?,
+                    flags: r.get(11)?,
+                    files: (r.get(12)?, r.get(13)?, r.get(14)?),
+                })
+            })
+            .optional()?)
+    }
+
+    fn facts(&self, codec: &mut crate::compress::BlobCodec) -> Result<StoredFacts> {
+        let count = |n: i64| u64::try_from(n).map_err(|_| Error::Corrupt("negative count"));
+        let (c, dict, data) = &self.files;
+        Ok(StoredFacts {
+            hashes: StoredHashes {
+                primary: <[u8; 20]>::try_from(&self.primary[..])
+                    .map_err(|_| Error::Corrupt("hash length"))?,
+                v2: (self.v2.as_deref())
+                    .map(|v| <[u8; 32]>::try_from(v).map_err(|_| Error::Corrupt("v2 hash length")))
+                    .transpose()?,
+            },
+            name: self.name.clone(),
+            name_raw: match (&self.name_raw, self.name_enc) {
+                (Some(raw), Some(enc)) => Some((raw.clone(), enc)),
+                (None, None) => None,
+                _ => return Err(Error::Corrupt("name_raw without name_enc")),
+            },
+            legacy_enc: self.legacy_enc,
+            size: count(self.size)?,
+            piece_len: count(self.piece_len)?,
+            piece_count: count(self.piece_count)?,
+            file_count: count(self.file_count)?,
+            info_size: count(self.info_size)?,
+            flags: self.flags,
+            files: crate::local_files(codec, *c, *dict, data)?,
+        })
     }
 }
 
@@ -537,6 +727,44 @@ mod tests {
             [],
         );
         assert!(orphan.is_err(), "the foreign key refuses a missing torrent");
+    }
+
+    /// The bit is cleared only on the row as it was read: one that changed
+    /// since, in anything a check reads, keeps it.
+    #[test]
+    fn a_row_changed_since_it_was_read_keeps_the_bit() {
+        for (sql, clears) in [
+            ("UPDATE torrents SET last_seen_at = 9 WHERE id = 1", true),
+            ("UPDATE torrents SET name = 'm' WHERE id = 1", false),
+            ("UPDATE torrents SET size = 2 WHERE id = 1", false),
+            ("UPDATE torrent_files SET data = x'01'", false),
+            ("UPDATE torrent_worker SET worker = 8", false),
+            ("DELETE FROM torrents WHERE id = 1", false),
+        ] {
+            let mut s = store();
+            torrent(&s, 1);
+            record(&s.conn, Some(1), 7).unwrap();
+            s.conn
+                .execute("UPDATE torrents SET flags = ?1", [REMOTE])
+                .unwrap();
+            s.conn
+                .execute("INSERT INTO torrent_files VALUES (1, 0, NULL, x'00')", [])
+                .unwrap();
+            let row = RemoteColumns::read(&s.conn, 1).unwrap().unwrap();
+            let key = <[u8; 20]>::try_from(&row.primary[..]).unwrap();
+            s.conn.execute(sql, []).unwrap();
+            assert_eq!(s.clear_remote(&key, 7, 1, &row).unwrap(), clears, "{sql}");
+            let marked: i64 = s
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM torrents WHERE flags & ?1 != 0",
+                    [REMOTE],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let there = !sql.starts_with("DELETE");
+            assert_eq!(marked, i64::from(there && !clears), "{sql}");
+        }
     }
 
     #[test]

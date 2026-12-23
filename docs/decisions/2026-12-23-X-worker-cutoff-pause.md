@@ -18,6 +18,7 @@ Kept together in `crates/cluster/src/cutoff.rs`, with the default 5 s heartbeat.
 ## The worker
 - **The next answer resumes it,** on the same session. A pause drops nothing: fetches under way finish, and the queue stays. It lifts no other pause (a full spool, the crawl interface, a drain).
 - **The pool and the DHT also ask before they start anything** (`PoolConfig::gate`, `dht::Config::may_start`), once per round and not per dial. The pool looks again every second while it may not.
+- **The pool lends no connection either while it may not** (`PoolHandle::fetch_outside`): whoever waits is told at once, and it counts as a pause in `PoolHandle::pauses`. A re-check caught by it is put back, never counted against a worker. The coordinator's own pool has no such gate and goes on.
 - **In the DHT, sampling and new lookups stop.** A lookup under way runs on (25 s at most), and so does the routing table's upkeep: only sampling is divided between workers (WK-10e).
 - **A machine back from sleep doesn't dial first.** On Linux the timers' clock stands still in a sleep, so the check also reads `CLOCK_BOOTTIME`. A fetch whose time ran out in the sleep ends the next time it would run, before it can connect again. Windows' own clock counts a sleep already. macOS has no such clock in the crates used here, so there a worker may dial for up to 10 s after a wake.
 
