@@ -701,7 +701,6 @@ placement:
   - X-sandbox-level-log
   - X-restore-search-time
   - X-flake-snapshot-clock
-  - X-flake-pacer-clock
   - X-flake-cli-busy-binary
   - X-bench-open-vocab
   - X-ci-ok-allowlist
