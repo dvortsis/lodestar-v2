@@ -78,10 +78,10 @@ async function noSeriousViolations(page: Page, where: string) {
  * what changes between runs. That helper takes no mask and lives outside this slice, so the
  * options are repeated here; keep the two in step.
  */
-async function snapshot(page: Page, name: string) {
+async function snapshot(page: Page, name: string, fullPage: boolean) {
 	await page.evaluate(() => document.fonts.ready);
 	await expect(page).toHaveScreenshot(`${name}.png`, {
-		fullPage: true,
+		fullPage,
 		animations: 'disabled',
 		caret: 'hide',
 		maxDiffPixelRatio: 0.001,
@@ -100,6 +100,8 @@ const SCREENS: {
 	name: string;
 	path: () => string;
 	ready: (page: Page) => Locator;
+	/** Capture the window, not the whole page. */
+	window?: boolean;
 }[] = [
 	{
 		name: 'search',
@@ -109,7 +111,10 @@ const SCREENS: {
 	{
 		name: 'discover',
 		path: () => '/discover',
-		ready: (page) => page.locator('[data-testid^="discover-row-"]')
+		ready: (page) => page.locator('[data-testid^="discover-row-"]'),
+		// The page scrolls 50 rows and draws those near the window: the rest of a full page is blank.
+		// It would show nothing else, as this fixture has no Rising or Recently resolved.
+		window: true
 	},
 	{
 		name: 'alerts',
@@ -133,6 +138,6 @@ for (const screen of SCREENS) {
 		await page.goto(screen.path());
 		await loaded(page, screen.ready(page), screen.name);
 		await noSeriousViolations(page, screen.name);
-		await snapshot(page, screen.name);
+		await snapshot(page, screen.name, !screen.window);
 	});
 }
