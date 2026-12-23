@@ -44,7 +44,8 @@ export function createPageScroll() {
 	function place(by = 0) {
 		const now = topNow();
 		if (by || !near(now, top)) {
-			if (seen > top) scrollTo(0, seen + now - top + by);
+			// Also a reader at the first row, when it would go up under what is pinned.
+			if (seen > top || (now < top && seen > now - pads()[0])) scrollTo(0, seen + now - top + by);
 			top = now;
 		}
 		seen = scrollY;
@@ -102,6 +103,7 @@ export function createPageScroll() {
 		reset() {
 			const first = Math.max(0, top - pads()[0]);
 			if (scrollY > first) scrollTo(0, first);
+			seen = scrollY; // else `place` would take the reader back to where they were
 		},
 		/** After every render: rows that came in above the reader move the page by as much. */
 		keep<T>(virt: Virtual, items: T[], keyOf: (item: T, index: number) => string, fresh: boolean) {
