@@ -1,7 +1,7 @@
 //! A torrent as the index sees it, built from the store's row, file tree
 //! and enrichment record.
 
-use lodestar_classify::{Category, Composition, Record};
+use lodestar_classify::{Category, Classification, Composition, Record};
 use lodestar_metainfo::{InfoHash, Text};
 use lodestar_store::identify_sweep::Identified;
 use lodestar_store::{FileTree, TorrentRow, flags};
@@ -291,6 +291,46 @@ impl DocEnrichment {
             }
         }
         e
+    }
+}
+
+/// [`DocEnrichment::titles`] of `c`'s record, without making it. A test
+/// compares the two.
+pub fn class_titles(c: &Classification) -> impl Iterator<Item = &str> {
+    let r = &c.title.release;
+    let title = Some(r.title.as_str()).filter(|t| !t.is_empty());
+    title
+        .into_iter()
+        .chain(r.alt_titles.iter().map(String::as_str))
+}
+
+/// What [`DocEnrichment::tags`] of `c`'s record are made of, each key with
+/// its value as it is there before it's lowercased, repeats included, and
+/// no text made for them. A test compares the two.
+pub fn class_tags(c: &Classification, mut tag: impl FnMut(TagKey, &str)) {
+    let r = &c.title.release;
+    tag(TagKey::Type, c.content_type.as_str());
+    if let Some(k) = c.adult_kind {
+        tag(TagKey::Adult, k.as_str());
+    }
+    let mut list = |key: TagKey, value: &str| value.split(", ").for_each(|v| tag(key, v));
+    if let Some(v) = r.resolution {
+        list(TagKey::Res, v.as_str());
+    }
+    r.hdr.iter().for_each(|v| list(TagKey::Hdr, v.as_str()));
+    if let Some(v) = r.video_codec {
+        list(TagKey::Codec, v.as_str());
+    }
+    r.audio.iter().for_each(|v| list(TagKey::Audio, v.as_str()));
+    r.languages.iter().for_each(|v| list(TagKey::Lang, v));
+    if let Some(g) = &r.group {
+        tag(TagKey::Group, g);
+    }
+    for name in c.structure.names() {
+        tag(TagKey::Has, name);
+    }
+    if let Some(v) = c.title.resolved {
+        tag(TagKey::Resolved, v.as_str());
     }
 }
 

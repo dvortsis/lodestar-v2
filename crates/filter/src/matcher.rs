@@ -985,8 +985,10 @@ impl<'a> Doc<'a> {
     }
 
     pub(crate) fn tag_keys(&self) -> &IdSet {
-        self.tag_keys
-            .get_or_init(|| prefilter::tag_keys(self.enrichment()))
+        self.tag_keys.get_or_init(|| match self.facts {
+            Some(f) => prefilter::class_tag_keys(f.class),
+            None => IdSet::default(),
+        })
     }
 
     /// Whether the torrent has the tag `t` (`res:1080p`).
@@ -1261,8 +1263,10 @@ impl<'a> Doc<'a> {
 
     fn titles(&self) -> &[Text] {
         self.titles.get_or_init(|| {
-            self.enrichment()
-                .map(|e| e.titles.iter().map(|t| fasttok::tokens(t)).collect())
+            // The same whether the torrent is read as Adult or not.
+            self.facts
+                .map(|f| lodestar_search::class_titles(f.class))
+                .map(|titles| titles.map(fasttok::tokens).collect())
                 .unwrap_or_default()
         })
     }
@@ -2135,6 +2139,111 @@ mod tests {
             prop_assert!(tokens.len() - extra <= 2 * bytes + 1);
             // Each text here is one word.
             prop_assert!(extra <= crate::normalize::MAX_FORMS * (n + 1));
+        }
+    }
+
+    /// A classification with any of what the enrichment is made of: a
+    /// release's, with some fields as no name gives them.
+    fn any_class() -> impl Strategy<Value = Classification> {
+        use lodestar_release_parser::{AudioCodec, Hdr};
+        let name = prop::sample::select(vec![
+            MOVIE,
+            "Show.S01E02-E04.German.DL.2160p.HDR.HEVC.TrueHD.Atmos-GRP",
+            "Some Artist - An Album (2004) [FLAC]",
+            "plain words",
+            "xxx.Title.2011.1080p",
+            "",
+        ]);
+        let text = || {
+            prop::sample::select(vec![
+                "",
+                "GRP",
+                "Grp",
+                "GR\u{DC}PPE",
+                "\u{39F}\u{394}\u{39F}\u{3A3}",
+                "a, B",
+                "\u{130}x",
+            ])
+        };
+        let ways = (
+            prop::collection::vec(prop::sample::select(Hdr::ALL), 0..4),
+            prop::collection::vec(prop::sample::select(AudioCodec::ALL), 0..4),
+            prop::collection::vec(prop::sample::select(vec!["de", "en", "fr"]), 0..4),
+            prop::option::of(text()),
+            prop::collection::vec(text(), 0..4),
+            prop::option::of(text()),
+            any::<bool>(),
+        );
+        (name, ways).prop_map(
+            |(name, (hdr, audio, languages, group, alts, title, adult))| {
+                let mut c = classify(name, &files(FILES));
+                let r = &mut c.title.release;
+                (r.hdr, r.audio, r.languages) = (hdr, audio, languages);
+                r.group = group.map(str::to_owned);
+                r.alt_titles = alts.into_iter().map(str::to_owned).collect();
+                r.title = title.map_or(std::mem::take(&mut r.title), str::to_owned);
+                if adult { c.as_adult() } else { c }
+            },
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(3000))]
+
+        /// The tags' keys and the titles read from a classification are
+        /// those of the enrichment made from its record.
+        #[test]
+        fn a_classification_reads_as_its_enrichment(class in any_class()) {
+            let e = DocEnrichment::for_rules(&Record::new(&class), Some(&class.composition));
+            prop_assert_eq!(prefilter::class_tag_keys(&class), prefilter::tag_keys(Some(&e)));
+            prop_assert_eq!(lodestar_search::class_titles(&class).collect::<Vec<_>>(), e.titles);
+        }
+
+        /// A rule matches the same whether the enrichment is made before
+        /// anything asks for it or when a rule first does, whichever rules
+        /// are read before it, as found and as Adult.
+        #[test]
+        fn an_enrichment_made_late_reads_the_same(
+            class in any_class(),
+            queries in prop::collection::vec(prop::sample::select(vec![
+                "matrix", "title:matrix", "title:grp", "year:1999", "year:>2000", "season:1",
+                "episode:3", "junk:>0", "res:1080p", "group:grp", "lang:de", "hdr:hdr10",
+                "audio:flac", "type:movie", "type:adult", "has:sample", "video:>50%",
+                "-res:1080p", "title:matrix -group:grp", "size:>1kb",
+            ]), 1..8),
+        ) {
+            let f = files(FILES);
+            let facts = |class| Facts {
+                class,
+                size: 1 << 30,
+                piece_len: 1 << 20,
+                flags: 0,
+                discovered_at: 1_000_000,
+                now: 1_000_000 + 3600,
+            };
+            let item = |c: &Classification| Item {
+                hashes: &[[0xab; 20]],
+                name: MOVIE,
+                files: &f,
+                content_type: c.content_type,
+            };
+            let adult = class.as_adult();
+            let (found, as_adult) = (item(&class), item(&adult));
+            let (found_facts, adult_facts) = (facts(&class), facts(&adult));
+            let answers = |early: bool| {
+                let doc = Doc::new(&found, Some(&found_facts));
+                if early {
+                    doc.enrichment();
+                }
+                let read = |d: &Doc| -> Vec<bool> {
+                    let ask = |q: &&str| d.matches(&parse(q).expect("parses"), &[]);
+                    queries.iter().map(ask).collect()
+                };
+                let first = read(&doc);
+                let second = doc.as_adult(&as_adult, Some(&adult_facts));
+                (first, read(&second), doc.tag_keys().clone(), second.tag_keys().clone())
+            };
+            prop_assert_eq!(answers(false), answers(true));
         }
     }
 

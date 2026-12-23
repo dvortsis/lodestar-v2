@@ -58,7 +58,8 @@ pub use cursor::{Cursor, KeyCursor, LeaseId, Mark, Position, StepId};
 pub use disk::{DiskStats, space_by_field_at};
 pub use doc::{
     DocEnrichment, DocProvenance, REMOTE_UNVERIFIED_TERM, TRIGRAM_PREFIX_BYTES, TitleIdentityParts,
-    TorrentDoc, extension, flag_names, stored_verified, title_identity_parts,
+    TorrentDoc, class_tags, class_titles, extension, flag_names, stored_verified,
+    title_identity_parts,
 };
 pub use explain::{EXPLAIN_MAX, Explained, Explanation, Parts, Priors, WEIGHTS, Weights, explain};
 pub use facets::{
