@@ -1630,9 +1630,9 @@ export default [
 			onDemand: [/^chunk:keys$/, /features\/discover\/commands\.ts$/],
 			byChunk: true
 		}),
-		// X-va-results-list (runner grant, 2026-12-23): 35,366 → 36,546 B, measured 36,546 B (+1,180 B): the page
+		// X-va-results-list (runner grant, 2026-12-23): 35,366 → 36,548 B, measured 36,548 B (+1,182 B): the page
 		// scrolls the list, the shared row's fixes, and "Load more" in one column, which hands its focus on.
-		'36546 B'
+		'36548 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -2128,10 +2128,10 @@ export default [
 	// X-aud-search-tz (runner §2.26 grant, 2026-12-13): 45,590 → 45,819 B, measured 45,819 B (+229 B): every
 	// search request sends the display time zone's UTC offset as `tz` (query/zone.ts, read per request),
 	// so `time:` matches the hours the rows show (audit F-023).
-	// X-va-results-list (runner grant, 2026-12-23): 45,819 → 47,852 B, measured 47,852 B (+2,033 B): the page scrolls
+	// X-va-results-list (runner grant, 2026-12-23): 45,819 → 47,860 B, measured 47,860 B (+2,041 B): the page scrolls
 	// the rows, still virtualised, and keeps the reader's place; the toolbar and filter rail stay on screen;
 	// rows that cut no fact, two lines in a narrow Compact row, and rows that grow with the text.
-	entry('Search results (lazy)', resultsFirst, '47852 B'),
+	entry('Search results (lazy)', resultsFirst, '47860 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).

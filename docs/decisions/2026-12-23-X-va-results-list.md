@@ -54,8 +54,8 @@ Measured with `size:ci`, `main` at `0a0dd284`.
 
 | Budget | `main` | This change | |
 |---|---|---|---|
-| Search results (lazy) | 45,819 B | 47,852 B | +2,033 B |
-| Discover route | 35,366 B | 36,546 B | +1,180 B |
+| Search results (lazy) | 45,819 B | 47,860 B | +2,041 B |
+| Discover route | 35,366 B | 36,548 B | +1,182 B |
 | Alert route | 36,050 B | 37,000 B | +950 B |
 | Search results key commands | 3,215 B | 3,545 B | +330 B |
 | Detail sections | 51,117 B | 51,355 B | +238 B |
