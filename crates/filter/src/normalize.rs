@@ -322,6 +322,22 @@ fn leet(c: char) -> Option<char> {
     })
 }
 
+/// Writes `text` into `form`, each character that stands for a letter
+/// ([`leet`]) as what `of` makes of it and that letter. What's between
+/// them is copied whole.
+fn swap(text: &str, form: &mut String, mut of: impl FnMut(char, char) -> char) {
+    form.clear();
+    let mut rest = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if let Some(letter) = leet(char::from(b)) {
+            form.push_str(&text[rest..i]);
+            form.push(of(char::from(b), letter));
+            rest = i + 1;
+        }
+    }
+    form.push_str(&text[rest..]);
+}
+
 /// ASCII bytes that start a word ([`START`]: letters and digits) or only
 /// continue one (`@` and `$`).
 const WORD: [u8; 256] = {
@@ -1102,6 +1118,20 @@ impl Tokenizer {
                 self.chars.resize_with(CHARS, CharPlan::default);
             }
             for c in text.chars() {
+                // Between words: nothing there changes what's read.
+                if self.word.is_empty()
+                    && self.looks == Looks::Same
+                    && c.is_ascii()
+                    && c != '/'
+                    && (WORD[c as usize] == 0
+                        || matches!(c, '@' | '$') && self.drawn.text.len() > MAX_PLANNED_BYTES)
+                {
+                    self.work += cost::CHAR + cost::OP;
+                    if self.over() {
+                        return;
+                    }
+                    continue;
+                }
                 let slot = c as usize % CHARS;
                 let metered = self.limit != 0;
                 let fresh = if self.chars[slot].key == c as u32 {
@@ -1258,6 +1288,14 @@ impl Tokenizer {
     /// Emits the word's tokens: its parts, its whole form if it split,
     /// its letter-for-number reading, and joins spelled-out letters.
     fn end_word(&mut self, out: &mut Vec<Token>) {
+        // Between words, which most of them are.
+        if self.word.is_empty() {
+            self.words = self.words.wrapping_add(1);
+            if self.looks == Looks::Mixed {
+                self.looks = Looks::Same;
+            }
+            return;
+        }
         let word = std::mem::take(&mut self.word);
         if !word.is_empty() {
             let alt = std::mem::take(&mut self.alt);
@@ -1917,7 +1955,7 @@ fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut Strin
     let special = raw.bytes().any(|b| matches!(b, b'@' | b'$'));
     plain.clear();
     if special {
-        plain.extend(raw.chars().filter(|c| !matches!(c, '@' | '$')));
+        plain.extend(raw.split(['@', '$']));
     } else {
         plain.push_str(raw);
     }
@@ -1978,8 +2016,7 @@ fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut Strin
             plan.tokens.push((Token::new(0, plain), true));
         }
         if swappable() {
-            swapped.clear();
-            swapped.extend(raw.chars().map(|c| leet(c).unwrap_or(c)));
+            swap(raw, swapped, |_, letter| letter);
             if *swapped != *plain && swapped.chars().all(alphabetic) {
                 plan.tokens.push((Token::new(0, swapped), true));
             }
@@ -2180,20 +2217,28 @@ fn extra_forms(raw: &str, most: u32, tokens: &mut Vec<(Token, bool)>, form: &mut
     let mut run: Option<(usize, u32)> = None;
     let mut letters: Option<(usize, u32, usize)> = None;
     let mut count = 0;
-    let mut chars = raw.char_indices();
+    let mut after = 0;
     loop {
-        let next = chars.next();
-        let at = next.map_or(raw.len(), |(i, _)| i);
-        if let Some((_, c)) = next {
+        let at = after;
+        let next = raw[at..].chars().next();
+        if let Some(c) = next {
+            after += c.len_utf8();
             if !matches!(c, '@' | '$') {
                 let d = c.is_ascii_digit();
                 part += u32::from(digit.is_some_and(|p| p != d));
                 digit = Some(d);
             }
             if alphabetic(c) {
-                run.get_or_insert((at, part));
-                letters.get_or_insert((at, part, at)).2 = at + c.len_utf8();
                 count += 1;
+                // The letters after it are of the same part.
+                if c.is_ascii() {
+                    let more = &raw.as_bytes()[after..];
+                    let more = more.iter().take_while(|b| b.is_ascii_alphabetic());
+                    let more = more.count();
+                    (after, count) = (after + more, count + more);
+                }
+                run.get_or_insert((at, part));
+                letters.get_or_insert((at, part, at)).2 = after;
                 continue;
             }
             if leet(c).is_some() {
@@ -2230,15 +2275,14 @@ fn extra_forms(raw: &str, most: u32, tokens: &mut Vec<(Token, bool)>, form: &mut
                         return formed;
                     }
                     let mut nth = 0;
-                    form.clear();
-                    form.extend(text.chars().map(|c| {
+                    swap(text, form, |c, letter| {
                         if c != '1' {
-                            return leet(c).unwrap_or(c);
+                            return letter;
                         }
                         let l = if ones <= 2 { way >> nth & 1 } else { way };
                         nth += 1;
                         if l == 1 { 'l' } else { 'i' }
-                    }));
+                    });
                     let t = Token::new(pos, form).as_extra();
                     // Beside the forms so far, only the word's whole and
                     // swapped ones, the last two before, can be the same.
@@ -2828,7 +2872,7 @@ pub(crate) mod tests {
         // a table and planned, or charged, again (last changed for the
         // extra tokens, X-filter04-08-fix).
         assert_eq!(checked, 48);
-        assert_eq!(charged, 14_910_903_126_563_065_138);
+        assert_eq!(charged, 17_106_219_446_270_379_146);
     }
 
     /// The earlier reading's tokenizer is kept per thread: a split read
