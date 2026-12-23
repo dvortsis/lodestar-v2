@@ -67,7 +67,7 @@ Measured with `size:ci`, `main` at `0a0dd284`.
 
 | Budget | `main` | This change | |
 |---|---|---|---|
-| Search results (lazy) | 45,819 B | 48,192 B | +2,373 B |
+| Search results (lazy) | 45,819 B | 48,194 B | +2,375 B |
 | Discover route | 35,366 B | 36,689 B | +1,323 B |
 | Alert route | 36,050 B | 37,111 B | +1,061 B |
 | Search results key commands | 3,215 B | 3,754 B | +539 B |
@@ -79,7 +79,7 @@ Measured with `size:ci`, `main` at `0a0dd284`.
 
 - **What it buys:** about 1,060 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
 - **The last round's four rises,** granted by the runner:
-  - Search results, +137 B: an expired list hands focus to row 1, a late page doesn't pull the reader back, and only the rows allow for the new-results banner.
+  - Search results, +139 B: an expired list hands focus to row 1, a late page doesn't pull the reader back, and only the rows allow for the new-results banner.
   - Search results key commands, +196 B: a focused row comes out from under the banner, and the restart tray keeps its room.
   - Discover, +83 B: a late page doesn't pull the reader back.
   - Alert, +47 B: the page-scroll module it shares with the other two.
