@@ -33,9 +33,9 @@
 </script>
 
 <script lang="ts">
-	// The shared result row (§10.4) for Search, Discover and Alerts. Comfortable is the fixed 64 px
+	// The shared result row (§10.4) for Search, Discover and Alerts. Comfortable is the 64 px
 	// three-line row (title, raw name, facts; 84 px with the "Matched in" line), Compact the 36 px
-	// line (§10.1: fixed heights, so the list never measures). Styles are in row.css, which each
+	// line (§10.1: one height per list, `rowHeightOf`, so the list never measures). Styles are in row.css, which each
 	// user imports: a lazily imported component's own <style> would load with /search's route.
 	// Opening the row (click, Enter) is the list's (VirtualList onActivate): no links inside a row.
 	import type { Snippet } from 'svelte';
