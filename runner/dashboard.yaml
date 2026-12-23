@@ -492,6 +492,7 @@ placement:
   - X-flake-spool-replay
   - X-flake-dht-restored-sample
   - X-flake-web-waits
+  - X-va-results-list
   - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-plugin-panic-status
@@ -662,6 +663,7 @@ placement:
   - X-flake-adult-visibility
   - X-flake-pool-pause
   - X-ci-fuzz-pack
+  - X-fuzz-finds-private
   - X-docker-build-date
   - X-guard-startup
   - X-ci-main-concurrency

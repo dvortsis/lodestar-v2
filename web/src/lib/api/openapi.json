@@ -13961,7 +13961,7 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "More stored torrents matched than are queued at once (1,000,000):\nthe rest are classified again when next re-enriched."
+            "description": "Always false: every stored torrent that matches is queued."
           }
         }
       },

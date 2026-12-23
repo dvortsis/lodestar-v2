@@ -166,7 +166,7 @@ fn content_type(store: &Store, k: &InfoHash) -> Option<u8> {
 /// What the background pass makes of every stored torrent now, as after
 /// a parser upgrade.
 fn reenrich(store: &mut Store, filter: &Handle, adult: AdultSources) {
-    store.mark_unenriched_after(0).unwrap();
+    store.mark_unenriched_range(0, i64::MAX).unwrap();
     let ctx = Backfill {
         filter: Some(filter),
         adult,
