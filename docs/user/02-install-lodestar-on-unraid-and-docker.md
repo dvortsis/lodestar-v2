@@ -223,7 +223,7 @@ If that doesn't fit, find your case:
 | Docker runs rootless or with `userns-remap` | Use a named volume. Docker sets its owner, and user numbers in the log aren't the server's |
 | Lodestar runs in an LXC container, without Docker | Follow the steps below in a terminal inside that container |
 | It's a [worker](glossary.md#worker) | Follow [A worker](#a-worker) above. A worker never takes a folder over |
-| The folder holds Lodestar's files, from a copy or a restore | Follow the steps below |
+| The folder is empty, or holds Lodestar's files from a copy or a restore | Follow the steps below |
 
 > [!CAUTION]
 > Type the folder's path exactly. Never run these commands on `appdata`, `/mnt/user` or a whole share: they change the owner of everything inside. Run them only on Lodestar's own folder instead.
@@ -232,21 +232,21 @@ If that doesn't fit, find your case:
 2. In a terminal on the server, list what the folder holds. On Unraid, leave out `sudo` here and below.
 
     ```bash
-    sudo ls -lA <your-data-folder>
+    sudo ls -lA "<your-data-folder>"
     ```
 
-   **Result:** `lodestar.db` is in the list, and you know the rest. If not, it isn't Lodestar's folder: map an empty folder to `/data` instead.
+   **Result:** The list is empty, or `lodestar.db` is in it and you know the rest. If not, it isn't Lodestar's folder: map an empty folder to `/data` instead.
 3. Look for other disks or shares mounted inside the folder. The command in step 5 would change their files too.
 
     ```bash
-    findmnt -rno TARGET | grep -F <your-data-folder>/
+    findmnt -lno TARGET | grep -F "$(realpath "<your-data-folder>")/"
     ```
 
    **Result:** Nothing is printed. If a folder is listed, unmount it, or leave out step 5 and map an empty folder to `/data` instead.
 4. Look for files that also have a name somewhere else. A new owner would apply there too.
 
     ```bash
-    sudo find <your-data-folder> -type f -links +1
+    sudo find "<your-data-folder>" -type f -links +1
     ```
 
    **Result:** Nothing is printed. If a file is listed, don't go on. Map an empty folder to `/data` and [restore a backup](03-keep-lodestar-safe.md#37-back-up-and-restore) there.
@@ -261,7 +261,7 @@ If that doesn't fit, find your case:
    Docker, where `<your-data-folder>` is the folder you mapped to `/data`:
 
     ```bash
-    sudo chown -R 65532:65532 <your-data-folder>
+    sudo chown -R 65532:65532 "<your-data-folder>"
     ```
 
    **Result:** Nothing is printed.
