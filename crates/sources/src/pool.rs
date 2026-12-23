@@ -4208,6 +4208,9 @@ impl Pool {
         // A result still waiting for a channel slot means the consumer is
         // behind: start nothing more (the backpressure from a slow writer).
         if !self.outbox.is_empty() {
+            if crawl_first {
+                self.lend();
+            }
             return;
         }
         self.settle();

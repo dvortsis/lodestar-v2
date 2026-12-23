@@ -1578,15 +1578,7 @@ impl Checks {
             Found::Own(own) => own,
             Found::Skip => return self.unverifiable(),
             Found::Busy => return Outcome::NotNow,
-            Found::Differs(m) => {
-                // Decided by the dict alone: the row may have gone since.
-                let row = self.with_store(move |s| s.remote_unverified(&primary, worker));
-                return match row.await {
-                    Ok(RemoteRow::Pending(_)) => self.failed(&claim, m).await,
-                    Ok(row) => self.left(&row),
-                    Err(_) => self.store_error(),
-                };
-            }
+            Found::Differs(m) => return self.failed(&claim, m).await,
         };
         let (settled, own) = self
             .with_store(move |s| (s.settle_remote(&primary, worker, &own), own))
@@ -1642,7 +1634,16 @@ impl Checks {
         Outcome::NotNow
     }
 
+    /// The verdict on `claim`'s row, if it's still there: it may have gone
+    /// while the dict was fetched and read, or waited for room.
     async fn failed(&self, claim: &Claim, mismatch: Mismatch) -> Outcome {
+        let (primary, worker) = (claim.primary.0, claim.worker.0);
+        let row = self.with_store(move |s| s.remote_unverified(&primary, worker));
+        match row.await {
+            Ok(RemoteRow::Pending(_)) => {}
+            Ok(row) => return self.left(&row),
+            Err(_) => return self.store_error(),
+        }
         bump(&self.stats.failed);
         self.verdicts.failed(claim.worker, mismatch).await;
         Outcome::Judged

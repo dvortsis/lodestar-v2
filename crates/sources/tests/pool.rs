@@ -1011,6 +1011,67 @@ async fn one_socket_is_shared_in_turns() {
     h.stop().await;
 }
 
+/// The one socket goes to a fetch from outside while the crawl can't use
+/// its turn: its results aren't read, so it starts nothing.
+#[tokio::test(start_paused = true)]
+async fn an_outside_fetch_has_the_socket_a_waiting_crawl_leaves() {
+    let cfg = PoolConfig {
+        max_sockets: 1,
+        ..config()
+    };
+    // Room for one result: the crawl waits with the second.
+    let mut h = Harness::with_parts(cfg, &[], vec![], Arc::default(), 1, true);
+    for n in 0..4u8 {
+        h.send(found(0, u32::from(n), vec![peer(n + 1, 1)]));
+    }
+    until("the crawl's last start", || keys_started(&h).len() == 2).await;
+    sleep(Duration::from_secs(60)).await;
+    assert_eq!(keys_started(&h).len(), 2, "the crawl waits");
+    let waiting: Vec<_> = (100..104u32)
+        .map(|n| outside(&h, n, peer(n as u8, 1), Duration::from_secs(30)))
+        .collect();
+    for (n, got) in (100..).zip(waiting) {
+        assert_eq!(got.await.unwrap(), dict_of(n));
+    }
+    for _ in 0..4 {
+        h.out.recv().await.unwrap();
+    }
+    h.stop().await;
+}
+
+/// With more sockets there are no turns: whoever waits gets the next one
+/// freed, however many of the crawl's keys are ready.
+#[tokio::test(start_paused = true)]
+async fn more_sockets_arent_shared_in_turns() {
+    for max_sockets in [2, 4] {
+        let cfg = PoolConfig {
+            max_sockets,
+            ..config()
+        };
+        let mut h = Harness::start(cfg, &[], vec![]);
+        // Every one that may be lent is.
+        let waiting: Vec<_> = (100..108u32)
+            .map(|n| outside(&h, n, peer(n as u8, 1), PATIENT))
+            .collect();
+        let lent = || h.handle.stats().outside.load(Ordering::Relaxed);
+        until("half are lent", || lent() == max_sockets as u64 / 2).await;
+        // The crawl's would each hold a socket long past the test's wait.
+        for n in 0..8u8 {
+            h.script(peer(n + 1, 1), 600_000, Ok(()));
+            h.send(found(0, u32::from(n), vec![peer(n + 1, 1)]));
+        }
+        let start = Instant::now();
+        for (n, got) in (100..).zip(waiting) {
+            assert_eq!(got.await.unwrap(), dict_of(n));
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{max_sockets}");
+        for _ in 0..8 {
+            h.out.recv().await.unwrap();
+        }
+        h.stop().await;
+    }
+}
+
 /// However a fetch from outside ends, its connection goes back: the one
 /// socket then fetches the crawl's next key.
 #[tokio::test(start_paused = true)]
