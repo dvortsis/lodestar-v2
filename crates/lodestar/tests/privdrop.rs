@@ -288,6 +288,14 @@ fn folder(tmp: &Path, name: &str, owner: (u32, u32), mode: u32) -> std::path::Pa
     dir
 }
 
+/// A file in `dir`, made if it's missing, that has another name in `tmp`.
+fn hard_link_in(tmp: &Path, dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let elsewhere = tmp.join("elsewhere");
+    std::fs::write(&elsewhere, b"").unwrap();
+    std::fs::hard_link(&elsewhere, dir.join("a")).unwrap();
+}
+
 /// A temporary folder any user can enter.
 fn open_tmp() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
@@ -307,11 +315,10 @@ fn a_wrong_owner_is_named_with_the_command_that_fixes_it() {
     let theirs = folder(t, "theirs", (4242, 4343), 0o755);
     let closed = folder(t, "closed", (4242, 4343), 0o700);
     let roots = folder(t, "roots", (0, 0), 0o755);
-    for (dir, found) in [
-        (&theirs, "4242:4343"),
-        (&closed, "4242:4343"),
-        (&roots, "0:0"),
-        (&t.join("missing"), "0:0"),
+    for (dir, found, chown) in [
+        (&theirs, "4242:4343", "chown -R"),
+        (&roots, "0:0", "chown -R"),
+        (&t.join("missing"), "0:0", "chown"),
     ] {
         let e = refused(as_user(dir));
         assert!(
@@ -322,8 +329,8 @@ fn a_wrong_owner_is_named_with_the_command_that_fixes_it() {
             dir.to_str().unwrap(),
             "1500:100",
             "PUID to 1500 and PGID to 100",
-            "chown -R 1500:100 /path/to/data",
-            "chown -R 1500:100 /mnt/cache/appdata/lodestar",
+            &format!("{chown} 1500:100 /path/to/data"),
+            &format!("{chown} 1500:100 /mnt/cache/appdata/lodestar"),
             "not on appdata or a whole share",
         ] {
             assert!(e.contains(part), "{part}: {e}");
@@ -331,10 +338,25 @@ fn a_wrong_owner_is_named_with_the_command_that_fixes_it() {
     }
     assert_eq!(owner(&theirs), (4242, 4343));
     assert_eq!(owner(&roots), (0, 0));
-    // What the closed one holds couldn't be read: what to check first.
+    // What the closed one holds can't be read, and a file with another name
+    // elsewhere is seen: the reason and what to look at, and no command.
     std::fs::write(closed.join("theirs"), b"").unwrap();
-    let e = refused(as_user(&closed));
-    assert!(e.contains("only if it's empty or holds lodestar.db"), "{e}");
+    let linked = folder(t, "linked", (0, 0), 0o755);
+    hard_link_in(t, &linked.join("index"));
+    for (dir, found) in [(&closed, "4242:4343"), (&linked, "0:0")] {
+        let e = refused(as_user(dir));
+        for part in [found, "PUID to 1500", "sudo ls -lA /path/to/data"] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+        assert!(!e.contains("chown"), "{e}");
+    }
+    // One above it is closed.
+    let e = refused(as_user(&closed.join("below")));
+    assert!(e.contains("can't be reached"), "{e}");
+    assert!(
+        e.contains(closed.to_str().unwrap()) && !e.contains("chown"),
+        "{e}"
+    );
 
     // Someone else's files in it: no command.
     std::fs::write(theirs.join("a"), b"").unwrap();
@@ -359,8 +381,12 @@ fn a_hand_over_that_isnt_allowed_says_so() {
         return;
     }
     let tmp = open_tmp();
-    for mode in [0o755, 0o700] {
-        let data = folder(tmp.path(), &format!("m{mode:o}"), (4242, 4343), mode);
+    for (mode, linked) in [(0o755, false), (0o755, true), (0o700, false)] {
+        let name = format!("m{mode:o}{linked}");
+        let data = folder(tmp.path(), &name, (4242, 4343), mode);
+        if linked {
+            hard_link_in(tmp.path(), &data.join("index"));
+        }
         let mut plain = lodestar(&data);
         plain.env("PUID", "1500").env("PGID", "100");
         let mut c = Command::new("setpriv");
@@ -368,16 +394,13 @@ fn a_hand_over_that_isnt_allowed_says_so() {
             .arg(plain.get_program());
         envs(&mut c, &plain);
         let e = refused(c);
-        for part in [
-            "(4242:4343)",
-            "wasn't allowed to give it to 1500:100",
-            "sudo chown -R 1500:100 /path/to/data",
-            "add CHOWN back",
-        ] {
+        for part in ["(4242:4343)", "wasn't allowed to give it to 1500:100"] {
             assert!(e.contains(part), "{part}: {e}");
         }
-        let unseen = e.contains("can't be seen from here");
-        assert_eq!(unseen, mode == 0o700, "{e}");
+        // Closed, it can't be looked into; a file has another name elsewhere.
+        for part in ["sudo chown -R 1500:100 /path/to/data", "add CHOWN back"] {
+            assert_eq!(e.contains(part), mode == 0o755 && !linked, "{part}: {e}");
+        }
         assert_eq!(owner(&data), (4242, 4343));
     }
 }
@@ -411,6 +434,14 @@ fn a_workers_folder_is_named_as_the_workers() {
             !e.contains("appdata/lodestar\n") && !e.contains("over itself"),
             "{e}"
         );
+    }
+    // A file in it with another name elsewhere: no command.
+    hard_link_in(tmp.path(), &data.join("cluster"));
+    let mut by_puid = worker();
+    by_puid.env("PUID", "1500").env("PGID", "100");
+    for c in [by_puid, user(&worker())] {
+        let e = refused(c);
+        assert!(e.contains("(99:100)") && !e.contains("chown"), "{e}");
     }
     assert_eq!(owner(&data), (99, 100));
 }
@@ -516,10 +547,11 @@ fn each_closed_file_is_named_on_its_own() {
     }
 }
 
-/// A link where a file of Lodestar's should be is never named in a
-/// command: what it leads to may be anything.
+/// A link where a file of Lodestar's should be, of either kind, never gets
+/// a command: what it leads to may be anything. Nor does a linked folder
+/// count as someone else's.
 #[test]
-fn a_link_among_the_files_is_never_named() {
+fn a_link_among_the_files_never_gets_a_command() {
     if !root() {
         return;
     }
@@ -528,14 +560,144 @@ fn a_link_among_the_files_is_never_named() {
     let target = tmp.path().join("target");
     std::fs::write(&target, b"").unwrap();
     std::fs::set_permissions(&target, PermissionsExt::from_mode(0o600)).unwrap();
-    for name in ["lodestar.db", "seal.key"] {
-        let file = data.join(name);
-        let _ = std::fs::remove_file(&file);
-        symlink(&target, &file).unwrap();
+    let db = data.join("lodestar.db");
+    for hard in [false, true] {
+        let _ = std::fs::remove_file(&db);
+        if hard {
+            std::fs::hard_link(&target, &db).unwrap();
+        } else {
+            symlink(&target, &db).unwrap();
+        }
+        let e = start();
+        assert!(e.contains("lodestar.db in the data folder"), "{e}");
+        assert!(e.contains("can give away what it leads to"), "{e}");
+        assert!(!e.contains("chown"), "{e}");
+        assert_eq!(owner(&target), (0, 0));
     }
+
+    let tmp = open_tmp();
+    let (data, start) = right_folder(tmp.path());
+    let config = data.join("config.toml");
+    std::fs::write(&config, b"").unwrap();
+    std::fs::set_permissions(&config, PermissionsExt::from_mode(0o600)).unwrap();
+    let elsewhere = folder(tmp.path(), "elsewhere", (0, 0), 0o700);
+    symlink(&elsewhere, data.join("bin")).unwrap();
     let e = start();
-    assert!(!e.contains("chown"), "{e}");
-    assert_eq!(owner(&target), (0, 0));
+    assert!(e.contains("chown -h 1500:100"), "{e}");
+    assert!(!e.contains("whole folder"), "{e}");
+}
+
+/// A pipe where `config.toml` should be stops the start, never hangs it.
+#[test]
+fn a_pipe_for_a_config_never_hangs_the_start() {
+    if !root() {
+        return;
+    }
+    let tmp = open_tmp();
+    let (data, start) = right_folder(tmp.path());
+    let pipe = data.join("config.toml");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let e = start();
+    assert!(e.contains("config.toml") && !e.contains("chown"), "{e}");
+}
+
+/// The other commands say it too, a worker's own `config.toml` included.
+#[test]
+fn every_command_names_a_closed_config() {
+    if !root() || !has_setpriv() {
+        return;
+    }
+    for args in [&["vacuum"][..], &["stats"], &["worker"]] {
+        let tmp = open_tmp();
+        let (data, _) = right_folder(tmp.path());
+        if args == ["worker"] {
+            std::fs::remove_file(data.join("lodestar.db")).unwrap();
+        }
+        let config = data.join("config.toml");
+        std::fs::write(&config, b"").unwrap();
+        std::fs::set_permissions(&config, PermissionsExt::from_mode(0o600)).unwrap();
+        let mut c = lodestar(&data);
+        c.args(args);
+        let e = refused(user(&c));
+        let who = match args {
+            ["worker"] => "the worker",
+            _ => "Lodestar",
+        };
+        for part in [
+            "config.toml in the data folder",
+            &format!("and {who} runs as 1500:100"),
+            "sudo chown -h 1500:100 /path/to/data/config.toml\n",
+        ] {
+            assert!(e.contains(part), "{args:?}, {part}: {e}");
+        }
+    }
+}
+
+/// `script` under `unshare` with `args`, its `$0` the data folder, then the
+/// server; `None` where this machine doesn't allow it.
+fn unshared(args: &[&str], script: &str, data: &Path) -> Option<Command> {
+    let ok = Command::new("unshare")
+        .args(args)
+        .args(["sh", "-c", script])
+        .arg(data)
+        .arg("true")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !ok {
+        eprintln!("skipping: unshare {args:?} isn't allowed here");
+        return None;
+    }
+    let plain = lodestar(data);
+    let mut c = Command::new("unshare");
+    c.args(args)
+        .args(["sh", "-c", script])
+        .arg(data)
+        .arg(plain.get_program());
+    envs(&mut c, &plain);
+    c.env("PATH", std::env::var_os("PATH").unwrap_or_default());
+    Some(c)
+}
+
+/// On a read-only mount no owner is at fault, and none is named to change.
+#[test]
+fn a_read_only_mount_isnt_blamed_on_an_owner() {
+    if !root() || !has_setpriv() {
+        return;
+    }
+    let script = "mount --bind \"$0\" \"$0\" && mount -o remount,ro,bind \"$0\" && \
+                  exec setpriv --reuid=1500 --regid=100 --clear-groups \"$@\"";
+    let tmp = open_tmp();
+    for (name, uid) in [("roots", 0), ("theirs", 4242)] {
+        let data = folder(tmp.path(), name, (uid, uid), 0o755);
+        let Some(c) = unshared(&["--mount"], script, &data) else {
+            return;
+        };
+        let e = refused(c);
+        assert!(!e.contains("chown"), "{e}");
+        // Another user's is refused as ever, and says both.
+        assert_eq!(e.contains("belongs to"), uid != 0, "{e}");
+        assert_eq!(e.contains("mounted read-only"), uid != 0, "{e}");
+    }
+}
+
+/// Where user numbers are mapped, the start says so and gives no command.
+#[test]
+fn a_start_with_mapped_users_gets_no_command() {
+    if !root() {
+        return;
+    }
+    let tmp = open_tmp();
+    let data = folder(tmp.path(), "theirs", (4242, 4343), 0o755);
+    let args = ["--user", "--map-user=1500", "--map-group=100"];
+    let Some(c) = unshared(&args, "exec \"$@\"", &data) else {
+        return;
+    };
+    let e = refused(c);
+    for part in ["belongs to another user", "may not be the server's own"] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    assert!(e.contains("PUID to 1500") && !e.contains("chown"), "{e}");
 }
 
 /// The user decides, not the group: a file of Lodestar's own user that it
@@ -597,7 +759,7 @@ fn a_worker_names_its_parent_folder_and_its_key() {
     let e = worker(&tmp.path().join("missing"));
     for part in [
         "doesn't exist, and the worker, running as 1500:100, can't make it",
-        "mkdir -p /mnt/cache/appdata/lodestar-worker && chown -R 1500:100",
+        "mkdir -p /mnt/cache/appdata/lodestar-worker && chown 1500:100",
     ] {
         assert!(e.contains(part), "{part}: {e}");
     }

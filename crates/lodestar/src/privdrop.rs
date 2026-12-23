@@ -629,9 +629,9 @@ mod imp {
         // allowed (a container without CHOWN, a network share).
         let owner = Owner(st.st_uid, st.st_gid);
         let need = Owner(ids.uid, ids.gid);
-        let stopped = |s: Stopped, seen| match s.denied {
+        let stopped = |s: Stopped, sure| match s.denied {
             true => {
-                let found = Found::NotHandedOver { owner, seen };
+                let found = Found::NotHandedOver { owner, sure };
                 format!("{}\n({})", owner::message(dir, &found, need, role), s.text)
             }
             false => s.text,
@@ -656,13 +656,19 @@ mod imp {
         // The directory itself last: a walk that fails part-way is retried
         // on the next start, which only walks while its owner differs.
         let mut walk = Walk::default();
-        chown_tree(fd.as_fd(), dir, ids, 0, &mut walk).map_err(|s| stopped(s, true))?;
+        chown_tree(fd.as_fd(), dir, ids, 0, &mut walk)
+            .map_err(|s| stopped(s, owner::sure(fd.as_fd(), need)))?;
         rustix::fs::fchown(
             &fd,
             Some(Uid::from_raw(ids.uid)),
             Some(Gid::from_raw(ids.gid)),
         )
-        .map_err(|e| stopped(Stopped::at(format!("chown {shown}"), e), true))?;
+        .map_err(|e| {
+            stopped(
+                Stopped::at(format!("chown {shown}"), e),
+                owner::sure(fd.as_fd(), need),
+            )
+        })?;
         walk.changed += 1;
         Ok(Line::Chowned {
             dir: dir.to_path_buf(),
@@ -965,7 +971,10 @@ mod imp {
                 let workers = role == Role::Worker
                     && matches!(crate::data_dir::looks_like_a_workers(dir), Ok(true));
                 let found = match workers {
-                    true => Found::Folder { owner, seen: true },
+                    true => Found::Folder {
+                        owner,
+                        sure: owner::sure(dir, need),
+                    },
                     false => Found::OthersFiles(owner, owner::entries(dir)),
                 };
                 Err(owner::message(path, &found, need, role))

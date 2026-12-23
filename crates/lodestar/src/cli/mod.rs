@@ -562,8 +562,11 @@ pub(crate) fn report_load(
         };
         let file = config_candidate(None, env, Install::here().working.as_deref());
         let shut = match e {
-            LoadError::Config(_) => std::fs::File::open(&file)
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied),
+            // Never opened again: it may be anything, a pipe included.
+            LoadError::Config(_) => {
+                rustix::fs::access(&file, rustix::fs::Access::READ_OK)
+                    == Err(rustix::io::Errno::ACCESS)
+            }
             LoadError::Folder(Failure::Failed(_)) => true,
             LoadError::Folder(Failure::Refused(_)) => false,
         };
