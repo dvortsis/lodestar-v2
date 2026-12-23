@@ -900,6 +900,9 @@ test('"N new results" uncovers the focused row in Table', async ({ page, mock })
 	await arrive();
 	await clearOf(page);
 	await expect(rowAt(page, 3)).toBeFocused();
+	await page.keyboard.press('ArrowUp');
+	await expect(rowAt(page, 2)).toBeFocused();
+	await clearOf(page);
 });
 
 for (const [width, height] of [

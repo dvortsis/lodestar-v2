@@ -55,7 +55,8 @@ export function pinBars(panel: HTMLElement): () => void {
 		const row = document.activeElement;
 		if (!panel.contains(row) || !row?.closest('[data-index]')) return;
 		const { top, bottom } = row.getBoundingClientRect();
-		if (top < pad && bottom > was) row.scrollIntoView({ block: 'nearest' });
+		// Not scrollIntoView: Chrome 141 leaves a row that is on screen, whatever its scroll margin.
+		if (top < pad && bottom > was) scrollBy(0, top - pad);
 	};
 	const measure = () => {
 		const first = height(bar);
