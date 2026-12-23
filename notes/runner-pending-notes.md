@@ -262,3 +262,29 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-23T02:54Z: merged #1661 X-flake-web-waits (the PR carries its slices.yaml entry).
 - X-va-results-list follow-ups: X-va-table-end (Table view's end line, Load more and its focus belong under the page's own scroll), X-discover-restart-note (Discover's "started again from the top" message shows above the list). #1664 open at 0503d84b; final sizes: Search results +2,041 B, Alert +950, Detail sections +218, Discover +1,182 (within the 100 B allowance).
 - X-sec-SD-09 reviewed MERGE at 0c8a221be; its pull request opens from slice/X-sec-SD-09-r2 (superseded branch slice/X-sec-SD-09 for the owner to delete).
+- Size limits granted (§2.26): Blocklists first view 30,720 B; auth event names 1,728 B; Insights overview 51,136 B.
+- 2026-12-23T03:58Z: slot 2 takes X-importer-route (0.6.1; the importer's route and proxy login can be changed after an import; carries its own entry) while X-index-bytes waits for #1663.
+- 2026-12-23T04:28Z: #1666 X-importer-route open, under review. slot 2 also takes X-login-stdin (0.6.1: --login-file - reads the already open standard input, so a piped login works when Lodestar drops root).
+- X-upload-answer (small, after X-sec-SD-02): an upload's answer waits for the commit, or says the file is being checked. A page for classification rules must show that a change is still being applied (the request can take about a minute on 50 million).
+- 2026-12-23T04:36Z: #1667 X-sec-S6-26 open at d83072c23, reviewed: MERGE; merge when green. r65: R-v1-cut and G-v1-security also depend on X-sec-S6-26 (and X-sec-S6-05 with its part 2).
+- 2026-12-23T04:53Z: X-flake-notify-dispatch (slot 8, small): `a_begun_delivery_isnt_sent_again_while_running` races with the dispatcher.
+- 2026-12-23T04:55Z: #1668 X-login-stdin open at 1e424ea1f, under review.
+- #1664 X-va-results-list: FIX FIRST at 0503d84b (2 blocking, seen); follow-ups for its second PR: Cards overlap at 200% text, an alert's row drops Suspect seeders at 320 px.
+- 2026-12-23T05:06Z: merged #1662 X-sec-S6-01.
+- #1666 X-importer-route reviewed MERGE at 94d464bda; merge when green. Guide line "Save the route again before another import: without it, the import connects without the proxy." goes into #1668 or r65.
+- X-requeue-size-v10 (small, after X-index-bytes and X-sec-SD-02): on an index with the files' own size, a classification rule on size marks what it matches, not every torrent.
+- #1664: Search results limit 48,055 B granted (05:14Z), +2,236 B over main; name to the owner with the other raised limits.
+- 2026-12-23T05:35Z: merged #1663 X-filter12-fix-c.
+- Slot 4's next slice: X-sec-SD-03 (held security fix for 0.6.1; detail held).
+- Filter budget on #1663's last CI run: slowest case 48.3 µs of 50.
+- #1668 X-login-stdin approved at c3f90c4e4 (difference read by the runner); merge when green. #1666's guide line goes into r65.
+- X-sec-SD-06 pushed at 90a23a3d (no PR); fresh reviewer running from 05:52Z. Slot 8 goes on with X-flake-notify-dispatch, then X-files-tab-matched (and X-search-retry-focus unless #1664 solved it).
+- X-sec-SD-11 ready-local at 4cffa80a, public text ok'd 05:56Z; one push to slice/X-sec-SD-11 without a PR, then a fresh reviewer (signer::record, and X-sec-SD-06 together). Follow-ups: Linux's notice ends the same way; the guide.
+- 2026-12-23T06:07Z: merged #1665 X-sec-SD-09.
+- X-sec-SD-11 pushed at 14d0e6db (no PR), fresh reviewer from 06:09Z. With X-sec-SD-06: three text conflicts and one compile error, resolution known to slot 5; whichever merges second resolves.
+- X-update-notice-linux (1.0, small, slot 5): Linux's replaced-key notice ends when a current list names exactly the installed file.
+- X-filter04-08-fix pushed at 3ae385c9 (no PR), fresh reviewer from 06:13Z; about 2.2 µs room on the 50 µs line; FILTER-19's draft leaves about 1.0 and is being made cheaper (line: 1.5).
+- X-sec-SD-02-r2 pushed at dac61a5d3 (no PR), its reviewer from 06:12Z; needs entries in slices.yaml and dashboard.yaml in r65 (it carries none).
+- X-sec-SD-02: a version for the 0.6.0 line passes there (2,913 tests); to be pushed as slice/X-sec-SD-02-v060 after review. Used only if 0.6.1 is cut from that line.
+- X-sec-S6-05-r2 pushed at d620853a (no PR), its reviewer from 06:30Z; "Settings companions parts" limit to 35.55 KB granted. X-lease-epoch-durable: step 0 approved, own PR, not held; the chaos step's proof by message only.
+- #1633 X-index-bytes ready for review at d4707b880 (06:36Z); my fresh review starts when two of the six running ones are done (one 4-core machine).

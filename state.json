@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-23T03:38:42Z",
+  "updated_at": "2026-12-23T06:38:39Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-23T03:38:42Z",
+  "last_heartbeat": "2026-12-23T06:38:39Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11933,15 +11933,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-23T03:38:42Z",
+    "updated": "2026-12-23T06:38:39Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-filter12-fix-c",
+        "slice": "X-filter04-08-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "Private content-filter fixes: one in its last tests on GitHub, the next one being tested",
-        "since": "2026-12-22T09:40:21Z",
+        "doing": "Private content-filter fixes: one merged, the next in independent review, a third being built",
+        "since": "2026-12-23T06:38:39Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
@@ -11951,7 +11951,7 @@
         "slice": "X-index-bytes",
         "role": "build",
         "agent": "claude",
-        "doing": "A smaller search index for very large libraries: built, waits for a filter change to land first",
+        "doing": "A smaller search index for very large libraries: built, waits for review. Two small fixes for imports in their last tests",
         "since": "2026-12-22T23:26:36Z",
         "status": "active",
         "owner": "runner",
@@ -11973,7 +11973,7 @@
         "slice": "X-sec-SD-02",
         "role": "build",
         "agent": "claude",
-        "doing": "Two private fixes for release 0.6.1: built and tested, in independent review",
+        "doing": "Two private fixes for release 0.6.1: in their second review. The next one is being planned",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11981,32 +11981,32 @@
       },
       {
         "slot": 5,
-        "slice": "X-sec-SD-09",
+        "slice": "X-sec-SD-11",
         "role": "build",
         "agent": "claude",
-        "doing": "Four small private fixes for release 0.6.1: reviewed, in their last tests on GitHub",
-        "since": "2026-12-22T22:53:27Z",
+        "doing": "Private fixes for release 0.6.1: four merged, one about updates in independent review",
+        "since": "2026-12-23T06:38:39Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
       {
         "slot": 6,
-        "slice": "X-sec-S6-01",
+        "slice": "X-sec-S6-05",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for remote workers and helper apps: one in its last tests, two in review",
+        "doing": "Private fixes for remote workers and helper apps: one merged, one in its last tests, one in review",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-22T13:43:08Z"
+        "since": "2026-12-23T06:38:39Z"
       },
       {
         "slot": 7,
         "slice": "X-va-results-list",
         "role": "build",
         "agent": "claude",
-        "doing": "Search shows every result, and no row is cut off: in independent review",
+        "doing": "Search shows every result, and no row is cut off: in its second review",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-22T23:06:19Z"
@@ -12016,7 +12016,7 @@
         "slice": "X-sec-SD-06",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for release 0.6.1, being tested; then the Legal Notice summary",
+        "doing": "A private fix for release 0.6.1, in independent review; then the Legal Notice summary",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-22T23:06:19Z"
@@ -12154,7 +12154,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-23T03:38:42Z",
+  "heartbeat": "2026-12-23T06:38:39Z",
   "updated": "2026-12-23T00:40:10Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
