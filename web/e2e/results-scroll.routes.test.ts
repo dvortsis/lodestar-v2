@@ -495,18 +495,72 @@ test.describe('Cards: the columns change', () => {
 			.evaluateAll((els) =>
 				els.find((e) => e.getBoundingClientRect().top >= 0)!.getAttribute('data-hash')!
 			);
+	/** Scrolls to `y` and waits for tiles to be drawn there. */
+	const down = async (page: Page, y: number) => {
+		await page.evaluate((y) => scrollTo(0, y), y);
+		await expect
+			.poll(() =>
+				page.locator('main .cd-tile').evaluateAll((els) =>
+					els.some((e) => {
+						const top = e.getBoundingClientRect().top;
+						return top >= 0 && top < innerHeight;
+					})
+				)
+			)
+			.toBe(true);
+	};
 
 	test('a reader far from the active tile keeps the tiles on screen', async ({ page, mock }) => {
 		await cards(page, mock, 1366, 900);
 		const before = await columns(page);
-		await page.evaluate(() => scrollTo(0, 1800));
-		await expect.poll(() => page.evaluate(() => scrollY)).toBe(1800);
-		await expect(page.locator('main .cd-tile').last()).toBeInViewport();
+		await down(page, 1800);
 		const tile = page.locator(`main .cd-tile[data-hash="${await first(page)}"]`);
 		await page.setViewportSize({ width: 1100, height: 900 });
 		await expect.poll(() => columns(page)).toBeLessThan(before);
 		await expect(tile).toBeInViewport({ ratio: 1 });
 	});
+
+	const TURNS = [
+		[844, 390, 390, 800],
+		[390, 800, 844, 390]
+	] as const;
+	for (const [w, h, w2, h2] of [[1366, 900, 1100, 900] as const, ...TURNS]) {
+		test(`focus left on a far tile doesn't pull the page back, ${w} → ${w2} px`, async ({
+			page,
+			mock
+		}) => {
+			await cards(page, mock, w, h);
+			const before = await columns(page);
+			const one = page.locator(`main .cd-tile[data-hash="${hashOf(1)}"]`);
+			await one.focus();
+			await down(page, 3000);
+			const tile = page.locator(`main .cd-tile[data-hash="${await first(page)}"]`);
+			await page.setViewportSize({ width: w2, height: h2 });
+			await expect.poll(() => columns(page)).not.toBe(before);
+			await expect(tile).toBeInViewport();
+			await expect(one).toBeFocused();
+			await expect(one).not.toBeInViewport();
+		});
+	}
+	for (const [w, h, w2, h2] of TURNS) {
+		test(`turned round with the drawer open, ${w} → ${w2} px: closing shows its tile`, async ({
+			page,
+			mock
+		}) => {
+			await cards(page, mock, w, h);
+			const before = await columns(page);
+			await down(page, 3000);
+			const tile = page.locator(`main .cd-tile[data-hash="${await first(page)}"]`);
+			await tile.locator('.cd-title').click();
+			await expect(drawer(page)).toBeVisible();
+			await page.setViewportSize({ width: w2, height: h2 });
+			await expect.poll(() => columns(page)).not.toBe(before);
+			await page.keyboard.press('Escape');
+			await expect(drawer(page)).toHaveCount(0);
+			await expect(tile).toBeFocused();
+			await expect(tile.locator('.cd-title')).toBeInViewport({ ratio: 1 });
+		});
+	}
 
 	for (const [width, height] of [
 		[844, 390],

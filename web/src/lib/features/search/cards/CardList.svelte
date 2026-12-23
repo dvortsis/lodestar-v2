@@ -78,15 +78,18 @@
 		vl?.moveTo(Math.floor(i / cols), focus); // scrolls the row in (and focuses it)
 		await tick();
 		if (!focus) return;
-		const hash = results.hits[i]?.hash;
+		focusTile(i);
+	}
+	function focusTile(i: number) {
 		host
-			?.querySelector<HTMLElement>(`[data-hash="${CSS.escape(hash ?? '')}"]`)
+			?.querySelector<HTMLElement>(`[data-hash="${CSS.escape(results.hits[i]?.hash ?? '')}"]`)
 			?.focus({ preventScroll: true });
 	}
 	// The drawer, or the window's width, changes the columns and every row with them. What stays in
-	// view is the active tile if it has focus or shows whole; else the first tile on screen, once the
-	// reader is down in the rows.
+	// view is the active tile if it shows whole; else the first tile on screen, once the reader is down
+	// in the rows. A tile that had focus gets it back, on screen or not.
 	let was: number | undefined;
+	let back: number | undefined;
 	$effect.pre(() => {
 		const now = cols;
 		if (was === undefined || now === was || !host) return;
@@ -95,13 +98,24 @@
 		const tiles = [...host.querySelectorAll<HTMLElement>('[data-hash]')];
 		const at = (el?: Element) => el?.getBoundingClientRect() ?? new DOMRect();
 		const own = at(tiles.find((t) => t.dataset.hash === results.hits[active]?.hash));
-		if (focused || (own.height && own.top >= 0 && own.bottom <= innerHeight))
-			return void tick().then(() => go(active, focused));
-		if (at(host).top >= 0) return;
 		const first = tiles.find((t) => at(t).top >= 0)?.dataset.hash;
-		const i = results.hits.findIndex((h) => h.hash === first);
-		if (i >= 0) void tick().then(() => vl?.reveal(Math.floor(i / now)));
+		const keep =
+			own.height && own.top >= 0 && own.bottom <= innerHeight
+				? active
+				: at(host).top < 0
+					? results.hits.findIndex((h) => h.hash === first)
+					: -1;
+		void tick().then(async () => {
+			if (keep >= 0) vl?.reveal(Math.floor(keep / now));
+			if (back !== undefined) scrollTo(0, back); // last: the list has taken in the new layout
+			back = undefined;
+			await tick();
+			if (focused) focusTile(active);
+		});
 	});
+	export const columns = () => cols;
+	/** The columns are about to change back to what they were when the page was at `y`. */
+	export const returnTo = (y: number) => void (back = y);
 	export const move = (delta: number) => go(active + delta, true);
 	export const moveTo = (i: number) => go(i, true);
 

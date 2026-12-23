@@ -324,10 +324,10 @@
 	let section: HTMLElement;
 	// Closing the drawer gives focus to its row, and Back puts the page where it was when the drawer
 	// opened. That is the row's own place, unless j/k moved on since: then the row is brought in.
-	let openedOn: number | undefined;
+	let openedOn: { active: number; width: number; cols?: number } | undefined;
 	$effect(() => {
 		if (!('detail' in page.state)) return;
-		untrack(() => (openedOn ??= active));
+		untrack(() => (openedOn ??= { active, width: innerWidth, cols: list?.columns?.() }));
 		return () => {
 			const y = scrollY;
 			// After the drawer's own focus call, a tick away too, which may scroll.
@@ -335,14 +335,17 @@
 				.then(tick)
 				.then(() => {
 					if ('detail' in page.state) return; // j/k: the drawer is still open
-					const moved = openedOn !== active;
+					const was = openedOn;
 					openedOn = undefined;
 					const el = document.activeElement;
 					if (!listEl?.contains(el)) return;
 					// The row with focus: not the active one after a plain focus().
 					const row = el?.closest<HTMLElement>('[data-index]')?.dataset.index;
 					nav()?.moveTo(cards ? active : Number(row ?? active));
-					if (!moved) scrollTo(0, y); // last: the list has taken in the layout without the drawer
+					// Another width (a phone turned round) is another layout: `y` means nothing in it.
+					if (was?.active !== active || was.width !== innerWidth) return;
+					scrollTo(0, y); // last: the list has taken in the layout without the drawer
+					if (list?.columns?.() !== was.cols) list?.returnTo?.(y); // Cards: once its columns are back
 				});
 		};
 	});
@@ -400,7 +403,12 @@
 	});
 
 	/** j/k: the next or previous row becomes active (and takes focus unless the drawer is open). */
-	let list = $state<{ move: (delta: number) => void; moveTo: (index: number) => void }>();
+	let list = $state<{
+		move: (delta: number) => void;
+		moveTo: (index: number) => void;
+		columns?: () => number;
+		returnTo?: (y: number) => void;
+	}>();
 	let grid = $state<{ move: (delta: number) => void; moveTo: (index: number) => void }>();
 	const nav = () => (tableView ? grid : list);
 
