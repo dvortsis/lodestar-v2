@@ -48,6 +48,11 @@ impl Loaded {
     pub fn damaged(&self) -> bool {
         matches!(self, Loaded::Damaged(_))
     }
+
+    /// Whether `channel` has had a manifest: it has a high-water mark.
+    pub fn had_manifest(&self, channel: lodestar_update::Channel) -> bool {
+        self.state().marks(channel).hwm_ts > 0
+    }
 }
 
 /// Reads `<dir>/trust.json`, raised to the floor (§12.2): the embedded
@@ -176,6 +181,17 @@ mod tests {
         let t = TestTrust::default();
         let e = t.embedded(vec![]);
         (t, e)
+    }
+
+    /// A channel with a mark has had a manifest; one without hasn't.
+    #[test]
+    fn a_channel_with_a_mark_has_had_a_manifest() {
+        let mut state = TrustState::default();
+        let had = |s: &TrustState, c| Loaded::Found(s.clone()).had_manifest(c);
+        assert!(!had(&state, Channel::Stable));
+        state.channels.entry(Channel::Stable).or_default().hwm_ts = 100;
+        assert!(had(&state, Channel::Stable));
+        assert!(!had(&state, Channel::Beta));
     }
 
     #[test]
