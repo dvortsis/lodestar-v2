@@ -21,4 +21,5 @@ When the data folder, or a file of Lodestar's in it, belongs to another user and
 ## Tests
 - `data_dir/owner.rs`: each text, for a container and natively, for the server and a worker.
 - `tests/privdrop.rs`, the real binary, as root: a folder of another user's (open, closed, root's, missing), one with others' files, a worker's folder, a hand-over that isn't allowed, and root's files in a folder that's right. No owner changes in any of them.
+- **`.github/scripts/test_ci_changes.py`** no longer takes a full link to the guide on GitHub for a Rust file that reads the guide (the runner granted it). Only the link is left out: a file that has one and also reads a page is still caught.
 - **Not tested:** a real Unraid server.
