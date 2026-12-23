@@ -70,19 +70,19 @@ The same script on `main` (`0a0dd284`) and on this branch: `/search` answered wi
 - **Scrolling is very slightly slower at 1366 px,** in 8 runs with the two builds alternated. The runner accepted it. More rows are mounted because the window is taller than the old box.
 
 ## Size (granted by the runner, `docs/owner-decisions.md` §2.26)
-Measured with `size:ci`, `main` at `0a0dd284`.
+Measured with `size:ci`, `main` at `922b79db`.
 
 | Budget | `main` | This change | |
 |---|---|---|---|
-| Search results (lazy) | 45,819 B | 48,264 B | +2,445 B |
-| Discover route | 35,366 B | 36,731 B | +1,365 B |
-| Alert route | 36,050 B | 37,148 B | +1,098 B |
+| Search results (lazy) | 45,825 B | 48,270 B | +2,445 B |
+| Discover route | 35,672 B | 37,028 B | +1,356 B |
+| Alert route | 36,358 B | 37,444 B | +1,086 B |
 | Search results key commands | 3,215 B | 3,785 B | +570 B |
-| Detail sections | 51,117 B | 51,369 B | +252 B |
+| Detail sections | 51,118 B | 51,370 B | +252 B |
 | Search table mode | 6,726 B | 6,801 B | +75 B |
-| Detail drawer | 28,476 B | 28,546 B | +70 B |
-| Logs route (within its limit) | 31,898 B | 32,158 B | +260 B |
-| **Search's total first load** | **81,867 B** | **81,871 B** | **+4 B** |
+| Detail drawer | 28,809 B | 28,879 B | +70 B |
+| Logs route (within its limit) | 32,206 B | 32,459 B | +253 B |
+| **Search's total first load** | **81,907 B** | **81,910 B** | **+3 B** |
 
 - **What it buys:** about 1,100 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
 - **The last round's four rises,** granted by the runner:
@@ -90,7 +90,7 @@ Measured with `size:ci`, `main` at `0a0dd284`.
   - Search results key commands, +227 B: what has keyboard focus comes out from under the bars and the banner, in any browser.
   - Discover, +125 B: a late page doesn't pull the reader back, a new answer starts at its first row, and the shared measure of what is covered.
   - Alert, +84 B: the page-scroll module it shares with the other two.
-- **The first load's 4 B** come from the route table and chunk names.
+- **The first load's 3 B** come from the route table and chunk names.
 - One trimming round took about 0.3 kB off Search and 0.6 kB off Discover. Measuring the pinned bars moved to the key commands' chunk, which loads after the rows.
 
 ## Left out
