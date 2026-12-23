@@ -211,7 +211,7 @@ impl Switches {
 }
 
 /// Where a CS-1 entry came from (§20.5.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Origin {
     /// Confirmed in the review queue.
     Confirmed,
@@ -344,14 +344,14 @@ impl Lists {
 }
 
 /// Where in the torrent evidence was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Name,
     /// The path of the file at this index.
     File(u32),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Evidence {
     Hash(Origin),
     Payload,
@@ -455,7 +455,7 @@ pub struct Item<'a> {
 }
 
 /// Pairs closer than this many words are evidence.
-const WINDOW: u32 = 8;
+pub(crate) const WINDOW: u32 = 8;
 /// Folders [`Core`] keeps the tokens of while reading one torrent.
 const FOLDERS: usize = 4;
 
@@ -744,6 +744,17 @@ pub fn read_cost(item: &Item) -> Option<u64> {
     .work
 }
 
+/// The words CSX-5's Neutralize entries take away from the pattern rules.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Neutral {
+    /// Neither evidence nor context.
+    pub words: TermSet,
+    /// Evidence, but not context (CSX-2): the words of entries that wait,
+    /// in the engine's worst case. The rules hit wherever
+    /// they do with any of those entries applied, and the others not.
+    pub no_context: TermSet,
+}
+
 const MINOR_AGES: std::ops::RangeInclusive<u16> = 1..=17;
 
 // What a token is, as bits in the lexicon.
@@ -941,7 +952,7 @@ const LOOKUP_NAMES: usize = 3;
 /// every path's bytes, the name, the longest few file names standing in
 /// for those a title is parsed from, and twice the longest folder or file
 /// name standing in for the folders it may parse.
-fn adult_lookup_work(item: &Item, s: &PatternSignals) -> u64 {
+fn adult_lookup_work(item: &Item, s: &PatternSignals, most: bool) -> u64 {
     let mut names: Vec<usize> = Vec::with_capacity(LOOKUP_NAMES + 1);
     let (mut path_bytes, mut segment) = (0usize, 0usize);
     for f in item.files.iter().filter(|f| !f.padding) {
@@ -957,7 +968,7 @@ fn adult_lookup_work(item: &Item, s: &PatternSignals) -> u64 {
         }
     }
     let parsed = item.name.len() + names.iter().sum::<usize>() + 2 * segment;
-    let search: u64 = s.texts.iter().map(|(_, t)| search_work(t)).sum();
+    let search: u64 = s.texts.iter().map(|(_, t)| search_work(t, most)).sum();
     (parsed as u64)
         .saturating_mul(LOOKUP_BYTE)
         .saturating_add((path_bytes as u64).saturating_mul(LOOKUP_PATH_BYTE))
@@ -987,6 +998,10 @@ pub(crate) const ADULT_READING_RULES: [CoreRule; 4] = [
 #[derive(Debug, Default)]
 pub(crate) struct AdultLookup {
     joined_work: std::cell::Cell<Option<u64>>,
+    /// Ask wherever the lookup can change a hit, and charge what judging
+    /// costs at most with any of the waiting entries applied
+    /// (the engine's worst case).
+    most: std::cell::Cell<bool>,
     answer: std::cell::OnceCell<bool>,
     /// Ask even where a switched-on rule already holds the torrent.
     always: std::cell::Cell<bool>,
@@ -1001,6 +1016,11 @@ impl AdultLookup {
     #[cfg(test)]
     pub(crate) fn ask_always(&self) {
         self.always.set(true);
+    }
+
+    /// From here on, asks and charges for any of the waiting entries.
+    pub(crate) fn charge_most(&self) {
+        self.most.set(true);
     }
 
     /// The core rules an exception releases for this torrent in the
@@ -1041,8 +1061,8 @@ fn near_index(second: &[u32]) -> Vec<(u32, u32)> {
 /// and each rule's search for a pair, as Adult reads them (two rules for
 /// each of ages and roles). Where [`indexed`], sorting the sexual terms
 /// and a binary search for each age or role; otherwise a scan of each
-/// pair.
-fn pairing_work(texts: &[(Field, Signals)]) -> u64 {
+/// pair. `most`: with any of the waiting entries applied, at most.
+fn pairing_work(texts: &[(Field, Signals)], most: bool) -> u64 {
     /// A text kept for the rules: its signals, and each rule's look.
     const TEXT: u64 = 120;
     /// A signal kept.
@@ -1053,23 +1073,30 @@ fn pairing_work(texts: &[(Field, Signals)]) -> u64 {
         .iter()
         .map(|(_, s)| {
             let firsts = (s.ages.len() + s.roles.len()) as u64;
-            let kept = firsts + (s.sexual.len() + s.codes.len() + s.context.len()) as u64;
-            TEXT + kept * SIGNAL + search_work(s) * STEP
+            let kept = firsts
+                + (s.sexual.len() + s.codes.len() + s.context.len()) as u64
+                + if most { u64::from(s.no_context) } else { 0 };
+            TEXT + kept * SIGNAL + search_work(s, most) * STEP
         })
         .fold(0, u64::saturating_add)
 }
 
 /// Sorting a text's sexual terms where [`indexed`] and searching them for
 /// a pair with each age and role, twice (two rules each): steps of
-/// [`pairing_work`].
-fn search_work(s: &Signals) -> u64 {
+/// [`pairing_work`]. `most`: the most it takes with any of the signals
+/// left out.
+fn search_work(s: &Signals, most: bool) -> u64 {
     let log2 = |n: usize| u64::from(usize::BITS - n.leading_zeros());
     let firsts = (s.ages.len() + s.roles.len()) as u64;
     let sexual = s.sexual.len();
+    let scan = 2 * firsts * sexual as u64;
     if indexed(s.ages.len().max(s.roles.len()), sexual) {
-        sexual as u64 * log2(sexual) + 2 * firsts * (log2(sexual) + 1)
+        let index = sexual as u64 * log2(sexual) + 2 * firsts * (log2(sexual) + 1);
+        // A scan has at most [`PAIR_SCAN`] pairs of ages, and of roles.
+        let scanned = if most { 4 * PAIR_SCAN as u64 } else { 0 };
+        index.max(scanned.min(scan))
     } else {
-        2 * firsts * sexual as u64
+        scan
     }
 }
 
@@ -1110,6 +1137,8 @@ struct Signals {
     codes: Vec<u32>,
     /// Educational and medical context words (CSX-2), in token order.
     context: Vec<u32>,
+    /// Context words left out ([`Neutral::no_context`]).
+    no_context: u32,
 }
 
 impl Signals {
@@ -1265,7 +1294,7 @@ impl Core {
         if let Some(hit) = self.floor(item) {
             return Some(hit);
         }
-        let none = TermSet::default();
+        let none = Neutral::default();
         let first = |hits: Vec<Hit>| hits.into_iter().find(|h| h.on);
         let (joined, marks) = self.patterns_in(item, &none, None, lookup);
         if too_large_read(&joined) {
@@ -1288,7 +1317,7 @@ impl Core {
         if past_budget_unread(item) {
             return None;
         }
-        let s = self.pattern_signals(item, &TermSet::default(), None);
+        let s = self.pattern_signals(item, &Neutral::default(), None);
         (!s.over).then_some(s.work)
     }
 
@@ -1311,7 +1340,7 @@ impl Core {
     /// is read both ways (`Core::pattern_hits_split`), and this has the
     /// hits of both, the earlier reading's first: a rule hits if it hits
     /// in either reading.
-    pub fn pattern_hits(&self, item: &Item, neutral: &TermSet) -> Vec<Hit> {
+    pub fn pattern_hits(&self, item: &Item, neutral: &Neutral) -> Vec<Hit> {
         let lookup = AdultLookup::default();
         let (joined, marks) = self.patterns_in(item, neutral, None, &lookup);
         if too_large_read(&joined) {
@@ -1335,7 +1364,7 @@ impl Core {
     pub(crate) fn pattern_hits_split(
         &self,
         item: &Item,
-        neutral: &TermSet,
+        neutral: &Neutral,
         marks: bool,
     ) -> Option<Vec<Hit>> {
         self.pattern_hits_split_in(item, neutral, marks, &AdultLookup::default())
@@ -1349,7 +1378,7 @@ impl Core {
     pub(crate) fn pattern_hits_split_in(
         &self,
         item: &Item,
-        neutral: &TermSet,
+        neutral: &Neutral,
         marks: bool,
         lookup: &AdultLookup,
     ) -> Option<Vec<Hit>> {
@@ -1369,15 +1398,18 @@ impl Core {
         }
         let mut s = s;
         if self.asks(item, &mut s, lookup) {
-            if lookup.answer.get().is_none() {
+            // The reading that asks first is charged; for any of the
+            // waiting entries, each reading is.
+            let most = lookup.most.get();
+            if lookup.answer.get().is_none() || most {
                 // The joined reading's work where it was judged; where it
                 // wasn't (something above the core settled it), this
                 // reading's own.
                 let before = lookup
                     .joined_work
                     .get()
-                    .unwrap_or_else(|| read.saturating_add(pairing_work(&s.texts)));
-                if before.saturating_add(adult_lookup_work(item, &s)) > budget() {
+                    .unwrap_or_else(|| read.saturating_add(pairing_work(&s.texts, most)));
+                if before.saturating_add(adult_lookup_work(item, &s, most)) > budget() {
                     return Some(vec![self.too_large_hit()]);
                 }
             }
@@ -1415,7 +1447,7 @@ impl Core {
         if too_large_read(&hits) {
             return hits;
         }
-        let none = TermSet::default();
+        let none = Neutral::default();
         let (joined, marks) = self.patterns_in(item, &none, None, lookup);
         if too_large_read(&joined) {
             hits.extend(joined);
@@ -1472,7 +1504,7 @@ impl Core {
         &self,
         tokens: &[Token],
         flags: &[u16],
-        neutral: &TermSet,
+        neutral: &Neutral,
         table: &mut Vec<u16>,
     ) -> Signals {
         let mut s = Signals::default();
@@ -1518,7 +1550,7 @@ impl Core {
                 }
                 continue;
             }
-            if f == 0 || (!neutral.is_empty() && neutral.contains(t.hash)) {
+            if f == 0 || (!neutral.words.is_empty() && neutral.words.contains(t.hash)) {
                 continue;
             }
             if f & SEXUAL != 0 {
@@ -1531,7 +1563,11 @@ impl Core {
                 s.codes.push(t.pos);
             }
             if f & CONTEXT != 0 && s.context.last() != Some(&t.pos) {
-                s.context.push(t.pos);
+                if neutral.no_context.contains(t.hash) {
+                    s.no_context += 1;
+                } else {
+                    s.context.push(t.pos);
+                }
             }
         }
         s
@@ -1543,7 +1579,7 @@ impl Core {
     fn patterns(
         &self,
         item: &Item,
-        neutral: &TermSet,
+        neutral: &Neutral,
         read: Option<normalize::Read>,
     ) -> (Vec<Hit>, bool) {
         self.patterns_in(item, neutral, read, &AdultLookup::default())
@@ -1553,7 +1589,7 @@ impl Core {
     fn patterns_in(
         &self,
         item: &Item,
-        neutral: &TermSet,
+        neutral: &Neutral,
         read: Option<normalize::Read>,
         lookup: &AdultLookup,
     ) -> (Vec<Hit>, bool) {
@@ -1588,7 +1624,7 @@ impl Core {
         if !wide_pair(item, s) {
             return false;
         }
-        if lookup.always.get() {
+        if lookup.always.get() || lookup.most.get() {
             return true;
         }
         let hits = self.judge(&s.texts, s.explicit, item.content_type);
@@ -1621,7 +1657,7 @@ impl Core {
     pub(crate) fn pattern_signals(
         &self,
         item: &Item,
-        neutral: &TermSet,
+        neutral: &Neutral,
         read: Option<normalize::Read>,
     ) -> PatternSignals {
         self.pattern_signals_in(item, neutral, read, &AdultLookup::default())
@@ -1633,7 +1669,7 @@ impl Core {
     pub(crate) fn pattern_signals_in(
         &self,
         item: &Item,
-        neutral: &TermSet,
+        neutral: &Neutral,
         read: Option<normalize::Read>,
         lookup: &AdultLookup,
     ) -> PatternSignals {
@@ -1675,17 +1711,21 @@ impl Core {
             // the earlier reading's signals come from the same text, and
             // the meter already bounds its tokens with this reading's.
             let readings = if read.marks { 2 } else { 1 };
+            let most = lookup.most.get();
             s.work = read
                 .work
-                .saturating_add(pairing_work(&s.texts).saturating_mul(readings));
+                .saturating_add(pairing_work(&s.texts, most).saturating_mul(readings));
+            let alone = s.work;
             let ask = self.asks(item, &mut s, lookup);
             if ask {
-                s.work = s.work.saturating_add(adult_lookup_work(item, &s));
+                s.work = s.work.saturating_add(adult_lookup_work(item, &s, most));
             }
             if s.work > budget() {
                 return over(read.marks);
             }
-            lookup.joined(&s);
+            // Without the lookup's own: the earlier reading charges it where
+            // this one didn't ask, or where each does.
+            lookup.joined_work.set(Some(alone));
             s.adult_reading = ask && lookup.answer(item);
             s
         };
@@ -1708,7 +1748,7 @@ impl Core {
         tok: &mut Tokenizer,
         scratch: &mut Scratch,
         item: &Item,
-        neutral: &TermSet,
+        neutral: &Neutral,
         read: Option<normalize::Read>,
     ) -> PatternSignals {
         let Scratch {
@@ -1813,7 +1853,7 @@ impl Core {
     /// Every pattern rule's hit on a hashed fixture (§20.4): the fixture
     /// stands in for the torrent's text.
     pub fn fixture_hits(&self, f: &Fixture) -> Vec<Hit> {
-        let none = TermSet::default();
+        let none = Neutral::default();
         let (mut at, mut flags) = (Vec::new(), Vec::new());
         let mut signals = |tokens: &[Token]| {
             flags.clear();
@@ -2062,7 +2102,7 @@ mod tests {
             work: 0,
             marks: false,
         };
-        let none = TermSet::default();
+        let none = Neutral::default();
         for (files, hits) in [
             (&files[..1], false),
             (&files[1..], true),
@@ -2116,7 +2156,7 @@ mod tests {
     #[test]
     fn the_joined_readings_buffers_are_trimmed_after_a_long_text() {
         let c = core();
-        let none = TermSet::default();
+        let none = Neutral::default();
         let judge = |name: &str| {
             let item = Item {
                 hashes: &[],
@@ -2159,7 +2199,7 @@ mod tests {
     #[test]
     fn a_cut_earlier_reading_leaves_the_next_one_whole() {
         let c = core();
-        let none = TermSet::default();
+        let none = Neutral::default();
         let item = |name| Item {
             hashes: &[],
             name,
@@ -2226,10 +2266,10 @@ mod tests {
             let mut flags = Vec::new();
             c.flags_of(&tokens, &mut flags);
             let mut table = Vec::new();
-            let dense = c.signals(&tokens, &flags, &TermSet::default(), &mut table);
+            let dense = c.signals(&tokens, &flags, &Neutral::default(), &mut table);
             let shift = DENSE_POSITIONS as u32;
             let far: Vec<Token> = tokens.iter().map(|t| Token { pos: t.pos + shift, ..*t }).collect();
-            let mut sparse = c.signals(&far, &flags, &TermSet::default(), &mut table);
+            let mut sparse = c.signals(&far, &flags, &Neutral::default(), &mut table);
             for v in [
                 &mut sparse.ages,
                 &mut sparse.sexual,
@@ -2268,7 +2308,7 @@ mod tests {
                 })
                 .collect();
             let item = Item { hashes: &[], name: "", files: &files, content_type: ContentType::Video };
-            let none = TermSet::default();
+            let none = Neutral::default();
             let (mut flags, mut table) = (Vec::new(), Vec::new());
             let mut texts = vec![(Field::Name, Signals::default())];
             let mut explicit = false;
@@ -2325,7 +2365,7 @@ mod tests {
             let mut ends = vec![tokens.len()];
             normalize::paths_apart(files.iter().map(|f| &f.path[..]), &mut tokens, &mut ends, &mut apart);
             let read = normalize::Read { tokens: &tokens, ends: &ends, apart: &apart, over: false, work: 0, marks: false };
-            let neutral = TermSet::of(&neutral);
+            let neutral = Neutral { words: TermSet::of(&neutral), ..Neutral::default() };
             for adult in [false, true] {
                 let ct = if adult { ContentType::Adult } else { ContentType::Video };
                 let item = Item { hashes: &[], name, files: &files, content_type: ct };
@@ -2349,7 +2389,7 @@ mod tests {
             files: &files,
             content_type: ct,
         };
-        c.patterns(&item, &TermSet::default(), None)
+        c.patterns(&item, &Neutral::default(), None)
             .0
             .into_iter()
             .map(|h| h.rule)
@@ -2520,9 +2560,158 @@ mod tests {
             normalize::tokens(&text, &mut tokens);
             let mut flags = Vec::new();
             c.flags_of(&tokens, &mut flags);
-            let s = c.signals(&tokens, &flags, &TermSet::default(), &mut Vec::new());
+            let s = c.signals(&tokens, &flags, &Neutral::default(), &mut Vec::new());
             let marked = !matches!(tail, "plain" | "lexa");
             prop_assert_eq!(!s.ages.is_empty(), marked, "{}", text);
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        /// With an entry's word waiting, the rules hit wherever they do
+        /// with the word neutralized or with no entry: over random texts
+        /// of the lists' hashes, the shipped lists' and synthetic ones.
+        #[test]
+        fn a_waiting_word_never_loosens_the_rules(
+            shipped in any::<bool>(),
+            texts in prop::collection::vec(prop::collection::vec((0usize..9, any::<prop::sample::Index>()), 0..14), 1..4),
+            picked in prop::collection::vec((0usize..9, any::<prop::sample::Index>()), 0..6),
+            same in any::<bool>(),
+        ) {
+            let c = if shipped {
+                Core::new(Lists::shipped().unwrap(), CsList::default(), Switches::default())
+            } else {
+                core()
+            };
+            let sorted = |t: &TermSet| {
+                let mut v: Vec<u64> = t.iter().collect();
+                v.sort_unstable();
+                v
+            };
+            let hashes = |bit: u16| plain(bit).iter().map(|w| term_hash(w)).collect::<Vec<_>>();
+            let kinds = [
+                sorted(&c.lists.sexual),
+                sorted(&c.lists.child_roles),
+                sorted(&c.lists.codes),
+                hashes(CONTEXT),
+                hashes(CONTEXT),
+                hashes(RATING),
+                hashes(AFTER),
+                hashes(BEFORE),
+                vec![term_hash("plain")],
+            ];
+            let word = |(k, i): &(usize, prop::sample::Index)| match kinds[*k].as_slice() {
+                [] => term_hash("plain"),
+                v => v[i.index(v.len())],
+            };
+            let read: Vec<Vec<normalize::Token>> = texts
+                .iter()
+                .map(|t| {
+                    t.iter()
+                        .enumerate()
+                        .map(|(pos, w)| normalize::Token {
+                            pos: pos as u32,
+                            hash: word(w),
+                            // Some plain words are a number instead.
+                            num: (w.0 == 8).then(|| (w.1.index(20)) as u16),
+                        })
+                        .collect()
+                })
+                .collect();
+            // The entries' words: any, or ones the torrent has.
+            let all: Vec<u64> = read.iter().flatten().map(|t| t.hash).collect();
+            let mut set = TermSet::default();
+            for w in &picked {
+                set.insert(if same && !all.is_empty() { all[w.1.index(all.len())] } else { word(w) });
+            }
+            let hits = |neutral: &Neutral, ct| {
+                let mut explicit = false;
+                let signals: Vec<(Field, Signals)> = read
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tokens)| {
+                        let mut flags = Vec::new();
+                        c.flags_of(tokens, &mut flags);
+                        let s = c.signals(tokens, &flags, neutral, &mut Vec::new());
+                        if i == 0 {
+                            return (Field::Name, s);
+                        }
+                        explicit |= !s.sexual.is_empty();
+                        (Field::File(i as u32 - 1), s)
+                    })
+                    .collect();
+                c.judge(&signals, explicit, ct).iter().map(|h| h.rule).collect::<Vec<_>>()
+            };
+            for ct in [ContentType::Video, ContentType::Adult] {
+                let waiting = hits(&Neutral { no_context: set.clone(), ..Neutral::default() }, ct);
+                for milder in [
+                    hits(&Neutral { words: set.clone(), ..Neutral::default() }, ct),
+                    hits(&Neutral::default(), ct),
+                ] {
+                    for rule in milder {
+                        prop_assert!(waiting.contains(&rule), "{:?} {:?}", rule, waiting);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The joined reading's work is recorded without the classifier
+    /// lookup's, which the earlier reading adds itself where each reading
+    /// is charged for it, so it's charged once in each.
+    #[test]
+    fn the_lookup_is_charged_once_a_reading() {
+        let c = core();
+        let name = format!("rolea {}lexa", "plain ".repeat(WINDOW as usize));
+        let item = Item {
+            hashes: &[],
+            name: &name,
+            files: &[],
+            content_type: ContentType::Video,
+        };
+        for most in [false, true] {
+            let lookup = AdultLookup::default();
+            if most {
+                lookup.charge_most();
+            }
+            let s = c.pattern_signals_in(&item, &Neutral::default(), None, &lookup);
+            let asked = adult_lookup_work(&item, &s, most);
+            assert!(asked > 0 && lookup.answer.get().is_some());
+            assert_eq!(lookup.joined_work.get(), Some(s.work - asked), "{most}");
+        }
+    }
+
+    /// The most a text costs to judge is at least what it does with any of
+    /// its words taken away, whether as evidence or as context.
+    #[test]
+    fn the_most_a_text_costs_covers_any_of_its_words() {
+        let of = |ages, roles, sexual, context, no_context| Signals {
+            ages: vec![0; ages],
+            roles: vec![0; roles],
+            sexual: vec![0; sexual],
+            codes: Vec::new(),
+            context: vec![0; context],
+            no_context,
+        };
+        let cost = |s, most| pairing_work(&[(Field::Name, s)], most);
+        // Around where a scan gives way to an index.
+        for (ages, roles, sexual) in
+            (0..14).flat_map(|a| (0..14).flat_map(move |r| (0..14).map(move |s| (a, r, s))))
+        {
+            let most = cost(of(ages, roles, sexual, 0, 2), true);
+            for fewer in [0, 1, 2, 5] {
+                for (a, r, s) in [
+                    (ages, roles, sexual.saturating_sub(fewer)),
+                    (ages, roles.saturating_sub(fewer), sexual),
+                    (ages.saturating_sub(fewer), roles, sexual.saturating_sub(1)),
+                ] {
+                    for context in 0..=2 {
+                        let some = cost(of(a, r, s, context, 0), false);
+                        assert!(most >= some, "{ages} {roles} {sexual} / {a} {r} {s}");
+                    }
+                }
+            }
         }
     }
 
@@ -2670,8 +2859,8 @@ mod tests {
             let files = counted_item_files();
             let classed = lodestar_classify::classify(&name, &files).content_type;
             let item = |content_type| Item { hashes: &[], name: &name, files: &files, content_type };
-            let s = c.pattern_signals(&item(classed), &TermSet::default(), None);
-            let as_adult = c.patterns(&item(ContentType::Adult), &TermSet::default(), None).0;
+            let s = c.pattern_signals(&item(classed), &Neutral::default(), None);
+            let as_adult = c.patterns(&item(ContentType::Adult), &Neutral::default(), None).0;
             let wide = classed != ContentType::Adult
                 && as_adult.iter().any(|h| matches!(h.rule, CoreRule::Cs5a | CoreRule::Cs5b));
             let found = c.judge(&s.texts, s.explicit, classed);

@@ -59,9 +59,9 @@ pub use join::{
 pub use leases::{
     BatchAnswer, Claim, Claimed, FetchedReport, HAND_BACK_ALLOWANCE, HAND_BACK_WINDOW_SECS,
     HANDED_BACK, HandBack, LOSS_OVERSIZE, Lease, LeaseAuthority, LeaseEvents, LeaseTable,
-    MAX_PENDING, MAX_PENDING_PER_WORKER, MIN_RETURN_ALLOWANCE, NoEvents, PENDING_HIGH_WATER,
-    RECENT_COMMITS, REST_AFTER_DRAIN_SECS, RETURN_WINDOW_SECS, Regranted, RestoredLease, Token,
-    WorkerId,
+    MAX_PENDING, MAX_PENDING_PER_WORKER, MIN_RETURN_ALLOWANCE, NoEvents, Outstanding,
+    PENDING_HIGH_WATER, RECENT_COMMITS, REST_AFTER_DRAIN_SECS, RETURN_WINDOW_SECS, Regranted,
+    RestoredLease, SAVED_FULL, SAVED_IDLE, Token, WorkerId,
 };
 pub use link::{CoordinatorLink, Link, LinkError, WorkerLink, local_pair};
 pub use server::{

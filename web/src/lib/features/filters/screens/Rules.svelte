@@ -34,7 +34,7 @@
 	const actionText = (a: string | null) =>
 		a && label[a] ? label[a]!() : m.filters_action_unknown();
 
-	// Loaded only when an exception doesn't apply, so the first view's size holds.
+	// Loaded only when an entry waits or doesn't apply, so the first view's size holds.
 	const inactive = () => import('./InactiveExceptions.svelte');
 
 	let query = $state('');
@@ -156,8 +156,8 @@
 		{m.filters_exceptions_heading()}
 	</h2>
 	<p class="text-muted-text">{m.filters_exceptions_help()}</p>
-	{#if o.exceptions.some((x) => x.never_applies && x.rule.startsWith('CS-'))}
-		{#await inactive() then C}<C.default />{:catch}{m.filters_part_failed()}{/await}
+	{#if o.entries_wait_for_files || o.exceptions.some((x) => x.never_applies)}
+		{#await inactive() then C}<C.default {o} />{:catch}{m.filters_part_failed()}{/await}
 	{/if}
 	<ul class="flex flex-col gap-2" data-testid="filters-exceptions">
 		{#each o.exceptions as x (x.id)}

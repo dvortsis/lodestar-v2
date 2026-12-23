@@ -29,7 +29,7 @@ use lodestar_classify::ContentType;
 use lodestar_filter::lists::SharedIps;
 use lodestar_filter::load::{
     KIND_HASHES, KIND_KEYWORD, KIND_PAYLOAD, KIND_QUERY, STAND_INS_KEY, StandIns, decode_match,
-    encode_match, stored_rule_reads,
+    encode_match, rule_query, stored_rule_reads,
 };
 use lodestar_filter::packs::manifest::{self as pack_manifest, Manifest};
 use lodestar_filter::packs::overrides::{
@@ -39,6 +39,7 @@ use lodestar_filter::packs::upgrade::{self as pack_upgrade, Applied};
 use lodestar_filter::{
     Action, CoreRule, Doc, Engine, Exception, Facts, Fixture, Handle, HeldSet, Item,
     MAX_CLASS_RULES, Match, Origin, Override, Pack, PackRule, RuleRef, Sealer, Strength,
+    turns_on_files, waits_for_files,
 };
 use lodestar_search::{Node, Units, parse_with};
 use lodestar_store::{ExceptionRow, FloorSource, OverrideRow, RuleRow, RuleSet, Store};
@@ -296,7 +297,7 @@ fn listed(text: &str) -> String {
 /// an *Always allow* entry, an override's query or scope, an exception's
 /// query, a classification rule, or the live test's draft. It reads sizes
 /// as the search bar does ([`Units::Typed`], architecture §10.12), so a
-/// rule typed as `size:>10GB` matches what the same search finds. Every
+/// rule typed as `size:>10GB` means what the same search does. Every
 /// caller that stores it writes its `to_query()`, in bytes or IEC units,
 /// which both readings and every release read the same way; stored text
 /// is read back with `lodestar_filter::load::rule_query`
@@ -3152,6 +3153,26 @@ impl FiltersApi {
         let store = self.store();
         let set = store.rule_set().map_err(internal)?;
         let subs = store.subscriptions().map_err(internal)?;
+        let now = crate::unix_now();
+        let waits = |kind, value: &[u8]| matches!(decode_match(kind, value), Some(Match::Query(q)) if waits_for_files(&q));
+        let entries_wait_for_files = set.exceptions.iter().any(|e| waits(e.kind, &e.value))
+            || set
+                .overrides
+                .iter()
+                .filter(|o| o.expires_at.is_none_or(|t| t > now))
+                .any(|o| {
+                    // A Neutralize entry's scope waits either way.
+                    let scope_waits = if o.strength == 1 {
+                        turns_on_files
+                    } else {
+                        waits_for_files
+                    };
+                    waits(o.kind, &o.value)
+                        || o.scope
+                            .as_deref()
+                            .and_then(rule_query)
+                            .is_some_and(|q| scope_waits(&q))
+                });
         let mut list_entries = Vec::with_capacity(subs.len());
         for s in &subs {
             let read = store.list_counts(s.id, false).map_err(internal)?;
@@ -3215,6 +3236,7 @@ impl FiltersApi {
                     }
                 })
                 .collect(),
+            entries_wait_for_files,
             ip_ranges: self.ips.current().len(),
             overrides: set
                 .overrides
@@ -6592,6 +6614,68 @@ mod tests {
             {
                 assert_eq!(api.payload_specific(by_flags.sig).unwrap(), None);
             }
+        }
+    }
+
+    /// The overview says when an exception, an override entry or its
+    /// scope waits for the whole file list, and nothing when none does.
+    #[test]
+    fn the_overview_tells_when_an_entry_waits_for_files() {
+        let waits = |add: &dyn Fn(&mut Store)| {
+            let (_dir, api, _) = stored_payloads(&[]);
+            add(&mut api.store());
+            let o = api.overview().unwrap();
+            let shown = serde_json::to_value(&o)
+                .unwrap()
+                .get("entries_wait_for_files")
+                .is_some();
+            assert_eq!(shown, o.entries_wait_for_files);
+            shown
+        };
+        for (q, want) in [("alpha", false), ("alpha files:<9", true)] {
+            assert_eq!(
+                waits(&|s| {
+                    s.add_exception("CS-4a", KIND_QUERY, q.as_bytes()).unwrap();
+                }),
+                want
+            );
+            for (kind, value, scope) in [(KIND_QUERY, q, None), (KIND_KEYWORD, "alpha", Some(q))] {
+                assert_eq!(
+                    waits(&|s| {
+                        s.connection()
+                            .execute(
+                                "INSERT INTO override_list (kind, value, strength, scope, created_at)
+                                 VALUES (?1, ?2, 0, ?3, 0)",
+                                (kind, value.as_bytes(), scope),
+                            )
+                            .unwrap();
+                    }),
+                    want
+                );
+            }
+        }
+        // A Neutralize entry's scope waits where the missing files could
+        // change it at all. An entry that has expired waits for nothing.
+        for (strength, expires_at, want) in [
+            (0, None, false),
+            (1, None, true),
+            (1, Some(i64::MAX), true),
+            (1, Some(1), false),
+        ] {
+            assert_eq!(
+                waits(&|s| {
+                    s.connection()
+                        .execute(
+                            "INSERT INTO override_list
+                                 (kind, value, strength, scope, created_at, expires_at)
+                             VALUES (?1, CAST('alpha' AS BLOB), ?2, 'ext:nfo', 0, ?3)",
+                            (KIND_KEYWORD, strength, expires_at),
+                        )
+                        .unwrap();
+                }),
+                want,
+                "{strength} {expires_at:?}"
+            );
         }
     }
 

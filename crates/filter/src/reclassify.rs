@@ -10,7 +10,7 @@ use lodestar_classify::{
 use lodestar_store::{Enriched, Filtered, Held, Refiled, SHADOW, TorrentRow, flags};
 
 use crate::core::{Action, Item};
-use crate::engine::{Decision, Engine, RuleRef, Verdict};
+use crate::engine::{Decision, Engine, RuleRef, Verdict, stricter};
 use crate::matcher::Facts;
 use crate::readings::Other;
 use crate::seal::Sealer;
@@ -397,12 +397,6 @@ pub fn judge_source_adult_unshared(
     (stricter(v, as_adult), fix)
 }
 
-/// The heavier decision of two verdicts (a tie keeps `a`'s), and both
-/// verdicts' shadow decisions: the engine's own rule for two readings.
-pub fn stricter(a: Verdict, b: Verdict) -> Verdict {
-    crate::engine::stricter(a, b)
-}
-
 /// What a classification rule's say changes: Is adult (`true`) or Not
 /// adult (`false`) where it differs from detection, else nothing.
 pub fn rule_fix(says: Option<bool>, class: &Classification) -> Option<bool> {
@@ -680,36 +674,6 @@ mod tests {
         // Not found by an always-adult source, or none registered.
         assert_eq!(source_adult(c(None, false), 1, mask), c(None, false));
         assert_eq!(source_adult(c(None, false), 1 << 4, 0), c(None, false));
-    }
-
-    #[test]
-    fn stricter_keeps_the_heavier_decision_and_every_shadow() {
-        let d = |action| Decision {
-            rule: RuleRef::Core(CoreRule::Cs5a),
-            action,
-            evidence: vec![],
-        };
-        let s = stricter(
-            Verdict {
-                decision: Some(d(Action::Flag)),
-                shadow: vec![d(Action::Hide)],
-            },
-            Verdict {
-                decision: Some(d(Action::Quarantine)),
-                shadow: vec![d(Action::Hide), d(Action::Drop)],
-            },
-        );
-        assert_eq!(s.decision.unwrap().action, Action::Quarantine);
-        assert_eq!(s.shadow.len(), 2);
-        // A tie keeps the first's.
-        let tie = stricter(
-            Verdict {
-                decision: Some(d(Action::Flag)),
-                shadow: vec![],
-            },
-            Verdict::default(),
-        );
-        assert_eq!(tie.decision.unwrap().action, Action::Flag);
     }
 
     fn row_named(name: &str) -> TorrentRow {

@@ -881,6 +881,19 @@ describe('detect, add and templates', () => {
 			route: 'gluetun'
 		});
 	});
+	it('says in words that the two folders overlap', async () => {
+		companions[0] = row({ installed: '5.0.0', templates: ['compose'] });
+		answers['POST /companions/qbittorrent/template'] = () => fail(400, 'folders_overlap');
+		await open();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Run as its own container' })[0]!);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Compose service' }));
+		await until(() =>
+			expect(document.body.textContent).toContain(
+				'The settings folder and the downloads folder overlap.'
+			)
+		);
+		expect(document.body.textContent).not.toContain('folders_overlap');
+	});
 	it("sends Lodestar's host data folder, and says in words when it's missing", async () => {
 		companions[0] = row({ installed: '5.0.0', templates: ['compose'] });
 		let n = 0;

@@ -147,6 +147,7 @@
 	"settings_companions_code_not_detected": "那里的程序没有应答。",
 	"settings_companions_code_address_refused": "该地址无法使用。",
 	"settings_companions_code_bad_template_input": "其中一个值无法用于模板。",
+	"settings_companions_code_folders_overlap": "设置文件夹和下载文件夹相互重叠。请为两者分别选择独立的文件夹，且互不包含。",
 	"settings_companions_code_no_template": "此配套组件没有模板。",
 	"settings_companions_code_unreachable": "配套组件没有应答。",
 	"settings_companions_code_not_ready": "Lodestar 自带的这个配套组件尚未就绪。如果你已停止或移除它，请重启 Lodestar 以使用你自己的。",

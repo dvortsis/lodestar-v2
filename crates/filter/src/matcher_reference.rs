@@ -234,7 +234,7 @@ impl<'a> Doc<'a> {
             let mut c = Content::default();
             for file in self.item.files.iter().filter(|f| !f.padding) {
                 c.count += 1;
-                c.bytes += file.size;
+                c.bytes = c.bytes.saturating_add(file.size);
                 c.largest = Some(c.largest.map_or(file.size, |l: u64| l.max(file.size)));
             }
             c
@@ -244,7 +244,15 @@ impl<'a> Doc<'a> {
                 .is_some_and(|e| pick(e).iter().any(|v| f(*v)))
         };
         match field {
-            NumField::Size => f(self.facts.map_or(content.bytes, |x| x.size)),
+            NumField::Size => f(match self.facts {
+                Some(x)
+                    if x.flags & lodestar_store::flags::FILES_PARTIAL != 0
+                        || self.item.files.is_empty() =>
+                {
+                    x.size
+                }
+                _ => content.bytes,
+            }),
             NumField::Files => f(content.count),
             NumField::Largest => content.largest.is_some_and(&f),
             NumField::Piece => self.facts.is_some_and(|x| f(x.piece_len)),

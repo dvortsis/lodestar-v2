@@ -147,6 +147,7 @@
 	"settings_companions_code_not_detected": "That program didn't answer there.",
 	"settings_companions_code_address_refused": "That address can't be used.",
 	"settings_companions_code_bad_template_input": "One of the values can't be used in a template.",
+	"settings_companions_code_folders_overlap": "The settings folder and the downloads folder overlap. Give each its own folder, with neither inside the other.",
 	"settings_companions_code_no_template": "This companion has no template.",
 	"settings_companions_code_unreachable": "The companion didn't answer.",
 	"settings_companions_code_not_ready": "Lodestar's own copy of this companion isn't ready yet. If you stopped or removed it, restart Lodestar to use your own.",

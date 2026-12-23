@@ -1478,8 +1478,37 @@ impl Notifier {
             .await
             .map_err(CheckError::code)?
         else {
-            // Nothing published for this channel yet.
+            // Without keys no manifest was ever accepted.
+            let (had_one, damaged) = match (self.inner.keys)() {
+                Err(_) => (false, false),
+                Ok(embedded) => {
+                    let build = self.inner.ctx.build_channel.clone();
+                    blocking(move || {
+                        let embedded = crate::update::floor_for_build(&build, embedded, channel);
+                        let loaded = trust_file::load(bin.dir(), &embedded, &[]);
+                        (loaded.had_manifest(channel), loaded.damaged())
+                    })
+                    .await
+                }
+            };
             let mut f = lock(&self.inner.found);
+            let here = f
+                .checked
+                .as_ref()
+                .is_some_and(|c| c.manifest.channel == channel);
+            if had_one || damaged || here {
+                // This channel has had a manifest, or that can't be told:
+                // a failed check, and what the last one found stays,
+                // unless it was another channel's.
+                if !here {
+                    f.checked = None;
+                    f.envelope = None;
+                    f.notices.clear();
+                }
+                f.trust_damaged = damaged;
+                return Err(CheckError::Status(404).code());
+            }
+            // Nothing published for this channel yet.
             f.checked = None;
             f.envelope = None;
             f.notices.clear();
@@ -3067,6 +3096,12 @@ mod tests {
             serde_json::to_value(self.n().check_now().await.unwrap()).unwrap()
         }
 
+        /// A check as the schedule runs it, with no once-a-minute limit.
+        async fn recheck(&self) {
+            let one = self.n().inner.checking.clone().lock_owned().await;
+            self.n().run_check(one).await;
+        }
+
         fn status(&self) -> Value {
             serde_json::to_value(self.n().status()).unwrap()
         }
@@ -3192,6 +3227,74 @@ mod tests {
         assert!(json["status"]["error"].is_string());
         assert_eq!(json["releases"], json!([]));
         assert_eq!(e.states().last().unwrap().0, UpdatesState::Failed);
+    }
+
+    /// Once a channel has had a manifest, a missing one is a failed check:
+    /// the last releases stay, and lapse at their manifest's expiry.
+    #[tokio::test]
+    async fn a_missing_manifest_is_a_failed_check_once_one_was_accepted() {
+        let mut e = Env::new(Mode::Notify, InstallKind::Msi);
+        e.serve(Channel::Stable, vec![release_with("0.5.4", &["msi"])]);
+        e.check().await;
+        e.fake.serve(STABLE, 404, None, b"");
+        e.recheck().await;
+        let json = e.status();
+        assert_eq!(json["status"]["state"], "failed");
+        assert_eq!(json["status"]["error"], "http_status");
+        assert_eq!(Env::versions(&json), ["0.5.4"]);
+        assert!(!Env::notices(&json).contains(&"manifest_lapsed"));
+        assert_eq!(e.states().last().unwrap().0, UpdatesState::Failed);
+        e.now
+            .store(NOW + 31 * 86_400, std::sync::atomic::Ordering::SeqCst);
+        e.recheck().await;
+        let json = e.status();
+        assert_eq!(json["status"]["state"], "failed");
+        assert_eq!(Env::versions(&json), ["0.5.4"]);
+        assert!(Env::notices(&json).contains(&"manifest_lapsed"));
+        // Without the saved trust state, what this process accepted says so.
+        let trust = e.bin_file(trust_file::FILE);
+        let saved = std::fs::read(&trust).unwrap();
+        std::fs::remove_file(&trust).unwrap();
+        e.recheck().await;
+        assert_eq!(e.status()["status"]["state"], "failed");
+        std::fs::write(&trust, saved).unwrap();
+        // After a restart the saved trust state still says so.
+        e.n = Some(e.open(InstallKind::Msi));
+        assert_eq!(e.check().await["status"]["state"], "failed");
+    }
+
+    /// A check that finds no manifest never keeps another channel's
+    /// releases.
+    #[tokio::test]
+    async fn a_missing_manifest_keeps_no_other_channels_releases() {
+        use crate::settings::updates::Channel as Setting;
+        let e = Env::new(Mode::Notify, InstallKind::Msi);
+        let mut m = manifest(Channel::Beta, NOW as u64, "0.0.1", b"x");
+        m["releases"] = json!([release_with("0.5.9", &["msi"])]);
+        let signed = e.trust.release.signed(&bytes(&m));
+        let beta = STABLE.replace("stable.json", "beta.json");
+        e.fake.serve(&beta, 200, None, &envelope(&signed, None));
+        e.serve(Channel::Stable, vec![release_with("0.5.4", &["msi"])]);
+        e.recheck().await;
+        e.settings.send_modify(|s| s.channel = Setting::Beta);
+        e.recheck().await;
+        assert_eq!(Env::versions(&e.status()), ["0.5.9"]);
+        e.settings.send_modify(|s| s.channel = Setting::Stable);
+        e.fake.serve(STABLE, 404, None, b"");
+        e.recheck().await;
+        let json = e.status();
+        assert_eq!(json["status"]["state"], "failed");
+        assert_eq!(json["releases"], json!([]));
+    }
+
+    /// A damaged trust state can't say that nothing was published.
+    #[tokio::test]
+    async fn a_missing_manifest_fails_the_check_when_trust_is_damaged() {
+        let e = Env::new(Mode::Notify, InstallKind::Msi);
+        std::fs::write(e.bin_file(trust_file::FILE), b"{ planted").unwrap();
+        let json = e.check().await;
+        assert_eq!(json["status"]["state"], "failed");
+        assert!(Env::notices(&json).contains(&"trust_damaged"), "{json}");
     }
 
     #[tokio::test]

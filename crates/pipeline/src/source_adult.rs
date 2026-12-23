@@ -149,12 +149,6 @@ fn judge_one(
     }
 }
 
-/// The heavier decision of two verdicts
-/// ([`lodestar_filter::reclassify::stricter`]).
-pub fn stricter(a: Verdict, b: Verdict) -> Verdict {
-    lodestar_filter::reclassify::stricter(a, b)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,27 +329,5 @@ mod tests {
         )];
         let (_, fix) = judged(&e, "Holiday.2019.1080p", &files, true);
         assert_eq!(fix, Some(true));
-    }
-
-    #[test]
-    fn stricter_keeps_the_heavier_decision_and_every_shadow() {
-        let d = |action| lodestar_filter::Decision {
-            rule: RuleRef::Core(CoreRule::Cs5a),
-            action,
-            evidence: vec![],
-        };
-        let a = Verdict {
-            decision: Some(d(Action::Flag)),
-            shadow: vec![d(Action::Hide)],
-        };
-        let b = Verdict {
-            decision: Some(d(Action::Quarantine)),
-            shadow: vec![d(Action::Hide), d(Action::Drop)],
-        };
-        let s = stricter(a, b);
-        assert_eq!(s.decision.unwrap().action, Action::Quarantine);
-        assert_eq!(s.shadow.len(), 2);
-        let none = stricter(Verdict::default(), Verdict::default());
-        assert!(none.decision.is_none());
     }
 }

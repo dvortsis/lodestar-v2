@@ -75,6 +75,15 @@ pub fn is_https(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "https")
 }
 
+/// A list's server as the log names it: scheme, host and port, nothing
+/// else of its address. The list's id beside it says which list.
+fn server(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(u) if u.has_host() => u.origin().ascii_serialization(),
+        _ => "?".to_owned(),
+    }
+}
+
 /// Adds the configured lists to the store (existing ones are kept as they
 /// are; removing a list is a weakening change made through the API). The
 /// lists stored and configured together are at most [`MAX_SUBSCRIPTIONS`].
@@ -110,8 +119,14 @@ pub fn sync_config(store: &mut Store, c: &Subscriptions) -> Result<(), String> {
             return Err(format!("subscriptions: at most {MAX_SUBSCRIPTIONS} lists"));
         }
     }
-    for key in &c.catalog {
-        let e = catalog(key).ok_or_else(|| format!("subscriptions: no catalog list {key:?}"))?;
+    // A refused entry is named by its place.
+    for (i, key) in c.catalog.iter().enumerate() {
+        let e = catalog(key).ok_or_else(|| {
+            format!(
+                "subscriptions: catalog entry {} isn't a key that `lodestar lists` shows",
+                i + 1
+            )
+        })?;
         store
             .add_subscription(&NewSubscription {
                 url: e.url,
@@ -124,10 +139,11 @@ pub fn sync_config(store: &mut Store, c: &Subscriptions) -> Result<(), String> {
             })
             .map_err(|e| e.to_string())?;
     }
-    for l in &c.lists {
+    for (i, l) in c.lists.iter().enumerate() {
         if let Some(f) = &l.format {
-            let format = Format::from_name(f)
-                .ok_or_else(|| format!("subscriptions: unknown format {f:?}"))?;
+            let format = Format::from_name(f).ok_or_else(|| {
+                format!("subscriptions: list {}'s format isn't a known one", i + 1)
+            })?;
             if format.is_ip() != (l.kind == ListKind::Ip) {
                 return Err(format!(
                     "subscriptions: {f} doesn't fit a {:?} list",
@@ -146,10 +162,11 @@ pub fn sync_config(store: &mut Store, c: &Subscriptions) -> Result<(), String> {
         // as part of the floor: that's done in the app, with the password.
         if l.floor {
             let existing = store.subscriptions().map_err(|e| e.to_string())?;
-            if existing.iter().any(|s| s.url == l.url && !s.floor) {
-                lodestar_log::log_event!(
+            if let Some(s) = existing.iter().find(|s| s.url == l.url && !s.floor) {
+                log_event!(
                     events::FILTERS_SUBSCRIPTION_FLOOR_IGNORED,
-                    url = Url::new(&l.url)
+                    list = Count(s.id as u64),
+                    url = Url::new(&server(&l.url))
                 );
             }
         }
@@ -546,7 +563,7 @@ fn record(store: &mut Store, asked: &Subscription, fetched: Fetched, now: i64) -
             log_event!(
                 events::FILTERS_SUBSCRIPTION_REFRESH_FAILED,
                 list = Count(sub.id as u64),
-                url = Url::new(&sub.url)
+                url = Url::new(&server(&sub.url))
             );
             (Refresh::Failed(why), false)
         }
@@ -564,7 +581,7 @@ fn record(store: &mut Store, asked: &Subscription, fetched: Fetched, now: i64) -
                     log_event!(
                         events::FILTERS_SUBSCRIPTION_HELD,
                         list = Count(sub.id as u64),
-                        url = Url::new(&sub.url)
+                        url = Url::new(&server(&sub.url))
                     );
                     let r = Refresh::Held {
                         data: &parsed.data,
@@ -1386,6 +1403,80 @@ mod tests {
         assert!(ips.current().is_empty());
     }
 
+    /// With every kind of value shown, a list's events name its server and
+    /// its id, and nothing else of its address. The log's outputs are the
+    /// process's, so this runs again in one of its own.
+    #[test]
+    fn the_log_names_a_lists_server_alone() {
+        const OWN: &str = "LODESTAR_TEST_LIST_EVENTS";
+        if std::env::var_os(OWN).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("subscriptions::tests::the_log_names_a_lists_server_alone")
+                .env(OWN, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        struct Shown;
+        static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        impl lodestar_log::Sink for Shown {
+            fn record(&self, r: &lodestar_log::Record<'_>) {
+                let line = r.text(lodestar_log::Mask(u32::MAX), None);
+                LINES.lock().unwrap().push(format!("{} {line}", r.event.id));
+            }
+        }
+        lodestar_log::set_sink(&Shown).unwrap();
+        let v1 = b"8.0.0.0/8\n172.32.0.0/12\n193.168.0.0/16\n".to_vec();
+        let (base, server) = serve(vec![
+            (200, v1),
+            (200, b"193.168.0.0/16\n".to_vec()),
+            (404, Vec::new()),
+        ]);
+        // A random word in every part after the server.
+        let mut raw = [0u8; 12];
+        getrandom::fill(&mut raw).unwrap();
+        let word: String = raw.iter().map(|b| char::from(b'g' + b % 16)).collect();
+        let rest = format!("/{word}?{word}={word}#{word}");
+        let url = format!("{base}{rest}");
+        let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for day in 0..3 {
+                let now = 10 + day * 86_400;
+                refresh_due(&store, &loopback(), &limits, &filter, &ips, now).await;
+            }
+        });
+        server.join().unwrap();
+        let https = format!("https://lists.example:8443{rest}");
+        for floor in [false, true] {
+            let config = Subscriptions {
+                lists: vec![list(&https, ListKind::Content, floor)],
+                ..Subscriptions::default()
+            };
+            sync_config(&mut store.lock().unwrap(), &config).unwrap();
+        }
+        let lines = LINES.lock().unwrap();
+        let host = base.strip_suffix("/list").unwrap();
+        for (event, id, at) in [
+            ("held", 1, host),
+            ("refresh_failed", 1, host),
+            ("floor_ignored", 2, "https://lists.example:8443"),
+        ] {
+            let line = lines
+                .iter()
+                .find(|l| l.starts_with(&format!("filters.subscription_{event} ")))
+                .unwrap_or_else(|| panic!("no {event} in {lines:?}"));
+            assert!(line.ends_with(&format!(" list={id} url={at}")), "{line}");
+        }
+        assert!(lines.iter().all(|l| !l.contains(&word)), "{lines:?}");
+    }
+
     /// The §16 SSRF guard holds for list fetches: a literal private or
     /// loopback address, a name that resolves to one, and a redirect to
     /// the metadata service are all refused before any connection, and
@@ -1539,6 +1630,27 @@ mod tests {
         };
         sync_config(&mut store, &catalog).unwrap();
         assert_eq!(store.subscriptions().unwrap().len(), 1);
+    }
+
+    /// A refused entry is named by its place, not by what was typed.
+    #[test]
+    fn a_refused_entry_is_named_by_its_place() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let typed = "no-such-word";
+        let catalog = Subscriptions {
+            catalog: vec!["firehol-level1".into(), typed.into()],
+            ..Subscriptions::default()
+        };
+        let e = sync_config(&mut store, &catalog).unwrap_err();
+        assert!(e.contains("catalog entry 2") && !e.contains(typed), "{e}");
+        let mut l = list("https://x.example/y", ListKind::Ip, false);
+        l.format = Some(typed.into());
+        let format = Subscriptions {
+            lists: vec![l],
+            ..Subscriptions::default()
+        };
+        let e = sync_config(&mut store, &format).unwrap_err();
+        assert!(e.contains("list 1's format") && !e.contains(typed), "{e}");
     }
 
     #[test]
