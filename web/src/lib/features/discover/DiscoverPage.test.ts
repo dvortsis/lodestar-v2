@@ -365,7 +365,6 @@ describe('Newest', () => {
 				: response({ newest: newest({ hits: first, total: 52, next_cursor: 'c1' }) });
 		mount('type=movie');
 		await screen.findByTestId('discover-newest-total');
-		const list = screen.getByRole('listbox');
 		await scrollPage(100_000);
 		await waitFor(() => expect(discoverCalls()).toContainEqual({ type: 'movie', cursor: 'c1' }));
 		await waitFor(() => expect(list.getAttribute('aria-busy')).toBeNull());
@@ -392,7 +391,6 @@ describe('Newest', () => {
 		};
 		mount();
 		await screen.findByTestId('discover-newest-total');
-		const list = screen.getByRole('listbox');
 		await scrollPage(100_000);
 		await screen.findByText(/started again from the top/);
 		await waitFor(() => expect(calls).toBe(2));
@@ -422,7 +420,6 @@ describe('Newest', () => {
 		};
 		mount();
 		await screen.findByTestId('discover-newest-total');
-		const list = screen.getByRole('listbox');
 		await scrollPage(100_000);
 		await screen.findByText(/Couldn't load more torrents/);
 		expect(screen.getByTestId(`discover-row-${hash(1)}`)).toBeTruthy();
@@ -465,7 +462,6 @@ describe('Newest', () => {
 					});
 		const view = mount();
 		await screen.findByTestId('discover-newest-total');
-		const list = screen.getByRole('listbox');
 		await scrollPage(100_000);
 		await waitFor(() => expect(discoverCalls()).toContainEqual({ cursor: 'c1' }));
 		await view.rerender({ search: new URLSearchParams('type=tv') });
