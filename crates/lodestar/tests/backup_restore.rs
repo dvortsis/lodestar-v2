@@ -314,14 +314,25 @@ fn set_cookie(r: &str) -> String {
 
 /// Signs in with the fixture's password: the session cookie.
 fn login(port: u16) -> String {
+    login_again(port, "")
+}
+
+/// Signs in from a browser that holds `had`: the same session with a new
+/// expiry, when the server knows it.
+fn login_again(port: u16, had: &str) -> String {
     let r = request(
         port,
-        "POST /api/v1/login HTTP/1.0\r\nContent-Type: application/json",
+        &format!("POST /api/v1/login HTTP/1.0\r\nContent-Type: application/json\r\nCookie: {had}"),
         &format!(r#"{{"password":"{PASSWORD}"}}"#),
     )
     .unwrap();
     assert!(r.starts_with("HTTP/1.0 200"), "{r}");
     set_cookie(&r)
+}
+
+/// The part of a session cookie that names the session.
+fn session_name(cookie: &str) -> &str {
+    cookie.split('.').nth(1).expect("a session cookie")
 }
 
 /// What `/api/v1/auth` says of `cookie`'s session.
@@ -583,8 +594,16 @@ fn a_backup_restored_into_an_empty_data_folder_finds_its_torrents() {
     }
 
     // Step 6: the restored auth.json brought back the session taken
-    // before the backup, which is why the guide signs the others out.
-    assert!(logged_in(port, &before_backup), "the old session is gone");
+    // before the backup, which is why the guide signs the others out. This
+    // server has another port, so the page's value is made anew.
+    let restored = login_again(port, &before_backup);
+    assert_eq!(
+        session_name(&restored),
+        session_name(&before_backup),
+        "the old session is gone"
+    );
+    assert_ne!(session_name(&cookie), session_name(&before_backup));
+    assert!(logged_in(port, &restored));
     let r = request(
         port,
         &format!(
@@ -595,10 +614,7 @@ fn a_backup_restored_into_an_empty_data_folder_finds_its_torrents() {
     .unwrap();
     assert!(r.starts_with("HTTP/1.0 200"), "{r}");
     let cookie = set_cookie(&r);
-    assert!(
-        !logged_in(port, &before_backup),
-        "the old session still works"
-    );
+    assert!(!logged_in(port, &restored), "the old session still works");
     assert!(logged_in(port, &cookie));
     find_everything(&mut server, port, &cookie);
     server.stop();

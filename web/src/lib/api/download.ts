@@ -18,7 +18,7 @@ export async function ticketed(e: MouseEvent & { currentTarget: HTMLAnchorElemen
 		url = (await api.post('/download-ticket', { body: { path: url } })).url;
 	} catch (x) {
 		// Signed out: the shell goes to the sign-in page.
-		if (isAbort(x) || (x instanceof ApiError && x.status === 401)) return;
+		if (isAbort(x) || (x instanceof ApiError && x.code === 'login_required')) return;
 		// The server refused: the plain address, opened as a page, whose answer says what's wrong and
 		// leads back. With no answer at all it stays a download, which the browser says failed.
 		if (x instanceof ApiError && x.status) {

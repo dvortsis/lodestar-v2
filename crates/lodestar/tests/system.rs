@@ -135,7 +135,7 @@ fn system_reports_and_restarts_in_place() {
     });
     let mut server = Server { child, lines, log };
     let pid = server.child.id();
-    let port = server.port(1);
+    let mut port = server.port(1);
     wait_until("the server didn't come up", || healthy(port));
 
     let token = loop {
@@ -257,7 +257,7 @@ fn system_reports_and_restarts_in_place() {
     assert_eq!(body(&restart)["restarting"], true);
     // It comes back as the same process, on the port its new start
     // bound (it asks for any).
-    let port = server.port(2);
+    let old = std::mem::replace(&mut port, server.port(2));
     wait_until("it didn't come back", || healthy(port));
     assert!(
         server.child.try_wait().unwrap().is_none(),
@@ -265,7 +265,12 @@ fn system_reports_and_restarts_in_place() {
     );
     assert_eq!(server.child.id(), pid);
 
-    // The session may not survive; the password does.
+    // The page's value is for the port it was made on; the password
+    // signs in again.
+    if port != old {
+        let r = json_request(port, "GET", "/api/v1/system", &cookie, "");
+        assert!(r.starts_with("HTTP/1.0 401"), "{r}");
+    }
     let login = request(
         port,
         "POST /api/v1/login HTTP/1.0\r\nContent-Type: application/json",

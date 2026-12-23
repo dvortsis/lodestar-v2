@@ -505,6 +505,19 @@ fn sign_in(port: u16, log: &str) -> String {
     session::of(&setup)
 }
 
+/// Signs in with the password [`sign_in`] set: each start here takes a new
+/// port, which ends the page's value from the last one.
+fn sign_in_again(port: u16) -> String {
+    let login = request(
+        port,
+        "POST /api/v1/login HTTP/1.0\r\nContent-Type: application/json",
+        r#"{"password":"correct horse battery"}"#,
+    )
+    .unwrap_or_default();
+    assert!(login.starts_with("HTTP/1.0 200"), "{login}");
+    session::of(&login)
+}
+
 fn signed_in(port: u16, method: &str, path: &str, cookie: &str) -> String {
     request(
         port,
@@ -579,7 +592,7 @@ fn restart_now_exits_for_the_scm() {
     sc(&["start", &service.name]);
     let port = nth_port(&log_path, 2, Duration::from_secs(90)).expect("started again");
     wait_for(Duration::from_secs(90), || healthz(port)).expect("healthz after the restart");
-    let info = restart_info(port, &cookie);
+    let info = restart_info(port, &sign_in_again(port));
     assert_eq!(info["available"], false, "{info}");
     assert_eq!(info["method"], "manual", "{info}");
     assert!(
@@ -740,7 +753,7 @@ fn portable_restart(bind: &str) -> (u16, u16) {
         )
     });
     assert!(health.starts_with("HTTP/1.0 200"), "{health}");
-    let info = restart_info(second, &cookie);
+    let info = restart_info(second, &sign_in_again(second));
     assert_eq!(info["method"], "relaunch", "{info}");
     let log = std::fs::read_to_string(&jsonl).unwrap();
     assert!(log.contains("app.relaunch"), "{log}");

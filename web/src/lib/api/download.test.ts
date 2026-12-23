@@ -69,6 +69,12 @@ it('opens the plain address as a page on another failure', async () => {
 	expect(asFile).toBe(false);
 });
 
+it('opens the plain address when a proxy in front asks for its own sign-in', async () => {
+	const { opened, asFile } = await click(() => new Response('<h1>Sign in</h1>', { status: 401 }));
+	expect(opened).toEqual([location.origin + '/api/v1/export?format=bitmagnet']);
+	expect(asFile).toBe(false);
+});
+
 it('stays a download when the server cannot be reached, so the page is not lost', async () => {
 	const { opened, asFile } = await click(() => {
 		throw new TypeError('offline');

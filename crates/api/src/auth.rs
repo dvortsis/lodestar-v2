@@ -258,6 +258,8 @@ pub struct Auth {
     /// [`PROXY_AUTH_ENV`] is set: proxy auth is off for this run.
     proxy_forced_off: AtomicBool,
     secure_cookies: bool,
+    /// The port the server listens on ([`Auth::on_port`]).
+    port: u16,
     /// The notice version this build shows: [`crate::legal::NOTICE_VERSION`],
     /// or a test's ([`Auth::with_notice_version`]).
     notice_current: u32,
@@ -332,11 +334,19 @@ impl Auth {
             key_requests: Buckets::new(KEY_BURST, KEY_REFILL_PER_SEC, crate::keys::MAX_KEYS),
             proxy_forced_off: AtomicBool::new(false),
             secure_cookies,
+            port: 0,
             notice_current: crate::legal::NOTICE_VERSION,
             set_up,
             old_page_logged: AtomicU64::new(0),
             gate: Arc::new(Gate::new()),
         })
+    }
+
+    /// Says which port the server listens on, before it serves: a page's own
+    /// value is for that port, so a changed one asks for the password again.
+    pub fn on_port(mut self, port: u16) -> Auth {
+        self.port = port;
+        self
     }
 
     /// Stops every limiter refilling, so tests that empty a bucket don't
@@ -770,7 +780,8 @@ impl Auth {
     pub fn session_id<'c>(&self, cookie_header: &'c str, page: &str) -> Option<&'c str> {
         self.with_key(|key| {
             let nonce = session(key, cookie_header)?.nonce;
-            constant_time_eq(page_value(key, nonce).as_bytes(), page.as_bytes()).then_some(nonce)
+            let value = page_value(key, self.port, nonce);
+            constant_time_eq(value.as_bytes(), page.as_bytes()).then_some(nonce)
         })
     }
 
@@ -778,7 +789,13 @@ impl Auth {
     /// tests that hold a cookie: [`crate::testing`].
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn page_for_tests(&self, cookie_header: &str) -> Option<String> {
-        self.with_key(|key| Some(page_value(key, session(key, cookie_header)?.nonce)))
+        self.with_key(|key| {
+            Some(page_value(
+                key,
+                self.port,
+                session(key, cookie_header)?.nonce,
+            ))
+        })
     }
 
     /// A browser page that doesn't send [`PAGE_HEADER`] tried to sign in
@@ -825,7 +842,7 @@ impl Auth {
                 SESSION_TTL.as_secs(),
                 self.secure()
             ),
-            page: page_value(key, &nonce),
+            page: page_value(key, self.port, &nonce),
         }
     }
 
@@ -1048,10 +1065,11 @@ fn sign(key: &[u8; 32], expiry: &str, nonce: &str) -> String {
     labelled(key, "lodestar-session-v1", &[expiry, nonce])
 }
 
-/// The page's own value for the session `nonce` names. Its label is its
-/// own, so it's never a cookie's signature or a ticket's.
-fn page_value(key: &[u8; 32], nonce: &str) -> String {
-    labelled(key, "lodestar-page-v2", &[nonce])
+/// The page's own value for the session `nonce` names, on the server's
+/// `port`. Its label is its own, so it's never a cookie's signature or a
+/// ticket's.
+fn page_value(key: &[u8; 32], port: u16, nonce: &str) -> String {
+    labelled(key, "lodestar-page-v3", &[&port.to_string(), nonce])
 }
 
 /// HMAC-SHA256 of `label` and `parts`, joined by `|`, in hex. No part but
@@ -1976,6 +1994,38 @@ mod tests {
         assert!(auth.session_id(&header(&new.unwrap()), &a.page).is_none());
     }
 
+    /// A page's value is for the port the server listens on. After a change
+    /// the cookie still names the session, and signing in gives its value
+    /// for the new port.
+    #[test]
+    fn a_page_value_is_for_the_servers_port() {
+        let (dir, auth) = fresh();
+        set_up(&auth);
+        let load = |port| {
+            let auth = Auth::load(&dir.path().join("auth.json"), false).unwrap();
+            auth.on_port(port)
+        };
+        let before = load(8090);
+        let s = sign_in(&before, None);
+        let cookie = header(&s.cookie);
+        assert!(load(8090).session_id(&cookie, &s.page).is_some());
+
+        let after = load(9000);
+        assert!(after.verify(&cookie));
+        assert!(after.session_id(&cookie, &s.page).is_none());
+        let again = sign_in(&after, Some(&cookie));
+        assert_eq!(
+            nonce_of(&after, &again.cookie),
+            nonce_of(&before, &s.cookie)
+        );
+        assert!(
+            after
+                .session_id(&header(&again.cookie), &again.page)
+                .is_some()
+        );
+        assert!(after.session_id(&header(&again.cookie), &s.page).is_none());
+    }
+
     #[test]
     fn signing_in_again_keeps_the_session_for_thirty_days() {
         let (_dir, auth) = fresh();
@@ -2019,7 +2069,7 @@ mod tests {
                 .map(|days| {
                     let made = now() - days * 86_400;
                     let nonce = format!("{made:x}-{}", hex(&random::<16>()));
-                    let value = auth.with_key(|k| Some(page_value(k, &nonce)));
+                    let value = auth.with_key(|k| Some(page_value(k, auth.port, &nonce)));
                     (cookie_with(&auth, &nonce), value.unwrap())
                 })
                 .into();
