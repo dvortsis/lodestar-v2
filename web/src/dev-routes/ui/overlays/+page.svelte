@@ -1,5 +1,6 @@
 <script lang="ts">
 	// Test-only showcase of the overlay primitives (W7cd). Not linked anywhere.
+	import { toast } from '$lib/ui/feedback/toasts.svelte';
 	import { Dialog, Drawer, Menu, Popover, Sheet, Tooltip } from '$lib/ui/overlays';
 
 	let dialogOpen = $state(false);
@@ -83,6 +84,12 @@
 						<button {...props} type="button" class="btn">Ask a question</button>
 					{/snippet}
 					<p>They apply to every search until you turn them off again.</p>
+					<button
+						type="button"
+						class="btn"
+						onclick={() => toast.push({ kind: 'error', text: "Couldn't save the filters." })}
+						>Fail</button
+					>
 					{#snippet footer()}
 						{#each ['Cancel', 'Until I turn them off', 'For 24 hours', 'For 1 hour'] as answer (answer)}
 							<button
@@ -93,6 +100,14 @@
 						{/each}
 					{/snippet}
 				</Dialog>
+				{#snippet footer()}
+					<button
+						type="button"
+						class="btn btn-primary"
+						onclick={() => toast.push({ kind: 'error', text: "Couldn't count the results." })}
+						>Show results</button
+					>
+				{/snippet}
 			</Sheet>
 		</section>
 

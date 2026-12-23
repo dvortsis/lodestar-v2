@@ -5,14 +5,17 @@ import type { Locator, Page } from '@playwright/test';
 import { expectNoA11yViolations } from './a11y';
 import { liveEvents, openPaletteWithKey } from './support/events-server';
 import { applyTheme, expect as baseExpect, test } from './support/test';
-import { enlargeText } from './support/text-size';
+import { enlargeRoot, enlargeText } from './support/text-size';
 
 const expect = baseExpect.configure({ timeout: 10_000 });
 const PATH = '/dev/ui/overlays';
 const GUTTER = 16;
 
+// An animation replaced or removed meanwhile rejects `finished`: it's over too.
 const settled = (page: Page) =>
-	page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+	page.evaluate(() =>
+		Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined)))
+	);
 
 async function openDialog(page: Page): Promise<Locator> {
 	await page.getByRole('button', { name: 'Open dialog' }).click();
@@ -93,20 +96,32 @@ for (const [width, height] of [
 				await expectInside(page, await openQuestion(page));
 			});
 
+		test('a larger default font size keeps every footer button on screen', async ({ page, go }) => {
+			await go(PATH);
+			await enlargeRoot(page, 2);
+			await expectInside(page, await openQuestion(page));
+		});
+
 		test('Tab goes through the footer in the order it shows', async ({ page, go }) => {
 			await go(PATH);
 			const dialog = await openQuestion(page);
 			const cancel = dialog.getByRole('button', { name: 'Cancel' });
+			// Where a button is in its footer, however far the dialog has scrolled.
+			const place = (b: Locator) =>
+				b.evaluate((el) => {
+					const [r, of] = [el, el.closest('.ls-footer')!].map((e) => e.getBoundingClientRect());
+					return { x: r!.x - of!.x, y: r!.y - of!.y };
+				});
 			await cancel.focus();
-			let last = (await cancel.boundingBox())!;
+			let last = await place(cancel);
 			for (const name of ['Until I turn them off', 'For 24 hours', 'For 1 hour']) {
 				await page.keyboard.press('Tab');
 				const button = dialog.getByRole('button', { name });
 				await expect(button).toBeFocused();
-				const box = (await button.boundingBox())!;
-				if (width < 480) expect(box.y).toBeGreaterThan(last.y);
-				else expect(box.x).toBeGreaterThan(last.x);
-				last = box;
+				const at = await place(button);
+				if (width < 480) expect(at.y).toBeGreaterThan(last.y);
+				else expect(at.x).toBeGreaterThan(last.x);
+				last = at;
 			}
 		});
 
@@ -138,6 +153,93 @@ for (const [width, height] of [
 				heights.add(box.height);
 			}
 			expect(heights.size).toBeGreaterThan(1); // the list did change the dialog's height
+		});
+	});
+
+test.describe('a stack of buttons in a short window', () => {
+	test.use({ viewport: { width: 390, height: 300 } });
+
+	test("the wheel reaches every button, and the text above isn't cut", async ({ page, go }) => {
+		await go(PATH);
+		await enlargeText(page, 2);
+		const dialog = await openQuestion(page);
+		// The text keeps its whole height: the dialog scrolls, not a sliver of text inside it.
+		const text = dialog.locator('.ls-footer').locator('xpath=preceding-sibling::*[1]');
+		expect(await text.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0);
+		const box = (await dialog.boundingBox())!;
+		await page.mouse.move(box.x + box.width / 2, box.y + 20);
+		await dialog.evaluate((el) => (el.scrollTop = 0));
+		await page.mouse.wheel(0, 5000);
+		const last = dialog.getByRole('button', { name: 'For 1 hour' });
+		await expect
+			.poll(async () => {
+				const b = (await last.boundingBox())!;
+				return b.y + b.height <= box.y + box.height;
+			})
+			.toBe(true);
+	});
+});
+
+test.describe('hidden text in a footer', () => {
+	test.use({ viewport: { width: 390, height: 800 } });
+
+	test("isn't a third button", async ({ page, go }) => {
+		await go(PATH);
+		const dialog = await openDialog(page);
+		const row = dialog.locator('.ls-footer');
+		const height = (await row.boundingBox())!.height;
+		await row.evaluate((el) => {
+			const busy = document.createElement('span');
+			busy.className = 'sr-only';
+			busy.textContent = 'Working';
+			el.append(busy);
+		});
+		expect((await row.boundingBox())!.height).toBe(height);
+	});
+});
+
+for (const [width, height] of [
+	[390, 800],
+	[1366, 768]
+] as const)
+	test.describe(`a toast over a modal, ${width} x ${height}`, () => {
+		test.use({ viewport: { width, height } });
+
+		test("is above the backdrop, off the modal's buttons, and closes alone", async ({
+			page,
+			go
+		}) => {
+			await go(PATH);
+			await page.getByRole('button', { name: 'Open sheet' }).click();
+			const sheet = page.getByRole('dialog', { name: 'Filters' });
+			const show = sheet.getByRole('button', { name: 'Show results' });
+			await show.click();
+			const toast = page.getByTestId('toast');
+			await expect(toast).toHaveCount(1);
+			await settled(page);
+			/** Whether the element is what a click at its middle would reach. */
+			const onTop = (l: Locator) =>
+				l.evaluate((el) => {
+					const r = el.getBoundingClientRect();
+					const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+					return el.contains(at);
+				});
+			expect(await onTop(show)).toBe(true);
+			expect(await onTop(toast)).toBe(true);
+			await toast.getByRole('button', { name: 'Dismiss' }).click();
+			await expect(toast).toHaveCount(0);
+			await expect(sheet).toBeVisible();
+
+			await sheet.getByRole('button', { name: 'Ask a question' }).click();
+			const question = page.getByRole('dialog', { name: 'Keep these filters?' });
+			await question.getByRole('button', { name: 'Fail' }).click();
+			await expect(toast).toHaveCount(1);
+			await settled(page);
+			for (const b of await question.locator('.ls-footer button').all())
+				expect(await onTop(b)).toBe(true);
+			await toast.getByRole('button', { name: 'Dismiss' }).click();
+			await expect(toast).toHaveCount(0);
+			await expect(question).toBeVisible();
 		});
 	});
 

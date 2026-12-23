@@ -112,6 +112,7 @@
 		height: auto;
 		min-height: var(--control-height);
 		flex-shrink: 1;
+		padding-block: var(--spacing);
 		white-space: normal;
 	}
 }
@@ -119,10 +120,10 @@
    action last). The text above them keeps its height then, so a short window (the on-screen
    keyboard) scrolls the dialog as a whole and hides neither. */
 @media (width < 30rem) {
-	.ls-footer:has(> :nth-child(3)) {
+	.ls-footer:has(.btn ~ .btn ~ .btn) {
 		flex-direction: column;
 	}
-	:has(+ .ls-footer > :nth-child(3)) {
+	:has(+ .ls-footer .btn ~ .btn ~ .btn) {
 		flex-shrink: 0;
 	}
 }
