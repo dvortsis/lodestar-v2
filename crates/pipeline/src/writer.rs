@@ -545,6 +545,11 @@ struct Committing {
     judged_with: Correction,
     /// What that verdict was made of, while you've corrected it.
     corrected: Option<Box<Corrected>>,
+    /// Every hold by the child-safety core it was found to have without
+    /// your correction ([`CoreHolds`]).
+    core: CoreHolds,
+    /// A cache's file that came held: written as it was decided.
+    came_held: bool,
     /// The rules moved since it was judged: what it was held for then
     /// stands from here on.
     rules_moved: bool,
@@ -566,6 +571,8 @@ impl Committing {
             own: Some(Correction::default()),
             judged_with: Correction::default(),
             corrected: None,
+            core: CoreHolds::default(),
+            came_held: false,
             rules_moved: false,
             at: AtCommit::default(),
         }
@@ -581,7 +588,8 @@ impl Committing {
         at: i64,
         private_source: bool,
     ) -> Committing {
-        Committing::new(
+        let came_held = holds(&a.verdict);
+        let mut c = Committing::new(
             Results {
                 key: a.key,
                 token: lodestar_cluster::Token(0),
@@ -617,14 +625,23 @@ impl Committing {
                 finder: None,
             },
             false,
-        )
+        );
+        c.came_held = came_held;
+        c
+    }
+
+    /// The judgment that stands, while you've corrected it: with your
+    /// correction, and the core's hold over it.
+    fn settled(&self) -> Option<Judgment> {
+        let with = &self.corrected.as_ref()?.with;
+        Some(self.core.over(with))
     }
 
     /// Whether a hold on `d` is an adult hold (§20.9): one by the
     /// Adult-only core on a torrent detection doesn't call adult.
     fn adult_hold(&self, d: &Decision) -> bool {
-        let relabelled = match &self.corrected {
-            Some(c) => c.settled().relabelled,
+        let relabelled = match self.settled() {
+            Some(j) => j.relabelled,
             None => self.results.fix == Some(true),
         };
         relabelled && lodestar_filter::reclassify::adult_hold(d)
@@ -652,43 +669,77 @@ impl Judgment {
         }
     }
 
-    fn holds(&self) -> bool {
-        let d = self.verdict.decision.as_ref();
-        d.is_some_and(|d| matches!(d.action, Action::Drop | Action::Quarantine))
+    fn core_holds(&self) -> bool {
+        core_holds(&self.verdict)
+    }
+}
+
+/// Whether `v` holds.
+fn holds(v: &Verdict) -> bool {
+    let d = v.decision.as_ref();
+    d.is_some_and(|d| matches!(d.action, Action::Drop | Action::Quarantine))
+}
+
+/// Whether `v` is a hold by the child-safety core.
+fn core_holds(v: &Verdict) -> bool {
+    let d = v.decision.as_ref();
+    holds(v) && d.is_some_and(|d| matches!(d.rule, lodestar_filter::RuleRef::Core(_)))
+}
+
+/// The child-safety core's holds on a commit, found without your
+/// correction. One goes in the moment it's found, and none ever leaves:
+/// whatever your correction, your rules or a later judgment say, it's
+/// there until the write.
+#[derive(Debug, Clone, Default)]
+struct CoreHolds {
+    hold: Option<Judgment>,
+    /// The core's hold is what the commit would be held for now. Otherwise
+    /// it lies beneath a rule of yours, a pack or a list, and a firmer hold
+    /// with your correction takes its place, as it did there.
+    named: bool,
+}
+
+impl CoreHolds {
+    fn add(&mut self, j: Judgment) {
+        self.hold = Some(match self.hold.take() {
+            Some(then) => then.join(j),
+            None => j,
+        });
     }
 
-    /// Whether it's a hold by the child-safety core.
-    fn core_holds(&self) -> bool {
-        let d = self.verdict.decision.as_ref();
-        self.holds() && d.is_some_and(|d| matches!(d.rule, lodestar_filter::RuleRef::Core(_)))
+    /// Adds `v`, a verdict without your correction, when it's the core's.
+    /// `named`: `v` is what the commit would be held for now.
+    fn found(&mut self, v: &Verdict, fix: Option<bool>, named: bool) {
+        if named {
+            self.named = core_holds(v);
+        }
+        if core_holds(v) {
+            self.add(Judgment {
+                verdict: v.clone(),
+                fix,
+                relabelled: fix == Some(true),
+            });
+        }
+    }
+
+    /// What stands of them and `with`, the judgment with your correction.
+    fn over(&self, with: &Judgment) -> Judgment {
+        match &self.hold {
+            Some(core) if self.named && !with.core_holds() => core.clone(),
+            Some(core) => core.clone().join(with.clone()),
+            None => with.clone(),
+        }
     }
 }
 
 /// The judgments of a commit over a torrent you corrected. Your correction
-/// decides over your own rules and the packs, and never lifts a hold by
-/// the child-safety core.
+/// decides over your own rules and the packs; [`CoreHolds`] stand over it.
 #[derive(Debug, Clone)]
 struct Corrected {
     /// Without your correction, as any other commit is judged.
     plain: Judgment,
     /// With it.
     with: Judgment,
-    /// The core's own hold without it, where a rule of yours, a pack or
-    /// a list is what `plain` names.
-    core: Option<Judgment>,
-}
-
-impl Corrected {
-    /// The judgment that stands.
-    fn settled(&self) -> Judgment {
-        let core = Some(&self.plain).filter(|p| p.core_holds());
-        match (core, &self.core) {
-            (Some(p), _) if self.with.core_holds() => self.with.clone().join(p.clone()),
-            (Some(p), _) => p.clone(),
-            (None, Some(core)) => self.with.clone().join(core.clone()),
-            (None, None) => self.with.clone(),
-        }
-    }
 }
 
 /// A judged batch, ready for its transaction: what one commit writes,
@@ -2304,9 +2355,8 @@ impl Writer {
                         Ok(j) => crate::torrent_cache::rejudge(&mut t.judged, j, engine.version),
                         Err(_) => {
                             failed += 1;
-                            if let Judged::Held { version, file, .. } = &mut t.judged {
+                            if let Judged::Held { version, .. } = &mut t.judged {
                                 *version = engine.version;
-                                file.version = engine.version;
                             }
                         }
                     }
@@ -3350,12 +3400,15 @@ fn judge(
         }
         let r = &mut c.results;
         r.source_adult |= newly_adult;
-        let mut verdict =
-            if r.worker == WorkerId::LOCAL && r.version == engine.version && !newly_adult {
-                std::mem::take(&mut r.verdict)
-            } else {
-                rejudge_kept(engine, r, c.leased, c.lease.discovered_at)
-            };
+        // One that came held is written as it was decided.
+        c.rules_moved |= c.came_held && r.version != engine.version;
+        let prepared = r.worker == WorkerId::LOCAL && r.version == engine.version && !newly_adult;
+        let mut verdict = if prepared || c.came_held {
+            std::mem::take(&mut r.verdict)
+        } else {
+            rejudge(engine, r, c.lease.discovered_at, unix_now())
+        };
+        c.core.found(&verdict, r.fix, false);
         // SP-3 (RP-4) and SP-4 (RP-5): prepare's verdict leaves them out;
         // they're judged here, in commit order.
         // SP-3 is counted with it off too, so switching it on finds the
@@ -3382,22 +3435,11 @@ fn judge(
             clone_of,
         };
         c.at = at;
-        if at.any() {
-            let kept = (!c.leased).then(|| verdict.clone());
-            verdict = caught(kept, || {
-                let adult = c.results.source_adult;
-                with_commit_rules(
-                    engine,
-                    &c.results,
-                    c.lease.discovered_at,
-                    at,
-                    adult,
-                    verdict,
-                    now,
-                )
-            });
+        if at.any() && !c.came_held {
+            let (r, adult) = (&c.results, c.results.source_adult);
+            verdict = with_commit_rules(engine, r, c.lease.discovered_at, at, adult, verdict, now);
         }
-        set_verdict(sealer, c, verdict);
+        set_plain(sealer, c, verdict);
         judge_corrected(engine, sealer, c, c.own, false);
         // SP-4's set (RP-5): SP-2 hiding, or SP-3 demoting or hiding, a
         // torrent this commit stores adds its signature, in memory now so
@@ -3416,46 +3458,6 @@ fn judge(
         }
     }
     committing
-}
-
-/// What `f` judges. When judging panics and `kept` is a hold, that stands,
-/// and the panic doesn't reach the writer.
-fn caught(kept: Option<Verdict>, f: impl FnOnce() -> Verdict) -> Verdict {
-    let holds = |v: &Verdict| {
-        let d = v.decision.as_ref();
-        d.is_some_and(|d| matches!(d.action, Action::Drop | Action::Quarantine))
-    };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-        Ok(v) => v,
-        Err(panic) => match kept.filter(holds) {
-            Some(v) => v,
-            None => std::panic::resume_unwind(panic),
-        },
-    }
-}
-
-/// [`rejudge`] for the commit. A cache's file that comes held stays held:
-/// the stricter of that and what the rules say now stands, also when
-/// judging it panics.
-fn rejudge_kept(engine: &Engine, r: &mut Results, leased: bool, discovered_at: i64) -> Verdict {
-    let held = r.verdict.decision.as_ref();
-    let held = held.is_some_and(|d| matches!(d.action, Action::Drop | Action::Quarantine));
-    if leased || !held {
-        return rejudge(engine, r, discovered_at, unix_now());
-    }
-    let (then, fix) = (r.verdict.clone(), r.fix);
-    let now = caught(Some(then.clone()), || {
-        rejudge(engine, r, discovered_at, unix_now())
-    });
-    let v = crate::source_adult::stricter(then, now);
-    // An adult hold keeps what it was judged by.
-    if v.decision
-        .as_ref()
-        .is_some_and(lodestar_filter::reclassify::adult_hold)
-    {
-        r.fix = r.fix.or(fix);
-    }
-    v
 }
 
 /// `verdict` with SP-3 and SP-4 judged as `at` found them: the stricter of
@@ -3488,6 +3490,12 @@ fn with_commit_rules(
         }
     }
     verdict
+}
+
+/// Sets what `c` was judged without a correction ([`set_verdict`]).
+fn set_plain(sealer: Option<&Sealer>, c: &mut Committing, verdict: Verdict) {
+    c.core.found(&verdict, c.results.fix, true);
+    set_verdict(sealer, c, verdict);
 }
 
 /// Sets what `c` was judged, and seals its name for a quarantine.
@@ -3569,59 +3577,55 @@ fn judge_corrected(
     let Some(own) = own.filter(|own| *own != c.judged_with) else {
         return;
     };
-    let (plain, core) = match c.corrected.take().map(|k| *k) {
-        Some(k) => (k.plain, k.core),
-        None => {
-            let plain = Judgment {
-                verdict: Verdict {
-                    decision: c.verdict.take(),
-                    shadow: std::mem::take(&mut c.shadow),
-                },
-                fix: c.results.fix,
-                relabelled: c.results.fix == Some(true),
-            };
-            (plain, None)
-        }
+    let plain = match c.corrected.take() {
+        Some(k) => k.plain,
+        None => Judgment {
+            verdict: Verdict {
+                decision: c.verdict.take(),
+                shadow: std::mem::take(&mut c.shadow),
+            },
+            fix: c.results.fix,
+            relabelled: c.results.fix == Some(true),
+        },
     };
-    c.judged_with = Correction::default();
     let (at, now) = (c.at, unix_now());
     let discovered = c.lease.discovered_at;
     let r = &mut c.results;
     if own != Correction::default()
         && let Ok(mut with) = read_with(engine, r, own, discovered, at, now)
     {
-        let core = join_core(core, core_alone(engine, r, &plain, &with, discovered, now));
+        core_beneath(engine, r, &plain, &mut c.core, discovered, now);
         if c.rules_moved {
             with = plain.clone().join(with);
         }
         record_as(r, own, with.fix);
         c.judged_with = own;
-        c.corrected = Some(Box::new(Corrected { plain, with, core }));
+        c.corrected = Some(Box::new(Corrected { plain, with }));
         settle(sealer, c);
-        return;
+    } else {
+        // Nothing to follow any more, or judging it with yours panicked.
+        uncorrected(sealer, c, plain);
     }
-    // Nothing to follow any more, or judging it with yours panicked: as any
-    // other commit, and the background pass follows your correction.
+}
+
+/// `c` as any other commit, judged `plain`: the background pass follows
+/// your correction, if there is one.
+fn uncorrected(sealer: Option<&Sealer>, c: &mut Committing, plain: Judgment) {
+    let r = &mut c.results;
     r.class = lodestar_classify::classify(&r.torrent.name, &r.files);
     // An adult hold keeps what made it one.
     let held = plain.verdict.decision.as_ref();
     let as_adult = plain.relabelled && held.is_some_and(lodestar_filter::reclassify::adult_hold);
     let fix = if as_adult { Some(true) } else { plain.fix };
     record_as(r, Correction::default(), fix);
+    c.judged_with = Correction::default();
+    c.corrected = None;
     set_verdict(sealer, c, plain.verdict);
 }
 
-/// The core's hold found `then` with the one found `now`.
-fn join_core(then: Option<Judgment>, now: Option<Judgment>) -> Option<Judgment> {
-    match (then, now) {
-        (Some(then), Some(now)) => Some(then.join(now)),
-        (then, now) => now.or(then),
-    }
-}
-
-/// Sets `c`'s verdict from its judgments ([`Corrected::settled`]).
+/// Sets `c`'s verdict from its judgments ([`Committing::settled`]).
 fn settle(sealer: Option<&Sealer>, c: &mut Committing) {
-    if let Some(v) = c.corrected.as_ref().map(|k| k.settled().verdict) {
+    if let Some(v) = c.settled().map(|j| j.verdict) {
         set_verdict(sealer, c, v);
     }
 }
@@ -3674,31 +3678,32 @@ fn read_with(
     read.inspect_err(|_| (r.class, r.trail) = (class, trail))
 }
 
-/// The child-safety core's own hold on `r` without your correction, where
-/// `plain` is a hold that names something else and `with` isn't the core's.
-/// `None` when it makes none; `plain` itself when judging panics.
-fn core_alone(
+/// Adds to `core` the child-safety core's own hold on `r` without your
+/// correction, where `plain` is a hold that names something else; `plain`
+/// itself when judging panics.
+fn core_beneath(
     engine: &Engine,
     r: &mut Results,
     plain: &Judgment,
-    with: &Judgment,
+    core: &mut CoreHolds,
     discovered_at: i64,
     now: i64,
-) -> Option<Judgment> {
-    if !plain.holds() || plain.core_holds() || with.core_holds() {
-        return None;
+) {
+    if !holds(&plain.verdict) || plain.core_holds() {
+        return;
     }
-    let mut core = engine.clone();
-    core.rules = Default::default();
-    core.packs = Default::default();
-    core.lists = Vec::new();
+    let mut alone = engine.clone();
+    alone.rules = Default::default();
+    alone.packs = Default::default();
+    alone.lists = Vec::new();
     let own = Correction::default();
     let (class, trail) = (r.class.clone(), std::mem::take(&mut r.trail));
-    let alone = read_with(&core, r, own, discovered_at, AtCommit::default(), now);
+    let read = read_with(&alone, r, own, discovered_at, AtCommit::default(), now);
     (r.class, r.trail) = (class, trail);
-    match alone {
-        Ok(alone) => Some(alone).filter(Judgment::core_holds),
-        Err(_) => Some(plain.clone()),
+    match read {
+        Ok(alone) if alone.core_holds() => core.add(alone),
+        Ok(_) => {}
+        Err(_) => core.add(plain.clone()),
     }
 }
 
@@ -3791,27 +3796,34 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
         let (at, now) = (c.lease.discovered_at, unix_now());
         if let Some(mut k) = c.corrected.take() {
             let (r, own, none) = (&mut c.results, c.judged_with, Correction::default());
-            let plain = read_with(engine, r, none, at, AtCommit::default(), now);
-            let with = read_with(engine, r, own, at, AtCommit::default(), now);
-            let mut panicked = None;
-            match plain {
-                Ok(plain) => k.plain = k.plain.join(plain),
-                Err(panic) => panicked = Some(panic),
+            if !c.came_held {
+                match read_with(engine, r, none, at, AtCommit::default(), now) {
+                    Ok(plain) => {
+                        c.core.found(&plain.verdict, plain.fix, false);
+                        k.plain = k.plain.join(plain);
+                        c.core.found(&k.plain.verdict, k.plain.fix, true);
+                    }
+                    // The core holds it already, whatever you correct next.
+                    // Nothing else goes on without this reading.
+                    Err(panic) if c.core.hold.is_none() => std::panic::resume_unwind(panic),
+                    Err(_) => {}
+                }
             }
-            match with {
+            core_beneath(engine, r, &k.plain, &mut c.core, at, now);
+            match read_with(engine, r, own, at, AtCommit::default(), now) {
                 Ok(with) => k.with = k.with.join(with),
-                Err(panic) => panicked = Some(panic),
-            }
-            let core = core_alone(engine, r, &k.plain, &k.with, at, now);
-            k.core = join_core(k.core.take(), core);
-            // As in [`caught`]: a hold stands, and nothing else is stored
-            // on rules it wasn't judged by.
-            if let Some(panic) = panicked.filter(|_| !k.settled().holds()) {
-                std::panic::resume_unwind(panic);
+                Err(_) if !holds(&c.core.over(&k.with).verdict) => {
+                    uncorrected(sealer, c, k.plain);
+                    continue;
+                }
+                Err(_) => {}
             }
             record_as(r, own, k.with.fix);
             c.corrected = Some(k);
             settle(sealer, c);
+            continue;
+        }
+        if c.came_held {
             continue;
         }
         let then = Verdict {
@@ -3819,9 +3831,9 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
             shadow: std::mem::take(&mut c.shadow),
         };
         let fix = c.results.fix;
-        let kept = (!c.leased).then(|| then.clone());
-        let now = caught(kept, || rejudge(engine, &mut c.results, at, now));
-        set_verdict(sealer, c, crate::source_adult::stricter(then, now));
+        let now = rejudge(engine, &mut c.results, at, now);
+        c.core.found(&now, c.results.fix, false);
+        set_plain(sealer, c, crate::source_adult::stricter(then, now));
         // An adult hold keeps the correction it was judged by.
         if c.verdict
             .as_ref()
@@ -11667,7 +11679,7 @@ mod tests {
             if c.at.any() {
                 v = with_commit_rules(e, r, 0, c.at, r.source_adult, v, 1_000);
             }
-            set_verdict(None, c, v);
+            set_plain(None, c, v);
             let mut under = e;
             for (own, e) in tries {
                 let moved = !std::ptr::eq(*e, under);
@@ -11752,16 +11764,137 @@ mod tests {
             }
         }
 
-        /// When judging it again under moved rules panics, a torrent held
-        /// before stays held, and no other is taken as judged.
+        /// A core hold found while the batch waits stands when a rule of
+        /// yours that drops takes its name on a later try.
+        #[tokio::test]
+        async fn a_waiting_core_hold_stands_under_a_rule_that_drops() {
+            // Not adult doesn't lift your rule, which drops it as it does a
+            // torrent you didn't correct.
+            let (core, yours) = (("CS-5a".into(), true), ("U-1".into(), false));
+            for (own, held) in [
+                (Some(NOT_JUNK), core),
+                (Some(NOT_ADULT), yours.clone()),
+                (None, yours),
+            ] {
+                let mut r = rig(&format!("{NAME} 1080p"), TINY, own);
+                r.w.filter.update_engine(|e| reads_junk(e, 0, None));
+                r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
+                r.commit().await;
+                assert!(r.w.retained.is_some());
+                for drop in [Some("junk:>0"), None] {
+                    r.w.filter.update_engine(|e| {
+                        e.load_class_rules(&[]);
+                        reads_junk(e, 3, drop);
+                    });
+                    if drop.is_none() {
+                        r.w.fail_writes = None;
+                    }
+                    let retry = r.retry.clone();
+                    r.w.retry_retained(&retry).await;
+                }
+                assert_eq!(r.held(), Some(held), "{own:?}");
+            }
+        }
+
+        /// A file held by rules that go before its commit stays held, when
+        /// it couldn't be judged again.
+        #[tokio::test]
+        async fn a_held_file_not_judged_again_stays_held() {
+            use crate::torrent_cache::{Judged, PANICS_ONCE};
+            for drop in [None, Some("junk:>0")] {
+                for own in [None, Some(NOT_JUNK), Some(NOT_ADULT)] {
+                    // A key no other test judges.
+                    let mut r = rig(&format!("{NAME} 1080p Held"), TINY, own);
+                    r.w.filter.update_engine(|e| reads_junk(e, 0, drop));
+                    let file = r.file(false);
+                    assert!(matches!(file.judged, Judged::Held { .. }));
+                    r.w.filter.update_engine(|e| {
+                        e.load_class_rules(&[]);
+                        reads_junk(e, 3, None);
+                    });
+                    PANICS_ONCE.lock().unwrap().push((r.key, 0));
+                    let retry = r.retry.clone();
+                    r.w.commit_cache(vec![file], &retry).await;
+                    let held = r.held();
+                    assert!(held.is_some(), "{drop:?} {own:?}");
+                    if drop.is_none() {
+                        assert_eq!(held, Some(("CS-5a".into(), true)), "{own:?}");
+                    }
+                }
+            }
+        }
+
+        /// Where two core rules hold it alike, one without your correction
+        /// and one with it, an adult hold stays one.
+        #[test]
+        fn an_adult_hold_stays_one_beside_another_core_hold() {
+            let mut e = sp3_engine();
+            reads_junk_except(&mut e, 0, None, Some("junk:>0"));
+            let name = "Rolea Lexa 1080p";
+            let plain = judged(&e, name, TINY, Correction::default(), false, false);
+            assert!(plain.0 && plain.2, "the control: {plain:?}");
+            let own = crate::enrich::correction(NOT_JUNK);
+            let j = judged(&e, name, TINY, own, false, false);
+            assert!(j.0 && j.2, "{j:?}");
+        }
+
+        /// When looking for a core hold beneath a rule of yours panics, the
+        /// hold that rule made stands.
+        #[test]
+        fn a_panic_looking_beneath_keeps_the_hold() {
+            use crate::torrent_cache::PANICS_ONCE;
+            let mut e = sp3_engine();
+            reads_junk(&mut e, 3, Some("junk:>0"));
+            let mut c = to_commit("Garden Tour 1080p", TINY, false, false);
+            c.results.key = InfoHash([0xb3; 20]);
+            // Judged without the correction, with it, then beneath the rule.
+            PANICS_ONCE.lock().unwrap().push((c.results.key, 2));
+            let own = crate::enrich::correction(NOT_JUNK);
+            let j = judge_all(&e, &mut c, &[(own, &e)]);
+            assert_eq!(j.1, Some((RuleRef::User(1), Action::Drop)));
+        }
+
+        /// When only judging it again with your correction panics, a torrent
+        /// nothing holds is judged as any other.
+        #[test]
+        fn a_panic_with_your_correction_falls_back() {
+            use crate::torrent_cache::PANICS_ONCE;
+            let e = sp3_engine();
+            let mut c = to_commit("Garden Tour 1080p", TINY, false, false);
+            c.results.key = InfoHash([0xb4; 20]);
+            let own = crate::enrich::correction(NOT_ADULT);
+            judge_all(&e, &mut c, &[(own, &e)]);
+            PANICS_ONCE.lock().unwrap().push((c.results.key, 1));
+            judge_again(&e, None, std::slice::from_mut(&mut c));
+            assert!(c.corrected.is_none());
+            let plain = judged(
+                &e,
+                "Garden Tour 1080p",
+                TINY,
+                Correction::default(),
+                false,
+                false,
+            );
+            assert_eq!(c.verdict.as_ref().map(|d| (d.rule, d.action)), plain.1);
+            assert_eq!(c.judged_with, Correction::default());
+        }
+
+        /// When judging it again under moved rules panics, a torrent the core
+        /// held before without your correction stays held, and no other is
+        /// taken as judged, one held only with your correction included.
         #[test]
         fn a_panic_judging_again_keeps_a_hold_only() {
             use crate::torrent_cache::PANICS_ON;
-            let own = crate::enrich::correction(NOT_ADULT);
             let e = sp3_engine();
-            for (name, held) in [("Rolea Lexa", true), ("Garden Tour", false)] {
+            let flagged = format!("{NAME} 1080p");
+            for (at, name, own, held, kept) in [
+                (0xb1, "Rolea Lexa", NOT_ADULT, true, true),
+                (0xb2, "Garden Tour", NOT_ADULT, false, false),
+                (0xb5, &flagged, IS_ADULT, true, false),
+            ] {
+                let own = crate::enrich::correction(own);
                 // A key no other test judges.
-                let key = InfoHash([if held { 0xb1 } else { 0xb2 }; 20]);
+                let key = InfoHash([at; 20]);
                 let mut c = to_commit(name, TINY, false, false);
                 c.results.key = key;
                 assert_eq!(judge_all(&e, &mut c, &[(own, &e)]).0, held);
@@ -11770,8 +11903,8 @@ mod tests {
                     judge_again(&e, None, std::slice::from_mut(&mut c));
                 }));
                 PANICS_ON.lock().unwrap().retain(|k| *k != key);
-                assert_eq!(again.is_ok(), held, "{name}");
-                assert!(!held || c.verdict.is_some());
+                assert_eq!(again.is_ok(), kept, "{name}");
+                assert!(!kept || c.verdict.is_some());
             }
         }
 
@@ -12245,6 +12378,269 @@ mod tests {
             for tries in [vec![(adult, &e)], vec![(none, &e), (adult, &e)]] {
                 let v = judge_all(&e, &mut flooded(), &tries);
                 assert_eq!(v.1, Some(sp3));
+            }
+        }
+
+        const CASES: u32 = 192;
+
+        /// Your rules as the two stores have them, by the shapes that decide
+        /// what reaches the core: an entry that reads the junk score, a rule
+        /// that drops and an exception to CS-4a.
+        type Rules = (usize, Option<&'static str>, Option<&'static str>);
+
+        /// What happens around one try of the write.
+        #[derive(Debug, Clone)]
+        struct Try {
+            /// Before it, and right before its transaction.
+            before: Moves,
+            within: Moves,
+            fails: bool,
+            /// The lease moves, or the server restarts and the torrent is
+            /// fetched again.
+            lease_moves: bool,
+            restarts: bool,
+        }
+
+        #[derive(Debug, Clone, Default)]
+        struct Moves {
+            rules: Option<Rules>,
+            own: Option<ClassCorrection>,
+        }
+
+        #[derive(Debug, Clone)]
+        struct Script {
+            name: &'static str,
+            /// Fetched, a cache's file or an upload.
+            way: usize,
+            rules: Rules,
+            own: ClassCorrection,
+            tries: Vec<Try>,
+            /// Judging a held file again panics the first time.
+            panics: bool,
+            /// The batch is lost at the end rather than written.
+            lost: bool,
+        }
+
+        impl Rig {
+            fn moves(&mut self, m: &Moves, corrects: bool) {
+                if let Some((which, drop, except)) = m.rules {
+                    self.w.filter.update_engine(|e| {
+                        e.load_class_rules(&[]);
+                        reads_junk_except(e, which, drop, except);
+                    });
+                    self.store().bump_class_gen().unwrap();
+                }
+                if let Some(own) = m.own.filter(|_| corrects) {
+                    let id = self.id;
+                    self.store().set_correction(id, own).unwrap();
+                }
+            }
+        }
+
+        /// Plays `s` through the writer. The rows under the torrent's hash
+        /// as the store has them then: each hold's rule and whether it's an
+        /// adult hold, and whether the torrent is still stored.
+        async fn play(s: &Script, corrects: bool) -> (Option<(String, bool)>, bool) {
+            let mut r = rig(s.name, TINY, corrects.then_some(s.own));
+            let first = Moves {
+                rules: Some(s.rules),
+                own: None,
+            };
+            r.moves(&first, corrects);
+            let retry = r.retry.clone();
+            // A file is judged before the first try, a fetched one at it.
+            let mut file = (s.way > 0).then(|| r.file(s.way == 2));
+            let mut begun = false;
+            for t in &s.tries {
+                r.moves(&t.before, corrects);
+                let (filter, id) = (r.w.filter.clone(), r.id);
+                let (within, fails) = (t.within.clone(), t.fails);
+                let armed = AtomicBool::new(true);
+                r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                    if !armed.swap(false, Ordering::AcqRel) {
+                        return fails.then(busy);
+                    }
+                    if let Some((which, drop, except)) = within.rules {
+                        filter.update_engine(|e| {
+                            e.load_class_rules(&[]);
+                            reads_junk_except(e, which, drop, except);
+                        });
+                        s.bump_class_gen().unwrap();
+                    }
+                    if let Some(own) = within.own.filter(|_| corrects) {
+                        s.set_correction(id, own).unwrap();
+                    }
+                    fails.then(busy)
+                }));
+                if begun {
+                    r.w.retry_retained(&retry).await;
+                } else if let Some(file) = file.take() {
+                    use crate::torrent_cache::{Judged, PANICS_ONCE};
+                    let stale = matches!(
+                        &file.judged,
+                        Judged::Held { version, .. } if *version != r.w.filter.current().version
+                    );
+                    if s.panics && stale {
+                        PANICS_ONCE.lock().unwrap().push((r.key, 0));
+                    }
+                    r.w.commit_cache(vec![file], &retry).await;
+                } else {
+                    r.commit().await;
+                }
+                begun = r.w.retained.is_some();
+                if !begun {
+                    break;
+                }
+                if t.restarts {
+                    r.w.retained = None;
+                    r.w.hold_retry = HoldRetry::default();
+                    r.coordinator = Arc::new(Coordinator::new(1, 600, Arc::default()));
+                    r.w.coordinator = r.coordinator.clone();
+                    begun = false;
+                } else if t.lease_moves {
+                    for c in &mut r.w.retained.as_mut().unwrap().batch.committing {
+                        c.results.token.0 += u64::from(c.leased);
+                    }
+                }
+            }
+            if s.lost {
+                r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
+                r.w.last_try(&retry).await;
+            }
+            r.w.fail_writes = None;
+            r.w.retry_retained(&retry).await;
+            r.w.hold_retry.backoff.retry_due(i64::MAX);
+            r.w.retry_holds().await;
+            let id = r.id;
+            let stored = r.store().torrent_any(id).unwrap().is_some();
+            (r.held(), stored)
+        }
+
+        /// Scripts, mostly of what decides whether a core hold is found and
+        /// then lost: rules that make the core hold it, alone or beneath a
+        /// rule that drops, which then go, and a correction that lifts one.
+        fn scripts() -> impl proptest::strategy::Strategy<Value = Script> {
+            use proptest::prelude::*;
+            const DROPS: Option<&str> = Some("junk:>0");
+            let any = || {
+                (
+                    0..4usize,
+                    prop::sample::select(vec![None, DROPS, Some("junk:<1")]),
+                    prop::sample::select(vec![None, DROPS, Some("type:adult")]),
+                )
+            };
+            let first = prop_oneof![
+                3 => Just((0, None, None)),
+                3 => Just((0, DROPS, None)),
+                2 => any(),
+            ];
+            let then = move || {
+                prop_oneof![
+                    3 => Just((3, None, None)),
+                    3 => Just((3, DROPS, None)),
+                    2 => any(),
+                ]
+            };
+            let own = || {
+                prop_oneof![
+                    5 => Just(NOT_JUNK),
+                    3 => Just(NOT_ADULT),
+                    1 => Just(IS_ADULT),
+                    1 => Just(ClassCorrection::default()),
+                ]
+            };
+            let moves = move || {
+                (
+                    prop::option::weighted(0.5, then()),
+                    prop::option::weighted(0.25, own()),
+                )
+                    .prop_map(|(rules, own)| Moves { rules, own })
+            };
+            let tries = (moves(), moves(), 0..5u8, 0..10u8, 0..10u8).prop_map(
+                |(before, within, fails, lease, restart)| Try {
+                    before,
+                    within,
+                    fails: fails > 0,
+                    lease_moves: lease == 0,
+                    restarts: restart == 0,
+                },
+            );
+            let name = prop_oneof![
+                4 => Just("Studiox Rolea one two three four five six seven eight nine Lexa 1080p Play"),
+                1 => Just("Rolea Lexa 1080p Play"),
+                1 => Just("Garden Tour 1080p Play"),
+            ];
+            (
+                name,
+                0..3usize,
+                first,
+                own(),
+                prop::collection::vec(tries, 1..4),
+                0..4u8,
+                0..5u8,
+            )
+                .prop_map(|(name, way, rules, own, tries, panics, lost)| Script {
+                    name,
+                    way,
+                    rules,
+                    own,
+                    tries,
+                    panics: panics > 0,
+                    lost: lost == 0,
+                })
+        }
+
+        proptest::proptest! {
+            #![proptest_config(proptest::prelude::ProptestConfig::with_cases(CASES))]
+
+            /// The same script on a store with your corrections and on one
+            /// without any: what the child-safety core holds in the second,
+            /// it holds in the first, as an adult hold where it was one, and
+            /// the torrent is gone from both. A third has neither
+            /// corrections nor rules that drop, so it shows the core's hold
+            /// where one of those rules is what's named: the first holds
+            /// that torrent too. With no correction but Not adult, which lifts
+            /// none of these rules, one that drops it still does.
+            #[test]
+            fn the_core_holds_the_same_with_corrections(s in scripts()) {
+                let run = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let mut core = s.clone();
+                core.rules.1 = None;
+                for t in &mut core.tries {
+                    for m in [&mut t.before, &mut t.within] {
+                        if let Some(rules) = &mut m.rules {
+                            rules.1 = None;
+                        }
+                    }
+                }
+                let (with, without, alone) = run.block_on(async {
+                    let (with, without) = (play(&s, true).await, play(&s, false).await);
+                    (with, without, play(&core, false).await)
+                });
+                let by_core = |p: &(Option<(String, bool)>, bool)| {
+                    p.0.as_ref().filter(|h| h.0.starts_with("CS-")).cloned()
+                };
+                if let Some((_, adult)) = by_core(&without) {
+                    let held = by_core(&with);
+                    proptest::prop_assert!(held.is_some(), "{:?} {:?}", with, without);
+                    let kept = held.unwrap().1;
+                    proptest::prop_assert!(kept || !adult, "{:?} {:?}", with, without);
+                }
+                let lifts = |own: &ClassCorrection| *own != NOT_ADULT;
+                let mut owns = s.tries.iter().flat_map(|t| [&t.before.own, &t.within.own]);
+                let yours = |p: &(Option<(String, bool)>, bool)| {
+                    p.0.as_ref().is_some_and(|h| h.0.starts_with("U-"))
+                };
+                if yours(&without) && !lifts(&s.own) && !owns.any(|o| o.as_ref().is_some_and(lifts)) {
+                    proptest::prop_assert!(yours(&with), "{:?} {:?}", with, without);
+                }
+                if by_core(&alone).is_some() {
+                    let gone = with.0.is_some() && !with.1;
+                    proptest::prop_assert!(gone, "{:?} {:?} {:?}", with, without, alone);
+                }
             }
         }
 

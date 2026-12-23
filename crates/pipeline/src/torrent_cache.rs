@@ -389,8 +389,28 @@ pub fn judge(
 #[cfg(test)]
 pub(crate) static PANICS_ON: std::sync::Mutex<Vec<InfoHash>> = std::sync::Mutex::new(Vec::new());
 
+/// The same once, after as many judgings that don't.
+#[cfg(test)]
+pub(crate) static PANICS_ONCE: std::sync::Mutex<Vec<(InfoHash, usize)>> =
+    std::sync::Mutex::new(Vec::new());
+
 #[cfg(test)]
 pub(crate) fn panic_on(key: InfoHash) {
+    let once = {
+        let mut keys = PANICS_ONCE.lock().unwrap_or_else(|e| e.into_inner());
+        match keys.iter().position(|(k, _)| *k == key) {
+            Some(i) if keys[i].1 == 0 => {
+                keys.remove(i);
+                true
+            }
+            Some(i) => {
+                keys[i].1 -= 1;
+                false
+            }
+            None => false,
+        }
+    };
+    assert!(!once, "injected once");
     let on = PANICS_ON
         .lock()
         .unwrap_or_else(|e| e.into_inner())
