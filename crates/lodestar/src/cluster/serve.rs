@@ -1147,6 +1147,9 @@ fn open_pki(
         .map_err(|e| StartError::pki(StartStep::Secrets, &ClusterError::Secret(e)))?;
     let coordinator = Coordinator::open(&mut store, &secrets, w.clock.now_secs())
         .map_err(|e| StartError::pki(StartStep::Pki, &e))?;
+    // Before any connection is served: what every remote claim counts under.
+    let dht = lodestar_pipeline::register_dht(&mut store, w.clock.now_secs()).map_err(store_err)?;
+    w.authority.set_remote_source(dht);
     let reader = Store::open_reader(&w.db, w.store.clone()).map_err(store_err)?;
     Ok((
         Pki {
@@ -4856,6 +4859,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut wiring = wiring(dir.path(), true, any_port());
         wiring.fleet = Some(fleet);
+        rig_in(dir, wiring, db).await
+    }
+
+    /// [`rig`] on a data folder and wiring the test made.
+    async fn rig_in(dir: tempfile::TempDir, mut wiring: Wiring, db: Option<&str>) -> Rig {
         let (pki, check) = open_pki(&wiring, Arc::new(AtomicU64::new(0)), Arc::default()).unwrap();
         let mut tick = Tick::new(&wiring);
         if let Some(db) = db {
@@ -5106,6 +5114,123 @@ mod tests {
         s.report(vec![kept]).await.unwrap();
         s.heartbeat().await.unwrap();
         assert_eq!(r.server.snapshot().stale_reports, stale + 1);
+    }
+
+    /// Opening the cluster registers the DHT source if the store has none,
+    /// on as the pipeline registers it, and keeps the one it has, whatever
+    /// its state.
+    #[test]
+    fn opening_the_cluster_registers_the_dht_source_once() {
+        use lodestar_store::SourceState;
+        let dir = tempfile::tempdir().unwrap();
+        let w = wiring(dir.path(), true, any_port());
+        let open = || open_pki(&w, Arc::new(AtomicU64::new(0)), Arc::default()).map(drop);
+        let dht = || {
+            let store = Store::open(&w.db, StoreConfig::default()).unwrap();
+            let mut rows = store.sources().unwrap();
+            rows.retain(|r| r.plugin == "dht");
+            assert_eq!(rows.len(), 1);
+            (rows[0].id, rows[0].state)
+        };
+        Store::open(&w.db, StoreConfig::default())
+            .unwrap()
+            .register_source("one", "1", 0)
+            .unwrap();
+        open().unwrap();
+        let (id, state) = dht();
+        assert_eq!(state, SourceState::Enabled);
+        assert_eq!(w.authority.remote_source(), Some(id));
+        Store::open(&w.db, StoreConfig::default())
+            .unwrap()
+            .set_source_state(id, SourceState::Disabled)
+            .unwrap();
+        open().unwrap();
+        assert_eq!(dht(), (id, SourceState::Disabled));
+        assert_eq!(w.authority.remote_source(), Some(id));
+    }
+
+    /// With every source id in use and none of them the DHT's, the cluster
+    /// doesn't open.
+    #[test]
+    fn the_cluster_doesnt_open_without_an_id_for_the_dht_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = wiring(dir.path(), true, any_port());
+        let mut store = Store::open(&w.db, StoreConfig::default()).unwrap();
+        for n in 0..lodestar_store::MAX_SOURCES {
+            store.register_source(&format!("s{n}"), "1", 0).unwrap();
+        }
+        drop(store);
+        let opened = open_pki(&w, Arc::new(AtomicU64::new(0)), Arc::default());
+        assert!(opened.is_err());
+        assert_eq!(w.authority.remote_source(), None);
+    }
+
+    /// A remote worker's claims count under the coordinator's own DHT
+    /// source, for a new key and for one the built-in worker holds.
+    #[tokio::test]
+    async fn a_remote_claims_source_is_the_coordinators() {
+        use lodestar_cluster::proto::{Capabilities, ClaimItem, Hello};
+        use lodestar_store::SourceId;
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = wiring(dir.path(), true, any_port());
+        w.fleet = Some(fleet());
+        // The DHT isn't the first source here.
+        let dht = {
+            let mut store = Store::open(&w.db, StoreConfig::default()).unwrap();
+            for first in ["one", "two", "three"] {
+                store.register_source(first, "1", 0).unwrap();
+            }
+            store.register_source("dht", "1", 0).unwrap()
+        };
+        assert_eq!(dht, SourceId::new(3).unwrap());
+        let r = rig_in(dir, w, None).await;
+        let authority = r.wiring.authority.clone();
+        let own = SourceId::new(0).unwrap();
+        let ids = 0..lodestar_store::MAX_SOURCES;
+        let now = SystemClock.now_secs();
+        // Every other key is the built-in worker's already.
+        let held = |i: u8| i % 2 == 1;
+        for i in ids.clone().filter(|i| held(*i)) {
+            let c = lodestar_cluster::Claim {
+                key: key_n(usize::from(i)),
+                source: own,
+                strategy: 0,
+                at: now,
+            };
+            authority.claim(WorkerId::LOCAL, c, now);
+        }
+        let link = lodestar_cluster::connect(&r.addr, &r.creds, Arc::new(SystemClock), WAIT)
+            .await
+            .unwrap();
+        let s = lodestar_cluster::WorkerSession::start(
+            link,
+            Hello::new(r.creds.worker().0, Capabilities::default()),
+            Arc::new(SystemClock),
+            lodestar_cluster::WorkerConfig::default(),
+        )
+        .await
+        .unwrap();
+        let items: Vec<ClaimItem> = ids
+            .clone()
+            .map(|i| ClaimItem {
+                key: key_n(usize::from(i)).0,
+                source: i,
+                strategy: 0,
+                discovered_ms: SystemClock.now_ms(),
+                hints: vec![],
+            })
+            .collect();
+        s.claim(items).await.unwrap();
+        let bit = |s: SourceId| 1u64 << s.get();
+        for i in ids {
+            let lease = authority.get(&key_n(usize::from(i))).unwrap();
+            let want = if held(i) {
+                (own, bit(own) | bit(dht))
+            } else {
+                (dht, bit(dht))
+            };
+            assert_eq!((lease.source, lease.sources), want, "id {i}");
+        }
     }
 
     /// The coordinator's shares as the tick applied them.

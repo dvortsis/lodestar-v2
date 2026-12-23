@@ -191,13 +191,27 @@ impl WriteFailures {
     }
 }
 
+/// A write to the saved fetch queue. `done` hears whether it's durable.
+pub(crate) enum QueueWrite {
+    /// The periodic save: these rows replace the saved ones.
+    Save {
+        rows: Vec<QueuedKey>,
+        done: oneshot::Sender<bool>,
+    },
+    /// Leases of these keys ended: their rows name no holder any more.
+    Ended {
+        keys: Vec<lodestar_metainfo::InfoHash>,
+        done: oneshot::Sender<bool>,
+    },
+}
+
 pub(crate) struct WriterIo {
     /// Prepared results, byte-capped ([`crate::stages::RESULTS_BYTES`]):
     /// each one's bytes stay counted until the batch it's in is committed.
     pub results: crate::stages::ByteReceiver<Results>,
     pub touches: mpsc::Receiver<Discovery>,
-    /// Periodic snapshots of the fetch queue, to persist.
-    pub queues: mpsc::Receiver<Vec<QueuedKey>>,
+    /// Writes to the saved fetch queue.
+    pub queues: mpsc::Receiver<QueueWrite>,
     /// Have-filter false positives go back to intake, to be claimed.
     pub retry: mpsc::Sender<Discovery>,
     /// The pool's queue at shutdown.
@@ -216,7 +230,18 @@ pub(crate) struct WriterIo {
     pub stop: lodestar_sources::Shutdown,
 }
 
+/// The least time between two `pipeline.queue_save_failed` events.
+const QUEUE_FAILED_EVERY: Duration = Duration::from_secs(60);
+
+/// Whether a failure at `now` is logged, the last one logged being at
+/// `last`.
+fn queue_failed_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.duration_since(at) >= QUEUE_FAILED_EVERY)
+}
+
 pub(crate) struct Writer {
+    /// When `pipeline.queue_save_failed` was last logged.
+    pub queue_failed: Option<Instant>,
     /// Offers each touched row to the verify feeder, never waiting
     /// (X-import-verify-refetch); `None` while it doesn't run.
     pub sightings: Option<crate::verify_feed::Sightings>,
@@ -804,9 +829,14 @@ impl Writer {
                     }
                     self.commit_cache(batch, &io.retry).await;
                 }
-                Some(queue) = io.queues.recv() => {
-                    self.save_queue(queue).await;
-                }
+                Some(write) = io.queues.recv() => match write {
+                    QueueWrite::Save { rows, done } => {
+                        let _ = done.send(self.save_queue(rows).await);
+                    }
+                    QueueWrite::Ended { keys, done } => {
+                        let _ = done.send(self.clear_holders(keys).await);
+                    }
+                },
                 // Always ready until done; the unbiased select gives it a
                 // fair share between ingest batches.
                 () = std::future::ready(()), if self.backfill_ready() => self.backfill().await,
@@ -3091,9 +3121,23 @@ impl Writer {
 
     /// Whether the queue is saved.
     async fn save_queue(&mut self, queue: Vec<QueuedKey>) -> bool {
+        self.write_queue(move |store| store.save_fetch_queue(&queue))
+            .await
+    }
+
+    /// Whether these keys' saved rows name no holder now.
+    async fn clear_holders(&mut self, keys: Vec<lodestar_metainfo::InfoHash>) -> bool {
+        self.write_queue(move |store| store.clear_queue_holders(&keys))
+            .await
+    }
+
+    async fn write_queue(
+        &mut self,
+        write: impl FnOnce(&mut Store) -> lodestar_store::Result<()> + Send + 'static,
+    ) -> bool {
         let mut store = self.store.take().expect("store");
         let (store, result) = tokio::task::spawn_blocking(move || {
-            let result = store.save_fetch_queue(&queue);
+            let result = write(&mut store);
             (store, result)
         })
         .await
@@ -3101,10 +3145,14 @@ impl Writer {
         self.store = Some(store);
         if let Err(e) = result {
             self.stats.errors.fetch_add(1, Ordering::Relaxed);
-            lodestar_log::log_event!(
-                crate::log_events::QUEUE_SAVE_FAILED,
-                error = crate::log_events::store_error(&e)
-            );
+            let now = Instant::now();
+            if queue_failed_due(self.queue_failed, now) {
+                self.queue_failed = Some(now);
+                lodestar_log::log_event!(
+                    crate::log_events::QUEUE_SAVE_FAILED,
+                    error = crate::log_events::store_error(&e)
+                );
+            }
             return false;
         }
         true
@@ -3168,20 +3216,20 @@ fn judge(
         let sig_of = |r: &Results| {
             lodestar_filter::spam_sigs::usable(lodestar_filter::payload_sig(&r.files))
         };
-        let clone_of = if sp4_on && !sigs.is_empty() {
-            payload
-                .get_or_insert_with(|| sig_of(&c.results))
-                .and_then(|s| sigs.get(s))
+        let [clone_of, also_clone_of] = if sp4_on && !sigs.is_empty() {
+            let own = *payload.get_or_insert_with(|| sig_of(&c.results));
+            sigs.clone_of(own, &c.results.files)
         } else {
-            None
+            [None; 2]
         };
         let at = AtCommit {
             flood: flood_level,
             clone_of,
+            also_clone_of,
         };
         if at.any() {
             let again = judge_at_commit(engine, &c.results, c.lease.discovered_at, at, now);
-            verdict = crate::source_adult::stricter(verdict, again);
+            verdict = lodestar_filter::stricter(verdict, again);
             // A shadow entry the two judgments both logged with their
             // own decision's action (a CSX-5 entry in shadow mode) is
             // logged once, with the decision that stands.
@@ -3297,9 +3345,17 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
             decision: c.verdict.take(),
             shadow: std::mem::take(&mut c.shadow),
         };
+        let fix = c.results.fix;
         let now = rejudge(engine, &mut c.results, c.lease.discovered_at, unix_now());
-        let v = crate::source_adult::stricter(then, now);
+        let v = lodestar_filter::stricter(then, now);
         c.verdict = v.decision;
+        // An adult hold keeps the correction it was judged by.
+        if c.verdict
+            .as_ref()
+            .is_some_and(lodestar_filter::reclassify::adult_hold)
+        {
+            c.results.fix = c.results.fix.or(fix);
+        }
         c.shadow = v.shadow;
         if c.sealed.is_none()
             && c.verdict
@@ -4303,8 +4359,18 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn a_failing_queue_is_logged_once_a_minute() {
+        let first = Instant::now();
+        assert!(queue_failed_due(None, first));
+        let after = |secs| queue_failed_due(Some(first), first + Duration::from_secs(secs));
+        assert!(!after(0) && !after(5) && !after(59));
+        assert!(after(60) && after(600));
+    }
+
     fn writer(store: Store, coordinator: Arc<Coordinator>, gate: Arc<GateStats>) -> Writer {
         Writer {
+            queue_failed: None,
             sightings: None,
             store: Some(store),
             adult: AdultSources::default(),
@@ -4930,6 +4996,59 @@ mod tests {
         r.source_adult = false;
         assert_eq!(rejudge(&e, &mut r, 0, 1000).decision, None);
         assert_ne!(stored_type(&r), ContentType::Adult);
+    }
+
+    /// A waiting batch's result judged again after a rule change keeps the
+    /// firmer of its two holds.
+    #[test]
+    fn judging_a_waiting_batch_again_keeps_the_firmer_hold() {
+        let held = |e: &Engine, before: &Engine| {
+            let mut r = results();
+            let v = rejudge(before, &mut r, 0, 1000);
+            let source = SourceId::new(1).unwrap();
+            let mut all = [Committing {
+                results: r,
+                lease: Lease {
+                    holder: WorkerId::LOCAL,
+                    token: Token(1),
+                    cohort: 0,
+                    source,
+                    sources: bit(source),
+                    strategy: 0,
+                    discovered_at: 0,
+                    finder: None,
+                },
+                leased: true,
+                verdict: v.decision,
+                shadow: v.shadow,
+                sealed: None,
+                publisher: None,
+            }];
+            judge_again(e, None, &mut all);
+            let [hold] = &commit_holds(&all, &[])[..] else {
+                panic!("held once");
+            };
+            (hold.rule.clone(), hold.adult_hold)
+        };
+        let adult = (CoreRule::Cs5a.id().to_owned(), true);
+        let mut made = engine();
+        made.load_class_rules(&[(1, "studiox".into(), true)]);
+        let mut yours = engine();
+        yours.load_rules(&lodestar_store::RuleSet {
+            rules: vec![lodestar_store::RuleRow {
+                id: 1,
+                query: "studiox".into(),
+                action: Action::Quarantine.code(),
+                enabled: true,
+                shadow_until: None,
+                unless_query: None,
+            }],
+            ..Default::default()
+        });
+        assert_eq!(held(&yours, &yours), ("U-1".to_owned(), false));
+        assert_eq!(held(&engine(), &made), adult);
+        assert_eq!(held(&yours, &made), adult);
+        assert_eq!(held(&made, &yours), adult);
     }
 
     #[test]
@@ -5712,6 +5831,73 @@ mod tests {
             assert!(!w.held.contains(&h), "released");
             agrees_with_store(&w);
         }
+    }
+
+    /// A hash one of your rules held, then the core by a claim: once the
+    /// core's hold is released, your rule holds it when it's fetched again.
+    #[tokio::test]
+    async fn your_rule_holds_again_after_a_core_hold_ends() {
+        use lodestar_store::{Filtered, Held};
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let mut w = writer(store, coordinator.clone(), Arc::new(GateStats::new(0)));
+        let mut e = engine();
+        e.load_rules(&lodestar_store::RuleSet {
+            rules: vec![lodestar_store::RuleRow {
+                id: 1,
+                query: "holiday".into(),
+                action: Action::Quarantine.code(),
+                enabled: true,
+                shadow_until: None,
+                unless_query: None,
+            }],
+            ..Default::default()
+        });
+        w.filter = Arc::new(Handle::new(e));
+        let (retry, _rx) = mpsc::channel(4);
+        let r = results_named("Holiday Video 2024");
+        let h = r.key.0;
+        let rule = |w: &Writer| w.store.as_ref().unwrap().quarantine_rule(&h).unwrap();
+        w.commit(
+            vec![leased(&coordinator, r)],
+            vec![],
+            vec![],
+            vec![],
+            &retry,
+        )
+        .await;
+        assert_eq!(rule(&w).as_deref(), Some("U-1"));
+
+        let store = w.store.as_mut().unwrap();
+        store
+            .hold_claims(&[Filtered {
+                hashes: &[h],
+                rule: "CS-4a",
+                action: Action::Quarantine.code(),
+                held: Some(Held::Quarantine),
+                sealed: None,
+                evidence: &[],
+                at: unix_now(),
+                expires_at: unix_now() + 1_000,
+                adult_hold: false,
+            }])
+            .unwrap();
+        assert_eq!(rule(&w).as_deref(), Some("CS-4a"));
+        let mut freed = Vec::new();
+        let store = w.store.as_mut().unwrap();
+        store
+            .release_rules(&["CS-4a".to_owned()], |hs| freed.extend_from_slice(hs))
+            .unwrap();
+        assert_eq!(freed, [h]);
+        w.held
+            .remove_released(&freed, |hs| w.store.as_ref().unwrap().held_among(hs))
+            .unwrap();
+
+        let again = leased(&coordinator, results_named("Holiday Video 2024"));
+        w.commit(vec![again], vec![], vec![], vec![], &retry).await;
+        assert_eq!(rule(&w).as_deref(), Some("U-1"));
+        assert!(w.held.contains(&h));
     }
 
     /// A rule change that releases nothing (an edited class rule, a
@@ -8805,6 +8991,29 @@ mod tests {
         assert_ne!(after, before);
     }
 
+    /// The writer finds an original by either of a torrent's payload
+    /// signatures.
+    #[tokio::test]
+    async fn sp4_finds_a_clone_by_either_signature() {
+        let (mut w, coordinator) = sp4_writer();
+        let (retry, _rx) = mpsc::channel(4);
+        let mut later = results_named("Holiday Video 2024");
+        let mut more = lodestar_classify::FileInfo::new(vec!["more.mp4".into()], 70 << 20);
+        more.claims_padding = true;
+        later.files.push(more);
+        assert_ne!(
+            lodestar_filter::payload_sig(&later.files),
+            lodestar_filter::payload_sig_by_flags(&later.files)
+        );
+        let batch = vec![
+            leased(&coordinator, results_named(&stuffed())),
+            leased(&coordinator, later),
+        ];
+        w.commit(batch, vec![], vec![], vec![], &retry).await;
+        let (flags, hits) = stored_as(&w, "Holiday Video 2024");
+        assert!(flags & flags::HIDDEN != 0 && hits == ["SP-4"], "{hits:?}");
+    }
+
     /// Only stored torrents' hides feed the set: claims (unverified items,
     /// the torrent cache's lookups and enrichment's matches among them)
     /// are judged apart from the commit and never add a signature.
@@ -8885,9 +9094,8 @@ mod tests {
         // The writer's step, as `judge` runs it.
         let step = |r: &Results| {
             if !sigs.is_empty() {
-                std::hint::black_box(
-                    usable(lodestar_filter::payload_sig(&r.files)).and_then(|s| sigs.get(s)),
-                );
+                let own = usable(lodestar_filter::payload_sig(&r.files));
+                std::hint::black_box(sigs.clone_of(own, &r.files));
             }
         };
         let time = |f: &dyn Fn(&Results)| {
@@ -9116,6 +9324,7 @@ mod tests {
                 AtCommit {
                     flood: Some(lodestar_filter::flood::Level::Flag),
                     clone_of: None,
+                    also_clone_of: None,
                 },
                 10_000,
             ));
@@ -9144,6 +9353,7 @@ mod tests {
                     AtCommit {
                         flood: Some(lodestar_filter::flood::Level::Flag),
                         clone_of: None,
+                        also_clone_of: None,
                     },
                     10_000,
                 ));
@@ -10089,7 +10299,7 @@ mod tests {
         struct Io {
             results: crate::stages::ByteSender<Results>,
             touches: mpsc::Sender<Discovery>,
-            queues: mpsc::Sender<Vec<QueuedKey>>,
+            queues: mpsc::Sender<QueueWrite>,
             swarm: mpsc::Sender<Vec<SwarmUpdate>>,
             claims: mpsc::Sender<unverified::Claimed>,
             finish: oneshot::Sender<Vec<QueuedKey>>,

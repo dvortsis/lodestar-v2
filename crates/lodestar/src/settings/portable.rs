@@ -34,6 +34,7 @@ use super::content::CONFIRM_ADULT;
 use super::content::Content;
 use super::preferences::Preferences;
 use super::{Registry, Section};
+use crate::config::line_of;
 
 /// The top-level key naming the file's format.
 const FORMAT_KEY: &str = "lodestar_settings";
@@ -158,15 +159,6 @@ fn json_value(v: toml::Value) -> Option<Value> {
                 .collect::<Option<_>>()?,
         ),
     })
-}
-
-/// The line `offset` falls on, counting from 1.
-fn line_of(text: &str, offset: usize) -> usize {
-    text.as_bytes()[..offset.min(text.len())]
-        .iter()
-        .filter(|&&b| b == b'\n')
-        .count()
-        + 1
 }
 
 /// Reads `import.toml`, reports the diff, and unless `dry_run` saves it.

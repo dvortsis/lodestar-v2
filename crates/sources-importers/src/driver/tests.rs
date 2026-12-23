@@ -1064,6 +1064,42 @@ fn a_dump_holding_a_hash_an_always_adult_source_claims_is_stored_adult() {
     assert_eq!(stored(&store, 1).unwrap().2, adult_code());
 }
 
+/// The importer refuses a record whose hash is held already before it
+/// judges it, so the hold stays as it was, an adult one here, whatever a
+/// rule of yours says of the record.
+#[test]
+fn a_later_dump_leaves_a_held_hash_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, source) = mem();
+    let (adult, _) = adult_source(&mut store);
+    claim(&mut store, adult, 1);
+    let mut yours = stand_in();
+    yours.load_rules(&lodestar_store::RuleSet {
+        rules: vec![lodestar_store::RuleRow {
+            id: 1,
+            query: "studiox".into(),
+            action: lodestar_filter::Action::Quarantine.code(),
+            enabled: true,
+            shadow_until: None,
+            unless_query: None,
+        }],
+        ..Default::default()
+    });
+    let stop = AtomicBool::new(false);
+    let rows = [named(1, SPREAD), named(2, SPREAD)];
+    for (n, engine) in [stand_in(), yours].iter().enumerate() {
+        let path = fixture(dir.path(), &format!("{n}.sqlite3"), &rows[..=n]);
+        let mut a = adapter(&path);
+        let id = create(&mut store, &a);
+        let r = block_on(run(&mut store, id, &mut a, &opts(source, engine, &stop))).unwrap();
+        assert_eq!(r.ended, Ended::Exhausted);
+        assert!(store.adult_hold(&hash(1)).unwrap(), "{n}");
+    }
+    // The later dump's own record is held by your rule alone.
+    assert_eq!(store.held_among(&[hash(2)]).unwrap(), [true]);
+    assert!(!store.adult_hold(&hash(2)).unwrap());
+}
+
 /// The claim lands between the driver's read and the commit (another
 /// connection, mid-run): the driver judged the record plain, but the
 /// commit's own transaction gives the row the source's bit and marks it

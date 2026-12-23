@@ -211,6 +211,8 @@ pub struct ClaimBatch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimItem {
     pub key: [u8; 20],
+    /// 0 to 63, and otherwise unused: the coordinator counts every remote
+    /// claim under its own DHT source.
     pub source: u8,
     pub strategy: u8,
     /// The worker's clock when it found the key; the coordinator corrects

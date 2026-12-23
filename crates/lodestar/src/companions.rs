@@ -1366,6 +1366,10 @@ fn template_error(e: TemplateError, path: Option<&'static str>) -> CompanionsErr
                 code: e.code(),
             }
         }
+        TemplateError::FoldersOverlap(_, r) => CompanionsError::BadInput {
+            field: Some(role_field(r)),
+            code: e.code(),
+        },
         TemplateError::Encode | TemplateError::DataFolderUnreadable => {
             CompanionsError::Internal(e.code())
         }
@@ -4123,6 +4127,17 @@ mod tests {
         assert_eq!(
             blame(&only_config, TemplateError::DotFolder, generate),
             "config_dir"
+        );
+        // Two folders that overlap: the second is the one to change.
+        assert_eq!(
+            template_error(
+                TemplateError::FoldersOverlap(MountRole::Config, MountRole::Downloads),
+                None
+            ),
+            CompanionsError::BadInput {
+                field: Some("downloads"),
+                code: "folders_overlap"
+            }
         );
         // A rule no one field breaks names none.
         assert_eq!(

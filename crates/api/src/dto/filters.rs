@@ -471,6 +471,11 @@ pub struct Overview {
     /// Hashes in the child-abuse list.
     pub cs1_entries: usize,
     pub exceptions: Vec<ExceptionEntry>,
+    /// An exception's, an override entry's or its scope's query waits for
+    /// a torrent's whole file list: it may not apply to one whose list is
+    /// incomplete. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entries_wait_for_files: bool,
     /// Ranges in the IP lists.
     pub ip_ranges: usize,
     pub overrides: Vec<OverrideEntry>,

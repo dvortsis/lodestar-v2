@@ -145,6 +145,144 @@ pub struct LeaseTable {
     /// (but a re-grant's store check finding it stored, which that commit
     /// counts), or is granted afresh.
     accepted: HashMap<InfoHash, Vec<Lease>>,
+    /// What the saved fetch queue still says of leases that have ended.
+    saved: SavedLeases,
+}
+
+/// Remote leases that ended while the saved fetch queue still names their
+/// holder and token (§19.3, §19.8). A start gives a saved lease back to its
+/// holder, so a key here goes to no other remote worker until its saved
+/// row is updated: once another remote worker holds a key, no earlier token
+/// of it becomes current again, whenever the coordinator stops.
+///
+/// Two leases are made without waiting: the built-in worker's, and one for
+/// a late result already in hand ([`LeaseAuthority::restore_if_free`]). No
+/// remote worker is told of the second while its key is here: a claim for
+/// it, its holder's included, is answered as busy.
+///
+/// A lease granted since the last save isn't in the saved rows, which its
+/// token shows ([`up_to`](Self::up_to)), so it isn't remembered. Each
+/// completed save clears what ended before it.
+#[derive(Debug, Default)]
+struct SavedLeases {
+    /// Off until the pipeline follows it ([`LeaseAuthority::follow_saves`]):
+    /// nothing is saved, so nothing is remembered.
+    on: bool,
+    /// The last token issued when the rows were last read for a save.
+    /// Every remote lease with a token up to this may be in the saved rows.
+    up_to: u64,
+    /// A save is between reading its rows and its commit. No update is
+    /// started meanwhile: the save would write the old row back.
+    saving: bool,
+    /// Leases that ended since the rows were last read, by key: the token
+    /// saved, and whether the key is in `todo` or being updated.
+    ended: HashMap<InfoHash, (Token, bool)>,
+    /// The same, ended before the running save read its rows: the save
+    /// replaces them.
+    before: HashMap<InfoHash, (Token, bool)>,
+    /// Keys whose row is to be updated now, oldest first. May name keys no
+    /// longer in `ended`; they're skipped.
+    todo: VecDeque<InfoHash>,
+}
+
+/// Ended leases remembered, past which no key goes to a remote worker
+/// until a save or updates of their rows bring them down again. A store
+/// that can't write its queue would otherwise add a fleet's leases to them
+/// every interval.
+pub const SAVED_FULL: usize = 4 * SAVED_IDLE;
+
+/// Ended leases [`SavedLeases`] keeps until their key is claimed again or
+/// the next save replaces their rows; past it, their rows are updated at
+/// once, so the memory stays small.
+pub const SAVED_IDLE: usize = 65_536;
+
+impl SavedLeases {
+    fn ended(&mut self, key: InfoHash, token: Token) {
+        if !self.on || token.0 > self.up_to {
+            return;
+        }
+        let now = self.ended.len() >= SAVED_IDLE;
+        self.ended.insert(key, (token, now));
+        if now {
+            self.todo.push_back(key);
+        }
+    }
+
+    /// Whether `key` waits for its saved row.
+    fn holds_back(&self, key: &InfoHash) -> bool {
+        self.ended.len() + self.before.len() >= SAVED_FULL || self.names(key)
+    }
+
+    /// Whether `key`'s saved row may name a lease that has ended.
+    fn names(&self, key: &InfoHash) -> bool {
+        self.ended.contains_key(key) || self.before.contains_key(key)
+    }
+
+    /// `key` is wanted: its row is updated next.
+    fn want(&mut self, key: &InfoHash) {
+        if let Some((_, queued)) = self.ended.get_mut(key)
+            && !*queued
+        {
+            *queued = true;
+            self.todo.push_back(*key);
+        }
+    }
+
+    /// A save reads its rows now.
+    fn begin(&mut self, last: Token) {
+        self.up_to = last.0;
+        self.saving = true;
+        self.before.extend(self.ended.drain());
+        self.todo.clear();
+    }
+
+    /// The save ended: `saved`, or with the rows as they were.
+    fn end(&mut self, saved: bool) {
+        self.saving = false;
+        let before = std::mem::take(&mut self.before);
+        if saved {
+            return;
+        }
+        for (key, (token, _)) in before {
+            self.ended.entry(key).or_insert_with(|| {
+                self.todo.push_back(key);
+                (token, true)
+            });
+        }
+    }
+
+    /// The next rows to update, at most `max`.
+    fn take(&mut self, max: usize) -> Vec<(InfoHash, Token)> {
+        let mut out = Vec::new();
+        while !self.saving && out.len() < max {
+            let Some(key) = self.todo.pop_front() else {
+                break;
+            };
+            if let Some(&(token, _)) = self.ended.get(&key) {
+                out.push((key, token));
+            }
+        }
+        out
+    }
+
+    /// The rows [`take`](Self::take) gave were updated, or weren't: then
+    /// they're updated next time.
+    fn updated(&mut self, rows: &[(InfoHash, Token)], ok: bool) {
+        for (key, token) in rows {
+            let same =
+                |m: &HashMap<InfoHash, (Token, bool)>| m.get(key).is_some_and(|e| e.0 == *token);
+            if ok {
+                if same(&self.ended) {
+                    self.ended.remove(key);
+                }
+                if same(&self.before) {
+                    self.before.remove(key);
+                }
+            } else if same(&self.ended) {
+                self.todo.push_back(*key);
+            }
+        }
+    }
 }
 
 /// The leases [`LeaseTable`] remembers per key as ended with accepted
@@ -174,6 +312,7 @@ impl LeaseTable {
             delivered: HashMap::new(),
             by_worker: HashMap::new(),
             accepted: HashMap::new(),
+            saved: SavedLeases::default(),
         }
     }
 
@@ -193,7 +332,15 @@ impl LeaseTable {
                 self.by_worker.remove(&lease.holder);
             }
         }
+        if lease.holder != WorkerId::LOCAL {
+            self.saved.ended(*key, lease.token);
+        }
         Some(lease)
+    }
+
+    /// The last token issued: every live lease's is at most this.
+    fn last_token(&self) -> Token {
+        Token((u64::from(self.epoch) << 32) | u64::from(self.seq))
     }
 
     /// Forgets the per-token marks of a lease that ended.
@@ -672,7 +819,9 @@ pub enum FetchedReport {
 pub enum BatchAnswer {
     /// `harvested`: a new key, counted once.
     Claimed { claimed: Claimed, harvested: bool },
-    /// A new key over what the admission allowed: not leased.
+    /// Nothing given: a new key over what the admission allowed, or a key
+    /// that waits for its saved row ([`LeaseAuthority::follow_saves`]),
+    /// which may be leased already. The worker claims it again later.
     Busy,
     /// A new key over the claimer's own lease cap
     /// ([`LeaseAuthority::set_lease_cap`], CLUSTER-02): not leased. The
@@ -680,6 +829,21 @@ pub enum BatchAnswer {
     Capped,
     /// Committed moments ago (a remote claim racing the commit): stored.
     Committed,
+}
+
+/// What [`LeaseAuthority::outstanding_remote`] returns.
+fn outstanding(s: &AuthorityState) -> Vec<Outstanding> {
+    let held = s
+        .table
+        .leases
+        .iter()
+        .filter(|(_, l)| l.holder != WorkerId::LOCAL)
+        .map(|(k, l)| (*k, RestoredLease::from(*l), Some((l.holder, l.token))));
+    let waiting = s
+        .pending
+        .iter()
+        .map(|(k, l)| (*k, RestoredLease::from(*l), None));
+    held.chain(waiting).collect()
 }
 
 /// Keys granted again to one worker, with their new tokens.
@@ -731,6 +895,10 @@ struct AuthorityState {
     /// no cap. The built-in worker is never capped.
     cap: Option<usize>,
     caps: HashMap<WorkerId, usize>,
+    /// The source every remote worker's claim counts under
+    /// ([`LeaseAuthority::set_remote_source`]). `None` until the
+    /// coordinator sets it: a claim's own id is kept.
+    remote_source: Option<SourceId>,
     /// How many of `pending`'s keys each remote worker held last (its
     /// `Lease::holder` there). They count against its cap until they're
     /// granted again, so handing keys back never frees room. A worker with
@@ -765,6 +933,16 @@ struct AuthorityState {
     /// held, charging its holder nothing: the holder may be down with the
     /// rest of the host. Bounded by the leases restored at the start.
     unconfirmed: HashSet<Token>,
+    saves: SaveSignals,
+}
+
+/// Wakes the two sides of [`SavedLeases`].
+#[derive(Debug, Clone, Default)]
+struct SaveSignals {
+    /// Saved rows are waiting to be updated.
+    todo: Arc<tokio::sync::Notify>,
+    /// Keys that waited for their saved row may be granted.
+    free: Arc<tokio::sync::Notify>,
 }
 
 /// Which allowance a hand-back counts against.
@@ -863,6 +1041,8 @@ impl AuthorityState {
         }
         self.count_parked(lease.holder);
         self.pending.insert(key, lease);
+        // It's to be granted again: its saved row first.
+        self.table.saved.want(&key);
         None
     }
 
@@ -929,6 +1109,19 @@ impl AuthorityState {
     /// Whether a claim for `key` would make a new lease (not one held).
     fn would_lease(&self, key: &InfoHash) -> bool {
         self.table.get(key).is_none()
+    }
+
+    /// Whether `worker` can't be given `key`, nor a remote holder be told
+    /// of its lease on it, yet: the saved fetch queue still names a lease
+    /// of it that has ended ([`SavedLeases`]).
+    fn waits_for_save(&self, worker: WorkerId, key: &InfoHash) -> bool {
+        if worker == WorkerId::LOCAL {
+            return false;
+        }
+        match self.table.get(key) {
+            None => self.table.saved.holds_back(key),
+            Some(l) => l.holder != WorkerId::LOCAL && self.table.saved.names(key),
+        }
     }
 
     fn committed_recently(&self, worker: WorkerId, key: &InfoHash) -> bool {
@@ -1006,6 +1199,12 @@ impl AuthorityState {
         } else {
             c
         };
+        // The coordinator says what a remote find's source is, not the
+        // worker, for a new lease and for one it only adds itself to.
+        let c = match self.remote_source {
+            Some(source) if worker != WorkerId::LOCAL => Claim { source, ..c },
+            _ => c,
+        };
         // A waiting key only the built-in worker may fetch stays waiting:
         // a remote claimer hears it's held, as for a key leased here.
         if worker != WorkerId::LOCAL
@@ -1082,6 +1281,7 @@ impl LeaseAuthority {
                 commits: 0,
                 cap: None,
                 caps: HashMap::new(),
+                remote_source: None,
                 parked: HashMap::new(),
                 returns: HashMap::new(),
                 latest: 0,
@@ -1091,6 +1291,7 @@ impl LeaseAuthority {
                 swarm_backs: HashMap::new(),
                 restored: Vec::new(),
                 unconfirmed: HashSet::new(),
+                saves: SaveSignals::default(),
             }),
             events,
         }
@@ -1102,6 +1303,20 @@ impl LeaseAuthority {
     /// already held are kept. The built-in worker is never capped.
     pub fn set_lease_cap(&self, cap: Option<usize>) {
         self.lock().cap = cap;
+    }
+
+    /// Counts every remote worker's claim under `source`. A remote worker
+    /// finds keys through the DHT only, and source ids are the
+    /// coordinator's own, so this is its DHT source. Set before the cluster
+    /// port is served. Once source plugins may run on workers, a claim has
+    /// to name its plugin, and this has to change.
+    pub fn set_remote_source(&self, source: SourceId) {
+        self.lock().remote_source = Some(source);
+    }
+
+    /// What [`set_remote_source`](Self::set_remote_source) set.
+    pub fn remote_source(&self) -> Option<SourceId> {
+        self.lock().remote_source
     }
 
     /// Sets `worker`'s own lease cap (from its assignment); `None` goes
@@ -1158,6 +1373,10 @@ impl LeaseAuthority {
     }
 
     fn gauge(&self, s: &AuthorityState) {
+        // Every change to the leases ends here: saved rows may wait now.
+        if !s.table.saved.saving && !s.table.saved.todo.is_empty() {
+            s.saves.todo.notify_one();
+        }
         self.events.outstanding(s.in_flight());
     }
 
@@ -1215,7 +1434,11 @@ impl LeaseAuthority {
                 // Keys past the worker's cap aren't asked about.
                 let new = claims
                     .iter()
-                    .filter(|c| s.would_lease(&c.key) && !s.committed_recently(worker, &c.key))
+                    .filter(|c| {
+                        s.would_lease(&c.key)
+                            && !s.committed_recently(worker, &c.key)
+                            && !s.waits_for_save(worker, &c.key)
+                    })
                     .count()
                     .min(s.room(worker, now));
                 if new == 0 { 0 } else { admit(new).min(new) }
@@ -1238,6 +1461,10 @@ impl LeaseAuthority {
                 if s.table.is_fetched(worker, &c.key) {
                     let _ = s.claim(worker, *c, now);
                     return BatchAnswer::Committed;
+                }
+                if s.waits_for_save(worker, &c.key) {
+                    s.table.saved.want(&c.key);
+                    return BatchAnswer::Busy;
                 }
                 if s.would_lease(&c.key) {
                     // Forgotten commits deny everything as busy, cap or not.
@@ -1401,6 +1628,16 @@ impl LeaseAuthority {
 
     pub fn heartbeat(&self, worker: WorkerId, now: i64) {
         self.lock_at(now).table.heartbeat(worker, now);
+    }
+
+    /// Who may be sent peer hints for `key` under `token`: its holder. No
+    /// remote one while the key waits for its saved row
+    /// ([`follow_saves`](Self::follow_saves)): it isn't told of the lease
+    /// until then.
+    pub fn hint_holder(&self, key: &InfoHash, token: Token) -> Option<WorkerId> {
+        let s = self.lock();
+        let holder = s.table.get(key).filter(|l| l.token == token)?.holder;
+        (!s.waits_for_save(holder, key)).then_some(holder)
     }
 
     /// The key's lease, if `token` is still current.
@@ -1809,12 +2046,13 @@ impl LeaseAuthority {
                 continue;
             };
             left -= 1;
+            let waits = s.table.saved.holds_back(&key);
             let Some(target) = load
                 .iter_mut()
                 .filter(|t| {
                     t.got.len() < per_target
                         && (t.room > 0 || (t.worker == last && !t.resting))
-                        && (!local_only || t.worker == WorkerId::LOCAL)
+                        && (!(local_only || waits) || t.worker == WorkerId::LOCAL)
                         && !skip(t.worker, &key)
                 })
                 .min_by_key(|t| (t.held, t.worker))
@@ -1962,6 +2200,99 @@ impl LeaseAuthority {
             .is_some_and(|(seqs, _)| seqs.contains_key(key))
     }
 
+    /// (§19.8) From now on, a key whose saved row names an ended lease waits
+    /// for that row to be updated before any remote worker gets it. The
+    /// caller then saves with [`begin_save`](Self::begin_save) and
+    /// [`end_save`](Self::end_save), and updates the rows
+    /// [`take_ended`](Self::take_ended) gives. Call it once the saved
+    /// leases are restored, before any grant.
+    ///
+    /// `not_restored`: the saved rows that name a holder whose lease wasn't
+    /// restored to it. They still say so, as an ended lease's does.
+    pub fn follow_saves(&self, not_restored: &[(InfoHash, Token)]) {
+        let mut s = self.lock();
+        let last = s.table.last_token();
+        s.table.saved.on = true;
+        s.table.saved.up_to = last.0;
+        for &(key, token) in not_restored {
+            let queued = s.table.saved.ended.len() >= SAVED_IDLE;
+            s.table.saved.ended.insert(key, (token, queued));
+            if queued {
+                s.table.saved.todo.push_back(key);
+            }
+        }
+        self.gauge(&s);
+    }
+
+    /// [`outstanding_remote`](Self::outstanding_remote), as the rows a save
+    /// is about to write.
+    pub fn begin_save(&self) -> Vec<Outstanding> {
+        let mut s = self.lock();
+        let last = s.table.last_token();
+        s.table.saved.begin(last);
+        outstanding(&s)
+    }
+
+    /// The save [`begin_save`](Self::begin_save) began is durable, or
+    /// failed and left the rows as they were.
+    pub fn end_save(&self, saved: bool) {
+        let s = {
+            let mut s = self.lock();
+            s.table.saved.end(saved);
+            s.saves.clone()
+        };
+        s.todo.notify_one();
+        s.free.notify_one();
+    }
+
+    /// Up to `max` keys whose saved row may name a lease that has ended,
+    /// with that lease's token, to be updated now: whatever holder the row
+    /// names goes. None while a save runs.
+    pub fn take_ended(&self, max: usize) -> Vec<(InfoHash, Token)> {
+        self.lock().table.saved.take(max)
+    }
+
+    /// The rows [`take_ended`](Self::take_ended) gave no longer name a
+    /// holder, durably (`ok`), or couldn't be updated.
+    pub fn ended_saved(&self, rows: &[(InfoHash, Token)], ok: bool) {
+        let s = {
+            let mut s = self.lock();
+            s.table.saved.updated(rows, ok);
+            s.saves.clone()
+        };
+        if ok {
+            s.free.notify_one();
+        }
+    }
+
+    /// Ready once [`take_ended`](Self::take_ended) may have rows.
+    pub async fn rows_to_update(&self) {
+        let todo = self.lock().saves.todo.clone();
+        todo.notified().await;
+    }
+
+    /// Ready once keys that waited for their saved row may be granted.
+    pub async fn keys_freed(&self) {
+        let free = self.lock().saves.free.clone();
+        free.notified().await;
+    }
+
+    /// Ended leases remembered for their saved rows.
+    pub fn ended_unsaved(&self) -> usize {
+        let s = self.lock();
+        s.table.saved.ended.len() + s.table.saved.before.len()
+    }
+
+    /// Keys waiting for a re-grant that no remote worker can get yet,
+    /// because their saved row isn't updated.
+    pub fn regrants_unsaved(&self) -> Vec<InfoHash> {
+        let s = self.lock();
+        let saved = &s.table.saved;
+        (s.pending.keys().copied())
+            .filter(|k| saved.holds_back(k))
+            .collect()
+    }
+
     /// Every lease a remote worker holds and every key waiting for a
     /// re-grant, for the coordinator's fetch queue (§19.3: outstanding
     /// leases survive restarts), read under one lock into an owned list.
@@ -1970,18 +2301,7 @@ impl LeaseAuthority {
     /// it back to that worker (X-cluster-reconcile-keys); a waiting key
     /// with none.
     pub fn outstanding_remote(&self) -> Vec<Outstanding> {
-        let s = self.lock();
-        let held = s
-            .table
-            .leases
-            .iter()
-            .filter(|(_, l)| l.holder != WorkerId::LOCAL)
-            .map(|(k, l)| (*k, RestoredLease::from(*l), Some((l.holder, l.token))));
-        let waiting = s
-            .pending
-            .iter()
-            .map(|(k, l)| (*k, RestoredLease::from(*l), None));
-        held.chain(waiting).collect()
+        outstanding(&self.lock())
     }
 
     /// Leases held now.
@@ -2297,6 +2617,23 @@ mod tests {
         assert_eq!(out[0].0, WorkerId::LOCAL);
         assert_eq!(out[0].1[0].0, InfoHash([1; 20]));
         assert_eq!(a.pending(), 0);
+    }
+
+    /// A remote worker's claim of a key waiting for a re-grant adds the
+    /// coordinator's own source for remote finds, whatever id it names.
+    #[test]
+    fn a_remote_claim_of_a_waiting_key_adds_the_coordinators_source() {
+        let a = LeaseAuthority::new(1, 10, Arc::new(NoEvents));
+        a.set_remote_source(src(3));
+        for n in 0..lodestar_store::MAX_SOURCES {
+            let Claimed::Granted(t) = a.claim(WorkerId::LOCAL, claim(n, 0), 0) else {
+                panic!("granted")
+            };
+            let key = InfoHash([n; 20]);
+            assert!(a.requeue(&key, t));
+            assert!(matches!(a.claim(A, claim(n, n), 1), Claimed::Granted(_)));
+            assert_eq!(a.get(&key).unwrap().sources, 0b1001, "id {n}");
+        }
     }
 
     #[test]
@@ -4836,5 +5173,392 @@ mod tests {
         let unique: HashSet<_> = s.order.iter().collect();
         assert_eq!(unique.len(), s.order.len(), "no key has two places");
         assert!(s.order.len() <= 2 * s.pending.len() + ORDER_SLACK);
+    }
+
+    /// What the saved fetch queue says of `key`: its lease's holder and
+    /// token, if it was held.
+    type Rows = HashMap<InfoHash, Option<(WorkerId, Token)>>;
+
+    fn rows(out: Vec<Outstanding>) -> Rows {
+        out.into_iter().map(|(k, _, held)| (k, held)).collect()
+    }
+
+    #[derive(Debug, Clone)]
+    enum SaveOp {
+        /// Worker 0 is the built-in one.
+        Claim(u8, u8),
+        /// A late result's lease.
+        Late(u8, u8),
+        End(u8, bool),
+        Evict(u8),
+        Regrant,
+        BeginSave,
+        /// Whether it was written, and whether it was reported so.
+        EndSave(bool, bool),
+        Take(usize),
+        Updated(bool, bool),
+        /// Which saved leases aren't given back to their holders, by key.
+        Restart(u8),
+    }
+
+    fn save_op() -> impl proptest::strategy::Strategy<Value = SaveOp> {
+        use proptest::prelude::*;
+        prop_oneof![
+            6 => (0u8..4, 0u8..6).prop_map(|(w, k)| SaveOp::Claim(w, k)),
+            2 => (1u8..4, 0u8..6).prop_map(|(w, k)| SaveOp::Late(w, k)),
+            3 => (0u8..6, any::<bool>()).prop_map(|(k, c)| SaveOp::End(k, c)),
+            2 => (1u8..4).prop_map(SaveOp::Evict),
+            3 => Just(SaveOp::Regrant),
+            2 => Just(SaveOp::BeginSave),
+            2 => any::<(bool, bool)>().prop_map(|(w, told)| SaveOp::EndSave(w, w && told)),
+            3 => (1usize..4).prop_map(SaveOp::Take),
+            3 => (prop::bool::weighted(0.8), prop::bool::weighted(0.8))
+                .prop_map(|(w, told)| SaveOp::Updated(w, w && told)),
+            1 => any::<u8>().prop_map(SaveOp::Restart),
+        ]
+    }
+
+    proptest::proptest! {
+        /// §19.8: whenever the coordinator stops, a crash included, the
+        /// saved rows name no lease older than the last one a remote
+        /// worker was given for that key. Saves and row updates may fail,
+        /// and may be under way at any point.
+        #[test]
+        fn a_saved_row_never_names_a_lease_older_than_the_last_granted(
+            ops in proptest::collection::vec(save_op(), 1..120)
+        ) {
+            let fresh = |epoch| LeaseAuthority::new(epoch, 600, Arc::new(NoEvents));
+            let mut epoch = 1;
+            let mut a = fresh(epoch);
+            a.follow_saves(&[]);
+            let mut disk = Rows::new();
+            let mut saving: Option<Rows> = None;
+            let mut updating: Vec<(InfoHash, Token)> = Vec::new();
+            let mut last: HashMap<InfoHash, Token> = HashMap::new();
+            for op in ops {
+                match op {
+                    SaveOp::Claim(0, k) => {
+                        // Its hints go to a remote holder with its token.
+                        let c = claim(k + 1, 0);
+                        if let Claimed::Held { token, .. } = a.claim(WorkerId::LOCAL, c, 0)
+                            && a.hint_holder(&c.key, token).is_some_and(|w| w != WorkerId::LOCAL)
+                        {
+                            last.insert(c.key, token);
+                        }
+                    }
+                    SaveOp::Late(w, k) => {
+                        // Nobody is told of it here: `last` stays.
+                        let c = claim(k + 1, 0);
+                        let lease = RestoredLease {
+                            cohort: 0,
+                            source: c.source,
+                            sources: 1,
+                            strategy: 0,
+                            discovered_at: 0,
+                        };
+                        a.restore_if_free(WorkerId(u32::from(w)), c.key, lease, 0, a.commit_seq());
+                    }
+                    SaveOp::Claim(w, k) => {
+                        let c = claim(k + 1, 0);
+                        // A held key's holder is told its lease: in the
+                        // answer to its own claim, or with another's hints.
+                        match a.claim_batch(WorkerId(u32::from(w)), &[c], 0, None, None)[0] {
+                            BatchAnswer::Claimed { claimed: Claimed::Granted(t), .. } => {
+                                last.insert(c.key, t);
+                            }
+                            BatchAnswer::Claimed { claimed: Claimed::Held { holder, token }, .. }
+                                if holder != WorkerId::LOCAL =>
+                            {
+                                last.insert(c.key, token);
+                            }
+                            _ => {}
+                        }
+                    }
+                    SaveOp::End(k, commit) => {
+                        let key = InfoHash([k + 1; 20]);
+                        if let Some(l) = a.get(&key) {
+                            if commit {
+                                a.commit(l.holder, &key, l.token);
+                            } else {
+                                a.report(l.holder, &key, l.token, Some(1));
+                            }
+                        }
+                    }
+                    SaveOp::Evict(w) => {
+                        a.evict(WorkerId(u32::from(w)));
+                    }
+                    SaveOp::Regrant => {
+                        let targets = [WorkerId(1), WorkerId(2), WorkerId(3)];
+                        for (_, keys) in a.regrant_pending(&targets, 4, 0) {
+                            last.extend(keys);
+                        }
+                    }
+                    SaveOp::BeginSave if saving.is_none() => {
+                        saving = Some(rows(a.begin_save()));
+                    }
+                    SaveOp::EndSave(written, told) => {
+                        // The writer takes its writes in order.
+                        if updating.is_empty() && let Some(new) = saving.take() {
+                            if written {
+                                disk = new;
+                            }
+                            a.end_save(told);
+                        }
+                    }
+                    SaveOp::Take(n) if updating.is_empty() => updating = a.take_ended(n),
+                    SaveOp::Updated(written, told) => {
+                        let batch = std::mem::take(&mut updating);
+                        if written {
+                            for (k, _) in &batch {
+                                if let Some(held) = disk.get_mut(k) {
+                                    *held = None;
+                                }
+                            }
+                        }
+                        a.ended_saved(&batch, told);
+                    }
+                    SaveOp::Restart(not) => {
+                        epoch += 1;
+                        a = fresh(epoch);
+                        (saving, updating) = (None, Vec::new());
+                        let mut not_restored = Vec::new();
+                        for (k, held) in &disk {
+                            if let Some((w, t)) = held {
+                                if not & (1 << k.0[0]) != 0 {
+                                    not_restored.push((*k, *t));
+                                    continue;
+                                }
+                                let c = claim(k.0[0], 0);
+                                let lease = RestoredLease {
+                                    cohort: 0,
+                                    source: c.source,
+                                    sources: 1,
+                                    strategy: 0,
+                                    discovered_at: 0,
+                                };
+                                proptest::prop_assert!(a.restore_held(*w, *k, *t, lease, 0));
+                            }
+                        }
+                        a.follow_saves(&not_restored);
+                        epoch = a.epoch();
+                    }
+                    SaveOp::BeginSave | SaveOp::Take(_) => {}
+                }
+                for (k, held) in &disk {
+                    if let (Some((_, t)), Some(newest)) = (held, last.get(k)) {
+                        proptest::prop_assert!(t >= newest, "{k:?}: {t:?} saved, {newest:?} given");
+                    }
+                }
+            }
+            // Nothing waits for good: with the writes done, every waiting
+            // key can be granted.
+            a.end_save(saving.is_some());
+            a.ended_saved(&updating, false);
+            loop {
+                let batch = a.take_ended(2);
+                if batch.is_empty() {
+                    break;
+                }
+                a.ended_saved(&batch, true);
+            }
+            while !a.regrant_pending(&[WorkerId(9)], 4, 0).is_empty() {}
+            proptest::prop_assert_eq!(a.pending(), 0);
+        }
+    }
+
+    /// The lease of a late result is told to no remote worker, its holder
+    /// included, until the key's saved row is updated, and is then answered
+    /// as any other.
+    #[test]
+    fn a_late_results_lease_is_told_once_its_saved_row_is_updated() {
+        const C: WorkerId = WorkerId(3);
+        let a = LeaseAuthority::new(1, 600, Arc::new(NoEvents));
+        a.follow_saves(&[]);
+        let c = claim(1, 0);
+        let ask = |w| a.claim_batch(w, &[c], 0, None, None)[0];
+        let BatchAnswer::Claimed {
+            claimed: Claimed::Granted(first),
+            ..
+        } = ask(A)
+        else {
+            panic!("a new key is granted");
+        };
+        a.begin_save();
+        a.end_save(true);
+        a.report(A, &c.key, first, Some(1)).unwrap();
+        let lease = RestoredLease {
+            cohort: 0,
+            source: c.source,
+            sources: 1,
+            strategy: 0,
+            discovered_at: 0,
+        };
+        a.restore_if_free(B, c.key, lease, 0, a.commit_seq());
+        let late = a.get(&c.key).unwrap();
+        assert_eq!(late.holder, B);
+        let waits = || {
+            assert_eq!((ask(B), ask(C)), (BatchAnswer::Busy, BatchAnswer::Busy));
+            assert_eq!(a.hint_holder(&c.key, late.token), None);
+        };
+
+        waits();
+        // Asked for, so its row is updated. A failed update changes nothing.
+        assert_eq!(a.take_ended(9), [(c.key, first)]);
+        waits();
+        a.ended_saved(&[(c.key, first)], false);
+        waits();
+        // Nor does a save that's running, or fails.
+        a.begin_save();
+        waits();
+        assert!(a.take_ended(9).is_empty());
+        a.end_save(false);
+        waits();
+        assert_eq!(a.take_ended(9), [(c.key, first)]);
+        a.ended_saved(&[(c.key, first)], true);
+
+        let held = Claimed::Held {
+            holder: B,
+            token: late.token,
+        };
+        for w in [B, C] {
+            assert!(matches!(ask(w), BatchAnswer::Claimed { claimed, .. } if claimed == held));
+        }
+        assert_eq!(a.hint_holder(&c.key, late.token), Some(B));
+    }
+
+    /// What's remembered of ended leases is bounded by the last save: a
+    /// lease granted since isn't remembered, and past
+    /// [`SAVED_IDLE`] the rows are updated without waiting for a claim.
+    #[test]
+    fn ended_leases_are_remembered_only_for_saved_rows() {
+        let a = LeaseAuthority::new(1, 600, Arc::new(NoEvents));
+        a.follow_saves(&[]);
+        let key = |i: u32| {
+            let mut k = [0; 20];
+            k[..4].copy_from_slice(&i.to_be_bytes());
+            InfoHash(k)
+        };
+        let n = u32::try_from(SAVED_IDLE).unwrap() + 100;
+        let claims = |from: u32, to: u32| -> Vec<Claim> {
+            (from..to)
+                .map(|i| Claim {
+                    key: key(i),
+                    ..claim(1, 0)
+                })
+                .collect()
+        };
+        let lose = |from: u32, to: u32| {
+            for i in from..to {
+                let l = a.get(&key(i)).unwrap();
+                a.report(A, &key(i), l.token, Some(1)).unwrap();
+            }
+        };
+        a.claim_batch(A, &claims(0, n), 0, None, None);
+        a.begin_save();
+        a.end_save(true);
+        a.claim_batch(A, &claims(n, n + 50), 0, None, None);
+        lose(n, n + 50);
+        assert_eq!(a.ended_unsaved(), 0, "never saved");
+        lose(0, n - 100);
+        assert_eq!(a.ended_unsaved(), SAVED_IDLE);
+        assert!(a.take_ended(usize::MAX).is_empty(), "nobody wants them");
+        lose(n - 100, n);
+        assert_eq!(a.take_ended(usize::MAX).len(), 100, "past the bound");
+        a.begin_save();
+        a.end_save(true);
+        assert_eq!(a.ended_unsaved(), 0, "the save replaced the rows");
+    }
+
+    /// An update's answer counts only for the lease it was taken for: one
+    /// that ended since keeps its key waiting.
+    #[test]
+    fn a_late_update_clears_no_newer_lease() {
+        let a = LeaseAuthority::new(1, 600, Arc::new(NoEvents));
+        a.follow_saves(&[]);
+        let key = claim(1, 0).key;
+        let save = || {
+            a.begin_save();
+            a.end_save(true);
+        };
+        let lease_and_lose = || {
+            let Claimed::Granted(t) = a.claim(A, claim(1, 0), 0) else {
+                panic!("granted")
+            };
+            save();
+            a.report(A, &key, t, Some(1)).unwrap();
+            t
+        };
+        let first = lease_and_lose();
+        let ask = || a.claim_batch(B, &[claim(1, 0)], 0, None, None)[0];
+        assert_eq!(ask(), BatchAnswer::Busy);
+        let taken = a.take_ended(10);
+        assert_eq!(taken, [(key, first)]);
+        // The update is still under way as a save replaces the row, and the
+        // key is leased, saved and lost again.
+        save();
+        let second = lease_and_lose();
+        assert_ne!(first, second);
+        a.ended_saved(&taken, true);
+        assert_eq!(ask(), BatchAnswer::Busy, "the second is still saved");
+        a.ended_saved(&taken, false);
+        assert_eq!(a.take_ended(10), [(key, second)]);
+        assert!(a.take_ended(10).is_empty(), "once");
+        a.ended_saved(&[(key, second)], true);
+        assert!(matches!(ask(), BatchAnswer::Claimed { .. }));
+    }
+
+    /// What's remembered of ended leases stops growing at [`SAVED_FULL`]: no
+    /// remote worker gets a new key until a save or updates bring it down.
+    #[test]
+    fn failing_saves_stop_new_grants_before_memory_grows() {
+        let a = LeaseAuthority::new(1, 600, Arc::new(NoEvents));
+        a.follow_saves(&[]);
+        let mut n = 0u32;
+        let mut batch = |len: u32| -> Vec<Claim> {
+            let keys = n..n + len;
+            n += len;
+            keys.map(|i| {
+                let mut k = [0; 20];
+                k[..4].copy_from_slice(&i.to_be_bytes());
+                Claim {
+                    key: InfoHash(k),
+                    ..claim(1, 0)
+                }
+            })
+            .collect()
+        };
+        let granted = |claims: &[Claim]| {
+            let answers = a.claim_batch(A, claims, 0, None, None);
+            answers
+                .iter()
+                .filter(|a| matches!(a, BatchAnswer::Claimed { .. }))
+                .count()
+        };
+        let each = u32::try_from(SAVED_IDLE).unwrap();
+        let mut rounds = 0;
+        loop {
+            let claims = batch(each);
+            if granted(&claims) == 0 {
+                break;
+            }
+            a.begin_save();
+            a.end_save(false);
+            for c in &claims {
+                let l = a.get(&c.key).unwrap();
+                a.report(A, &c.key, l.token, Some(1)).unwrap();
+            }
+            rounds += 1;
+            assert!(rounds < 10, "still granting");
+        }
+        assert!(a.ended_unsaved() <= SAVED_FULL + SAVED_IDLE);
+        assert!(matches!(
+            a.claim(WorkerId::LOCAL, claim(9, 0), 0),
+            Claimed::Granted(_)
+        ));
+        a.begin_save();
+        assert_eq!(granted(&batch(1)), 0, "nor while a save runs");
+        a.end_save(true);
+        assert_eq!(granted(&batch(10)), 10);
+        assert_eq!(a.ended_unsaved(), 0);
     }
 }

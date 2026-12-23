@@ -203,6 +203,9 @@ impl Coord {
             secrets,
         };
         let server = ClusterServer::with_hooks(pki, clock, config, hooks).expect("the server");
+        // As `serve` does: keys waiting for a re-grant go to the workers,
+        // and the built-in one doesn't take them.
+        monitor.remote().serving(Some(&server), false);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
         let addr = listener.local_addr().expect("its address");
         let serving = tokio::spawn(server.clone().serve(listener));
@@ -227,6 +230,7 @@ impl Coord {
     /// Clean: the server stops its sessions and listener, the pipeline
     /// saves its fetch queue (the remote leases) and flushes.
     pub async fn stop(self) {
+        self.remote().serving(None, false);
         self.server.shutdown();
         let _ = self.serving.await;
         drop(

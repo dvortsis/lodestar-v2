@@ -716,8 +716,14 @@ impl RemoteIntake {
             bump(&self.stats.undecodable);
             return false;
         };
+        // What a remote worker found counts under the coordinator's source
+        // for it, as its claims do.
+        let source = self.authority.remote_source();
         let mut admit = lock(&self.admit);
-        for c in batch.counters {
+        for mut c in batch.counters {
+            if let (Some(s), metric::REDISCOVERED | metric::DROPPED) = (source, c.metric) {
+                c.dim = u32::from(s.get());
+            }
             let Some(c) = admit.admit(worker, c, offset_ms, now) else {
                 bump(&self.stats.counters_refused);
                 continue;
@@ -748,8 +754,17 @@ impl RemoteIntake {
     /// (X-cluster-reconcile-keys), and the built-in worker holds the rest;
     /// a late result for one finds its record (plan Q7).
     pub fn queue_rows(&self) -> Vec<QueuedKey> {
-        self.authority
-            .outstanding_remote()
+        self.rows(self.authority.outstanding_remote())
+    }
+
+    /// [`queue_rows`](Self::queue_rows) for a save that's about to write
+    /// them; [`LeaseAuthority::end_save`] says how it went.
+    pub fn begin_save(&self) -> Vec<QueuedKey> {
+        self.rows(self.authority.begin_save())
+    }
+
+    fn rows(&self, leases: Vec<lodestar_cluster::Outstanding>) -> Vec<QueuedKey> {
+        leases
             .into_iter()
             .map(|(key, l, held)| QueuedKey {
                 info_hash: key,
@@ -1124,6 +1139,12 @@ impl RemoteIntake {
         // Discovered (by our own record) before the worker's last purge.
         if purged(purge, record.discovered_at) {
             bump(&self.stats.purged);
+            return None;
+        }
+        // A key that isn't granted to this worker isn't taken from it here
+        // either.
+        if parts.stored.excludes(worker, &key) {
+            bump(&self.stats.stale);
             return None;
         }
         // Taken before the store check, so the lease below knows whether

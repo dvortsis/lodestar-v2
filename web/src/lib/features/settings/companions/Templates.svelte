@@ -47,7 +47,9 @@
 			error =
 				e instanceof ApiError && e.code === 'data_dir_required'
 					? m.settings_companions_template_data_dir_required()
-					: failureWords(e);
+					: e instanceof ApiError && e.code === 'folders_overlap'
+						? m.settings_companions_code_folders_overlap()
+						: failureWords(e);
 		} finally {
 			busy = null;
 		}
