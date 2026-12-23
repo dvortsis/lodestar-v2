@@ -828,6 +828,21 @@ fn a_size_rule_marks_what_it_matches_on_either_index() {
     }
 }
 
+/// Past the bound with an excluded `largest:` left open too, an older index
+/// is searched with the sizes left open and `largest:` as it's indexed.
+#[test]
+fn an_older_index_past_the_bound_still_leaves_the_size_open() {
+    let (mut api, ids, dir) = setup(&["Lake Walk 2021", "Garden Tour 2022"], false);
+    let files = [("walk.mkv", 1_000, ""), ("more.mkv", 500, "p")];
+    let (walk, _) = store_listed(&api, "Lake Walk 2022", &files, false);
+    index_older(&mut api, dir.path());
+    fill_up_to(&api, lodestar_store::MAX_ASIDE - 1);
+    let rule = "walk size:1500B..1500B -largest:>1MB";
+    add_rule(&api, rule, "hide", None);
+    assert!(!served(&api, walk));
+    assert!(served(&api, ids[0]) && served(&api, ids[1]));
+}
+
 /// A rule that excludes a size of the largest file puts a torrent that is
 /// only padding aside too, whichever index serves: the filter reads no
 /// largest file there. One that asks for a size leaves it.

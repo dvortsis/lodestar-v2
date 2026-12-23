@@ -1609,9 +1609,9 @@ impl SearchIndex {
         self.compile_cancelled(node, now, utc_offset, false, cancel)
     }
 
-    /// Whether a rule's `size:` ([`SearchIndex::query_rule`]) reads each
-    /// torrent's size as the filter does. An index without the column
-    /// (before v10) reads the size shown.
+    /// Whether a rule's `size:` and `files:` ([`SearchIndex::query_rule`])
+    /// read each torrent's size and file count as the filter does. An index
+    /// without the columns (before v10) reads those shown.
     pub fn reads_rule_sizes(&self) -> bool {
         self.fields.filter_size != compile::ABSENT && self.fields.filter_files != compile::ABSENT
     }
