@@ -693,6 +693,7 @@ Settings is where the §10.0 reader sets Lodestar up and fixes it without readin
     - a source in error, a worker offline
     - errors logged in the last hour ("12 errors in the last hour · View", opening `/logs` filtered to errors)
     - torrent details turned on in the logs, with the time remaining and Turn off now (§12.1)
+    - a blocklist whose new version waits for your decision (§20.13)
     - no backup in 14 days
     - an update available, installing tonight, failed or rolled back (§12.2)
   - **Start here** (§10.10.1): the few things most people set, one row each, with the current state in words and one action:
