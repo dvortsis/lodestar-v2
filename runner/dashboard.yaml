@@ -505,6 +505,7 @@ placement:
   - X-diskfull-start-message
   - X-bench-scratch-race
   - X-diskfull-folder-create
+  - X-data-folder-owner
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness
@@ -1093,7 +1094,6 @@ placement:
   - X-fixed-sleep-asserts
   - X-rusqlite-041
   - X-importer-schema-limit
-  - X-data-folder-owner
   - X-filter01-fix
   - X-filter01-rejudge
   - X-filter03-fix
