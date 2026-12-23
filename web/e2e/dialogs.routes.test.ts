@@ -5,6 +5,7 @@ import type { Locator, Page } from '@playwright/test';
 import { expectNoA11yViolations } from './a11y';
 import { liveEvents, openPaletteWithKey } from './support/events-server';
 import { applyTheme, expect as baseExpect, test } from './support/test';
+import { enlargeText } from './support/text-size';
 
 const expect = baseExpect.configure({ timeout: 10_000 });
 const PATH = '/dev/ui/overlays';
@@ -74,10 +75,10 @@ for (const [width, height] of [
 	test.describe(`dialogs, ${width} x ${height}`, () => {
 		test.use({ viewport: { width, height } });
 
-		for (const size of ['100%', '200%'])
-			test(`every footer button is on screen, text at ${size}`, async ({ page, go }) => {
+		for (const size of [1, 2])
+			test(`every footer button is on screen, text at ${size * 100}%`, async ({ page, go }) => {
 				await go(PATH);
-				await page.evaluate((s) => (document.documentElement.style.fontSize = s), size);
+				await enlargeText(page, size);
 				const dialog = await openDialog(page);
 				await expectInside(page, dialog);
 				for (const label of Object.values(LONG)) {
