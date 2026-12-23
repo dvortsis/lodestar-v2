@@ -27,6 +27,8 @@
 	"settings_overview_workers_start_failing": "Workers can't start yet: {reason}. Trying again {when}.",
 	"settings_overview_workers_offline": "Workers offline: {count}.",
 	"settings_overview_workers_skewed": "Workers with a clock more than a minute off: {count}.",
+	"settings_overview_list_held": "A new version of the blocklist {name} waits for your decision. It isn't used unless you accept it.",
+	"settings_overview_lists_held": "Blocklists with a new version waiting for your decision: {count}. None is used unless you accept it.",
 	"settings_overview_workers_soon": "shortly",
 	"settings_overview_workers_reason_port_in_use": "another program is using the cluster port. Close that program, or set another port under [cluster] in config.toml",
 	"settings_overview_workers_reason_address": "the cluster address isn't one of this computer's. Set another one under [cluster] in config.toml",

@@ -139,6 +139,37 @@ test.describe('keyboard: Settings → Blocklist subscriptions', () => {
 		await expectNoA11yViolations(page);
 	});
 
+	test('the Overview says a held version waits, and opens this screen', async ({
+		page,
+		go,
+		kbd
+	}) => {
+		subs = mine();
+		subs.connected[0]!.held = true;
+		subs.connected[0]!.subscription.status = 'held';
+		await go('/settings');
+		await expect(page.getByTestId('attention-list_held')).toContainText(
+			'A new version of the blocklist BT_BlockLists waits for your decision.'
+		);
+		await expectNoA11yViolations(page);
+		const open = page
+			.getByTestId('attention-list')
+			.getByRole('link', { name: 'Open Blocklist subscriptions' });
+		await kbd.tabTo(open, 100);
+		await kbd.press('Enter');
+		await expect(
+			page.getByRole('heading', { level: 1, name: 'Blocklist subscriptions' })
+		).toBeVisible();
+		// Decided: the row is gone the next time the Overview shows.
+		subs = mine();
+		await page.goBack();
+		// Any other row or the empty line: the reads are in.
+		await expect(
+			page.getByTestId('attention-empty').or(page.getByTestId('attention-list'))
+		).toBeVisible();
+		await expect(page.getByTestId('attention-list_held')).toHaveCount(0);
+	});
+
 	test('connecting shows the strictness first and asks for no password', async ({
 		page,
 		go,

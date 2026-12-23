@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Settings → Overview (§10.10.3): "is anything wrong, and what did I change?". Loaded on demand
-	// by the route. Reads `/system`, the network check, `/workers` and every section's values; the
-	// decisions are in `logic.ts`.
+	// by the route. Reads `/system`, the network check, `/workers`, the blocklists and every section's
+	// values; the decisions are in `logic.ts`.
 	import { resolve } from '$app/paths';
 	import { getContext, tick, type Snippet } from 'svelte';
 	import { formatCount } from '$lib/format';
@@ -65,13 +65,23 @@
 		start = undefined;
 		attentionFailed = changedFailed = false;
 		// Health: best-effort, and shown as soon as it is in, whatever the settings reads do.
+		// The lists may take longer, so what else there is doesn't wait for them.
+		const lists = api.get('/filters/subscriptions', { signal: ctl.signal }).catch(() => undefined);
 		void Promise.all([
 			api.get('/system', { signal: ctl.signal }),
 			api.get('/network/check', { signal: ctl.signal }).catch(() => undefined),
 			api.get('/workers', { signal: ctl.signal }).catch(() => undefined)
 		]).then(
-			([system, network, workers]) =>
-				(attention = needsAttention(system, network, screenOf, workers)),
+			async ([system, network, workers]) => {
+				if (ctl.signal.aborted) return;
+				const rows = needsAttention(system, network, screenOf, workers);
+				if (rows.length > 0) attention = rows;
+				const read = await lists;
+				if (ctl.signal.aborted) return;
+				// Without the lists it can't say that nothing needs attention.
+				if (read) attention = needsAttention(system, network, screenOf, workers, read);
+				else if (rows.length === 0) attentionFailed = true;
+			},
 			(e: unknown) => {
 				if (!isAbort(e)) attentionFailed = true;
 			}
@@ -207,6 +217,10 @@
 				return m.settings_overview_workers_offline({ count: formatCount(a.count ?? 0) });
 			case 'workers_skewed':
 				return m.settings_overview_workers_skewed({ count: formatCount(a.count ?? 0) });
+			case 'list_held':
+				return a.detail === undefined
+					? m.settings_overview_lists_held({ count: formatCount(a.count ?? 0) })
+					: m.settings_overview_list_held({ name: a.detail });
 			case 'rebuilding':
 				return m.settings_overview_rebuilding();
 		}
@@ -239,7 +253,9 @@
 				{@const Icon = statusIcons[a.severity]}
 				<li class="flex flex-wrap items-start gap-x-3 gap-y-1">
 					<Icon class="mt-0.5 size-5 shrink-0 {statusInk[a.severity]}" aria-hidden="true" />
-					<span class="min-w-0 flex-1" data-testid="attention-{a.kind}">{sentence(a)}</span>
+					<span class="min-w-0 flex-1 break-words" data-testid="attention-{a.kind}"
+						>{sentence(a)}</span
+					>
 					{#if a.href}
 						<a class="ls-focus text-primary underline" href={resolve(a.href as Route)}
 							>{m.settings_overview_go_logs()}</a
