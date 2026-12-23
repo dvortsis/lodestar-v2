@@ -101,7 +101,7 @@ describe('ResultsPanel with a query', () => {
 		unmount();
 	});
 
-	it('Load more asks for the next page once, keeps focus, and hands it to the end line', async () => {
+	it('Load more asks for the next page once, keeps focus, and hands it to the first new row', async () => {
 		let answer!: (r: unknown) => void;
 		api.post
 			.mockResolvedValueOnce(page([1, 2], { total: 3, next_cursor: 'c1' }))
@@ -115,8 +115,12 @@ describe('ResultsPanel with a query', () => {
 		expect(more.getAttribute('aria-busy')).toBe('true');
 		expect(document.activeElement).toBe(more);
 		answer(page([3]));
-		const end = await screen.findByTestId('results-end', {}, WAIT);
-		await waitFor(() => expect(document.activeElement).toBe(end), WAIT);
+		await screen.findByTestId('results-end', {}, WAIT);
+		// The third torrent, not the end line past it.
+		await waitFor(
+			() => expect((document.activeElement as HTMLElement).dataset.index).toBe('2'),
+			WAIT
+		);
 		expect(screen.queryByRole('button', { name: 'Load more torrents' })).toBeNull();
 		expect(api.post).toHaveBeenCalledTimes(2);
 	});

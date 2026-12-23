@@ -4,8 +4,9 @@
 	// Anything else (j/k, Space, tree arrows) is the caller's: `onKey` runs first and a
 	// `preventDefault()` there skips the built-ins; the shortcut registry itself belongs to W9.
 	import { createVirtualizer, type VirtualItem } from '@tanstack/svelte-virtual';
-	import { untrack, type Snippet } from 'svelte';
+	import { tick, untrack, type Snippet } from 'svelte';
 	import { defaultRowHeight } from '../overlays/motion';
+	import type { PageScroll } from './page-scroll.svelte';
 	import './lists.css';
 
 	type Role = 'listbox' | 'grid' | 'tree' | 'treegrid';
@@ -64,6 +65,8 @@
 		 * Only a row that has focus itself counts: a control inside a row (the cards' tiles) doesn't.
 		 */
 		resetKey?: unknown;
+		/** `createPageScroll()`: the page scrolls the rows, not this list. Read once; no `header`. */
+		pageScroll?: PageScroll;
 		class?: string;
 	}
 	let {
@@ -88,12 +91,16 @@
 		onLoadMore,
 		loadMoreLabel = '',
 		resetKey,
+		pageScroll,
 		class: className = ''
 	}: Props = $props();
 
 	const estimateSize = $derived(estimateProp ?? defaultRowHeight());
 	let scroller = $state<HTMLElement>();
 	let headerHeight = $state(0);
+	/** Where the rows start in what scrolls. */
+	const start = $derived(pageScroll?.top ?? headerHeight);
+	$effect(() => (scroller ? pageScroll?.attach(scroller) : undefined));
 	const isGrid = $derived(role === 'grid' || role === 'treegrid');
 	const count = $derived(items.length + (hasMore ? 1 : 0));
 
@@ -125,19 +132,27 @@
 		count: 0,
 		getScrollElement: () => scroller ?? null,
 		estimateSize: () => estimateSize,
-		overscan: 6
+		overscan: 6,
+		...untrack(() => pageScroll?.options)
 	});
+	/** Scrolls row `i` into view; the active row stays the one it is. */
+	export function reveal(i: number) {
+		if (pageScroll) pageScroll.reveal($virt, i);
+		else $virt.scrollToIndex(i, { align: 'auto' });
+	}
 
 	// Remembered after every render: the first visible row and how far into it the view is.
 	let anchor: { key: string; delta: number } | null = null;
 	let lastItems: T[] | undefined;
+	/** The rows start over, so there is no place to keep; a row to bring in once they're drawn. */
+	let fresh: number | true | undefined;
 	let lastReset: unknown = untrack(() => resetKey);
 
 	$effect.pre(() => {
 		// Keep the active row mounted (so focus survives scrolling away from it) and keyed.
 		const active = activeIndex;
 		const list = items;
-		const margin = headerHeight;
+		const margin = start;
 		const size = estimateSize;
 		const resetKeyNow = resetKey;
 		const total = count;
@@ -165,6 +180,7 @@
 			lastItems = list;
 			if (resetKeyNow !== lastReset) {
 				lastReset = resetKeyNow;
+				fresh = true;
 				requestedAt = -1;
 				// The DOM still shows the rows from before, so the focused row is found in `before`.
 				const kept = focusedKey(before);
@@ -172,11 +188,13 @@
 				if (kept !== undefined && at !== undefined) {
 					activeKey = kept;
 					activeIndex = at;
-					$virt.scrollToIndex(at, { align: 'auto' });
+					if (pageScroll) fresh = at;
+					else reveal(at);
 				} else {
 					activeKey = null;
 					activeIndex = 0;
-					$virt.scrollToOffset(0);
+					if (pageScroll) pageScroll.reset();
+					else $virt.scrollToOffset(0);
 				}
 			} else if (a && scroller && scroller.scrollTop > 0) {
 				const at = findIndex(a.key, 0);
@@ -189,6 +207,17 @@
 	$effect(() => {
 		const first = rows.find((v) => v.index < items.length);
 		if (!first || !scroller) return;
+		if (pageScroll) {
+			const list = items;
+			untrack(() => pageScroll.keep($virt, list, getKey, fresh !== undefined));
+			if (typeof fresh === 'number') {
+				const kept = fresh;
+				untrack(() => reveal(kept));
+				void tick().then(() => focusRow(kept)); // moving its element took the focus from it
+			}
+			fresh = undefined;
+			return;
+		}
 		anchor = {
 			key: getKey(items[first.index] as T, first.index),
 			delta: scroller.scrollTop - (first.start - headerHeight)
@@ -227,7 +256,7 @@
 		activeIndex = i;
 		activeKey = getKey(item, i);
 		onActiveChange?.(i, item);
-		$virt.scrollToIndex(i, { align: 'auto' });
+		reveal(i);
 		if (focus) queueMicrotask(() => focusRow(i));
 	}
 	function focusRow(i: number) {
@@ -240,8 +269,8 @@
 	export function move(delta: number) {
 		setActive(activeIndex + delta);
 	}
-	export function moveTo(index: number) {
-		setActive(index);
+	export function moveTo(index: number, focus = true) {
+		setActive(index, focus);
 	}
 
 	let typed = '';
@@ -267,7 +296,10 @@
 	}
 
 	function pageSize() {
-		return Math.max(1, Math.floor((scroller?.clientHeight ?? 0) / estimateSize) - 1);
+		return Math.max(
+			1,
+			Math.floor((pageScroll?.height() ?? scroller?.clientHeight ?? 0) / estimateSize) - 1
+		);
 	}
 
 	function onkeydown(event: KeyboardEvent) {
@@ -327,7 +359,7 @@
 	const rows = $derived($virt.getVirtualItems() as VirtualItem[]);
 </script>
 
-<div class="relative h-full {className}">
+<div class="relative {pageScroll ? '' : 'h-full'} {className}">
 	<div
 		bind:this={scroller}
 		{role}
@@ -340,7 +372,7 @@
 			: undefined}
 		{onkeydown}
 		{onclick}
-		class="h-full overflow-auto"
+		class={pageScroll ? undefined : 'h-full overflow-auto'}
 	>
 		{#if header}
 			<div bind:offsetHeight={headerHeight} class="sticky top-0 z-10 bg-base-100">
@@ -363,7 +395,7 @@
 						{...{ tabindex: active ? 0 : -1 }}
 						class="ls-row-focus absolute inset-x-0 top-0 w-full"
 						style:height={measureRows ? undefined : `${v.size}px`}
-						style:transform="translateY({v.start - headerHeight}px)"
+						style:transform="translateY({v.start - start}px)"
 					>
 						{@render row(item, v.index, { active })}
 					</div>
@@ -375,7 +407,7 @@
 						aria-hidden="true"
 						class="absolute inset-x-0 top-0 w-full p-2 text-center text-small text-muted-text"
 						style:height={measureRows ? undefined : `${v.size}px`}
-						style:transform="translateY({v.start - headerHeight}px)"
+						style:transform="translateY({v.start - start}px)"
 					>
 						{loadingMore ? loadMoreLabel : ''}
 					</div>
