@@ -2,7 +2,8 @@
 //! the child that does the work.
 //!
 //! It never opens the store for writing (a rollback reads its schema,
-//! read-only, and renames a snapshot over it), never reads `trust.json`,
+//! read-only, and renames a snapshot over it), never writes `trust.json`
+//! (it reads it to tell whether an overlay's signer is revoked),
 //! never starts the log file (console only, prefixed `supervisor:`) and
 //! never touches the network. It forwards `TERM`, `INT`, `HUP`, `QUIT`, `USR1` and `USR2` to
 //! the child and reaps every child (orphans included) on `SIGCHLD`.
