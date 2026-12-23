@@ -691,6 +691,7 @@ placement:
   - X-regex-tie-order
   - X-flake-snapshot-clock
   - X-flake-pacer-clock
+  - X-flake-cli-busy-binary
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
