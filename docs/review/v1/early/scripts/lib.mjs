@@ -23,15 +23,25 @@ export async function launch() {
 	return chromium.launch({ executablePath: need('PW_CHROMIUM_PATH'), args: ['--no-sandbox'] });
 }
 
-let cookies;
+/** Where the page keeps its own value for the session (web/src/lib/api/client.ts). */
+const PAGE_KEY = 'lodestar.page';
+
+let session;
+/**
+ * Signs in once. Returns a `storageState` for `browser.newContext`: the cookie and, from a server
+ * that gives one, the page's own value. As a starting state, not an init script, a script that signs
+ * out or in again keeps what the page stored since.
+ */
 export async function signIn(browser) {
-	if (cookies) return cookies;
+	if (session) return session;
 	const ctx = await browser.newContext({ baseURL: BASE });
 	const res = await ctx.request.post('/api/v1/login', { data: { password: PASSWORD } });
 	if (!res.ok()) throw new Error('login failed ' + res.status() + ' ' + (await res.text()));
-	cookies = (await ctx.storageState()).cookies;
+	const { page_value: value } = await res.json();
+	const { cookies } = await ctx.storageState();
+	const origins = value ? [{ origin: new URL(BASE).origin, localStorage: [{ name: PAGE_KEY, value }] }] : [];
 	await ctx.close();
-	return cookies;
+	return (session = { cookies, origins });
 }
 
 const THEMES = JSON.parse(readFileSync(new URL('../../../../../web/static/themes.json', import.meta.url), 'utf8'));
@@ -47,6 +57,7 @@ export const FAMILIES = [...new Set(THEMES.themes.map((t) => t.id.replace(/-(lig
 export async function context(browser, { width, height = 900, mode = 'light', coarse = false, signedIn = true, reducedMotion, locale, theme } = {}) {
 	const ctx = await browser.newContext({
 		baseURL: BASE,
+		storageState: signedIn ? await signIn(browser) : undefined,
 		viewport: { width, height },
 		deviceScaleFactor: 1,
 		hasTouch: coarse,
@@ -57,7 +68,6 @@ export async function context(browser, { width, height = 900, mode = 'light', co
 	});
 	// Count API requests from a page's first load, so settle() sees them too.
 	ctx.on('page', (page) => track(page));
-	if (signedIn) await ctx.addCookies(await signIn(browser));
 	// `theme` is a theme id such as 'nord-dark'; its mode wins over `mode`.
 	const stored = { mode };
 	const e = themeEntry(theme);
@@ -113,6 +123,8 @@ export function track(page) {
 	page.on('request', (r) => api(r) && set.add(r));
 	page.on('requestfinished', (r) => set.delete(r));
 	page.on('requestfailed', (r) => set.delete(r));
+	// The app may leave a refusal's body unread, and Chromium then never calls it finished.
+	page.on('response', (r) => r.status() >= 400 && set.delete(r.request()));
 	inflight.set(page, set);
 	return set;
 }
@@ -155,7 +167,8 @@ export async function settle(page, quietMs = 300, deadline = 10000) {
 				seen.api = false;
 				break;
 			}
-			await page.waitForEvent('requestfinished', { timeout: Math.max(1, end - Date.now()) }).catch(() => {});
+			const timeout = Math.max(1, end - Date.now());
+			await Promise.race(['requestfinished', 'response'].map((e) => page.waitForEvent(e, { timeout }).catch(() => {})));
 		}
 	} catch {
 		seen.quiet = false;
