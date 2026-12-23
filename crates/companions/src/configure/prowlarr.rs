@@ -434,8 +434,8 @@ pub async fn asks_for_login(http: &dyn GuardedHttp, target: &Target) -> Result<b
         .await?;
     match r.status() {
         200..=299 => Ok(false),
-        // To its login page, or a refusal. It redirects with 307 for its
-        // own URL base, whether or not a login is asked.
+        // To its login page, or a refusal. A 307 is Prowlarr's redirect to
+        // its own URL base, not to its login page.
         302 | 401 | 403 => Ok(true),
         _ => Err(AdapterError::Protocol("HTTP status")),
     }
