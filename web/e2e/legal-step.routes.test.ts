@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { NOTICE_VERSION } from './support/notice';
 import { expect as baseExpect, test } from './support/test';
-import { enlargeText } from './support/text-size';
+import { enlargeRoot, enlargeText } from './support/text-size';
 
 const expect = baseExpect.configure({ timeout: 10_000 });
 const legal = (file: string) =>
@@ -83,6 +83,23 @@ for (const [path, status] of Object.entries(PAGES))
 					width
 				);
 			});
+
+for (const [path, status] of Object.entries(PAGES))
+	test(`${path} with a larger default font size: the box and Continue stay in view`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 320, height: 568 });
+		mock.on('getAuthStatus', status);
+		mock.on('getLegalNotice', NOTICE);
+		await go(path);
+		await enlargeRoot(page, 2);
+		await expect(page.getByRole('region', { name: 'Summary of the Legal Notice' })).toBeVisible();
+		await expect.poll(() => inView(page)).toBe(true);
+		const bar = (await page.getByTestId('legal-bar').boundingBox())!;
+		expect(bar.height).toBeLessThanOrEqual(568 / 2 + 1);
+	});
 
 test('confirming without opening the full text sends the notice version', async ({
 	page,

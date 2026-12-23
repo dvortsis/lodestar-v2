@@ -1,8 +1,7 @@
-// Larger text, as a browser's text-only zoom draws it. The type scale is in px (tokens.css §8), so a
-// larger root font size would grow the spacing and leave the letters as they are: scale every
-// `--text-*` size and its line height instead.
+// The two ways a reader makes text larger. The type scale is in px (tokens.css §8), so they differ.
 import type { Page } from '@playwright/test';
 
+/** A browser's text-only zoom: every `--text-*` size and its line height, `factor` times as large. */
 export async function enlargeText(page: Page, factor: number): Promise<void> {
 	await page.evaluate((by) => {
 		const root = document.documentElement;
@@ -13,5 +12,12 @@ export async function enlargeText(page: Page, factor: number): Promise<void> {
 			if (!(px > 0)) throw new Error(`${name} isn't a size: the scale in tokens.css changed`);
 			root.style.setProperty(name, `${px * by}px`);
 		}
+	}, factor);
+}
+
+/** A larger default font size in the browser's settings: what's in rem grows, spacing above all. */
+export async function enlargeRoot(page: Page, factor: number): Promise<void> {
+	await page.evaluate((by) => {
+		document.documentElement.style.fontSize = `${by * 100}%`;
 	}, factor);
 }
