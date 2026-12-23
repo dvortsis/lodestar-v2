@@ -25,6 +25,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/auth/proxy"),
     ("PUT", "/auth/proxy"),
     ("POST", "/sessions/revoke-others"),
+    ("POST", "/download-ticket"),
     ("GET", "/legal/notice"),
     ("POST", "/legal/accept"),
     ("GET", "/keys"),

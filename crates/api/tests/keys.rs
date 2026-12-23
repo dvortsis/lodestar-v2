@@ -964,7 +964,7 @@ async fn revoking_other_sessions_keeps_this_one() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body, json!({ "ok": true }));
+    assert_eq!(r.body["ok"], true);
     let mine = r.cookie.unwrap();
     for (c, ok) in [(&first, false), (&second, false), (&mine, true)] {
         let r = send(

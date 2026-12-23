@@ -1,6 +1,7 @@
 // The bulk bar's actions (§10.4): Copy magnets and Export both ask `POST /export` for the selected
 // hashes (the server builds the magnets), Compare links to `/compare`. Each returns a result the
 // bar reports; none throws.
+import { pageFetch } from '$lib/api/client';
 import { copyText } from '$lib/util/clipboard';
 import { isMagnet } from '$lib/util/magnet';
 
@@ -22,7 +23,7 @@ export type ExportResult =
 export async function exportHashes(
 	hashes: readonly string[],
 	format: 'magnets' | 'csv',
-	fetcher: typeof fetch = fetch
+	fetcher: typeof pageFetch = pageFetch
 ): Promise<ExportResult> {
 	if (hashes.length > EXPORT_MAX) return { ok: false, reason: 'too_many' };
 	try {
@@ -46,7 +47,7 @@ export async function exportHashes(
 }
 
 /** The magnets, one per line. The count is the lines the server wrote. */
-export async function copyMagnets(hashes: readonly string[], fetcher?: typeof fetch) {
+export async function copyMagnets(hashes: readonly string[], fetcher?: typeof pageFetch) {
 	const r = await exportHashes(hashes, 'magnets', fetcher);
 	if (!r.ok) return r;
 	const lines = r.text.split('\n').filter((l) => isMagnet(l));

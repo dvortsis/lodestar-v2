@@ -9,7 +9,10 @@ export const prerender = false;
 // authoritative). The saved values are fetched on the first interaction, so the
 // first load stays small (§10.1); the time zone and first day read the same hint when first used.
 let hint: Record<string, unknown> | null = null;
+// The page's own value (`pageValue`, lib/api/client.ts), read here for the same reason as the hint.
+let page: string | null = null;
 try {
+	page = localStorage.getItem('lodestar.page');
 	hint = JSON.parse(localStorage.getItem('lodestar.region') ?? 'null');
 } catch {
 	// No storage: the browser's language, zone and week.
@@ -38,7 +41,10 @@ setTimeout(wake, 30_000);
  */
 export async function _bootTarget(fetch: typeof globalThis.fetch, next: string) {
 	const s: { logged_in?: unknown; notice_required?: unknown; setup_required?: unknown } =
-		(await fetch('/api/v1/auth', { signal: AbortSignal.timeout(5e3) })
+		(await fetch('/api/v1/auth', {
+			headers: { 'X-Lodestar-Page': page || 'none' },
+			signal: AbortSignal.timeout(5e3)
+		})
 			.then((r) => r.ok && r.json())
 			.catch(() => 0)) || {};
 	if (s.setup_required === true) return '/setup';

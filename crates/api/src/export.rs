@@ -202,6 +202,7 @@ fn hashes_on_get() -> ApiError {
             )
         ),
         (status = 400, body = ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `hashes_need_post` (any `hashes`; POST them), `query_syntax`, `unknown_sort`, `one_source`, `unknown_field`, `fields_unused`, `sort_unused` or `hidden_unused` (`hidden=true` with `bitmagnet`). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off)."),
+        (status = 401, description = "No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`).", body = ErrorEnvelope),
         (status = 404, body = ErrorEnvelope, description = "`collection_not_found`."),
         (status = 422, body = ErrorEnvelope, description = "`regex_stopped`: a `/…/` term ran out of its time budget, so the file would be incomplete. Narrow the search and try again."),
         (status = 429, body = ErrorEnvelope, description = "`too_many_jobs`: four jobs are running or paused."),

@@ -4,6 +4,7 @@
 	// file as it streams; the screen finds the export's job in `/jobs` (a download's response
 	// headers aren't readable) and shows the server's counts, including a cap that cut it short:
 	// the file has no trailer, so this is the only place that says so.
+	import { ticketed } from '$lib/api/download';
 	import { onDestroy, onMount, type Component, type ComponentProps } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { ApiError, api } from '$lib/api/client';
@@ -220,7 +221,10 @@
 				class="btn btn-primary {FOCUS_RING} {TARGET_MIN}"
 				href={EXPORT_URL}
 				download
-				onclick={started}
+				onclick={(e) => {
+					started();
+					void ticketed(e);
+				}}
 				data-ids-known={idsKnown}
 				data-testid="outputs-bitmagnet-start">{m.settings_outputs_bitmagnet_start()}</a
 			>

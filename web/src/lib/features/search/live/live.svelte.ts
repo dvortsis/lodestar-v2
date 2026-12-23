@@ -5,7 +5,7 @@
 // If registration fails (the 429 cap, offline, search disabled) the old probe takes over for that
 // query: every INTERVAL_MS, one `/search` with limit 1, "N new" only when both totals are exact.
 import { untrack } from 'svelte';
-import { api, isAbort, latest } from '$lib/api/client';
+import { api, isAbort, latest, PAGE, pageValue } from '$lib/api/client';
 import { events } from '$lib/state/events.svelte';
 import type { ResultsQuery } from '../results/results.svelte';
 import { searchTz } from '../query/zone';
@@ -195,7 +195,7 @@ export function createLive(deps: LiveDeps) {
 				if (!id) return;
 				void fetch(`/api/v1/search/live/${encodeURIComponent(id)}`, {
 					method: 'DELETE',
-					headers: { 'Content-Type': 'application/json' },
+					headers: { 'Content-Type': 'application/json', [PAGE]: pageValue() || 'none' },
 					credentials: 'same-origin',
 					keepalive: true
 				}).catch(() => {});

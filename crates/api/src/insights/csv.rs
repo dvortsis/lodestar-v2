@@ -432,6 +432,7 @@ fn render(columns: &[&str], rows: &[(&'static str, BTreeMap<String, Value>)]) ->
         body = String,
     ),
     (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (a missing or unknown `panel`, an unknown `reason`, a value of the wrong type, or `compare` isn't 0 or 1) or `bad_range` (`range`, `from` or `to`). Each names the parameter at fault in `field` where there is one."),
+    (status = 401, body = crate::dto::error::ErrorEnvelope, description = "No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`)."),
     )
 )]
 pub(crate) async fn export_csv(

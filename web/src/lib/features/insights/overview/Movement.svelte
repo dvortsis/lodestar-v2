@@ -4,6 +4,7 @@
 	// previous period is a muted series. Hour buckets and annotations are shown in the display zone,
 	// day buckets in UTC, as the server counts them (docs/metrics.md §2, X-labels).
 	import LineChart from '$lib/charts/LineChart.svelte';
+	import { ticketed } from '$lib/api/download';
 	import {
 		bucketTimeZone,
 		formatCompact,
@@ -147,6 +148,7 @@
 				class="ins-link target"
 				href={resolve(csvHref('annotations', query) as Route)}
 				download
+				onclick={ticketed}
 				data-testid="insights-annotations-csv">{m.insights_overview_csv()}</a
 			>
 		</div>

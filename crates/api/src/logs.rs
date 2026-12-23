@@ -69,10 +69,13 @@ pub fn routes() -> Router<ApiState> {
             .route("/logs", get(history))
             .route("/logs/stream", get(stream::stream))
             .route("/logs/catalog", get(catalog))
-            .route("/logs/files", get(files).delete(delete_files))
+            .route("/logs/files", get(files).delete(delete_files)),
+    )
+    .merge(auth::downloads(
+        Router::new()
             .route("/logs/files/{name}", get(download))
             .route("/logs/archive.zip", get(archive)),
-    )
+    ))
 }
 
 /// What the ring buffer holds after a cursor, through a filter.
@@ -754,7 +757,7 @@ async fn download_with(
             )
         ),
         (status = 400, description = "With `field`: `repeated_parameter` (a parameter sent more than once) or `bad_parameter` (`format` or `redact`).", body = ErrorEnvelope),
-        (status = 401, description = "No session (`login_required`).", body = ErrorEnvelope),
+        (status = 401, description = "No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`).", body = ErrorEnvelope),
         (status = 404, description = "No such file (`log_file_not_found`, `field: \"name\"`).", body = ErrorEnvelope),
         (status = 429, description = "Log files are being read already (`logs_busy`).", body = ErrorEnvelope),
         (status = 503, description = "Not served here (`logs_unavailable`).", body = ErrorEnvelope),
@@ -794,7 +797,7 @@ pub(crate) async fn download(
             body = String,
         ),
         (status = 400, description = "With `field`: `repeated_parameter` (a parameter sent more than once) or `bad_parameter` (`format` or `redact`).", body = ErrorEnvelope),
-        (status = 401, description = "No session (`login_required`).", body = ErrorEnvelope),
+        (status = 401, description = "No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`).", body = ErrorEnvelope),
         (status = 429, description = "Log files are being read already (`logs_busy`).", body = ErrorEnvelope),
         (status = 503, description = "Not served here (`logs_unavailable`).", body = ErrorEnvelope),
     )

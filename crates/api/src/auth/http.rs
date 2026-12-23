@@ -1,8 +1,8 @@
 //! The auth endpoints and the session guard every protected route goes
 //! through. `/auth`, `/setup`, `/setup/token`, `/login`, `/logout` and
 //! `/legal/notice` are open; `/legal/accept` needs a session only;
-//! `/password`, `/auth/proxy` and `/sessions/revoke-others` need a
-//! session and the Legal Notice gate.
+//! `/password`, `/auth/proxy`, `/sessions/revoke-others` and
+//! `/download-ticket` need a session and the Legal Notice gate.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
@@ -18,12 +18,13 @@ use utoipa::OpenApi;
 
 use super::proxy::Proxy;
 use super::{
-    Auth, AuthError, MIN_PASSWORD_CHARS, ProxyConfig, SetProxyError, confirm_fresh_password,
+    Auth, AuthError, MIN_PASSWORD_CHARS, ProxyConfig, SetProxyError, SignedIn,
+    confirm_fresh_password, download,
 };
 use crate::ApiState;
 use crate::dto::auth::{
     AuthStatus, ConfirmRequest, LoginRequest, OkResponse, PasswordRequest, ProxySettings,
-    ProxyUpdate, SetupRequest, SetupTokenRequest,
+    ProxyUpdate, SetupRequest, SetupTokenRequest, SignedInResponse,
 };
 use crate::error::{ApiError, ApiResult, internal, wrong_method};
 use crate::extract::{ClientIp, Json, peer_ip, same_origin_json};
@@ -40,6 +41,7 @@ use crate::extract::{ClientIp, Json, peer_ip, same_origin_json};
     get_proxy,
     put_proxy,
     revoke_other_sessions,
+    download::create_ticket,
     crate::legal::get_notice,
     crate::legal::accept_notice
 ))]
@@ -62,7 +64,8 @@ pub fn routes() -> Router<ApiState> {
         Router::new()
             .route("/password", post(change_password))
             .route("/auth/proxy", get(get_proxy).put(put_proxy))
-            .route("/sessions/revoke-others", post(revoke_other_sessions)),
+            .route("/sessions/revoke-others", post(revoke_other_sessions))
+            .route("/download-ticket", post(download::create_ticket)),
     );
     open.merge(ungated).merge(session)
 }
@@ -235,6 +238,19 @@ fn with_cookie(cookie: String) -> Response {
     ([(header::SET_COOKIE, cookie)], axum::Json(OkResponse::OK)).into_response()
 }
 
+/// A new session: its cookie, and the page's own value in the body. No
+/// other answer carries the value.
+fn signed_in(s: SignedIn) -> Response {
+    (
+        [(header::SET_COOKIE, s.cookie)],
+        axum::Json(SignedInResponse {
+            ok: true,
+            page_value: s.page,
+        }),
+    )
+        .into_response()
+}
+
 /// Whether the instance is set up and the caller logged in.
 #[utoipa::path(
     operation_id = "getAuthStatus",
@@ -275,7 +291,7 @@ pub(crate) async fn auth_status(
     request_body = SetupRequest,
     responses((
         status = 200,
-        body = OkResponse,
+        body = SignedInResponse,
         description = "Set up; the session cookie is set.",
         headers(("Set-Cookie" = String, description = "The session cookie."))
     ))
@@ -294,13 +310,13 @@ pub(crate) async fn setup(
         .map_err(|e| auth_error(e, "password"))?;
     let auth = s.auth.clone();
     // Argon2 is deliberately slow; keep it off the async workers.
-    let cookie = tokio::task::spawn_blocking(move || {
+    let session = tokio::task::spawn_blocking(move || {
         auth.setup_with_notice(&slot, ip, &body.token, &body.password, body.notice_version)
     })
     .await
     .map_err(internal)?
     .map_err(|e| auth_error(e, "password"))?;
-    Ok(with_cookie(cookie))
+    Ok(signed_in(session))
 }
 
 /// Checks the setup token alone, so the first-run form can say it's
@@ -344,7 +360,7 @@ pub(crate) async fn check_setup_token(
     request_body = LoginRequest,
     responses((
         status = 200,
-        body = OkResponse,
+        body = SignedInResponse,
         description = "Logged in; the session cookie is set.",
         headers(("Set-Cookie" = String, description = "The session cookie."))
     ))
@@ -362,11 +378,17 @@ pub(crate) async fn login(
         .await
         .map_err(|e| auth_error(e, "password"))?;
     let auth = s.auth.clone();
-    let cookie = tokio::task::spawn_blocking(move || auth.login_with(&slot, ip, &body.password))
-        .await
-        .map_err(internal)?
-        .map_err(|e| auth_error(e, "password"))?;
-    Ok(with_cookie(cookie))
+    let had = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let session = tokio::task::spawn_blocking(move || {
+        auth.login_with(&slot, ip, &body.password, had.as_deref())
+    })
+    .await
+    .map_err(internal)?
+    .map_err(|e| auth_error(e, "password"))?;
+    Ok(signed_in(session))
 }
 
 /// Clears the session cookie. The body is ignored but must be JSON.
@@ -396,7 +418,7 @@ pub(crate) async fn logout(State(s): State<ApiState>, headers: HeaderMap) -> Api
     request_body = PasswordRequest,
     responses((
         status = 200,
-        body = OkResponse,
+        body = SignedInResponse,
         description = "Changed; a new session cookie is set.",
         headers(("Set-Cookie" = String, description = "The new session cookie."))
     ))
@@ -410,7 +432,7 @@ pub(crate) async fn change_password(
     same_origin_json(&headers)?;
     let slot = s.auth.hash_slot().await.map_err(|e| auth_error(e, "old"))?;
     let auth = s.auth.clone();
-    let cookie = tokio::task::spawn_blocking(move || {
+    let session = tokio::task::spawn_blocking(move || {
         auth.change_password_with(&slot, ip, &body.old, &body.new)
     })
     .await
@@ -421,7 +443,7 @@ pub(crate) async fn change_password(
         AuthError::BadPassword => auth_error(e, "old"),
         e => auth_error(e, "new"),
     })?;
-    Ok(with_cookie(cookie))
+    Ok(signed_in(session))
 }
 
 fn proxy_settings(auth: &Auth) -> ProxySettings {
@@ -516,7 +538,7 @@ fn bad_proxy(e: super::ProxyError) -> ApiError {
     request_body = ConfirmRequest,
     responses((
         status = 200,
-        body = OkResponse,
+        body = SignedInResponse,
         description = "Every other session ended; a new session cookie is set.",
         headers(("Set-Cookie" = String, description = "The new session cookie."))
     ))
@@ -530,7 +552,7 @@ pub(crate) async fn revoke_other_sessions(
     same_origin_json(&headers)?;
     confirm_fresh_password(&s.auth, ip, body.password).await?;
     let auth = s.auth.clone();
-    let cookie = tokio::task::spawn_blocking(move || auth.rotate_sessions())
+    let session = tokio::task::spawn_blocking(move || auth.rotate_sessions())
         .await
         .map_err(internal)?
         .map_err(|e| auth_error(e, "password"))?;
@@ -538,7 +560,7 @@ pub(crate) async fn revoke_other_sessions(
         super::log_events::AUTH_SESSIONS_REVOKED,
         client = lodestar_log::Client(ip)
     );
-    Ok(with_cookie(cookie))
+    Ok(signed_in(session))
 }
 
 #[cfg(test)]

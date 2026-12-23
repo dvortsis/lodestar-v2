@@ -1,12 +1,21 @@
 // Start-up for the region settings. The cached hint is applied by the layout before the first
 // paint; this module (loaded after first render) replaces it with the account's saved values. A failed, 401, slow or malformed answer keeps the hint and never
 // blocks or throws (§10.12), and an answer older than a value applied meanwhile is dropped. Not
-// awaited by the layout. A plain `fetch` keeps the API client out of the first load (§10.1).
+// awaited by the layout. A plain `fetch` keeps the API client out of the first load (§10.1), so the page's
+// own value is read here too.
 import { applyRegion, narrowRegion, regionSeq, writeRegionHint } from './region.svelte';
 
 function fetchSaved(): Promise<void> {
 	const started = regionSeq();
-	return fetch('/api/v1/settings/preferences', { headers: { accept: 'application/json' } })
+	let page = 'none';
+	try {
+		page = localStorage.getItem('lodestar.page') || page;
+	} catch {
+		// No storage: sent as `none`.
+	}
+	return fetch('/api/v1/settings/preferences', {
+		headers: { accept: 'application/json', 'X-Lodestar-Page': page }
+	})
 		.then((r) => {
 			return r.ok ? r.json() : null;
 		})

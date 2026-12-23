@@ -120,7 +120,10 @@ describe('boot', () => {
 		get.mockResolvedValue({ ok: false, status: 401, json: async () => ({}) });
 		const { bootRegion, refetchRegion, resetBoot } = await import('./boot');
 		resetBoot();
+		localStorage.setItem('lodestar.page', 'mine');
 		await bootRegion();
+		localStorage.removeItem('lodestar.page');
+		expect(get.mock.calls[0]![1].headers).toMatchObject({ 'X-Lodestar-Page': 'mine' });
 		for (const key of ['a', 'b', 'c']) window.dispatchEvent(new KeyboardEvent('keydown', { key }));
 		window.dispatchEvent(new MouseEvent('pointerdown'));
 		expect(get).toHaveBeenCalledTimes(1);
