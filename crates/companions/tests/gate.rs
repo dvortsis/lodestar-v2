@@ -52,12 +52,13 @@ use lodestar_companions::catalogue::{self, Catalogue, Exposure, Need, PortName, 
 use lodestar_companions::compose::{
     self, Bind, DataFolders, Paths, Publish, Route as ComposeRoute, ServiceInput, TemplateError,
 };
-use lodestar_companions::config_files::{self, PasswordHash, Username};
+use lodestar_companions::config_files::{self, PasswordHash, ReplacedLogin, Username};
 use lodestar_companions::configure::prowlarr::{LoginState, LoginUser, Mark};
 use lodestar_companions::configure::{InstallReceipt, Socks5Proxy};
 use lodestar_companions::credentials::{self, CredentialKey, Field, SealedRow};
 use lodestar_companions::fetch::{self, Chunks, FetchError, Opened, Source};
 use lodestar_companions::inputs::{NetworkName, Pgid, PortNumber, Puid};
+use lodestar_companions::login_ask::{self, LoginAsk};
 use lodestar_companions::manager::{
     ApiConfigure, Downloader, Health, Host, InstallToken, Launch, Manager, ManagerError, Parts,
     Prelaunch, Routes, RowError, Rows, Run, Supervised, launch_env, login_changed_key, login_key,
@@ -641,6 +642,7 @@ impl ApiConfigure for Api {
         _: &'a Target,
         _: InstallReceipt,
         _: &'a dyn Credentials,
+        ask: LoginAsk,
         password: Option<&'a Secret>,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
         self.sent.fetch_add(1, Ordering::SeqCst);
@@ -651,7 +653,11 @@ impl ApiConfigure for Api {
         }
         let mut l = self.login.lock().unwrap();
         let (state, took) = l.as_mut().unwrap();
-        state.asked = true;
+        state.loopback = true;
+        state.open = match ask {
+            LoginAsk::Always => None,
+            LoginAsk::NotLocal => Some(ReplacedLogin::Local),
+        };
         if let Some(p) = password {
             state.user = LoginUser::Lodestar;
             *took = Some(p.expose().to_owned());
@@ -663,7 +669,7 @@ impl ApiConfigure for Api {
         _: &'a CompanionId,
         _: &'a Target,
     ) -> BoxFuture<'a, Result<bool, AdapterError>> {
-        let asked = self.login.lock().unwrap().as_ref().unwrap().0.asked
+        let asked = (self.login.lock().unwrap().as_ref().unwrap().0.open).is_none()
             && !self.not_asked.load(Ordering::SeqCst);
         Box::pin(async move { Ok(asked) })
     }
@@ -1185,8 +1191,18 @@ fn took(w: &World) -> Option<String> {
 }
 
 fn state(user: LoginUser, asked: bool) -> Option<(LoginState, Option<String>)> {
+    let open = (!asked).then_some(ReplacedLogin::None);
     let mark = None;
-    Some((LoginState { user, asked, mark }, None))
+    let loopback = true;
+    Some((
+        LoginState {
+            user,
+            open,
+            loopback,
+            mark,
+        },
+        None,
+    ))
 }
 
 /// Every run finds the login asked of everyone, a run the supervisor began
@@ -1251,7 +1267,17 @@ async fn every_run_finds_the_login_asked() {
         })
         .await
         .expect("the new run's login was never settled");
-        assert!(w.api.login.lock().unwrap().clone().unwrap().0.asked);
+        assert!(
+            w.api
+                .login
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap()
+                .0
+                .open
+                .is_none()
+        );
         assert_eq!(took(&w), stored(&w));
         assert_eq!(stored(&w).as_ref() == Some(&first), !gone);
     }
@@ -1286,7 +1312,7 @@ async fn a_start_with_nothing_changed_sends_nothing() {
 
     w.api.login.lock().unwrap().as_mut().unwrap().1 = Some("restored".into());
     assert_eq!((sent().await, sent().await), (1, 0));
-    w.api.login.lock().unwrap().as_mut().unwrap().0.asked = false;
+    w.api.login.lock().unwrap().as_mut().unwrap().0.open = Some(ReplacedLogin::None);
     assert_eq!((sent().await, sent().await), (1, 0));
     w.rows.drop_one(&prowlarr(), Field::WebUiPassword);
     assert_eq!((sent().await, sent().await), (1, 0));
@@ -1736,9 +1762,276 @@ async fn a_managed_companion_always_has_a_login() {
     *w.api.login.lock().unwrap() = state(LoginUser::Yours, false);
     let (m, _) = w.install().await;
     assert_eq!((stored(&w), took(&w)), (None, None));
-    assert!(w.api.login.lock().unwrap().clone().unwrap().0.asked);
+    assert!(
+        w.api
+            .login
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap()
+            .0
+            .open
+            .is_none()
+    );
     let pending = m.regenerate_login(&prowlarr()).await.unwrap();
     assert_eq!(pending.finished().await.unwrap_err().code(), "login_yours");
+}
+
+/// The settings file as it is now.
+fn settings_file(w: &World) -> PathBuf {
+    let found = tree(w.data())
+        .into_iter()
+        .find(|p| p.ends_with("config.xml"));
+    w.data().join(found.expect("its settings"))
+}
+
+fn open_to(w: &World) -> Option<ReplacedLogin> {
+    w.api.login.lock().unwrap().as_ref().unwrap().0.open
+}
+
+/// Everyone is asked until you choose otherwise, whatever the companion was
+/// set to before. The choice is set in a running companion at once, both
+/// ways, holds through its starts, and goes with the companion.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_is_asked_as_chosen() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let id = prowlarr();
+    let choice = w.folder().join(login_ask::LOGIN_FILE);
+    let changed = || w.rows.noted(&login_changed_key(&id)).unwrap();
+    let restart = async || {
+        let pending = m.restart(&id).await.unwrap();
+        pending.finished().await.unwrap();
+    };
+    let says = |v: &str| {
+        let text = std::fs::read_to_string(settings_file(&w)).unwrap();
+        text.contains(&format!(
+            "<AuthenticationRequired>{v}</AuthenticationRequired>"
+        ))
+    };
+    // However an older version, or you, left it.
+    for was in [
+        ReplacedLogin::None,
+        ReplacedLogin::External,
+        ReplacedLogin::Local,
+    ] {
+        w.api.login.lock().unwrap().as_mut().unwrap().0.open = Some(was);
+        restart().await;
+        assert_eq!((m.login_ask(&id), open_to(&w)), (LoginAsk::Always, None));
+        assert!(says("Enabled"));
+        // Seen only in the running one here, and said on its row.
+        assert!(changed().unwrap().starts_with(was.as_str()));
+        w.rows.note(&login_changed_key(&id), None).unwrap();
+    }
+
+    // Chosen: at once, with no restart, its login as it was.
+    let (starts, login) = (w.run.starts.load(Ordering::SeqCst), took(&w));
+    assert_eq!(m.set_login_ask(&id, LoginAsk::NotLocal).await, Ok(true));
+    assert_eq!(open_to(&w), Some(ReplacedLogin::Local));
+    assert_eq!(w.run.starts.load(Ordering::SeqCst), starts);
+    assert_eq!((took(&w), stored(&w)), (login.clone(), login.clone()));
+    restart().await;
+    assert_eq!(open_to(&w), Some(ReplacedLogin::Local));
+    assert!(says("DisabledForLocalAddresses"));
+    assert_eq!(changed(), None, "it's your choice");
+    // Its API key and login stay in use.
+    assert_eq!((took(&w), stored(&w)), (login.clone(), login));
+
+    // And back at once, which isn't something Lodestar replaced.
+    assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(true));
+    assert_eq!((m.login_ask(&id), open_to(&w)), (LoginAsk::Always, None));
+    assert!(!choice.exists(), "nothing left on its way back");
+    restart().await;
+    assert!(says("Enabled"));
+    // The file said the earlier choice until then.
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    restart().await;
+    m.set_login_ask(&id, LoginAsk::Always).await.unwrap();
+
+    // Removed and installed again, it asks everyone.
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    m.remove(&id).await.unwrap();
+    assert!(!w.folder().exists());
+    std::fs::create_dir(w.folder()).unwrap();
+    std::fs::write(&choice, r#"{"format":1,"ask":"not_local"}"#).unwrap();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    m.install(&token()).await.unwrap();
+    assert_eq!((m.login_ask(&id), open_to(&w)), (LoginAsk::Always, None));
+}
+
+/// Rows from an older time, as a rollback or a restored backup brings, say
+/// nothing of the choice: it's what was chosen last, or everyone.
+#[tokio::test(flavor = "multi_thread")]
+async fn older_rows_bring_no_earlier_choice_back() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let id = prowlarr();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    let older = (
+        w.rows.0.lock().unwrap().clone(),
+        w.rows.1.lock().unwrap().clone(),
+    );
+    m.set_login_ask(&id, LoginAsk::Always).await.unwrap();
+    *w.rows.0.lock().unwrap() = older.0;
+    *w.rows.1.lock().unwrap() = older.1;
+    let pending = m.restart(&id).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!((m.login_ask(&id), open_to(&w)), (LoginAsk::Always, None));
+}
+
+/// Saved for a companion that isn't running, or doesn't answer, the choice
+/// is there at its next start. One that's to ask everyone again and won't
+/// is stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_that_cant_be_set_yet_is_kept() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let id = prowlarr();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let restart = async || {
+        let pending = m.restart(&id).await.unwrap();
+        pending.finished().await.unwrap();
+    };
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout];
+    assert_eq!(m.set_login_ask(&id, LoginAsk::NotLocal).await, Ok(false));
+    assert_eq!(open_to(&w), None);
+    restart().await;
+    assert_eq!(open_to(&w), Some(ReplacedLogin::Local));
+
+    // It refuses to be less strict: it keeps running, as strict as it was.
+    m.set_login_ask(&id, LoginAsk::Always).await.unwrap();
+    *w.api.answers.lock().unwrap() = vec![AdapterError::Refused("host_settings_refused")];
+    assert_eq!(m.set_login_ask(&id, LoginAsk::NotLocal).await, Ok(false));
+    assert!(w.run.status.lock().unwrap().is_some());
+    assert_eq!(m.not_configured(&id), None);
+    // Nor is that a reason to stop it at a start.
+    *w.api.answers.lock().unwrap() = vec![AdapterError::Refused("host_settings_refused")];
+    restart().await;
+    assert!(w.api.answers.lock().unwrap().is_empty());
+    assert_eq!((open_to(&w), m.not_configured(&id)), (None, None));
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+
+    // It refuses to ask everyone again: it's stopped, and says why.
+    *w.api.answers.lock().unwrap() = vec![AdapterError::Refused("host_settings_refused")];
+    assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(false));
+    assert!(w.run.status.lock().unwrap().is_none(), "it's stopped");
+    assert_eq!(m.not_configured(&id), Some("host_settings_refused"));
+    assert_eq!(m.login_ask(&id), LoginAsk::Always);
+    // Not running: saved for its next start, which notes nothing.
+    assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(false));
+    restart().await;
+    assert_eq!(open_to(&w), None);
+    assert_eq!(w.rows.noted(&login_changed_key(&id)).unwrap(), None);
+
+    // It doesn't answer: tried again until it does.
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 2];
+    assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(false));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while open_to(&w).is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it was left as it was");
+
+    // Not one with no login of its own, nor one that isn't installed.
+    let none = m.set_login_ask(&qbt(), LoginAsk::NotLocal).await;
+    assert_eq!(none.unwrap_err().code(), "not_installed");
+    m.remove(&id).await.unwrap();
+    let gone = m.set_login_ask(&id, LoginAsk::NotLocal).await;
+    assert_eq!(gone.unwrap_err().code(), "not_installed");
+}
+
+/// While it runs, its login is looked at now and then and set back to your
+/// choice. One that won't take that is stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_login_setting_is_kept_while_it_runs() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let id = prowlarr();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    m.set_login_every(Duration::from_millis(200));
+    let pending = m.restart(&id).await.unwrap();
+    pending.finished().await.unwrap();
+    let until = async |what: &str, f: &dyn Fn() -> bool| {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !f() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("waited for {what}"));
+    };
+    let set = |open| w.api.login.lock().unwrap().as_mut().unwrap().0.open = open;
+    let starts = w.run.starts.load(Ordering::SeqCst);
+    set(Some(ReplacedLogin::External));
+    until("a login for everyone", &|| open_to(&w).is_none()).await;
+    let noted = w.rows.noted(&login_changed_key(&id)).unwrap().unwrap();
+    assert!(noted.starts_with("external "));
+    // Nothing changed: looked at, and sent nothing.
+    let (sent, asked) = (&w.api.sent, &w.api.asked);
+    let (n, looked) = (sent.load(Ordering::SeqCst), asked.load(Ordering::SeqCst));
+    until("two looks", &|| asked.load(Ordering::SeqCst) >= looked + 2).await;
+    assert_eq!(sent.load(Ordering::SeqCst), n);
+
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    for open in [Some(ReplacedLogin::None), None] {
+        set(open);
+        until("your choice", &|| open_to(&w) == Some(ReplacedLogin::Local)).await;
+    }
+    // Nor does it listen anywhere but on this computer.
+    let listens = |l| w.api.login.lock().unwrap().as_mut().unwrap().0.loopback = l;
+    listens(false);
+    until("this computer only", &|| {
+        w.api.login.lock().unwrap().as_ref().unwrap().0.loopback
+    })
+    .await;
+    assert_eq!(open_to(&w), Some(ReplacedLogin::Local));
+    // No answer is no reason to stop it.
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 3];
+    until("three looks", &|| w.api.busy.lock().unwrap().is_empty()).await;
+    assert!(w.run.status.lock().unwrap().is_some());
+    assert_eq!(w.run.starts.load(Ordering::SeqCst), starts);
+
+    m.set_login_ask(&id, LoginAsk::Always).await.unwrap();
+    *w.api.answers.lock().unwrap() = vec![AdapterError::Refused("host_settings_refused"); 9];
+    set(Some(ReplacedLogin::None));
+    until("it to stop", &|| w.run.status.lock().unwrap().is_none()).await;
+    assert_eq!(m.not_configured(&id), Some("host_settings_refused"));
+}
+
+/// Lodestar's login takes the place of one you made and lost the password
+/// of: only when asked for, and stored before it's used.
+#[tokio::test(flavor = "multi_thread")]
+async fn lodestars_login_takes_the_place_of_yours_when_asked() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let id = prowlarr();
+    *w.api.login.lock().unwrap() = state(LoginUser::Yours, true);
+    let (m, _) = w.install().await;
+    let whose = || w.rows.noted(&login_key(&id)).unwrap();
+    assert_eq!((whose().as_deref(), stored(&w)), (Some("yours"), None));
+
+    // Refused by the companion: yours stays.
+    *w.api.answers.lock().unwrap() = vec![AdapterError::Refused("host_settings_refused")];
+    let pending = m.use_own_login(&id).await.unwrap();
+    assert!(pending.finished().await.is_err());
+    assert_eq!((whose().as_deref(), took(&w)), (Some("yours"), None));
+
+    let pending = m.use_own_login(&id).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!(whose().as_deref(), Some("lodestar"));
+    assert!(stored(&w).is_some());
+    assert_eq!(took(&w), stored(&w));
+    let user = w.api.login.lock().unwrap().as_ref().unwrap().0.user;
+    assert_eq!(user, LoginUser::Lodestar);
 }
 
 // ─── 2. Localhost binding ───────────────────────────────────────────────
@@ -1812,6 +2105,7 @@ async fn managed_companions_bind_to_loopback() {
     let (p, _) = config_files::prowlarr_config(
         Some("<Config><BindAddress>*</BindAddress><Port>9696</Port></Config>"),
         &key,
+        LoginAsk::Always,
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
     assert!(p.expose().contains("<BindAddress>127.0.0.1</BindAddress>"));

@@ -104,13 +104,26 @@ pub enum LoginWas {
     Local,
 }
 
-/// The web login of a companion Lodestar installed and keeps asking
-/// everyone for one (Prowlarr).
+/// Whom a companion's web login is asked of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginAsk {
+    /// Everyone, on this computer too.
+    Always,
+    /// Not of local addresses.
+    NotLocal,
+}
+
+/// The web login of a companion Lodestar installed and looks after
+/// (Prowlarr).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CompanionLogin {
+    /// Whom it's asked of, as you chose: `always` unless you changed it.
+    #[schema(inline)]
+    pub ask: LoginAsk,
     /// The setting Lodestar replaced so that everyone is asked, until
     /// you've shown the password or, for a login of your own, for 30 days;
-    /// null when it replaced none.
+    /// null when it replaced none, or when `ask` isn't `always`.
     #[schema(required = true, inline)]
     pub changed: Option<LoginWas>,
     /// The user name of the login Lodestar made; its password is the
@@ -294,6 +307,37 @@ impl fmt::Debug for CompanionEgressRequest {
             .field("password", &self.password.as_ref().map(|_| REDACTED))
             .finish()
     }
+}
+
+/// `PUT /companions/{id}/login`: whom to ask for its web login. `password`,
+/// the admin password entered again, is needed for `not_local`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionLoginRequest {
+    #[schema(inline)]
+    pub ask: LoginAsk,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+impl fmt::Debug for CompanionLoginRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompanionLoginRequest")
+            .field("ask", &self.ask)
+            .field("password", &self.password.as_ref().map(|_| REDACTED))
+            .finish()
+    }
+}
+
+/// The choice was saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionLoginChanged {
+    /// The companion does so now. False: it isn't running or didn't confirm
+    /// it, and it does from its next start.
+    pub applied: bool,
+    #[schema(inline)]
+    pub ask: LoginAsk,
+    pub id: String,
 }
 
 /// The route was saved. `restarting` says whether the companion's restart

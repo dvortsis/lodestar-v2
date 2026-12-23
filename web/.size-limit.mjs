@@ -430,7 +430,7 @@ const settingsUpdatesModules = [/features\/settings\/updates\/(icon|about)\.ts$/
 const settingsCompanionsModules = [/features\/settings\/companions\/icon\.ts$/];
 // Companions' dialogs and panels load on the first press that needs them; gated on their own below.
 const settingsCompanionsParts = [
-	/features\/settings\/companions\/(InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held|Login|Failure)\.svelte$/
+	/features\/settings\/companions\/(InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held|Login|LoginAsk|Failure)\.svelte$/
 ];
 // The route editor (X-cmp-egress-ui) is one of those parts with its own entry (runner, §2.26): its
 // refusal and restart sentences would crowd the other parts' budget.
@@ -438,6 +438,8 @@ const settingsCompanionsRoute = [/features\/settings\/companions\/Route\.svelte$
 // So are the row's web login and why a start failed (X-sec-S6-05): loaded after the first view, only
 // for a row that has one.
 const settingsCompanionsLogin = [/features\/settings\/companions\/(Login|Failure)\.svelte$/];
+// And whom that login is asked of (X-sec-S6-05-b), which opens from its row.
+const settingsCompanionsAsk = [/features\/settings\/companions\/LoginAsk\.svelte$/];
 // Outputs (OUT-2): the icon and purpose line load after the first view, like Companions'; its
 // 18+ dialog and Security's key flows (through `key-flows.ts`) load on the first press that needs them.
 const settingsOutputsModules = [/features\/settings\/outputs\/icon\.ts$/];
@@ -968,8 +970,13 @@ const settingsCompanionsPartsLazy = requireMeasuredJs(
 		(key) =>
 			settingsCompanionsParts.some((re) => re.test(key)) &&
 			!settingsCompanionsRoute.some((re) => re.test(key)) &&
-			!settingsCompanionsLogin.some((re) => re.test(key))
+			!settingsCompanionsLogin.some((re) => re.test(key)) &&
+			!settingsCompanionsAsk.some((re) => re.test(key))
 	)
+);
+const settingsCompanionsAskLazy = requireMeasuredJs(
+	'Settings companions login setting (on demand)',
+	companionsPartsOf((key) => settingsCompanionsAsk.some((re) => re.test(key)))
 );
 const settingsCompanionsLoginLazy = requireMeasuredJs(
 	'Settings companions login and failure (on demand)',
@@ -1770,6 +1777,8 @@ export default [
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB.
 	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3.2 KB'),
+	// Whom a companion's web login is asked of (X-sec-S6-05-b).
+	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '4 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),

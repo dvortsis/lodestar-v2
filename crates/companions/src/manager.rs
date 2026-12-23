@@ -56,6 +56,7 @@ use crate::layout::{Install, LayoutError};
 use crate::log_events::{
     INSTALL_FAILED, INSTALLED, RECOVERED, REMOVED, ROLLED_BACK, SANDBOX_DROPPED,
 };
+use crate::login_ask::{self, LoginAsk};
 use crate::sandbox_record::{self, SandboxRecord};
 use crate::state::{self, Op, OpKind, Record, StateError, Step};
 use crate::supervise::bind::Bindings;
@@ -393,8 +394,8 @@ pub trait ApiConfigure: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
-    /// Asks everyone for a login, and with `password` makes that the login
-    /// Lodestar looks after. Called only where [`login`](Self::login) has
+    /// Asks for a login as `ask` says, and with `password` makes that the
+    /// login Lodestar looks after. Called only where [`login`](Self::login) has
     /// one.
     fn set_login<'a>(
         &'a self,
@@ -402,6 +403,7 @@ pub trait ApiConfigure: Send + Sync {
         _target: &'a Target,
         _receipt: InstallReceipt,
         _credentials: &'a dyn Credentials,
+        _ask: LoginAsk,
         _password: Option<&'a Secret>,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
         Box::pin(async { Err(AdapterError::Refused("not_wired")) })
@@ -551,6 +553,8 @@ struct Inner {
     unset: Mutex<HashMap<CompanionId, &'static str>>,
     /// [`LIVE_DEADLINE`]; shorter only in tests.
     deadline: Mutex<Duration>,
+    /// [`LOGIN_EVERY`]; shorter only in tests.
+    login_every: Mutex<Duration>,
     /// Companions whose first install a crash undid after its hand-over
     /// (their marker, [`Inner::marker`]): released once the settings can
     /// be reached ([`Manager::release_pending`]).
@@ -738,9 +742,11 @@ fn remove_leftovers(dir: &Path) -> std::io::Result<()> {
 
 /// What a first install can leave before `begun`: the journal's temporary
 /// file and the sandbox record, which is written just before it (or an
-/// older build's uninstall left behind).
-const LEFTOVERS: [&str; 3] = [
+/// older build's uninstall left behind, as it does the login's choice).
+const LEFTOVERS: [&str; 5] = [
     state::STATE_TMP,
+    login_ask::LOGIN_FILE,
+    login_ask::LOGIN_TMP,
     sandbox_record::SANDBOX_FILE,
     sandbox_record::SANDBOX_TMP,
 ];
@@ -1220,20 +1226,17 @@ impl Inner {
         let prof = profile(id, &home, 0).ok_or(Refusal::NoProfile)?;
         let dir = config_dir(&self.p.data, id, prof.config.0)?;
         let name = prof.config.1;
+        let choice = self.login_choice(id);
         let written = match field {
             Field::WebUiPassword => {
                 config_files::write_qbittorrent(&dir, name, &Username::default(), secret)
             }
             // Said on its row; stored before the file says otherwise.
-            Field::ApiKey => config_files::write_prowlarr(&dir, name, secret, |was| {
-                let said = login_changed(was, unix_now());
-                self.p
-                    .rows
-                    .note(&login_changed_key(id), Some(&said))
-                    .map_err(|_| ConfigError::Io {
-                        op: "note",
-                        kind: std::io::ErrorKind::Other,
-                    })
+            Field::ApiKey => config_files::write_prowlarr(&dir, name, secret, choice.ask, |was| {
+                (self.note_replaced(id, choice, was)).map_err(|_| ConfigError::Io {
+                    op: "note",
+                    kind: std::io::ErrorKind::Other,
+                })
             }),
         };
         written.map_err(|e| {
@@ -1242,6 +1245,29 @@ impl Inner {
                 _ => "write",
             })
         })
+    }
+
+    /// Whom `id`'s web login is asked of, as chosen.
+    fn login_choice(&self, id: &CompanionId) -> login_ask::Choice {
+        self.folder(id)
+            .map_or_else(|_| Default::default(), |f| login_ask::load(f.root()))
+    }
+
+    /// Notes for its row that Lodestar replaces its login setting `was` so
+    /// that everyone is asked. Not when that was your own choice, on its way
+    /// back, or when you chose otherwise.
+    fn note_replaced(
+        &self,
+        id: &CompanionId,
+        choice: login_ask::Choice,
+        was: ReplacedLogin,
+    ) -> Result<(), RowError> {
+        let yours = choice.going_back && was == ReplacedLogin::Local;
+        if yours || choice.ask == LoginAsk::NotLocal {
+            return Ok(());
+        }
+        let said = login_changed(was, unix_now());
+        self.p.rows.note(&login_changed_key(id), Some(&said))
     }
 
     /// Regenerate's rotation (CMP-6): a new credential, never reading the
@@ -1450,6 +1476,8 @@ impl Inner {
                     &[
                         "home",
                         state::STATE_TMP,
+                        login_ask::LOGIN_FILE,
+                        login_ask::LOGIN_TMP,
                         sandbox_record::SANDBOX_FILE,
                         sandbox_record::SANDBOX_TMP,
                     ],
@@ -1602,6 +1630,7 @@ impl Manager {
             runs: Mutex::new(HashMap::new()),
             unset: Mutex::new(HashMap::new()),
             deadline: Mutex::new(LIVE_DEADLINE),
+            login_every: Mutex::new(LOGIN_EVERY),
             pending: Mutex::new(Vec::new()),
             #[cfg(any(test, feature = "testing"))]
             fault: Mutex::new(None),
@@ -1618,6 +1647,12 @@ impl Manager {
         tokio::task::spawn_blocking(move || f(&inner))
             .await
             .map_err(|_| failed("blocking")("panicked"))?
+    }
+
+    /// Shortens [`LOGIN_EVERY`], for a companion started after it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_login_every(&self, d: Duration) {
+        *self.0.login_every.lock().unwrap_or_else(|e| e.into_inner()) = d;
     }
 
     /// Shortens [`LIVE_DEADLINE`], so its expiry can be tested.
@@ -2080,18 +2115,20 @@ impl Manager {
         self.recheck(id, target).await
     }
 
-    /// A managed companion with a web login of its own asks everyone for
-    /// it, and there's one to sign in with: yours if you made one, or else
+    /// A managed companion with a web login of its own asks for it as you
+    /// chose, and there's one to sign in with: yours if you made one, or else
     /// one Lodestar makes, stores sealed and shows you when asked. That one
     /// gets its stored password each time, so what you're shown signs in
     /// whatever was restored or changed since. Its page is then asked
-    /// without a login, and must turn that away.
+    /// without a login, and must turn that away unless you chose otherwise.
+    /// Answers whether it now does as you chose: `false` only for one that
+    /// still asks more than it has to, which is left running.
     async fn settle_login(
         &self,
         id: &'static CompanionId,
         target: &Target,
         opened: &Opened,
-    ) -> Result<(), ManagerError> {
+    ) -> Result<bool, ManagerError> {
         let api = &self.0.p.api;
         let bad = |e: AdapterError| failed("configure")(configure::code(&e));
         let receipt = || InstallReceipt::new(target.clone());
@@ -2100,25 +2137,48 @@ impl Manager {
             .await
             .map_err(bad)?
         else {
-            return Ok(());
+            return Ok(true);
         };
         // Only what changed is sent: the companion checks all its settings
         // then, and refuses them for any it doesn't like.
-        let unchanged = match (state.user, state.mark) {
-            (LoginUser::Yours, _) => state.asked,
-            (LoginUser::Lodestar, Some(mark)) if state.asked => {
+        let has_password = match (state.user, state.mark) {
+            (LoginUser::Yours, _) => true,
+            (LoginUser::Lodestar, Some(mark)) => {
                 self.off(move |m| m.login_unchanged(id, mark)).await?
             }
             _ => false,
         };
-        if !unchanged {
-            let password = match state.user {
-                LoginUser::Yours => None,
-                _ => Some(self.off(move |m| m.login_password(id)).await?),
+        let choice = self.off(move |m| Ok(m.login_choice(id))).await?;
+        let ask = choice.ask;
+        let as_chosen = match state.open {
+            None => ask == LoginAsk::Always,
+            // Local addresses are this computer's own only while its page
+            // listens on nothing else.
+            Some(open) => open.chosen(ask) && state.loopback,
+        };
+        if !has_password || !as_chosen {
+            if let Some(open) = state.open.filter(|_| !as_chosen) {
+                self.off(move |m| {
+                    m.note_replaced(id, choice, open)
+                        .map_err(|_| failed("configure")("store"))
+                })
+                .await?;
+            }
+            let password = match has_password {
+                true => None,
+                false => Some(self.off(move |m| m.login_password(id)).await?),
             };
-            api.set_login(id, target, receipt(), opened, password.as_ref())
-                .await
-                .map_err(bad)?;
+            let set = api
+                .set_login(id, target, receipt(), opened, ask, password.as_ref())
+                .await;
+            match set {
+                Ok(()) => {}
+                // It still asks everyone, which is never a reason to stop it.
+                Err(e) if has_password && state.open.is_none() && refused_it(&e) => {
+                    return Ok(false);
+                }
+                Err(e) => return Err(bad(e)),
+            }
             if password.is_some() {
                 self.note_login(id, target, opened).await;
             }
@@ -2135,10 +2195,20 @@ impl Manager {
                 .map_err(|_| failed("configure")("store"))
         })
         .await?;
-        match api.asks_for_login(id, target).await.map_err(bad)? {
-            true => Ok(()),
-            false => Err(failed("configure")(configure::prowlarr::LOGIN_NOT_ASKED)),
+        let asked = api.asks_for_login(id, target).await.map_err(bad)?;
+        match ask {
+            LoginAsk::Always if !asked => {
+                return Err(failed("configure")(configure::prowlarr::LOGIN_NOT_ASKED));
+            }
+            LoginAsk::Always if choice.going_back => {
+                // Best effort: it only keeps the way back from being noted.
+                let _ = self
+                    .off(move |m| Ok(m.folder(id).map(|f| login_ask::clear(f.root()))))
+                    .await;
+            }
+            _ => {}
         }
+        Ok((ask == LoginAsk::Always) == asked)
     }
 
     /// Notes the password the companion was just given. If that
@@ -2167,10 +2237,12 @@ impl Manager {
     /// refuses it, the old one is stored again. If there's no answer, it may
     /// have taken it: it's sent once more, and otherwise stays stored,
     /// whatever the second answer is, and the next start sets it.
+    /// `instead`: it takes the place of a login of yours.
     async fn renew_login(
         &self,
         id: &'static CompanionId,
         target: &Target,
+        instead: bool,
     ) -> Result<(), ManagerError> {
         let api = &self.0.p.api;
         let bad = |e: AdapterError| failed("regenerate")(configure::code(&e));
@@ -2184,7 +2256,7 @@ impl Manager {
             .login(id, target, receipt(), &opened)
             .await
             .map_err(bad)?;
-        if state.is_none_or(|s| s.user == LoginUser::Yours) {
+        if state.is_none_or(|s| s.user == LoginUser::Yours && !instead) {
             // Yours is yours to change, in the companion.
             return Err(failed("regenerate")("login_yours"));
         }
@@ -2200,11 +2272,12 @@ impl Manager {
                 Ok((old, issued))
             })
             .await?;
+        let ask = self.off(move |m| Ok(m.login_choice(id).ask)).await?;
         let mut set = Ok(());
         let mut unanswered = false;
         for _ in 0..2 {
             set = api
-                .set_login(id, target, receipt(), &opened, Some(&issued.secret))
+                .set_login(id, target, receipt(), &opened, ask, Some(&issued.secret))
                 .await;
             if set.is_ok() || set.as_ref().is_err_and(refused_it) {
                 break;
@@ -2213,9 +2286,15 @@ impl Manager {
         }
         let Err(e) = set else {
             self.note_login(id, target, &opened).await;
-            return Ok(());
+            return self
+                .off(move |m| {
+                    (m.p.rows
+                        .note(&login_key(id), Some(configure::prowlarr::LOGIN_USER)))
+                    .map_err(|_| failed("regenerate")("store"))
+                })
+                .await;
         };
-        if let Some(value) = old.filter(|_| !unanswered) {
+        if !unanswered && let Some(value) = old {
             let row = SealedRow {
                 key: CredentialKey::new(id.clone(), Field::WebUiPassword).row_key(),
                 value,
@@ -2407,8 +2486,9 @@ enum LiveOp {
     Restart,
     /// Stop, rotate its credential, start and configure again.
     Regenerate,
-    /// Give its web login a new password, running as it is.
-    RenewLogin,
+    /// Give its web login a new password, running as it is. `instead`: in
+    /// place of a login of yours.
+    RenewLogin { instead: bool },
 }
 
 impl LiveOp {
@@ -2416,7 +2496,7 @@ impl LiveOp {
         match self {
             LiveOp::Start => "start",
             LiveOp::Restart => "restart",
-            LiveOp::Regenerate | LiveOp::RenewLogin => "regenerate",
+            LiveOp::Regenerate | LiveOp::RenewLogin { .. } => "regenerate",
         }
     }
 }
@@ -2430,6 +2510,13 @@ pub const LIVE_DEADLINE: Duration = Duration::from_secs(5 * 60);
 /// How often a follower that has to configure its companion looks for the
 /// slot while an operation holds it.
 const SLOT_POLL: Duration = Duration::from_millis(250);
+
+/// How often a running companion's web login is looked at again, and set
+/// back if it was changed there.
+const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// How long setting or looking at a running companion's web login may take.
+const LOGIN_LIMIT: Duration = Duration::from_secs(60);
 
 /// How long an operation waits for a follower's try to end: a request
 /// that gets no answer takes up to 10 s.
@@ -2543,7 +2630,100 @@ impl Manager {
     /// Replaces the password of the web login Lodestar looks after, without
     /// restarting the companion; the credential Lodestar uses stays.
     pub async fn regenerate_login(&self, id: &CompanionId) -> Result<Pending, ManagerError> {
-        self.begin(id, LiveOp::RenewLogin).await
+        self.begin(id, LiveOp::RenewLogin { instead: false }).await
+    }
+
+    /// Lodestar's own web login in place of one you made in the companion,
+    /// for one whose password you've lost.
+    pub async fn use_own_login(&self, id: &CompanionId) -> Result<Pending, ManagerError> {
+        self.begin(id, LiveOp::RenewLogin { instead: true }).await
+    }
+
+    /// Whom its web login is asked of. Blocking (a small file read).
+    pub fn login_ask(&self, id: &CompanionId) -> LoginAsk {
+        self.0.login_choice(id).ask
+    }
+
+    /// Asks for its web login as `ask` says: saved first, then set in a
+    /// running companion at once, without a restart. `false`: saved, but
+    /// it isn't seen to do so yet, and it does from its next start. One
+    /// that's to ask everyone again and won't is stopped, or tried again as
+    /// at a start. Whoever calls this for [`LoginAsk::NotLocal`] has
+    /// checked your password. Runs to completion in a task of its own.
+    pub async fn set_login_ask(
+        &self,
+        id: &CompanionId,
+        ask: LoginAsk,
+    ) -> Result<bool, ManagerError> {
+        let me = Manager(self.0.clone());
+        let entry = self.0.entry(id)?;
+        if self.0.p.host.in_container || !has_login(&entry.id) {
+            return Err(Refusal::NotInstalled.into());
+        }
+        tokio::spawn(async move { me.set_login_ask_now(entry, ask).await })
+            .await
+            .map_err(|_| failed("login")("panicked"))?
+    }
+
+    async fn set_login_ask_now(
+        &self,
+        entry: &'static Entry,
+        ask: LoginAsk,
+    ) -> Result<bool, ManagerError> {
+        let m = &self.0;
+        let id = &entry.id;
+        let _slot = m.claim_soon(id).await?;
+        let version = match self.off(move |m| m.record(id)).await? {
+            Some(Record { op: Some(_), .. }) => return Err(Refusal::Busy.into()),
+            Some(Record {
+                installed: Some(v), ..
+            }) => v,
+            _ => return Err(Refusal::NotInstalled.into()),
+        };
+        self.off(move |m| {
+            let folder = m.folder(id)?;
+            // Asked of everyone already, with nothing on its way back.
+            if ask == LoginAsk::Always && login_ask::load(folder.root()) == Default::default() {
+                return Ok(());
+            }
+            login_ask::save(folder.root(), ask)?;
+            Ok(())
+        })
+        .await?;
+        let runs = |s: watch::Receiver<Status>| {
+            matches!(s.borrow().state, State::Running | State::Unhealthy { .. })
+        };
+        if !m.p.run.status(id).is_some_and(runs) {
+            return Ok(false);
+        }
+        let target = Inner::target(entry)?;
+        let secret = self.off(move |m| m.secret(id)).await?;
+        let opened = Opened {
+            field: field_name(id),
+            secret,
+        };
+        let settled = self.settle_login(id, &target, &opened);
+        let settled = tokio::time::timeout(LOGIN_LIMIT.min(m.deadline()), settled)
+            .await
+            .unwrap_or_else(|_| Err(failed("configure")("timed_out")));
+        match settled {
+            Ok(now) => Ok(now),
+            Err(e) => {
+                lodestar_log::log_event!(
+                    INSTALL_FAILED,
+                    companion = m.label(id),
+                    version = "",
+                    step = "login",
+                    reason = e.code()
+                );
+                // Never left open to local addresses against your choice.
+                if ask == LoginAsk::Always {
+                    m.set_unset(id, Some(&e));
+                    self.started(entry, &version, &Err(e)).await;
+                }
+                Ok(false)
+            }
+        }
     }
 
     /// Claims the slot and checks the journal, then runs `op` in a task
@@ -2589,10 +2769,10 @@ impl Manager {
     ) -> Result<(), ManagerError> {
         let m = &self.0;
         let id = &entry.id;
-        if op == LiveOp::RenewLogin {
+        if let LiveOp::RenewLogin { instead } = op {
             let done = async {
                 let target = Inner::target(entry)?;
-                self.renew_login(id, &target).await
+                self.renew_login(id, &target, instead).await
             };
             let result = tokio::time::timeout(self.0.deadline(), done)
                 .await
@@ -2782,6 +2962,7 @@ impl Manager {
         };
         let weak = Arc::downgrade(&self.0);
         let check = m.p.run.clone();
+        let login_every = *m.login_every.lock().unwrap_or_else(|e| e.into_inner());
         let version = version.clone();
         tokio::spawn(async move {
             let mut last = now;
@@ -2837,19 +3018,7 @@ impl Manager {
                                     // Q8: never left running unconfigured,
                                     // where its bind or proxy may have
                                     // drifted.
-                                    me.0.publish_run(id, run, &version, Health::Unhealthy);
-                                    lodestar_log::log_event!(
-                                        INSTALL_FAILED,
-                                        companion = me.0.label(id),
-                                        version = "",
-                                        step = "configure",
-                                        reason = e.code()
-                                    );
-                                    // Only this run: one an operation
-                                    // began meanwhile is left alone.
-                                    if me.0.end_run(id, run) {
-                                        me.0.p.run.stop(id).await;
-                                    }
+                                    me.stop_unset(id, run, &version, &e).await;
                                     drop(slot);
                                     return;
                                 }
@@ -2871,11 +3040,96 @@ impl Manager {
                     }
                     last = h;
                 }
-                if status.changed().await.is_err() {
-                    return;
+                loop {
+                    let settled = login && configured && last == Health::Healthy;
+                    tokio::select! {
+                        changed = status.changed() => match changed {
+                            Ok(()) => break,
+                            Err(_) => return,
+                        },
+                        () = tokio::time::sleep(login_every), if settled => {}
+                    }
+                    if login_again(&weak, id, run, &target, &version, &status).await {
+                        return;
+                    }
                 }
             }
         });
+    }
+
+    /// Stops run `run` of `id`, whose settings failed as `e`. Only that
+    /// run: one an operation began meanwhile is left alone. The caller
+    /// holds the slot, if it was had.
+    async fn stop_unset(
+        &self,
+        id: &'static CompanionId,
+        run: u64,
+        version: &Version,
+        e: &ManagerError,
+    ) {
+        self.0.publish_run(id, run, version, Health::Unhealthy);
+        lodestar_log::log_event!(
+            INSTALL_FAILED,
+            companion = self.0.label(id),
+            version = "",
+            step = "configure",
+            reason = e.code()
+        );
+        if self.0.end_run(id, run) {
+            self.0.p.run.stop(id).await;
+        }
+    }
+}
+
+/// Looks at a running companion's web login again and sets back what was
+/// changed there. One that won't take it back is stopped, as at a start.
+/// One that doesn't answer, or that an operation holds, is looked at the
+/// next time. Whether its run is over.
+async fn login_again(
+    weak: &std::sync::Weak<Inner>,
+    id: &'static CompanionId,
+    run: u64,
+    target: &Target,
+    version: &Version,
+    status: &watch::Receiver<Status>,
+) -> bool {
+    let Some(m) = weak.upgrade() else {
+        return true;
+    };
+    let Ok(slot) = m.claim_for(id, Holder::Follower) else {
+        return false;
+    };
+    if !m.is_run(id, run) {
+        return true;
+    }
+    let process = || {
+        let s = *status.borrow();
+        (s.state == State::Running).then_some(s.run)
+    };
+    let before = process();
+    if before.is_none() {
+        return false;
+    }
+    let me = Manager(m);
+    let settled = async {
+        let secret = me.off(move |m| m.secret(id)).await?;
+        let opened = Opened {
+            field: field_name(id),
+            secret,
+        };
+        me.settle_login(id, target, &opened).await
+    };
+    let settled = tokio::time::timeout(LOGIN_LIMIT, settled)
+        .await
+        .unwrap_or_else(|_| Err(failed("configure")("timed_out")));
+    match settled {
+        Err(e) if !passing(&e) && process() == before => {
+            me.0.set_unset(id, Some(&e));
+            me.stop_unset(id, run, version, &e).await;
+            drop(slot);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -3117,11 +3371,12 @@ impl ApiConfigure for Api {
         target: &'a Target,
         receipt: InstallReceipt,
         credentials: &'a dyn Credentials,
+        ask: LoginAsk,
         password: Option<&'a Secret>,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let input = crate::adapter::ConfigureInput::new(credentials).installed(receipt);
-            configure::prowlarr::set_login(&*self.http, target, &input, password).await
+            configure::prowlarr::set_login(&*self.http, target, &input, ask, password).await
         })
     }
 

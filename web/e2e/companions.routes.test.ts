@@ -171,4 +171,46 @@ test.describe('Settings → Companions', () => {
 			await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(SHA);
 		});
 	}
+
+	test("whom Prowlarr's login is asked of: said plainly, and fewer only with a password", async ({
+		page,
+		mock,
+		go
+	}) => {
+		const on = mock.on.bind(mock) as (id: string, f: unknown) => unknown;
+		const prowlarr = (ask: 'always' | 'not_local'): Companion => ({
+			...rows[1]!,
+			health: 'healthy',
+			installed: '1.28.2',
+			login: { ask, changed: null, user: 'lodestar' },
+			refusal: null,
+			runs: 'lodestar'
+		});
+		let now = prowlarr('always');
+		let saved: unknown;
+		on('listCompanions', () => ({ status: 200, body: { companions: [rows[0], now] } }));
+		on('getCompanion', () => ({ status: 200, body: now }));
+		on('setCompanionLogin', (request: { postDataJSON(): unknown }) => {
+			saved = request.postDataJSON();
+			now = prowlarr('not_local');
+			return { status: 200, body: { applied: true, ask: 'not_local', id: 'prowlarr' } };
+		});
+		await go('/settings/companions');
+		const row = page.locator('[data-companion="prowlarr"]');
+		await row.getByRole('button', { name: 'Login setting' }).click();
+		await expect(row.getByRole('radio', { name: 'Always (recommended)' })).toBeChecked();
+		await row.getByRole('radio', { name: 'Not for local addresses' }).check();
+		await expect(row.getByText('keep Always')).toBeVisible();
+		await expectNoA11yViolations(page);
+		if (process.env.SHOT) await row.screenshot({ path: `${process.env.SHOT}/ask-1.png` });
+		await row.getByRole('button', { name: 'Save' }).click();
+		await expect(page.getByTestId('password-dialog-input')).toBeVisible();
+		expect(saved).toBeUndefined();
+		if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/ask-2.png` });
+		await page.getByTestId('password-dialog-input').fill('a password');
+		await page.getByTestId('password-dialog-confirm').click();
+		await expect(row.getByText("Saved. It's in effect now.")).toBeVisible();
+		expect(saved).toEqual({ ask: 'not_local', password: 'a password' });
+		if (process.env.SHOT) await row.screenshot({ path: `${process.env.SHOT}/ask-3.png` });
+	});
 });
