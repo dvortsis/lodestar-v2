@@ -1744,7 +1744,7 @@ packaging/          docker/, unraid/, windows/ (wix), systemd/  (icons generated
 brand/source/       Lodestar_Final_Assets originals + SHA256SUMS.txt; processed by web/scripts/assets.ts
 bench/              synthetic dataset generator (10M torrents), criterion benches, size reports
 docs/               architecture.md (this plan), query-language.md, operations.md, relevance.md
-.github/workflows/  ci (fmt, clippy, test on linux/windows/macos), bench gates, release (multi-arch docker, MSI, tarballs)
+.github/workflows/  ci (fmt, clippy, test on linux/windows), macos-nightly (macOS tests), bench gates, release (multi-arch docker, MSI, tarballs)
 ```
 
 ## 14. Milestones

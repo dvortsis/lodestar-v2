@@ -6,10 +6,10 @@
 
 ## 0. Status and plan
 
-### 0.0 Current state (2026-12-22, runner records r64)
+### 0.0 Current state (2026-12-23, runner records r65)
 This block is dated. Where the r4 text below disagrees with it, this block and the owner decisions it cites win. The live view is still the roadmap dashboard.
-- **Releases:** v0.5.1 (2026-11-07) is the only public release. v0.5.2 is not released, and `release/v0.5.2` is frozen (`docs/owner-decisions.md` §2.93). One security release for v0.5.1 users is cut from `main` (R-sec-cut, §2.107): every blocking fix it waited for has merged, so it takes the next free slot (§2.123). Until it ships, a notice in the README and the guide says to keep the web page on the home network. The next feature release is 1.0. Rung 2 of the ladder ("Ship v0.5.2") and §0.4's v0.5.2 text are history.
-- **Who builds:** the runner session runs all six build slots and is the only one that merges (§2.120, §2.121). It also keeps the crawler run path, testerbox, main's health checks and custody of held security detail.
+- **Releases:** v0.5.1 (2026-11-07) is the only public release. v0.5.2 is not released, and `release/v0.5.2` is frozen (`docs/owner-decisions.md` §2.93). One security release for v0.5.1 users is cut from `main` (R-sec-cut, §2.107): it is version 0.6.0, its release candidate `v0.6.0-rc.1` is built, and the 24 h test runs on testerbox (§2.125). The next security release, 0.6.1, is being built. Until 0.6.0 ships, a notice in the README and the guide says to keep the web page on the home network. The next feature release is 1.0. Rung 2 of the ladder ("Ship v0.5.2") and §0.4's v0.5.2 text are history.
+- **Who builds:** the runner session runs all eight build slots (§2.127) and is the only one that merges (§2.120, §2.121). It also keeps the crawler run path, testerbox, main's health checks and custody of held security detail.
 - **Crawler:** performance first, politeness second (§2.85). The lines below that say politeness guardrails are never relaxed are superseded; 1.0 takes a bounded-load politeness check and the full audit moves to 1.1 (§2.85 D4). The safety rules are unchanged: private infohashes never reach `get_peers`, the VPN leak protection and the content filters stay, no fake node identities, and one crawler per public IP (§2.85, §2.86). Round 1 (§2.86) ended on 2026-12-15 without a verdict (§2.112). The faster settings are now qualified for 24 h on testerbox before the cut (G-cr-qual), and the cut waits for them as the new defaults (CR-COMB, §2.123). The release candidate is still re-measured (G-v1-crawler) and must pass; which host runs it is open until G-cr-qual's result.
 - **Supply chain:** RustSec advisories are checked inside `ci-ok` and nightly; none has been open since #1395 (2026-12-11T01:28Z). The image publish runs in the `release` environment, so INFRA-01 is done.
 - **Sources:** in 1.0 a user can turn on Prowlarr or Jackett (once X-consent-gate-lift-account merges) and the Sonarr and Radarr webhooks. The torrent cache and the other built plug-ins wait for 1.1 (§2.123, X-plugins-connect).
@@ -32,7 +32,7 @@ Status as of `main` at `6d182769` (2026-12-22T03:27Z). This is a snapshot and go
 | **v0.7 / M7** | Everything kept for 1.0 is merged | The tails moved to 1.1 (§2.93) |
 | **v0.8** | The five parser slices are merged and ship switched off | The rest is in 1.1 (§2.93) |
 | **M8 hardening** | 21 of 32 | M8-CI, M8-DR, M8-PERF-2, M8-CHAOS-2 to -4 with X-funnel-crash-reconcile, M8-DOC-3a, -3b and -4 |
-| **Held security fixes** | Every blocking one R-sec-cut lists is merged | Eight slices for important ones: X-filter12-fix-c, X-filter16-fix, X-filter06-07-09-fix, X-filter04-08-fix, X-store02-pipe02-fix, X-cluster06-fix, X-sec-PURGE-H4 and X-sec-S6-01-09 |
+| **Held security fixes** | Every blocking one R-sec-cut lists is merged | Eight slices for important ones: X-filter12-fix-c, X-filter16-fix, X-filter06-07-09-fix, X-filter04-08-fix, X-store02-pipe02-fix, X-cluster06-fix, X-sec-PURGE-H4 and the S6 slices (S6-01, S6-07 and S6-26 have merged), and the early check's SD-* slices (`docs/gates/v1/security/early-check.md`) |
 | **1.0 release candidate and gates** | Not cut; none of its gates has run | §0.9 |
 
 **Code facts:** the store is at **V26** and search at `SCHEMA_VERSION` **9** (`crates/search/src/schema.rs`), so a v0.5.1 user's index is rebuilt once. The workspace has 27 crates and 58 fuzz targets. The workspace version in `Cargo.toml` on `main` is still `0.5.0`: each release branch sets its own version, and `release.yml` checks the tag against it.
@@ -512,11 +512,11 @@ flowchart LR
 | Owner answers arrive late | Owner actions (host, keys, tags) gate whole tracks | §2.28 delegates decisions to the runner's recommendation; ask once for actions, and fill the slots with the ladder's other rungs meanwhile |
 
 ### 0.9 Next actions
-As of 2026-12-22 (runner records r63 and r64). No two with overlapping `owns`; fill work waits behind these.
-1. **A check that tells the truth, and a green `main`:** X-ci-ok-allowlist, X-flake-snapshot-clock, X-flake-pacer-clock. Each cut takes a commit whose CI is fully green.
-2. **The security release** (R-sec-cut), in the next free slot. It starts with a private check of which findings reach v0.5.1. The owner's steps are gathered into one sitting.
-3. **The held important fixes,** one slot until they're done: the four filter fixes one at a time, then X-store02-pipe02-fix, X-sec-PURGE-H4, X-cluster06-fix and X-sec-S6-01-09.
-4. **The 1.0 cut's other dependencies:** M8-DR first, because it can add new ones; M8-CI and X-aud-soak-screen-main early, because each needs time to run; then M8-CHAOS-2 to -4, M8-PERF-2, M8-DOC-3a and -3b, and X-consent-gate-lift-account.
+As of 2026-12-23 (runner records r65). No two with overlapping `owns`; fill work waits behind these.
+1. **Release 0.6.0:** its 24 h test ends on 2026-12-23, then the owner publishes it.
+2. **Release 0.6.1,** the next job: more security fixes, cut as soon as they have merged. A cut takes a commit whose own CI ran every heavy job, green.
+3. **The held important fixes,** one slot until they're done: the four filter fixes one at a time, then X-store02-pipe02-fix, X-sec-PURGE-H4, X-cluster06-fix and X-sec-S6-05. The SD-* slices run beside them.
+4. **The 1.0 cut's other dependencies:** the visual audit's three blocking findings (X-va-results-list) and the other X-va slices, then M8-DR, which checks what changed since that audit; M8-CI and X-aud-soak-screen-main early, because each needs time to run; then M8-CHAOS-2 to -4, M8-PERF-2, M8-DOC-3a and -3b, and X-consent-gate-lift-account.
 5. **testerbox, one run at a time:** G-import-50M's second full run, then the import recovery run and G-cr-qual (one VPN login each, or one for both), then one full 10M bench as a rehearsal. CR-COMB follows G-cr-qual.
 6. **Seven green real-backend E2E nights in a row** (`ext:e2e-green-nights`).
 7. **R-v1-cut,** then the 1.0 gates on the release candidate, then the owner's tag.
@@ -529,6 +529,8 @@ As of 2026-12-22 (runner records r63 and r64). No two with overlapping `owns`; f
 - **2026-11-20:** r5 (`docs/decisions/2026-11-20-path-to-100.md`, owner): §0.5 gains "Path to 100" (the CR-0 ledger, the build order and the testing each change needs); §0.1, §0.2 rung 4, §0.5 step 5, §0.7 (the flowchart and a calendar at CR-SPEC's two blocks per treatment) and §0.9 item 7a follow. The same day, r5.1 (`docs/decisions/2026-11-20-path-to-100-cr-spec.md`, owner) amends CR-SPEC's design: the lookup-cost pair as one treatment, stacked controls, and the next stage ready before each decision. §0.2, §0.5 and §0.7 (about 16.5–28.5 host-days) carry it.
 - **2026-11-27:** r6 (`docs/decisions/2026-11-27-runner-records-r19.md`; owner-decisions §2.85 and §2.86): the header, §0.2 rung 4, §0.5 and Track C's C5 and C8 rows gain the r6 notes; round 1 replaces the r5.1 stages and Checkpoint 1 on the crawler path. The rest of §0 follows in the runner's r6 follow-up.
 - **2026-12-22:** §0.0, §0.1 and §0.9 are rewritten from `main` and the dashboard (`docs/decisions/2026-12-22-runner-records-r64.md`). The text they replace is in git history. The ladder (§0.2) and the owner queue (§0.3) keep their older text: §0.0 and §0.9 win where they disagree.
+
+- **2026-12-23:** §0.0 and §0.9 are brought up to date (`docs/decisions/2026-12-23-runner-records-r65.md`).
 
 ---
 
@@ -591,7 +593,7 @@ A non-Claude agent picking up the work maps this to "use your strongest model fo
 | `crates/api/src/lib.rs`, `crates/lodestar/src/services.rs` | Each slice adds one line; merged in sequence |
 | `openapi.json` / `schema.d.ts` | Regenerated after bringing in `main`, never merged by hand |
 | `web/package.json` and the lockfile | A new dependency needs main-session approval |
-| `.github/workflows/*` | `ci.yml` (Rust, with `ci-ok`), `web.yml`, `e2e.yml`, `release.yml`, `freshness.yml`; scheduled jobs live inside `ci.yml` and `e2e.yml` (there is no `nightly.yml`). One owner at a time |
+| `.github/workflows/*` | `ci.yml` (Rust, with `ci-ok`), `web.yml`, `e2e.yml`, `release.yml`, `freshness.yml`; scheduled jobs live inside `ci.yml` and `e2e.yml`, and in `macos-nightly.yml` and `fuzz-nightly.yml`. One owner at a time |
 | Messages | One message file per feature (`features/*/messages/{en,zh}.json`), merged by a script |
 
 ---

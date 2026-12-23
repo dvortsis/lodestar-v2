@@ -1126,6 +1126,26 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **Unchanged:** every other release line and tag, creating or editing releases, the release workflow, environments and rulesets stay the owner's, and so does the approval in GitHub's `release` environment, which every step that publishes an image, a package or an update waits for.
     - **It ends with 0.6.0.** The runner removes the exception from the hook once 0.6.0 is out. 1.0's tags need a new decision.
 
+125. **Release 0.6.0's 24-hour test runs on testerbox** (owner, 2026-12-22, about 04:30Z, in the runner session, asked "Can testerbox run one more 24-hour crawl, for this release?": "Allow it").
+    - It is a third DHT run on testerbox, through the VPN, beside the import recovery run and G-cr-qual (§2.123). It takes lodestar-host's place for this release only.
+    - **Unchanged:** the owner logs in to the VPN, the leak test runs before any crawl, and logs, databases and addresses stay on the machine.
+
+126. **The Legal Notice step shows a summary** (owner, 2026-12-22, in the runner session; two decisions; refines §2.38 and §2.40).
+    - **The summary** (04:49Z), asked "Should the Legal Notice step show a summary, with the full text one click away?": "Show a summary". This answers the visual audit's VA-037. It is for 1.0, not 0.6.0.
+      - **What the owner was told:** people still have to accept, the checkbox is always in view, and the full wording doesn't change.
+    - **The wording** (23:29Z), shown the summary word for word, with what it leaves out and that it is in English only: "Approve the wording". Any later change to those words goes back to the owner. The slice is X-va-legal-summary, which records the text.
+
+127. **Eight build sessions at once** (owner, 2026-12-22T23:03Z, in the runner session). The owner asked "Are there no slices that you could build in parallel if you had more sessions to control?". The runner recommended going from six to eight, with the extra two on work that hardly needs GitHub's machines. The owner: "Raise to eight".
+    - `limits.phase_total` in `runner/slices.yaml` goes from 6 to 8, replacing §2.91's number. The rest of §2.91 stands: filling every slot isn't required, and the runner steps back when CI queues.
+
+128. **An early security check of the 1.0 code** (owner, 2026-12-22, in the runner session, asked "Start the early security check of the 1.0 code now?": "Start security check").
+    - Eight read-only reviewers, one for each surface in `docs/security/v1/`, read what changed since that surface's last review, at `main` 4834f2b7. A second reviewer tried to disprove each serious finding.
+    - It doesn't replace G-v1-security, the review of the release candidate. Its findings are in [`docs/gates/v1/security/early-check.md`](gates/v1/security/early-check.md), by id, severity and surface.
+
+129. **The runner takes care of the open questions it can** (owner, 2026-12-22T14:52Z, in the runner session: "You take care of everything").
+    - **The runner's reading:** it decides performance, cost, order and wording questions itself, and tells the owner. Its first call: no paid GitHub plan for now, because the free CI fixes (X-ci-trim) come first.
+    - **Not covered:** loosening a security or content-safety rule, accepting a security finding as a risk, the Legal Notice's wording (§2.126), and the approvals in GitHub's `release` environment. Those stay the owner's.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.
