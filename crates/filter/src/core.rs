@@ -998,8 +998,6 @@ pub(crate) const ADULT_READING_RULES: [CoreRule; 4] = [
 #[derive(Debug, Default)]
 pub(crate) struct AdultLookup {
     joined_work: std::cell::Cell<Option<u64>>,
-    /// The joined reading's work without the lookup's.
-    joined_read: std::cell::Cell<u64>,
     /// Ask wherever the lookup can change a hit, and charge what judging
     /// costs at most with any of the waiting entries applied
     /// (the engine's worst case).
@@ -1085,8 +1083,8 @@ fn pairing_work(texts: &[(Field, Signals)], most: bool) -> u64 {
 
 /// Sorting a text's sexual terms where [`indexed`] and searching them for
 /// a pair with each age and role, twice (two rules each): steps of
-/// [`pairing_work`]. `most`: at most what it takes for any of the signals,
-/// which can be more than for all of them, as fewer may be scanned.
+/// [`pairing_work`]. `most`: the most it takes with any of the signals
+/// left out.
 fn search_work(s: &Signals, most: bool) -> u64 {
     let log2 = |n: usize| u64::from(usize::BITS - n.leading_zeros());
     let firsts = (s.ages.len() + s.roles.len()) as u64;
@@ -1400,9 +1398,8 @@ impl Core {
         }
         let mut s = s;
         if self.asks(item, &mut s, lookup) {
-            // Only the reading that asks first is charged. Which one that
-            // is depends on the entries, so for any of them each reading
-            // is charged as if it asked.
+            // The reading that asks first is charged; for any of the
+            // waiting entries, each reading is.
             let most = lookup.most.get();
             if lookup.answer.get().is_none() || most {
                 // The joined reading's work where it was judged; where it
@@ -1411,7 +1408,6 @@ impl Core {
                 let before = lookup
                     .joined_work
                     .get()
-                    .map(|w| if most { lookup.joined_read.get() } else { w })
                     .unwrap_or_else(|| read.saturating_add(pairing_work(&s.texts, most)));
                 if before.saturating_add(adult_lookup_work(item, &s, most)) > budget() {
                     return Some(vec![self.too_large_hit()]);
@@ -1719,7 +1715,7 @@ impl Core {
             s.work = read
                 .work
                 .saturating_add(pairing_work(&s.texts, most).saturating_mul(readings));
-            lookup.joined_read.set(s.work);
+            let alone = s.work;
             let ask = self.asks(item, &mut s, lookup);
             if ask {
                 s.work = s.work.saturating_add(adult_lookup_work(item, &s, most));
@@ -1727,7 +1723,9 @@ impl Core {
             if s.work > budget() {
                 return over(read.marks);
             }
-            lookup.joined(&s);
+            // Without the lookup's own: the earlier reading charges it where
+            // this one didn't ask, or where each does.
+            lookup.joined_work.set(Some(alone));
             s.adult_reading = ask && lookup.answer(item);
             s
         };
@@ -2656,6 +2654,31 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The joined reading's work is recorded without the classifier
+    /// lookup's, which the earlier reading adds itself where each reading
+    /// is charged for it, so it's charged once in each.
+    #[test]
+    fn the_lookup_is_charged_once_a_reading() {
+        let c = core();
+        let name = format!("rolea {}lexa", "plain ".repeat(WINDOW as usize));
+        let item = Item {
+            hashes: &[],
+            name: &name,
+            files: &[],
+            content_type: ContentType::Video,
+        };
+        for most in [false, true] {
+            let lookup = AdultLookup::default();
+            if most {
+                lookup.charge_most();
+            }
+            let s = c.pattern_signals_in(&item, &Neutral::default(), None, &lookup);
+            let asked = adult_lookup_work(&item, &s, most);
+            assert!(asked > 0 && lookup.answer.get().is_some());
+            assert_eq!(lookup.joined_work.get(), Some(s.work - asked), "{most}");
         }
     }
 

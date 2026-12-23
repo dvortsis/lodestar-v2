@@ -977,9 +977,8 @@ impl SpamSigs {
             .map(|l| Original::from_flags(l.flags()))
     }
 
-    /// The originals `files` are a clone of: by their signature (`own`,
-    /// [`usable`]), and by the one their padding flags alone give
-    /// ([`crate::payload_sig_by_flags`]), where that differs.
+    /// The originals `files` are a clone of. `own`: their signature, where
+    /// it's [`usable`].
     pub fn clone_of(&self, own: Option<u64>, files: &[FileInfo]) -> [Option<Original>; 2] {
         if self.is_empty() {
             return [None; 2];

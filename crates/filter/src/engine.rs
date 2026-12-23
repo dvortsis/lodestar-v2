@@ -1429,10 +1429,8 @@ impl Engine {
     /// where nothing waits, or nothing holds it.
     ///
     /// Each waiting entry's word is evidence and not context, and judging
-    /// is charged at its most, so this covers every way several of them
-    /// can turn out. Too large to judge comes first: its hold never ends.
-    /// An exception to a core rule that waits counts too: what it would
-    /// release can hide a firmer hold, and decides what judging costs.
+    /// is charged at its most. An exception to a core rule that waits
+    /// counts as waiting too.
     fn worst_core(&self, item: &Item, doc: &Doc, clock: &Clock) -> Option<Decision> {
         if doc.whole_list() {
             return None;
@@ -2624,6 +2622,33 @@ mod tests {
         e.judge_classified(&item, Some(&facts), 1_000_000).0
     }
 
+    /// On part of its files, a torrent an Override entry applies to passes
+    /// whatever a Neutralize entry waits for, and an entry in shadow mode
+    /// that waits leaves the verdict as it is without it.
+    #[test]
+    fn an_override_or_a_shadowed_entry_settles_a_partial_list() {
+        let held = |name: &str, entries: Vec<Override>| {
+            let mut e = stand_in_engine(&[]);
+            e.overrides.extend(entries);
+            on_part_of(&e, name, 1).decision.map(|d| d.rule)
+        };
+        let waits = |word| csx5(2, word, Strength::Neutralize, Some("ext:nfo"));
+        let cs4a = Some(RuleRef::Core(CoreRule::Cs4a));
+        assert_eq!(held("lexa rolea plain", vec![waits("plain")]), cs4a);
+        let over = csx5(1, "lexa", Strength::Override, None);
+        assert_eq!(held("lexa rolea plain", vec![over, waits("plain")]), None);
+
+        let name = "lexa rolea documentary";
+        assert_eq!(held(name, vec![]), None);
+        assert_eq!(held(name, vec![waits("documentary")]), cs4a);
+        let mut shadowed = waits("documentary");
+        shadowed.shadow_until = Some(2_000_000);
+        assert_eq!(held(name, vec![shadowed.clone()]), None);
+        // Until its shadow time ends.
+        shadowed.shadow_until = Some(1_000_000);
+        assert_eq!(held(name, vec![shadowed]), cs4a);
+    }
+
     /// The fewest files `held` holds with.
     fn edge(held: &dyn Fn(usize) -> bool) -> usize {
         let (mut under, mut over) = (1, 60_000);
@@ -2639,9 +2664,9 @@ mod tests {
         over
     }
 
-    /// Held as too large to judge with entries that wait, wherever it is
-    /// with any of them applied and the others absent. By the rule, not
-    /// only the action: this hold never ends, and a pattern rule's does.
+    /// With entries that wait, a torrent is held as too large to judge
+    /// (CS-0a) wherever it is with any of them applied and the others
+    /// absent.
     #[test]
     fn what_waits_keeps_the_hold_at_the_budget() {
         let too_large = |v: Verdict| {
@@ -2811,15 +2836,20 @@ mod tests {
         }
     }
 
-    /// The store keeps the firmer of two quarantines by the same order:
-    /// for the core's rules and one of yours, on a torrent made adult.
+    /// The store keeps the firmer of two quarantines by the same order,
+    /// for the core's rules, one of yours, a list and a pack, on a torrent
+    /// made adult. A core rule and any other never rank alike.
     #[test]
     fn the_store_ranks_holds_alike() {
         use lodestar_store::{held_rule, hold_rank};
         let held: Vec<_> = CoreRule::ALL
             .map(RuleRef::Core)
             .into_iter()
-            .chain([RuleRef::User(1)])
+            .chain([
+                RuleRef::User(1),
+                RuleRef::List(1),
+                RuleRef::Pack(PackRule::ALL[0]),
+            ])
             .map(|rule| Decision {
                 rule,
                 action: Action::Quarantine,
@@ -2837,6 +2867,8 @@ mod tests {
                 } else {
                     // Alike there, only the name differs.
                     assert_eq!(lasts(Some(a)), lasts(Some(b)), "{a:?} {b:?}");
+                    let core = |d: &Decision| matches!(d.rule, RuleRef::Core(_));
+                    assert_eq!(core(a), core(b), "{a:?} {b:?}");
                 }
             }
         }

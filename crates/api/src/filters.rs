@@ -39,7 +39,7 @@ use lodestar_filter::packs::upgrade::{self as pack_upgrade, Applied};
 use lodestar_filter::{
     Action, CoreRule, Doc, Engine, Exception, Facts, Fixture, Handle, HeldSet, Item,
     MAX_CLASS_RULES, Match, Origin, Override, Pack, PackRule, RuleRef, Sealer, Strength,
-    waits_for_files,
+    turns_on_files, waits_for_files,
 };
 use lodestar_search::{Node, Units, parse_with};
 use lodestar_store::{ExceptionRow, FloorSource, OverrideRow, RuleRow, RuleSet, Store};
@@ -3153,15 +3153,26 @@ impl FiltersApi {
         let store = self.store();
         let set = store.rule_set().map_err(internal)?;
         let subs = store.subscriptions().map_err(internal)?;
+        let now = crate::unix_now();
         let waits = |kind, value: &[u8]| matches!(decode_match(kind, value), Some(Match::Query(q)) if waits_for_files(&q));
         let entries_wait_for_files = set.exceptions.iter().any(|e| waits(e.kind, &e.value))
-            || set.overrides.iter().any(|o| {
-                waits(o.kind, &o.value)
-                    || o.scope
-                        .as_deref()
-                        .and_then(rule_query)
-                        .is_some_and(|q| waits_for_files(&q))
-            });
+            || set
+                .overrides
+                .iter()
+                .filter(|o| o.expires_at.is_none_or(|t| t > now))
+                .any(|o| {
+                    // A Neutralize entry's scope waits either way.
+                    let scope_waits = if o.strength == 1 {
+                        turns_on_files
+                    } else {
+                        waits_for_files
+                    };
+                    waits(o.kind, &o.value)
+                        || o.scope
+                            .as_deref()
+                            .and_then(rule_query)
+                            .is_some_and(|q| scope_waits(&q))
+                });
         let mut list_entries = Vec::with_capacity(subs.len());
         for s in &subs {
             let read = store.list_counts(s.id, false).map_err(internal)?;
@@ -6642,6 +6653,29 @@ mod tests {
                     want
                 );
             }
+        }
+        // A Neutralize entry's scope waits where the missing files could
+        // change it at all. An entry that has expired waits for nothing.
+        for (strength, expires_at, want) in [
+            (0, None, false),
+            (1, None, true),
+            (1, Some(i64::MAX), true),
+            (1, Some(1), false),
+        ] {
+            assert_eq!(
+                waits(&|s| {
+                    s.connection()
+                        .execute(
+                            "INSERT INTO override_list
+                                 (kind, value, strength, scope, created_at, expires_at)
+                             VALUES (?1, CAST('alpha' AS BLOB), ?2, 'ext:nfo', 0, ?3)",
+                            (KIND_KEYWORD, strength, expires_at),
+                        )
+                        .unwrap();
+                }),
+                want,
+                "{strength} {expires_at:?}"
+            );
         }
     }
 

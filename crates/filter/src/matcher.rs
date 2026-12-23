@@ -143,6 +143,11 @@ pub fn waits_for_files(node: &Node) -> bool {
     waits(node, false)
 }
 
+/// Whether a torrent's files could change what `node` answers, either way.
+pub fn turns_on_files(node: &Node) -> bool {
+    waits(node, false) || waits(node, true)
+}
+
 /// Every kind of clause and field is named, so a new one is decided here
 /// before it compiles.
 fn waits(node: &Node, negated: bool) -> bool {
@@ -1711,7 +1716,7 @@ impl<'a> Doc<'a> {
     /// answers, either way: it reads the files at all, and not all of them
     /// are listed.
     pub(crate) fn undecided(&self, node: &Node) -> bool {
-        !self.whole_list() && (waits(node, false) || waits(node, true))
+        !self.whole_list() && turns_on_files(node)
     }
 
     /// [`Doc::matches_within`] for a query that lets a torrent through (an

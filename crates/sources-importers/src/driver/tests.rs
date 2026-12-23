@@ -1064,11 +1064,11 @@ fn a_dump_holding_a_hash_an_always_adult_source_claims_is_stored_adult() {
     assert_eq!(stored(&store, 1).unwrap().2, adult_code());
 }
 
-/// A hash held as an adult hold stays one when a later dump brings it and
-/// a rule of yours holds it: that hold would end, and this one leaves a
-/// tombstone.
+/// The importer refuses a record whose hash is held already before it
+/// judges it, so the hold stays as it was, an adult one here, whatever a
+/// rule of yours says of the record.
 #[test]
-fn a_later_dump_never_loosens_an_adult_hold() {
+fn a_later_dump_leaves_a_held_hash_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
     let (mut store, source) = mem();
     let (adult, _) = adult_source(&mut store);

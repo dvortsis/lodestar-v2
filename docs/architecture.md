@@ -3674,7 +3674,7 @@ Packs are signed and versioned. **All six are on by default and shown, checked, 
 | SP-1 | Site-advert prefixes/suffixes (`www.site.com - Title`, `[site.org]`) | demote (light) + cleaned from the resolved title | never hidden; the site tag is kept as a facet |
 | SP-2 | Keyword-stuffed names (many unrelated high-demand titles, or > 300 characters of repeated tokens) | hide | discographies and complete collections excluded through the file structure |
 | SP-3 | Flooding: one publisher or source emitting near-duplicate names above a rate | flag → demote | per publisher |
-| SP-4 | Clones of hidden spam (same payload signature, read with or without the clone's files flagged as padding) | inherits | none needed |
+| SP-4 | Clones of hidden spam (a payload signature in common) | inherits | none needed |
 
 **`scams`**
 

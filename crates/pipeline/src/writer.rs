@@ -3301,7 +3301,7 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
         let now = rejudge(engine, &mut c.results, c.lease.discovered_at, unix_now());
         let v = lodestar_filter::stricter(then, now);
         c.verdict = v.decision;
-        // Still an adult hold when the rule that made it adult is gone.
+        // An adult hold keeps the correction it was judged by.
         if c.verdict
             .as_ref()
             .is_some_and(lodestar_filter::reclassify::adult_hold)
@@ -4940,9 +4940,8 @@ mod tests {
         assert_ne!(stored_type(&r), ContentType::Adult);
     }
 
-    /// What a waiting batch's result was held for stays at least as firm
-    /// when the rules change: an adult hold stays one with the rule that
-    /// made it adult gone, or with one of yours holding it alike.
+    /// A waiting batch's result judged again after a rule change keeps the
+    /// firmer of its two holds.
     #[test]
     fn judging_a_waiting_batch_again_keeps_the_firmer_hold() {
         let held = |e: &Engine, before: &Engine| {
@@ -5774,6 +5773,73 @@ mod tests {
             assert!(!w.held.contains(&h), "released");
             agrees_with_store(&w);
         }
+    }
+
+    /// A hash one of your rules held, then the core by a claim: once the
+    /// core's hold is released, your rule holds it when it's fetched again.
+    #[tokio::test]
+    async fn your_rule_holds_again_after_a_core_hold_ends() {
+        use lodestar_store::{Filtered, Held};
+        let funnel = Arc::new(FunnelCounts::default());
+        let coordinator = Arc::new(Coordinator::new(1, 600, funnel));
+        let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let mut w = writer(store, coordinator.clone(), Arc::new(GateStats::new(0)));
+        let mut e = engine();
+        e.load_rules(&lodestar_store::RuleSet {
+            rules: vec![lodestar_store::RuleRow {
+                id: 1,
+                query: "holiday".into(),
+                action: Action::Quarantine.code(),
+                enabled: true,
+                shadow_until: None,
+                unless_query: None,
+            }],
+            ..Default::default()
+        });
+        w.filter = Arc::new(Handle::new(e));
+        let (retry, _rx) = mpsc::channel(4);
+        let r = results_named("Holiday Video 2024");
+        let h = r.key.0;
+        let rule = |w: &Writer| w.store.as_ref().unwrap().quarantine_rule(&h).unwrap();
+        w.commit(
+            vec![leased(&coordinator, r)],
+            vec![],
+            vec![],
+            vec![],
+            &retry,
+        )
+        .await;
+        assert_eq!(rule(&w).as_deref(), Some("U-1"));
+
+        let store = w.store.as_mut().unwrap();
+        store
+            .hold_claims(&[Filtered {
+                hashes: &[h],
+                rule: "CS-4a",
+                action: Action::Quarantine.code(),
+                held: Some(Held::Quarantine),
+                sealed: None,
+                evidence: &[],
+                at: unix_now(),
+                expires_at: unix_now() + 1_000,
+                adult_hold: false,
+            }])
+            .unwrap();
+        assert_eq!(rule(&w).as_deref(), Some("CS-4a"));
+        let mut freed = Vec::new();
+        let store = w.store.as_mut().unwrap();
+        store
+            .release_rules(&["CS-4a".to_owned()], |hs| freed.extend_from_slice(hs))
+            .unwrap();
+        assert_eq!(freed, [h]);
+        w.held
+            .remove_released(&freed, |hs| w.store.as_ref().unwrap().held_among(hs))
+            .unwrap();
+
+        let again = leased(&coordinator, results_named("Holiday Video 2024"));
+        w.commit(vec![again], vec![], vec![], vec![], &retry).await;
+        assert_eq!(rule(&w).as_deref(), Some("U-1"));
+        assert!(w.held.contains(&h));
     }
 
     /// A rule change that releases nothing (an edited class rule, a
@@ -8867,9 +8933,10 @@ mod tests {
         assert_ne!(after, before);
     }
 
-    /// The writer looks a torrent up by both of its payload signatures.
+    /// The writer finds an original by either of a torrent's payload
+    /// signatures.
     #[tokio::test]
-    async fn sp4_finds_a_clone_by_the_flags_signature() {
+    async fn sp4_finds_a_clone_by_either_signature() {
         let (mut w, coordinator) = sp4_writer();
         let (retry, _rx) = mpsc::channel(4);
         let mut later = results_named("Holiday Video 2024");

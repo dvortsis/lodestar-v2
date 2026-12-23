@@ -46,7 +46,7 @@ pub use crate::core::{
 pub use engine::{Decision, Engine, Handle, ListLayer, RuleRef, Trail, Verdict, stricter};
 pub use hash::{TermSet, TermSetError, term_hash};
 pub use held::{HeldSet, Pending};
-pub use matcher::{Doc, Facts, MATCH_FILES, waits_for_files};
+pub use matcher::{Doc, Facts, MATCH_FILES, turns_on_files, waits_for_files};
 pub use packs::{Pack, PackRule, PackSwitches};
 pub use payload::{PayloadSig, SPECIFIC_BYTES, SPECIFIC_FILES, payload_sig, payload_sig_by_flags};
 pub use prefilter::RuleList;

@@ -39,7 +39,7 @@ use crate::spam_sigs::Original;
 pub struct AtCommit {
     pub flood: Option<Level>,
     pub clone_of: Option<Original>,
-    /// The original by its other payload signature
+    /// A second original, where it's a clone of two
     /// ([`crate::spam_sigs::SpamSigs::clone_of`]).
     pub also_clone_of: Option<Original>,
 }
