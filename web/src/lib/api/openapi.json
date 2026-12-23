@@ -15282,6 +15282,8 @@
         "required": [
           "figures",
           "held",
+          "held_cut_entries",
+          "held_skipped_lines",
           "subscription"
         ],
         "properties": {
@@ -15291,6 +15293,22 @@
           "held": {
             "type": "boolean",
             "description": "A version the sanity gates held back waits for *Accept anyway*\nor *Keep previous* (`resolve_held`)."
+          },
+          "held_cut_entries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The held version's `cut_entries`. Null without one, or when it\nisn't known."
+          },
+          "held_skipped_lines": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The held version's `skipped_lines`, likewise."
           },
           "subscription": {
             "$ref": "#/components/schemas/SubscriptionEntry"
@@ -27317,6 +27335,7 @@
         "required": [
           "action",
           "checked_at",
+          "cut_entries",
           "enabled",
           "entries",
           "error",
@@ -27325,6 +27344,7 @@
           "id",
           "kind",
           "name",
+          "skipped_lines",
           "status",
           "updated_at",
           "url"
@@ -27342,6 +27362,14 @@
               "null"
             ],
             "format": "int64"
+          },
+          "cut_entries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Entries of the version in use that are past the most a list keeps,\nrepeats included, so aren't in use. Null when it isn't known."
           },
           "enabled": {
             "type": "boolean"
@@ -27375,6 +27403,14 @@
           },
           "name": {
             "type": "string"
+          },
+          "skipped_lines": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Lines of the version in use that couldn't be read. Null when it\nisn't known."
           },
           "status": {
             "type": "string",

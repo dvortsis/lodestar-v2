@@ -748,12 +748,12 @@ describe('Notifications', () => {
 		expect(document.body.textContent).not.toContain('Webhooks need a signing secret.');
 		expect(screen.queryByText(/not active yet/)).toBeNull();
 		// No address saved yet: no secret to make for it.
-		expect(screen.getByRole('button', { name: 'Generate secret' })).toHaveProperty(
+		expect(await screen.findByRole('button', { name: 'Generate secret' })).toHaveProperty(
 			'disabled',
 			true
 		);
 		expect(screen.getByText(/Save the webhook.s address first/)).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Send test to Webhook' })).toBeTruthy();
+		expect(await screen.findByRole('button', { name: 'Send test to Webhook' })).toBeTruthy();
 	});
 
 	it('with a signing secret, says nothing about needing one', async () => {

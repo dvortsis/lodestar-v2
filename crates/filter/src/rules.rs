@@ -323,7 +323,20 @@ impl FromIterator<Override> for OverrideList {
     }
 }
 
+/// Why a payload exception to a child-safety rule is refused.
+const CORE_BY_HASH: &str = "an exception to a child-safety rule names the exact torrent or is a query: \
+                                allow the torrent by its hash instead";
+
 impl Exception {
+    /// A payload exception to a child-safety rule: it never applies. An
+    /// exception to one names the exact torrent, or a query (§20.12).
+    pub fn names_core_payload(&self) -> bool {
+        matches!(
+            (self.rule, &self.what),
+            (RuleRef::Core(_), Match::Payload(_))
+        )
+    }
+
     pub fn validate(&self) -> Result<(), Invalid> {
         if let RuleRef::Core(r) = self.rule
             && r.floor()
@@ -336,6 +349,9 @@ impl Exception {
             && r.locked()
         {
             return Err(Invalid("a locked rule has no exceptions"));
+        }
+        if self.names_core_payload() {
+            return Err(Invalid(CORE_BY_HASH));
         }
         if matches!(self.what, Match::Keyword(_)) {
             return Err(Invalid("exceptions match torrents, payloads or queries"));
@@ -447,10 +463,11 @@ pub(crate) fn matches(what: &Match, item: &Item, doc: &Doc, reading: Reading) ->
 }
 
 /// Whether exception `e` covers the torrent in one [`Reading`]. Payload
-/// exceptions follow CS-8a's payload rules, and apply only to a complete
-/// file list.
+/// exceptions follow CS-8a's payload rules, apply only to a complete file
+/// list, and never to a child-safety rule.
 pub(crate) fn exception_matches(e: &Exception, item: &Item, doc: &Doc, reading: Reading) -> bool {
     match &e.what {
+        Match::Payload(_) if e.names_core_payload() => false,
         Match::Payload(sig) => {
             complete_list(doc)
                 && payload_sig(item.files).is_some_and(|p| p.specific && p.sig == *sig)
@@ -492,7 +509,8 @@ fn matches_prepared(
 ) -> bool {
     match what {
         Match::Hashes(hs) => item.hashes.iter().any(|h| hs.contains(h)),
-        Match::Payload(sig) => payload_sig(item.files).is_some_and(|p| p.sig == *sig),
+        // Only an exception matches by payload ([`exception_matches`]).
+        Match::Payload(_) => false,
         Match::Keyword(_) => keyword_in(keyword, keyword_split, doc, reading),
         Match::Query(q) => doc.matches_within(q, &[]),
     }

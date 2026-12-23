@@ -645,7 +645,9 @@ const filtersLater = [
 	// What accepting pack versions does, inside the change dialog (RP-6).
 	/features\/filters\/screens\/packs\/PackImpact\.svelte$/,
 	// The pack conditions notice, loaded only when the server reports one.
-	/features\/filters\/screens\/PackConditions\.svelte$/
+	/features\/filters\/screens\/PackConditions\.svelte$/,
+	// Why an exception doesn't apply, loaded only when the server reports one.
+	/features\/filters\/screens\/InactiveExceptions\.svelte$/
 ];
 const filtersBody = /features\/filters\/screens\/FiltersScreen\.svelte$/;
 // Sources' consent and purge dialogs (SRC-15b) load on first use. They share modules with the
@@ -775,6 +777,10 @@ const settingsHandBuilt = bodyKeys.map((key) => ({
 					...appearanceLater,
 					// Filters' own dialogs and queue stop only Filters' first view.
 					...(/FiltersScreen\.svelte$/.test(key) ? [...filtersDialogs, ...filtersLater] : []),
+					// How a list's versions read, loaded only when a list has it to show.
+					...(/BlocklistsScreen\.svelte$/.test(key)
+						? [/features\/blocklists\/ListReading\.svelte$/]
+						: []),
 					// Sources' dialogs stop only Sources' first view.
 					...(/SourcesScreen\.svelte$/.test(key) ? sourcesAllLater : []),
 					// And Workers' drawer and dialogs only Workers' first view.
@@ -1885,7 +1891,9 @@ export default [
 					// conditions notice's on-demand load at the top of the screen, where a user lands.
 					// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B: 32.0 KB → 32,192 B,
 					// measured 32,080 B.
-					'32192 B'
+					// X-filter16-fix (runner §2.26): 32,192 → 32,330 B, measured 32,298 B (main 32,116 B), for
+					// loading the notice about exceptions that don't apply; its text is on demand.
+					'32330 B'
 				: name === 'JobsScreen'
 					? '28.5 KB'
 					: name === 'BlocklistsScreen'

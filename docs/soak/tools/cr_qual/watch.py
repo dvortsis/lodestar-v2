@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""The crawler qualification run's watch: stops the run at the first gap, and says why.
+
+  python3 -I watch.py run --entry ID --run DIR --out DIR --data DIR --collector-pid PID
+  python3 -I watch.py env balanced|aggressive     Lodestar's settings, one VAR=value a line
+  python3 -I watch.py probe CONTAINER --data DIR  the dry run's check that it can read this machine
+
+`run` is started by qual.sh beside collect.py, as root on the test machine. It ends when the
+collector does, or at the first thing that voids the run, and writes OUT/watch.json, whole and
+then renamed, in the format verdict.py reads. It stops nothing itself: qual.sh does, from the
+exit code (0: the collector finished its window; 1: anything else).
+
+What it reads:
+  every 2 s    wg0's byte counts in gluetun's network namespace. A crawl's worth of bytes
+               going out with none coming back is a VPN pause, recorded from 10 s. The few bytes
+               WireGuard and gluetun send by themselves never count, so a Lodestar that hangs isn't
+               read as a pause.
+  every 10 s   both containers and their Docker events, Docker itself, and the free space
+  each sample  the collector's: a failed one is a gap. Lodestar is then asked for /healthz
+               for up to 3 minutes, to tell a missed reading from a hang.
+
+Nothing it writes or prints carries an address, a path or a container's name.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import http.client
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verdict  # noqa: E402  (the stop codes and the pause rule, one copy)
+
+collect = verdict.analyze_cr.collect
+
+TICK, CHECK_EVERY = 2, 10
+PAUSE_RECORDED = 10             # seconds of silence before it's a pause at all
+SENDING = 1000                  # bytes sent in a tick that only a crawl sends
+HUNG_AFTER, HANG_STOP = 120, 180  # no answer for this long is a hang; and then the run ends
+GAP = verdict.analyze_cr.MAX_GAP
+DOCKER_TRIES = 3                # unreadable checks in a row before the run ends
+MIN_FREE = 10 * 2 ** 30
+HEALTH = ("127.0.0.1", 8090)
+FORMAT = ("{{.Id}}|{{.State.StartedAt}}|{{.State.Running}}|{{.RestartCount}}|"
+          "{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.Pid}}")
+FIXED = ("id", "started", "running", "restarts", "pid")  # none may change
+EVENTS = ("health_status", "die", "kill", "oom", "stop", "restart", "start")
+
+
+def stamp(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc)
+
+
+def iso(t):
+    return t.isoformat().replace("+00:00", "Z")
+
+
+class Stop(Exception):
+    """The run ends here, for one of verdict.STOPS."""
+
+
+class Unreadable(Exception):
+    """Docker or /proc couldn't be read this time."""
+
+
+class System:
+    """Everything the watch reads. The tests replace it."""
+
+    def __init__(self, run_dir, data, collector_pid, proc="/proc", docker_pid="/run/docker.pid"):
+        self.run_dir, self.data, self.collector_pid = Path(run_dir), data, collector_pid
+        self.proc, self.docker_pid = Path(proc), Path(docker_pid)
+        self.offset, self.last = 0, None
+
+    def now(self):
+        """The time of day, for what's written down and for Docker's events."""
+        return time.time()
+
+    def clock(self):
+        """For every span: a corrected time of day never makes one longer or shorter."""
+        return time.monotonic()
+
+    def sleep(self, seconds):
+        time.sleep(seconds)
+
+    def docker(self, argv):
+        try:
+            done = subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=20, check=False)
+        except (OSError, subprocess.SubprocessError):
+            raise Unreadable from None
+        if done.returncode != 0:
+            raise Unreadable
+        return done.stdout
+
+    def container(self, name):
+        """(id, started, running, restarts, health, pid)."""
+        parts = self.docker(["inspect", "--type", "container", "-f", FORMAT, name]).strip().split("|")
+        if len(parts) != 6:
+            raise Unreadable
+        return {"id": parts[0], "started": parts[1], "running": parts[2] == "true", "restarts": parts[3],
+                "health": parts[4], "pid": parts[5]}
+
+    def events(self, ids, since, until):
+        """(container id, action) for each event in the span."""
+        argv = ["events", "--since", str(int(since)), "--until", str(int(until)), "--format", "{{.Actor.ID}} {{.Action}}"]
+        argv += [x for i in ids for x in ("--filter", "container=" + i)] + [x for e in EVENTS for x in ("--filter", "event=" + e)]
+        return [tuple(l.split(None, 1)) for l in self.docker(argv).splitlines() if len(l.split(None, 1)) == 2]
+
+    def docker_identity(self):
+        try:
+            return self.docker_pid.read_text().strip()
+        except OSError:
+            return None
+
+    def tunnel(self, pid):
+        """wg0's (received, sent) bytes, or None when the interface is gone."""
+        try:
+            text = (self.proc / str(int(pid)) / "net" / "dev").read_text()
+        except (OSError, ValueError):
+            raise Unreadable from None
+        for line in text.splitlines():
+            name, sep, rest = line.partition(":")
+            fields = rest.split()
+            if sep and name.strip() == "wg0" and len(fields) >= 9:
+                return int(fields[0]), int(fields[8])
+        return None
+
+    def free(self):
+        s = os.statvfs(self.data)
+        return s.f_bavail * s.f_frsize
+
+    def rows(self):
+        """The collector's samples since the last call; a line still being written waits."""
+        try:
+            with (self.run_dir / "samples.jsonl").open("rb") as f:
+                f.seek(self.offset)
+                data = f.read()
+        except OSError:
+            return []
+        whole = data[:data.rfind(b"\n") + 1]
+        self.offset += len(whole)
+        out = []
+        for line in whole.splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                row = None
+            out.append(row if isinstance(row, dict) else {})
+        return out
+
+    def answers(self):
+        """Whether Lodestar says it's healthy."""
+        conn = http.client.HTTPConnection(*HEALTH, timeout=3)
+        try:
+            conn.request("GET", "/healthz")
+            return conn.getresponse().status == 200
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            conn.close()
+
+    def collector_running(self):
+        """The collector's process; one that ended but isn't reaped yet has ended."""
+        try:
+            stat = (self.proc / str(self.collector_pid) / "stat").read_text()
+        except OSError:
+            return False
+        return stat.rpartition(")")[2].split()[:1] != ["Z"]
+
+    def uplink(self):
+        run = verdict.read_json(self.run_dir / "run.json") or {}
+        network = run.get("network_identity")
+        return network.get("uplink_hash") if isinstance(network, dict) else None
+
+    def result(self):
+        return verdict.read_json(self.run_dir / "result.json")
+
+
+class Watch:
+    def __init__(self, system, entry):
+        self.sys, self.entry, self.since, self.zero = system, entry, system.now(), system.clock()
+        self.stopped_by = None      # set by a signal
+        self.pauses = []
+        self.sent_at = None
+        self.own = set()  # every address the machine is known to have had, hashed
+        self.silent_since = self.traffic = self.last_tick = None
+        self.good_row = self.last_row = self.failing_since = self.exit = None
+        self.unreadable = 0
+        self.hung = False
+        self.vpn_ok = self.host_ok = None
+
+    def at(self, clock):
+        """The time of day of a moment on the monotonic clock."""
+        return stamp(self.since + clock - self.zero)
+
+    # -- the VPN
+    def check_tunnel(self):
+        now = self.sys.clock()  # when the counters are read, not when a round with slow calls began
+        if self.last_tick is not None and now - self.last_tick > verdict.PAUSE_MAX_SECONDS:
+            raise Stop("watch_error")  # a silence as long as the limit could have gone unseen
+        seen = self.sys.tunnel(self.gluetun["pid"])
+        if seen is None or self.traffic and (seen[0] < self.traffic[0] or seen[1] < self.traffic[1]):
+            raise Stop("vpn_interface_replaced")  # gluetun rebuilds wg0 when it reconnects
+        if self.traffic is not None:
+            crawling = seen[1] - self.traffic[1] >= SENDING
+            if seen[0] > self.traffic[0]:
+                # Until now if it was still sending; else until it last did, since nothing was missing after.
+                self.end_pause(now if self.sent_at == self.last_tick else self.sent_at)
+            elif crawling:  # sending that stops and starts again stays one pause: nothing came back
+                self.silent_since = self.last_tick if self.silent_since is None else self.silent_since
+                self.sent_at = now
+        self.traffic, self.last_tick = seen, now
+        if self.silent_since is not None and self.sent_at - self.silent_since > verdict.PAUSE_MAX_SECONDS:
+            raise Stop("vpn_silent")
+
+    def end_pause(self, now):
+        since, self.silent_since = self.silent_since, None
+        if since is not None and now - since >= PAUSE_RECORDED:
+            self.pauses.append((self.at(since), round(now - since, 1)))
+            stop = verdict.pause_stop(sorted(self.pauses))
+            if stop:
+                raise Stop(stop)
+
+    def pausing(self):
+        return self.silent_since is not None and self.sent_at - self.silent_since >= PAUSE_RECORDED
+
+    # -- the containers and the machine: the VPN and the machine are read before Lodestar, so
+    # what caused a crash is what gets recorded
+    def check_machine(self, now):
+        if self.sys.docker_identity() != self.docker:
+            self.host_ok = False
+            raise Stop("docker_restarted")
+        if self.sys.free() < MIN_FREE:
+            self.host_ok = False
+            raise Stop("disk_low")
+        self.host_ok = True
+
+    def check_gluetun(self, now):
+        gluetun = self.sys.container("gluetun")
+        until = self.sys.now()
+        self.events = self.sys.events([self.gluetun["id"], self.lodestar["id"]], self.checked, until)
+        self.checked = until
+        own = {e.split(":")[0] for i, e in self.events if i == self.gluetun["id"]}
+        if any(gluetun[k] != self.gluetun[k] for k in FIXED) or own - {"health_status"}:
+            raise Stop("gluetun_restarted")
+        if gluetun["health"] != "healthy" or own:
+            raise Stop("gluetun_unhealthy")
+
+    def check_lodestar(self, now):
+        self.vpn_ok = True
+        lodestar = self.sys.container("lodestar")
+        acts = {e.split(":")[0] for i, e in self.events if i == self.lodestar["id"]} - {"health_status"}
+        if not lodestar["running"]:
+            raise Stop("lodestar_exited")
+        if any(lodestar[k] != self.lodestar[k] for k in FIXED) or acts:
+            raise Stop("lodestar_restarted")
+
+    # -- the collector
+    def check_samples(self, now):
+        for row in self.sys.rows():
+            self.last_row = now
+            good = row.get("metrics_ok") is True and row.get("health") == 200
+            egress = row.get("egress")
+            if isinstance(egress, dict) and egress.get("read") == "ok":
+                if self.exit not in (None, egress.get("hash")):
+                    raise Stop("exit_changed")
+                self.exit = egress.get("hash")
+            own = row.get("uplink")
+            if isinstance(own, dict) and own.get("read") == "ok":
+                self.own.add(own.get("hash"))
+            if self.exit is not None:
+                if self.exit in self.own | {self.sys.uplink()}:  # the launch's address too
+                    raise Stop("exit_changed")  # the machine's own connection; the verdict says so
+            self.good_row = self.good_row or good
+            if self.good_row and not good and self.failing_since is None:
+                self.failing_since = now
+        if self.failing_since is not None:
+            if self.sys.answers():
+                raise Stop("scrape_failed")
+            silent = now - self.failing_since
+            self.hung = silent >= HUNG_AFTER
+            if silent >= HANG_STOP:
+                raise Stop("lodestar_hung")
+        elif now - self.last_row > GAP:
+            raise Stop("scrape_gap")
+
+    def collector_end(self):
+        """The stop code for a collector that ended; None for a finished window, and for an end
+        that is Lodestar's own failure with no code here (the collector's reason names it)."""
+        reason = str((self.sys.result() or {}).get("reason") or "")
+        if not reason:
+            return "collector_lost"
+        if reason.startswith("process_exited") and reason not in verdict.COLLECTOR_FAILURES:
+            return "lodestar_exited"
+        if reason in verdict.COLLECTOR_FAILURES:
+            what = verdict.COLLECTOR_FAILURES[reason]
+            return what if what in verdict.LODESTAR_STOPS else None
+        return {"baseline_window_complete": None, "disk_reserve_reached": "disk_low",
+                "operator_stop": "stopped_by_hand"}.get(reason, "collector_lost")
+
+    # -- the loop
+    def start(self):
+        now = self.sys.clock()
+        self.docker = self.sys.docker_identity()
+        self.gluetun, self.lodestar = self.sys.container("gluetun"), self.sys.container("lodestar")
+        self.checked, self.last_row = self.sys.now(), now
+        if self.docker is None:
+            raise Stop("watch_error")
+        if not self.gluetun["running"] or self.gluetun["health"] != "healthy":
+            raise Stop("gluetun_unhealthy")
+        self.check_tunnel()
+
+    def tick(self, full):
+        now = self.sys.clock()
+        try:
+            if full:
+                self.check_machine(now)
+                self.check_gluetun(now)
+            self.check_tunnel()
+            if full:
+                self.check_lodestar(now)
+            self.unreadable = 0 if full else self.unreadable
+        except Unreadable:
+            # gluetun's process gone, or Docker not answering: look at once, then a few more times
+            self.unreadable += 1
+            self.vpn_ok = None
+            if self.sys.docker_identity() != self.docker:
+                self.host_ok = False
+                raise Stop("docker_restarted") from None
+            if self.unreadable >= DOCKER_TRIES:
+                raise Stop("watch_error") from None
+            return
+        self.check_samples(now)
+
+    def loop(self):
+        """The stop code, or None when the collector finished its window."""
+        next_full = self.sys.clock()
+        try:
+            self.start()
+            while True:
+                if self.stopped_by:
+                    return self.stopped_by
+                ended = not self.sys.collector_running()  # read first, so its last rows are in
+                now = self.sys.clock()
+                full = ended or self.unreadable > 0 or now >= next_full
+                if full:
+                    next_full = now + CHECK_EVERY
+                self.tick(full)
+                if ended and self.unreadable == 0:  # else a few more tries, up to watch_error
+                    return self.collector_end()
+                self.sys.sleep(TICK)
+        except Stop as stop:
+            return str(stop)
+        except Exception:  # noqa: BLE001: a watch that can't watch ends the run too
+            return "watch_error"
+
+    def record(self, stop):
+        now = self.sys.now()
+        if stop in verdict.CAUSE_STOPS:
+            on_host = stop in ("host_rebooted", "docker_restarted", "disk_low")
+            self.vpn_ok, self.host_ok = (self.vpn_ok if on_host else False), (False if on_host else self.host_ok)
+        elif stop is not None and self.pausing():  # within the limit, it's only a pause
+            self.vpn_ok = False
+        pauses = list(self.pauses)
+        if self.pausing():
+            pauses.append((self.at(self.silent_since), round(self.sent_at - self.silent_since, 1)))
+        return {"schema": 1, "entry_id": self.entry, "watched_from": iso(stamp(self.since)), "watched_to": iso(stamp(now)), "stop": stop, "vpn_ok": self.vpn_ok, "host_ok": self.host_ok,
+                "hung_before_stop": self.hung if stop is not None else False,
+                "pauses": [{"utc": iso(t), "seconds": s} for t, s in pauses]}
+
+
+def write_whole(path, doc):
+    part = path.with_name(path.name + ".part")
+    with part.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(doc, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(part, path)
+
+
+def settings(preset):
+    """Every crawler setting of the run, each explicit, from verdict.py's one copy."""
+    out = {collect.SWITCH_ENV[name]: on for name, on in {**verdict.SWITCHES, "safe_restart": True}.items()}
+    lines = [f"{var}={'true' if on else 'false'}" for var, on in sorted(out.items())]
+    return lines + ([] if preset == "balanced" else [f"LODESTAR_INTENSITY={preset}"])
+
+
+def probe(system, container, since):
+    """The dry run's check of every reader on the real machine: the failed ones by name."""
+    failed = []
+
+    def ok(name, read):
+        try:
+            good = read()
+        except Exception:  # noqa: BLE001: whatever went wrong, this reader doesn't work here
+            good = False
+        if not good:
+            failed.append(name)
+    seen = {}
+    ok("docker_identity", system.docker_identity)
+    ok("container", lambda: seen.update(system.container(container)) or seen["running"] and int(seen["pid"]) > 0)
+    ok("events", lambda: (seen["id"], "start") in system.events([seen["id"]], since, system.now() + 1))
+    ok("network", lambda: system.tunnel(seen["pid"]) is None)  # read, and rightly without a wg0
+    ok("free", lambda: system.free() > 0)
+    return failed
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--entry", required=True)
+    r.add_argument("--run", required=True)
+    r.add_argument("--out", required=True, type=Path)
+    r.add_argument("--data", required=True)
+    r.add_argument("--collector-pid", required=True, type=int)
+    e = sub.add_parser("env")
+    e.add_argument("preset", choices=sorted(verdict.ARM))
+    b = sub.add_parser("probe")
+    b.add_argument("container")
+    b.add_argument("--data", required=True)
+    b.add_argument("--since", required=True, type=int, help="before the container started, in seconds since 1970")
+    args = parser.parse_args(argv)
+    if args.command == "probe":
+        failed = probe(System(args.data, args.data, 0), args.container, args.since)
+        print("\n".join(f"fail watch_{f}" for f in failed) or "ok watch_probe")
+        return 1 if failed else 0
+    if args.command == "env":
+        print("\n".join(settings(args.preset)))
+        return 0
+    watch = Watch(System(args.run, args.data, args.collector_pid), args.entry)
+
+    def on_signal(_number, _frame):
+        # The backstop leaves its mark before it stops the unit.
+        watch.stopped_by = "backstop" if (args.out / "backstop-fired").exists() else "stopped_by_hand"
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, on_signal)
+    stop = watch.loop()
+    write_whole(args.out / "watch.json", watch.record(stop))
+    print("ok watch" if stop is None else f"fail watch {stop}")
+    return 0 if stop is None else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

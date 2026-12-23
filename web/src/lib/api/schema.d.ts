@@ -4786,6 +4786,17 @@ export interface components {
              *     or *Keep previous* (`resolve_held`).
              */
             held: boolean;
+            /**
+             * Format: int64
+             * @description The held version's `cut_entries`. Null without one, or when it
+             *     isn't known.
+             */
+            held_cut_entries: number | null;
+            /**
+             * Format: int64
+             * @description The held version's `skipped_lines`, likewise.
+             */
+            held_skipped_lines: number | null;
             subscription: components["schemas"]["SubscriptionEntry"];
         };
         Connection: {
@@ -11213,6 +11224,12 @@ export interface components {
             action: string | null;
             /** Format: int64 */
             checked_at: number | null;
+            /**
+             * Format: int64
+             * @description Entries of the version in use that are past the most a list keeps,
+             *     repeats included, so aren't in use. Null when it isn't known.
+             */
+            cut_entries: number | null;
             enabled: boolean;
             /** Format: int64 */
             entries: number;
@@ -11224,6 +11241,12 @@ export interface components {
             /** @description `content` or `ip`. */
             kind: string;
             name: string;
+            /**
+             * Format: int64
+             * @description Lines of the version in use that couldn't be read. Null when it
+             *     isn't known.
+             */
+            skipped_lines: number | null;
             /** @description `new`, `ok`, `unchanged`, `held` or `error`. */
             status: string;
             /** Format: int64 */
