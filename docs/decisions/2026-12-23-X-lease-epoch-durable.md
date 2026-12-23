@@ -10,6 +10,7 @@
 - **Two tests show the write is synced.** Each reads the connection's `synchronous` setting as the row is written:
   - `crates/store/src/sources.rs`: `a_setting_can_be_written_durably`
   - `crates/pipeline/tests/remote_intake.rs`: `a_start_saves_its_epoch_durably`
+- **A failed write fails the start:** `a_start_that_cant_save_its_epoch_fails`, in the same file as the second.
 - **M8-CHAOS-2's crash can now come after a key changed hands since the last save** (`crates/crawler-sim/tests/chaos_x2/`). This doesn't show durability: the crash is a killed process, not a lost power supply.
   - **The step:** a worker holds a key when the fetch queue is saved. It's killed and starts again without the key, which goes to another worker. That one fetches it if the coordinator can reach it, and then the coordinator crashes. Half the crashes have this step, drawn from a random stream of its own, so the rest of each seed's plan is as it was.
   - **The ledger's rule for a restart:** a lease comes back only if the saved row names it and no remote worker was given the key after it. A saved row names no holder only if its key's lease has changed or ended since the save. A key held at the crash under a row like that goes to the built-in worker.

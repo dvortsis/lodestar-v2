@@ -135,9 +135,10 @@ pub struct Report {
     /// The crashes' views, counted and summed.
     pub unsaved: usize,
     pub ended_since: usize,
-    /// Keys that changed hands between a save and its crash, and the
-    /// plan's moves with no second worker to take the key.
+    /// Keys a remote worker held at a crash whose saved row named no
+    /// holder: the plan's own, and any other that changed hands with it.
     pub moved: usize,
+    /// The plan's moves with no second worker to take the key.
     pub moves_skipped: u64,
     pub uncounted: Uncounted,
     /// Leases left with a worker that's done with them: their results were
