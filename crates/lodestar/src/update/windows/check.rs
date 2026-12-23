@@ -6008,6 +6008,21 @@ mod tests {
         }
     }
 
+    /// A list counts only while its own key is in force: one the release key
+    /// signed, naming the installed file, no longer ends the notice once
+    /// that key is rotated out.
+    #[tokio::test]
+    async fn a_list_by_a_replaced_key_doesnt_end_the_notice() {
+        let e = Env::installing();
+        signed(&e, &[("0.5.3", &e.trust.release.public().id())]);
+        e.serve(Channel::Stable, vec![release_with("0.5.3", &["msi"])]);
+        assert_eq!(e.check().await["running"]["revoked_key"], false);
+        rotate(&e);
+        let s = e.status();
+        assert_eq!(s["running"]["revoked_key"], true, "{s}");
+        assert!(Env::notices(&s).contains(&REVOKED_KEY), "{s}");
+    }
+
     /// A check whose list carries the rotation shows the notice at once.
     #[tokio::test]
     async fn a_check_that_learns_of_the_rotation_shows_the_notice() {
