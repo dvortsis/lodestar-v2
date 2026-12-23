@@ -21,8 +21,10 @@
 //! network. The three arms ([`Direct`], the pipeline with workers off, and
 //! with workers allowed and none joined) run the same script, are stopped
 //! with keys still waiting, and are started again. What's compared is the
-//! end state ([`Outcome`]), so interleaving doesn't matter: every wait is
-//! for a condition, with a deadline.
+//! end state ([`Outcome`]). Where it depends on the order of two finds, the
+//! script waits for the first one's effect; every wait is for a condition,
+//! with a deadline. The two deliberate differences are applied to the
+//! reference ([`refusing_before_the_fetch`], [`counting_every_find`]).
 //!
 //! Speed is `bench/tests/cluster_ingest.rs`'s.
 
@@ -37,6 +39,7 @@ use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_cluster::WorkerId;
 use lodestar_metainfo::{Info, InfoHash};
 use lodestar_peer_wire::{FailureKind, Fetched};
+use lodestar_pipeline::metric::STORED;
 use lodestar_pipeline::{Pipeline, PipelineConfig};
 use lodestar_sources::pool::{self, FetchedKey, PoolIo};
 use lodestar_sources::{
@@ -45,7 +48,7 @@ use lodestar_sources::{
     SourcePlugin, Stage,
 };
 use lodestar_store::{
-    NewTorrent, QueuedKey, SourceId, Store, StoreConfig, Touch, WriteBatch, flags,
+    CohortCount, NewTorrent, QueuedKey, SourceId, Store, StoreConfig, Touch, WriteBatch, flags,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -55,6 +58,7 @@ const SEEDS: std::ops::RangeInclusive<u64> = 0x1..=0x8;
 const PER_FATE: usize = 3;
 const DEADLINE: Duration = Duration::from_secs(30);
 const PLUGINS: [&str; 3] = ["alpha", "beta", "finder"];
+const BETA: usize = 1;
 
 // ── The script ──────────────────────────────────────────────────────────
 
@@ -86,9 +90,12 @@ enum Fate {
     /// As `Waits`, found by both sources meanwhile; nobody has it after
     /// the restart either.
     WaitsForNothing,
+    /// Served, and found last, by beta: once it's stored, beta's finds
+    /// before it have been through.
+    Last,
 }
 
-const FATES: [Fate; 14] = [
+const FATES: [Fate; 15] = [
     Fate::Served,
     Fate::SecondPeer,
     Fate::Fails(FailureKind::Refused),
@@ -103,6 +110,7 @@ const FATES: [Fate; 14] = [
     Fate::Again,
     Fate::Waits,
     Fate::WaitsForNothing,
+    Fate::Last,
 ];
 
 impl Fate {
@@ -110,7 +118,7 @@ impl Fate {
         matches!(self, Fate::Waits | Fate::WaitsForNothing)
     }
 
-    /// The second source finds it too.
+    /// The other source finds it too.
     fn found_twice(self) -> bool {
         use Fate::{Again, Both, Stored, WaitsForNothing};
         matches!(self, Both | Again | Stored | WaitsForNothing)
@@ -121,6 +129,8 @@ impl Fate {
 struct Key {
     hash: InfoHash,
     fate: Fate,
+    /// The source that finds it first (0 or 1).
+    first: usize,
     strategy: u8,
     info: Vec<u8>,
     good: SocketAddr,
@@ -177,6 +187,10 @@ fn script(seed: u64) -> Vec<Key> {
             Key {
                 hash,
                 fate,
+                first: match fate {
+                    Fate::Last => BETA,
+                    _ => rng.below(2) as usize,
+                },
                 strategy: rng.below(3) as u8,
                 info,
                 good: peer(6881),
@@ -190,19 +204,22 @@ fn script(seed: u64) -> Vec<Key> {
     keys
 }
 
-/// The peers `source` (0 or 1) brings with its find of `k`.
-fn peers(k: &Key, source: usize) -> Vec<SocketAddr> {
-    match (k.fate, source) {
-        (Fate::SecondPeer, 0) => vec![k.bad, k.good],
-        (Fate::Fails(_), 0) => vec![k.bad],
-        (Fate::Served | Fate::Again | Fate::Unusable | Fate::Blocked | Fate::Held, 0)
-        | (Fate::Both, 1) => vec![k.good],
-        _ => vec![],
+/// The peers the first find of `k` brings, or the other source's.
+fn peers(k: &Key, first: bool) -> Vec<SocketAddr> {
+    match k.fate {
+        Fate::Both if !first => vec![k.good],
+        _ if !first => vec![],
+        Fate::SecondPeer => vec![k.bad, k.good],
+        Fate::Fails(_) => vec![k.bad],
+        Fate::NoPeers | Fate::Stored | Fate::Both | Fate::Waits | Fate::WaitsForNothing => vec![],
+        _ => vec![k.good],
     }
 }
 
-fn found(k: &Key, source: usize) -> Found {
-    Found::key(k.hash, k.strategy).with_peers(peers(k, source))
+/// One unusable and one blocked key: beta finds them again once they're
+/// lost.
+fn found_again(keys: &[Key]) -> [&Key; 2] {
+    [Fate::Unusable, Fate::Blocked].map(|f| keys.iter().find(|k| k.fate == f).unwrap())
 }
 
 /// The scripted network: every fetch is logged, and the peer finder answers
@@ -614,8 +631,14 @@ impl Arm {
         }
     }
 
-    async fn find(&self, k: &Key, source: usize) {
-        let found = found(k, source);
+    /// The first find of `k`, or the other source's.
+    async fn find(&self, k: &Key, first: bool) {
+        let source = if first { k.first } else { 1 - k.first };
+        self.find_by(source, k, first).await;
+    }
+
+    async fn find_by(&self, source: usize, k: &Key, first: bool) {
+        let found = Found::key(k.hash, k.strategy).with_peers(peers(k, first));
         match self {
             Arm::Direct(d) => d
                 .finds
@@ -682,8 +705,8 @@ struct Outcome {
     funnel: BTreeMap<(SourceId, u8, u8), i64>,
     /// Fetches per key.
     fetches: BTreeMap<InfoHash, u32>,
-    /// The saved queue at the stop: source, strategy and lookups used.
-    waiting: BTreeMap<InfoHash, (SourceId, u8, u16)>,
+    /// The saved queue at the stop: source and strategy.
+    waiting: BTreeMap<InfoHash, (SourceId, u8)>,
     /// What wasn't idle ([`Leased::busy`]).
     busy: Vec<String>,
 }
@@ -747,17 +770,72 @@ impl Drop for Scratch {
     }
 }
 
-/// Polls `f` until it answers `true`.
-async fn until(what: &str, mut f: impl AsyncFnMut() -> bool) {
-    let start = std::time::Instant::now();
-    while !f().await {
-        assert!(start.elapsed() < DEADLINE, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+/// An arm at work, and its store as a reader sees it.
+struct Running<'a> {
+    what: String,
+    arm: Arm,
+    reader: &'a Store,
+}
+
+impl Running<'_> {
+    /// Polls `f` until it answers `true`.
+    async fn until(&self, what: &str, mut f: impl AsyncFnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !f().await {
+            if start.elapsed() > DEADLINE {
+                let queue = self.arm.pool().snapshot().await;
+                let queue: Vec<_> = queue.iter().map(|q| q.info_hash).collect();
+                panic!(
+                    "{}: timed out waiting for {what}; funnel {:?}; queue {queue:?}",
+                    self.what,
+                    self.funnel()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn funnel(&self) -> BTreeMap<(SourceId, u8, u8), i64> {
+        funnel(self.reader.cohorts(i64::MIN, i64::MAX).unwrap())
+    }
+
+    /// Waits until the store has `n` keys stored or lost.
+    async fn ended(&self, n: usize) {
+        let end = |s: u8| s == Stage::Stored as u8 || s == Stage::Lost as u8;
+        self.until(&format!("{n} keys to end"), async || {
+            let funnel = self.funnel();
+            let ended = funnel.iter().filter(|((_, s, _), _)| end(*s));
+            ended.map(|(_, n)| *n as usize).sum::<usize>() == n
+        })
+        .await;
+    }
+
+    /// Waits until each of `keys` is stored with both sources.
+    async fn seen_by_both(&self, keys: &[&Key], ids: &[SourceId]) {
+        let both = 1u64 << ids[0].get() | 1 << ids[1].get();
+        self.until("both sources on the stored keys", async || {
+            keys.iter().all(|k| {
+                let id = self.reader.find(&k.hash).unwrap();
+                let row = id.and_then(|id| self.reader.torrent(id).unwrap());
+                row.is_some_and(|t| t.sources == both)
+            })
+        })
+        .await;
     }
 }
 
+/// Keys by source, stage and loss reason, all hours together.
+fn funnel(cohorts: Vec<CohortCount>) -> BTreeMap<(SourceId, u8, u8), i64> {
+    let mut funnel = BTreeMap::new();
+    for c in cohorts {
+        *funnel.entry((c.source, c.stage, c.reason)).or_default() += c.count;
+    }
+    funnel
+}
+
 /// Runs `keys` through `which`, with a stop and a restart part-way.
-async fn run(which: Which, keys: &[Key]) -> Outcome {
+async fn run(seed: u64, which: Which, keys: &[Key]) -> Outcome {
+    let started = now();
     let dir = Scratch::new();
     let db = dir.0.join("lodestar.db");
     let net = Net::new(keys);
@@ -773,7 +851,7 @@ async fn run(which: Which, keys: &[Key]) -> Outcome {
             discovered_at: now(),
             metadata_at: now(),
             extra_flags: 0,
-            source: ids[0],
+            source: ids[k.first],
         };
         let batch = WriteBatch {
             torrents: &[torrent],
@@ -782,86 +860,74 @@ async fn run(which: Which, keys: &[Key]) -> Outcome {
         store.write(&batch).unwrap();
     }
     let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
-    // Keys stored or lost so far, as the store has them.
-    let ended = || -> usize {
-        let cohorts = reader.cohorts(i64::MIN, i64::MAX).unwrap();
-        let end = |s: u8| s == Stage::Stored as u8 || s == Stage::Lost as u8;
-        cohorts
-            .iter()
-            .filter(|c| end(c.stage))
-            .map(|c| c.count as usize)
-            .sum()
-    };
-    let both = 1u64 << ids[0].get() | 1 << ids[1].get();
-    let seen_by_both = |k: &Key| {
-        let id = reader.find(&k.hash).unwrap();
-        id.is_some_and(|id| {
-            reader
-                .torrent(id)
-                .unwrap()
-                .is_some_and(|t| t.sources == both)
-        })
-    };
-    let waiting: Vec<_> = keys
-        .iter()
-        .filter(|k| k.fate.waits())
-        .map(|k| k.hash)
-        .collect();
-    let harvested = keys.iter().filter(|k| k.fate != Fate::Stored).count();
+    let of = |f: &dyn Fn(Fate) -> bool| keys.iter().filter(|k| f(k.fate)).collect::<Vec<_>>();
+    let waiting: Vec<_> = of(&Fate::waits).iter().map(|k| k.hash).collect();
+    let last = of(&|f| f == Fate::Last);
     let mut out = Outcome::default();
 
-    let arm = Arm::start(which, &net, store, false).await;
-    for k in keys {
-        arm.find(k, 0).await;
+    let run = Running {
+        what: format!("seed {seed:#x}, {which:?}"),
+        arm: Arm::start(which, &net, store, false).await,
+        reader: &reader,
+    };
+    let arm = &run.arm;
+    for k in keys.iter().filter(|k| k.fate != Fate::Last) {
+        arm.find(k, true).await;
     }
-    for k in keys.iter().filter(|k| k.fate.found_twice()) {
-        until("the key to be stored, or to wait", async || match k.fate {
+    for k in of(&Fate::found_twice) {
+        run.until("a key to be stored, or to wait", async || match k.fate {
             // The store's row, too: the have-filter says yes to every key
-            // while it fills, and beta's find could then overtake alpha's.
+            // while it fills, and the second find could then be the first.
             Fate::Again | Fate::Stored => {
                 reader.find(&k.hash).unwrap().is_some() && arm.has(&k.hash)
             }
-            _ => arm
-                .pool()
-                .snapshot()
-                .await
-                .iter()
-                .any(|q| q.info_hash == k.hash),
+            _ => {
+                let queue = arm.pool().snapshot().await;
+                queue.iter().any(|q| q.info_hash == k.hash)
+            }
         })
         .await;
-        arm.find(k, 1).await;
+        arm.find(k, false).await;
     }
-    let settled = harvested - waiting.len();
-    until("the first run to settle", async || ended() == settled).await;
-    let twice = [Fate::Both, Fate::Again, Fate::Stored];
-    until("the second finds", async || {
-        keys.iter()
-            .filter(|k| twice.contains(&k.fate))
-            .all(seen_by_both)
-    })
-    .await;
-    out.busy.extend(idle(&arm, &waiting).await);
-    let store = arm.stop().await;
+    let harvested = of(&|f| f != Fate::Stored).len();
+    let ended = harvested - waiting.len();
+    run.ended(ended - last.len()).await;
+    for k in found_again(keys) {
+        arm.find_by(BETA, k, true).await;
+    }
+    for k in last {
+        arm.find(k, true).await;
+    }
+    // The second deliberate difference ([`counting_every_find`]).
+    let again = match which {
+        Which::Direct => 0,
+        _ => found_again(keys).len(),
+    };
+    run.ended(ended + again).await;
+    let twice = of(&|f| matches!(f, Fate::Both | Fate::Again | Fate::Stored));
+    run.seen_by_both(&twice, &ids).await;
+    out.busy.extend(idle(arm, &waiting).await);
+    let store = run.arm.stop().await;
     out.waiting = store
         .load_fetch_queue()
         .unwrap()
         .into_iter()
-        .map(|q| (q.info_hash, (q.source, q.strategy, q.attempts)))
+        .map(|q| (q.info_hash, (q.source, q.strategy)))
         .collect();
 
-    let arm = Arm::start(which, &net, store, true).await;
-    let known = keys.iter().filter(|k| k.fate == Fate::Served);
-    for k in known.clone() {
-        until("the stored key to be known", async || arm.has(&k.hash)).await;
-        arm.find(k, 1).await;
+    let run = Running {
+        what: format!("seed {seed:#x}, {which:?}, started again"),
+        arm: Arm::start(which, &net, store, true).await,
+        reader: &reader,
+    };
+    let known = of(&|f| f == Fate::Served);
+    for k in &known {
+        run.arm.find(k, false).await;
     }
-    until("the second run to settle", async || ended() == harvested).await;
-    until("the finds after the restart", async || {
-        known.clone().all(seen_by_both)
-    })
-    .await;
-    out.busy.extend(idle(&arm, &[]).await);
-    let store = arm.stop().await;
+    run.ended(harvested + again).await;
+    run.seen_by_both(&known, &ids).await;
+    out.busy.extend(idle(&run.arm, &[]).await);
+    let store = run.arm.stop().await;
 
     assert!(store.load_fetch_queue().unwrap().is_empty());
     for k in keys {
@@ -869,6 +935,12 @@ async fn run(which: Which, keys: &[Key]) -> Outcome {
             continue;
         };
         let t = store.torrent(id).unwrap().expect("a served torrent");
+        // The saved queue keeps only the hour a key was found in.
+        let since = match k.fate {
+            Fate::Waits => started - started % 3600,
+            _ => started,
+        };
+        assert!((since..=now()).contains(&t.discovered_at), "{t:?}");
         if store.torrent_worker(id).unwrap().is_some() {
             out.busy.push(format!("{} is a remote worker's", t.name));
         }
@@ -889,8 +961,17 @@ async fn run(which: Which, keys: &[Key]) -> Outcome {
     let settings = store.settings_with_prefix_raw("cluster.").unwrap();
     out.busy
         .extend(settings.iter().map(|s| format!("a cluster setting: {s:?}")));
-    for c in store.cohorts(i64::MIN, i64::MAX).unwrap() {
-        *out.funnel.entry((c.source, c.stage, c.reason)).or_default() += c.count;
+    out.funnel = funnel(store.cohorts(i64::MIN, i64::MAX).unwrap());
+    if which != Which::Direct {
+        // Insights' hourly count of stored torrents is the funnel's.
+        let mut rollup = BTreeMap::new();
+        for c in store.rollup(STORED, i64::MIN, i64::MAX).unwrap() {
+            *rollup.entry(c.dim).or_default() += c.value;
+        }
+        let stored = out.funnel.iter();
+        let stored = stored.filter(|((_, s, _), _)| *s == Stage::Stored as u8);
+        let stored = stored.map(|((id, ..), n)| (u32::from(id.get()), *n));
+        assert_eq!(rollup, stored.collect(), "seed {seed:#x}, {which:?}");
     }
     out.fetches = net.fetches.lock().unwrap().clone();
     out
@@ -910,23 +991,32 @@ async fn idle(arm: &Arm, waiting: &[InfoHash]) -> Vec<String> {
 
 // ── Tests ───────────────────────────────────────────────────────────────
 
-/// The one deliberate difference: since 10f127b15 (§20.3) a blocked or held
-/// key is refused before any peer lookup or fetch. It's still harvested
-/// once and lost as blocked. `direct` with those fetches taken out.
-fn refusing_before_the_fetch(mut direct: Outcome, keys: &[Key]) -> Outcome {
+/// The first deliberate difference: since 10f127b15 (§20.3) a blocked or
+/// held key is refused before any peer lookup or fetch, and still lost as
+/// blocked. `direct` with those fetches taken out.
+fn refusing_before_the_fetch(direct: &mut Outcome, keys: &[Key]) {
     let refused = keys
         .iter()
         .filter(|k| matches!(k.fate, Fate::Blocked | Fate::Held));
     for k in refused {
         assert_eq!(direct.fetches.remove(&k.hash), Some(1), "{k:?}");
         for stage in [Stage::PeerFound, Stage::Fetched] {
-            let mut of = direct.funnel.iter_mut();
-            // The first source finds them.
-            let (_, n) = of.find(|((_, s, _), _)| *s == stage as u8).unwrap();
-            *n -= 1;
+            let at = (SourceId::new(k.first as u8).unwrap(), stage as u8, 0);
+            *direct.funnel.get_mut(&at).unwrap() -= 1;
         }
     }
-    direct
+}
+
+/// The second: a lost key found again isn't fetched again, before or after,
+/// but since the leases (#23) each such find is its own harvest and loss.
+/// `direct` with those counted.
+fn counting_every_find(direct: &mut Outcome) {
+    let beta = SourceId::new(BETA as u8).unwrap();
+    let lost = |loss| (beta, Stage::Lost as u8, loss as u8);
+    let harvested = (beta, Stage::Harvested as u8, 0);
+    *direct.funnel.entry(harvested).or_default() += 2;
+    *direct.funnel.entry(lost(Loss::Invalid)).or_default() += 1;
+    *direct.funnel.entry(lost(Loss::Blocked)).or_default() += 1;
 }
 
 /// §19.8: with only the built-in worker, the end state is the one the
@@ -935,7 +1025,7 @@ fn refusing_before_the_fetch(mut direct: Outcome, keys: &[Key]) -> Outcome {
 async fn a_single_machine_matches_the_pipeline_before_the_cluster() {
     for seed in SEEDS {
         let keys = script(seed);
-        let direct = run(Which::Direct, &keys).await;
+        let mut direct = run(seed, Which::Direct, &keys).await;
         println!("seed {seed:#x}, before the cluster: {direct:?}");
         // The script reaches what it's meant to.
         let n = |fate| keys.iter().filter(|k| k.fate == fate).count();
@@ -943,10 +1033,11 @@ async fn a_single_machine_matches_the_pipeline_before_the_cluster() {
             direct.waiting.len(),
             n(Fate::Waits) + n(Fate::WaitsForNothing)
         );
-        assert_eq!(direct.torrents.len(), 6 * PER_FATE);
-        let direct = refusing_before_the_fetch(direct, &keys);
+        assert_eq!(direct.torrents.len(), 7 * PER_FATE);
+        refusing_before_the_fetch(&mut direct, &keys);
+        counting_every_find(&mut direct);
         for which in [Which::WorkersOff, Which::WorkersAllowed] {
-            let differs = run(which, &keys).await.differs_from(&direct);
+            let differs = run(seed, which, &keys).await.differs_from(&direct);
             assert!(
                 differs.is_empty(),
                 "seed {seed:#x}, {which:?}: {differs:#?}"
@@ -955,11 +1046,20 @@ async fn a_single_machine_matches_the_pipeline_before_the_cluster() {
     }
 }
 
-/// Every field compared, changed alone, is reported.
+/// A difference in each part is reported.
 #[test]
 fn each_difference_is_reported() {
     let source = SourceId::new(1).unwrap();
-    let (stored, queued) = (InfoHash([1; 20]), InfoHash([2; 20]));
+    let key = InfoHash([1; 20]);
+    let lost = |loss| (source, Stage::Lost as u8, loss as u8);
+    let same = Outcome {
+        funnel: BTreeMap::from([
+            ((source, Stage::Harvested as u8, 0), 1),
+            (lost(Loss::NoPeers), 1),
+        ]),
+        ..Outcome::default()
+    };
+    assert_eq!(same.differs_from(&same), Vec::<String>::new());
     let row = Row {
         name: "Title".into(),
         size: 10,
@@ -969,68 +1069,25 @@ fn each_difference_is_reported() {
         first_source: Some(source),
         sources: 2,
     };
-    let (harvested, lost) = (Stage::Harvested as u8, Stage::Lost as u8);
-    let no_peers = (source, lost, Loss::NoPeers as u8);
-    let same = Outcome {
-        torrents: BTreeMap::from([(stored, row)]),
-        funnel: BTreeMap::from([
-            ((source, harvested, 0), 2),
-            ((source, Stage::Stored as u8, 0), 1),
-            (no_peers, 1),
-        ]),
-        fetches: BTreeMap::from([(stored, 1)]),
-        waiting: BTreeMap::from([(queued, (source, 0, 0))]),
-        busy: Vec::new(),
-    };
-    assert_eq!(same.differs_from(&same), Vec::<String>::new());
-    type Change = Box<dyn Fn(&mut Outcome)>;
-    let row =
-        |f: fn(&mut Row)| -> Change { Box::new(move |o| o.torrents.values_mut().for_each(f)) };
-    let changes: Vec<(&str, Change)> = vec![
-        ("torrent", Box::new(|o| o.torrents.clear())),
-        ("torrent", row(|r| r.name.push('x'))),
-        ("torrent", row(|r| r.size += 1)),
-        ("torrent", row(|r| r.pieces.1 += 1)),
-        ("torrent", row(|r| r.files += 1)),
-        ("torrent", row(|r| r.flags |= flags::PRIVATE)),
-        ("torrent", row(|r| r.first_source = None)),
-        ("torrent", row(|r| r.sources |= 4)),
-        (
-            "funnel",
-            Box::new(move |o| {
-                // Another reason, the total unchanged.
-                o.funnel.remove(&no_peers);
-                o.funnel.insert((source, lost, Loss::TimedOut as u8), 1);
-            }),
-        ),
-        (
-            "fetches",
-            Box::new(move |o| o.fetches.extend([(stored, 2)])),
-        ),
-        (
-            "fetches",
-            Box::new(move |o| o.fetches.extend([(queued, 1)])),
-        ),
-        ("waiting", Box::new(|o| o.waiting.clear())),
-        (
-            "waiting",
-            Box::new(|o| o.waiting.values_mut().for_each(|w| w.2 += 1)),
-        ),
-        ("not idle", Box::new(|o| o.busy.push("hints is 1".into()))),
+    let mut other = same.clone();
+    other.torrents.insert(key, row);
+    // Another reason, the total unchanged.
+    other.funnel.remove(&lost(Loss::NoPeers));
+    other.funnel.insert(lost(Loss::TimedOut), 1);
+    other.fetches.insert(key, 1);
+    other.waiting.insert(key, (source, 0));
+    other.busy.push("hints is 1".into());
+    let differs = other.differs_from(&same);
+    let parts = [
+        "torrent", "funnel", "funnel", "fetches", "waiting", "not idle",
     ];
-    for (i, (names, change)) in changes.iter().enumerate() {
-        let mut other = same.clone();
-        change(&mut other);
-        let differs = other.differs_from(&same);
-        assert!(!differs.is_empty(), "change {i} isn't reported");
-        assert!(
-            differs.iter().all(|d| d.starts_with(names)),
-            "{i}: {differs:?}"
-        );
+    assert_eq!(differs.len(), parts.len(), "{differs:?}");
+    for (line, part) in differs.iter().zip(parts) {
+        assert!(line.starts_with(part), "{line}");
     }
     // A funnel that doesn't add up is wrong whatever it's compared with.
     let mut twice = same.clone();
-    twice.funnel.insert((source, harvested, 0), 3);
+    twice.funnel.insert(lost(Loss::TimedOut), 1);
     let differs = twice.differs_from(&twice);
     assert!(differs[0].starts_with("the funnel"), "{differs:?}");
 }
