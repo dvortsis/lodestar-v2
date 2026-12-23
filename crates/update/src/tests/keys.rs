@@ -668,6 +668,15 @@ fn an_older_supervisor_starts_an_overlay_signed_by_a_newer_key() {
         overlay(&body, &m.minisig, Sha256::of(BINARY), len, &v, target, &emb),
         Err(Error::UnknownKey)
     );
+    // By its role too, where that key's own channel is looked at.
+    let any = crate::verify::overlay_any;
+    assert_eq!(
+        any(&body, &m.minisig, Sha256::of(BINARY), len, &v, target, &emb),
+        Err(Error::UnknownKey)
+    );
+    let state = TrustState::default();
+    let list = crate::listed(&envelope(&m, None), &emb, &state);
+    assert_eq!(list, Err(Error::UnknownKey));
 }
 
 #[test]
