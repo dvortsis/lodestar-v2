@@ -217,6 +217,11 @@ pub struct RollbackInfo {
     /// the rollback begins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restores_store: Option<bool>,
+    /// The version a rollback reinstalls was signed with a key that has
+    /// been rotated out since: the dialog warns, and Roll back stays
+    /// offered. Windows only; absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revoked_key: bool,
 }
 
 /// One update in `history.json`, newest last.
@@ -285,7 +290,9 @@ pub struct UpdatesStatus {
     /// only) and `rollback_unavailable` (an
     /// update is offered, but a failed one couldn't be rolled back: the
     /// signed list has no installer for the running version and the update
-    /// helper isn't known to keep one; display only), …
+    /// helper isn't known to keep one; display only) and
+    /// `revoked_key_windows` (Windows' `revoked_key`, with its own steps:
+    /// `running.revoked_key` is true; display only), …
     pub notices: Vec<String>,
     pub history: Vec<HistoryEntry>,
 }

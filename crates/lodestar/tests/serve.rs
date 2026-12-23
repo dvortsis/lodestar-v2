@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 mod common;
+mod session;
 
 /// Ends `serve` and everything it started: the test starts it as the
 /// leader of a process group of its own (`process_group(0)`), which its
@@ -152,12 +153,7 @@ fn serves_status_and_stops_cleanly() {
     )
     .unwrap();
     assert!(setup.starts_with("HTTP/1.0 200"), "{setup}");
-    let cookie = setup
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .expect("session cookie")
-        .to_string();
+    let cookie = session::of(&setup);
     // The count lands on the fill thread after the start
     // (X-healthz-count-async): null until then, 0 for this empty store.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -233,7 +229,7 @@ fn serves_status_and_stops_cleanly() {
         status_page.contains("script-src 'unsafe-inline'"),
         "{status_page}"
     );
-    assert!(status_page.contains("fetch(\"/api/status\")"));
+    assert!(status_page.contains("get(\"/api/status\")"));
     // The UI never shadows the API: unknown paths keep the envelope.
     for path in ["/api/v1/nope", "/api/nope"] {
         let r = get(port, path).unwrap();

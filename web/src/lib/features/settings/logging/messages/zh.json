@@ -487,6 +487,8 @@
 	"settings_logging_ev_auth_sign_in_h": "有人登录。",
 	"settings_logging_ev_auth_sign_in_failed_n": "登录失败",
 	"settings_logging_ev_auth_sign_in_failed_h": "一次密码或设置令牌检查失败。该行说明是哪项检查及原因：setup_token 是在设置前点击“继续”时检查的令牌。",
+	"settings_logging_ev_auth_sign_in_old_page_n": "从旧页面登录",
+	"settings_logging_ev_auth_sign_in_old_page_h": "一个在 Lodestar 更新之前打开的页面尝试登录。请重新加载该页面，然后登录。每分钟最多记录一次。",
 	"settings_logging_ev_auth_rate_limited_n": "登录尝试过多",
 	"settings_logging_ev_auth_rate_limited_h": "多次失败后登录被限速。",
 	"settings_logging_ev_auth_password_changed_n": "密码已更改",

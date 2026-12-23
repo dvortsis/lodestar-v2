@@ -12,8 +12,8 @@ subcommand talks to a Lodestar on `--url` (default http://127.0.0.1:8090).
 
 Nothing here fetches anything outside the Lodestar under test (the Lodestar itself may reach the public DHT when DHT is on). The setup token is
 read from the server's own log and is only ever printed redacted. The password is random,
-never printed and never kept; only the session cookie is kept, in `--state` (a temp folder
-the caller deletes). Requests never follow HTTP_PROXY: they only go to the Lodestar under test.
+never printed and never kept; only the session (its cookie and the page value setup answers
+with) is kept, in `--state` (a temp folder the caller deletes). Requests never follow HTTP_PROXY: they only go to the Lodestar under test.
 Every wait is a loop on a condition with a deadline of at least 10 s: no fixed sleeps.
 """
 import argparse
@@ -65,30 +65,35 @@ def wait_for(what, deadline_s, probe):
         time.sleep(0.5)
 
 
-def request(url, path, *, body=None, cookie=None, timeout=15):
+def request(url, path, *, body=None, session=None, timeout=15):
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url.rstrip("/") + path, data=data)
     if data is not None:
         req.add_header("Content-Type", "application/json")
+    cookie, page = session or (None, None)
     if cookie:
         req.add_header("Cookie", cookie)
+    if page:
+        req.add_header("X-Lodestar-Page", page)
     # An empty ProxyHandler: the smoke talks to localhost only, whatever HTTP_PROXY says.
     return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
 
 
-def get_json(url, path, cookie=None):
-    with request(url, path, cookie=cookie) as r:
+def get_json(url, path, session=None):
+    with request(url, path, session=session) as r:
         return json.load(r)
 
 
-def cookie_file(state):
+def session_file(state):
     return os.path.join(state, "session")
 
 
-def read_cookie(state):
+def read_session(state):
+    """The cookie and the page value `setup` kept (no value from a version without one)."""
     try:
-        with open(cookie_file(state), encoding="utf-8") as f:
-            return f.read().strip()
+        with open(session_file(state), encoding="utf-8") as f:
+            cookie, _, page = f.read().strip().partition("\n")
+            return cookie, page
     except OSError:
         fail("no session: run `setup` first")
 
@@ -158,6 +163,7 @@ def cmd_setup(args):
             body={"token": tok, "password": password, "notice_version": notice},
         ) as r:
             raw = r.headers.get("Set-Cookie", "")
+            page = json.load(r).get("page_value", "")
     except urllib.error.HTTPError as e:
         try:
             code = json.load(e).get("error", {}).get("code", "")
@@ -168,9 +174,9 @@ def cmd_setup(args):
     if not m:
         fail("setup answered without a session cookie")
     os.makedirs(args.state, exist_ok=True)
-    path = cookie_file(args.state)
+    path = session_file(args.state)
     with open(path, "w", encoding="utf-8") as f:
-        f.write(m.group(1))
+        f.write(f"{m.group(1)}\n{page}")
     try:
         os.chmod(path, 0o600)
     except OSError:
@@ -181,10 +187,10 @@ def cmd_setup(args):
 
 
 def cmd_crawler(args):
-    cookie = read_cookie(args.state)
+    session = read_session(args.state)
 
     def running():
-        return get_json(args.url, API + "/stats", cookie).get("paused") is False
+        return get_json(args.url, API + "/stats", session).get("paused") is False
 
     wait_for("the crawler to leave the setup hold (stats.paused false)", CRAWLER_WAIT, running)
     print("crawler: out of the setup hold (stats.paused = false)")
@@ -218,10 +224,10 @@ def cmd_crawler(args):
 
 
 def cmd_search(args):
-    cookie = read_cookie(args.state)
+    session = read_session(args.state)
 
     def found():
-        r = get_json(args.url, API + f"/search?q={WORD}&limit=20", cookie)
+        r = get_json(args.url, API + f"/search?q={WORD}&limit=20", session)
         names = {h.get("name") for h in r["hits"]}
         return r["hits"] if all(n in names for n in NAMES) else None
 
@@ -233,10 +239,10 @@ def cmd_zone(args):
     """The update window's zone: what jiff read from the system (`TZ` and the image's
     zoneinfo), so it proves the image honours `TZ`. The engine must be there: one that
     couldn't be built reads "UTC" whatever the zone."""
-    cookie = read_cookie(args.state)
+    session = read_session(args.state)
 
     def zone():
-        u = get_json(args.url, API + "/updates", cookie)
+        u = get_json(args.url, API + "/updates", session)
         try:
             unavailable = u.get("unavailable")
             got = u["policy"]["window_zone"]
@@ -253,7 +259,7 @@ def cmd_zone(args):
     got = wait_for(f"policy.window_zone to read one of {args.expect!r}", ZONE_WAIT, zone)
     # Shown only: it echoes TZ, so it proves nothing about the image.
     try:
-        host = repr(get_json(args.url, API + "/system", cookie)["host"]["time_zone"])
+        host = repr(get_json(args.url, API + "/system", session)["host"]["time_zone"])
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
         host = f"(unreadable: {e})"
     print(f"zone: policy.window_zone = {got!r}, host.time_zone = {host}")

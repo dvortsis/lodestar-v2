@@ -264,6 +264,7 @@ fn windows_update_rollback(config: &Config, yes: bool) -> Outcome {
         &config.db_path(),
         &running,
         channel,
+        crate::update::built_root().ok().as_ref(),
         |summary| {
             println!("{summary}");
             if yes {

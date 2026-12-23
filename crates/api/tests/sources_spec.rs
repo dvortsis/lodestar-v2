@@ -25,7 +25,8 @@ use lodestar_api::ops::{
     SourceAgents, SourceEgress, SourceHealth, SourceKind, SourceNeed, SourcePatch, SourcePriority,
     SourceSchedule, SourceState, StatsResponse,
 };
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
 use lodestar_store::claims::Claims;

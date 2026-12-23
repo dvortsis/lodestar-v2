@@ -17,6 +17,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_auth_sign_in_failed_n,
 		m.settings_logging_ev_auth_sign_in_failed_h
 	],
+	'auth.sign_in_old_page': [
+		m.settings_logging_ev_auth_sign_in_old_page_n,
+		m.settings_logging_ev_auth_sign_in_old_page_h
+	],
 	'auth.rate_limited': [
 		m.settings_logging_ev_auth_rate_limited_n,
 		m.settings_logging_ev_auth_rate_limited_h
