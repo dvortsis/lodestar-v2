@@ -364,5 +364,58 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 13c242b98's test runs cancelled by the runner at 12:31Z.
 - X-filter19-fix: public text checked and OK'd with small changes; one push without a PR follows, then a fresh reviewer. If #1679's `filter budget` shows a worst shape over 12 ms, decide before its PR.
 
-- #1675 X-sec-SD-02: one more round after 6feeb44ea, then a fresh reviewer reads the difference.
+- #1675 X-sec-SD-02: one more round after e43ac55ea; the same reviewer reads the difference. Its tests at the old head are cancelled.
 - 2026-12-23T12:40Z: nightlies: E2E and Release at c3de5beb green; the scheduled CI at 37686106, Fuzz and macOS nightlies at a85efc68 still queued. #1672 waits for its last summary check only.
+- 2026-12-23T12:39Z heartbeat: unsafe-code guard on main (a85efc68) ok; no failed test on main; queue delay p90 36 min; testerbox has reported nothing; all eight sessions alive.
+- X-update-notice-linux (1.0): public text OK'd; one test waits for 0.6.1's release; push without a PR, fresh reviewer (its `confirms`); its deps gain X-sec-SD-23 in r66. No PR before the 0.6.1 fixes are merged.
+- M8-CHAOS-4 given to slot 5's session, step 0 first.
+- X-update-notice-linux: pushed at 5699f4c414f7907891c3e76c686a0869e34cd856 (no PR), in review by a fresh reviewer. One test waits for 0.6.1's release.
+- X-update-notice-linux keeps its own entry on its branch (r65 doesn't have it): tell slot 5 to add the X-sec-SD-23 dep there with the review's fixes.
+- X-filter19-fix: pushed at 9d64a039fecbd6e8ebcbc345a428058a7647cac8 (no PR), in review by a fresh reviewer; its PR opens after #1679's filter budget figures.
+- M8-CHAOS-4 step 0 approved: a port of the pipeline before the leases (82a51e00) as the reference, three arms, end states compared; push without a PR, fresh reviewer.
+- #1664 X-va-results-list: the mid-list fix read, approved at 3eee0b5948641a6f410f48bd29a5cedeaec93a49; merge when green.
+- #1670 X-data-folder-owner: second round at 954779477094f514217e18196c75d26952d69939; its reviewer reads the difference.
+- X-worker-cutoff-pause step 0 approved: a cut-off worker pauses after 2 missed beats, the plan keeps its place for 19 s (restart included), a clock that counts sleep; starts once X-sec-SD-24 is ready-local.
+- #1683 X-sec-S6-05 part 1: CI's e2e type check failed (two test files' sample companions); fixed, read and approved at c7d636f51f3069ea6d464ad79d5bcb2e3a3c7caa; merge when green.
+- For r66: CLAUDE.md's list before a push gains `npm run e2e:typecheck` in web/ (it failed in CI only, on #1673 and #1683).
+- 2026-12-23T13:05Z: merged #1672 X-lease-epoch-durable (ffeb877f).
+- 2026-12-23T13:15Z: main's CI at 6ef30bd9, 8436b405 and a85efc68 cancelled (ffeb877f's and c3de5beb's stay).
+- X-update-notice-linux: reviewed MERGE at 5699f4c4; small points (a damaged trust file after a confirmation, four cheap tests, a description) in one more push; the runner reads it; PR after the 0.6.1 fixes.
+- #1679's `filter budget` passed (47.4 of 50 us; worst shape 14.19 of 15 ms on a slower machine at GitHub). It merges as it is; X-filter19-fix brings the worst shape under 11 ms, without holding ordinary large torrents in other scripts sooner.
+- #1670 X-data-folder-owner: FIX FIRST at 954779477 (a command that follows a planted link; mounts inside the folder). The runner cut it down: one command, only for an empty folder root made; everything else says whose it is and links the guide. Tests at the old head cancelled.
+- X-filter19-fix: reviewed FIX FIRST at 9d64a039 (cost metering and one storage point; no hold lost, no name newly held); one more push, the same reviewer reads the difference.
+- X-va-dialogs step 0 approved: a backdrop token that darkens in dark themes too, footers that never leave the window (stacked in Tab order on phones), 16 px margins, a palette that keeps its top; five size limits up to +20 B over the prototype. Filters' dialogs after #1680.
+- X-flake-dialog-first-load: cause fixed in the web test settings (the first dialog's modules are bundled; 13.8 s to 0.8 s); PR comes, the runner reads it.
+- M8-CHAOS-4: pushed at 416d2abb84a9ae52469ae221c25a26966f051c8f (no PR), in review by a fresh reviewer; 1,036 lines against 450 planned.
+- #1664: one more fault (a failed search's message can stay behind the pinned bars); the fix, a search for the same mistake and 20 repeats of its browser tests go into one last push; 3eee0b594 doesn't merge, its tests are cancelled.
+- #1684 X-flake-dialog-first-load at 066de02ebe2e0118f2c5ef208909577e1f7e82d8: read and approved by the runner (test settings only), merge when green; then delete slice/X-flake-dialog-first-load.
+- M8-CHAOS-4: reviewed FIX FIRST at 416d2abb8 (a second, accepted counting difference to assert and record: a lost key found again counts as a harvest and an invalid loss; the first source always the lowest; timeouts say too little); one push, reviewer ad1916b5160676b6f reads the difference.
+- #1664: the session found a larger fault with the same cause (typing in the pinned search box moves the page, because the bars' height was the page's scroll padding); it's now the results' scroll margin. Granted: Search results 48,253 B, Discover 36,731, Alert 37,148, key commands 3,776, each +15 at most. One push, then reviewer a1cda04c6772095f0 reads commands.ts and results.css in full.
+- 14:26Z: #1679 X-filter04-08-fix merged (1687c633). Delete slice/X-filter04-08-fix.
+- main's queued tests at ffeb877f and a85efc68 cancelled by the runner (1687c633 replaces them).
+- X-filter19-fix pushed at d66503f5af2a21013f62ba902710b0c024560ede (no PR; onto 1687c633 without a conflict); its reviewer reads the difference.
+- X-list-held-notice (50b61e95): push allowed, no PR until a fresh reviewer has read it.
+- #1670 X-data-folder-owner: cut down and pushed at 285374f0de13975c377a337635c20d83c5779206 (one command, one case); the same reviewer reads the whole file.
+- X-va-dialogs built (45f9eafb4, local); push without a PR allowed, then a fresh reviewer; Filters' dialogs and final sizes after #1680 and #1664; Settings connection screens' limit also granted, up to +20 B.
+- X-va-legal-summary starts locally on #1680's head; no push before #1680 has merged.
+- X-update-notice-linux: approved at 7b5b6d74080a3f51a2ad7109abbf4c6d53b07911 (read by the runner after its review); PR after the 0.6.1 fixes are merged, with one small test change.
+- X-list-held-notice pushed at 50b61e95caf3fbb9971f39343fe63b08cee0b8f4 (no PR), in review.
+- X-filter19-fix-b: step 0 approved (1.0, one small slice after X-filter19-fix merges, seven conditions); CORE_VERSION 12 if 0.6.1 shipped with 11.
+- X-va-dialogs pushed at 45f9eafb4bf5822e870e61b73ec9e1de73f12d89 (no PR): fresh reviewer to start when one of the three running ones ends (NOT yet started).
+- X-va-legal-summary built locally on #1680's head; the owner's words unchanged; PR when #1680 is merged, then a fresh reviewer.
+- M8-CHAOS-4 pushed at 0e88ed6e7071ab19f2c38c61654492d330839bce; its reviewer reads the difference.
+- M8-PERF-2 given to slot 5 (15:2xZ), step 0 first.
+- M8-PERF-2 step 0 approved: one bench of ingest and grants together over real mTLS with workers in a second process; grant p95 gates at 1,000/s offered; memory stays in worker_rss.rs. New slice for r66: M8-PERF-2b (both run in bench-10m.yml).
+- #1670 at 285374f0d: three small fixes (a slash at the end, the guide's mount check, an empty folder of an ordinary user), one push; the runner reads the difference. Old head's tests cancelled.
+- 15:25Z: #1674 M8-CHAOS-3 merged (47a333dd). Delete slice/M8-CHAOS-3.
+- main's CI at 1687c633 cancelled by the runner (47a333dd replaces it).
+- 15:3xZ: #1680 X-sec-SD-01-b merged (e8df7e81; #1673 closed with it), #1684 X-flake-dialog-first-load merged. Delete slice/X-sec-SD-01-page-value, slice/X-sec-SD-01-r2, slice/X-flake-dialog-first-load.
+- X-review-scripts-login (slot 3, small): the dated review scripts sign in the new way, before M8-DR.
+- #1683 conflicts with main in web/.size-limit.mjs after #1680: slot 6 brings main in (one push; the runner reads the merge). #1664 the same, with its next push.
+- X-va-dialogs: head 09a07645723626e72e11c8cecb3eb296b9764701 (tests only since 45f9eafb4), in review.
+- X-va-legal-summary: PR opens on main 922b79db with green checks, then a fresh reviewer. User docs follow-up after #1644: chapter 1:40, chapter 2 and its picture, docs/operations.md:206, README.md:53 and :136.
+- X-list-held-notice: reviewed, no blocking finding; two small fixes, wording 'It isn't used while it waits for your decision.'; then its PR, the runner reads the difference.
+- #1670 X-data-folder-owner: approved at 9b79c0c0536d37b502c2811fbdf35981a500909f; merges after #1644 (conflicts in docs/user/06 and revisions.md; its text is 1.0's). Then slot 2 brings main in and the runner reads the merge. Tests at this head cancelled.
+- main's tests at 47a333dd and e8df7e81 cancelled by the runner (922b79db replaces them).
+- M8-CHAOS-4: reviewed MERGE at 0e88ed6e7071ab19f2c38c61654492d330839bce, two wording points; its PR opens when the runner says so, after the 0.6.1 fixes.
+- 2026-12-23T15:42Z heartbeat: unsafe-code guard on main (922b79db) ok; no failed test on main. The macOS nightly at a85efc68 is red only because GitHub had no Mac for `lib` and `tests-a`, both tries (bins and tests-b passed); read the next nightly. The fuzz nightly at a85efc68 is running. Scheduled CI at 37686106 green. #1670's and #1683's conflicts are known. Testerbox has reported nothing; all eight sessions alive.

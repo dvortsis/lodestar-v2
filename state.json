@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-23T12:37:58Z",
+  "updated_at": "2026-12-23T15:40:18Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-23T12:37:58Z",
+  "last_heartbeat": "2026-12-23T15:40:18Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11934,26 +11934,26 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-23T12:37:58Z",
+    "updated": "2026-12-23T15:40:18Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-filter04-08-fix",
+        "slice": "X-filter19-fix",
         "role": "build",
         "agent": "claude",
-        "doing": "Private content-filter fixes: one is approved and in GitHub's tests, the next is built and goes to its review. Then a note on the Settings overview when a blocklist waits for you",
-        "since": "2026-12-23T06:38:39Z",
+        "doing": "The first private content-filter fix is merged, the next is in its second review. A note on the Settings overview when a blocklist waits for you gets its last corrections",
+        "since": "2026-12-23T15:40:18Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
       },
       {
         "slot": 2,
-        "slice": "X-data-folder-owner",
+        "slice": "X-sec-SD-24",
         "role": "build",
         "agent": "claude",
-        "doing": "Fixing what a review found in the message about who owns the data folder. New cluster tests are approved and in GitHub's tests",
-        "since": "2026-12-22T23:26:36Z",
+        "doing": "The last checks of a private cluster fix for 1.0. New cluster tests are merged; the message about who owns the data folder is approved and merges after the 0.6.0 guide",
+        "since": "2026-12-23T15:40:18Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn8rS1ftrSjA1hGU236"
@@ -11963,7 +11963,7 @@
         "slice": "R-sec-cut",
         "role": "build",
         "agent": "claude",
-        "doing": "Security release 0.6.0: its 24-hour test runs until 20:15 UTC on 23 December. The main fix for 0.6.1 is approved and in GitHub's tests",
+        "doing": "Security release 0.6.0: its 24-hour test runs until 20:15 UTC on 23 December. The main fix for 0.6.1 is merged",
         "since": "2026-12-22T04:15:32Z",
         "status": "active",
         "owner": "runner",
@@ -11974,7 +11974,7 @@
         "slice": "X-sec-SD-02",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for release 0.6.1: the first is being reworked after a review, two more are being tested",
+        "doing": "Private fixes for release 0.6.1: the first gets one more round after its review, two more wait for it",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11982,11 +11982,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-sec-SD-23",
+        "slice": "M8-PERF-2",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for updates in release 0.6.1: one merged, one approved and in GitHub's tests",
-        "since": "2026-12-23T06:38:39Z",
+        "doing": "Building a speed test for running Lodestar on several computers. A private fix for updates in 0.6.1 is approved and in GitHub's tests",
+        "since": "2026-12-23T15:40:18Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
@@ -11996,7 +11996,7 @@
         "slice": "X-sec-S6-05",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for remote workers and helper apps: two approved and in GitHub's tests, one in its last checks",
+        "doing": "Private fixes for helper apps: one is approved and brought up to date with main, one gets its review's corrections",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12007,7 +12007,7 @@
         "slice": "X-va-results-list",
         "role": "build",
         "agent": "claude",
-        "doing": "Search shows every result, and no row is cut off: one last correction before GitHub's tests",
+        "doing": "Search shows every result, and the page stays put while you type: last checks before its next review",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-22T23:06:19Z",
@@ -12015,13 +12015,13 @@
       },
       {
         "slot": 8,
-        "slice": "X-va-dialogs",
+        "slice": "X-va-legal-summary",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for release 0.6.1 is approved and in GitHub's tests. Next: dialogs that fit every screen, and the Legal Notice summary",
+        "doing": "The Legal Notice summary: last checks before its pull request. The dialogs that fit every screen are in review",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-23T12:37:58Z",
+        "since": "2026-12-23T15:40:18Z",
         "status": "active"
       }
     ]
@@ -12157,7 +12157,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-23T12:37:58Z",
+  "heartbeat": "2026-12-23T15:40:18Z",
   "updated": "2026-12-23T00:40:10Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13208,7 +13208,7 @@
     ]
   },
   "next_pick": {
-    "note": "2026-12-23T12:37:58Z: all eight slots are busy. Next, in order: M8-CI; X-aud-soak-screen-main; M8-CHAOS-4; M8-PERF-2; X-va-insights-phone; M8-DOC-3a (after 0.6.0 is published); M8-DR (after the X-va fixes); X-consent-gate-lift-account. Security fixes for 0.6.1 come before all of them.",
+    "note": "2026-12-23T15:40:18Z: all eight slots are busy. Next, in order: M8-CI; X-aud-soak-screen-main; X-worker-cutoff-pause (slot 2); X-va-insights-phone; M8-DOC-3a (after 0.6.0 is published); M8-DR (after the X-va fixes); X-consent-gate-lift-account. Security fixes for 0.6.1 come before all of them.",
     "unheld": true
   },
   "merge_order": [],
