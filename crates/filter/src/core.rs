@@ -31,7 +31,7 @@ use std::sync::Arc;
 use lodestar_classify::{ContentType, FileInfo};
 
 use crate::hash::{IdMap, TermSet, TermSetError, term_hash};
-use crate::normalize::{self, Token, Tokenizer};
+use crate::normalize::{self, Kind, Token, Tokenizer};
 use crate::payload::{PayloadSig, payload_sig, payload_sig_by_flags};
 
 /// What a rule does to a torrent it matches (§20.3), weakest first.
@@ -624,7 +624,9 @@ pub fn with_budget_scale<T>(scale: u64, f: impl FnOnce() -> T) -> T {
 /// 6: X-filter12-fix part 1. 7: X-filter12-fix part 2. 8: X-sec-S1-46b,
 /// which judges each torrent's other readings as well (the pipeline's
 /// `readings`). 9: X-sec-S4-05-06-14 (detail held, docs/security/v1 §5).
-pub const CORE_VERSION: i64 = 9;
+/// 10: X-filter04-08-fix, with the X-filter fixes before it since 9
+/// (detail held likewise).
+pub const CORE_VERSION: i64 = 10;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
 const V1_TOKENS: usize = 128;
@@ -658,7 +660,8 @@ pub fn read_whole_by_v1(item: &Item) -> bool {
 /// Whether a core re-judge reads stored torrent `item` first (§20.5):
 /// version 1 didn't read it whole, or it reads differently in the earlier
 /// reading, which the released core used alone; or it has a long word
-/// that may read in parts ([`normalize::long_mixed`]); or it has a word
+/// that may read in parts ([`normalize::long_mixed`]); or a word is read
+/// in other ways too ([`normalize::reads_other_ways`]); or it has a word
 /// the built-in exceptions read ([`exception_words`]); or the classifier
 /// would class it as Adult but for counter words
 /// ([`lodestar_classify::counters_lowered`]). Every other stored torrent
@@ -669,6 +672,7 @@ pub fn rejudge_first(item: &Item) -> bool {
     !read_whole_by_v1(item)
         || crate::normalize::splits(texts())
         || texts().any(normalize::long_mixed)
+        || normalize::reads_other_ways(texts())
         || exception_words(item.name, CONTEXT | RATING)
         || paths.iter().any(|p| exception_words(p, RATING))
         || lodestar_classify::counters_lowered(item.name, item.files)
@@ -772,6 +776,9 @@ const AFTER_FIRST: u16 = 1 << 6;
 const AFTER_SECOND: u16 = 1 << 7;
 /// `age NN`.
 const BEFORE: u16 = 1 << 8;
+/// What an extra token can be ([`Kind`]): a term, or a word that makes a
+/// number an age. Never context, nor a rating.
+const EVIDENCE: u16 = SEXUAL | ROLE | CODE | AFTER | AFTER_FIRST | AFTER_SECOND | BEFORE;
 
 /// Words that aren't indicative, kept as plain lists.
 const PLAIN: &[(u16, &[&str])] = &[
@@ -1158,14 +1165,15 @@ pub struct Fixture {
 }
 
 impl Fixture {
+    /// With the extra tokens, which the core judges by.
     pub fn of(name: &str, paths: &[&str], content_type: ContentType) -> Fixture {
         let mut n = Vec::new();
-        normalize::tokens(name, &mut n);
+        normalize::all_tokens(name, &mut n);
         let files = paths
             .iter()
             .map(|p| {
                 let mut t = Vec::new();
-                normalize::tokens(p, &mut t);
+                normalize::all_tokens(p, &mut t);
                 t
             })
             .collect();
@@ -1190,7 +1198,7 @@ impl Fixture {
             for t in text {
                 out.extend_from_slice(&t.pos.to_le_bytes());
                 out.extend_from_slice(&t.hash.to_le_bytes());
-                out.extend_from_slice(&t.num.unwrap_or(u16::MAX).to_le_bytes());
+                out.extend_from_slice(&t.stored().to_le_bytes());
             }
         }
         out
@@ -1225,7 +1233,7 @@ impl Fixture {
                 text.push(Token {
                     pos: u32::from_le_bytes(t[0..4].try_into().ok()?),
                     hash: u64::from_le_bytes(t[4..12].try_into().ok()?),
-                    num: (num != u16::MAX).then_some(num),
+                    kind: Kind::from_stored(num),
                 });
             }
             texts.push(text);
@@ -1277,10 +1285,11 @@ impl Core {
     }
 
     fn flags(&self, t: &Token) -> u16 {
-        if t.num.is_some() {
+        if t.num().is_some() {
             return 0;
         }
-        self.lexicon.get(&t.hash).copied().unwrap_or(0)
+        let f = self.lexicon.get(&t.hash).copied().unwrap_or(0);
+        if t.extra() { f & EVIDENCE } else { f }
     }
 
     /// The first hit of a switched-on rule, in evaluation order. A floor
@@ -1386,14 +1395,14 @@ impl Core {
             return None;
         }
         let (s, over, read) = normalize::with_splitting(|tok| {
-            tok.meter(normalize::CUT_ONLY);
+            tok.meter(budget());
             let mut scratch = Scratch::default();
             let s = self.patterns_with(tok, &mut scratch, item, neutral, None);
             (s, tok.over(), tok.work())
         });
         if over {
-            // A text of this reading reached the token cap: it isn't read
-            // whole, so the torrent is too large to judge.
+            // Past the budget by itself, or a text of it at the token cap:
+            // it isn't read whole, so the torrent is too large to judge.
             return Some(vec![self.too_large_hit()]);
         }
         let mut s = s;
@@ -1531,10 +1540,11 @@ impl Core {
             }
         };
         for (t, &f) in tokens.iter().zip(flags) {
-            if let Some(n) = t.num {
+            if let Some(n) = t.num() {
                 // CSX-4: only 1 to 17 can be a minor age.
-                // A position is listed once. Its numbers come one after
-                // another, so only the last needs checking.
+                // A position's own numbers come one after another, so it's
+                // listed once for them. An extra one can list it again,
+                // which changes nothing.
                 if !MINOR_AGES.contains(&n) || s.ages.last() == Some(&t.pos) {
                     continue;
                 }
@@ -1550,7 +1560,8 @@ impl Core {
                 }
                 continue;
             }
-            if f == 0 || (!neutral.words.is_empty() && neutral.words.contains(t.hash)) {
+            if f == 0 || (!neutral.words.is_empty() && !t.extra() && neutral.words.contains(t.hash))
+            {
                 continue;
             }
             if f & SEXUAL != 0 {
@@ -1974,8 +1985,12 @@ impl Core {
 }
 
 #[cfg(test)]
+mod newly_held_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::normalize::tests::{digits_for_letters, spellings};
     use proptest::prelude::*;
 
     /// The store never expires the hold of a torrent too large to judge.
@@ -2190,8 +2205,8 @@ mod tests {
     }
 
     /// End to end through the core: an earlier reading that reaches the
-    /// token cap, metered with `CUT_ONLY` on the thread's splitting
-    /// tokenizer, leaves it unmetered, so `read_whole_by_v1`'s unmetered
+    /// token cap, metered on the thread's splitting tokenizer, leaves it
+    /// unmetered, so `read_whole_by_v1`'s unmetered
     /// earlier reading after it on the same thread still reads its text
     /// whole. A meter left running would read that text as nothing, and
     /// a text past version 1's limits in the earlier reading would pass
@@ -2462,7 +2477,7 @@ mod tests {
     /// first; one without isn't, for that.
     #[test]
     fn exception_words_are_judged_first() {
-        let item = |name, paths: &[&str]| {
+        let item = |name: &str, paths: &[&str]| {
             let files: Vec<FileInfo> = paths
                 .iter()
                 .map(|p| FileInfo::new(p.split('/').map(str::to_owned).collect(), 1))
@@ -2478,6 +2493,14 @@ mod tests {
         assert!(item("Another Film Documentary", &["Another Film.mkv"]));
         assert!(item("Another Film 2001", &["Extras/Rated 12.mkv"]));
         assert!(!item("Another Film 2001", &["Extras/Documentary.mkv"]));
+        // A word read in other ways too.
+        for word in digits_for_letters("film").chain(spellings("film").take(40)) {
+            if !crate::normalize::reads_other_ways([word.as_str()]) {
+                continue;
+            }
+            assert!(item(&word, &["Another Film.mkv"]), "{word}");
+            assert!(item("Another", &[&format!("{word}.mkv")]), "{word}");
+        }
         // Adult but for counter words.
         assert!(item("Another Film XXX", &["Part 1 Tutorial.mkv"]));
         assert!(!item("Another Film XXX", &["Part 1.mkv"]));
@@ -2614,7 +2637,7 @@ mod tests {
                             pos: pos as u32,
                             hash: word(w),
                             // Some plain words are a number instead.
-                            num: (w.0 == 8).then(|| (w.1.index(20)) as u16),
+                            kind: if w.0 == 8 { Kind::Number(w.1.index(20) as u16) } else { Kind::Word },
                         })
                         .collect()
                 })
@@ -2657,6 +2680,57 @@ mod tests {
         }
     }
 
+    /// The earlier reading is held to the budget by itself, whatever the
+    /// joined one costs, by the core and the engine alike.
+    #[test]
+    fn the_earlier_reading_keeps_to_the_budget() {
+        let c = core();
+        let engine = crate::Engine::new(c.clone());
+        // Words of letters and a digit, all different, a mark after each.
+        let files = |n: usize| -> Vec<FileInfo> {
+            let letter = |k: usize| char::from(b'a' + (k % 26) as u8);
+            (0..n)
+                .map(|i| {
+                    let words = (0..100).map(|j| i * 100 + j);
+                    let word = |k: usize| {
+                        let w = [k, k / 26, k / 676, k / 17_576].map(letter);
+                        w.into_iter().chain(['1', 'a', '\u{2065}'])
+                    };
+                    FileInfo::new(vec![words.flat_map(word).collect()], 1)
+                })
+                .collect()
+        };
+        let (mut held_at, mut joined_at) = (None, None);
+        for n in (10..1_000).step_by(10) {
+            let files = files(n);
+            let item = Item {
+                hashes: &[],
+                name: "Title",
+                files: &files,
+                content_type: ContentType::Video,
+            };
+            let paths = || files.iter().map(|f| &f.path[..]);
+            let (mut t, mut e) = (Vec::new(), Vec::new());
+            let whole = normalize::read_split("Title", paths(), &mut t, &mut e);
+            let held = c.verdict(&item).is_some_and(|h| h.rule == CoreRule::Cs0a);
+            assert!(whole.work.is_some() || held, "{n}");
+            let judged = engine.judge(&item, None, 0).decision;
+            assert_eq!(held, judged.is_some(), "{n}");
+            if held {
+                held_at.get_or_insert(n);
+            }
+            if read_cost(&item).is_none() {
+                joined_at = Some(n);
+                break;
+            }
+        }
+        // Held by the earlier reading alone, before the joined one is.
+        assert!(
+            held_at.is_some() && held_at < joined_at,
+            "{held_at:?} {joined_at:?}"
+        );
+    }
+
     /// The joined reading's work is recorded without the classifier
     /// lookup's, which the earlier reading adds itself where each reading
     /// is charged for it, so it's charged once in each.
@@ -2679,6 +2753,215 @@ mod tests {
             let asked = adult_lookup_work(&item, &s, most);
             assert!(asked > 0 && lookup.answer.get().is_some());
             assert_eq!(lookup.joined_work.get(), Some(s.work - asked), "{most}");
+        }
+    }
+
+    /// Each way of marking an age counts from an extra token as from a
+    /// word: after the number in one word or two, and before it. A rating
+    /// does not.
+    #[test]
+    fn extra_tokens_mark_ages() {
+        let c = core();
+        let ages = |text: &str| {
+            let mut t = Vec::new();
+            Tokenizer::default().text(text, &mut t);
+            let mut flags = Vec::new();
+            c.flags_of(&t, &mut flags);
+            let s = c.signals(&t, &flags, &Neutral::default(), &mut Vec::new());
+            !s.ages.is_empty()
+        };
+        // Every spelling of each word, the numbers as they are.
+        for marked in [
+            "12 yo",
+            "12 yearold",
+            "12 years old",
+            "12 y o",
+            "aged 12",
+            "rated 12 yo",
+        ] {
+            assert!(ages(marked), "{marked}");
+            let words: Vec<&str> = marked.split(' ').collect();
+            for (i, word) in words.iter().enumerate().filter(|w| *w.1 != "12") {
+                // The last word written with digits too.
+                let last = i > 0 && i + 1 == words.len();
+                let digits = digits_for_letters(word).filter(|_| last);
+                for spelled in spellings(word).chain(digits) {
+                    let mut w = words.clone();
+                    w[i] = &spelled;
+                    // A lone digit is a number.
+                    if spelled.parse::<u16>().is_err() {
+                        let text = w.join(" ");
+                        assert!(ages(&text), "{text}");
+                    }
+                }
+            }
+        }
+        // A rating in an extra token takes no age away, and marks none.
+        for rated in spellings("rated") {
+            assert!(ages(&format!("aged {rated} 12 yo")), "{rated}");
+            assert!(ages(&format!("{rated} aged 12")), "{rated}");
+            assert!(!ages(&format!("{rated} 12")), "{rated}");
+        }
+    }
+
+    /// A Neutralize entry takes away its word, not another word's extra
+    /// token that reads like it.
+    #[test]
+    fn an_entry_takes_away_only_its_word() {
+        let c = core();
+        let neutral = Neutral {
+            words: TermSet::of(&["lexa"]),
+            ..Neutral::default()
+        };
+        let sexual = |text: &str| {
+            let mut t = Vec::new();
+            Tokenizer::default().text(text, &mut t);
+            let mut flags = Vec::new();
+            c.flags_of(&t, &mut flags);
+            c.signals(&t, &flags, &neutral, &mut Vec::new()).sexual
+        };
+        assert!(sexual("plain lexa").is_empty());
+        let mut seen = 0;
+        for spelled in spellings("lexa") {
+            // The word itself where the first reading has it.
+            let mut first = Vec::new();
+            normalize::tokens(&spelled, &mut first);
+            let itself = first.iter().any(|t| t.hash == term_hash("lexa"));
+            let read = sexual(&format!("plain {spelled}"));
+            assert_eq!(read.is_empty(), itself, "{spelled}");
+            seen += usize::from(!itself);
+        }
+        assert!(seen > 0);
+    }
+
+    /// Whatever the first reading holds stays held by the same rules with
+    /// an extra token for an age marker or a rating beside it.
+    #[test]
+    fn an_extra_marker_never_lifts_a_hold() {
+        let c = core();
+        let rules = |name: &str| -> Vec<CoreRule> {
+            let item = Item {
+                hashes: &[],
+                name,
+                files: &[],
+                content_type: ContentType::Video,
+            };
+            c.hits(&item).iter().map(|h| h.rule).collect()
+        };
+        for held in [
+            "lexa 12 yo",
+            "lexa aged 12",
+            "lexa 12 years old",
+            "lexa rolea",
+            "codex",
+        ] {
+            let first = rules(held);
+            assert!(!first.is_empty(), "{held}");
+            for marker in ["rated", "aged", "yo", "yearold", "old"]
+                .into_iter()
+                .flat_map(|w| spellings(w).step_by(7))
+            {
+                for text in [format!("{marker} {held}"), format!("{held} {marker}")] {
+                    let now = rules(&text);
+                    assert!(first.iter().all(|r| now.contains(r)), "{text}");
+                }
+            }
+        }
+    }
+
+    /// A stored example keeps the extra tokens, so it fails while the core
+    /// still holds what it was made from.
+    #[test]
+    fn a_fixture_holds_by_its_extra_tokens() {
+        let c = core();
+        let names = spellings("lexa")
+            .map(|w| format!("{w} rolea"))
+            .chain(spellings("rolea").map(|w| format!("plain {w} lexa")))
+            .chain(spellings("yo").map(|w| format!("lexa 12 {w}")));
+        for name in names.step_by(3) {
+            let name = name.as_str();
+            let item = Item {
+                hashes: &[],
+                name,
+                files: &[],
+                content_type: ContentType::Video,
+            };
+            let rules = |hits: Vec<Hit>| hits.iter().map(|h| h.rule).collect::<Vec<_>>();
+            let of = Fixture::of(name, &[], ContentType::Video);
+            let stored = Fixture::decode(&of.encode()).expect("reads back");
+            assert_eq!(stored, of);
+            let held = rules(c.hits(&item));
+            assert!(!held.is_empty(), "{name}");
+            assert_eq!(rules(c.fixture_hits(&stored)), held, "{name}");
+            // In a file's path as in the name.
+            let files = [FileInfo::new(vec!["plain".into(), name.into()], 1)];
+            let item = Item {
+                name: "plain",
+                files: &files,
+                ..item
+            };
+            let of = Fixture::of("plain", &[&format!("plain/{name}")], ContentType::Video);
+            let held = rules(c.hits(&item));
+            assert!(!held.is_empty(), "{name}");
+            assert_eq!(rules(c.fixture_hits(&of)), held, "{name}");
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
+
+        /// Extra tokens ([`Kind`]) only add evidence: the context and what
+        /// an entry takes away read as they do without them, so every rule
+        /// that hits still does. One that marks an age only adds ages.
+        #[test]
+        fn extra_tokens_only_add_evidence(
+            words in proptest::collection::vec((
+                proptest::sample::select({
+                    let plain = ["lexa", "rolea", "medical", "documentary", "rated", "codex", "yo", "plain", "x264", "12", "9"];
+                    let spelled = plain.iter().flat_map(|w| spellings(w).step_by(5).chain(digits_for_letters(w)));
+                    plain.iter().map(|w| w.to_string()).chain(spelled).collect::<Vec<_>>()
+                }),
+                proptest::sample::select(vec![" ", ".", "-", "2", "\u{D7}"]),
+            ), 1..10),
+            entry in proptest::option::of(proptest::sample::select(vec!["lexa", "rolea", "medical"])),
+        ) {
+            let c = core();
+            let text: String = words.iter().map(|(w, s)| format!("{w}{s}")).collect();
+            let mut all = Vec::new();
+            Tokenizer::default().text(&text, &mut all);
+            let first: Vec<Token> = all.iter().filter(|t| !t.extra()).copied().collect();
+            let neutral = Neutral {
+                words: entry.iter().map(|w| term_hash(w)).fold(TermSet::default(), |mut s, h| {
+                    s.insert(h);
+                    s
+                }),
+                ..Neutral::default()
+            };
+            let of = |tokens: &[Token]| {
+                let mut flags = Vec::new();
+                c.flags_of(tokens, &mut flags);
+                c.signals(tokens, &flags, &neutral, &mut Vec::new())
+            };
+            let (with, without) = (of(&all), of(&first));
+            proptest::prop_assert_eq!(&with.context, &without.context);
+            proptest::prop_assert_eq!(with.no_context, without.no_context);
+            for (more, less) in [
+                (&with.ages, &without.ages),
+                (&with.roles, &without.roles),
+                (&with.sexual, &without.sexual),
+                (&with.codes, &without.codes),
+            ] {
+                proptest::prop_assert!(less.iter().all(|p| more.contains(p)), "{}", text);
+            }
+            for ct in [ContentType::Video, ContentType::Adult] {
+                let rules = |s: &Signals| -> Vec<CoreRule> {
+                    let explicit = !s.sexual.is_empty();
+                    let hits = c.judge(&[(Field::Name, s.clone())], explicit, ct);
+                    hits.iter().map(|h| h.rule).collect()
+                };
+                let (with, without) = (rules(&with), rules(&without));
+                proptest::prop_assert!(without.iter().all(|r| with.contains(r)), "{}", text);
+            }
         }
     }
 

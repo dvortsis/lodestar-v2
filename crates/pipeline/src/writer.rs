@@ -5833,8 +5833,7 @@ mod tests {
         }
     }
 
-    /// A hash one of your rules held, then the core by a claim: once the
-    /// core's hold is released, your rule holds it when it's fetched again.
+    /// Your rule holds a hash again after a core hold on it ends.
     #[tokio::test]
     async fn your_rule_holds_again_after_a_core_hold_ends() {
         use lodestar_store::{Filtered, Held};

@@ -4,9 +4,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { request } from '@playwright/test';
-
-type Cookie = Parameters<import('@playwright/test').BrowserContext['addCookies']>[0][number];
+import { request, type BrowserContext } from '@playwright/test';
 
 /** Where the signed-in storage state is written; a path a spec can pass as `storageState`. */
 // Absolute, next to the config, so it does not depend on the working folder (Playwright clears
@@ -15,9 +13,31 @@ export const FIXTURE_STATE = fileURLToPath(
 	new URL('../../test-results/.auth/fixture.json', import.meta.url)
 );
 
-/** The stored session's cookies, for a spec that needs them on a context it made itself. */
-export const fixtureCookies = (): Cookie[] =>
-	JSON.parse(readFileSync(FIXTURE_STATE, 'utf8')).cookies as Cookie[];
+/** Puts the stored session on a context a spec made itself: its cookies and the page's own value. */
+export async function fixtureSignIn(context: BrowserContext) {
+	const state = JSON.parse(readFileSync(FIXTURE_STATE, 'utf8')) as Awaited<
+		ReturnType<BrowserContext['storageState']>
+	>;
+	await context.addCookies(state.cookies);
+	await context.addInitScript(
+		(origins) => {
+			const mine = origins.find((o) => o.origin === location.origin);
+			// Only what isn't there: a later sign-in in the page wins.
+			for (const { name, value } of mine?.localStorage ?? [])
+				if (localStorage.getItem(name) === null) localStorage.setItem(name, value);
+		},
+		state.origins.map(({ origin, localStorage }) => ({ origin, localStorage }))
+	);
+}
+
+/** The stored session's header, for a request a spec sends itself (`page.request` adds only cookies). */
+export function fixtureHeaders(): Record<string, string> {
+	const { origins } = JSON.parse(readFileSync(FIXTURE_STATE, 'utf8')) as Awaited<
+		ReturnType<BrowserContext['storageState']>
+	>;
+	const kept = origins.flatMap((o) => o.localStorage).find((i) => i.name === 'lodestar.page');
+	return { 'X-Lodestar-Page': kept?.value ?? 'none' };
+}
 
 export default async function globalSetup() {
 	const url = process.env.E2E_FIXTURE_URL;
@@ -47,7 +67,15 @@ export default async function globalSetup() {
 				`fixture sign-in failed: HTTP ${res.status()} from ${url}/api/v1/login (wrong E2E_FIXTURE_PASSWORD, or the login limiter is still cooling down)`
 			);
 		mkdirSync(dirname(FIXTURE_STATE), { recursive: true });
-		writeFileSync(FIXTURE_STATE, JSON.stringify(await api.storageState()), { mode: 0o600 });
+		// The page's own value goes where the page keeps it.
+		const { page_value: value } = (await res.json()) as { page_value?: string };
+		const state = await api.storageState();
+		if (value)
+			state.origins.push({
+				origin: new URL(url).origin,
+				localStorage: [{ name: 'lodestar.page', value }]
+			});
+		writeFileSync(FIXTURE_STATE, JSON.stringify(state), { mode: 0o600 });
 	} finally {
 		await api.dispose();
 	}

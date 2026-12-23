@@ -7,7 +7,9 @@
 use lodestar_classify::{ContentType, FileInfo};
 use lodestar_filter::{
     Action, Core, CoreRule, CsList, Evidence, Field, Fixture, Item, Lists, Locked, Origin,
-    Switches, TermSet, normalize::Token, payload_sig, term_hash,
+    Switches, TermSet,
+    normalize::{Kind, Token},
+    payload_sig, term_hash,
 };
 
 fn stand_ins() -> Lists {
@@ -343,7 +345,7 @@ fn tok(pos: u32, hash: u64) -> Token {
     Token {
         pos,
         hash,
-        num: None,
+        kind: Kind::Word,
     }
 }
 
@@ -351,7 +353,7 @@ fn num(pos: u32, n: u16) -> Token {
     Token {
         pos,
         hash: term_hash(&n.to_string()),
-        num: Some(n),
+        kind: Kind::Number(n),
     }
 }
 

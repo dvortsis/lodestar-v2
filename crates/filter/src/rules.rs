@@ -377,6 +377,7 @@ pub(crate) fn keyword_tokens(k: &str) -> Vec<Token> {
 fn keyword_tokens_split(k: &str) -> Vec<Token> {
     let mut all = Vec::new();
     normalize::Tokenizer::splitting().text(k, &mut all);
+    all.retain(|t| !t.extra());
     let mut out: Vec<Token> = Vec::new();
     for t in all {
         if out.iter().all(|o| o.pos != t.pos) {
@@ -402,9 +403,11 @@ pub(crate) fn in_a_row(words: &[Token], tokens: &[Token]) -> bool {
     let Some(first) = words.first() else {
         return false;
     };
+    // An extra token is evidence for the core, never a keyword's.
+    let is = |t: &Token, w: &Token| t.hash == w.hash && !t.extra();
     let mut starts: Vec<u32> = tokens
         .iter()
-        .filter(|t| t.hash == first.hash)
+        .filter(|t| is(t, first))
         .map(|t| t.pos)
         .collect();
     steps(tokens.len());
@@ -417,7 +420,7 @@ pub(crate) fn in_a_row(words: &[Token], tokens: &[Token]) -> bool {
     for (i, w) in words.iter().enumerate().skip(1) {
         found.truncate(starts.len());
         found.fill(false);
-        for t in tokens.iter().filter(|t| t.hash == w.hash) {
+        for t in tokens.iter().filter(|t| is(t, w)) {
             steps(usize::BITS as usize - starts.len().leading_zeros() as usize);
             if let Some(s) = t.pos.checked_sub(i as u32)
                 && let Ok(k) = starts.binary_search(&s)
@@ -623,6 +626,28 @@ mod tests {
         assert!(!has_keyword(&w, "alphabet"));
     }
 
+    /// A keyword isn't met by a word that's only another way to read what
+    /// the text has.
+    #[test]
+    fn a_keyword_reads_no_extra_token() {
+        use normalize::tests::{digits_for_letters, spellings};
+        let w = keyword_tokens("plain garden");
+        let mut seen = 0;
+        for text in spellings("garden").chain(digits_for_letters("garden")) {
+            let mut tokens = Vec::new();
+            normalize::all_tokens(&format!("plain {text}"), &mut tokens);
+            let is = |extra: bool| {
+                let is = |t: &&Token| t.hash == w[1].hash && t.extra() == extra;
+                tokens.iter().any(|t| is(&t))
+            };
+            assert!(is(true) || is(false), "{text}");
+            assert_eq!(in_a_row(&w, &tokens), is(false), "{text}");
+            assert_eq!(in_a_row(&w[1..], &tokens), is(false), "{text}");
+            seen += usize::from(!is(false));
+        }
+        assert!(seen > 30, "{seen}");
+    }
+
     proptest::proptest! {
         /// A keyword of one word in the earlier reading has the same first
         /// word joined, so a Neutralize entry neutralizes the same word in
@@ -658,7 +683,7 @@ mod tests {
         Token {
             pos,
             hash,
-            num: None,
+            kind: normalize::Kind::Word,
         }
     }
 

@@ -44,6 +44,17 @@ describe('_bootTarget', () => {
 		const calls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
 		expect(calls).toHaveLength(1);
 		expect(calls[0]![0]).toBe('/api/v1/auth');
+		expect(calls[0]![1].headers).toEqual({ 'X-Lodestar-Page': 'none' });
+	});
+
+	it("sends the page's own value", async () => {
+		localStorage.setItem('lodestar.page', 'mine');
+		vi.resetModules();
+		const fetch = answer(200, status(true, false));
+		await (await import('./+layout'))._bootTarget(fetch, '/search');
+		localStorage.removeItem('lodestar.page');
+		const [call] = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
+		expect(call![1].headers).toEqual({ 'X-Lodestar-Page': 'mine' });
 	});
 
 	const html = vi.fn(async () => new Response('<html>', { status: 200 }));

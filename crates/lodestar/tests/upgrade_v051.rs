@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 
 mod common;
 mod ports;
+mod session;
 
 /// How long a start, the index rebuild or a refusal may take on the
 /// slowest runner.
@@ -361,11 +362,7 @@ fn login(port: u16) -> String {
     )
     .unwrap();
     assert!(r.starts_with("HTTP/1.0 200"), "{r}");
-    r.lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .expect("session cookie")
-        .to_string()
+    session::of(&r)
 }
 
 /// Whether the session must accept the current Legal Notice first.

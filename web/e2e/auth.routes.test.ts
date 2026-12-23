@@ -83,7 +83,7 @@ test('first-run setup: the Legal Notice, a token from a pasted log line, passwor
 	mock.on('getAuthStatus', fresh);
 	mock.on('setup', () => {
 		mock.on('getAuthStatus', { logged_in: true, notice_required: false, setup_required: false });
-		return { ok: true };
+		return { ok: true, page_value: 'v' };
 	});
 	await go('/setup');
 	await readNotice(page);
