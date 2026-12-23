@@ -922,7 +922,7 @@ class FuzzJob(unittest.TestCase):
         code, _, out, summary, staged, log = self.shard(["alpha", "beta"], failing=["beta"])
         # The step itself succeeds so the later steps run; the job's last step fails it.
         self.assertEqual(code, 0)
-        self.assertEqual(out, "passed=alpha\nany_failed=true\nfailed=beta\n")
+        self.assertEqual(out, "any_failed=true\nfailed=beta\npassed=alpha\n")
         self.assertEqual(staged, {})
         self.assertRegex(log, r"(?m)^::error::fuzz target beta failed \(crash\) after \d+ s$")
         self.assertIn("| `beta` | failed | crash |", summary)
@@ -944,6 +944,55 @@ class FuzzJob(unittest.TestCase):
             _, _, _, summary, _, log = self.shard(["alpha"], failing=["alpha"], kept=kept)
             self.assertIn(f"::error::fuzz target alpha failed ({kind}) after ", log)
             self.assertIn(f"| `alpha` | failed | {kind} |", summary)
+        with unittest.mock.patch.object(self, "PANIC", "Fuzz target exited with signal: 9 (SIGKILL) PLANTED"):
+            self.assertIn("alpha failed (killed)", self.shard(["alpha"], failing=["alpha"], no_folder=["alpha"])[5])
+
+    def test_a_failure_is_named_even_if_the_script_stops_later(self):
+        # An odd name stops it: the target before it had failed.
+        code, _, out, _, _, _ = self.shard(["alpha", "beta", "kappa"], failing=["alpha"])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, "any_failed=true\nfailed=alpha\n")
+
+    def test_the_key_is_wrapped_with_oaep_and_sha256_and_the_text_with_gcm(self):
+        sealed = self.printed(self.shard(["alpha"], failing=["alpha"])[5])["alpha"]
+        shown = subprocess.run(["openssl", "cms", "-cmsout", "-print", "-noout", "-inform", "PEM"], input=sealed,
+                               capture_output=True, text=True, check=True).stdout
+        self.assertRegex(shown, r"algorithm: aes-256-gcm")
+        wrap = shown[shown.index("keyEncryptionAlgorithm"):shown.index("encryptedKey:")]
+        self.assertIn("rsaesOaep", wrap)
+        # The digest, and the one inside MGF1.
+        self.assertEqual(wrap.count("sha256"), 2, wrap)
+
+    def test_the_readmes_commands_open_a_finding_and_refuse_a_strangers_link(self):
+        readme = (ci_changes.ROOT / "fuzz/README.md").read_text()
+        block = readme[readme.index("**To open a finding,**"):].split("```sh\n")[1].split("```")[0]
+        first, rest = block.split("\n", 1)
+        self.assertTrue(first.startswith("log="))
+
+        def opened(log):
+            with tempfile.TemporaryDirectory() as tmp:
+                # As GitHub's raw log has it.
+                Path(tmp, "job.log").write_text("".join(f"2026-12-23T17:30:02.1234567Z {line}\n"
+                                                        for line in log.splitlines()))
+                r = subprocess.run(["bash", "-c", f"log=job.log target=beta key={self.key}\n{rest}"], cwd=tmp,
+                                   env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, text=True)
+                return r.stdout, {p.name: p.read_bytes() for p in Path(tmp).rglob("finding/**/*") if p.is_file()}
+
+        said, files = opened(self.shard(["alpha", "beta"], failing=["alpha", "beta"])[5])
+        self.assertIn("opened in", said)
+        self.assertEqual(files["crash-x"], self.INPUT)
+        # Anyone can encrypt to the certificate.
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE):
+            packed = io.BytesIO()
+            with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+                m = tarfile.TarInfo("beta/output.txt")
+                m.type, m.linkname = kind, str(self.key)
+                tar.addfile(m)
+            sealed = subprocess.run(["openssl", "cms", "-encrypt", "-binary", "-aes-256-gcm", "-recip", str(self.cert),
+                                     "-outform", "PEM"], input=packed.getvalue(), capture_output=True, check=True).stdout
+            said, files = opened(f"=== fuzz finding beta: begin ===\n{sealed.decode()}=== fuzz finding beta: end ===")
+            self.assertIn("refused", said)
+            self.assertEqual(files, {})
 
     def test_a_failure_doesnt_stop_the_others_and_each_is_handed_over(self):
         code, calls, out, summary, staged, log = self.shard(["alpha", "beta", "gamma", "delta"],
@@ -975,7 +1024,7 @@ class FuzzJob(unittest.TestCase):
         for cert in ["", "not a certificate"]:
             code, _, out, _, staged, log = self.shard(["alpha", "beta"], failing=["alpha"], cert=cert)
             self.assertEqual(code, 0)
-            self.assertEqual(out, "passed=beta\nany_failed=true\nfailed=alpha\n")
+            self.assertEqual(out, "any_failed=true\nfailed=alpha\npassed=beta\n")
             self.assertEqual((staged, self.printed(log)), ({}, {}))
             self.assertIn("::error::The finding of fuzz target alpha couldn't be encrypted", log)
             self.assertIn("fuzz target beta: passed", log)
@@ -989,7 +1038,7 @@ class FuzzJob(unittest.TestCase):
                       {"openssl": '/usr/bin/openssl "$@" | head -n 9\n'},
                       {"openssl": "exit 0\n"}]:
             code, _, out, _, staged, log = self.shard(["alpha", "beta"], failing=["alpha"], tools=tools)
-            self.assertEqual((code, out), (0, "passed=beta\nany_failed=true\nfailed=alpha\n"), tools)
+            self.assertEqual((code, out), (0, "any_failed=true\nfailed=alpha\npassed=beta\n"), tools)
             self.assertEqual(staged, {})
             self.assertNotIn("BEGIN CMS", log)
             self.assertNotIn("crash-x", log)
@@ -1053,6 +1102,15 @@ class FuzzJob(unittest.TestCase):
         code, _, _, _, _, log = self.shard([], failing=[], args=["--check"], files=names, cert="broken")
         self.assertNotEqual(code, 0)
         self.assertIn("::error::fuzz/findings.pem can't be encrypted to", log)
+
+    def test_check_warns_before_the_certificate_expires(self):
+        names = ["alpha", "beta", "gamma", "delta"]
+        for days, warns in [("30", True), ("120", False)]:
+            cert = subprocess.run(["openssl", "req", "-x509", "-key", str(self.key), "-days", days, "-subj", "/CN=test"],
+                                  capture_output=True, text=True, check=True).stdout
+            code, _, _, _, _, log = self.shard([], failing=[], args=["--check"], files=names, cert=cert)
+            self.assertEqual(code, 0)
+            self.assertEqual("::warning::fuzz/findings.pem expires within 90 days" in log, warns, days)
 
     def test_an_empty_or_odd_target_list_fails_the_step(self):
         self.assertNotEqual(self.shard([], failing=[])[0], 0)

@@ -97,7 +97,8 @@ jobs:
       # The passed targets' corpora, for the corpus job to merge and save. A
       # failed target's corpus may already hold the input that failed, and this
       # artifact is public, so only its name goes. If the run step
-      # didn't finish, it names no target and nothing is staged.
+      # didn't finish, no target counts as passed, and only the names of those
+      # that had failed go.
       - name: stage corpora
         if: always()
         env:
@@ -114,10 +115,11 @@ jobs:
           for t in "${passed[@]}" "${failed[@]}"; do
             [[ "$t" =~ ^[a-z0-9_]+$ ]] || { echo "::error::Unexpected fuzz target name."; exit 1; }
           done
+          # The names first: they count also when a copy fails.
+          if [ "${#failed[@]}" -gt 0 ]; then printf '%s\n' "${failed[@]}" > "$stage/failed-$SHARD.txt"; fi
           for t in "${passed[@]}"; do
             if test -d "fuzz/corpus/$t"; then cp -R "fuzz/corpus/$t" "$stage/$t"; fi
           done
-          if [ "${#failed[@]}" -gt 0 ]; then printf '%s\n' "${failed[@]}" > "$stage/failed-$SHARD.txt"; fi
           du -sh "$stage"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

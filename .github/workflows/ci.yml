@@ -1072,9 +1072,9 @@ jobs:
   # The selected fuzz targets, packed into at most six shards (X-ci-fuzz-pack):
   # one job per target spent about 3 minutes of setup per minute of fuzzing and
   # filled the account's runners. Each target still runs for exactly 60 s with
-  # its own seeds and corpus. A failing target doesn't stop the others; the
-  # failed targets' crash folders upload together as fuzz-artifacts-shard-<n>,
-  # and the job summary names them.
+  # its own seeds and corpus. A failing target doesn't stop the others. The
+  # log and the job summary name the failed ones, and what each kept is handed
+  # over encrypted (fuzz/run-shard.sh).
   fuzz:
     name: fuzz (shard ${{ matrix.shard }})
     needs: changes

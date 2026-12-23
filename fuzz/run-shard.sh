@@ -116,7 +116,8 @@ fuzz_target() {
     return 1
 }
 
-# How target $1 failed, by the name libFuzzer gave the input it kept.
+# How target $1 failed, by the name libFuzzer gave the input it kept, or by
+# cargo fuzz's last words in $2 when it was killed (the machine out of memory).
 kind_of() {
   local f
   for f in "fuzz/artifacts/$1/"*; do
@@ -127,7 +128,15 @@ kind_of() {
       leak-*) echo leak; return ;;
     esac
   done
-  echo "no input kept"
+  if grep -q 'signal: 9' "$2"; then echo killed; else echo "no input kept"; fi
+}
+
+# Counts target $1 as failed. Written at once: the nightly drops a failed
+# target's corpus, also when this script is stopped before its end.
+fail() {
+  result=failed
+  failed+=("$1")
+  { echo "any_failed=true"; echo "failed=${failed[*]}"; } >> "$GITHUB_OUTPUT"
 }
 
 # Packs target $1's inputs and the last 200 lines of $2, encrypted, into $3.
@@ -179,9 +188,8 @@ for t in "${targets[@]}"; do
   echo "fuzz target $t: running for up to $seconds s"
   opts=$(options_for "$t") || opts=
   if [ -z "$opts" ]; then
-    result=failed
     kind="no options"
-    failed+=("$t")
+    fail "$t"
     echo "::error::fuzz target $t has no valid row in fuzz/options.tsv"
   else
     read -r -a flags <<<"$opts"
@@ -211,9 +219,8 @@ for t in "${targets[@]}"; do
       passed+=("$t")
       echo "fuzz target $t: passed after $((SECONDS - start)) s"
     else
-      result=failed
-      kind=$(kind_of "$t")
-      failed+=("$t")
+      kind=$(kind_of "$t" "$work/output")
+      fail "$t"
       echo "::error::fuzz target $t failed ($kind) after $((SECONDS - start)) s"
       hand_over "$t" "$work/output"
     fi
@@ -233,7 +240,3 @@ fi
   echo
   echo "Failed: ${failed[*]}. What each kept is in the job's log or the fuzz-findings-shard-${SHARD:-?} artifact, encrypted, unless the log says it couldn't be (fuzz/README.md)."
 } >> "$GITHUB_STEP_SUMMARY"
-{
-  echo "any_failed=true"
-  echo "failed=${failed[*]}"
-} >> "$GITHUB_OUTPUT"

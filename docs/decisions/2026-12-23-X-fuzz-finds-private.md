@@ -2,7 +2,7 @@
 
 How a fuzz job reports what it finds (runner, 2026-12-23Z; `docs/security/v1/README.md` §5). It applies to pull requests, forks' included, and to the nightly, because both run `fuzz/run-shard.sh`.
 
-- **The public log and summary give** the target, whether it passed, how it failed (crash, memory, timeout, leak) and the seconds; the summary also has the number of corpus files. The tool's own output goes to a file on the machine. The kind comes from the name libFuzzer gives the input it keeps.
+- **The public log and summary give** the target, whether it passed, how it failed (crash, memory, timeout, leak, killed) and the seconds; the summary also has the number of corpus files. The tool's own output goes to a file on the machine. The kind comes from the name libFuzzer gives the input it keeps.
 - **The finding is handed over encrypted:** the kept input and the last 200 lines of output, packed and encrypted to `fuzz/findings.pem` with `openssl cms`: AES-256-GCM, which also detects a change, and RSA-OAEP with SHA-256. The build runner keeps the private key. CI holds no key, so there's no secret for a pull request to reach.
 - **Up to 64 KB is printed in the log** between two marker lines, because the runner reads logs and can't download artifacts. A longer finding is uploaded as an artifact, still encrypted.
 - **If encrypting fails, nothing is printed or uploaded,** and the log says so. `run-shard.sh --check` runs before the targets and fails when the certificate can't be encrypted to, so this shows up before there's a finding. It only warns when the certificate is within 90 days of expiry (it ends 2029-12-22), so a date alone never turns CI red.
