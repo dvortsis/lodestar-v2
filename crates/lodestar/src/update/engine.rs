@@ -196,13 +196,44 @@ fn running_revoked(
     })
 }
 
-/// What tests replace: the clock, the keys and the durable writes' faults.
+/// Whether the checked list `c` confirms the running overlay's file: a key
+/// in force signed it (the check), which isn't the running overlay's own
+/// signer, and it names `running`'s file for `target` (`sha256` is the
+/// running file's own) and hasn't withdrawn it.
+fn confirms(
+    c: &Checked,
+    running: &Version,
+    verified: &[lodestar_update::Overlay],
+    target: Option<lodestar_update::Target>,
+    sha256: impl FnOnce() -> Option<lodestar_update::Sha256>,
+) -> bool {
+    use lodestar_update::doc::ArtifactKind;
+    let mut overlays = verified.iter();
+    if !overlays.any(|o| o.version == *running && o.signer != c.manifest.signer) {
+        return false;
+    }
+    let mut releases = c.manifest.releases.iter();
+    releases
+        .find(|r| r.version == *running && !r.withdrawn)
+        .and_then(|r| {
+            let mut artifacts = r.artifacts.iter();
+            artifacts.find(|a| Some(a.target) == target && a.kind == ArtifactKind::Binary)
+        })
+        .is_some_and(|a| sha256() == Some(a.sha256))
+}
+
+/// What tests replace: the clock, the keys, the durable writes' faults and
+/// the running file.
 struct Seams {
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
     keys: Box<dyn Fn() -> Result<lodestar_update::Embedded, lodestar_update::Error> + Send + Sync>,
     fault: Fault,
     overlays: Overlays,
+    running_sha256: RunningSha256,
 }
+
+/// [`super::overlay::running_sha256`], or tests'.
+type RunningSha256 = Arc<dyn Fn() -> Option<lodestar_update::Sha256> + Send + Sync>;
 
 /// The installed overlays that verify, as the supervisor verifies them.
 type Overlays = Arc<OverlaysFn>;
@@ -233,6 +264,8 @@ struct Verified {
     unsaved: bool,
     /// The trust state revokes the running overlay's signer.
     revoked: bool,
+    /// The list confirms the running overlay's file ([`confirms`]).
+    confirmed: bool,
     /// The store is at a schema the image opens ([`super::overlay::store_fits`]).
     store_fits: bool,
 }
@@ -380,6 +413,7 @@ struct Inner {
     overlays: Overlays,
     /// The trust state until it's saved: nothing installs before that.
     unsaved: Arc<trust_file::Unsaved>,
+    running_sha256: RunningSha256,
     /// The service's stop, once `spawn` has it: an install under way
     /// looks at it just before the switch (X-upd-stop-races).
     stop: Mutex<Option<watch::Receiver<bool>>>,
@@ -407,6 +441,9 @@ struct Found {
     /// The trust state at the last check revokes the running overlay's
     /// signer.
     running_revoked: bool,
+    /// The last list that arrived verified, and confirms the running
+    /// overlay's file ([`confirms`]).
+    running_confirmed: bool,
     /// The store, as the last check read it, is at a schema the image
     /// opens ([`super::overlay::store_fits`]).
     store_fits: bool,
@@ -437,6 +474,7 @@ impl Engine {
                 keys: Box::new(super::trust_root),
                 fault: Box::new(|_| Ok(())),
                 overlays: Arc::new(installed_overlays),
+                running_sha256: Arc::new(super::overlay::running_sha256),
             },
             installer,
         )
@@ -453,6 +491,7 @@ impl Engine {
             keys,
             fault,
             overlays,
+            running_sha256,
         }: Seams,
         installer: Installer,
     ) -> Engine {
@@ -499,6 +538,7 @@ impl Engine {
                 keys,
                 overlays,
                 unsaved: Default::default(),
+                running_sha256,
                 stop: Mutex::new(None),
             }),
         }
@@ -845,13 +885,17 @@ impl Engine {
             return Ok(());
         };
         let body = Arc::new(body);
+        let verified = self.verify(&bin, channel, body.clone(), true).await;
+        // Only a list that arrived says whether it confirms the running
+        // file; without one the last one stands.
+        lock(&self.inner.found).running_confirmed = verified.as_ref().is_ok_and(|v| v.confirmed);
         let Verified {
             checked,
             damaged,
             revoked,
             store_fits,
             ..
-        } = self.verify(&bin, channel, body.clone(), true).await?;
+        } = verified?;
         let mut f = lock(&self.inner.found);
         f.trust_damaged = damaged;
         f.running_revoked = revoked;
@@ -924,6 +968,8 @@ impl Engine {
         let (db, image_schema) = (ctx.db.clone(), ctx.image_schema);
         let installed = self.inner.overlays.clone();
         let kept = self.inner.unsaved.clone();
+        let (hinted, target) = (self.hinted_revoked(), self.inner.installer.target);
+        let running_sha256 = self.inner.running_sha256.clone();
         tokio::task::spawn_blocking(move || {
             let (verified, loaded) = load_trust(&bin, &embedded, now, &*installed);
             let loaded = kept.raise(loaded);
@@ -952,11 +998,18 @@ impl Engine {
             } else {
                 (false, false)
             };
+            let confirmed = match (&checked, &running) {
+                (Ok(c), Some(running)) if !damaged && (revoked || (for_check && hinted)) => {
+                    confirms(c, running, &verified, target, &*running_sha256)
+                }
+                _ => false,
+            };
             Verified {
                 checked,
                 damaged,
                 unsaved,
                 revoked,
+                confirmed,
                 store_fits,
             }
         })
@@ -1097,13 +1150,23 @@ impl Engine {
     }
 
     /// The running overlay's signer is revoked: by the supervisor's start
-    /// (its hint) or by the trust state at the last check.
+    /// (its hint) or by the trust state at the last check. Not while a
+    /// current list confirms the running file: its number counts then.
     fn running_revoked(&self, found: &Found) -> bool {
-        found.running_revoked || self.inner.ctx.notices.iter().any(|n| n == "revoked_key")
+        let now = (self.inner.clock)();
+        let confirmed =
+            found.running_confirmed && found.checked.as_ref().is_some_and(|c| current(c, now));
+        !confirmed && (found.running_revoked || self.hinted_revoked())
+    }
+
+    /// The supervisor's start found the running overlay's signer revoked.
+    fn hinted_revoked(&self) -> bool {
+        self.inner.ctx.notices.iter().any(|n| n == "revoked_key")
     }
 
     /// The version candidates are newer than ([`policy::baseline`]): the
-    /// image when the running overlay's signer is revoked and the store
+    /// image when the running overlay's signer is revoked, no current list
+    /// confirms its file ([`Self::running_revoked`]) and the store
     /// (as the last check read it) is at a schema the image opens; else
     /// the running version.
     fn compared_from(&self, found: &Found) -> Version {
@@ -1133,6 +1196,8 @@ impl Engine {
                 .find(|r| r.version == ctx.running)
         });
         let mut notices: Vec<String> = ctx.notices.clone();
+        // Added below while it holds.
+        notices.retain(|n| n != "revoked_key");
         notices.extend(found.notices.iter().cloned());
         if let Some(n) = crate::settings::updates::moved_notice(ctx.channel_moved, settings.channel)
         {
@@ -2040,6 +2105,8 @@ mod tests {
         /// What `Installer::restarting` answers (a restart was asked for,
         /// e.g. by a settings change).
         restart_requested: Arc<std::sync::atomic::AtomicBool>,
+        /// The running file's SHA-256: [`BINARY`]'s by default.
+        running_sha256: Arc<Mutex<Option<lodestar_update::Sha256>>>,
         engine: Engine,
     }
 
@@ -2166,6 +2233,8 @@ mod tests {
             restarting: Box::new(move || restart.load(std::sync::atomic::Ordering::Relaxed)),
             rollback: Box::new(move |lost| lock(&rb).push(lost)),
         };
+        let running_sha256 = Arc::new(Mutex::new(Some(lodestar_update::Sha256::of(BINARY))));
+        let exe = running_sha256.clone();
         let mut ctx = Context {
             data_dir: data.clone(),
             running: Version::new(0, 5, 0),
@@ -2198,6 +2267,7 @@ mod tests {
                     f(step)
                 }),
                 overlays: Arc::new(move |bin: &Bin| test_overlays(bin, &overlay_keys)),
+                running_sha256: Arc::new(move || *lock(&exe)),
             },
             installer,
         );
@@ -2216,6 +2286,7 @@ mod tests {
             rollbacks,
             on_verify,
             restart_requested,
+            running_sha256,
             engine,
             built,
         }
@@ -3772,6 +3843,134 @@ mod tests {
             e.engine.may_install(&six, false),
             Err(UpdatesError::InstallUnavailable("not_candidate"))
         );
+    }
+
+    /// `e`'s next list, signed by `key` with the rotation: 0.6.0, and the
+    /// running 0.9.0 edited by `edit`.
+    fn serve_running(
+        e: &Env,
+        ts: i64,
+        key: &lodestar_update::testing::TestKey,
+        edit: impl FnOnce(&mut serde_json::Value),
+    ) {
+        use lodestar_update::testing::{TestKey, statement};
+        let k5 = TestKey::new(5).public();
+        let rot = statement(&e.trust.recovery, 1, lodestar_update::Role::Release, &k5, 1);
+        let rotated = key.public() == k5;
+        e.serve_with(ts, "0.6.0", Some(key), |m| {
+            if rotated {
+                m["statements"] = serde_json::to_value([rot]).unwrap();
+            }
+            let mut nine = lodestar_update::testing::release("0.9.0", ts as u64, BINARY);
+            edit(&mut nine);
+            m["releases"].as_array_mut().unwrap().push(nine);
+        });
+    }
+
+    /// Whether `revoked_key` shows; the notice, the flag and the offer of
+    /// 0.6.0, below the running 0.9.0, always go together.
+    fn flagged(e: &Env) -> bool {
+        let s = e.engine.status();
+        let shows = s.running.revoked_key;
+        assert_eq!(s.notices.contains(&"revoked_key".to_string()), shows);
+        assert_eq!(s.releases.iter().any(|r| r.version == "0.6.0"), shows);
+        let six = Version::new(0, 6, 0);
+        assert_eq!(e.engine.may_install(&six, false).is_ok(), shows);
+        shows
+    }
+
+    /// A current list that names the running file ends `revoked_key` and
+    /// the offers from the image's version, whichever source revokes the
+    /// signer. Another file, target or version, a withdrawn release, a
+    /// running file that can't be read, an older list, one that doesn't
+    /// verify and a lapsed one don't, or no longer do. A server that can't
+    /// be reached, or has no list, changes nothing until the list lapses.
+    #[tokio::test]
+    async fn a_current_list_that_names_the_running_file_ends_the_notice() {
+        let k5 = lodestar_update::testing::TestKey::new(5);
+        let latest = lodestar_store::latest_schema_version();
+        for source in SOURCES {
+            let e = running_overlay(source, true, Some(latest)).await;
+            if matches!(source, Source::Hint) {
+                install_overlay(&e, "0.9.0", &e.trust.release, &[]);
+            }
+            assert!(flagged(&e), "{source:?}");
+            serve_running(&e, NOW - 90, &k5, |_| {});
+            e.engine.run_check().await.unwrap();
+            assert!(!flagged(&e), "{source:?}");
+        }
+        let e = running_overlay(Source::TrustFile, true, Some(latest)).await;
+        let mut ts = NOW - 90;
+        let other = lodestar_update::Sha256::of(b"other").to_hex();
+        type Edit = Box<dyn Fn(&mut serde_json::Value)>;
+        let edits: [(&str, Edit); 4] = [
+            ("sha256", {
+                Box::new(move |r| r["artifacts"][0]["sha256"] = other.clone().into())
+            }),
+            ("target", {
+                Box::new(|r| r["artifacts"][0]["target"] = "aarch64-unknown-linux-musl".into())
+            }),
+            ("version", Box::new(|r| r["version"] = "0.9.1".into())),
+            ("withdrawn", Box::new(|r| r["withdrawn"] = true.into())),
+        ];
+        for (what, edit) in &edits {
+            for (named, shows) in [(true, false), (false, true)] {
+                ts += 1;
+                serve_running(&e, ts, &k5, |r| {
+                    if !named {
+                        edit(r);
+                    }
+                });
+                e.engine.run_check().await.unwrap();
+                assert_eq!(flagged(&e), shows, "{what}");
+            }
+        }
+        // The running file, not the installed overlay's: unreadable, or
+        // another one.
+        let own = *lock(&e.running_sha256);
+        for running in [None, Some(lodestar_update::Sha256::of(b"other"))] {
+            *lock(&e.running_sha256) = running;
+            ts += 1;
+            serve_running(&e, ts, &k5, |_| {});
+            e.engine.run_check().await.unwrap();
+            assert!(flagged(&e), "{running:?}");
+        }
+        *lock(&e.running_sha256) = own;
+        // An older list, and one that doesn't verify.
+        for older in [false, true] {
+            ts += 1;
+            serve_running(&e, ts, &k5, |_| {});
+            e.engine.run_check().await.unwrap();
+            assert!(!flagged(&e));
+            if older {
+                serve_running(&e, ts - 1, &k5, |_| {});
+            } else {
+                let unknown = lodestar_update::testing::TestKey::new(9);
+                serve_running(&e, ts + 1, &unknown, |_| {});
+            }
+            e.engine.run_check().await.unwrap_err();
+            assert!(flagged(&e), "older: {older}");
+        }
+        // No answer, until the list has expired.
+        serve_running(&e, ts + 1, &k5, |_| {});
+        e.engine.run_check().await.unwrap();
+        for status in [500, 404] {
+            e.fake.serve(STABLE, status, None, b"");
+            e.engine.run_check().await.unwrap_err();
+            assert!(!flagged(&e), "{status}");
+        }
+        e.set_clock(NOW + 8 * lodestar_update::DAY as i64);
+        assert!(e.engine.status().running.revoked_key);
+    }
+
+    /// The running file's hash is this process's own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_running_file_is_the_one_this_process_started_from() {
+        let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let want = (exe.len() as u64 <= lodestar_update::doc::MAX_ARTIFACT_SIZE)
+            .then(|| lodestar_update::Sha256::of(&exe));
+        assert_eq!(super::super::overlay::running_sha256(), want);
     }
 
     /// Whichever source revokes the running overlay's signer, a store at a
