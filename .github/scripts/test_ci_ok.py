@@ -43,11 +43,15 @@ def bash(code, env, path="/usr/bin:/bin"):
     return r.returncode, r.stdout + r.stderr
 
 
-def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, broken=(), hidden=0, late=0):
+def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, broken=(), hidden=0, late=0,
+              newer=None, heavy_output=None, event=None, outputs=(), ref=None):
     """Runs ci-ok's jobs check. `jobs` are (name, conclusion, started). `per_page` is how
     many jobs the stand-in puts on a page; `broken` maps `jobs` or `runs` to what gh
     prints instead (None: gh fails); `hidden` jobs are counted but never listed; the
-    first `late` listings show every job without a conclusion. Returns (exit code,
+    first `late` listings show every job without a conclusion. `newer` maps main run
+    numbers to (status, jobs as (name, conclusion, status, started)); by default run
+    `newest` ran every one of `jobs`. `outputs` are what `changes` said, over a default
+    that selected each job but the skipped ones. `heavy_output` is what `untested` said. Returns (exit code,
     output, the paths gh was asked for)."""
     broken = dict(broken)
     listed = [{"id": i, "name": n, "conclusion": c, "runner_name": "GitHub Actions 7" if s else ("", None)[i % 2]}
@@ -61,7 +65,13 @@ def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, bro
             (tmp / f"jobs-{p}").write_text(json.dumps(answer))
             unfinished = [{**j, "conclusion": None} for j in part]
             (tmp / f"late-{p}").write_text(json.dumps({**answer, "jobs": unfinished}))
-        runs = [] if newest is None else [{"run_number": newest}]
+        if newer is None:
+            newer = {} if newest is None else {newest: ("completed", [(n, "success", "completed", True) for n, _, _ in jobs])}
+        runs = [{"id": 1000 + n, "run_number": n, "status": status} for n, (status, _) in newer.items()]
+        for n, (_, theirs) in newer.items():
+            theirs = [{"id": i, "name": name, "conclusion": c, "status": st, "runner_name": "GitHub Actions 8" if ran else ""}
+                      for i, (name, c, st, ran) in enumerate(theirs)]
+            (tmp / f"newer-{1000 + n}").write_text(json.dumps({"total_count": len(theirs), "jobs": theirs}))
         (tmp / "runs").write_text(json.dumps({"workflow_runs": runs}))
         for kind, text in broken.items():
             for f in [tmp / "runs"] if kind == "runs" else tmp.glob("jobs-*"):
@@ -71,12 +81,24 @@ def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, bro
             "#!/bin/bash\n"
             f'cd {tmp}; echo "$*" >> calls\n'
             f'kind=jobs; [ "$(wc -l < calls)" -gt {late} ] || kind=late\n'
-            'case "$2" in */jobs\\?*) cat "$kind-${2##*&page=}" ;; *) cat runs ;; esac\n'
+            'case "$2" in */runs/1???/jobs\\?*) id=${2#*/runs/}; cat "newer-${id%%/*}" ;; */jobs\\?*) cat "$kind-${2##*&page=}" ;; *) cat runs ;; esac\n'
         )
         gh.chmod(0o755)
+        idle = {out for n, out in selects(code).items() if needs.get(n) == "skipped"}
+        chosen = {out: "true" if out not in idle else "[]" if out in ("test_os", "fuzz") else "false"
+                  for out in selects(code).values()}
+        # The legs a matrix ran are the ones it was asked for, unless `outputs` says otherwise.
+        if chosen.get("test_os") == "true":
+            chosen["test_os"] = json.dumps(sorted({m[1] for n, _, _ in jobs if (m := re.match(r"test \((\S+), ", n))}))
+        shards = [m[1] for n, _, _ in jobs if (m := re.fullmatch(r"fuzz \(shard (\d+)\)", n))]
+        chosen["fuzz_shards"] = json.dumps([{"shard": s, "targets": []} for s in shards])
+        said = {"changes": {**chosen, **dict(outputs)}, "untested": {"heavy": heavy_output} if heavy_output else {}}
         env = {
+            "EVENT": event or ("push" if main_push else "pull_request"),
+            "REF": ref or ("refs/heads/main" if main_push else "refs/pull/1/merge"),
             "MAIN_PUSH": "true" if main_push else "false",
-            "NEEDS": json.dumps({k: {"result": r, "outputs": {}} for k, r in needs.items()}),
+            "NEEDS": json.dumps({k: {"result": r, "outputs": said.get(k, {})}
+                                 for k, r in needs.items()}),
             "RESULTS": json.dumps(list(needs.values())),
             "HEAVY": heavy(),
             "RETRY_SECONDS": "0",
@@ -89,6 +111,12 @@ def run_check(code, needs, jobs, *, main_push=True, newest=12, per_page=100, bro
         return rc, out, calls
 
 
+def selects(code):
+    """ci-ok's SELECTS, or nothing for the recorded old check."""
+    block = re.search(r"^SELECTS = (\{.*?^\})", code, re.M | re.S)
+    return json.loads(re.sub(r",\n\}", "\n}", block.group(1))) if block else {}
+
+
 def heavy():
     return re.search(r"^          HEAVY: (.*)$", job("ci.yml", "ci-ok"), re.M).group(1)
 
@@ -98,7 +126,7 @@ def fixture(name):
     return data["needs"], [(j["name"], j["conclusion"], j["started"]) for j in data["jobs"]]
 
 
-WIN, MAC = "test (windows-latest, lib)", "test (macos-latest, lib)"
+WIN, MAC, LIN = "test (windows-latest, lib)", "test (macos-latest, lib)", "test (ubuntu-latest, lib)"
 
 
 class CiOkScriptTest(unittest.TestCase):
@@ -203,16 +231,160 @@ class CiOkScriptTest(unittest.TestCase):
         for word in ("cancelled", "abandoned"):
             with self.subTest(need=word):
                 calls = self.passes(self.check(word, ends))[2]
-                self.assertEqual(
-                    calls[-1], "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1")
+                self.assertEqual(calls[1:], [
+                    "api repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100",
+                    "api repos/o/r/actions/runs/1012/jobs?per_page=100&page=1"])
                 # The runner's sweep re-runs on the first message, so a job that never got
                 # a runner has one of its own.
                 why = {"cancelled": "ci-ok: a heavy job was replaced by an older main run's job; re-run failed jobs\n",
                        "abandoned": "ci-ok: a heavy job never got a runner, and no newer main run covers it\n"}
                 for newest in (10, 9):
                     self.fails(self.check(word, ends, newest=newest), why[word])
-                self.fails(self.check(word, ends, newest=None), "the newest main run couldn't be read")
+                self.fails(self.check(word, ends, newest=None), "the newer main runs couldn't be read")
                 self.fails(self.check(word, ends, main_push=False), f"test ended as {word}")
+
+    def test_a_newer_run_must_have_the_same_job_waiting_running_or_finished(self):
+        ends = {WIN: ("cancelled", False)}
+        skipped = [("test (${{ matrix.os }}, ${{ matrix.shard }})", "skipped", "completed", False)]
+        for job, covers in (((WIN, None, "queued", False), True), ((WIN, None, "pending", False), True),
+                            ((WIN, None, "in_progress", True), True), ((WIN, "success", "completed", True), True),
+                            ((WIN, "failure", "completed", True), True),  # that run is red itself
+                            ((WIN, "cancelled", "completed", True), False),  # stopped before it finished
+                            ((WIN, "cancelled", "completed", False), False), ((WIN, "skipped", "completed", False), False),
+                            (("test (windows-latest, bins)", "success", "completed", True), False)):
+            with self.subTest(job=job):
+                got = self.check("cancelled", ends, newer={12: ("completed", [job])})
+                self.passes(got) if covers else self.fails(got, "no newer main run has: " + WIN)
+        # The newest skipped it, and the one before it ran it.
+        ran = ("completed", [(WIN, "success", "completed", True)])
+        self.passes(self.check("cancelled", ends, newer={13: ("completed", skipped), 12: ran}))
+        # One that ran it, but isn't newer.
+        for word, why in (("cancelled", "re-run failed jobs"), ("abandoned", "no newer main run covers it")):
+            self.fails(self.check(word, ends, newer={13: ("completed", skipped), 10: ran, 9: ran}), why)
+
+    def test_a_newer_run_still_choosing_its_jobs_is_asked_again_then_fails(self):
+        got = self.check("cancelled", {WIN: ("cancelled", False)}, newer={12: ("in_progress", [("changes", None, "in_progress", True)])})
+        self.assertEqual(sum("event=push" in c for c in self.fails(got, "no newer main run has")[2]), 6)
+
+    def test_an_older_failed_heavy_job_is_never_excused_by_a_newer_merge_that_skipped_it(self):
+        skipped = {12: ("completed", [("test (${{ matrix.os }}, ${{ matrix.shard }})", "skipped", "completed", False)])}
+        for newer in (skipped, None):  # nor by one that ran it
+            for word in ("failure", "cancelled", "abandoned", "success"):
+                self.fails(self.check(word, {WIN: ("failure", True)}, newer=newer), "failure")
+                self.fails(self.check(word, {WIN: ("failure", True), LIN: ("cancelled", False)}, newer=newer), "failure")
+
+    def test_heavy_jobs_skip_on_main_only_when_the_lookup_said_so(self):
+        line = "ci-ok: heavy jobs skipped, nothing they test changed; this run says nothing about them"
+        names = [n for n in heavy().split() if n in self.needs]
+        shown = {"test": "test ("}
+        block = json.loads(re.sub(r",\n\}", "\n}", re.search(r"^NAMES = (\{.*?^\})", self.code, re.M | re.S).group(1)))
+        jobs = [(n, "skipped", False) if any(n.startswith(shown.get(h, block[h])) for h in names) else (n, c, s)
+                for n, c, s in self.jobs]
+        needs = {**self.needs, **dict.fromkeys(names, "skipped"), "untested": "success"}
+        jobs.append(("what main hasn't tested", "success", True))
+        got = self.passes(run_check(self.code, needs, jobs, heavy_output="false"))
+        self.assertIn(line, got[1])
+        for said in (None, "true", "nonsense"):
+            self.fails(run_check(self.code, needs, jobs, heavy_output=said), "was skipped, but this push to main has to run it")
+        for name in names:
+            self.fails(self.check(needs={name: "skipped"}), f"{name} was skipped, but")
+        # Off main, a pull request skips what it doesn't need.
+        self.assertNotIn(line, self.passes(run_check(self.code, needs, jobs, main_push=False, heavy_output="true"))[1])
+
+    def skipped(self, *needs, **kw):
+        """The check when these needs, and their jobs, were skipped."""
+        block = json.loads(re.sub(r",\n\}", "\n}", re.search(r"^NAMES = (\{.*?^\})", self.code, re.M | re.S).group(1)))
+        shown = tuple(block[n].rstrip("*") for n in needs)
+        jobs = [(n, "skipped", False) if n.startswith(shown) else (n, c, s) for n, c, s in self.jobs]
+        return run_check(self.code, {**self.needs, **dict.fromkeys(needs, "skipped")}, jobs, **{"main_push": False, **kw})
+
+    def test_a_pull_request_with_rust_changes_fails_when_a_heavy_job_was_skipped(self):
+        rust = {"rust": "true", "test_os": '["ubuntu-latest", "windows-latest"]'}
+        everything = {**{out: "true" for out in selects(self.code).values()}, **rust}
+        names = [n for n in heavy().split() if n in self.needs]
+        for name in names:
+            output = selects(self.code)[name]
+            self.fails(self.skipped(name, outputs={output: everything[output]}), f"{name} was skipped, but the changes job selected it")
+        # The trap itself: every job after `changes` skipped, and each need reads green.
+        self.fails(self.skipped(*selects(self.code), outputs=everything), "lint was skipped, but the changes job selected it (rust)")
+        self.fails(self.skipped("test", outputs=rust), "test was skipped, but the changes job selected it (test_os)")
+
+    def test_any_job_changes_selected_fails_when_skipped(self):
+        for name, output in selects(self.code).items():
+            for said in ("true", None, "", "nonsense", "false" if output in ("test_os", "fuzz") else "[]"):
+                with self.subTest(job=name, said=said):
+                    self.fails(self.skipped(name, outputs={output: said}), f"{name} was skipped, but the changes job selected it ({output})")
+
+    def test_jobs_changes_didnt_select_may_be_skipped(self):
+        self.passes(self.skipped(*selects(self.code)))
+        # The smoke refuses release branches and tags, and nothing else.
+        for ref in ("refs/heads/release/1.0", "refs/tags/v1.0.0"):
+            self.passes(self.skipped("windows-service-smoke", event="workflow_dispatch", ref=ref, outputs={"windows_smoke": "true"}))
+        for event, ref in (("schedule", "refs/heads/main"), ("workflow_dispatch", "refs/heads/main"),
+                           ("workflow_dispatch", "refs/heads/feat"), ("pull_request", "refs/pull/1/merge")):
+            self.fails(self.skipped("windows-service-smoke", event=event, ref=ref, outputs={"windows_smoke": "true"}), "windows-service-smoke was skipped")
+        self.passes(self.skipped("fuzz", event="schedule", outputs={"fuzz": "true"}))
+        self.fails(self.skipped("fuzz", event="workflow_dispatch", outputs={"fuzz": "true"}), "fuzz was skipped")
+
+    def test_a_push_to_main_may_skip_only_fuzz_and_what_it_didnt_need(self):
+        yes = {**{out: "true" for out in selects(self.code).values()}, "test_os": '["ubuntu-latest", "windows-latest"]'}
+        push = {"main_push": True, "heavy_output": "true"}
+        green = [n for n in selects(self.code) if self.needs[n] == "skipped"]
+        self.needs.update(dict.fromkeys(green, "success"))
+        self.jobs = [(n, "success", True) for n, _, _ in self.jobs]
+        self.passes(self.skipped("fuzz", outputs=yes, **push))
+        self.passes(self.skipped("fuzz", "windows-service-smoke", outputs={**yes, "windows_smoke": "false"}, **push))
+        for name in set(selects(self.code)) - set(heavy().split()) - {"fuzz"}:
+            with self.subTest(job=name):
+                self.fails(self.skipped("fuzz", name, outputs=yes, **push), f"{name} was skipped, but the changes job selected it")
+
+    def test_a_missing_matrix_leg_fails(self):
+        both, six = '["ubuntu-latest", "windows-latest"]', json.dumps([{"shard": str(i + 1), "targets": []} for i in range(6)])
+        jobs = [j for j in self.jobs if not j[0].startswith(("test (", "fuzz ("))]
+        tests = [(f"test ({o}, {s})", "success", True) for o in json.loads(both) for s in ("lib", "bins", "tests-a", "tests-b")]
+        fuzz = [(f"fuzz (shard {i + 1})", "success", True) for i in range(6)]
+        for main_push in (False, True):
+            check = lambda legs: run_check(self.code, self.needs, [*jobs, *legs], main_push=main_push,  # noqa: E731, B023
+                                           outputs={"test_os": both, "fuzz_shards": six})
+            self.passes(check(tests + fuzz))
+            for i, leg in enumerate(tests + fuzz):
+                got = self.fails(check([x for x in tests + fuzz if x != leg]), "this run's jobs couldn't be read")
+                self.assertIn(f"not listed: {leg[0]}\n", got[1])
+                if main_push and i:
+                    break  # each leg above, one here
+            self.fails(check([t for t in tests if "ubuntu" in t[0]] + fuzz), "windows-latest, bins")
+        # What `changes` said can't be read.
+        for bad in ({"fuzz_shards": ""}, {"fuzz_shards": "x"}, {"test_os": "x"}):
+            self.fails(self.check(main_push=False, outputs=bad), "couldn't be read")
+
+    def test_the_shards_are_the_matrixs(self):
+        shards = re.search(r"^SHARDS = \((.*)\)$", self.code, re.M).group(1).replace('"', "")
+        self.assertIn(f"        shard: [{shards}]\n", job("ci.yml", "test"))
+        self.assertIn("          REF: ${{ github.ref }}\n", self.body)
+
+    def test_the_selecting_outputs_match_each_jobs_condition(self):
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        ids = re.findall(r"^  ([a-z][\w-]*):\n    name:", text, re.M)
+        want = {}
+        for i in ids:
+            when = re.search(r"^    if: (.*\n(?:      .*\n)*)", job("ci.yml", i), re.M)
+            if found := re.search(r"needs\.changes\.outputs\.(\w+)", when.group(1) if when else ""):
+                want[i] = found.group(1)
+        needs = re.search(r"needs: \[(.*?)\]", self.body).group(1).split(", ")
+        self.assertEqual(selects(self.code), {i: out for i, out in want.items() if i in needs})
+        self.assertIn("          EVENT: ${{ github.event_name }}\n", self.body)
+
+    def test_a_job_that_always_runs_must_not_be_skipped(self):
+        for name in ("changes", "unsafe-policy"):
+            for main_push in (False, True):
+                jobs = [*self.jobs, ("unsafe-code check", "success", True)]
+                needs = {**self.needs, "unsafe-policy": "success"}
+                self.passes(run_check(self.code, needs, jobs, main_push=main_push))
+                self.fails(run_check(self.code, {**needs, name: "skipped"}, jobs, main_push=main_push), f"{name} was skipped, but it always runs")
+
+    def test_a_failed_changes_job_fails_the_check(self):
+        self.fails(self.check(needs={"changes": "failure"}), "changes ended as failure")
+        self.fails(self.check(needs={"untested": "failure"}), "untested ended as failure")
 
     def test_only_cancelled_and_abandoned_can_be_excused(self):
         # A heavy need, with only an unstarted cancelled job and a newer main run.
@@ -254,7 +426,7 @@ class CiOkScriptTest(unittest.TestCase):
         ends = {WIN: ("cancelled", False)}
         for text in (None, "not json", "[]", '{"workflow_runs": [{}]}'):
             with self.subTest(runs=text):
-                self.fails(self.check("cancelled", ends, broken={"runs": text}), "the newest main run couldn't be read")
+                self.fails(self.check("cancelled", ends, broken={"runs": text}), "the newer main runs couldn't be read")
         # A need with no job listed, and a job this file doesn't know.
         self.fails(run_check(self.code, self.needs, [j for j in self.jobs if j[0] != "infra"]), why)
         self.fails(run_check(self.code, self.needs, [*self.jobs, ("new", "success", True)]), "isn't in NAMES: add its id and name to NAMES")
@@ -263,6 +435,119 @@ class CiOkScriptTest(unittest.TestCase):
     def test_a_listing_that_trails_is_read_again(self):
         self.assertEqual(len(self.passes(self.check(late=2))[2]), 3)
         self.fails(self.check(late=9), "this run's jobs couldn't be read")
+
+
+class UntestedTest(unittest.TestCase):
+    """The commit a push to main is compared with: `untested`'s lookup (X-ci-trim)."""
+
+    def setUp(self):
+        self.code = scripts(job("ci.yml", "untested"))[0]
+        block = re.search(r"^JOBS = \{\n(.*?)^\}", self.code, re.M | re.S).group(1)
+        self.names = [json.loads(line.strip().rstrip(",")) for line in block.splitlines()]
+
+    def run_of(self, **changes):
+        """A run's jobs: every heavy one passed, but `changes` ("test" is one Windows shard)."""
+        ends = {WIN if k == "test" else k: v for k, v in changes.items()}
+        jobs = [{"name": n, "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 1", **ends.get(n, {})}
+                for n in self.names if ends.get(n) != "absent"]
+        return {"total_count": len(jobs), "jobs": jobs}
+
+    def lookup(self, runs, listed=None):
+        """What the job hands on. `runs` maps run numbers to their jobs' listing (None: gh fails)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            # This run (50) and a later one are listed too, and never count.
+            numbers = [*runs, 50, 51]
+            (tmp / "runs").write_text(json.dumps({"workflow_runs": [
+                {"id": 1000 + n, "run_number": n, "head_sha": f"{n:040x}"} for n in numbers]}) if listed is None else listed)
+            for n, jobs in {**runs, 50: self.run_of(), 51: self.run_of()}.items():
+                if jobs is not None:
+                    (tmp / f"jobs-{1000 + n}").write_text(json.dumps(jobs))
+            (tmp / "gh").write_text(f"#!/bin/bash\ncd {tmp}; echo \"$2\" >> calls\n"
+                                    'case "$2" in */jobs\\?per_page=100) id=${2#*/runs/}; cat "jobs-${id%%/*}" ;;\n'
+                                    '"repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100") cat runs ;; *) exit 1 ;; esac\n')
+            (tmp / "gh").chmod(0o755)
+            (tmp / "out").touch()
+            rc, out = bash(self.code, {"REPO": "o/r", "RUN_NUMBER": "50", "RETRY_SECONDS": "0", "GITHUB_OUTPUT": str(tmp / "out")},
+                           f"{tmp}:/usr/bin:/bin")
+            self.assertEqual(rc, 0, out)
+            got = (tmp / "out").read_text()
+            self.assertEqual("::warning::" in out, not got)
+            return int(got.removeprefix("sha="), 16) if got else None
+
+    LIGHT = {"total_count": 1, "jobs": [{"name": "test (${{ matrix.os }}, ${{ matrix.shard }})", "status": "completed",
+                                        "conclusion": "skipped", "runner_name": ""}]}
+    EMPTY = {"total_count": 1, "jobs": [{"name": "changes", "status": "completed", "conclusion": "cancelled", "runner_name": ""}]}
+
+    def test_the_newest_older_run_that_passed_everything(self):
+        self.assertEqual(self.lookup({49: self.run_of(), 48: self.run_of()}), 49)
+
+    def test_a_run_cancelled_before_changes_doesnt_count(self):
+        self.assertEqual(self.lookup({49: self.EMPTY, 48: self.run_of()}), 48)
+
+    def test_a_run_cancelled_halfway_through_a_heavy_job_doesnt_count(self):
+        self.assertEqual(self.lookup({49: self.run_of(test={"conclusion": "cancelled"}), 48: self.run_of()}), 48)
+
+    def test_a_waiting_heavy_job_doesnt_count(self):
+        for status in ("queued", "pending", "waiting"):
+            now = self.run_of(test={"status": status, "conclusion": None, "runner_name": ""})
+            self.assertEqual(self.lookup({49: now, 48: self.run_of()}), 48)
+        # Nor does one still being given a machine.
+        now = self.run_of(test={"status": "in_progress", "conclusion": None, "runner_name": ""})
+        self.assertEqual(self.lookup({49: now, 48: self.run_of()}), 48)
+
+    def test_a_running_heavy_job_counts(self):
+        self.assertEqual(self.lookup({49: self.run_of(test={"status": "in_progress", "conclusion": None}), 48: self.run_of()}), 49)
+
+    def test_a_failed_heavy_job_doesnt_count(self):
+        for word in ("failure", "timed_out", "skipped", "abandoned", "neutral", "a_new_word"):
+            for name in ("test", "filter budget (§20.8)"):
+                self.assertEqual(self.lookup({49: self.run_of(**{name: {"conclusion": word}}), 48: self.run_of()}), 48, word)
+
+    def test_two_docs_merges_in_a_row_after_a_cancelled_rust_merge(self):
+        self.assertEqual(self.lookup({49: self.LIGHT, 48: self.LIGHT, 47: self.EMPTY, 46: self.run_of()}), 46)
+
+    def test_a_run_missing_a_heavy_job_doesnt_count(self):
+        self.assertEqual(self.lookup({49: self.run_of(test="absent"), 48: self.run_of()}), 48)
+
+    def test_an_api_error_finds_nothing(self):
+        # Not even an older run that would do: the unread one says why it can't be trusted.
+        self.assertIsNone(self.lookup({49: None, 48: self.run_of()}))
+        for text in ("", "not json", "[]", "null", '{"message": "Server Error"}', '{"workflow_runs": [{}]}', '{"workflow_runs": []}'):
+            self.assertIsNone(self.lookup({49: self.run_of()}, listed=text), text)
+        self.assertIsNone(self.lookup({49: {"message": "Server Error"}, 48: self.run_of()}))
+
+    def test_a_page_that_ends_early_finds_nothing(self):
+        self.assertIsNone(self.lookup({49: {**self.run_of(), "total_count": 101}, 48: self.run_of()}))
+
+    def test_it_looks_back_twenty_runs_and_no_further(self):
+        self.assertEqual(self.lookup({**{n: self.EMPTY for n in range(31, 50)}, 30: self.run_of()}), 30)
+        self.assertIsNone(self.lookup({**{n: self.EMPTY for n in range(30, 50)}, 29: self.run_of()}))
+
+    def test_its_names_are_the_heavy_jobs(self):
+        want = []
+        for name in heavy().split():
+            shown = re.search(r"^    name: (.*)$", job("ci.yml", name), re.M).group(1)
+            if name == "test":
+                lists = {k: re.search(rf"^        {k}: \[(.*)\]$", job("ci.yml", name), re.M).group(1).split(", ") for k in ("os", "shard")}
+                want += [shown.replace("${{ matrix.os }}", o).replace("${{ matrix.shard }}", s) for o in lists["os"] for s in lists["shard"]]
+            else:
+                want.append(shown)
+        self.assertEqual(sorted(self.names), sorted(want))
+
+    def test_only_a_push_to_main_has_the_job_and_its_token(self):
+        body = job("ci.yml", "untested")
+        self.assertIn("    if: " + MAIN_PUSH + "\n", body)
+        self.assertIn("    permissions:\n      actions: read\n      contents: read\n", body)
+        self.assertNotIn("needs:", body)
+        # The token is on the first step alone, and the checkout doesn't keep one.
+        self.assertEqual(body.count("github.token"), 1)
+        self.assertLess(body.index("github.token"), body.index("uses:"))
+        self.assertEqual(body.count("uses:"), 1)
+        self.assertIn("persist-credentials: false", body)
+        self.assertIn('BASE: ${{ steps.base.outputs.sha }}\n          HEAD: ${{ github.sha }}\n', body)
+        self.assertIn('ci_changes.py heavy "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"', body)
+        self.assertNotIn("actions: read", job("ci.yml", "changes"))
 
 
 class OtherAggregatesTest(unittest.TestCase):
@@ -291,10 +576,10 @@ class OtherAggregatesTest(unittest.TestCase):
 
 class PinTest(unittest.TestCase):
     # ci-ok's needs, and each time limit (docs/decisions/2026-12-22-X-ci-ok-allowlist.md).
-    NEEDS = ("changes, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, "
+    NEEDS = ("changes, untested, unsafe-policy, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, "
              "mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, "
              "unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs")
-    LIMITS = {"test": "${{ matrix.os == 'windows-latest' && 120 || matrix.os == 'macos-latest' && 80 || 60 }}",
+    LIMITS = {"test": "${{ matrix.os == 'windows-latest' && 120 || 60 }}",
               "lint": "30", "importer": "30", "log-bench": "30", "mmap-retention": "30", "relevance": "20",
               "filter-budget": "20", "soak-collector-windows": "10", "ci-ok": "15"}
 
@@ -302,6 +587,13 @@ class PinTest(unittest.TestCase):
         body = job("ci.yml", "ci-ok")
         self.assertIn(f"    needs: [{self.NEEDS}]\n", body)
         self.assertIn('          RETRY_SECONDS: "10"\n', body)
+
+    def test_the_unsafe_code_check_runs_on_everything(self):
+        body = job("ci.yml", "unsafe-policy")
+        self.assertNotRegex(body, r"(?m)^    (if|needs|continue-on-error):")
+        self.assertIn("      - run: python3 -I .github/scripts/unsafe_policy.py --static-only\n", body)
+        self.assertNotRegex(body, r"(?m)^        (if|continue-on-error):")
+        self.assertIn("unsafe_policy.py --record", job("ci.yml", "lint"))  # the full one stays
 
     def test_the_time_limits(self):
         for name, limit in self.LIMITS.items():

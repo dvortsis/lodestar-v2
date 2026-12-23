@@ -3,6 +3,7 @@
 	"blocklists_title": "黑名单订阅",
 	"blocklists_purpose": "用于屏蔽种子和地址的公共名单。在你选择之前，不会连接任何名单。名单可能很严格：它屏蔽的内容可能远超你的预期。",
 	"blocklists_loading": "正在加载黑名单…",
+	"blocklists_part_failed": "此名单的部分详情无法加载。",
 	"blocklists_load_failed": "无法加载黑名单。未做任何更改。",
 	"blocklists_retry": "重试",
 	"blocklists_stale": "无法刷新，当前显示的内容可能已过期。",

@@ -223,8 +223,10 @@ fn a_reread_only_adds_counts() {
         (sub.status.as_str(), sub.error.as_deref()),
         ("held", Some("held"))
     );
-    // Declined: the applied version is still the first one.
+    // Declined: its counts go with it, and the applied version is still
+    // the first one.
     assert!(s.resolve_held_gated(id, false, 4, None).unwrap());
+    assert_eq!(s.list_counts(id, true).unwrap(), None);
     assert!(s.list_counted(id).unwrap());
     s.record_reread(id, 5, b"v2", c, None).unwrap();
     assert_eq!(s.list_counts(id, false).unwrap(), None);

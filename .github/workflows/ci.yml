@@ -3,8 +3,10 @@ name: CI
 # A pull request runs only the jobs its files need (.github/scripts/ci_changes.py):
 # docs or web-only changes skip the Rust jobs, the benchmark and importer gates
 # run when a crate they build changes, and each fuzz target runs when a crate it
-# builds changes. macOS tests run on main and nightly, or on a PR labelled
-# `full-ci`, which also runs everything else. Main and nightly always run it all.
+# builds changes. The nightly, a manual run and a PR labelled `full-ci` run it
+# all. A push to main runs every drift check, and the heavy jobs unless it
+# touches nothing they test; never the 60 s fuzz job (X-ci-trim).
+# macOS tests have a workflow of their own (macos-nightly.yml, X-ci-trim).
 # Labels are read on the next push; `labeled` isn't a trigger, because a run
 # whose jobs all skip would replace the head's failed checks with skipped ones.
 # To run everything now, add `full-ci` and start CI (and Release) by hand on
@@ -82,6 +84,7 @@ jobs:
       # behind the rust filter: a PR that changes only web.yml or e2e.yml still
       # checks them (X-workflow-tests-filter).
       - run: python3 .github/scripts/test_workflow_concurrency.py
+      - run: python3 -I .github/scripts/test_macos_nightly.py
       # One compiler for CI, the release packages and the image (INFRA-08):
       # rust-toolchain.toml names an exact version; the Dockerfile's build
       # image tag and every stable toolchain step in the workflows name the
@@ -171,7 +174,8 @@ jobs:
       - id: c
         env:
           EVENT: ${{ github.event_name }}
-          # A push's `before` and head: only the Windows service smoke filters a push to main.
+          # A push's `before` and head: only the Windows service smoke filters a push to main
+          # by them (the heavy jobs: `untested` below).
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
@@ -180,16 +184,136 @@ jobs:
         shell: bash
         run: python3 .github/scripts/ci_changes.py "$EVENT" "$BASE" "$HEAD" "$LABELS" | tee -a "$GITHUB_OUTPUT"
 
+  # The unsafe-code policy reads far more than the Rust path rules select:
+  # workflows, shell, PowerShell, Python, JavaScript and Dockerfiles anywhere.
+  # So its static check runs on everything, with no path rule and no need of
+  # another job; the full one, with cargo, stays in `lint` (X-ci-trim).
+  unsafe-policy:
+    name: unsafe-code check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I .github/scripts/unsafe_policy.py --static-only
+
+  # Whether a push to main needs the heavy jobs: what has changed since the
+  # newest older push run whose heavy jobs all passed or are running now, so a
+  # merge whose run was cancelled, or failed, is covered by the next one. If that
+  # commit can't be found or read, they run (X-ci-trim).
+  #
+  # `changes` must not need this job. It's skipped on every other event, and
+  # GitHub skips all that follow a skipped job, however far down, unless their
+  # `if:` has a status function. So only the heavy jobs need it, and theirs do.
+  untested:
+    name: what main hasn't tested
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      heavy: ${{ steps.d.outputs.heavy }}
+    steps:
+      # The only step with the token, before anything is checked out.
+      - id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RETRY_SECONDS: "10"
+        run: |
+          python3 -I - <<'EOF'
+          import json, os, re, subprocess, time
+
+          # Every heavy job as the API names it (a test holds this to HEAVY below).
+          JOBS = {
+              "fmt + clippy",
+              "test (ubuntu-latest, lib)",
+              "test (ubuntu-latest, bins)",
+              "test (ubuntu-latest, tests-a)",
+              "test (ubuntu-latest, tests-b)",
+              "test (windows-latest, lib)",
+              "test (windows-latest, bins)",
+              "test (windows-latest, tests-a)",
+              "test (windows-latest, tests-b)",
+              "search latency (§3)",
+              "relevance (§8)",
+              "filter budget (§20.8)",
+              "logging hot path (B-log1b)",
+              "mmap cache retention (X-mmap-cache-prune)",
+              "windows GC stress (PK-win-soak-ci)",
+              "bitmagnet importer (PostgreSQL)",
+              "soak collector (Windows)",
+          }
+          BACK = 20  # older runs looked at; past that, everything runs
+
+          def api(path):
+              out = subprocess.run(["gh", "api", f"repos/{os.environ['REPO']}/actions/{path}"],
+                                   stdout=subprocess.PIPE, timeout=60, check=True).stdout
+              return json.loads(out)
+
+          def covers(run):
+              """Whether each heavy job of a run passed or is running on a machine now.
+              Waiting isn't enough: a waiting job may still be replaced or cancelled."""
+              answer = api(f"runs/{run}/jobs?per_page=100")
+              if answer["total_count"] != len(answer["jobs"]):
+                  raise ValueError("not every job is listed")
+              good = {j["name"] for j in answer["jobs"] if j["conclusion"] == "success"
+                      or j["status"] == "in_progress" and j["conclusion"] is None and j["runner_name"]}
+              return JOBS <= good
+
+          def tested():
+              runs = api("workflows/ci.yml/runs?branch=main&event=push&per_page=100")["workflow_runs"]
+              older = [r for r in runs if r["run_number"] < int(os.environ["RUN_NUMBER"])]
+              for run in sorted(older, key=lambda r: -r["run_number"])[:BACK]:
+                  if covers(run["id"]):
+                      print(f"main run {run['run_number']} covers {run['head_sha']}")
+                      return run["head_sha"]
+              return None
+
+          sha = None
+          for attempt in range(3):
+              if attempt:
+                  time.sleep(float(os.environ["RETRY_SECONDS"]))
+              try:
+                  sha = tested()
+                  break
+              except (subprocess.SubprocessError, OSError, ValueError, LookupError,
+                      TypeError, AttributeError) as e:
+                  print(f"main's runs: {type(e).__name__}: {e}")
+          if sha and re.fullmatch("[0-9a-f]{40}", sha):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                  f.write(f"sha={sha}\n")
+          else:
+              print("::warning::no tested commit of main found: every heavy job runs")
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: d
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+          HEAD: ${{ github.sha }}
+        shell: bash
+        run: python3 .github/scripts/ci_changes.py heavy "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
+
   lint:
     name: fmt + clippy
     # HEAVY: on a push to main, one group per job across runs. A newer merge
     # replaces only the pending one; a running one finishes. Any other event
     # gets a group of its own (X-ci-main-concurrency).
+    # A push to main that touches nothing they test skips every heavy job, and
+    # those stay out of the shared group: a skipped job can't replace a waiting
+    # one. If `untested` fails or says nothing, they run (X-ci-trim).
     concurrency:
-      group: ${{ github.workflow }}-heavy-lint-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      group: ${{ github.workflow }}-heavy-lint-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    needs: [changes, untested]
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.rust == 'true') }}
     runs-on: ubuntu-latest
     # A hang fails here, not after six hours (slowest green run: 9 min).
     timeout-minutes: 30
@@ -272,24 +396,23 @@ jobs:
     # replaces only the pending one; a running one finishes. Any other event
     # gets a group of its own (X-ci-main-concurrency).
     concurrency:
-      group: ${{ github.workflow }}-heavy-test-${{ matrix.os }}-${{ matrix.shard }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      group: ${{ github.workflow }}-heavy-test-${{ matrix.os }}-${{ matrix.shard }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
-    needs: changes
-    if: needs.changes.outputs.test_os != '[]'
+    needs: [changes, untested]
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.test_os != '[]') }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         shard: [lib, bins, tests-a, tests-b]
         exclude:
-          - os: ${{ !contains(fromJSON(needs.changes.outputs.test_os), 'ubuntu-latest') && 'ubuntu-latest' || 'none' }}
-          - os: ${{ !contains(fromJSON(needs.changes.outputs.test_os), 'windows-latest') && 'windows-latest' || 'none' }}
-          - os: ${{ !contains(fromJSON(needs.changes.outputs.test_os), 'macos-latest') && 'macos-latest' || 'none' }}
+          - os: ${{ !contains(fromJSON(needs.changes.outputs.test_os || '["ubuntu-latest", "windows-latest"]'), 'ubuntu-latest') && 'ubuntu-latest' || 'none' }}
+          - os: ${{ !contains(fromJSON(needs.changes.outputs.test_os || '["ubuntu-latest", "windows-latest"]'), 'windows-latest') && 'windows-latest' || 'none' }}
     runs-on: ${{ matrix.os }}
     # A hang fails here, not after six hours. At least twice the slowest green
-    # shard per OS over 2026-12-12 to 2026-12-22: Windows 57 min, macOS 38, Linux 28
+    # shard per OS over 2026-12-12 to 2026-12-22: Windows 57 min, Linux 28
     # (one Linux outlier of 91 min left out: X-ci-ok-allowlist).
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || matrix.os == 'macos-latest' && 80 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 60 }}
     env:
       # Debug info is most of target/ (the Linux job filled 41 GB free on
       # 2026-11-05). Line tables keep backtraces with file:line. Also part of
@@ -597,10 +720,10 @@ jobs:
     # replaces only the pending one; a running one finishes. Any other event
     # gets a group of its own (X-ci-main-concurrency).
     concurrency:
-      group: ${{ github.workflow }}-heavy-search-latency-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      group: ${{ github.workflow }}-heavy-search-latency-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
-    needs: changes
-    if: needs.changes.outputs.bench == 'true'
+    needs: [changes, untested]
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.bench == 'true') }}
     runs-on: ubuntu-latest
     # Required by ci-ok: a hang fails in half an hour, not six (runs take 5–8 min).
     timeout-minutes: 30
@@ -655,10 +778,10 @@ jobs:
     # replaces only the pending one; a running one finishes. Any other event
     # gets a group of its own (X-ci-main-concurrency).
     concurrency:
-      group: ${{ github.workflow }}-heavy-relevance-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      group: ${{ github.workflow }}-heavy-relevance-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
-    needs: changes
-    if: needs.changes.outputs.bench == 'true'
+    needs: [changes, untested]
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.bench == 'true') }}
     runs-on: ubuntu-latest
     # A hang fails here, not after six hours (slowest green run: 6 min).
     timeout-minutes: 20
@@ -680,10 +803,10 @@ jobs:
     # replaces only the pending one; a running one finishes. Any other event
     # gets a group of its own (X-ci-main-concurrency).
     concurrency:
-      group: ${{ github.workflow }}-heavy-filter-budget-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      group: ${{ github.workflow }}-heavy-filter-budget-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
-    needs: changes
-    if: needs.changes.outputs.filter == 'true'
+    needs: [changes, untested]
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.filter == 'true') }}
     runs-on: ubuntu-latest
     # A hang fails here, not after six hours (slowest green run: 5 min).
     timeout-minutes: 20
@@ -704,10 +827,10 @@ jobs:
     # replaces only the pending one; a running one finishes. Any other event
     # gets a group of its own (X-ci-main-concurrency).
     concurrency:
-      group: ${{ github.workflow }}-heavy-log-bench-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      group: ${{ github.workflow }}-heavy-log-bench-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
-    needs: changes
-    if: needs.changes.outputs.log_bench == 'true'
+    needs: [changes, untested]
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.log_bench == 'true') }}
     runs-on: ubuntu-latest
     # A hang fails here, not after six hours (slowest green run: 13 min).
     timeout-minutes: 30
@@ -730,10 +853,10 @@ jobs:
     # replaces only the pending one; a running one finishes. Any other event
     # gets a group of its own (X-ci-main-concurrency).
     concurrency:
-      group: ${{ github.workflow }}-heavy-mmap-retention-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      group: ${{ github.workflow }}-heavy-mmap-retention-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
-    needs: changes
-    if: needs.changes.outputs.mmap_retention == 'true'
+    needs: [changes, untested]
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.mmap_retention == 'true') }}
     runs-on: ubuntu-latest
     # A hang fails here, not after six hours (slowest green run: 13 min).
     timeout-minutes: 30
@@ -763,10 +886,10 @@ jobs:
     # replaces only the pending one; a running one finishes. Any other event
     # gets a group of its own (X-ci-main-concurrency).
     concurrency:
-      group: ${{ github.workflow }}-heavy-windows-gc-stress-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      group: ${{ github.workflow }}-heavy-windows-gc-stress-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
-    needs: changes
-    if: needs.changes.outputs.mmap_retention == 'true'
+    needs: [changes, untested]
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.mmap_retention == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -919,10 +1042,10 @@ jobs:
     # replaces only the pending one; a running one finishes. Any other event
     # gets a group of its own (X-ci-main-concurrency).
     concurrency:
-      group: ${{ github.workflow }}-heavy-importer-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      group: ${{ github.workflow }}-heavy-importer-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
-    needs: changes
-    if: needs.changes.outputs.importer == 'true'
+    needs: [changes, untested]
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.importer == 'true') }}
     runs-on: ubuntu-latest
     # A hang fails here, not after six hours (slowest green run: 9 min).
     timeout-minutes: 30
@@ -954,16 +1077,10 @@ jobs:
   # and the job summary names them.
   fuzz:
     name: fuzz (shard ${{ matrix.shard }})
-    # HEAVY: on a push to main, one group per job across runs. A newer merge
-    # replaces only the pending one; a running one finishes. Any other event
-    # gets a group of its own (X-ci-main-concurrency).
-    concurrency:
-      group: ${{ github.workflow }}-heavy-fuzz-${{ matrix.shard }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
-      cancel-in-progress: false
     needs: changes
     # The scheduled nightly skips it: fuzz-nightly.yml runs every target for
     # ten minutes then (TEST-04).
-    if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule'
+    if: needs.changes.outputs.fuzz != '[]' && github.event_name != 'schedule' && github.event_name != 'push'
     # A shard of 10 targets takes about 18 minutes. Each target has a 10 s
     # per-input timeout (fuzz/options.tsv), so 60 leaves room for slow
     # inputs, while a target hung for good fails its shard instead of
@@ -983,6 +1100,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz
+          # The nightly saves this one from main (fuzz-nightly.yml).
+          shared-key: fuzz
       # The prebuilt cargo-fuzz is a musl binary and would default to its
       # own target triple; build for the runner's glibc target instead.
       # Every target once, so each run below starts from a built binary.
@@ -1115,10 +1234,10 @@ jobs:
     # replaces only the pending one; a running one finishes. Any other event
     # gets a group of its own (X-ci-main-concurrency).
     concurrency:
-      group: ${{ github.workflow }}-heavy-soak-collector-windows-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.run_id }}
+      group: ${{ github.workflow }}-heavy-soak-collector-windows-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.untested.outputs.heavy != 'false' && 'main' || github.run_id }}
       cancel-in-progress: false
-    needs: changes
-    if: needs.changes.outputs.soak_tools == 'true'
+    needs: [changes, untested]
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.untested.outputs.heavy != 'false' || github.event_name != 'push' && needs.changes.result == 'success' && needs.changes.outputs.soak_tools == 'true') }}
     runs-on: windows-latest
     # A hang fails here, not after six hours (slowest green run: 1 min).
     timeout-minutes: 10
@@ -1335,7 +1454,7 @@ jobs:
     # Reads this run's jobs, and whether a newer main push run exists (below).
     permissions:
       actions: read
-    needs: [changes, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs]
+    needs: [changes, untested, unsafe-policy, lint, openapi, test, size-budget, search-latency, relevance, importer, fuzz, log-bench, mmap-retention, windows-gc-stress, windows-service-smoke, soak-tools, soak-collector-windows, unraid-templates, companion-pins, update-manifest, infra, advisories, rust-docs]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1358,13 +1477,18 @@ jobs:
       # `cancelled` for the first and `abandoned` for the second. That passes
       # only for a HEAVY job that never started (no runner: a job that timed out
       # or was stopped by hand after it started had one), and only when a newer
-      # main push run exists. Anything that can't be read fails.
+      # main push run has that same job waiting, running or finished. One that
+      # skipped it covers nothing (X-ci-trim). Anything that
+      # can't be read fails.
       # The logic is inline, not a script from a checkout, so it's always the
       # workflow's own; .github/scripts/test_ci_ok.py extracts and runs it.
       - env:
           MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           NEEDS: ${{ toJSON(needs) }}
-          HEAVY: lint test fuzz importer search-latency relevance filter-budget log-bench mmap-retention windows-gc-stress soak-collector-windows
+          # The one list of heavy jobs (a test holds it to the jobs above). The runner's sweep reads these jobs' conclusions on main.
+          HEAVY: lint test importer search-latency relevance filter-budget log-bench mmap-retention windows-gc-stress soak-collector-windows
           RETRY_SECONDS: "10"
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -1378,6 +1502,8 @@ jobs:
           # job's fixed part). test_ci_ok.py holds this to the jobs above.
           NAMES = {
               "changes": "changes",
+              "untested": "what main hasn't tested",
+              "unsafe-policy": "unsafe-code check",
               "lint": "fmt + clippy",
               "openapi": "openapi.json drift",
               "test": "test (*",
@@ -1404,6 +1530,32 @@ jobs:
               "ci-ok": "ci-ok",
           }
           PASS = ("success", "skipped")
+          SHARDS = ("lib", "bins", "tests-a", "tests-b")
+          # The output of `changes` that selects each job, as in its `if:` (a test holds
+          # them together). A job it selected must not read `skipped`: that would be
+          # green without the tests, whatever skipped it (X-ci-trim).
+          SELECTS = {
+              "lint": "rust",
+              "openapi": "rust",
+              "test": "test_os",
+              "size-budget": "bench",
+              "search-latency": "bench",
+              "relevance": "bench",
+              "importer": "importer",
+              "fuzz": "fuzz",
+              "log-bench": "log_bench",
+              "mmap-retention": "mmap_retention",
+              "windows-gc-stress": "mmap_retention",
+              "windows-service-smoke": "windows_smoke",
+              "soak-tools": "soak_tools",
+              "soak-collector-windows": "soak_tools",
+              "unraid-templates": "unraid",
+              "companion-pins": "companion_pins",
+              "update-manifest": "update_manifest",
+              "infra": "infra",
+              "advisories": "advisories",
+              "rust-docs": "rust_docs",
+          }
 
           def fail(message):
               print(f"ci-ok: {message}")
@@ -1419,19 +1571,32 @@ jobs:
                      if name == n or (n.endswith("*") and name.startswith(n[:-1]))]
               return ids[0] if len(ids) == 1 else None
 
-          def read_jobs(needed):
-              """All pages of this run's latest jobs, as (id, name, conclusion, started)."""
+          def listing(run):
+              """All pages of a run's latest jobs."""
               found, page = {}, 1
               while True:
-                  answer = api(f"runs/{os.environ['RUN_ID']}/jobs?per_page=100&page={page}")
+                  answer = api(f"runs/{run}/jobs?per_page=100&page={page}")
                   found.update((j["id"], j) for j in answer["jobs"])
                   if len(found) >= answer["total_count"]:
-                      break
+                      return list(found.values())
                   if not answer["jobs"]:
                       raise ValueError(f"{len(found)} of {answer['total_count']} jobs listed")
                   page += 1
+
+          def legs(needed):
+              """Every matrix leg `changes` asked for: a shorter matrix ends as success too."""
+              want = set()
+              if needed.get("test", "skipped") != "skipped":
+                  systems = json.loads(chosen.get("test_os") or '["ubuntu-latest", "windows-latest"]')
+                  want |= {f"test ({system}, {shard})" for system in systems for shard in SHARDS}
+              if needed.get("fuzz", "skipped") != "skipped":
+                  want |= {f"fuzz (shard {s['shard']})" for s in json.loads(chosen["fuzz_shards"])}
+              return want
+
+          def read_jobs(needed):
+              """This run's jobs, as (id, name, conclusion, started)."""
               jobs = [(job_id(j["name"]), j["name"], j["conclusion"], bool(j["runner_name"]))
-                      for j in found.values()]
+                      for j in listing(os.environ["RUN_ID"])]
               for need in needed:
                   mine = [j for j in jobs if j[0] == need]
                   if not mine:
@@ -1439,6 +1604,9 @@ jobs:
                   # The listing can trail a job that has just ended.
                   if any(j[2] is None for j in mine):
                       raise ValueError(f"a job of {need} has no conclusion yet")
+              absent = legs(needed) - {j[1] for j in jobs}
+              if absent:
+                  raise ValueError(f"not listed: {', '.join(sorted(absent))}")
               return jobs
 
           def retried(read, what):
@@ -1452,15 +1620,52 @@ jobs:
                       print(f"{what}: {type(e).__name__}: {e}")
               fail(f"{what} couldn't be read")
 
-          needs = {k: v["result"] for k, v in json.loads(os.environ["NEEDS"]).items()}
+          def uncovered(names):
+              """The jobs in `names` that no newer main run has, whether one is still
+              going, and the newest main run's number."""
+              runs = api("workflows/ci.yml/runs?branch=main&event=push&per_page=100")["workflow_runs"]
+              newest = max(int(r["run_number"]) for r in runs)
+              left, going = set(names), False
+              for run in sorted(runs, key=lambda r: -r["run_number"]):
+                  if not left or run["run_number"] <= int(os.environ["RUN_NUMBER"]):
+                      break
+                  going = going or run["status"] != "completed"
+                  # A skipped job covers nothing, nor does one that never started, or
+                  # was stopped before it finished.
+                  left -= {j["name"] for j in listing(run["id"]) if j["status"] != "completed"
+                           or j["runner_name"] and j["conclusion"] != "cancelled"}
+              return left, going, newest
+
+          given = json.loads(os.environ["NEEDS"])
+          needs = {k: v["result"] for k, v in given.items()}
           heavy = os.environ["HEAVY"].split() if os.environ["MAIN_PUSH"] == "true" else []
           if not needs:
               fail("no needs to check")
+          skips = given.get("untested", {}).get("outputs", {}).get("heavy") == "false"
           for need, result in needs.items():
               print(f"{need}: {result}")
           for need, result in needs.items():
               if result not in PASS and not (need in heavy and result in ("cancelled", "abandoned")):
                   fail(f"{need} ended as {result}")
+
+          if heavy and skips:
+              print("ci-ok: heavy jobs skipped, nothing they test changed; this run says nothing about them")
+          for need in ("changes", "unsafe-policy"):  # these run on every event
+              if needs.get(need) == "skipped":
+                  fail(f"{need} was skipped, but it always runs")
+          chosen = given.get("changes", {}).get("outputs", {})
+          for need, output in SELECTS.items():
+              if needs.get(need) != "skipped":
+                  continue
+              if need in heavy:
+                  if not skips:
+                      fail(f"{need} was skipped, but this push to main has to run it")
+              elif need == "fuzz" and os.environ["EVENT"] in ("push", "schedule"):
+                  pass  # fuzz-nightly.yml fuzzes main
+              elif need == "windows-service-smoke" and os.environ["REF"].startswith(("refs/tags/", "refs/heads/release/")):
+                  pass  # it refuses those refs
+              elif chosen.get(output) != ("[]" if output in ("test_os", "fuzz") else "false"):
+                  fail(f"{need} was skipped, but the changes job selected it ({output})")
 
           jobs = retried(lambda: read_jobs(needs), "this run's jobs")
           print(f"{len(jobs)} jobs read")
@@ -1488,15 +1693,21 @@ jobs:
               if conclusion == "cancelled" and started:
                   fail(f"job {name!r} was cancelled after it started (timed out or stopped by hand)")
 
-          newest = retried(lambda: int(api("workflows/ci.yml/runs?branch=main&event=push&per_page=1")
-                                       ["workflow_runs"][0]["run_number"]), "the newest main run")
+          names = {name for need, name, conclusion, _ in jobs if need in unstarted and conclusion == "cancelled"}
+          for attempt in range(6):
+              left, going, newest = retried(lambda: uncovered(names), "the newer main runs")
+              # A newer run that hasn't got to its heavy jobs yet lists none.
+              if not left or not going:
+                  break
+              time.sleep(float(os.environ["RETRY_SECONDS"]))
           print(f"this run: {os.environ['RUN_NUMBER']}; newest main push run: {newest}")
-          if newest <= int(os.environ["RUN_NUMBER"]):
+          if left:
+              print(f"no newer main run has: {', '.join(sorted(left))}")
               if "abandoned" in needs.values():
                   # Not the message below: the runner's sweep re-runs on that one unflagged.
                   fail("a heavy job never got a runner, and no newer main run covers it")
               # A heavy job joins its group when `changes` ends, not in run order, so
               # an older run's job can replace a newer one's (X-ci-main-concurrency).
               fail("a heavy job was replaced by an older main run's job; re-run failed jobs")
-          print(f"Superseded by main run {newest}: its heavy jobs that never started pass.")
+          print("Superseded: newer main runs have every heavy job that never started here.")
           EOF

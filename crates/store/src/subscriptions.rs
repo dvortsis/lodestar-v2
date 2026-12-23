@@ -40,6 +40,9 @@ pub struct Subscription {
     /// The sanity gate's window, as the filter engine wrote it (opaque
     /// here). `None` opens a new one at the applied version.
     pub gate: Option<Vec<u8>>,
+    /// The last refresh downloaded the list and was never recorded
+    /// ([`Store::note_list_checked`]).
+    pub unfinished: bool,
 }
 
 /// What reading one version of a list came to.
@@ -96,11 +99,13 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Subscription> {
         status: r.get(14)?,
         error: r.get(15)?,
         gate: r.get(16)?,
+        unfinished: r.get(17)?,
     })
 }
 
 const COLUMNS: &str = "id, url, name, kind, format, action, floor, enabled, interval_secs, etag,
-    last_modified, checked_at, updated_at, entries, status, error, gate";
+    last_modified, checked_at, updated_at, entries, status, error, gate,
+    unfinished";
 
 impl Store {
     /// Adds a subscription, or returns the id of the one with this URL.
@@ -254,12 +259,13 @@ impl Store {
         )?)
     }
 
-    /// Notes that list `id` was fetched at `now`, ahead of reading it. Its
-    /// status is an error, `why`, until the refresh is recorded, except
-    /// for a list with a version held back, which keeps its own.
+    /// Notes that list `id` was fetched at `now`, ahead of reading it:
+    /// it's unfinished until the refresh is recorded. Its status is an
+    /// error, `why`, until then, except for a list with a version held
+    /// back, which keeps its own.
     pub fn note_list_checked(&mut self, id: i64, now: i64, why: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE subscriptions SET checked_at = ?2,
+            "UPDATE subscriptions SET checked_at = ?2, unfinished = 1,
                  error = CASE status WHEN 'held' THEN error ELSE ?3 END,
                  status = CASE status WHEN 'held' THEN 'held' ELSE 'error' END
              WHERE id = ?1",
@@ -305,7 +311,8 @@ impl Store {
             held |= pending && same.is_some();
         }
         tx.execute(
-            "UPDATE subscriptions SET checked_at = ?2, status = ?3, error = ?4 WHERE id = ?1",
+            "UPDATE subscriptions SET checked_at = ?2, status = ?3, error = ?4, unfinished = 0
+             WHERE id = ?1",
             params![
                 id,
                 now,
@@ -354,6 +361,10 @@ impl Store {
                 params![id, gate],
             )?;
         }
+        tx.execute(
+            "UPDATE subscriptions SET unfinished = 0 WHERE id = ?1",
+            [id],
+        )?;
         let mut kept = 0;
         let mut deleted = Vec::new();
         match *refresh {

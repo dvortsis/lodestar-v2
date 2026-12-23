@@ -1,6 +1,7 @@
-//! M8-CHAOS-2 (architecture §19.8): exactly-once, fencing and spool replay
-//! under worker kills, partitions, and clean and crashed coordinator
-//! restarts, on M8-CHAOS-1's harness. `chaos_x2/mod.rs` describes it.
+//! M8-CHAOS-2 and -2b (architecture §19.8): exactly-once, fencing, spool
+//! replay and version skew under worker kills, partitions and coordinator
+//! crashes, on M8-CHAOS-1's harness. `chaos_x2/mod.rs` describes it. Clean
+//! coordinator restarts are in the long seeds, not the smoke set.
 //!
 //! Long seeds: `LODESTAR_CHAOS_SEEDS=<first>..<end>` (hexadecimal or
 //! decimal, end exclusive) with `cargo test -p lodestar-crawler-sim --test
@@ -10,17 +11,19 @@
 mod chaos;
 mod chaos_x2;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use chaos::plan::Shape;
-use chaos_x2::Report;
-use chaos_x2::plan::Plan;
+use lodestar_cluster::proto::{MINOR_ENDED, PROTOCOL_MINOR};
 
-/// The smoke set, chosen so together they interrupt a batch at
-/// every kill point and cover lease expiries, and crashes with leases unsaved and
-/// with saved leases that ended since.
-const SMOKE_SEEDS: [u64; 7] = [0x5, 0x7, 0xd, 0x13, 0x15, 0x16, 0x1b];
+use chaos::plan::{Cut, Shape, Step as BaseStep};
+use chaos_x2::Report;
+use chaos_x2::plan::{During, KillAt, Plan, Skew, Step};
+
+/// The smoke set, chosen so together they interrupt a batch at every kill
+/// point and cover version skew, lease expiries, and crashes with leases
+/// unsaved and with saved leases that ended since.
+const SMOKE_SEEDS: [u64; 5] = [0x12, 0x16, 0x36, 0x4e, 0x9a];
 
 /// This target's part of CI's 60 s for both chaos smoke sets.
 const SMOKE_BUDGET: Duration = Duration::from_secs(40);
@@ -30,7 +33,9 @@ fn line(seed: u64, r: &Report) -> String {
     format!(
         "seed {seed:#x}: CRASHES {} UNSAVED {} ENDED_SINCE {} UNCOUNTED_ROWS {} \
          UNCOUNTED_LOSSES {} UNCOUNTED_FINDS {} STRANDED {} REPLAYED {} SEGMENTS {} SKIPPED {} \
-         AT_END {} STALE {} STALE_AT_END {} STALE_SKIPPED {} kills {:?} ends {:?} in {:?}",
+         AT_END {} STALE {} STALE_AT_END {} STALE_SKIPPED {} \
+         MINOR {:?} OVERLAP_RESULTS {} OVERLAP_LOSSES {} UNNAMED {} \
+         refused {:?} kills {:?} ends {:?} in {:?}",
         r.crashes,
         r.unsaved,
         r.ended_since,
@@ -45,6 +50,11 @@ fn line(seed: u64, r: &Report) -> String {
         r.stale_sent,
         r.stale_at_end,
         r.stale_skipped,
+        r.minor,
+        r.overlap_results,
+        r.overlap_losses,
+        r.unnamed,
+        r.refused,
         r.kills,
         r.ends,
         r.elapsed,
@@ -56,6 +66,9 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
     let start = Instant::now();
     let (mut segments, mut stale, mut expired) = (0, 0, 0);
     let mut kills: HashMap<&str, u64> = HashMap::new();
+    let mut refused: HashMap<&str, u64> = HashMap::new();
+    let (mut results, mut losses, mut unnamed) = (0, 0, 0);
+    let mut minors = Vec::new();
     let (mut unsaved, mut ended_since) = (0, 0);
     for seed in SMOKE_SEEDS {
         let r = (chaos_x2::run(seed, Shape::SMOKE).await).unwrap_or_else(|e| panic!("{e}"));
@@ -66,6 +79,13 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
         for (at, n) in &r.kills {
             *kills.entry(at).or_default() += n;
         }
+        for (at, n) in &r.refused {
+            *refused.entry(at).or_default() += n;
+        }
+        results += r.overlap_results;
+        losses += r.overlap_losses;
+        minors.extend(r.minor);
+        unnamed += r.unnamed;
         stale += r.stale_sent;
         segments += r.segments_replayed;
         unsaved += r.unsaved;
@@ -75,9 +95,24 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
     for at in ["spooled", "sent", "answered", "torn"] {
         assert!(kills.contains_key(at), "no kill interrupted a batch: {at}");
     }
+    for at in ["live", "away", "silent"] {
+        assert!(
+            refused.get(at).is_some_and(|n| *n > 0),
+            "no other major refused: {at}"
+        );
+    }
+    assert!(unnamed > 0, "no older worker had a lease end meanwhile");
+    assert!(results > 0, "no older worker's stale result was sent");
+    assert!(losses > 0, "no older worker's stale loss was sent");
+    // The newest that isn't sent `Ended`, and one newer than this build.
+    for minor in [MINOR_ENDED - 1, PROTOCOL_MINOR + 1] {
+        assert!(minors.contains(&minor), "no worker of minor {minor}");
+    }
     assert!(stale > 0, "no plan's own step fenced anything");
     assert!(segments > 0, "no smoke seed replayed a stored segment");
     assert!(expired > 0, "no smoke seed expired a lease");
+    // A coordinator that loses nothing in a crash leaves neither: these go
+    // when `ledger::crash_gap` returns 0.
     assert!(unsaved > 0, "no crash found a lease unsaved");
     assert!(ended_since > 0, "no crash brought a lost key's lease back");
     let took = start.elapsed();
@@ -95,6 +130,83 @@ fn a_seed_always_gives_the_same_plan() {
         }
     }
     assert_ne!(Plan::new(1, Shape::SMOKE), Plan::new(2, Shape::SMOKE));
+}
+
+/// Every fault a plan can hold is in some smoke plan, so changing the seeds
+/// can't quietly drop one. All but a clean coordinator restart, which is
+/// left to the long seeds.
+#[test]
+fn the_smoke_seeds_hold_every_kind_of_fault() {
+    let mut seen = HashSet::new();
+    for seed in SMOKE_SEEDS {
+        for step in Plan::new(seed, Shape::SMOKE).steps {
+            match step {
+                Step::Base(BaseStep::Partition { cut, .. }) => {
+                    seen.insert(format!("cut {cut:?}"));
+                }
+                Step::WorkKilled { at, .. } => {
+                    seen.insert(format!("kill {at:?}"));
+                }
+                Step::Crash(c) => {
+                    seen.insert(format!("crash {:?}", c.work));
+                    if c.after.is_some() {
+                        seen.insert(format!("unsaved lease, counted {}", c.counted));
+                    }
+                }
+                Step::Refused { skew, .. } => {
+                    seen.insert(format!("refused {skew:?}"));
+                }
+                Step::ReplaySegment { .. } => {
+                    seen.insert("replay".into());
+                }
+                Step::Base(BaseStep::Kill { .. }) => {
+                    seen.insert("kill between steps".into());
+                }
+                Step::Base(BaseStep::Sever { .. }) => {
+                    seen.insert("sever".into());
+                }
+                Step::Base(BaseStep::Expire) => {
+                    seen.insert("expiry".into());
+                }
+                Step::Base(BaseStep::Stale { .. }) => {
+                    seen.insert("stale send".into());
+                }
+                Step::Base(_) => {}
+            }
+        }
+    }
+    let mut want = [
+        "replay",
+        "kill between steps",
+        "sever",
+        "expiry",
+        "stale send",
+    ]
+    .map(String::from)
+    .to_vec();
+    want.extend([Cut::Up, Cut::Down, Cut::Both].map(|c| format!("cut {c:?}")));
+    want.extend(
+        [
+            KillAt::Spooled,
+            KillAt::Sent,
+            KillAt::Answered,
+            KillAt::Torn,
+        ]
+        .map(|k| format!("kill {k:?}")),
+    );
+    want.extend(
+        [
+            None,
+            Some(During::Settled),
+            Some(During::Stored),
+            Some(During::Read),
+        ]
+        .map(|d| format!("crash {d:?}")),
+    );
+    want.extend([true, false].map(|c| format!("unsaved lease, counted {c}")));
+    want.extend([Skew::Live, Skew::Away, Skew::Silent].map(|k| format!("refused {k:?}")));
+    let missing: Vec<_> = want.iter().filter(|k| !seen.contains(*k)).collect();
+    assert!(missing.is_empty(), "no smoke seed has: {missing:?}");
 }
 
 /// The seeds in `LODESTAR_CHAOS_SEEDS` (`a..b`). Unset, it refuses rather

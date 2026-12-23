@@ -105,6 +105,14 @@ describe('blocklist subscriptions', () => {
 		expect(screen.queryByTestId('list-4-cut')).toBeNull();
 	});
 
+	it('says nothing of a held version once none waits', async () => {
+		const c = connected(4, { skipped_lines: 2 });
+		setup(subscriptions({ connected: [{ ...c, held_cut_entries: 1200, held_skipped_lines: 3 }] }));
+		await screen.findByTestId('list-4-skipped');
+		expect(screen.queryByTestId('list-4-held-cut')).toBeNull();
+		expect(screen.queryByTestId('list-4-held-skipped')).toBeNull();
+	});
+
 	it('removing asks for the password and shows the exact counts from the preview', async () => {
 		setup(subscriptions({ connected: [connected(4)] }));
 		const a = weakening({

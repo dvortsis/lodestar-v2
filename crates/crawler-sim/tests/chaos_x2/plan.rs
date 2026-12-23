@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use lodestar_cluster::proto::PROTOCOL_MINOR;
+
 use super::chaos::plan::{Fate, Plan as Base, Rng, Shape, Step as BaseStep};
 
 /// Where a worker is killed while it sends results.
@@ -46,6 +48,18 @@ pub enum During {
     Read,
 }
 
+/// A worker's state when it says `Hello` with another protocol major.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skew {
+    /// Its good session is up.
+    Live,
+    /// It has no session, and comes back with the right major at once.
+    Away,
+    /// It has no session, and its leases' TTL runs out, counted from
+    /// before the refused `Hello`.
+    Silent,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// A step of M8-CHAOS-1's plan (its `Replay` and `RestartCoordinator`
@@ -62,6 +76,11 @@ pub enum Step {
         worker: usize,
     },
     Crash(Crash),
+    /// The worker is refused twice: a major below and one above.
+    Refused {
+        worker: usize,
+        skew: Skew,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +90,8 @@ pub struct Plan {
     /// The base plan's keys, then the crashes' own.
     pub fates: Vec<Fate>,
     pub steps: Vec<Step>,
+    /// A worker of another protocol minor, and which.
+    pub other_minor: Option<(usize, u16)>,
 }
 
 impl Plan {
@@ -119,11 +140,24 @@ impl Plan {
             let w = rng.below(shape.workers);
             steps.push(crash(&mut rng, w));
         }
+        // Version skew, from a third stream.
+        let mut rng = Rng::new(seed ^ 0x736b_6577);
+        let minors = [0, 1, 2, 3, PROTOCOL_MINOR + 1];
+        let other_minor = (rng.chance(60)).then(|| {
+            let worker = rng.below(shape.workers);
+            (worker, minors[rng.below(minors.len())])
+        });
+        let refused = Step::Refused {
+            worker: rng.below(shape.workers),
+            skew: [Skew::Live, Skew::Away, Skew::Silent][rng.below(3)],
+        };
+        steps.insert(rng.below(steps.len() + 1), refused);
         Plan {
             seed,
             shape,
             fates,
             steps,
+            other_minor,
         }
     }
 }
@@ -134,7 +168,7 @@ impl fmt::Display for Plan {
         let fates: String = (self.fates.iter())
             .map(|x| if *x == Fate::Fetches { 'F' } else { 'L' })
             .collect();
-        writeln!(f, "  fates {fates}")?;
+        writeln!(f, "  fates {fates}, other minor {:?}", self.other_minor)?;
         for (i, s) in self.steps.iter().enumerate() {
             writeln!(f, "  {i:>3} {s:?}")?;
         }

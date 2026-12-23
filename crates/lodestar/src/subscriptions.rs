@@ -496,6 +496,8 @@ fn record(store: &mut Store, asked: &Subscription, fetched: Fetched, now: i64) -
         && asked.etag.is_none()
         && asked.last_modified.is_none()
         && same_version(sub, etag.as_deref(), last_modified.as_deref())
+        // A list that never applied a version takes any with entries.
+        && (sub.updated_at.is_some() || parsed.entries == 0)
     {
         let why = asked.error.as_deref().filter(|_| asked.status == "held");
         if let Err(e) = store.record_reread(sub.id, now, &parsed.data, parsed.counts, why) {
@@ -616,7 +618,7 @@ const UNFINISHED: &str = "it didn't finish";
 const RETRY_UNFINISHED: i64 = 3600;
 
 fn due(s: &Subscription, now: i64) -> bool {
-    let wait = if s.error.as_deref() == Some(UNFINISHED) {
+    let wait = if s.unfinished {
         s.interval_secs.min(RETRY_UNFINISHED)
     } else {
         s.interval_secs
@@ -1103,7 +1105,7 @@ mod tests {
         let now = s.subscription(id).unwrap().unwrap();
         assert_eq!(
             now.error.as_deref(),
-            Some("25% of its lines couldn't be read, up from 0%")
+            Some("25% of its lines couldn't be read")
         );
         // New, and it all reads: it applies.
         let text = "8.1.0.0/16\n8.2.0.0/16\n8.3.0.0/16\n";
@@ -1190,6 +1192,94 @@ mod tests {
         assert!(at(&s, 1000 + RETRY_UNFINISHED));
         s.record_refresh(id, 1000, &Refresh::Unchanged).unwrap();
         assert!(!at(&s, 1000 + RETRY_UNFINISHED));
+        // So is one of a list with a version that waits, for its reason.
+        let held = Refresh::Held {
+            data: b"v",
+            entries: 1,
+            etag: None,
+            last_modified: None,
+            why: "its reason",
+        };
+        s.record_refresh(id, 2000, &held).unwrap();
+        assert!(!at(&s, 2000 + RETRY_UNFINISHED));
+        s.note_list_checked(id, 2000, UNFINISHED).unwrap();
+        assert!(at(&s, 2000 + RETRY_UNFINISHED));
+        let sub = s.subscription(id).unwrap().unwrap();
+        assert_eq!(
+            (sub.status.as_str(), sub.error.as_deref()),
+            ("held", Some("its reason"))
+        );
+        s.record_reread(id, 2000, b"v", ListCounts::default(), Some("its reason"))
+            .unwrap();
+        assert!(!at(&s, 2000 + RETRY_UNFINISHED));
+    }
+
+    /// The applied version, kept without counts, that comes back as it was
+    /// applies whatever its lines: it isn't held against itself.
+    #[test]
+    fn an_unchanged_version_without_counts_applies() {
+        let (store, ..) = setup(vec![list("https://a.example/l", ListKind::Ip, false)]);
+        let mut s = store.lock().unwrap();
+        let sub = s.subscriptions().unwrap().remove(0);
+        let text = "8.1.0.0/16\n8.2.0.0/16\nnonsense\n";
+        let parsed = parse(&sub, text).unwrap();
+        let v = Refresh::Updated {
+            data: &parsed.data,
+            entries: 2,
+            etag: None,
+            last_modified: None,
+        };
+        s.record_refresh(sub.id, 1, &v).unwrap();
+        assert_eq!(s.list_counts(sub.id, false).unwrap(), None);
+        let counts = parsed.counts;
+        let fetched = Fetched::New {
+            parsed,
+            etag: None,
+            last_modified: None,
+        };
+        assert!(record(&mut s, &sub, fetched, 2));
+        assert_eq!(s.subscription(sub.id).unwrap().unwrap().status, "ok");
+        assert_eq!(s.list_counts(sub.id, false).unwrap(), Some(counts));
+    }
+
+    /// A list whose first version was empty and turned down takes the next
+    /// one with entries, though the server sends the same validators.
+    #[test]
+    fn a_list_without_a_version_takes_one_under_the_same_validators() {
+        let (store, ..) = setup(vec![list("https://a.example/l", ListKind::Ip, false)]);
+        let mut s = store.lock().unwrap();
+        let id = s.subscriptions().unwrap()[0].id;
+        let held = Refresh::Held {
+            data: &IpSet::default().encode(),
+            entries: 0,
+            etag: Some("1"),
+            last_modified: None,
+            why: "the list is empty",
+        };
+        s.record_refresh(id, 1, &held).unwrap();
+        s.resolve_held_gated(id, false, 1, None).unwrap();
+        let mut asked = s.subscription(id).unwrap().unwrap();
+        asked.etag = None;
+        let read = |s: &mut Store, entries: i64, now| {
+            let mut parsed = parse(&asked, "8.1.0.0/16\n").unwrap();
+            if entries == 0 {
+                (parsed.data, parsed.entries) = (IpSet::default().encode(), 0);
+                parsed.ips = Some(IpSet::default());
+            }
+            let fetched = Fetched::New {
+                parsed,
+                etag: Some("1".to_owned()),
+                last_modified: None,
+            };
+            record(s, &asked, fetched, now)
+        };
+        // Still empty: it stays turned down.
+        assert!(!read(&mut s, 0, 2));
+        assert_eq!(s.subscription_data(id, true).unwrap(), None);
+        assert_eq!(s.subscription(id).unwrap().unwrap().status, "unchanged");
+        assert!(read(&mut s, 1, 3));
+        assert!(s.subscription_data(id, true).unwrap().is_none());
+        assert_eq!(s.subscription(id).unwrap().unwrap().entries, 1);
     }
 
     #[tokio::test]

@@ -826,6 +826,69 @@ async fn a_protocol_1_worker_is_refused() {
     .await;
 }
 
+/// One join request as a worker of protocol `major` sends it.
+async fn join_as(c: &Coord, token: &str, major: u16) -> JoinReply {
+    let joining = Joining::new(JoinToken::parse(token).unwrap()).unwrap();
+    let request = frame::encode(&JoinRequest {
+        major,
+        token: token.to_string(),
+        public_key: joining.public_key(),
+    })
+    .unwrap();
+    let config = joining
+        .client_config(Some(Arc::new(ClockTime(c.clock()))))
+        .unwrap();
+    let tcp = TcpStream::connect(&c.addr).await.unwrap();
+    let mut tls = tokio_rustls::TlsConnector::from(config)
+        .connect(coordinator_server_name(), tcp)
+        .await
+        .unwrap();
+    tls.write_u32(u32::try_from(request.len()).unwrap())
+        .await
+        .unwrap();
+    tls.write_all(&request).await.unwrap();
+    tls.flush().await.unwrap();
+    let len = tls.read_u32().await.unwrap() as usize;
+    assert!(len <= frame::MAX_JOIN_REPLY);
+    let mut reply = vec![0; len];
+    tls.read_exact(&mut reply).await.unwrap();
+    frame::decode_join_reply(&reply).unwrap()
+}
+
+/// A worker of another protocol major can't join (§19.8, version skew). It
+/// gets the one answer every refused join gets, no certificate is issued,
+/// and its token isn't spent: the same one joins with the right major.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_major_cannot_join_and_keeps_its_token() {
+    guard(async {
+        let c = coordinator(config()).await;
+        let token = c.server.create_join_token("nas").await.unwrap();
+        let token = token.expose().to_string();
+        // The coordinator's keys, tokens, workers and certificates.
+        let kept = || {
+            let store = Store::open(&c.db, StoreConfig::default()).unwrap();
+            store.settings_with_prefix("cluster.").unwrap()
+        };
+        let before = kept();
+        assert!(before.iter().any(|(k, _)| k.starts_with("cluster.token.")));
+        for major in [0, PROTOCOL_MAJOR + 1] {
+            let reply = join_as(&c, &token, major).await;
+            assert!(matches!(reply, JoinReply::Refused), "major {major}");
+            // Not `assert_eq!`: it would print the keys.
+            assert!(kept() == before, "major {major} changed something");
+        }
+        let s = c.server.snapshot();
+        assert_eq!((s.join_requests, s.sessions, s.workers.len()), (2, 0, 0));
+
+        let reply = join_as(&c, &token, PROTOCOL_MAJOR).await;
+        assert!(matches!(reply, JoinReply::Granted(_)), "the right major");
+        assert!(kept() != before, "the token is spent now");
+        let again = join_as(&c, &token, PROTOCOL_MAJOR).await;
+        assert!(matches!(again, JoinReply::Refused), "spent");
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_major_version_or_identity_is_refused() {
     guard(async {
