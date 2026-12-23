@@ -2980,6 +2980,27 @@ pub(crate) mod tests {
         assert_eq!(folded, 15_249_017_327_288_663_727);
     }
 
+    /// So is a read of many signs, and one that passes its limit between
+    /// two words.
+    #[test]
+    fn long_runs_between_words_are_charged_what_they_were() {
+        let signs = format!("é {}", "@ ".repeat(70));
+        let charges = |mut tok: Tokenizer| {
+            let (work, cold, _) = metered(&mut tok, &signs, &[]);
+            [work, cold]
+        };
+        assert_eq!(charges(Tokenizer::default()), [2_689, 44_322]);
+        assert_eq!(charges(Tokenizer::splitting()), [2_689, 44_322]);
+        let stopped = |mut tok: Tokenizer| {
+            tok.meter(2_000);
+            tok.text(&format!("é{}garden", " ".repeat(1_000)), &mut Vec::new());
+            assert!(tok.over());
+            tok.work()
+        };
+        assert_eq!(stopped(Tokenizer::default()), 2_043);
+        assert_eq!(stopped(Tokenizer::splitting()), 2_043);
+    }
+
     /// The earlier reading's tokenizer is kept per thread: a split read
     /// that trades reuses its tables, reads and is charged exactly as on
     /// a new tokenizer, and leaves it unmetered for the next caller, even
