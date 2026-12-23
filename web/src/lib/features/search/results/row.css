@@ -21,6 +21,7 @@
 	display: flex;
 	flex: 1 1 0;
 	flex-direction: column;
+	align-self: stretch; /* the row's height, so a touch target in it isn't clipped */
 	justify-content: center;
 	min-width: 0;
 	overflow: hidden;
@@ -43,16 +44,21 @@
 	flex: 1 1 0;
 }
 .rr-raw,
+.rr-under,
+.rr-facts,
+.rr-matched {
+	white-space: nowrap;
+	color: var(--color-muted-text);
+	font-size: var(--text-small);
+	line-height: var(--text-small--line-height);
+}
+.rr-raw,
 .rr-facts,
 .rr-matched {
 	display: flex;
 	align-items: center;
 	min-width: 0;
 	overflow: hidden;
-	white-space: nowrap;
-	color: var(--color-muted-text);
-	font-size: var(--text-small);
-	line-height: var(--text-small--line-height);
 }
 .rr-raw {
 	gap: calc(var(--spacing) * 2);
@@ -69,15 +75,36 @@
    line wraps, and only its first line (1lh, so it follows a user's text-spacing line height) shows.
    The tiers below drop the least useful facts first, by the row's own width (§10.15). Dropped
    facts stay in the accessibility tree and are all in the drawer. */
+/* The versions control stands outside the clipped line, so its height never moves the facts. */
+.rr-under {
+	display: flex;
+	gap: calc(var(--spacing) * 4);
+	min-width: 0;
+}
 .rr-facts {
+	--gap: calc(var(--spacing) * 4);
 	flex-wrap: wrap;
 	height: 1lh;
-	gap: calc(var(--spacing) * 4);
+	gap: var(--gap);
 	font-variant-numeric: tabular-nums;
 }
-.rr-compact .rr-facts {
+/* Nothing, first on the line: a first fact wider than the line (very large text) then wraps, and
+   drops whole, too. */
+.rr-facts::before {
+	content: '';
+	order: -5;
+	height: 1lh;
+	margin-inline-end: calc(var(--gap) * -1);
+}
+.rr-compact {
+	padding-block: 0;
+}
+.rr-compact .rr-under {
 	flex: none;
 	gap: calc(var(--spacing) * 3);
+}
+.rr-compact .rr-facts {
+	--gap: calc(var(--spacing) * 3);
 }
 .rr-fact,
 .rr-badges {
@@ -91,14 +118,33 @@
 	width: var(--icon-size-row);
 	height: var(--icon-size-row);
 }
-/* §10.2: 4 px tags in caption type. */
+/* §10.2: 4 px tags in caption type. One line, with an icon too. */
 .rr-badge {
+	display: inline-flex;
+	min-width: 0;
+	align-items: center;
+	gap: var(--spacing);
 	padding-inline: var(--spacing);
 	border: var(--border) solid var(--color-field-border);
 	border-radius: var(--radius-selector);
 	color: var(--color-base-content);
 	font-size: var(--text-caption);
 	line-height: var(--text-caption--line-height);
+}
+/* Very large text on a phone: a badge that must show ends in an ellipsis, never past the row. */
+.rr-badges {
+	max-width: 100%;
+}
+.rr-badges > * {
+	min-width: 0;
+	overflow: hidden;
+}
+.rr-badge > .rr-icon {
+	flex: none;
+}
+.rr-badge > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 /* A badge you can click is a real button: the tag's look, no button chrome, out of the tab order (the list is the tab stop). */
 /* Availability: in words, or the arrow and number once the row is narrow (below). */
@@ -108,6 +154,9 @@
 	gap: var(--spacing);
 }
 .rr-badge-btn {
+	/* Not the 44 px every button takes under touch (app.css): the line is 18 px, so it would cut it. */
+	min-block-size: 0;
+	min-inline-size: 0;
 	font: inherit;
 	font-size: var(--text-caption);
 	line-height: var(--text-caption--line-height);
@@ -163,6 +212,11 @@
 	opacity: 1;
 }
 @media (pointer: coarse) {
+	/* A badge is 18 px, too small to touch, and its line has no room for more: a tap there is the
+	   row's. The filters offer the same values. */
+	.rr-badge-btn {
+		pointer-events: none;
+	}
 	.rr-row .rr-actions {
 		opacity: 1;
 	}
@@ -211,8 +265,26 @@
 	.rr-action-label {
 		display: none;
 	}
-	.rr-facts {
+	.rr-row .rr-facts {
+		--gap: calc(var(--spacing) * 2);
+	}
+	/* Compact takes a second line (VA-016), at the same height: the title has the first to itself. */
+	.rr-compact .rr-main {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 0;
+	}
+	.rr-compact .rr-title {
+		flex: none;
+		line-height: var(--text-small--line-height);
+	}
+	.rr-compact .rr-under {
 		gap: calc(var(--spacing) * 2);
+	}
+	/* The raw name's line is free here: the versions control takes it, under the facts. */
+	.rr-row:not(.rr-compact) .rr-under {
+		flex-direction: column-reverse;
+		gap: 0;
 	}
 	.rr-action {
 		padding-inline: var(--spacing);

@@ -120,7 +120,7 @@
 			}
 			container.style.setProperty(
 				'--detail-overlay-top',
-				`${now && grid ? now.getBoundingClientRect().bottom - grid.getBoundingClientRect().top : 0}px`
+				`${now && grid && results ? results.getBoundingClientRect().top - grid.getBoundingClientRect().top + now.getBoundingClientRect().height : 0}px`
 			);
 		};
 		const observer = new ResizeObserver(() => {
