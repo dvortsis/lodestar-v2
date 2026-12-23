@@ -938,6 +938,81 @@ for (const [width, height] of [
 	});
 }
 
+// A notice above the list that comes or goes with a new answer moves the list in the same moment.
+for (const width of [390, 1366]) {
+	for (const goes of [true, false]) {
+		test(`a new sort starts at its first row when a notice ${goes ? 'goes' : 'comes'} with it, ${width} px`, async ({
+			page,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 800 });
+			server(mock, (sent) =>
+				body(hits(50), {
+					notices: goes === ((sent as { sort?: string }).sort === '-size') ? [] : ['adult_hidden']
+				})
+			);
+			await page.goto('/search?q=lantern');
+			await ready(page);
+			await bring(page, 20);
+			await page.locator('.tb select[id$="-sort"]').evaluate((el: HTMLSelectElement) => {
+				el.value = [...el.options].find((o) => o.label === 'Largest')!.value;
+				el.dispatchEvent(new Event('change', { bubbles: true }));
+			});
+			await expect(page.getByTestId('results-adult-hidden')).toHaveCount(goes ? 0 : 1);
+			await settledScroll(page);
+			await expect(rowAt(page, 0)).toBeInViewport({ ratio: 1 });
+			expect(await topOf(page, 0)).toBeGreaterThanOrEqual(Math.round(await pinned(page)) - 1);
+		});
+	}
+
+	// Without a new answer, everyone stays where they are.
+	for (const [where, past] of [
+		['a little past the first row', 30],
+		['mid-list', 1200]
+	] as const) {
+		test(`a notice that comes and goes leaves a reader ${where}, ${width} px`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 800 });
+			server(mock, () => body(hits(50)));
+			await go('/search?q=lantern');
+			await ready(page);
+			await expect(rowAt(page, 0)).toBeVisible();
+			// Past the place where the first row stands at the bars.
+			await page.evaluate(() => scrollTo(0, 300));
+			const bars = await pinned(page);
+			await page.evaluate(
+				([bars, past]) => {
+					const first = document
+						.querySelector('main [data-index="0"]')!
+						.getBoundingClientRect().top;
+					scrollBy(0, first - bars! + past!);
+				},
+				[bars, past]
+			);
+			await expect.poll(() => topOf(page, 0).then((y) => y <= bars - past + 1)).toBe(true);
+			const y = await settledScroll(page);
+			const seen = Math.ceil(past / 64) + 1;
+			const before = await topOf(page, seen);
+			await page.evaluate(() => {
+				const notice = document.createElement('div');
+				notice.id = 'notice';
+				notice.style.cssText = 'height: 60px; flex: none';
+				document.querySelector('.rp-list')!.before(notice);
+			});
+			expect(await settledScroll(page)).toBeGreaterThanOrEqual(y);
+			const at = await topOf(page, seen);
+			// Near the first row the notice shows, so the rows make room; further down nothing moves.
+			if (past > 1000) expect(at).toBe(before);
+			await page.evaluate(() => document.getElementById('notice')!.remove());
+			await settledScroll(page);
+			expect(await topOf(page, seen)).toBe(at);
+		});
+	}
+}
+
 for (const width of [390, 1366]) {
 	test(`focus on Show, or in the drawer, moves no row under the banner at ${width} px`, async ({
 		page,

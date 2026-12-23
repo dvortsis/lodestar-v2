@@ -31,6 +31,10 @@ The visual audit of 2026-12-22 found that 50 results looked like 11, and that so
 - **"N new results" lies over the rows, so only the rows allow for it.** When it arrives over the focused row, the row is brought out from under it (WCAG 2.4.11); nobody else is moved. Its height isn't part of the page's scroll padding: with it there, focus going to the drawer, or to the banner's own Show, scrolled the page.
 - The restart tray's room at the page's end is kept when the bars are measured.
 
+## A new answer starts at its first row
+- With a reader far down, a new sort or query landed mid-list when something above the list came or went with it, such as the notice about hidden adult results: the list took the page back to a position it remembered from the old rows. Going to the first row now updates what it remembers.
+- A notice that goes doesn't pull the first row up under the bars. Without a new answer, a reader further down stays where they are.
+
 ## When a page arrives late, or not at all
 - **A reader who scrolled away while a page loaded isn't pulled back** (Search and Discover). Focus moves to the first new row only if the end of the list is still on screen. Otherwise it stays under the rows, without scrolling.
 - **An expired cursor starts the list over, and keyboard focus goes to row 1,** beside the message. On "Load more" it would ask for page 2 at once, far from the message.
@@ -67,9 +71,9 @@ Measured with `size:ci`, `main` at `0a0dd284`.
 
 | Budget | `main` | This change | |
 |---|---|---|---|
-| Search results (lazy) | 45,819 B | 48,194 B | +2,375 B |
-| Discover route | 35,366 B | 36,689 B | +1,323 B |
-| Alert route | 36,050 B | 37,111 B | +1,061 B |
+| Search results (lazy) | 45,819 B | 48,207 B | +2,388 B |
+| Discover route | 35,366 B | 36,706 B | +1,340 B |
+| Alert route | 36,050 B | 37,128 B | +1,078 B |
 | Search results key commands | 3,215 B | 3,754 B | +539 B |
 | Detail sections | 51,117 B | 51,369 B | +252 B |
 | Search table mode | 6,726 B | 6,801 B | +75 B |
@@ -77,12 +81,12 @@ Measured with `size:ci`, `main` at `0a0dd284`.
 | Logs route (within its limit) | 31,898 B | 32,158 B | +260 B |
 | **Search's total first load** | **81,867 B** | **81,871 B** | **+4 B** |
 
-- **What it buys:** about 1,060 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
+- **What it buys:** about 1,080 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
 - **The last round's four rises,** granted by the runner:
-  - Search results, +139 B: an expired list hands focus to row 1, a late page doesn't pull the reader back, and only the rows allow for the new-results banner.
+  - Search results, +152 B: an expired list hands focus to row 1, a late page doesn't pull the reader back, and only the rows allow for the new-results banner.
   - Search results key commands, +196 B: a focused row comes out from under the banner, and the restart tray keeps its room.
-  - Discover, +83 B: a late page doesn't pull the reader back.
-  - Alert, +47 B: the page-scroll module it shares with the other two.
+  - Discover, +100 B: a late page doesn't pull the reader back, and a new answer starts at its first row.
+  - Alert, +64 B: the page-scroll module it shares with the other two.
 - **The first load's 4 B** come from the route table and chunk names.
 - One trimming round took about 0.3 kB off Search and 0.6 kB off Discover. Measuring the pinned bars moved to the key commands' chunk, which loads after the rows.
 
