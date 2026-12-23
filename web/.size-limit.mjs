@@ -1773,12 +1773,15 @@ export default [
 	// + the held-row panel (X-companion-sandbox-start): 33.23 → 35.16 KB, measured 34.91 kB.
 	// + what a new web login password came to (X-sec-S6-05): 35.16 → 35.47 KB, measured 35.46 kB,
 	// 0.13 of it a line that came to the templates meanwhile (X-sec-SD-09).
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35.47 KB'),
-	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
-	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB.
-	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3.2 KB'),
-	// Whom a companion's web login is asked of (X-sec-S6-05-b).
-	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '4 KB'),
+	// + what they share with the login setting (X-sec-S6-05-b): 35.47 → 35.7 KB, measured 35.67 kB;
+	// the route editor 6 → 6.15 KB, measured 6.11 kB.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35.7 KB'),
+	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
+	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
+	// and 3.27 kB with what it says when it isn't asked for (X-sec-S6-05-b).
+	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3.3 KB'),
+	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.65 kB.
+	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7.7 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
@@ -1912,7 +1915,8 @@ export default [
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
 								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
 								// + loading the web login's part (X-sec-S6-05): 34.46 → 34.6 KB, measured 34.47 kB.
-								'34.6 KB'
+								// + the login setting's button and panel (X-sec-S6-05-b): 34.6 → 34.7 KB, measured 34.68 kB.
+								'34.7 KB'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									'35.9 KB'

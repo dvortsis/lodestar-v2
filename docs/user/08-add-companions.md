@@ -459,7 +459,10 @@ If you've lost the password of your own login, select **Login setting** on the r
 **Result:** The row says **Saved. It's in effect now.** Prowlarr isn't restarted. Going back to **Always** needs no password.
 
 > [!WARNING]
-> With **Not for local addresses**, any program or person on this computer can control Prowlarr, and so can a Docker container that uses the host's network. If a [reverse proxy](glossary.md#tls-reverse-proxy) on this computer opens Prowlarr to others, keep **Always**. Otherwise your whole home network gets in without a login, and possibly people from the internet too. If another program on this computer passes visitors on to Prowlarr, such as a tunnel, they may get in without a login too. Without a program like these, nothing outside this computer can reach Prowlarr: Lodestar keeps its web page on this computer only.
+> With **Not for local addresses**, anything on this computer can control Prowlarr without a login: every program, every person who uses it, and any Docker container that uses the host's network.
+>
+> - **Keep Always if a program on this computer opens Prowlarr to others,** such as a [reverse proxy](glossary.md#tls-reverse-proxy) or a tunnel. Visitors who come through it may get in without a login, from your home network and possibly from the internet.
+> - Without such a program, nothing outside this computer can reach Prowlarr: Lodestar keeps its web page on this computer only.
 
 If Prowlarr doesn't start because it refuses one of its own settings, its row says so. For a setting kept in Prowlarr's file, the row gives the file and the line to delete. Deleting it puts that setting back to normal and changes nothing else.
 
