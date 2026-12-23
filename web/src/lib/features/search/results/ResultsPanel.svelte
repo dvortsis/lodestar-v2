@@ -347,8 +347,7 @@
 					// Another width (a phone turned round) is another layout: `y` means nothing in it.
 					if (was?.active !== active || was.width !== innerWidth) return;
 					scrollTo(0, y); // last: the list has taken in the layout without the drawer
-					if (list?.columns?.() !== was.cols)
-						list?.returnTo?.(y); // Cards: once its columns are back
+					if (list?.columns?.() !== was.cols) list?.returnTo?.(y); // Cards: once its columns are back
 				});
 		};
 	});
