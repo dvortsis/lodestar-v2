@@ -420,6 +420,8 @@
 	"settings_screen_listener_password": "您的 Lodestar 密码",
 	"settings_screen_listener_approve": "批准并重新测试",
 	"settings_screen_listener_changed": "此端口上监听的应用已变化。请重新测试以查看其运行账户。",
+	"settings_screen_mail_listener_untrusted": "此计算机上的另一个账户或 Lodestar 运行的配套组件正在邮件服务器的端口上监听，因此 Lodestar 不会向那里发送任何内容。请将该渠道的安全方式设为 TLS 或 STARTTLS，或将邮件服务器作为系统服务运行。",
+	"settings_screen_mail_listener_unverified": "Lodestar 无法确定是哪个程序在邮件服务器的端口上监听，因此不会向那里发送任何内容。请将该渠道的安全方式设为 TLS 或 STARTTLS，或将邮件服务器作为系统服务运行。",
 	"settings_screen_listener_unverified": "Lodestar 无法确定是哪个程序在此地址上监听，因此不会发送凭据。如果应用运行在容器中，请输入容器在其网络上的地址，或使用应用的 HTTPS 地址。如果配套组件与该应用使用同一账户运行，请让 Lodestar 使用单独的账户运行。",
 	"settings_screen_listener_approved": "已批准：端口 {port} 上的 {account}",
 	"settings_screen_listener_remove": "撤销批准"

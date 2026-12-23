@@ -124,7 +124,7 @@ pub fn peer_check_is_set() -> bool {
 
 /// Which check a client's connections take.
 #[derive(Clone, Default)]
-pub(super) enum PeerSlot {
+pub(crate) enum PeerSlot {
     /// The process's, when one is set.
     #[default]
     Process,
@@ -146,7 +146,7 @@ impl fmt::Debug for PeerSlot {
 
 impl PeerSlot {
     /// The check that applies at this moment, if any.
-    pub(super) fn get(&self) -> Option<Arc<dyn PeerCheck>> {
+    pub(crate) fn get(&self) -> Option<Arc<dyn PeerCheck>> {
         match self {
             PeerSlot::Process => PROCESS.get().cloned(),
             PeerSlot::Own(c) => Some(Arc::clone(c)),
