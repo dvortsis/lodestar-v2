@@ -283,7 +283,14 @@ fn prowlarr_still_handed(store: &Mutex<Store>) -> Result<bool, ()> {
         .map_err(|_| ())?
         .source_secret_names("prowlarr")
         .map_err(|_| ())?;
-    Ok(names.iter().any(|n| n == "api_key"))
+    if names.iter().any(|n| n == "api_key") {
+        return Ok(true);
+    }
+    if config.is_none() {
+        // It names no address and came with no key: nothing was handed.
+        crate::companion_wiring::set_marker(store, None)?;
+    }
+    Ok(false)
 }
 
 impl ApiConfigure for Releasing {

@@ -151,6 +151,22 @@ pub trait OpsApi: Send + Sync + fmt::Debug {
         id: u8,
         changes: Vec<(String, Option<Secret>)>,
     ) -> BoxFuture<'_, Result<Source, OpsError>>;
+    /// Hands the source an address (`config`, its settings) with the
+    /// credential for it (its name and value) and `row`, a settings row that
+    /// names who did, in one transaction: a companion's hand-over, never a
+    /// route's. `false`, with nothing written, when its saved settings
+    /// aren't `expected` any more. A process without sources (the default)
+    /// knows none.
+    fn hand_over_source(
+        &self,
+        _id: u8,
+        _expected: Option<String>,
+        _config: String,
+        _credential: (&'static str, Secret),
+        _row: (&'static str, String),
+    ) -> BoxFuture<'_, Result<bool, OpsError>> {
+        Box::pin(async { Err(OpsError::UnknownSource) })
+    }
     /// Starts purging the source (SRC-14b), or starts an unfinished
     /// purge over: turns it off, records the purge, stops its plugin and
     /// drops its queued keys. Returns its manifest id and the keys
@@ -767,7 +783,13 @@ fn check_settings(body: &mut SourcePatch) -> ApiResult<()> {
 /// source's `config` needs the admin `"password"` (`428
 /// confirm_required`, `401` when it's wrong). It applies at the next
 /// start; a torrent cache whose new list holds an address its
-/// acknowledgement doesn't is switched off there. A purge isn't a field:
+/// acknowledgement doesn't is switched off there.
+///
+/// A saved credential is only ever sent where it was saved for. A route
+/// to another proxy, or to none, removes the proxy's login; an indexer
+/// manager's `config` with another address removes its API key, which
+/// turns the source off. `credentials_removed` names what went: enter it
+/// again with `PATCH /sources/{id}/credentials`. A purge isn't a field:
 /// it's `POST /sources/{id}/purge` (`409 not_editable` here).
 #[utoipa::path(
     operation_id = "patchSource",

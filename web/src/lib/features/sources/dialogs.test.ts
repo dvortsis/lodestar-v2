@@ -848,6 +848,36 @@ describe('settings form (SRC-15c)', () => {
 			expect(bodyOf()).toEqual({ config: { url: 'https://new.example' }, password: PW });
 		});
 
+		it('says that another address removes the saved key, before and after', async () => {
+			const holding = source({
+				...indexer,
+				credentials: ['api_key'],
+				credential_spec: [{ name: 'api_key', label: 'API key', kind: 'secret', required: true }]
+			});
+			setup(holding);
+			const off = { ...holding, credentials: [], credentials_removed: ['api_key'] };
+			net.on('PATCH /sources/{id}', confirming(off));
+			await openSettings(11);
+			expect(screen.getByTestId('cfg-key-note').textContent).toContain(
+				'Another address removes the saved credentials'
+			);
+			await typeUrl();
+			await fireEvent.input(screen.getByTestId('cfg-password'), { target: { value: PW } });
+			await fireEvent.click(screen.getByTestId('cfg-save'));
+			const said = await screen.findByTestId('cfg-removed');
+			expect(said.textContent).toContain('The credentials were for the old address');
+			expect(screen.queryByTestId('cfg-save')).toBeNull();
+			await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('cfg-cancel')));
+			await fireEvent.click(screen.getByTestId('cfg-cancel'));
+			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		});
+
+		it('says nothing of a key when none is saved', async () => {
+			setup(indexer);
+			await openSettings(11);
+			expect(screen.queryByTestId('cfg-key-note')).toBeNull();
+		});
+
 		it('asks for the password first and sends nothing without it', async () => {
 			setup(indexer);
 			await openSettings(11);

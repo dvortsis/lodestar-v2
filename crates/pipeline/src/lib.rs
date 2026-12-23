@@ -708,6 +708,17 @@ impl Monitor {
             .any(|s| s.id == id && s.plugin.pins_credentials())
     }
 
+    /// The addresses source `id` would contact from the next start with
+    /// `config` saved, for a plugin whose settings name them
+    /// (`SourcePlugin::saved_addresses`).
+    pub fn saved_addresses(&self, id: SourceId, config: Option<&str>) -> Option<Vec<String>> {
+        self.sources
+            .iter()
+            .find(|s| s.id == id)?
+            .plugin
+            .saved_addresses(config)
+    }
+
     /// Source `id`'s settings checked by its plugin
     /// (`SourcePlugin::check_config`): the form to save, or why not.
     /// `None` for a source this build doesn't have.

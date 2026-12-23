@@ -3,7 +3,7 @@
 	// the saved `config` (WEBFEAT-03), or each setting's default when nothing is saved; a save
 	// replaces the settings, which the text says. The checks save a round trip; the server judges and its
 	// sentence is shown. Settings the form can't draw are named, never guessed at.
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { ApiError } from '$lib/api/client';
 	import { m } from '$lib/paraglide/messages.js';
 	import Dialog from '$lib/ui/overlays/Dialog.svelte';
@@ -33,9 +33,9 @@
 		source: Source;
 		/**
 		 * Sends `PATCH /sources/{id}` with this `config`, and the admin password for an account
-		 * source; resolves when the server took it.
+		 * source; resolves with its new row when the server took it.
 		 */
-		onsave: (config: Record<string, unknown>, password?: string) => Promise<void>;
+		onsave: (config: Record<string, unknown>, password?: string) => Promise<Source>;
 	}
 	let { open = $bindable(false), source: s, onsave }: Props = $props();
 
@@ -53,6 +53,11 @@
 	let busy = $state(false);
 	// An account source's settings are saved with the admin password. Never kept past the dialog.
 	const asksPassword = $derived(s.consent === 'account');
+	// Its credentials are for the address in these settings: another address removes them.
+	const holdsKey = $derived(
+		asksPassword && s.credential_spec.some((c) => s.credentials.includes(c.name))
+	);
+	let removed = $state(false);
 	let password = $state('');
 	let passwordError = $state('');
 
@@ -67,6 +72,7 @@
 		problem = '';
 		password = '';
 		passwordError = '';
+		removed = false;
 	}
 	$effect(() => {
 		if (open) untrack(reset);
@@ -92,8 +98,17 @@
 		problem = '';
 		busy = true;
 		try {
-			await onsave(toConfig(fields, values, s.config), asksPassword ? password : undefined);
-			open = false;
+			const now = await onsave(
+				toConfig(fields, values, s.config),
+				asksPassword ? password : undefined
+			);
+			password = '';
+			if (now.credentials_removed.length === 0) open = false;
+			else {
+				removed = true;
+				await tick();
+				document.getElementById(cancelId)?.focus();
+			}
 		} catch (err) {
 			if (!(err instanceof ApiError) || err.status === 0) problem = m.sources_error_network();
 			else if (err.code === 'bad_password' || err.code === 'confirm_required') {
@@ -203,10 +218,23 @@
 	closeLabel={m.sources_cx_close()}
 	initialFocus={() => document.getElementById(cancelId)}
 >
-	<form id={formId} class="flex flex-col gap-4" onsubmit={submit} autocomplete="off" novalidate>
+	{#if removed}
+		<div role="status" data-testid="cfg-removed">
+			<Banner kind="info">{m.sources_cfg_key_removed()}</Banner>
+		</div>
+	{/if}
+	<form
+		id={formId}
+		hidden={removed}
+		class="flex flex-col gap-4"
+		onsubmit={submit}
+		autocomplete="off"
+		novalidate
+	>
 		<p data-testid="cfg-intro">
 			{s.config ? m.sources_cfg_intro_saved() : m.sources_cfg_intro()}
 		</p>
+		{#if holdsKey}<p data-testid="cfg-key-note">{m.sources_cfg_key_note()}</p>{/if}
 		{#each drawn as f (f.name)}
 			{#if isList(f)}
 				{@render list(f)}
@@ -249,18 +277,18 @@
 	</form>
 	{#snippet footer()}
 		<Button id={cancelId} onclick={() => (open = false)} data-testid="cfg-cancel">
-			{m.sources_cx_cancel()}
+			{removed ? m.sources_cx_close() : m.sources_cx_cancel()}
 		</Button>
-		<Button
-			variant="primary"
-			type="submit"
-			form={formId}
-			loading={busy}
-			disabled={drawn.length === 0 || skipped.length > 0}
-			aria-describedby={skipped.length > 0 ? `${uid}-save-off` : undefined}
-			data-testid="cfg-save"
-		>
-			{m.sources_cfg_save()}
-		</Button>
+		{#if !removed}<Button
+				variant="primary"
+				type="submit"
+				form={formId}
+				loading={busy}
+				disabled={drawn.length === 0 || skipped.length > 0}
+				aria-describedby={skipped.length > 0 ? `${uid}-save-off` : undefined}
+				data-testid="cfg-save"
+			>
+				{m.sources_cfg_save()}
+			</Button>{/if}
 	{/snippet}
 </Dialog>

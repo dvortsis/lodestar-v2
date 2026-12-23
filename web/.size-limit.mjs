@@ -1993,7 +1993,9 @@ export default [
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
 	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.
 	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43.18 KB'),
-	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6 KB'),
+	// X-sec-SD-12 (runner §2.26): 6 → 6.13 KB, measured 6.07 kB: what a changed address does to the
+	// saved credentials, before and after the save.
+	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6.13 KB'),
 	// WK-16: a worker's drawer with its budget form, and the add, release, revoke and purge dialogs,
 	// measured 45,010 B; limit = measured + ~1%.
 	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45.46 KB'),

@@ -2371,7 +2371,13 @@ export interface paths {
          *     source's `config` needs the admin `"password"` (`428
          *     confirm_required`, `401` when it's wrong). It applies at the next
          *     start; a torrent cache whose new list holds an address its
-         *     acknowledgement doesn't is switched off there. A purge isn't a field:
+         *     acknowledgement doesn't is switched off there.
+         *
+         *     A saved credential is only ever sent where it was saved for. A route
+         *     to another proxy, or to none, removes the proxy's login; an indexer
+         *     manager's `config` with another address removes its API key, which
+         *     turns the source off. `credentials_removed` names what went: enter it
+         *     again with `PATCH /sources/{id}/credentials`. A purge isn't a field:
          *     it's `POST /sources/{id}/purge` (`409 not_editable` here).
          */
         patch: operations["patchSource"];
@@ -10635,6 +10641,12 @@ export interface components {
              *     returned.
              */
             credentials: string[];
+            /**
+             * @description The names of the credentials this change removed, because they were
+             *     saved for the proxy or the address it replaced: enter them again.
+             *     Empty in every other answer.
+             */
+            credentials_removed: string[];
             /** @description Fields `PATCH /sources/{id}` changes now. */
             editable: string[];
             /**
@@ -10951,6 +10963,7 @@ export interface components {
          *           "consent_version": "",
          *           "credential_spec": [],
          *           "credentials": [],
+         *           "credentials_removed": [],
          *           "editable": [
          *             "agents",
          *             "egress",

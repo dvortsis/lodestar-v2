@@ -138,6 +138,8 @@
 	"sources_cfg_title": "{name} settings",
 	"sources_cfg_intro": "These settings start from their defaults, and saving replaces what was saved. They apply at the next start.",
 	"sources_cfg_intro_saved": "这些设置从您保存的内容开始，保存会替换它。它们在下次启动时生效。",
+	"sources_cfg_key_note": "更改地址会移除已保存的凭据，保存后请重新输入。",
+	"sources_cfg_key_removed": "已保存。凭据属于旧地址，因此已被移除。打开该来源即可重新输入。",
 	"sources_cfg_save": "Save settings",
 	"sources_cfg_add": "Add",
 	"sources_cfg_remove": "Remove",
