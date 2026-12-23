@@ -2686,7 +2686,7 @@ mod tests {
     fn the_earlier_reading_keeps_to_the_budget() {
         let c = core();
         let engine = crate::Engine::new(c.clone());
-        // Words of letters alone, all different, a mark after each.
+        // Words of letters and a digit, all different, a mark after each.
         let files = |n: usize| -> Vec<FileInfo> {
             let letter = |k: usize| char::from(b'a' + (k % 26) as u8);
             (0..n)
@@ -2694,7 +2694,7 @@ mod tests {
                     let words = (0..100).map(|j| i * 100 + j);
                     let word = |k: usize| {
                         let w = [k, k / 26, k / 676, k / 17_576].map(letter);
-                        w.into_iter().chain(['\u{2065}'])
+                        w.into_iter().chain(['1', 'a', '\u{2065}'])
                     };
                     FileInfo::new(vec![words.flat_map(word).collect()], 1)
                 })
@@ -2893,6 +2893,17 @@ mod tests {
             let held = rules(c.hits(&item));
             assert!(!held.is_empty(), "{name}");
             assert_eq!(rules(c.fixture_hits(&stored)), held, "{name}");
+            // In a file's path as in the name.
+            let files = [FileInfo::new(vec!["plain".into(), name.into()], 1)];
+            let item = Item {
+                name: "plain",
+                files: &files,
+                ..item
+            };
+            let of = Fixture::of("plain", &[&format!("plain/{name}")], ContentType::Video);
+            let held = rules(c.hits(&item));
+            assert!(!held.is_empty(), "{name}");
+            assert_eq!(rules(c.fixture_hits(&of)), held, "{name}");
         }
     }
 

@@ -2619,6 +2619,20 @@ mod tests {
         }
     }
 
+    /// A word met again after the same one is read anew where what stands
+    /// between them differs: only some of it joins the two.
+    #[test]
+    fn a_remembered_word_is_joined_by_what_stands_before_it() {
+        for (first, then) in [("H 264", "H.264"), ("H.264", "H 264")] {
+            let files = [FileInfo::new(vec![then.into()], 1)];
+            let k = DocKeys::scanned(first, &files, None, true);
+            assert!(k.text.contains_key(&term_hash("h264")), "{first}, {then}");
+        }
+        let files = [FileInfo::new(vec!["H 264".into()], 1)];
+        let k = DocKeys::scanned("H 264", &files, None, true);
+        assert!(!k.text.contains_key(&term_hash("h264")));
+    }
+
     #[test]
     fn needs() {
         let n = |q: &str| need(&parse(q).unwrap());

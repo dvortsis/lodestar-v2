@@ -4101,6 +4101,44 @@ fn budget_worst_case() {
             over.push(format!("{label}{counter}: {scaled:.2} ms"));
         }
     }
+    // One long word, past the budget: as long as is still read at all, and
+    // as long as its other readings are still begun.
+    let long = |label: &str, bytes: u64| {
+        let part = "a1".repeat(bytes as usize / 2 - 100);
+        let whole = format!("1a1{}1", "x".repeat(bytes as usize - 200));
+        [(format!("{label} of parts"), part), (label.into(), whole)]
+    };
+    for (label, name) in [
+        long("the longest word", BUDGET / 5),
+        long("a word a third as long", BUDGET / 15),
+    ]
+    .concat()
+    {
+        let it = Item {
+            hashes: &[],
+            name: &name,
+            files: &[],
+            content_type: ContentType::Video,
+        };
+        let one = || {
+            let t = Instant::now();
+            let held = std::hint::black_box(shipped.verdict(&it)).expect("too large");
+            let took = t.elapsed().as_secs_f64() * 1e3;
+            assert_eq!(held.rule, lodestar_filter::CoreRule::Cs0a);
+            took
+        };
+        let time = || (0..6).map(|_| one()).fold(f64::MAX, f64::min);
+        let ms = time();
+        let scaled = settle(&label, ms / speed, &time);
+        worst = worst.max(scaled);
+        println!(
+            "{label}: {} B; core {ms:.2} ms ({scaled:.2} ms on the reference runner)",
+            name.len(),
+        );
+        if scaled > WORST_CASE_MS {
+            over.push(format!("{label}: {scaled:.2} ms"));
+        }
+    }
     println!("worst: {worst:.2} ms on the reference runner");
     assert!(
         over.is_empty(),

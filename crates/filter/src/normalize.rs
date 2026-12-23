@@ -898,7 +898,7 @@ mod cost {
     pub const PROBED: u64 = 90;
     /// A [`super::mark`] in the joined reading: what ending a word there
     /// costs the earlier reading.
-    pub const MARK: u64 = WORD + PLAN + SPELLED;
+    pub const MARK: u64 = WORD + PLAN + 2 * PLANNED_TOKEN + SPELLED;
     /// A file path, plus [`SEGMENT`] per segment and a unit per
     /// [`COMPARED`] bytes of it (its folder is compared with the ones
     /// remembered).
@@ -1299,7 +1299,7 @@ impl Tokenizer {
                     plan.word.clear();
                     plan.word.push_str(word);
                     plan.word.make_ascii_lowercase();
-                    make_plan(plan, &mut self.plain, &mut self.swapped);
+                    make_plan(plan, u32::MAX, &mut self.plain, &mut self.swapped);
                     plan.key.push_str(word);
                 }
             }
@@ -1321,11 +1321,16 @@ impl Tokenizer {
             if self.over() {
                 return 0;
             }
+            // The bytes its forms may take: what's left of the budget.
+            let most = match self.limit {
+                0 => u32::MAX,
+                limit => u32::try_from((limit - self.work) / cost::FORMED_BYTE).unwrap_or(u32::MAX),
+            };
             let plan = &mut self.long;
             plan.word.clear();
             plan.word.push_str(word);
             plan.word.make_ascii_lowercase();
-            make_plan(plan, &mut self.plain, &mut self.swapped);
+            make_plan(plan, most, &mut self.plain, &mut self.swapped);
             self.work += plan.tokens.len() as u64 * cost::PLANNED_TOKEN
                 + u64::from(plan.formed) * cost::FORMED_BYTE;
             // `Tokenizer::over`, on the fields: the plan is borrowed.
@@ -1473,7 +1478,7 @@ impl Tokenizer {
                 plan.word.clear();
                 plan.word.push_str(word);
                 plan.word.make_ascii_lowercase();
-                make_plan(plan, &mut self.plain, &mut self.swapped);
+                make_plan(plan, u32::MAX, &mut self.plain, &mut self.swapped);
                 plan.key.push_str(word);
             }
         }
@@ -1528,9 +1533,12 @@ impl Tokenizer {
     }
 }
 
-/// Plans `plan.word`'s tokens, positions relative to its first. `plain`
-/// and `swapped` are scratch space.
-fn make_plan(plan: &mut Plan, plain: &mut String, swapped: &mut String) {
+/// Plans `plan.word`'s tokens, positions relative to its first. `most`
+/// bounds the bytes its extra forms take ([`extra_forms`]): a word that has
+/// some and is longer, or that has more parts than a read keeps, spends the
+/// caller's budget, so it's left there. `plain` and `swapped` are scratch
+/// space.
+fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut String) {
     plan.tokens.clear();
     plan.formed = 0;
     plan.advance = 0;
@@ -1549,7 +1557,21 @@ fn make_plan(plan: &mut Plan, plain: &mut String, swapped: &mut String) {
     if plan.empty {
         return;
     }
+    let swappable = || {
+        let swapped = |b| matches!(b, b'0' | b'1' | b'3' | b'4' | b'5' | b'7' | b'@' | b'$');
+        raw.bytes().any(swapped)
+            && if raw.is_ascii() {
+                raw.bytes().any(|b| b.is_ascii_alphabetic())
+            } else {
+                raw.chars().any(char::is_alphabetic)
+            }
+    };
+    let bounded = most != u32::MAX;
     let mut pos = 0;
+    if bounded && raw.len() > most as usize && extras_on() && !is_hash(plain) && swappable() {
+        plan.formed = most + 1;
+        return;
+    }
     if is_hash(plain) {
         plan.tokens.push((Token::new(pos, plain), false));
         pos += 1;
@@ -1572,6 +1594,9 @@ fn make_plan(plan: &mut Plan, plain: &mut String, swapped: &mut String) {
                 // they aren't planned; their positions still count.
                 if plan.tokens.len() < MAX_TOKENS {
                     plan.tokens.push((Token::new(pos, &plain[from..i]), true));
+                } else if bounded {
+                    plan.formed = most + 1;
+                    return;
                 }
                 pos += 1;
                 split += 1;
@@ -1584,22 +1609,13 @@ fn make_plan(plan: &mut Plan, plain: &mut String, swapped: &mut String) {
         if split > 1 {
             plan.tokens.push((Token::new(0, plain), true));
         }
-        let swappable = raw
-            .bytes()
-            .any(|b| matches!(b, b'0' | b'1' | b'3' | b'4' | b'5' | b'7' | b'@' | b'$'));
-        let has_letter = swappable
-            && if raw.is_ascii() {
-                raw.bytes().any(|b| b.is_ascii_alphabetic())
-            } else {
-                raw.chars().any(char::is_alphabetic)
-            };
-        if has_letter && swappable {
+        if swappable() {
             swapped.clear();
             swapped.extend(raw.chars().map(|c| leet(c).unwrap_or(c)));
             if *swapped != *plain && swapped.chars().all(char::is_alphabetic) {
                 plan.tokens.push((Token::new(0, swapped), true));
             }
-            plan.formed = extra_forms(&plan.word, &mut plan.tokens, swapped);
+            plan.formed = extra_forms(&plan.word, most, &mut plan.tokens, swapped);
         }
     }
     plan.advance = pos;
@@ -1646,14 +1662,15 @@ pub(crate) const MAX_FORMS: usize = 8;
 /// More readings of a word that holds letters and swapped digits, each an
 /// extra token: a 1 as an l too, and the letters of a word that holds
 /// other digits as well. Each run of letters and swapped digits is read
-/// whole, and without the digits on either side; codecs, resolutions,
-/// episode numbers and the like get none.
-fn extra_forms(raw: &str, tokens: &mut Vec<(Token, bool)>, form: &mut String) -> u32 {
+/// whole, and without the digits on either side. Returns the bytes they
+/// took. One that would take them past `most` isn't made, and counts: the
+/// caller's budget is spent.
+fn extra_forms(raw: &str, most: u32, tokens: &mut Vec<(Token, bool)>, form: &mut String) -> u32 {
     if !extras_on() {
         return 0;
     }
     let from = tokens.len();
-    let mut formed = 0;
+    let mut formed: u32 = 0;
     // The part the character is in, as `make_plan` splits them.
     let (mut part, mut digit) = (0, None);
     // The run's start and part, and its letters' first (with its part) and
@@ -1706,6 +1723,10 @@ fn extra_forms(raw: &str, tokens: &mut Vec<(Token, bool)>, form: &mut String) ->
                     if tokens.len() - from >= MAX_FORMS {
                         return formed;
                     }
+                    formed = formed.saturating_add(text.len() as u32);
+                    if formed > most {
+                        return formed;
+                    }
                     let mut nth = 0;
                     form.clear();
                     form.extend(text.chars().map(|c| {
@@ -1716,7 +1737,6 @@ fn extra_forms(raw: &str, tokens: &mut Vec<(Token, bool)>, form: &mut String) ->
                         nth += 1;
                         if l == 1 { 'l' } else { 'i' }
                     }));
-                    formed += form.len() as u32;
                     let t = Token::new(pos, form).as_extra();
                     // Beside the forms so far, only the word's whole and
                     // swapped ones, the last two before, can be the same.
@@ -1930,9 +1950,9 @@ impl Tokenizer {
 /// alternate between two.
 const FOLDERS: usize = 4;
 
-/// Appends the tokens of each path, its segments joined by `/`, as
-/// [`tokens`] gives them for that text, and the end of each in `out`
-/// to `ends`. Paths in one folder read its part once.
+/// Appends every token of each path, its segments joined by `/`, the
+/// extra ones too, which [`tokens`] leaves out, and the end of each in
+/// `out` to `ends`. Paths in one folder read its part once.
 pub fn paths<'p>(
     paths: impl IntoIterator<Item = &'p [String]>,
     out: &mut Vec<Token>,
@@ -2361,7 +2381,7 @@ pub(crate) mod tests {
         let mut plan = Plan::default();
         plan.word.push_str(word);
         plan.word.make_ascii_lowercase();
-        make_plan(&mut plan, &mut String::new(), &mut String::new());
+        make_plan(&mut plan, u32::MAX, &mut String::new(), &mut String::new());
         plan.key.push_str(word);
         plan
     }
@@ -2810,6 +2830,59 @@ pub(crate) mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// A word that starts with an s is read as any other: only a season and
+    /// episode isn't.
+    #[test]
+    fn a_word_that_starts_with_s_has_its_forms() {
+        for word in ["silver", "sister", "stone"] {
+            for text in digits_for_letters(word).filter(|t| t.starts_with('s')) {
+                let mut out = Vec::new();
+                all_tokens(&text, &mut out);
+                assert!(out.iter().any(|t| t.hash == term_hash(word)), "{text}");
+            }
+        }
+        for text in ["sl1ver5", "s1lver5", "s1l5"] {
+            assert_ne!(extras(text), [], "{text}");
+        }
+    }
+
+    /// Each kind is stored apart from the others and reads back.
+    #[test]
+    fn every_kind_reads_back_as_it_was_stored() {
+        let numbers = (0..1000).flat_map(|n| [Kind::Number(n), Kind::ExtraNumber(n)]);
+        for kind in numbers.chain([Kind::Word, Kind::Extra]) {
+            let (pos, hash) = (0, 0);
+            assert_eq!(Kind::from_stored(Token { pos, hash, kind }.stored()), kind);
+        }
+    }
+
+    /// A word too long to keep stops being read in other ways once they
+    /// cost more than what's left of the budget, and is cut there.
+    #[test]
+    fn a_long_words_forms_stop_at_the_budget() {
+        let word = format!("1{}1", "x".repeat(10_000));
+        let read = |limit: u64| {
+            let mut tok = Tokenizer::default();
+            tok.meter(limit);
+            tok.text(&word, &mut Vec::new());
+            (tok.work, tok.over(), tok.long.formed as usize)
+        };
+        let (work, over, formed) = read(crate::core::BUDGET);
+        assert!(!over && formed > 7 * word.len(), "{formed}");
+        let whole = formed as u64 * cost::FORMED_BYTE;
+        for forms in 0..7 {
+            // Half of one more, which leaves room for what comes after them.
+            let left = forms * word.len() + word.len() / 2;
+            let (_, over, formed) = read(work - whole + left as u64 * cost::FORMED_BYTE);
+            assert!(over);
+            assert!(
+                (left..left + word.len()).contains(&formed),
+                "{forms}: {formed}"
+            );
+        }
+        assert!(!read(work).1 && read(work - 1).1);
     }
 
     /// Numbers, resolutions, codecs and episodes get no extra readings,

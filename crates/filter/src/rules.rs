@@ -626,6 +626,28 @@ mod tests {
         assert!(!has_keyword(&w, "alphabet"));
     }
 
+    /// A keyword isn't met by a word that's only another way to read what
+    /// the text has.
+    #[test]
+    fn a_keyword_reads_no_extra_token() {
+        use normalize::tests::{digits_for_letters, spellings};
+        let w = keyword_tokens("plain garden");
+        let mut seen = 0;
+        for text in spellings("garden").chain(digits_for_letters("garden")) {
+            let mut tokens = Vec::new();
+            normalize::all_tokens(&format!("plain {text}"), &mut tokens);
+            let is = |extra: bool| {
+                let is = |t: &&Token| t.hash == w[1].hash && t.extra() == extra;
+                tokens.iter().any(|t| is(&t))
+            };
+            assert!(is(true) || is(false), "{text}");
+            assert_eq!(in_a_row(&w, &tokens), is(false), "{text}");
+            assert_eq!(in_a_row(&w[1..], &tokens), is(false), "{text}");
+            seen += usize::from(!is(false));
+        }
+        assert!(seen > 30, "{seen}");
+    }
+
     proptest::proptest! {
         /// A keyword of one word in the earlier reading has the same first
         /// word joined, so a Neutralize entry neutralizes the same word in
