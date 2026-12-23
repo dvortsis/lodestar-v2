@@ -80,9 +80,11 @@ pub fn routes() -> Router<ApiState> {
             .route("/insights/fetch", get(stages::fetch_page))
             .route("/insights/understand", get(stages::understand_page))
             .route("/insights/index", get(stages::index_page))
-            .route("/insights/serve", get(stages::serve_page))
-            .route("/insights/export.csv", get(csv::export_csv)),
+            .route("/insights/serve", get(stages::serve_page)),
     )
+    .merge(auth::downloads(
+        Router::new().route("/insights/export.csv", get(csv::export_csv)),
+    ))
 }
 
 /// Codes this module reads, as the pipeline persists them (append only).

@@ -129,7 +129,7 @@ fn readers_never_wait_on_a_save() {
     assert!(login && confirm);
 
     release.send(()).unwrap();
-    let new_cookie = header(&writer.join().unwrap().unwrap());
+    let new_cookie = header(&writer.join().unwrap().unwrap().cookie);
     assert!(!auth.verify(&old_cookie) && auth.verify(&new_cookie));
 }
 
@@ -202,7 +202,7 @@ fn a_failed_directory_fsync_warns_once() {
     auth.disk.hooks.fail_dir_sync.store(true, Ordering::Relaxed);
     let event = &log_events::AUTH_DIR_SYNC_FAILED::EVENT;
     let before = event.count();
-    let cookie = header(&auth.rotate_sessions().unwrap());
+    let cookie = header(&auth.rotate_sessions().unwrap().cookie);
     auth.rotate_sessions().unwrap();
     auth.set_proxy(ProxyConfig::default()).unwrap();
     // This instance's own tally: the event's counter is shared by the

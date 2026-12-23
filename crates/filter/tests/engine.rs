@@ -207,6 +207,28 @@ fn an_exception_leaves_the_adult_reading() {
     assert_eq!(rule(&e, name, VIDEO), Some(RuleRef::Core(CoreRule::Cs5a)));
 }
 
+/// A name with a word that only looks like an entry's or an exception's
+/// stays held, and one with the word itself is released.
+#[test]
+fn a_look_alike_of_a_keyword_releases_nothing() {
+    let cs4a = RuleRef::Core(CoreRule::Cs4a);
+    let mut entry = engine();
+    entry.overrides.push(keyword("garden", Strength::Override));
+    let mut exception = engine();
+    exception.exceptions.push(Exception {
+        id: 1,
+        rule: cs4a,
+        what: Match::Keyword("garden".into()),
+    });
+    for e in [entry, exception] {
+        assert_eq!(rule(&e, "Series rolea lexa garden", VIDEO), None);
+        for word in ["g\u{1D00}rden", "gard\u{1D07}n", "gar\u{1D05}en"] {
+            let name = format!("Series rolea lexa {word}");
+            assert_eq!(rule(&e, &name, VIDEO), Some(cs4a), "{name}");
+        }
+    }
+}
+
 /// An override that releases a torrent in one reading holds nothing in
 /// the other: where it matches only in the joined reading, the earlier
 /// reading is judged on its own work, and a torrent the core finds
