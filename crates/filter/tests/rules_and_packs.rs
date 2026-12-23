@@ -312,6 +312,7 @@ fn the_judgment_at_commit_from_the_trail_combines_the_same() {
                 rule: PackRule::Sp2,
                 action: Action::Hide,
             }),
+            also_clone_of: None,
         },
     ];
     for action in ACTIONS {

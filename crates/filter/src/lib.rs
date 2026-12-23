@@ -43,10 +43,10 @@ pub use crate::core::{
     Lists, Locked, MAX_FILES, Origin, Switches, VIEW_BUDGET_SCALE, read_cost, read_whole_by_v1,
     rejudge_first, too_large, with_budget_scale,
 };
-pub use engine::{Decision, Engine, Handle, ListLayer, RuleRef, Trail, Verdict};
+pub use engine::{Decision, Engine, Handle, ListLayer, RuleRef, Trail, Verdict, stricter};
 pub use hash::{TermSet, TermSetError, term_hash};
 pub use held::{HeldSet, Pending};
-pub use matcher::{Doc, Facts, MATCH_FILES};
+pub use matcher::{Doc, Facts, MATCH_FILES, turns_on_files, waits_for_files};
 pub use packs::{Pack, PackRule, PackSwitches};
 pub use payload::{PayloadSig, SPECIFIC_BYTES, SPECIFIC_FILES, payload_sig, payload_sig_by_flags};
 pub use prefilter::RuleList;
