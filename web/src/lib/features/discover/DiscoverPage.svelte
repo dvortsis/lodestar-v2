@@ -18,10 +18,10 @@
 	import EmptyState from '$lib/ui/feedback/EmptyState.svelte';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
 	import { toast } from '$lib/ui/feedback/toasts.svelte';
+	import { createPageScroll } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
-	import { defaultRowHeight, tokenPx } from '$lib/ui/overlays/motion';
 	import { Discover, type HitGroup, type SearchHit } from './discover.svelte';
-	import ResultRow from '$lib/features/search/results/ResultRow.svelte';
+	import ResultRow, { rowHeightOf } from '$lib/features/search/results/ResultRow.svelte';
 	import '$lib/features/search/results/row.css';
 	import {
 		knownTab,
@@ -48,9 +48,7 @@
 	const type = $derived(typeParam(search));
 	const tab = $derived(knownTab(type));
 	const density = $derived(search.get('density') === 'compact' ? 'compact' : 'comfortable');
-	const rowHeight = $derived(
-		density === 'compact' ? defaultRowHeight() : tokenPx('--row-height-comfortable', 64)
-	);
+	const rowHeight = $derived(rowHeightOf(density));
 	const skeletonRows = Array.from({ length: 8 }, (_, i) => i);
 
 	$effect(() => {
@@ -109,6 +107,16 @@
 		void document.fonts?.ready.then(
 			() => (userScrolled ||= strip?.scrollLeft !== left) || showCurrent()
 		);
+	});
+
+	// In one column, Rising and Recently resolved come under Newest: rows that kept arriving at the
+	// end would keep them out of reach, so there a button asks for more.
+	let wide = $state(true);
+	onMount(() => {
+		const columns = window.matchMedia?.('(width >= 64rem)');
+		if (!columns) return;
+		wide = columns.matches;
+		columns.onchange = () => (wide = columns.matches);
 	});
 
 	// --- the first-load reveal ------------------------------------------------------------------
@@ -361,12 +369,7 @@
 								</EmptyState>
 							{/if}
 						{:else if d.hits.length > 0}
-							<div
-								class="dsc-list"
-								class:dsc-complete={!d.hasMore}
-								style:--loaded-height="{d.hits.length * rowHeight}px"
-								bind:this={listBox}
-							>
+							<div bind:this={listBox}>
 								<VirtualList
 									bind:this={list}
 									items={d.hits}
@@ -375,7 +378,8 @@
 									estimateSize={rowHeight}
 									totalCount={d.newest?.total_approx ? undefined : d.newest?.total}
 									resetKey="{type}:{d.loads}"
-									hasMore={d.hasMore}
+									pageScroll={createPageScroll()}
+									hasMore={wide && d.hasMore}
 									loadingMore={d.loadingMore}
 									onLoadMore={() => d.more()}
 									loadMoreLabel={m.discover_loading_more()}
@@ -393,6 +397,15 @@
 									{/snippet}
 								</VirtualList>
 							</div>
+							{#if !wide && d.hasMore}
+								<div class="dsc-more">
+									<button class={linkButton} aria-disabled={d.loadingMore} onclick={() => d.more()}
+										>{d.loadingMore
+											? m.discover_loading_more()
+											: m.search_results_load_more()}</button
+									>
+								</div>
+							{/if}
 						{/if}
 					</section>
 
@@ -568,16 +581,10 @@
 	.dsc-notice-box {
 		padding: 0 calc(var(--spacing) * 4) calc(var(--spacing) * 3);
 	}
-	.dsc-list {
-		height: calc(100dvh - calc(var(--spacing) * 14 * 4));
-		min-height: calc(var(--row-height-comfortable) * 6);
-	}
-	.dsc-list.dsc-complete {
-		height: min(
-			var(--loaded-height),
-			max(calc(100dvh - var(--spacing) * 56), calc(var(--row-height-comfortable) * 6))
-		);
-		min-height: 0;
+	.dsc-more {
+		display: flex;
+		justify-content: center;
+		padding: calc(var(--spacing) * 3);
 	}
 	.dsc-cell {
 		position: relative;

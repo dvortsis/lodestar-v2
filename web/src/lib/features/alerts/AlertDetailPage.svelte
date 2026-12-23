@@ -21,6 +21,7 @@
 	import Input from '$lib/ui/fields/Input.svelte';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
 	import { toast } from '$lib/ui/feedback/toasts.svelte';
+	import { createPageScroll } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
 	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
 	import {
@@ -35,10 +36,9 @@
 	} from './api';
 	import { createAlertDetail } from './detail.svelte';
 	import { throttled } from './throttle';
-	import ResultRow from '$lib/features/search/results/ResultRow.svelte';
+	import ResultRow, { rowHeightOf } from '$lib/features/search/results/ResultRow.svelte';
 	import '$lib/features/search/results/row.css';
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
-	import { defaultRowHeight, tokenPx } from '$lib/ui/overlays/motion';
 	import ChannelBadges from './ChannelBadges.svelte';
 	import { NOTIFICATIONS_LINK_ENABLED } from './notifications-link';
 	import PauseToggle from './PauseToggle.svelte';
@@ -54,9 +54,7 @@
 	);
 	// The row's fixed height (§10.1). The list still measures, for the "since you last looked"
 	// divider; an alert row measures exactly this.
-	const rowHeight = $derived(
-		density === 'compact' ? defaultRowHeight() : tokenPx('--row-height-comfortable', 64)
-	);
+	const rowHeight = $derived(rowHeightOf(density));
 
 	$effect(() => {
 		void d.load();
@@ -84,14 +82,6 @@
 		return out;
 	});
 
-	// A short list ends where its rows end (no blank card); a list with more to load keeps the full
-	// height. A mark row is pinned to 10 spacing steps, 2.5rem (`.al-divider`), so the sum scales with the
-	// root font size like the mark does.
-	const listHeight = $derived.by(() => {
-		if (d.hasMore) return undefined;
-		const marks = items.filter((it) => it.kind === 'mark').length;
-		return `calc(${(items.length - marks) * rowHeight}px + ${marks * 2.5}rem)`;
-	});
 	let active = $state(0);
 
 	function open(_: number, item: Item) {
@@ -320,7 +310,7 @@
 						{d.search.paused ? m.alerts_empty_detail_paused() : m.alerts_empty_detail()}
 					</p>
 				{:else}
-					<div class="al-list" bind:this={listEl} style:--al-rows={listHeight}>
+					<div class="al-list" bind:this={listEl}>
 						<VirtualList
 							{items}
 							role="grid"
@@ -328,6 +318,7 @@
 							label={m.alerts_matches_label({ name: d.search.name })}
 							estimateSize={rowHeight}
 							measureRows
+							pageScroll={createPageScroll()}
 							bind:activeIndex={active}
 							onActivate={open}
 							hasMore={d.hasMore}
@@ -444,17 +435,13 @@
 		color: var(--color-muted-text);
 	}
 	.al-list {
-		block-size: min(
-			calc(var(--al-rows, 100dvh) + var(--border) * 2),
-			max(calc(var(--row-height-comfortable) * 6), calc(100dvh - var(--spacing) * 64))
-		);
 		border: var(--border) solid var(--color-base-300);
 		border-radius: var(--radius-box);
 		background: var(--color-base-100);
 		overflow: hidden;
 	}
 	.al-divider {
-		/* Pinned, so the list can be sized from its rows: one line, cut with an ellipsis. */
+		/* One line, cut with an ellipsis. */
 		block-size: calc(var(--spacing) * 10);
 		padding-inline: calc(var(--spacing) * 4);
 		overflow: hidden;

@@ -1,0 +1,108 @@
+// Page scroll for VirtualList: the page scrolls the rows, not a box inside it, so what follows the
+// list on the page follows its last row. The rows stay virtualised, against the window. Its own
+// module, passed as VirtualList's `pageScroll`, so a list that scrolls itself (Logs, a file tree)
+// doesn't carry it.
+//
+// Rows brought into view stay clear of the root's `scroll-padding`, which a page with sticky bars
+// sets. The list keeps the reader's place itself, as not every browser anchors scrolling.
+import { observeWindowOffset, observeWindowRect, type Virtualizer } from '@tanstack/svelte-virtual';
+
+type Whole = Virtualizer<HTMLElement, HTMLElement>;
+type Virtual = Pick<
+	Whole,
+	'options' | 'scrollOffset' | 'getTotalSize' | 'getVirtualItems' | 'measurementsCache'
+>;
+const near = (a: number, b: number) => Math.abs(a - b) < 1;
+
+export function createPageScroll() {
+	let el: HTMLElement | undefined;
+	/** Where the list starts in the page. */
+	let top = $state(0);
+	/** The page's scroll position when the list was last seen at `top`. */
+	let seen = 0;
+	/** The first row on screen and its place in the list, and the rows it was read from. */
+	let anchor: { key: string; at: number } | undefined;
+	let shown: unknown;
+
+	const topNow = () => (el?.getBoundingClientRect().top ?? 0) + scrollY;
+	const pads = () => {
+		const s = getComputedStyle(document.documentElement);
+		return [parseFloat(s.scrollPaddingTop) || 0, parseFloat(s.scrollPaddingBottom) || 0] as const;
+	};
+	/**
+	 * Something above the list grew or shrank, or `by` px of rows came in above the ones on screen:
+	 * while the reader is in the rows, they stay put. From the last settled position, not the current
+	 * one, which the browser may have clamped (a shorter page) or Back restored for the new layout
+	 * already: either way the move is made once.
+	 */
+	function place(by = 0) {
+		const now = topNow();
+		if (by || !near(now, top)) {
+			if (seen > top) scrollTo(0, seen + now - top + by);
+			top = now;
+		}
+		seen = scrollY;
+	}
+
+	return {
+		get top() {
+			return top;
+		},
+		/** The virtualiser's options that make the window its scroller. */
+		options: {
+			getScrollElement: () => (el ? window : null),
+			observeElementRect: observeWindowRect,
+			observeElementOffset: observeWindowOffset,
+			initialOffset: () => scrollY
+		} as unknown as Partial<Whole['options']>,
+		attach(list: HTMLElement) {
+			el = list;
+			top = topNow();
+			seen = scrollY;
+			const onscroll = () => {
+				if (near(topNow(), top)) seen = scrollY;
+			};
+			// The browser's own anchoring would move the page a second time.
+			const root = document.documentElement.style;
+			root.overflowAnchor = 'none';
+			// Whatever moves the list (a banner, a wrapped toolbar) also resizes the page.
+			const observer = new ResizeObserver(() => place());
+			observer.observe(document.body);
+			addEventListener('scroll', onscroll, { passive: true });
+			return () => {
+				observer.disconnect();
+				removeEventListener('scroll', onscroll);
+				root.overflowAnchor = '';
+			};
+		},
+		/** Before a row is scrolled to: the page as it is now, and what its sticky bars cover. */
+		sync(virt: Virtual) {
+			place();
+			virt.scrollOffset = scrollY; // it hears of a scroll only with the next frame's event
+			[virt.options.scrollPaddingStart, virt.options.scrollPaddingEnd] = pads();
+		},
+		/** A new list: back to its first row, unless what is above the list is on screen. */
+		reset() {
+			const first = Math.max(0, top - pads()[0]);
+			if (scrollY > first) scrollTo(0, first);
+		},
+		/** After every render: rows that came in above the reader move the page by as much. */
+		keep<T>(virt: Virtual, items: T[], keyOf: (item: T, index: number) => string, fresh: boolean) {
+			virt.getTotalSize(); // brings the rows' places up to date
+			if (items !== shown && anchor && !fresh && seen > top) {
+				const i = items.findIndex((item, i) => keyOf(item, i) === anchor!.key);
+				const row = virt.measurementsCache[i];
+				if (row) place(row.start - virt.options.scrollMargin - anchor.at);
+			}
+			shown = items;
+			const row = virt.getVirtualItems().find((v) => v.end > scrollY && v.index < items.length);
+			anchor = row && {
+				key: keyOf(items[row.index]!, row.index),
+				at: row.start - virt.options.scrollMargin
+			};
+		},
+		/** The height rows show in. */
+		height: () => innerHeight - pads()[0] - pads()[1]
+	};
+}
+export type PageScroll = ReturnType<typeof createPageScroll>;

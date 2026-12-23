@@ -17,8 +17,8 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
+	import { createPageScroll } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
-	import { defaultRowHeight, tokenPx } from '$lib/ui/overlays/motion';
 	import { setCommandTarget } from '$lib/features/detail/target';
 	import {
 		chipClauses,
@@ -32,7 +32,7 @@
 	import { forget, recall, remember } from './index-memory';
 	import { bannerFor, type Banner as Kind, type IndexState } from './recover';
 	import { results, type ResultsQuery } from './results.svelte';
-	import ResultRow, { type Density, type SearchHit } from './ResultRow.svelte';
+	import ResultRow, { rowHeightOf, type Density, type SearchHit } from './ResultRow.svelte';
 	import { selection } from '../bulk/selection.svelte';
 	import { groupedIn, grouping } from '../collapse/grouping.svelte';
 	import Others from '../collapse/Others.svelte';
@@ -159,11 +159,7 @@
 	// "Matched in N files": the server sends `matched_files` only for a query with a file clause, so
 	// the whole list takes the taller row (one fixed height per list, §10.1).
 	const matched = $derived(results.hits.some((h) => h.matched_files !== undefined));
-	const rowHeight = $derived(
-		density === 'compact'
-			? defaultRowHeight()
-			: tokenPx('--row-height-comfortable', 64) + (matched ? tokenPx('--spacing', 4) * 5 : 0)
-	);
+	const rowHeight = $derived(rowHeightOf(density, matched));
 
 	let slow = $state(false);
 	$effect(() => {
@@ -325,6 +321,22 @@
 		});
 	});
 	let listEl = $state<HTMLElement>();
+	let section: HTMLElement;
+	// Closing the drawer gives focus to its row, then Back puts the page where it was when the drawer
+	// opened: j/k may have moved on since, so bring the row back in. The row with focus, which isn't
+	// the active one after a plain focus(); a card's tile makes itself the active one.
+	$effect(() => {
+		if (!('detail' in page.state)) return;
+		// Also runs as j/k moves the open drawer on: focus is in the drawer then, not the list.
+		return () =>
+			void tick().then(() => {
+				const el = document.activeElement;
+				if (!listEl?.contains(el)) return;
+				nav()?.moveTo(
+					cards ? active : Number(el?.closest<HTMLElement>('[data-index]')?.dataset.index ?? active)
+				);
+			});
+	});
 	type Detail = typeof import('$lib/features/detail/open');
 	let detail: Detail | undefined;
 	let gone = false;
@@ -349,8 +361,10 @@
 			() => {}
 		);
 		let offKeys: (() => void) | undefined;
+		let unpin: (() => void) | undefined;
 		void Promise.all([import('$lib/keys'), import('./commands')]).then(([{ keys }, cmd]) => {
 			if (gone) return;
+			unpin = cmd.pinBars(section);
 			offKeys = cmd.registerResultsCommands(keys, {
 				next: () => move(1),
 				previous: () => move(-1),
@@ -371,6 +385,7 @@
 			cancelAnimationFrame(saying);
 			detail?.cancelDetailPrefetch();
 			offKeys?.();
+			unpin?.();
 			setCommandTarget(null);
 		};
 	});
@@ -624,6 +639,7 @@
 
 <section
 	class="rp"
+	bind:this={section}
 	aria-labelledby="rp-label"
 	aria-busy={results.status === 'loading' || results.refining}
 >
@@ -761,6 +777,7 @@
 						bind:activeIndex={active}
 						onActivate={(_i, r) => activate(r)}
 						onKey={groupKey}
+						pageScroll={createPageScroll()}
 						hasMore={results.hasMore}
 						loadingMore={results.loadingMore}
 						onLoadMore={() => void results.loadMore()}
@@ -790,7 +807,7 @@
 										{density}
 										{matched}
 										testid="result-{hit.hash}"
-										extra={hit.others && results.grouped.collapsed ? others : undefined}
+										versions={hit.others && results.grouped.collapsed ? others : undefined}
 									>
 										{#snippet actions(h)}
 											{#if Actions}<Actions hit={h} {density} testid="result-{h.hash}" />{/if}

@@ -28,6 +28,17 @@
 	display: none;
 }
 
+/* The page is as long as its results, so the drawer stays in the window beside them: under what is
+   pinned at the top (results.css), at most a window tall, scrolling inside itself. */
+.ls-detail-host:not([data-mode='full']) [data-testid='drawer'] {
+	--top: var(--pin-top, 0px);
+	position: sticky;
+	top: var(--top);
+	z-index: 2;
+	align-self: start;
+	height: calc(100dvh - var(--top));
+}
+
 /* The host stays mounted for history focus restoration, but an empty host
    must not cover Search after the outgoing drawer transition finishes. */
 .ls-detail-host:not(:has([data-testid='drawer'])) {

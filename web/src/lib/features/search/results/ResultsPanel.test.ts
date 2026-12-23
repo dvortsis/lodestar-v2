@@ -1,6 +1,7 @@
 import { configure, render, screen, waitFor } from '@testing-library/svelte';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { components } from '$lib/api/schema';
+import { stubLayout } from '$lib/ui/lists/testing/layout';
 
 // Waits are conditions with a 10 s deadline (CLAUDE.md); the test's own limit must exceed it.
 vi.setConfig({ testTimeout: 20_000 });
@@ -45,6 +46,8 @@ const { default: ResultsPanel } = await import('./ResultsPanel.svelte');
 const { default: Home } = await import('../home/Home.svelte');
 const { visit } = await import('../query/testing.svelte');
 const { setRebuild } = await import('./testing.svelte');
+
+beforeAll(() => stubLayout(600, 1000));
 
 type Figures = components['schemas']['SearchIndexState'];
 const figures = (searchable: number | null, over: Partial<Figures> = {}): Figures => ({

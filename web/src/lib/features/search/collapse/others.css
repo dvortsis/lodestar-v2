@@ -5,6 +5,7 @@
 .cl-others {
 	display: inline-flex;
 	flex: none;
+	align-self: start;
 	align-items: center;
 	gap: var(--spacing);
 	padding: 0;
@@ -12,11 +13,17 @@
 	background: transparent;
 	color: var(--color-muted-text);
 	font: inherit;
+	min-width: 0;
+	max-width: 100%;
 	cursor: pointer;
 	> svg {
 		width: var(--icon-size-row);
 		height: var(--icon-size-row);
 	}
+}
+.cl-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 .cl-others:hover {
 	color: var(--color-base-content);
@@ -25,4 +32,33 @@
 /* Open: the caret points down. */
 .cl-others[aria-expanded='true'] > svg {
 	rotate: 90deg;
+}
+/* 44 px to touch without a taller line, which would push the facts out of theirs: at the row's foot
+   (the row is what it's placed in), over the caret and the start of the words. */
+@media (pointer: coarse) {
+	.cl-others {
+		min-block-size: 0; /* app.css's 44 px */
+	}
+	.cl-others::after {
+		content: '';
+		position: absolute;
+		bottom: 0;
+		width: var(--target-min);
+		height: var(--target-min);
+	}
+}
+/* A narrow Compact row has room for "+5"; the words are still its name. */
+.cl-short {
+	display: none;
+}
+@container result-row (max-width: 480px) {
+	.rr-compact .cl-short {
+		display: inline;
+	}
+	.rr-compact .cl-text {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		clip-path: inset(50%);
+	}
 }

@@ -1,0 +1,366 @@
+// The page scrolls the results, not a box inside it (VA-001, VA-062): the end line follows the last
+// row, and the reader's place survives the drawer, Back, inserted rows and banners above the list.
+import type { Page } from '@playwright/test';
+import { hit } from './detail.fixtures';
+import type { OpenApiMock } from './mock/openapi-mock';
+import { body, expect, hashOf, hits, server } from './search-results.fixtures';
+import { expectNoA11yViolations } from './a11y';
+import { liveEvents } from './support/events-server';
+import { test } from './support/test';
+
+const drawer = (page: Page) => page.getByTestId('drawer');
+const list = (page: Page) => page.locator('main [role="grid"], main [role="listbox"]').first();
+const rowAt = (page: Page, i: number) => page.locator(`main [data-index="${i}"]`);
+const ready = (page: Page) => expect(page.locator('[data-keys-ready]')).toBeVisible();
+
+/** Where the page's sticky bars end, by what is painted at the list's left edge. */
+const pinned = (page: Page) =>
+	page.evaluate(() => {
+		const stuck = ['[data-search-bar]', '.tb']
+			.map((s) => document.querySelector<HTMLElement>(s))
+			.filter((e) => e && getComputedStyle(e).position === 'sticky')
+			.map((e) => e!.getBoundingClientRect().bottom);
+		return Math.max(0, ...stuck);
+	});
+/** The focused row is whole on screen: under no sticky bar and above the window's end. */
+async function focusedInView(page: Page, index: number) {
+	await expect(rowAt(page, index)).toBeFocused();
+	await expect
+		.poll(async () => {
+			const top = await pinned(page);
+			return page.evaluate((top) => {
+				const r = document.activeElement!.getBoundingClientRect();
+				return r.top >= top - 1 && r.bottom <= innerHeight + 1;
+			}, top);
+		})
+		.toBe(true);
+}
+const topOf = async (page: Page, i: number) =>
+	Math.round((await rowAt(page, i).boundingBox())?.y ?? NaN);
+/** Scrolls the page until row `i` is painted about mid-window, and returns its top. */
+async function bring(page: Page, i: number) {
+	await expect
+		.poll(() =>
+			page.evaluate((i) => {
+				const at = document.querySelector('main [data-index="0"]')!.getBoundingClientRect();
+				scrollTo(0, scrollY + at.top + i * at.height - innerHeight / 2);
+				const r = document.querySelector(`main [data-index="${i}"]`)?.getBoundingClientRect();
+				return !!r && r.top > 0 && r.bottom < innerHeight;
+			}, i)
+		)
+		.toBe(true);
+	return topOf(page, i);
+}
+
+const SIZES = [
+	{ width: 320, height: 800 },
+	{ width: 390, height: 800 },
+	{ width: 1024, height: 900 },
+	{ width: 1366, height: 900 }
+];
+
+for (const viewport of SIZES) {
+	test.describe(`Search at ${viewport.width} px`, () => {
+		test.use({ viewport });
+
+		for (const colorMode of ['light', 'dark'] as const) {
+			test.describe(colorMode, () => {
+				test.use({ themeId: `riverstone-${colorMode}`, colorMode });
+				test('one scroll region, and the end line is under the last row', async ({
+					page,
+					go,
+					mock
+				}) => {
+					server(mock, () => body(hits(50)));
+					await go('/search?q=lantern');
+					await ready(page);
+					const at = await list(page).evaluate((g) => ({
+						inner: g.scrollHeight - g.clientHeight,
+						overflow: getComputedStyle(g).overflowY
+					}));
+					expect(at).toEqual({ inner: 0, overflow: 'visible' });
+					// Not on screen with the first rows: it would read as if they were all.
+					await expect(page.getByTestId('results-end')).not.toBeInViewport();
+					await page.keyboard.press('End');
+					await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+					await expect(rowAt(page, 49)).toBeInViewport();
+					const last = (await rowAt(page, 49).boundingBox())!;
+					const end = (await page.getByTestId('results-end').boundingBox())!;
+					expect(end.y).toBeGreaterThanOrEqual(last.y + last.height);
+					expect(end.y - (last.y + last.height)).toBeLessThan(40);
+					await expectNoA11yViolations(page);
+				});
+			});
+		}
+
+		for (const way of ['Back', 'Escape'] as const) {
+			test(`${way} from the drawer returns to the same row at the same place`, async ({
+				page,
+				go,
+				mock
+			}) => {
+				server(mock, () => body(hits(50)));
+				await go('/search?q=lantern');
+				await ready(page);
+				const before = await bring(page, 30);
+				await rowAt(page, 30)
+					.locator('.rr-title')
+					.click({ position: { x: 5, y: 5 } });
+				await expect(drawer(page)).toBeVisible();
+				if (way === 'Back') await page.goBack();
+				else await page.keyboard.press('Escape');
+				await expect(drawer(page)).toHaveCount(0);
+				await focusedInView(page, 30);
+				expect(await topOf(page, 30)).toBe(before);
+			});
+		}
+
+		test('after j in the drawer, closing it shows the row it ended on', async ({
+			page,
+			go,
+			mock
+		}) => {
+			server(mock, () => body(hits(50)));
+			await go('/search?q=lantern');
+			await ready(page);
+			await rowAt(page, 2)
+				.locator('.rr-title')
+				.click({ position: { x: 5, y: 5 } });
+			await expect(drawer(page)).toBeVisible();
+			for (let i = 0; i < 25; i++) await page.keyboard.press('j');
+			await expect(page).toHaveURL(new RegExp(hashOf(28)));
+			await page.keyboard.press('Escape');
+			await expect(drawer(page)).toHaveCount(0);
+			await focusedInView(page, 27);
+		});
+
+		test('the arrows, Page keys, Home and End never leave the row under a bar', async ({
+			page,
+			go,
+			mock
+		}) => {
+			server(mock, () => body(hits(50)));
+			await go('/search?q=lantern');
+			await ready(page);
+			await rowAt(page, 0).focus();
+			for (let i = 1; i <= 20; i++) await page.keyboard.press('ArrowDown');
+			await focusedInView(page, 20);
+			for (let i = 1; i <= 15; i++) await page.keyboard.press('ArrowUp');
+			await focusedInView(page, 5);
+			await page.keyboard.press('PageDown');
+			await expect(rowAt(page, 5)).not.toBeFocused();
+			const down = await page.evaluate(() =>
+				Number((document.activeElement as HTMLElement).dataset.index)
+			);
+			expect(down).toBeGreaterThan(8);
+			expect(down).toBeLessThan(18);
+			await focusedInView(page, down);
+			await page.keyboard.press('PageUp');
+			await focusedInView(page, 5);
+			await page.keyboard.press('End');
+			await focusedInView(page, 49);
+			await page.keyboard.press('Home');
+			await focusedInView(page, 0);
+		});
+
+		test('Skip to results lands on the active row, from anywhere in the page', async ({
+			page,
+			go,
+			mock
+		}) => {
+			server(mock, () => body(hits(50)));
+			await go('/search?q=lantern');
+			await ready(page);
+			await bring(page, 40);
+			await page.getByTestId('skip-to-results').focus();
+			await page.keyboard.press('Enter');
+			await focusedInView(page, 0);
+		});
+	});
+}
+
+for (const viewport of [SIZES[2]!, SIZES[3]!]) {
+	test(`at ${viewport.width} px the open drawer stays in the window and scrolls itself`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize(viewport);
+		server(mock, () => body(hits(50)));
+		await go('/search?q=lantern');
+		await ready(page);
+		await bring(page, 30);
+		await rowAt(page, 30)
+			.locator('.rr-title')
+			.click({ position: { x: 5, y: 5 } });
+		await expect(drawer(page)).toBeVisible();
+		// Applying a theme clears the root's own custom properties: nothing pinned may rest on them.
+		await page.evaluate(() => {
+			const root = document.documentElement.style;
+			for (const k of [...root]) if (k.startsWith('--')) root.removeProperty(k);
+		});
+		const top = await pinned(page);
+		const placed = async () => {
+			const b = (await drawer(page).boundingBox())!;
+			return [Math.round(b.y), Math.round(b.y + b.height)];
+		};
+		// The toolbar is pinned under the query bar, whole, and the drawer starts under both.
+		await expect
+			.poll(() =>
+				page.evaluate(() => {
+					const at = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+					return at('.tb').top - at('[data-search-bar]').bottom;
+				})
+			)
+			.toBe(0);
+		await expect(page.getByTestId('results-count')).toBeInViewport({ ratio: 1 });
+		await expect(drawer(page).locator('header')).toBeInViewport({ ratio: 1 });
+		await expect.poll(placed).toEqual([Math.round(top), viewport.height]);
+		// The page scrolls on beside it, both ways, and it stays where it is.
+		await page.evaluate(() => scrollBy(0, -400));
+		await expect.poll(placed).toEqual([Math.round(top), viewport.height]);
+		// Back at the top of the page it starts under the toolbar, never over it.
+		await page.evaluate(() => scrollTo(0, 0));
+		const tools = (await page.getByTestId('results-toolbar').boundingBox())!;
+		await expect
+			.poll(async () => (await placed())[0]!)
+			.toBeGreaterThanOrEqual(viewport.width < 1366 ? Math.round(tools.y + tools.height) : 0);
+	});
+}
+
+// Safari has no scroll anchoring: the list keeps the place by itself.
+for (const anchoring of ['auto', 'none']) {
+	for (const width of [390, 1366]) {
+		test.describe(`rows above the reader, overflow-anchor ${anchoring}, ${width} px`, () => {
+			test.use({ viewport: { width, height: 800 } });
+			const T0 = 1_767_225_600;
+			const row = (id: number, read = true) => ({
+				id,
+				created_at: T0 + id * 60,
+				read,
+				torrent: hit({ id, hash: hashOf(id), title: `Lantern Keeper ${id}` })
+			});
+			const rows = (from: number, n: number, read = true) =>
+				Array.from({ length: n }, (_, i) => row(from - i, read));
+			const saved = (unread: number) => ({
+				alert: true,
+				alerts: 40,
+				ast: { op: 'word' as const, field: 'any' as const, word: 'lantern' },
+				created_at: T0,
+				id: 1,
+				last_alert_at: T0,
+				name: 'Lantern',
+				paused: false,
+				q: 'lantern',
+				rss: false,
+				sort: null,
+				unread,
+				updated_at: T0
+			});
+			function alerts(mock: OpenApiMock, items: ReturnType<typeof rows>, unread: number) {
+				mock.on('getSavedSearch', saved(unread));
+				mock.on('listAlerts', { items, next_cursor: null });
+				mock.on('markAlertsRead', { ok: true });
+			}
+
+			for (const deep of [15, 39]) {
+				test(`a banner, then 5 new rows: row ${deep} stays where it is`, async ({
+					page,
+					go,
+					mock
+				}) => {
+					const events = await liveEvents(page);
+					alerts(mock, rows(40, 40), 0);
+					await go('/alerts/1');
+					await page.addStyleTag({ content: `html { overflow-anchor: ${anchoring}; }` });
+					await expect(rowAt(page, 0)).toBeVisible();
+					const target = page.getByTestId(`alert-row-${40 - deep}`);
+					await bring(page, deep);
+					const before = Math.round((await target.boundingBox())!.y);
+					await expect
+						.poll(() => page.evaluate(() => window.__sse?.requests.length ?? 0))
+						.toBeGreaterThan(0);
+					mock.on('getSavedSearch', saved(5));
+					await events.send('alerts', {
+						saved_search: 1,
+						matched: 5,
+						alert: 45,
+						max_id: 45,
+						notify: true
+					});
+					await expect(page.getByTestId('alert-banner')).toBeAttached();
+					await expect.poll(async () => Math.round((await target.boundingBox())!.y)).toBe(before);
+					alerts(mock, [...rows(45, 5, false), ...rows(40, 40)], 5);
+					await page.getByTestId('alert-show').evaluate((b: HTMLElement) => b.click());
+					await expect(list(page).locator('[data-index]').last()).toHaveAttribute(
+						'data-index',
+						/\d/
+					);
+					await expect.poll(() => mock.calls('markAlertsRead').length).toBeGreaterThan(0);
+					await expect(page.getByTestId('alert-banner')).toHaveCount(0);
+					await expect
+						.poll(async () => Math.round((await target.boundingBox())?.y ?? NaN))
+						.toBe(before);
+				});
+			}
+		});
+	}
+}
+
+test.describe('the filter rail', () => {
+	const rail = (page: Page) => page.locator('#search-rail');
+	async function open(page: Page, height: number, go: (path: string) => Promise<unknown>) {
+		await page.setViewportSize({ width: 1366, height });
+		await go('/search?q=lantern');
+		await ready(page);
+		// The mock's facets are few: a rail as tall as the real one (about 1,250 px), a control last.
+		await rail(page).evaluate((r) => {
+			const tall = document.createElement('div');
+			tall.style.paddingTop = '1200px';
+			tall.innerHTML = '<button type="button">Last filter</button>';
+			r.append(tall);
+		});
+	}
+
+	test('stays beside the rows in its own scroll area, and hands the wheel on at its end', async ({
+		page,
+		go,
+		mock
+	}) => {
+		server(mock, () => body(hits(50)));
+		await open(page, 700, go);
+		await bring(page, 25);
+		const bar = await page.evaluate(
+			() => document.querySelector('[data-search-bar]')!.getBoundingClientRect().bottom
+		);
+		const b = (await rail(page).boundingBox())!;
+		expect(Math.round(b.y)).toBe(Math.round(bar));
+		expect(b.y + b.height).toBeLessThanOrEqual(700);
+		// Focus on a filter below the fold brings it in.
+		const last = rail(page).getByRole('button', { name: 'Last filter' });
+		await last.focus();
+		await expect(last).toBeInViewport({ ratio: 1 });
+		// The wheel moves the rail, then the page once the rail is at its end.
+		await rail(page).evaluate((r) => (r.scrollTop = r.scrollHeight));
+		const before = await page.evaluate(() => scrollY);
+		await page.mouse.move(b.x + 40, b.y + 200);
+		await expect
+			.poll(async () => {
+				await page.mouse.wheel(0, 120);
+				return page.evaluate(() => scrollY);
+			})
+			.toBeGreaterThan(before);
+	});
+
+	test('a short window pins nothing, so the rows keep the room', async ({ page, go, mock }) => {
+		server(mock, () => body(hits(50)));
+		await open(page, 600, go);
+		expect(
+			await page.evaluate(() =>
+				['[data-search-bar]', '.tb', '#search-rail'].map(
+					(s) => getComputedStyle(document.querySelector(s)!).position === 'sticky'
+				)
+			)
+		).toEqual([false, false, false]);
+	});
+});

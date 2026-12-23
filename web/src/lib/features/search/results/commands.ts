@@ -35,3 +35,34 @@ export function registerResultsCommands(
 	];
 	return () => offs.forEach((off) => off());
 }
+
+/**
+ * The page scrolls the rows under the sticky query bar and toolbar, and over the bulk bar
+ * (results.css). Their heights are the page's scroll padding, so a row brought into view (the arrows,
+ * Tab, the drawer closing) is never under one, and where the toolbar, rail and drawer stick. On the
+ * page's frame, not the root: applying a theme clears the root's own properties. Here, with what
+ * loads after the first rows: nothing is pinned before the page scrolls.
+ */
+export function pinBars(panel: HTMLElement): () => void {
+	const root = document.documentElement.style;
+	const frame = panel.closest<HTMLElement>('[data-page-frame]')?.style;
+	const bar = document.querySelector('[data-search-bar]');
+	const height = (el: Element | null) =>
+		el && getComputedStyle(el).position === 'sticky' ? (el as HTMLElement).offsetHeight : 0;
+	const measure = () => {
+		const first = height(bar);
+		const top = first + height(document.querySelector('.tb'));
+		frame?.setProperty('--pin-bar', `${first}px`);
+		frame?.setProperty('--pin-top', `${top}px`);
+		root.scrollPadding = `${top}px 0 ${height(document.querySelector('.bb'))}px`;
+	};
+	// The toolbar and the bulk bar come and go inside #results, which resizes with them.
+	const observer = new ResizeObserver(measure);
+	for (const el of [panel.parentElement, bar]) if (el) observer.observe(el);
+	addEventListener('resize', measure); // a short window pins nothing
+	return () => {
+		observer.disconnect();
+		removeEventListener('resize', measure);
+		root.scrollPadding = '';
+	};
+}

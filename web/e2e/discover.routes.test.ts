@@ -1,4 +1,5 @@
 // S-discover: /discover against the OpenAPI mock. Every answer is typed from schema.d.ts.
+import type { Page } from '@playwright/test';
 import { expectNoA11yViolations } from './a11y';
 import type { OpenApiMock } from './mock/openapi-mock';
 import { expect, test } from './support/test';
@@ -83,7 +84,39 @@ test.describe('tabs and URL state', () => {
 	});
 });
 
+/** Scrolls the page to its end: the page scrolls the list (VA-062). */
+const toEnd = (page: Page) =>
+	page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+
 test.describe('paging', () => {
+	test('in one column a button asks for more, so what is under Newest stays in reach', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		mock.on('getSettings', showAdultSettings(false));
+		mock.on('getDiscover', (request) =>
+			cursorOf(request)
+				? response({ newest: newest({ hits: [hit(51)], total: 51 }) })
+				: response({
+						newest: newest({ hits: page1, total: 51, next_cursor: 'c1' }),
+						rising: group({ hits: [hit(70)] })
+					})
+		);
+		await go('/discover');
+		const list = page.getByRole('listbox', { name: 'Newest torrents' });
+		await expect(list.getByRole('option').first()).toBeVisible();
+		await toEnd(page);
+		// The last section is on screen and nothing was asked for.
+		await expect(page.getByTestId(`discover-rising-${hash(70)}`)).toBeInViewport();
+		expect(mock.calls('getDiscover')).toHaveLength(1);
+		await page.getByRole('button', { name: 'Load more torrents' }).click();
+		await expect(page.getByTestId(`discover-row-${hash(51)}`)).toBeAttached();
+		await expect(page.getByRole('button', { name: 'Load more torrents' })).toHaveCount(0);
+		expect(mock.calls('getDiscover')).toHaveLength(2);
+	});
+
 	test('scrolling to the end asks for the next page with the same type, and appends', async ({
 		page,
 		go,
@@ -93,12 +126,12 @@ test.describe('paging', () => {
 		await go('/discover?type=movie');
 		const list = page.getByRole('listbox', { name: 'Newest torrents' });
 		await expect(list.getByRole('option').first()).toBeVisible();
-		await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+		await toEnd(page);
 		await expect.poll(() => mock.calls('getDiscover').length).toBe(2);
 		const [, second] = mock.calls('getDiscover');
 		expect(cursorOf(second!)).toBe('c1');
 		expect(typeOf(second!)).toBe('movie');
-		await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+		await toEnd(page);
 		await expect(page.getByTestId(`discover-row-${hash(60)}`)).toBeVisible();
 		// The last page had no cursor: no third request.
 		// ...and the load-more sentinel is gone, so nothing will ask for one.
@@ -124,7 +157,7 @@ test.describe('paging', () => {
 		await go('/discover');
 		const list = page.getByRole('listbox', { name: 'Newest torrents' });
 		await expect(list.getByRole('option').first()).toBeVisible();
-		await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+		await toEnd(page);
 		await expect(page.getByText("Couldn't load more torrents")).toBeVisible();
 		await expect(list.getByRole('option').first()).toBeVisible(); // stale rows stay
 		// hasMore is cleared: the sentinel that would re-ask is gone, so there is no retry loop.

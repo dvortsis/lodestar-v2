@@ -5,6 +5,7 @@
 	// a click or focus on a tile all move `active`. Styles: cards.css.
 	import { tick, untrack } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { createPageScroll } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
 	import { tokenPx } from '$lib/ui/overlays/motion';
 	import type { SearchHit } from '../results/ResultRow.svelte';
@@ -111,6 +112,7 @@
 		resetKey={results.shown ?? ''}
 		bind:activeIndex={at}
 		{onKey}
+		pageScroll={createPageScroll()}
 		onActivate={(_i, r) =>
 			open(r.items[Math.min(Math.max(active - r.start, 0), r.items.length - 1)]!)}
 		hasMore={results.hasMore}
