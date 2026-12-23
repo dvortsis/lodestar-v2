@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-23T15:40:18Z",
+  "updated_at": "2026-12-23T18:40:46Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-23T15:40:18Z",
+  "last_heartbeat": "2026-12-23T18:40:46Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11934,15 +11934,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-23T15:40:18Z",
+    "updated": "2026-12-23T18:40:46Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-filter19-fix",
+        "slice": "X-filter19-fix-b",
         "role": "build",
         "agent": "claude",
-        "doing": "The first private content-filter fix is merged, the next is in its second review. A note on the Settings overview when a blocklist waits for you gets its last corrections",
-        "since": "2026-12-23T15:40:18Z",
+        "doing": "Makes the child-safety filter's slowest checks faster (in review), then takes out work the filter never uses",
+        "since": "2026-12-23T18:40:46Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
@@ -11952,7 +11952,7 @@
         "slice": "X-sec-SD-24",
         "role": "build",
         "agent": "claude",
-        "doing": "The last checks of a private cluster fix for 1.0. New cluster tests are merged; the message about who owns the data folder is approved and merges after the 0.6.0 guide",
+        "doing": "A private fix for clusters gets its review's last tests. Next: a pause when a worker is cut off",
         "since": "2026-12-23T15:40:18Z",
         "status": "active",
         "owner": "runner",
@@ -11963,7 +11963,7 @@
         "slice": "R-sec-cut",
         "role": "build",
         "agent": "claude",
-        "doing": "Security release 0.6.0: its 24-hour test runs until 20:15 UTC on 23 December. The main fix for 0.6.1 is merged",
+        "doing": "Security release 0.6.0: its 24-hour test runs until 20:15 UTC on 23 December. The next release is being prepared",
         "since": "2026-12-22T04:15:32Z",
         "status": "active",
         "owner": "runner",
@@ -11974,7 +11974,7 @@
         "slice": "X-sec-SD-02",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for release 0.6.1: the first gets one more round after its review, two more wait for it",
+        "doing": "Private content-filter fixes: the first is in its second review and in GitHub's tests, two more follow",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11985,7 +11985,7 @@
         "slice": "M8-PERF-2",
         "role": "build",
         "agent": "claude",
-        "doing": "Building a speed test for running Lodestar on several computers. A private fix for updates in 0.6.1 is approved and in GitHub's tests",
+        "doing": "The speed test for several computers is approved and gets its pull request. The weekly long tests get their review's corrections",
         "since": "2026-12-23T15:40:18Z",
         "status": "active",
         "owner": "runner",
@@ -11993,21 +11993,21 @@
       },
       {
         "slot": 6,
-        "slice": "X-sec-S6-05",
+        "slice": "X-sec-S6-05-b",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for helper apps: one is approved and brought up to date with main, one gets its review's corrections",
+        "doing": "The login setting for helper apps: last checks. Next: choosing the exact versions of qBittorrent, Prowlarr and gluetun",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-23T06:38:39Z"
+        "since": "2026-12-23T18:40:46Z"
       },
       {
         "slot": 7,
         "slice": "X-va-results-list",
         "role": "build",
         "agent": "claude",
-        "doing": "Search shows every result, and the page stays put while you type: last checks before its next review",
+        "doing": "Search shows every result: approved, in GitHub's tests. Next: the page stays put when you close a torrent's details",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-22T23:06:19Z",
@@ -12018,7 +12018,7 @@
         "slice": "X-va-legal-summary",
         "role": "build",
         "agent": "claude",
-        "doing": "The Legal Notice summary: last checks before its pull request. The dialogs that fit every screen are in review",
+        "doing": "The Legal Notice summary has all its corrections and waits for the results list. The dialogs that fit every screen come after it",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-23T15:40:18Z",
@@ -12157,7 +12157,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-23T15:40:18Z",
+  "heartbeat": "2026-12-23T18:40:46Z",
   "updated": "2026-12-23T00:40:10Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13208,7 +13208,7 @@
     ]
   },
   "next_pick": {
-    "note": "2026-12-23T15:40:18Z: all eight slots are busy. Next, in order: M8-CI; X-aud-soak-screen-main; X-worker-cutoff-pause (slot 2); X-va-insights-phone; M8-DOC-3a (after 0.6.0 is published); M8-DR (after the X-va fixes); X-consent-gate-lift-account. Security fixes for 0.6.1 come before all of them.",
+    "note": "2026-12-23T18:40:46Z: all eight slots are busy. Next, in order: the private security fixes; X-worker-cutoff-pause (slot 2); X-cmp-pins, then X-cmp-real-smoke (slot 6); X-va-insights-phone; X-consent-gate-lift-account (slot 5); M8-DOC-3a (after 0.6.0 is published); M8-DR (after the X-va fixes); small slices from the runner's notes.",
     "unheld": true
   },
   "merge_order": [],
