@@ -211,12 +211,14 @@ Lodestar normally makes **Data** belong to its own user on start. It can't alway
 
 Lodestar then stops. **(Newer than v0.5.1)** The log names the folder, the user that owns it, the user Lodestar needs and the command to run. v0.5.1 often says only "Permission denied" or "unable to open database file".
 
-**Recommended:** set **PUID** and **PGID**, and remove `--user` or `user:`. Lodestar then takes the folder over itself on the next start.
+**Recommended:** set **PUID** and **PGID**, and remove `--user` or `user:`. Lodestar then takes the folder over itself on the next start. With a [named volume](glossary.md#named-volume-and-bind-mount), Compose's default, that's all you need: there is no folder of your own to change.
+
+A [worker](glossary.md#worker) never takes a folder over. Follow [A worker](#a-worker) above for it.
 
 If the log still says the folder belongs to another user, give it to Lodestar yourself.
 
 > [!CAUTION]
-> Type the folder's path exactly. Never run the command on `appdata`, `/mnt/user` or a whole share: it changes the owner of everything inside. Run it only on Lodestar's own folder instead.
+> Type the folder's path exactly, and check first that the folder holds only Lodestar's files. Never run the command on `appdata`, `/mnt/user` or a whole share: it changes the owner of everything inside. Run it only on Lodestar's own folder instead.
 
 1. Stop Lodestar.
 2. In a terminal on the server, run the command for your setup. Replace `99:100` or `65532:65532` with the user the log says Lodestar runs as.
@@ -237,7 +239,7 @@ If the log still says the folder belongs to another user, give it to Lodestar yo
 3. Start Lodestar.
    **Result:** The log no longer names another user, and the web page opens.
 
-If the log names only `lodestar.db` or the files beside it, run the command it prints instead. It changes only those files.
+If the log names single files, such as `lodestar.db` or `seal.key`, run the command it prints instead. It changes only those files. If Lodestar then still stops with "Permission denied", other files came from that user too: run the command for the whole folder.
 
 ## 2.4 Install with Docker Compose
 <!-- index: Docker Compose; named volume; bind mount; docker-compose.yml -->
