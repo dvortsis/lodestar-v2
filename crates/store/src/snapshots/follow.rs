@@ -27,11 +27,20 @@ struct Key {
     since: i64,
 }
 
-const KEYS: [Key; 1] = [
+const KEYS: [Key; 3] = [
     // The VPN interface the crawl is limited to.
     Key {
         name: "settings.crawler.interface",
         since: 18,
+    },
+    // The hash of each webhook token (`lodestar_api`'s).
+    Key {
+        name: "webhooks.sonarr.token_sha256",
+        since: 15,
+    },
+    Key {
+        name: "webhooks.radarr.token_sha256",
+        since: 15,
     },
 ];
 
@@ -204,6 +213,19 @@ mod tests {
         for version in versions() {
             let copy = s.restored(version, &[(INTERFACE, "\"tun9\"")]);
             assert_eq!(get(&copy, INTERFACE), None, "v{version}");
+        }
+    }
+
+    #[test]
+    fn a_restore_keeps_the_webhook_tokens_that_are_set_now() {
+        const SONARR: &str = "webhooks.sonarr.token_sha256";
+        const RADARR: &str = "webhooks.radarr.token_sha256";
+        let s = stores();
+        set(s.live.connection(), SONARR, "current");
+        for version in versions() {
+            let copy = s.restored(version, &[(SONARR, "earlier"), (RADARR, "earlier")]);
+            assert_eq!(get(&copy, SONARR), text("current"), "v{version}");
+            assert_eq!(get(&copy, RADARR), None, "v{version}");
         }
     }
 
