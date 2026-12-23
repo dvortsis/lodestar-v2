@@ -215,6 +215,10 @@ Lodestar then stops. **(Newer than v0.5.1)** The log names the folder, the user 
 
 A [worker](glossary.md#worker) never takes a folder over. Follow [A worker](#a-worker) above for it.
 
+If the log says the folder holds other files, it isn't Lodestar's folder. Don't change its owner: map an empty folder to `/data` instead.
+
+If the log says user numbers aren't the server's own, Docker runs rootless or with `userns-remap`. Use a [named volume](glossary.md#named-volume-and-bind-mount), and Docker sets its owner itself.
+
 If the log still says the folder belongs to another user, give it to Lodestar yourself.
 
 > [!CAUTION]
@@ -238,6 +242,8 @@ If the log still says the folder belongs to another user, give it to Lodestar yo
    **Result:** Nothing is printed.
 3. Start Lodestar.
    **Result:** The log no longer names another user, and the web page opens.
+
+**To undo it,** run the same command again with the owner the log named first, such as `chown -R 0:0`. If the folder's files had different owners, this gives them all the same one.
 
 If the log names single files, such as `lodestar.db` or `seal.key`, run the command it prints instead. It changes only those files. If Lodestar then still stops with "Permission denied", other files came from that user too: run the command for the whole folder.
 
