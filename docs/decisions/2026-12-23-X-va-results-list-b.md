@@ -19,7 +19,7 @@ The second half of the visual audit's package VP-1 (2026-12-22): VA-006, VA-007 
 
 ## "N new results" after the drawer
 - Closing the drawer lost the banner, on `main` too: its reset ran whenever the page's address object changed, as Back does, not only when the rows changed. It now goes when the search in the address changes or Show is pressed. The next page of the same rows keeps it, as before: what is new belongs above them. Opening and closing the drawer keeps the one live registration.
-- The row can't end up under it: the page goes back to where it was when the drawer opened, and the banner's arrival moves the rows down by more than it covers. The extra `scrollIntoView` on closing is gone, so nothing there depends on how a browser treats a scroll margin.
+- The row can't end up under it: the page goes back to where it was when the drawer opened, and the banner's arrival moves the rows down by more than it covers. So the extra check on closing (`pinBars`' `clear`) is gone; a test covers the case, Table included.
 
 ## Large text and alerts
 - **Cards grow with the reader's text size,** by the same measure as the rows (`rowHeightOf`). At 200% text they lay over each other.
@@ -28,3 +28,17 @@ The second half of the visual audit's package VP-1 (2026-12-22): VA-006, VA-007 
 
 ## Speed
 10,000 rows at 1366 px, scrolled for 6 s, the two builds alternated: 59.7 to 59.9 fps before (4 runs) and after (5 runs), and 10.8 to 10.9 MB of memory for both. The slowest 1% of frames took 24 to 28 ms before, and 22 to 25 ms after.
+
+## Size (granted by the runner, `docs/owner-decisions.md` §2.26)
+Measured with `size:ci`, `main` at `e422e083`.
+
+| Budget | Limit before | This change |
+|---|---|---|
+| Search live banner | 2,628 B | 2,644 B |
+| Alert route | 37,444 B | 37,448 B |
+| Detail drawer | 28,879 B | 28,880 B |
+| Search results (within its limit) | 48,270 B | 48,268 B |
+| Discover route (within its limit) | 37,028 B | 37,003 B |
+| Search collapse rows (within its limit) | 3,080 B | 2,759 B |
+
+- **Type to find moved out of `VirtualList`** into its own module (`ui/lists/typeahead.ts`), as only the file tree uses it. That pays for nearly all of the above.

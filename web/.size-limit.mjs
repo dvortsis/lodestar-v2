@@ -1679,7 +1679,9 @@ export default [
 	// shown now that alerts send.
 	// X-va-results-list (runner grant, 2026-12-23): 36,416 → 37,444 B, measured 37,444 B (+1,028 B): the page scrolls the
 	// list and keeps the reader's place when alerts arrive, and the shared row's fixes.
-	routeEntry('Alert route (own JS + CSS)', alertView, '37444 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 37,444 → 37,448 B, measured 37,448 B (+4 B): the shared row's
+	// rule and hover tint, less type to find, which moved out of the list.
+	routeEntry('Alert route (own JS + CSS)', alertView, '37448 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -2250,7 +2252,9 @@ export default [
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.
 	// RX-2 (runner §2.26): 2,589 → 2,596 B measured (+7 B): the "N new results" probe says nothing
 	// for a search whose pattern ran out of time (its count can be too high). Limit at measured + 32 B.
-	entry('Search live banner (lazy)', liveLazy, '2628 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 2,628 → 2,644 B, measured 2,644 B (+16 B): the banner stays when
+	// the details drawer closes.
+	entry('Search live banner (lazy)', liveLazy, '2644 B'),
 	// Raised by the runner (§2.26): +21 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, SRC-17: the Unverified badge on a card (8,300 B → 8,364 B; measured 5 B over).
 	// X-ui-guards (runner §2.26): 8,303 → 7,965 B with Bold icons, as the live banner; rounded up at 0.01 kB.
@@ -2313,7 +2317,8 @@ export default [
 	// runner's records PR restates it to 28.5 KB (§2.26, X-crfix-ci-tests TEST-05). This gate is the figure.
 	// X-va-results-list (runner grant, 2026-12-23): 28,864 → 28,879 B, measured 28,879 B (+15 B): the drawer stays in the
 	// window beside a page that scrolls.
-	entry('Detail drawer (own JS + CSS)', drawerView, '28879 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 28,879 → 28,880 B, measured 28,880 B (+1 B): chunk names.
+	entry('Detail drawer (own JS + CSS)', drawerView, '28880 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
