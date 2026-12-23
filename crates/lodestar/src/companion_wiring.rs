@@ -1269,6 +1269,10 @@ pub struct Guided {
     /// clears the port when it takes its approval back, after the port's
     /// integrations row is removed in the same write as its own. Blocking.
     in_force: InForce,
+    /// Holds the next [`write`](Self::write) once it holds the lock: it
+    /// sends, then waits to be told to go on.
+    #[cfg(test)]
+    parked: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 /// Puts `Some` listener in force for a port, or clears the port.
@@ -1311,6 +1315,8 @@ impl Guided {
                 Some(l) => approved.set(port, l),
                 None => approved.clear(port),
             }),
+            #[cfg(test)]
+            parked: Mutex::new(None),
         }
     }
 
@@ -1510,6 +1516,28 @@ impl Guided {
             .map_err(|()| CompanionsError::Internal("store"))
     }
 
+    /// [`blocking`](Self::blocking) for a guided step's writes, holding its
+    /// lock (`one`) until they're done, even when the request is dropped.
+    /// Gives the lock back for what's left of the step.
+    async fn write(
+        &self,
+        one: tokio::sync::OwnedMutexGuard<()>,
+        f: impl FnOnce(&Mutex<Store>) -> Result<(), ()> + Send + 'static,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, CompanionsError> {
+        #[cfg(test)]
+        let parked = self.parked.lock().ok().and_then(|mut p| p.take());
+        self.blocking(move |s| {
+            #[cfg(test)]
+            if let Some((here, go_on)) = parked {
+                let _ = here.send(());
+                let _ = go_on.recv();
+            }
+            f(s)?;
+            Ok(one)
+        })
+        .await
+    }
+
     /// The saved target, valid here.
     async fn target(&self, e: &'static Entry) -> Result<Target, CompanionsError> {
         let key = guided::target_key(&e.id);
@@ -1605,6 +1633,29 @@ impl Guided {
             return Err(CompanionsError::Refused("target_changed"));
         }
         Ok(())
+    }
+
+    /// Refuses a pasted password anywhere but the target it was given for.
+    /// One with no such target recorded has to be pasted again.
+    async fn pasted_here(&self, e: &'static Entry, target: &Target) -> Result<(), CompanionsError> {
+        if self.pasted_for(e).await? != Some(StoredTarget::of(target)) {
+            return Err(CompanionsError::Refused("no_temporary_password"));
+        }
+        Ok(())
+    }
+
+    /// The target the pasted password was given for.
+    async fn pasted_for(&self, e: &'static Entry) -> Result<Option<StoredTarget>, CompanionsError> {
+        let key = guided::pasted_for_key(&e.id);
+        let row = self
+            .blocking(move |s| {
+                Ok(texts(s)?
+                    .into_iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v))
+            })
+            .await?;
+        Ok(row.as_deref().and_then(StoredTarget::from_row))
     }
 
     /// Refuses once qBittorrent has refused [`SIGN_IN_CAP`] sign-ins in a
@@ -1817,7 +1868,7 @@ impl CompanionsGuidedApi for Guided {
         Box::pin(async move {
             // The lock first, then the check: an install that finished
             // just before is seen (#679's review, Important 1).
-            let _one = self.exclusive()?;
+            let one = self.exclusive()?;
             let e = self.handed_over(&id).await?;
             self.not_added(e).await?;
             // The generated password may be qBittorrent's: a retry signs in
@@ -1835,16 +1886,28 @@ impl CompanionsGuidedApi for Guided {
                 .ok_or(CompanionsError::Refused("not_detected"))?;
             // A new address takes back the listener approved at the old one.
             self.unapprove(e).await?;
+            // A pasted password belongs to the address it was pasted for: a
+            // different one drops it in the same write.
+            let mut gone = Vec::new();
+            if self.credential(e).await?.0 == Some(Provenance::Pasted)
+                && self.pasted_for(e).await? != Some(StoredTarget::of(&target))
+            {
+                gone.push(CredentialKey::new(e.id.clone(), Field::WebUiPassword).row_key());
+                gone.push(guided::pasted_for_key(&e.id));
+                gone.extend(guided::provenance_key(&e.id, Field::WebUiPassword));
+            }
+            // While the lock is still held: the write takes it along.
+            self.unplan();
             let key = guided::target_key(&e.id);
             let row = StoredTarget::of(&target).to_row();
-            self.blocking(move |s| {
+            self.write(one, move |s| {
+                let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
                 s.lock()
                     .map_err(|_| ())?
-                    .set_settings_text(&[(&key, &row)])
+                    .update_settings_text(&[(&key, &row)], &gone)
                     .map_err(|_| ())
             })
             .await?;
-            self.unplan();
             Ok(DetectedCompanion {
                 id: e.id.as_str().to_owned(),
                 target: target_dto(&target),
@@ -1861,7 +1924,7 @@ impl CompanionsGuidedApi for Guided {
         Box::pin(async move {
             // The lock first, then the check: an install that finished
             // just before is seen (#679's review, Important 1).
-            let _one = self.exclusive()?;
+            let one = self.exclusive()?;
             let e = self.handed_over(&id).await?;
             self.not_added(e).await?;
             // The generated password may already be qBittorrent's: never
@@ -1870,7 +1933,7 @@ impl CompanionsGuidedApi for Guided {
                 return Err(CompanionsError::Refused("generated_pending").into());
             }
             self.unplan();
-            self.target(e).await?;
+            let target = self.target(e).await?;
             let key = CredentialKey::new(e.id.clone(), Field::WebUiPassword);
             let sealed = lodestar_companions::credentials::accept_pasted(
                 &self.secrets,
@@ -1884,15 +1947,26 @@ impl CompanionsGuidedApi for Guided {
             let prov = guided::provenance_key(&e.id, Field::WebUiPassword)
                 .ok_or(CompanionsError::Internal("provenance"))?;
             let rows = crate::companions::StoreRows(self.store.clone());
+            let pasted_for = (
+                guided::pasted_for_key(&e.id),
+                StoredTarget::of(&target).to_row(),
+            );
             // The provenance first: a crash between the two leaves the old
-            // credential marked pasted, which is never revealed.
-            self.blocking(move |s| {
+            // credential marked pasted, which is never revealed. The target
+            // it's for goes last: a crash before that leaves a password
+            // that's used nowhere until it's pasted again. The lock is held
+            // to the last write, even if the request is dropped.
+            self.write(one, move |s| {
                 s.lock()
                     .map_err(|_| ())?
-                    .set_settings_text(&[(&prov, Provenance::Pasted.as_str())])
+                    .update_settings_text(&[(&prov, Provenance::Pasted.as_str())], &[&pasted_for.0])
                     .map_err(|_| ())?;
                 use lodestar_companions::manager::Rows as _;
-                rows.put(&sealed).map_err(|_| ())
+                rows.put(&sealed).map_err(|_| ())?;
+                s.lock()
+                    .map_err(|_| ())?
+                    .set_settings_text(&[(&pasted_for.0, &pasted_for.1)])
+                    .map_err(|_| ())
             })
             .await?;
             Ok(())
@@ -1912,6 +1986,9 @@ impl CompanionsGuidedApi for Guided {
             self.not_added(e).await?;
             let target = self.target(e).await?;
             let held = self.held(e).await?;
+            if matches!(held, Held::Pasted(..)) {
+                self.pasted_here(e, &target).await?;
+            }
             self.sign_ins_left()?;
             // Who listens is checked ahead of the plan's minute: a
             // refusal here sends nothing, so it costs no sign-in.
@@ -1978,6 +2055,9 @@ impl CompanionsGuidedApi for Guided {
             }
             let target = self.target(e).await?;
             let held = self.held(e).await?;
+            if matches!(held, Held::Pasted(..)) {
+                self.pasted_here(e, &target).await?;
+            }
             self.sign_ins_left()?;
             // Checked again: nothing is approved here, so a listener that
             // changed since the plan is refused until it's approved again.
@@ -2022,21 +2102,24 @@ impl CompanionsGuidedApi for Guided {
                 guided::applied_key(&e.id),
                 StoredTarget::of(&target).to_row(),
             );
-            self.blocking(move |s| {
-                use lodestar_companions::manager::Rows as _;
-                rows.put(&next_row).map_err(|_| ())?;
-                s.lock()
-                    .map_err(|_| ())?
-                    .update_settings_text(
-                        &[
-                            (&prov_set, Provenance::Generated.as_str()),
-                            (&applied.0, &applied.1),
-                        ],
-                        &[],
-                    )
-                    .map_err(|_| ())
-            })
-            .await?;
+            // The lock goes along with each write, so a dropped request
+            // never leaves one running beside another step.
+            let one = self
+                .write(one, move |s| {
+                    use lodestar_companions::manager::Rows as _;
+                    rows.put(&next_row).map_err(|_| ())?;
+                    s.lock()
+                        .map_err(|_| ())?
+                        .update_settings_text(
+                            &[
+                                (&prov_set, Provenance::Generated.as_str()),
+                                (&applied.0, &applied.1),
+                            ],
+                            &[],
+                        )
+                        .map_err(|_| ())
+                })
+                .await?;
             let plan = self
                 .plan_with(e, &target, temporary.clone(), Some(temporary.clone()))
                 .await;
@@ -2053,7 +2136,7 @@ impl CompanionsGuidedApi for Guided {
                     let rows = crate::companions::StoreRows(self.store.clone());
                     let applied_key = guided::applied_key(&e.id);
                     let restored = self
-                        .blocking(move |s| {
+                        .write(one, move |s| {
                             s.lock()
                                 .map_err(|_| ())?
                                 .update_settings_text(
@@ -2086,7 +2169,7 @@ impl CompanionsGuidedApi for Guided {
     ) -> lodestar_api::ops::BoxFuture<'_, Result<CompanionForgotten, GuidedError>> {
         Box::pin(async move {
             let e = self.entry(&id)?;
-            let _one = self.exclusive()?;
+            let one = self.exclusive()?;
             self.unplan();
             let service = self.service.clone();
             let cid = e.id.clone();
@@ -2107,14 +2190,15 @@ impl CompanionsGuidedApi for Guided {
                     .map(|f| CredentialKey::new(e.id.clone(), *f).row_key()),
             );
             let gone = keys.clone();
-            self.blocking(move |s| {
-                let keys: Vec<&str> = gone.iter().map(String::as_str).collect();
-                s.lock()
-                    .map_err(|_| ())?
-                    .update_settings_text(&[], &keys)
-                    .map_err(|_| ())
-            })
-            .await?;
+            let _one = self
+                .write(one, move |s| {
+                    let keys: Vec<&str> = gone.iter().map(String::as_str).collect();
+                    s.lock()
+                        .map_err(|_| ())?
+                        .update_settings_text(&[], &keys)
+                        .map_err(|_| ())
+                })
+                .await?;
             if let Ok(mut n) = self.failures.lock() {
                 *n = 0;
             }
