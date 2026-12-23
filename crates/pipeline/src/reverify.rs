@@ -799,6 +799,16 @@ impl Pending {
                 .is_some_and(|s| s.contradicted)
     }
 
+    /// Queues `claim` again at `order`, for a later try, and with it what
+    /// is known of its lease, which is remembered for less long. Returns
+    /// whose pick was dropped, as [`push`](Self::push) does.
+    fn put_back(&mut self, mut claim: Claim, order: u64) -> Option<WorkerId> {
+        claim.tries += 1;
+        claim.at = Instant::now();
+        claim.contradicted |= self.contradicted(&claim);
+        self.push(claim, order)
+    }
+
     /// Queues `claim` at `order`; one that waits already stays as it is.
     /// Past [`PER_WORKER`] of its worker's, the last of them in order goes;
     /// past [`QUEUE`] in all, the last of the worker with the most. Returns
@@ -1026,6 +1036,14 @@ pub struct Turn {
     _place: Option<OwnedSemaphorePermit>,
 }
 
+impl From<OwnedSemaphorePermit> for Turn {
+    fn from(place: OwnedSemaphorePermit) -> Turn {
+        Turn {
+            _place: Some(place),
+        }
+    }
+}
+
 impl PartialEq for Turn {
     fn eq(&self, _: &Turn) -> bool {
         true
@@ -1142,7 +1160,7 @@ impl PoolRefetch {
             match trying.join_next().await {
                 None => break,
                 Some(Ok(Outside::Fetched(raw))) => {
-                    return Refetched::Dict(raw, Turn { _place: Some(turn) });
+                    return Refetched::Dict(raw, turn.into());
                 }
                 Some(Ok(Outside::NotNow)) => short += 1,
                 // Another install's to dial: the next one.
@@ -1436,7 +1454,7 @@ impl Checks {
     /// stays bounded, and a pick dropped for it is counted, as is this one
     /// once it was put off `most` times: as dropped, or as gone when its
     /// row was never stored.
-    fn put_back(&self, mut claim: Claim, order: u64, most: u32) {
+    fn put_back(&self, claim: Claim, order: u64, most: u32) {
         let w = claim.worker;
         let mut p = lock(&self.shared.pending);
         // Closed: the queue only drains now.
@@ -1450,10 +1468,7 @@ impl Checks {
         }
         bump(&self.stats.put_off);
         self.stats.with_worker(w, |c| c.put_off += 1);
-        claim.tries += 1;
-        claim.at = Instant::now();
-        claim.contradicted |= p.contradicted(&claim);
-        if let Some(w) = p.push(claim, order) {
+        if let Some(w) = p.put_back(claim, order) {
             p.dropped(w, &self.stats);
         }
     }
@@ -1524,16 +1539,9 @@ impl Checks {
                 }
                 stored
             }
-            Ok((RemoteRow::Private, ..)) => {
-                bump(&self.stats.skipped_private);
-                return Outcome::Other;
-            }
             Ok((RemoteRow::NotStored, ..)) => return Outcome::Unstored,
-            Ok(_) => return Outcome::Gone,
-            Err(_) => {
-                bump(&self.stats.store_errors);
-                return Outcome::NotNow;
-            }
+            Ok((row, ..)) => return self.left(&row),
+            Err(_) => return self.store_error(),
         };
         // The network part ends at a stop; the store's and a verdict's
         // never start half-way.
@@ -1570,7 +1578,15 @@ impl Checks {
             Found::Own(own) => own,
             Found::Skip => return self.unverifiable(),
             Found::Busy => return Outcome::NotNow,
-            Found::Differs(m) => return self.failed(&claim, m).await,
+            Found::Differs(m) => {
+                // Decided by the dict alone: the row may have gone since.
+                let row = self.with_store(move |s| s.remote_unverified(&primary, worker));
+                return match row.await {
+                    Ok(RemoteRow::Pending(_)) => self.failed(&claim, m).await,
+                    Ok(row) => self.left(&row),
+                    Err(_) => self.store_error(),
+                };
+            }
         };
         let (settled, own) = self
             .with_store(move |s| (s.settle_remote(&primary, worker, &own), own))
@@ -1607,16 +1623,23 @@ impl Checks {
                     None => Outcome::NotNow,
                 }
             }
-            Ok(Settled::Left(RemoteRow::Private)) => {
-                bump(&self.stats.skipped_private);
-                Outcome::Other
-            }
-            Ok(Settled::Left(_)) => Outcome::Gone,
-            Err(_) => {
-                bump(&self.stats.store_errors);
-                Outcome::NotNow
-            }
+            Ok(Settled::Left(row)) => self.left(&row),
+            Err(_) => self.store_error(),
         }
+    }
+
+    /// The row is no longer the worker's to check.
+    fn left(&self, row: &RemoteRow) -> Outcome {
+        if *row == RemoteRow::Private {
+            bump(&self.stats.skipped_private);
+            return Outcome::Other;
+        }
+        Outcome::Gone
+    }
+
+    fn store_error(&self) -> Outcome {
+        bump(&self.stats.store_errors);
+        Outcome::NotNow
     }
 
     async fn failed(&self, claim: &Claim, mismatch: Mismatch) -> Outcome {
@@ -2186,6 +2209,26 @@ mod tests {
             ),
             Found::Skip
         ));
+    }
+
+    /// What a worker said of a key while its check ran goes with the pick
+    /// when it's put back: it's known for as long as the pick waits.
+    #[test]
+    fn a_pick_put_back_keeps_what_is_known_of_it() {
+        let (offers, _queue) = channel();
+        let mut p = lock(&offers.shared.pending);
+        let now = Instant::now();
+        for (i, twice) in [(1, true), (2, false)] {
+            let c = claim(7, i, now);
+            assert_eq!(p.decide(&c, [1; 16], 0), Copy::First);
+            if twice {
+                assert_eq!(p.decide(&c, [2; 16], 0), Copy::Other);
+            }
+            assert_eq!(p.put_back(c, 0), None);
+            p.seen.clear();
+            let (c, _) = p.take(|_| true, |_| true).unwrap();
+            assert_eq!((c.tries, p.contradicted(&c)), (1, twice));
+        }
     }
 
     /// A pick is remembered until a lease TTL after its last copy, and at

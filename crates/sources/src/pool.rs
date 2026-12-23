@@ -1731,6 +1731,7 @@ pub fn spawn(
         per_ip: HashMap::new(),
         lent: 0,
         back: back_tx,
+        crawls_turn: false,
         dials: VecDeque::new(),
         vouched: places,
         limit_addresses,
@@ -2522,6 +2523,8 @@ struct Pool {
     /// where they come back.
     lent: usize,
     back: mpsc::UnboundedSender<IpAddr>,
+    /// One came back since the crawl last had its turn at the only socket.
+    crawls_turn: bool,
     /// Who waits for one, oldest first.
     dials: VecDeque<Borrower>,
     /// Public keys in `entries` per address and per network their peers
@@ -4168,6 +4171,7 @@ impl Pool {
     /// A lent connection to `ip` ended.
     fn returned(&mut self, ip: IpAddr) {
         self.lent = self.lent.saturating_sub(1);
+        self.crawls_turn = self.cfg.max_sockets == 1;
         self.hung_up(ip);
     }
 
@@ -4185,7 +4189,11 @@ impl Pool {
         if self.cfg.paused {
             return;
         }
-        self.lend();
+        // With one socket for both, they take turns while both want it.
+        let crawl_first = std::mem::take(&mut self.crawls_turn);
+        if !crawl_first {
+            self.lend();
+        }
         // Wanted keys below their floor first: under coordinated admission
         // the crawl's waiters would otherwise take every free slot before
         // the backlog's drain reaches them.
@@ -4295,6 +4303,9 @@ impl Pool {
                 (result, waited_out, late)
             });
             self.task_keys.insert(handle.id(), (key, peer, generation));
+        }
+        if crawl_first {
+            self.lend();
         }
         if full && !self.full {
             self.stats.held_full.fetch_add(1, Ordering::Relaxed);

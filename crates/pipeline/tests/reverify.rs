@@ -1682,6 +1682,248 @@ async fn a_row_that_changes_hands_during_its_check_gives_no_verdict() {
     }
 }
 
+/// So does one whose dict alone would decide, whether it can't be read or
+/// is another torrent's: the row is looked at again before the verdict.
+#[tokio::test]
+async fn a_row_gone_by_the_verdict_gives_none() {
+    let not_a_dict = b"not a dict".to_vec();
+    let other = info_bytes("another", false);
+    for (raw, want) in [(not_a_dict, Mismatch::Invalid), (other, Mismatch::Pieces)] {
+        use sha1::Digest as _;
+        let key = InfoHash(sha1::Sha1::digest(&raw).into());
+        for (sql, outcome) in [
+            ("UPDATE torrents SET flags = flags WHERE id = ?1", "failed"),
+            ("DELETE FROM torrents WHERE id = ?1", "gone"),
+            (
+                "UPDATE torrent_worker SET worker = 8 WHERE torrent_id = ?1",
+                "gone",
+            ),
+            (
+                "UPDATE torrents SET flags = flags | 1 WHERE id = ?1",
+                "private",
+            ),
+        ] {
+            let mut rig = Rig::new();
+            let (p, files) = prepared(&rig.store, &info_bytes("goes", false));
+            let id = rig.commit_remote(&p, 7);
+            let gated = Arc::new(Gated {
+                raw: raw.clone(),
+                asked: Arc::default(),
+                go: Arc::default(),
+            });
+            let stats = Arc::new(ReverifyStats::default());
+            let verdicts = Arc::new(Recorded::default());
+            let (offers, run) = running(&rig, gated.clone(), verdicts.clone(), stats.clone());
+            offers.offer(key, lease(), WorkerId(7), &p, &files, false);
+            tokio::time::timeout(Duration::from_secs(20), gated.asked.notified())
+                .await
+                .expect("the fetch starts");
+            rig.store.connection().execute(sql, [id]).unwrap();
+            gated.go.notify_one();
+            drop(offers);
+            tokio::time::timeout(Duration::from_secs(20), run)
+                .await
+                .expect("the check ends")
+                .unwrap();
+            let ended = [&stats.failed, &stats.gone, &stats.skipped_private].map(n);
+            let is = |o| u64::from(outcome == o);
+            assert_eq!(
+                ended,
+                [is("failed"), is("gone"), is("private")],
+                "{want:?}: {sql}"
+            );
+            let named: Vec<_> = verdicts.0.lock().unwrap().iter().map(|v| v.1).collect();
+            assert_eq!(named, vec![want; ended[0] as usize], "{sql}");
+        }
+    }
+}
+
+/// Runs a check of a renamed row through trouble of this server's own:
+/// `trouble` sets it up and gives back what ends it. Meanwhile the check
+/// is put back, and nothing is counted against the worker; afterwards it's
+/// made.
+async fn put_back_through<T>(
+    parses: lodestar_pipeline::parse::Parses,
+    errors: u64,
+    trouble: impl AsyncFnOnce(&Rig, &Gated) -> T,
+    over: impl FnOnce(&Rig, T),
+) {
+    let mut rig = Rig::new();
+    let raw = info_bytes("trouble here", false);
+    let (p, files) = prepared(&rig.store, &raw);
+    let mut row = p.clone();
+    row.name.push('x');
+    rig.commit_remote(&row, 7);
+    let gated = Arc::new(Gated {
+        raw,
+        asked: Arc::default(),
+        go: Arc::default(),
+    });
+    let stats = Arc::new(ReverifyStats::default());
+    let verdicts = Arc::new(Recorded::default());
+    let (offers, queue) = Offers::channel(Arc::new(Sampler::new(KEY, 1)), stats.clone());
+    let task = Reverifier {
+        parses,
+        refetch: gated.clone(),
+        verdicts: verdicts.clone(),
+        floor: Arc::new(|_: &[[u8; 20]]| false),
+        store: rig.reader(),
+        stats: stats.clone(),
+        settle: Duration::ZERO,
+    };
+    let run = tokio::spawn(task.run(queue));
+    let w = WorkerId(7);
+    offers.offer(p.info_hash, lease(), w, &row, &files, false);
+    // The check starts at the first wait in here.
+    let held = trouble(&rig, &gated).await;
+    until("it's put back", || {
+        let c = stats.worker(w);
+        c.put_off + c.checked + c.gone > 0
+    })
+    .await;
+    let c = stats.worker(w);
+    assert_eq!((c.put_off, c.checked, c.unverifiable, c.gone), (1, 0, 0, 0));
+    assert_eq!(n(&stats.store_errors), errors);
+    assert!(verdicts.0.lock().unwrap().is_empty());
+    over(&rig, held);
+    gated.go.notify_one();
+    until_later("it's made", || stats.worker(w).checked == 1).await;
+    let c = stats.worker(w);
+    assert_eq!((c.put_off, c.checked, c.unverifiable), (1, 1, 0));
+    assert_eq!(*verdicts.0.lock().unwrap(), vec![(w, Mismatch::Name)]);
+    drop(offers);
+    run.await.unwrap();
+}
+
+/// Waits for `f` for an hour of the test's own clock.
+async fn until_later(what: &str, f: impl Fn() -> bool) {
+    let end = tokio::time::Instant::now() + Duration::from_secs(3600);
+    while !f() {
+        assert!(tokio::time::Instant::now() < end, "never: {what}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Waits until `n` wait for `room`. The test's own clock stands still while
+/// a check does, so this goes by the real one.
+async fn in_line(what: &str, room: &lodestar_pipeline::parse::Pool, n: usize) {
+    let start = std::time::Instant::now();
+    while room.waiting() < n {
+        let waited = start.elapsed();
+        assert!(waited < Duration::from_secs(20), "not in line: {what}");
+        tokio::task::yield_now().await;
+    }
+}
+
+const BREAK: &str = "ALTER TABLE torrent_worker RENAME TO away";
+const MEND: &str = "ALTER TABLE away RENAME TO torrent_worker";
+
+/// A store that can't be read, before the fetch or after it, puts the
+/// check back.
+#[tokio::test(start_paused = true)]
+async fn a_store_error_puts_the_check_back() {
+    let main = || lodestar_pipeline::parse::Parses::main(16 << 20);
+    let mend = |rig: &Rig, ()| rig.store.connection().execute_batch(MEND).unwrap();
+    let before = async |rig: &Rig, _: &Gated| {
+        rig.store.connection().execute_batch(BREAK).unwrap();
+    };
+    put_back_through(main(), 1, before, mend).await;
+    let after = async |rig: &Rig, gated: &Gated| {
+        gated.asked.notified().await;
+        rig.store.connection().execute_batch(BREAK).unwrap();
+        gated.go.notify_one();
+    };
+    put_back_through(main(), 1, after, mend).await;
+}
+
+/// So does no room to read the dict in, or to compare it with the row.
+#[tokio::test(start_paused = true)]
+async fn no_room_to_read_puts_the_check_back() {
+    let main = || lodestar_pipeline::parse::Parses::main(16 << 20);
+    let long = || std::time::Instant::now() + Duration::from_secs(600);
+
+    let parses = main().with_wait(Duration::ZERO);
+    let room = parses.pool().clone();
+    let read = async |_: &Rig, gated: &Gated| {
+        let all = room.take(room.capacity(), long()).unwrap();
+        gated.go.notify_one();
+        all
+    };
+    put_back_through(parses, 0, read, |_, all| drop(all)).await;
+
+    // Another asks for all the room while the dict waits to be read, so
+    // it's next in line, before the comparison.
+    let parses = main().with_wait(Duration::from_secs(3));
+    let room = parses.pool().clone();
+    let compare = async |_: &Rig, gated: &Gated| {
+        let all = room.take(room.capacity(), long()).unwrap();
+        gated.go.notify_one();
+        in_line("the check", &room, 1).await;
+        let next = std::thread::spawn({
+            let room = room.clone();
+            move || room.take(room.capacity(), long()).unwrap()
+        });
+        in_line("the other", &room, 2).await;
+        drop(all);
+        next
+    };
+    put_back_through(parses, 0, compare, |_, next| {
+        drop(next.join().unwrap());
+    })
+    .await;
+}
+
+/// Its dict's place is a check's until its verdict: no more dicts are held
+/// at once than there are places.
+#[tokio::test]
+async fn a_checks_place_is_its_own_until_its_verdict() {
+    struct Placed(Vec<u8>, Arc<Semaphore>);
+    impl Refetch for Placed {
+        fn refetch(&self, _: InfoHash) -> BoxFuture<'static, Refetched> {
+            let (raw, places) = (self.0.clone(), self.1.clone());
+            Box::pin(async move {
+                let place = places.acquire_owned().await.unwrap();
+                Refetched::Dict(raw, place.into())
+            })
+        }
+    }
+    /// The places free at each verdict.
+    struct Free(Arc<Semaphore>, Mutex<Vec<usize>>);
+    impl Verdicts for Free {
+        fn failed(&self, _: WorkerId, _: Mismatch) -> BoxFuture<'static, ()> {
+            self.1.lock().unwrap().push(self.0.available_permits());
+            Box::pin(async {})
+        }
+    }
+    let mut rig = Rig::new();
+    let raw = info_bytes("in its place", false);
+    let (p, files) = prepared(&rig.store, &raw);
+    let mut row = p.clone();
+    row.name.push('x');
+    rig.commit_remote(&row, 7);
+    let places = Arc::new(Semaphore::new(1));
+    let verdicts = Arc::new(Free(places.clone(), Mutex::default()));
+    let (offers, queue) = Offers::channel(Arc::new(Sampler::new(KEY, 1)), Arc::default());
+    for _ in 0..2 {
+        offers.offer(p.info_hash, lease(), WorkerId(7), &row, &files, false);
+    }
+    drop(offers);
+    let task = Reverifier {
+        parses: lodestar_pipeline::parse::Parses::main(16 << 20),
+        refetch: Arc::new(Placed(raw, places.clone())),
+        verdicts: verdicts.clone(),
+        floor: Arc::new(|_: &[[u8; 20]]| false),
+        store: rig.reader(),
+        stats: Arc::default(),
+        settle: Duration::ZERO,
+    };
+    tokio::time::timeout(Duration::from_secs(20), task.run(queue))
+        .await
+        .expect("the checks end");
+    assert_eq!(*verdicts.1.lock().unwrap(), [0, 0]);
+    assert_eq!(places.available_permits(), 1);
+}
+
 /// A row whose v2 hash this server cleared (another row holds it) isn't
 /// a verdict; the rest of the row still decides.
 #[tokio::test]

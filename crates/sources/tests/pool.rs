@@ -975,6 +975,42 @@ async fn an_outside_fetch_gets_the_next_freed_socket() {
     h.stop().await;
 }
 
+/// With one socket, however many fetches from outside wait, the crawl's
+/// keys go between them; with no key of the crawl's ready, they don't wait.
+#[tokio::test(start_paused = true)]
+async fn one_socket_is_shared_in_turns() {
+    let cfg = PoolConfig {
+        max_sockets: 1,
+        ..config()
+    };
+    let mut h = Harness::start(cfg, &[], vec![]);
+    for n in 0..4u8 {
+        h.send(found(0, u32::from(n), vec![peer(n + 1, 1)]));
+    }
+    until("the first fetch", || keys_started(&h).len() == 1).await;
+    let mut waiting = Vec::new();
+    for n in 100..106u32 {
+        waiting.push(outside(&h, n, peer(n as u8, 1), PATIENT));
+        h.handle.queued().await;
+    }
+    for (n, got) in (100..).zip(waiting) {
+        assert_eq!(got.await.unwrap(), dict_of(n));
+    }
+    for _ in 0..4 {
+        h.out.recv().await.unwrap();
+    }
+    let crawls: Vec<bool> = keys_started(&h)
+        .iter()
+        .map(|k| (0..4).any(|n| *k == key(n)))
+        .collect();
+    let turns = [
+        true, false, true, false, true, false, true, false, false, false,
+    ];
+    assert_eq!(crawls, turns);
+    assert_eq!(h.fake.max_active.load(Ordering::SeqCst), 1);
+    h.stop().await;
+}
+
 /// However a fetch from outside ends, its connection goes back: the one
 /// socket then fetches the crawl's next key.
 #[tokio::test(start_paused = true)]
@@ -1113,8 +1149,10 @@ async fn a_paused_pool_dials_nothing_for_an_outside_fetch() {
     let waiting = outside(&h, 101, peer(2, 1), PATIENT);
     h.handle.queued().await;
     assert_eq!(h.handle.pauses(), (false, 0));
+    let paused_at = tokio::time::Instant::now();
     h.handle.set_paused(true).await;
     assert_eq!(waiting.await.unwrap(), Outside::NotNow);
+    assert!(paused_at.elapsed() < PATIENT / 2, "told at the pause");
     assert_eq!(h.handle.pauses(), (true, 1));
     assert_eq!(h.out.recv().await.unwrap().key, key(1));
     let paused = outside(&h, 102, peer(2, 1), PATIENT);
