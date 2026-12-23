@@ -171,6 +171,49 @@ test.describe('paging', () => {
 		await expect(page.locator('main [data-index="50"]')).toBeInViewport({ ratio: 1 });
 	});
 
+	for (const last of [false, true]) {
+		test(`a late ${last ? 'last' : 'middle'} page leaves a reader who scrolled away`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width: 390, height: 800 });
+			mock.on('getSettings', showAdultSettings(false));
+			mock.on('getDiscover', () =>
+				response({ newest: newest({ hits: page1, total: 150, next_cursor: 'c1' }) })
+			);
+			const rest = Array.from({ length: 50 }, (_, i) => hit(i + 51));
+			let answer = () => {};
+			const held = new Promise<void>((done) => (answer = done));
+			await page.route('**/api/v1/discover?*cursor=*', async (route) => {
+				await held;
+				await route.fulfill({
+					json: response({
+						newest: newest({ hits: rest, total: 150, next_cursor: last ? null : 'c2' })
+					})
+				});
+			});
+			await go('/discover');
+			await page.getByRole('button', { name: 'Load more torrents' }).focus();
+			await page.keyboard.press('Enter');
+			const before = await page.evaluate(() => scrollY);
+			await page.mouse.move(200, 500);
+			await page.mouse.wheel(0, -1500);
+			await expect.poll(() => page.evaluate(() => scrollY)).toBeLessThanOrEqual(before - 1500);
+			const y = await page.evaluate(() => scrollY);
+			const tall = await page.evaluate(() => document.documentElement.scrollHeight);
+			answer();
+			await expect
+				.poll(() => page.evaluate(() => document.documentElement.scrollHeight))
+				.toBeGreaterThan(tall + 1000);
+			// Focus stays under the rows, out of sight, where Tab or a press carries on from.
+			await expect
+				.poll(() => page.evaluate(() => !!document.activeElement?.closest('.dsc-foot')))
+				.toBe(true);
+			expect(await page.evaluate(() => scrollY)).toBe(y);
+		});
+	}
+
 	test('Load more hands focus on: to the first new row, or to Retry when the page fails', async ({
 		page,
 		go,
@@ -215,6 +258,8 @@ test.describe('paging', () => {
 		const [, second] = mock.calls('getDiscover');
 		expect(cursorOf(second!)).toBe('c1');
 		expect(typeOf(second!)).toBe('movie');
+		// Its rows first: until they're in, the page's end is still the first page's.
+		await expect(page.getByTestId(`discover-row-${hash(51)}`)).toBeAttached();
 		await toEnd(page);
 		await expect(page.getByTestId(`discover-row-${hash(60)}`)).toBeVisible();
 		// The last page had no cursor: no third request.

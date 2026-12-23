@@ -117,6 +117,12 @@
 	top: var(--pin-top, 0);
 	z-index: 1;
 }
+.rp > :not(.lv-banner) {
+	&,
+	& * {
+		scroll-margin-top: var(--pin-over, 0);
+	}
+}
 /* "Details couldn't load" (routes/search) sticks too: under the query bar, not over it. */
 #results > .sticky {
 	top: var(--pin-bar, 0);

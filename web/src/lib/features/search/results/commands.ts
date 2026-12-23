@@ -49,15 +49,34 @@ export function pinBars(panel: HTMLElement): () => void {
 	const bar = document.querySelector('[data-search-bar]');
 	const height = (el: Element | null) =>
 		el && getComputedStyle(el).position === 'sticky' ? (el as HTMLElement).offsetHeight : 0;
+	let pad = 0;
+	/** What has just been pinned covers the focused row, which was in sight: the row is brought in. */
+	const uncover = (was: number) => {
+		const row = document.activeElement;
+		if (!panel.contains(row) || !row?.closest('[data-index]')) return;
+		const { top, bottom } = row.getBoundingClientRect();
+		if (top < pad && bottom > was) row.scrollIntoView({ block: 'nearest' });
+	};
 	const measure = () => {
 		const first = height(bar);
-		const top = first + height(document.querySelector('.tb'));
+		// "Details couldn't load" (routes/search) lies over the toolbar.
+		const over = height(document.querySelector('#results > .sticky'));
+		const top = first + Math.max(over, height(document.querySelector('.tb')));
 		frame?.setProperty('--pin-bar', `${first}px`);
 		frame?.setProperty('--pin-top', `${top}px`);
 		const bulk = document.querySelector('.bb');
 		const under = bulk ? height(bulk) + (parseFloat(getComputedStyle(bulk).bottom) || 0) : 0;
-		// "N new results" waits under them, over the rows.
-		root.scrollPadding = `${top + height(document.querySelector('.lv-banner'))}px 0 ${under}px`;
+		const was = pad;
+		// The restart tray makes the same room at the page's end (RestartBanner), and keeps it.
+		const tray = parseFloat(document.body.style.paddingBottom) || 0;
+		root.scrollPadding = `${top}px 0 ${Math.max(under, tray)}px`;
+		// "N new results" waits under them, over the rows alone: theirs to clear (results.css), or focus
+		// going to the drawer or to its own Show would scroll the page.
+		const live = height(document.querySelector('.lv-banner'));
+		frame?.setProperty('--pin-over', `${live}px`);
+		pad = top + live;
+		// In the next frame: the list first makes up for the room the banner took above it.
+		if (pad > was) requestAnimationFrame(() => uncover(was));
 	};
 	// The toolbar and the bulk bar come and go inside #results, which resizes with them.
 	const observer = new ResizeObserver(measure);

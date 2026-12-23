@@ -61,6 +61,22 @@ it('leaves room for the bulk bar and the gap under it', () => {
 	expect(root.scrollPadding).toBe('0px 0 58px');
 });
 
+it('leaves what lies over the rows alone to the rows', () => {
+	document.querySelector('section')!.innerHTML = '<div class="lv-banner"></div>';
+	bar('[data-search-bar]', 70);
+	bar('.lv-banner', 58);
+	measure();
+	expect(root.scrollPadding).toBe('70px 0 0px');
+	expect(frame().getPropertyValue('--pin-over')).toBe('58px');
+});
+
+it('keeps the room the restart tray made', () => {
+	document.body.style.paddingBottom = '140px';
+	measure();
+	expect(root.scrollPadding).toBe('0px 0 140px');
+	document.body.style.paddingBottom = '';
+});
+
 it('takes the padding away with the panel', () => {
 	bar('[data-search-bar]', 70);
 	measure();
@@ -68,4 +84,15 @@ it('takes the padding away with the panel', () => {
 	expect(root.scrollPadding).toBe('');
 	dispatchEvent(new Event('resize'));
 	expect(root.scrollPadding).toBe('');
+});
+
+it('counts the box over the toolbar once, not on top of it', () => {
+	document
+		.getElementById('results')!
+		.insertAdjacentHTML('afterbegin', '<div class="sticky"></div>');
+	bar('[data-search-bar]', 70);
+	bar('.tb', 32);
+	bar('#results > .sticky', 90);
+	measure();
+	expect(root.scrollPadding).toBe('160px 0 0px');
 });

@@ -17,7 +17,7 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
-	import { createPageScroll } from '$lib/ui/lists/page-scroll.svelte';
+	import { createPageScroll, onScreen } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
 	import { setCommandTarget } from '$lib/features/detail/target';
 	import {
@@ -347,7 +347,10 @@
 					// Another width (a phone turned round) is another layout: `y` means nothing in it.
 					if (was?.active !== active || was.width !== innerWidth) return;
 					scrollTo(0, y); // last: the list has taken in the layout without the drawer
-					if (list?.columns?.() !== was.cols) list?.returnTo?.(y); // Cards: once its columns are back
+					if (list?.columns?.() !== was.cols)
+						list?.returnTo?.(y); // Cards: once its columns are back
+					// "N new results" may have come meanwhile, over the row's old place.
+					else (el as HTMLElement).scrollIntoView?.({ block: 'nearest' });
 				});
 		};
 	});
@@ -417,8 +420,9 @@
 
 	// The sentinel's fallback for the keyboard and AT: a visible "Load more". Focus stays on it while
 	// a page loads (`loading` keeps it focusable), then goes to the page's first row, so none is passed
-	// over; when an error or Retry takes its place, to that. Checked before the DOM changes, while the
-	// old control still has it.
+	// over; when an error or Retry takes its place, to that. A list that starts over (an expired page)
+	// hands it to row 1: on "Load more" it would ask for page 2. A reader who scrolled away meanwhile
+	// isn't pulled back. Checked before the DOM changes, while the old control still has it.
 	let foot = $state<HTMLElement>();
 	let had = 0;
 	$effect.pre(() => {
@@ -427,14 +431,16 @@
 		void [results.hasMore, results.moreError];
 		if (!foot?.contains(document.activeElement)) return;
 		const more = had > from;
+		const over = results.expired && results.refining;
+		const here = onScreen(foot);
 		void tick().then(() =>
-			more
-				? nav()?.moveTo(from)
+			over || (more && here)
+				? nav()?.moveTo(over ? 0 : from)
 				: foot
 						?.querySelector<HTMLElement>(
 							'[data-results-more], [data-results-end], [data-results-retry]'
 						)
-						?.focus()
+						?.focus({ preventScroll: !here })
 		);
 	});
 	// A failed search or a list that started over says so above the rows. A reader further down goes

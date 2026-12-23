@@ -4,11 +4,16 @@
 // doesn't carry it.
 //
 // Rows brought into view stay clear of the root's `scroll-padding`, which a page with sticky bars
-// sets. The list keeps the reader's place itself, as not every browser anchors scrolling.
+// sets, and of the list's own `scroll-margin-top` (what lies over the rows alone). The list keeps the reader's place itself, as not every browser anchors scrolling.
 import { observeWindowOffset, observeWindowRect, type Virtualizer } from '@tanstack/svelte-virtual';
 
 type Whole = Virtualizer<HTMLElement, HTMLElement>;
 type Virtual = Pick<Whole, 'options' | 'getTotalSize' | 'getVirtualItems' | 'measurementsCache'>;
+/** Any of `el` is in the window: focus may move on from it without pulling the reader back. */
+export function onScreen(el: Element) {
+	const { top, bottom } = el.getBoundingClientRect();
+	return top <= innerHeight && bottom >= 0;
+}
 const near = (a: number, b: number) => Math.abs(a - b) < 1;
 
 export function createPageScroll() {
@@ -24,7 +29,11 @@ export function createPageScroll() {
 	const topNow = () => (el?.getBoundingClientRect().top ?? 0) + scrollY;
 	const pads = () => {
 		const s = getComputedStyle(document.documentElement);
-		return [parseFloat(s.scrollPaddingTop) || 0, parseFloat(s.scrollPaddingBottom) || 0] as const;
+		const over = el ? getComputedStyle(el).scrollMarginTop : '';
+		return [
+			(parseFloat(s.scrollPaddingTop) || 0) + (parseFloat(over) || 0),
+			parseFloat(s.scrollPaddingBottom) || 0
+		] as const;
 	};
 	/**
 	 * Something above the list grew or shrank, or `by` px of rows came in above the ones on screen:

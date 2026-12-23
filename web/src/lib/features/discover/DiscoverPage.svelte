@@ -18,7 +18,7 @@
 	import EmptyState from '$lib/ui/feedback/EmptyState.svelte';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
 	import { toast } from '$lib/ui/feedback/toasts.svelte';
-	import { createPageScroll } from '$lib/ui/lists/page-scroll.svelte';
+	import { createPageScroll, onScreen } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
 	import { Discover, type HitGroup, type SearchHit } from './discover.svelte';
 	import ResultRow, { rowHeightOf } from '$lib/features/search/results/ResultRow.svelte';
@@ -163,7 +163,8 @@
 	}>();
 	let listBox = $state<HTMLElement>();
 	// Under the rows: "Load more", or a failed page's Retry. Focus on one goes to the other when they
-	// change places, and to the first new row when a page arrives.
+	// change places, and to the first new row when a page arrives. A reader who scrolled away meanwhile
+	// isn't pulled back.
 	let foot = $state<HTMLElement>();
 	let had = 0;
 	$effect.pre(() => {
@@ -172,8 +173,10 @@
 		void [d.hasMore, d.moreFailed];
 		if (!foot?.contains(document.activeElement)) return;
 		const more = had > from;
+		const here = onScreen(foot);
 		void tick().then(() => {
 			const next = foot?.querySelector('button');
+			if (!here) return (next ?? foot)?.focus({ preventScroll: true });
 			if (more || !next) return list?.moveTo(from);
 			next.focus();
 			foot?.scrollIntoView?.({ block: 'nearest' }); // the message too, not only its button
@@ -403,7 +406,7 @@
 									{/snippet}
 								</VirtualList>
 							</div>
-							<div bind:this={foot} class="dsc-foot">
+							<div bind:this={foot} class="dsc-foot" tabindex="-1">
 								{#if d.moreFailed}
 									<Banner kind="error">
 										{m.discover_error_more()}

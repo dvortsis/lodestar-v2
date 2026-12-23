@@ -52,6 +52,24 @@ async function bring(page: Page, i: number) {
 	return topOf(page, i);
 }
 
+/** Where the page has stopped scrolling: the same place in two looks, two frames apart. */
+async function settledScroll(page: Page) {
+	let was = NaN;
+	await expect
+		.poll(async () => {
+			const before = was;
+			was = await page.evaluate(
+				() =>
+					new Promise<number>((done) =>
+						requestAnimationFrame(() => requestAnimationFrame(() => done(scrollY)))
+					)
+			);
+			return was === before;
+		})
+		.toBe(true);
+	return was;
+}
+
 const SIZES = [
 	{ width: 320, height: 800 },
 	{ width: 390, height: 800 },
@@ -647,11 +665,87 @@ test.describe('what the rows are is said where the reader is', () => {
 			});
 			await go('/search?q=lantern');
 			await ready(page);
+			// All 50 rows' room, or the page's end isn't the list's yet.
+			await expect
+				.poll(() => page.evaluate(() => document.documentElement.scrollHeight))
+				.toBeGreaterThan(50 * 60);
 			await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
 			const said = page.getByTestId('results-expired');
 			await expect(said).toBeInViewport({ ratio: 1 });
 			expect((await said.boundingBox())!.y).toBeGreaterThanOrEqual(await pinned(page));
 		});
+	}
+
+	for (const width of [390, 1366]) {
+		test(`an expired page keeps the keyboard with its message, ${width} px`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 800 });
+			let expired = false;
+			let second = 0;
+			server(mock, (sent) => {
+				if (!sent.cursor) return body(hits(50), { next_cursor: 'p2', total: 100 });
+				if (expired) {
+					second++;
+					return body(hits(50, 50), { total: 100 });
+				}
+				expired = true;
+				return {
+					status: 410,
+					body: { error: { code: 'cursor_expired', message: 'expired', field: 'cursor' } }
+				};
+			});
+			await go('/search?q=lantern');
+			await ready(page);
+			await page.locator('[data-results-more]').focus();
+			const said = page.getByTestId('results-expired');
+			await expect(said).toBeInViewport({ ratio: 1 });
+			await focusedInView(page, 0);
+			// The list has started over: Load more is back, and nothing has asked for page 2.
+			await expect(page.locator('[data-results-more]')).toBeAttached();
+			await focusedInView(page, 0);
+			await expect(said).toBeInViewport({ ratio: 1 });
+			expect(second).toBe(0);
+		});
+
+		for (const last of [false, true]) {
+			test(`a late ${last ? 'last' : 'middle'} page leaves a reader who scrolled away, ${width} px`, async ({
+				page,
+				go,
+				mock
+			}) => {
+				await page.setViewportSize({ width, height: 800 });
+				let answer = () => {};
+				const held = new Promise<void>((done) => (answer = done));
+				server(mock, () => body(hits(50), { next_cursor: 'p2', total: 150 }));
+				await page.route('**/api/v1/search', async (route) => {
+					if (!(route.request().postDataJSON() as { cursor?: string }).cursor)
+						return route.fallback();
+					await held;
+					await route.fulfill({
+						json: body(hits(50, 50), { next_cursor: last ? null : 'p3', total: 150 })
+					});
+				});
+				await go('/search?q=lantern');
+				await ready(page);
+				await page.locator('[data-results-more]').focus();
+				await page.mouse.move(width / 2, 500);
+				await page.mouse.wheel(0, -1500);
+				await expect(page.locator('[data-results-more]')).not.toBeInViewport();
+				const y = await settledScroll(page);
+				const tall = await page.evaluate(() => document.documentElement.scrollHeight);
+				answer();
+				await expect
+					.poll(() => page.evaluate(() => document.documentElement.scrollHeight))
+					.toBeGreaterThan(tall + 1000);
+				await expect(
+					page.locator(last ? '[data-results-end]' : '[data-results-more]')
+				).toBeFocused();
+				expect(await page.evaluate(() => scrollY)).toBe(y);
+			});
+		}
 	}
 
 	test('a page after a failed one, and a middle page, hand focus to their first row', async ({
@@ -707,33 +801,149 @@ test.describe('what the rows are is said where the reader is', () => {
 	});
 });
 
-for (const width of [390, 1366]) {
-	test(`"N new results" stays in view at ${width} px, moves nobody and hides no focused row`, async ({
+/** A page of 50 rows with its live count registered, and the event that brings the banner. */
+async function liveRows(page: Page, mock: OpenApiMock, query = '') {
+	const events = await liveEvents(page);
+	server(mock, () => body(hits(50)));
+	mock.on('registerSearchLive', { status: 200, body: { id: 'a1', since: 100 } });
+	await page.goto(`/search?q=lantern${query}`);
+	await ready(page);
+	await expect(rowAt(page, 0)).toBeVisible();
+	await expect
+		.poll(() => events.answered('/api/v1/search/live'), { timeout: 10_000 })
+		.toBeGreaterThan(0);
+	const banner = page.locator('.lv-banner');
+	return {
+		banner,
+		arrive: async () => {
+			await events.send('search_live', { id: 'a1', matched: 4, through: 105 });
+			await expect(banner).toBeVisible();
+		}
+	};
+}
+/** The focused row is whole between the banner and the window's end. */
+const clearOf = (page: Page) =>
+	expect
+		.poll(() =>
+			page.evaluate(() => {
+				const row = document.activeElement!.closest('[data-index]')?.getBoundingClientRect();
+				const edge = document.querySelector('.lv-banner')!.getBoundingClientRect().bottom;
+				return !!row && row.top >= edge - 1 && row.bottom <= innerHeight + 1;
+			})
+		)
+		.toBe(true);
+
+for (const [width, height] of [
+	[390, 800],
+	[768, 800],
+	[1366, 800],
+	[812, 320]
+] as const) {
+	test(`"N new results" stays in view at ${width} × ${height} and moves nobody`, async ({
 		page,
-		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height });
+		const { banner, arrive } = await liveRows(page, mock);
+		await bring(page, 12);
+		// A focused row the reader has scrolled away from pulls nobody back either.
+		await rowAt(page, 0).evaluate((el: HTMLElement) => el.focus({ preventScroll: true }));
+		const before = await topOf(page, 12);
+		await arrive();
+		await expect(banner).toBeInViewport({ ratio: 1 });
+		await expect
+			.poll(async () => Math.round((await banner.boundingBox())!.y))
+			.toBe(Math.round(await pinned(page)));
+		await expect.poll(() => topOf(page, 12)).toBe(before);
+	});
+
+	for (const density of ['comfortable', 'compact']) {
+		test(`"N new results" uncovers the focused row at ${width} × ${height}, ${density}`, async ({
+			page,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height });
+			const { arrive } = await liveRows(page, mock, `&density=${density}`);
+			await rowAt(page, 0).focus();
+			// Past two windows down, the count waits: nothing arrives.
+			const at = height < 400 ? 5 : 15;
+			await page.keyboard.press('End');
+			await expect(rowAt(page, 49)).toBeFocused();
+			await pressTo(page, 'ArrowUp', at);
+			// The row is right under the bars, where the banner comes.
+			const top = Math.round(await pinned(page));
+			await expect.poll(async () => (await rect(page)).top).toBe(top);
+			await arrive();
+			await clearOf(page);
+			await expect(rowAt(page, at)).toBeFocused();
+			await page.keyboard.press('ArrowUp');
+			await expect(rowAt(page, at - 1)).toBeFocused();
+			await clearOf(page);
+		});
+	}
+}
+
+test('"N new results" uncovers the focused row in Table', async ({ page, mock }) => {
+	await page.setViewportSize({ width: 1366, height: 800 });
+	const { arrive } = await liveRows(page, mock, '&view=table');
+	await rowAt(page, 3).focus();
+	// The room the restart tray makes at the page's end: a row can reach the bars.
+	await page.evaluate(() => {
+		document.body.style.paddingBottom = '400px';
+		scrollTo(0, 300); // the bars are at their place only once the page scrolls
+	});
+	const top = Math.round(await pinned(page));
+	await page.evaluate((top) => {
+		scrollBy(0, document.activeElement!.getBoundingClientRect().top - top);
+	}, top);
+	await expect.poll(async () => (await rect(page)).top).toBe(top);
+	await arrive();
+	await clearOf(page);
+	await expect(rowAt(page, 3)).toBeFocused();
+});
+
+for (const width of [390, 1366]) {
+	test(`focus on Show, or in the drawer, moves no row under the banner at ${width} px`, async ({
+		page,
 		mock
 	}) => {
 		await page.setViewportSize({ width, height: 800 });
-		server(mock, () => body(hits(50)));
-		await go('/search?q=lantern');
-		await ready(page);
-		await bring(page, 12);
-		const before = await topOf(page, 12);
-		// The banner as LiveHost draws it: its own arrival is polled by the minute (search-live).
-		await page.evaluate(() => {
-			const banner = document.createElement('div');
-			banner.className = 'lv-banner rp-banner';
-			banner.style.cssText = 'height: 58px; flex: none; background: white';
-			document.querySelector('.rp-list')!.before(banner);
-		});
-		const banner = page.locator('.lv-banner');
-		await expect(banner).toBeInViewport({ ratio: 1 });
-		expect(Math.round((await banner.boundingBox())!.y)).toBe(Math.round(await pinned(page)));
-		await expect.poll(() => topOf(page, 12)).toBe(before);
-		await rowAt(page, 12).focus();
-		await pressTo(page, 'ArrowUp', 2);
-		const edge = await banner.evaluate((b) => b.getBoundingClientRect().bottom);
-		await expect.poll(async () => (await rect(page)).top).toBeGreaterThanOrEqual(Math.floor(edge));
+		const { banner, arrive } = await liveRows(page, mock);
+		await rowAt(page, 0).focus();
+		await page.keyboard.press('End');
+		await expect(rowAt(page, 49)).toBeFocused();
+		await pressTo(page, 'ArrowUp', 15);
+		await arrive();
+		await clearOf(page);
+		const y = await settledScroll(page);
+		await page.getByTestId('results-live-show').focus();
+		expect(await settledScroll(page)).toBe(y);
+		await rowAt(page, 15).focus();
+		await page.keyboard.press('Enter');
+		await expect(drawer(page).locator('h2').first()).toBeFocused();
+		await expect(banner).toBeAttached();
+		expect(await settledScroll(page)).toBe(y);
+		await page.keyboard.press('Escape');
+		await expect(drawer(page)).toHaveCount(0);
+		await focusedInView(page, 15);
+	});
+
+	test(`closing the drawer clears its row of a banner that came meanwhile, ${width} px`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		const { arrive } = await liveRows(page, mock);
+		await rowAt(page, 0).focus();
+		await page.keyboard.press('End');
+		await expect(rowAt(page, 49)).toBeFocused();
+		await pressTo(page, 'ArrowUp', 15);
+		await page.keyboard.press('Enter');
+		await expect(drawer(page)).toBeVisible();
+		await arrive();
+		await page.keyboard.press('Escape');
+		await expect(drawer(page)).toHaveCount(0);
+		await focusedInView(page, 15);
 	});
 }
 

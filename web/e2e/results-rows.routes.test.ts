@@ -62,6 +62,9 @@ const cut = (page: Page, large = false) =>
 				// Words cut by a badge's edge end in an ellipsis, never mid-letter.
 				for (const badge of row.querySelectorAll('.rr-badges > *')) {
 					const b = badge.getBoundingClientRect();
+					const icon = badge.querySelector('svg')?.getBoundingClientRect();
+					if (icon && (icon.width < 12 || Math.abs(icon.width - icon.height) > 0.5))
+						out.push(`${id}: a badge's icon is ${icon.width} × ${icon.height} px`);
 					const walk = document.createTreeWalker(badge, NodeFilter.SHOW_TEXT);
 					for (let t = walk.nextNode(); t; t = walk.nextNode()) {
 						const box = t.parentElement!;
