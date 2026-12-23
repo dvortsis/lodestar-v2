@@ -1673,17 +1673,19 @@ fn a_drop_with_your_correction_stands_over_the_cores_quarantine() {
     }
 }
 
-/// A core hold only your Is adult makes counts beneath a rule of yours too:
-/// it covers the hash paired with the record's.
+/// A core hold beneath a rule of yours covers the hash paired with the
+/// record's, whether only your Is adult makes it or it's made only without
+/// your correction.
 #[test]
-fn a_core_hold_your_correction_makes_counts_beneath_a_rule() {
+fn a_core_hold_beneath_a_rule_counts_with_your_correction_or_without() {
     let other = [0x5a; 20];
-    let own = |adult| lodestar_store::ClassCorrection {
-        adult,
-        not_junk: false,
-    };
-    for (own, kept) in [(own(Some(true)), false), (own(Some(false)), true)] {
-        let (store, _) = imported_over(SPREAD, Some(own), true, Entry::Drop, |s| {
+    let own = |adult, not_junk| lodestar_store::ClassCorrection { adult, not_junk };
+    for (own, entry, kept) in [
+        (own(Some(true), false), Entry::Drop, false),
+        (own(None, true), Entry::NameAdult, false),
+        (own(Some(false), false), Entry::Drop, true),
+    ] {
+        let (store, _) = imported_over(SPREAD, Some(own), true, entry, |s| {
             let c = s.connection();
             c.execute(
                 "INSERT INTO swarm_pair_keys (k, sealed)
@@ -1702,7 +1704,7 @@ fn a_core_hold_your_correction_makes_counts_beneath_a_rule() {
             .unwrap();
         });
         let found = store.find(&lodestar_metainfo::InfoHash(other)).unwrap();
-        assert_eq!(found.is_some(), kept, "{own:?}");
+        assert_eq!(found.is_some(), kept, "{own:?} {entry:?}");
     }
 }
 
