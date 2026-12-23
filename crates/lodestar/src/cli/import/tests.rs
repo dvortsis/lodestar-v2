@@ -1589,6 +1589,106 @@ mod proxy_login {
         );
     }
 
+    /// Sets a route with a login, another login, a route without one, and
+    /// clears both, checking each took and that nothing is left at the end.
+    async fn change_everything(config: &Config) {
+        let both = [SOCKS5_PASSWORD, SOCKS5_USERNAME];
+        let (port, seen) = login_socks(Some((USER, PASS))).await;
+        let route = socks(port);
+        // Another login first, then the one the proxy takes.
+        egress::set(config, &route, login("someone", "else")).unwrap();
+        assert_eq!(saved_names(config), both);
+        assert!(matches!(
+            import_dial(config).await,
+            Err(Failure::Refused(m)) if m.contains("proxy_login_refused")
+        ));
+        egress::set(config, &route, login(USER, PASS)).unwrap();
+        assert_eq!(saved_names(config), both);
+        import_dial(config).await.unwrap();
+        assert_eq!(seen.lock().unwrap().connected.len(), 1);
+        // The login goes on its own, and with the route.
+        egress::set(config, &route, Change::Remove).unwrap();
+        assert_eq!(saved_route(config), Some(route.clone()));
+        assert!(saved_names(config).is_empty());
+        egress::set(config, &route, login(USER, PASS)).unwrap();
+        egress::run(config, egress::EgressAction::Clear).unwrap();
+        assert_eq!(saved_route(config), None);
+        assert!(saved_names(config).is_empty());
+    }
+
+    fn registered(config: &Config) -> bool {
+        Store::open_reader(config.db_path(), config.store_config())
+            .unwrap()
+            .sources()
+            .unwrap()
+            .iter()
+            .any(|s| s.plugin == bitmagnet::ADAPTER)
+    }
+
+    /// An import registers `bitmagnet` as a source; its route and login can
+    /// still be set, changed and cleared after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_route_and_login_change_after_an_import_has_registered_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // As `run_job` registers it.
+        let config = data(&dir.path().join("a"));
+        open_exclusive(&config)
+            .unwrap()
+            .register_source(bitmagnet::ADAPTER, "1", NOW)
+            .unwrap();
+        assert!(registered(&config));
+        change_everything(&config).await;
+
+        // By an import job that carries on from the old command's cursor.
+        let config = data(&dir.path().join("b"));
+        egress::set(&config, &socks(1080), login(USER, PASS)).unwrap();
+        let mut store = open_exclusive(&config).unwrap();
+        let job = store
+            .create_import_job(&NewImportJob {
+                adapter: bitmagnet::ADAPTER,
+                adapter_ver: 1,
+                dataset: &[5; 32],
+                schema_sig: &[6; 32],
+                options: LEGACY_BOUND,
+                credential: None,
+                at: NOW,
+            })
+            .unwrap();
+        let cursor = dir.path().join("import-bitmagnet.cursor");
+        std::fs::write(&cursor, "bound").unwrap();
+        bind_legacy_cursor(&mut store, &job, &cursor, &bitmagnet::position(&[9; 20])).unwrap();
+        // Taking the import back leaves the route and login: they're the
+        // importer's, not the job's.
+        let j = store.import_job(job.id).unwrap().unwrap();
+        store.cancel_import_job(j.id, j.revision, NOW).unwrap();
+        drop(store);
+        remove(&config, job.id, true, true).unwrap();
+        assert!(registered(&config));
+        assert_eq!(saved_route(&config), Some(socks(1080)));
+        assert_eq!(saved_names(&config), [SOCKS5_PASSWORD, SOCKS5_USERNAME]);
+        change_everything(&config).await;
+    }
+
+    /// The store the released v0.5.1 left after a Bitmagnet import
+    /// (`tests/fixtures/v051`): it had no `import egress`, so its importer
+    /// was always registered before a route could be saved.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_route_and_login_are_saved_in_a_store_v051_imported_into() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            data_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        let gz = include_bytes!("../../../tests/fixtures/v051/data/lodestar.db.gz");
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&gz[..]), &mut raw).unwrap();
+        std::fs::write(config.db_path(), raw).unwrap();
+        // Brought to this build's schema, as its first start does.
+        drop(Store::open(config.db_path(), config.store_config()).unwrap());
+        assert!(registered(&config), "v0.5.1's import registered it");
+        change_everything(&config).await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn half_a_login_or_one_that_wont_open_refuses_with_nothing_sent() {
         let dir = tempfile::tempdir().unwrap();

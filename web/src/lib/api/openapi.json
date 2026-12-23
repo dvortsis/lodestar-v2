@@ -21576,6 +21576,10 @@
             "description": "Hashes in the child-abuse list.",
             "minimum": 0
           },
+          "entries_wait_for_files": {
+            "type": "boolean",
+            "description": "An exception's, an override entry's or its scope's query waits for\na torrent's whole file list: it may not apply to one whose list is\nincomplete. Left out when false."
+          },
           "exceptions": {
             "type": "array",
             "items": {

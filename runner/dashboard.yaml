@@ -493,6 +493,7 @@ placement:
   - X-flake-dht-restored-sample
   - X-flake-web-waits
   - X-va-results-list
+  - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill
@@ -1094,6 +1095,8 @@ placement:
   - X-fixed-sleep-asserts
   - X-rusqlite-041
   - X-importer-schema-limit
+  - X-login-stdin
+  - X-importer-route
   - X-filter01-fix
   - X-filter01-rejudge
   - X-filter03-fix
@@ -1287,6 +1290,7 @@ placement:
   - X-sec-PURGE-H1-H5
   - X-sec-PURGE-H4
   - X-sec-S6-01-09
+  - X-sec-S6-26
   - X-coldstart-walk
   - X-cr-latency-regimes
   - X-search-load-10m

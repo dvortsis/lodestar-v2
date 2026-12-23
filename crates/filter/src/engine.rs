@@ -23,14 +23,15 @@
 //! verdict from the built-in worker at the current version and judges
 //! again otherwise.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
 use lodestar_classify::ContentType;
 use lodestar_search::Node;
 
-use crate::core::{Action, Core, CoreRule, Evidence, Hit, Item};
-use crate::hash::{IdSet, TermSet};
+use crate::core::{Action, Core, CoreRule, Evidence, Hit, Item, Neutral};
+use crate::hash::IdSet;
 use crate::matcher::{Doc, Facts, Reading};
 use crate::packs::manifest::Manifest;
 use crate::packs::overrides::{self, PackOverrides};
@@ -41,7 +42,7 @@ use crate::prefilter::RuleList;
 use crate::rules::{self, Allow, ClassRules, Exception, Match, OverrideList, Strength};
 
 /// Which rule decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RuleRef {
     Core(CoreRule),
     Pack(PackRule),
@@ -126,6 +127,9 @@ pub struct Verdict {
 struct Released<'a> {
     overridden: bool,
     neutral: Vec<&'a rules::Prepared>,
+    /// The Neutralize entries, applied or not, whose scope the torrent's
+    /// missing files could still change ([`Doc::undecided`]).
+    waiting: Vec<&'a rules::Prepared>,
     shadow: Vec<u32>,
 }
 
@@ -136,6 +140,9 @@ struct Released<'a> {
 pub(crate) struct Clock {
     now: i64,
     edges: std::cell::RefCell<Vec<i64>>,
+    /// An entry waited ([`Engine::worst_core`]): the judgment leaves no
+    /// trail.
+    waits: std::cell::Cell<bool>,
 }
 
 impl Clock {
@@ -143,6 +150,7 @@ impl Clock {
         Clock {
             now,
             edges: Default::default(),
+            waits: Default::default(),
         }
     }
 
@@ -179,7 +187,7 @@ struct ReadingRec {
     /// The Neutralize entries that applied: their words, and the set the
     /// core reads.
     neutral: Vec<String>,
-    neutral_set: TermSet,
+    neutral_set: Neutral,
     /// The shadow override entries that matched.
     released: Vec<u32>,
     above: Above,
@@ -325,7 +333,9 @@ impl Adult<'_> {
 /// What a judgment of a torrent found above the pack layer, kept for the
 /// writer's second judgment of it ([`Engine::judge_at_commit_reusing`]),
 /// with what it depended on. Empty until a judgment fills it
-/// ([`Engine::judge_classified_with`]); an empty one judges in full.
+/// ([`Engine::judge_classified_with`]), and where an entry waits for the
+/// torrent's missing files ([`Engine::worst_core`]); an empty one judges
+/// in full.
 #[derive(Debug, Clone, Default)]
 pub struct Trail(Option<Box<TrailOf>>);
 
@@ -361,6 +371,9 @@ impl Trail {
         found: ViewRec,
         adult: Option<ViewRec>,
     ) -> Trail {
+        if clock.waits.get() {
+            return Trail::default();
+        }
         Trail(Some(Box::new(TrailOf {
             generation: engine.generation,
             version: engine.version,
@@ -457,10 +470,43 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Both readings of [`Engine::judge_doc`] as one verdict: the stricter
-/// (the earlier reading's on a tie), and the shadow override entries
-/// either matched, logged once, at the decision that stands.
-fn both_readings(joined: (Verdict, Vec<u32>), before: Option<(Verdict, Vec<u32>)>) -> Verdict {
+/// How firmly a decision holds a torrent, weakest first: the one order
+/// every join of judgments keeps the greatest of ([`stricter`]).
+///
+/// 1. The locked floor, whose drop is final.
+/// 2. Too large to judge (CS-0a), whose hold never ends.
+/// 3. The action.
+/// 4. An Adult-only rule, whose hold on a torrent made Adult ends in a
+///    tombstone ([`crate::reclassify::adult_hold`]).
+/// 5. To name one of equals: the layer (the core first, as none of your
+///    rules lifts its hold), the earlier rule in it, then the evidence.
+///
+/// Two decisions are equal in it only when they're the same.
+pub(crate) fn by_firmness(a: &Decision, b: &Decision) -> Ordering {
+    let holds = |d: &Decision| {
+        let core = |f: fn(CoreRule) -> bool| matches!(d.rule, RuleRef::Core(r) if f(r));
+        (
+            core(CoreRule::floor),
+            core(|r| r == CoreRule::Cs0a),
+            d.action,
+            core(CoreRule::adult_only),
+        )
+    };
+    holds(a)
+        .cmp(&holds(b))
+        .then_with(|| b.rule.cmp(&a.rule))
+        .then_with(|| a.evidence.cmp(&b.evidence))
+}
+
+/// Both readings of [`Engine::judge_doc`] and the core's worst case
+/// ([`Engine::worst_core`]) as one verdict, the firmest ([`stricter`]),
+/// with the shadow override entries either reading matched logged once, at
+/// the decision that stands.
+fn both_readings(
+    joined: (Verdict, Vec<u32>),
+    before: Option<(Verdict, Vec<u32>)>,
+    worst: Option<Decision>,
+) -> Verdict {
     let (mut v, mut released) = joined;
     if let Some((before, also)) = before {
         v = stricter(before, v);
@@ -469,6 +515,16 @@ fn both_readings(joined: (Verdict, Vec<u32>), before: Option<(Verdict, Vec<u32>)
                 released.push(id);
             }
         }
+    }
+    if worst.is_some() {
+        let shadow = Vec::new();
+        v = stricter(
+            v,
+            Verdict {
+                decision: worst,
+                shadow,
+            },
+        );
     }
     // A locked rule's decision is what going live gives too: no entry
     // releases it, so none is logged as releasing it.
@@ -876,6 +932,7 @@ impl Engine {
         let at = AtCommit {
             flood: Some(level),
             clone_of: None,
+            also_clone_of: None,
         };
         self.judge_at_commit(item, facts, now, at, adult)
     }
@@ -1177,10 +1234,20 @@ impl Engine {
         for (o, p) in self.overrides.prepared() {
             if o.expires_at.is_some_and(|t| clock.reached(t))
                 || !rules::override_matches(o, p, item, doc, reading)
-                || o.scope
-                    .as_ref()
-                    .is_some_and(|q| !doc.matches_within(q, &[]))
             {
+                continue;
+            }
+            let neutralizes = o.strength == Strength::Neutralize;
+            let waits = o.scope.as_ref().is_some_and(|q| doc.undecided(q));
+            let shadowed = || o.shadow_until.is_some_and(|t| !clock.reached(t));
+            if waits && neutralizes && !shadowed() {
+                r.waiting.push(p);
+            }
+            // By the files listed so far, for an entry that neutralizes.
+            if o.scope.as_ref().is_some_and(|q| match o.strength {
+                Strength::Override => !doc.releases(q),
+                Strength::Neutralize => !doc.matches_within(q, &[]),
+            }) {
                 continue;
             }
             if o.shadow_until.is_some_and(|t| !clock.reached(t)) {
@@ -1201,8 +1268,8 @@ impl Engine {
     /// a word break, or a keyword entry that holds one matches differently
     /// in the two readings, the torrent is judged in both readings
     /// ([`Reading`]), each from the top, and the stricter verdict stands
-    /// (the earlier reading's on a tie): no torrent is decided more weakly
-    /// than it was (docs/decisions/2026-11-02-F-normalize-invisible.md,
+    /// ([`stricter`]): no torrent is decided more weakly than it was
+    /// (docs/decisions/2026-11-02-F-normalize-invisible.md,
     /// docs/decisions/2026-11-02-F-visible-format-two-readings.md).
     /// Elsewhere the two judgments are the same, so one is made.
     ///
@@ -1213,6 +1280,9 @@ impl Engine {
     /// `seen`: the reading as found's, for the Adult reading ([`Adult`]).
     /// `rec` keeps what each reading found above the pack layer, and the
     /// pack layer's decisions ([`Trail`], [`ViewRec::paired`]).
+    ///
+    /// Where a Neutralize entry waits for the torrent's missing files, the
+    /// core's worst case ([`Engine::worst_core`]) stands over it.
     #[allow(clippy::too_many_arguments)]
     fn judge_doc(
         &self,
@@ -1270,7 +1340,8 @@ impl Engine {
             r.joined = joined_rec.unwrap_or_default();
             r.before = before_rec;
         }
-        (both_readings(joined, before), pack_shadow)
+        let worst = self.worst_core(item, doc, clock);
+        (both_readings(joined, before, worst), pack_shadow)
     }
 
     /// Whether a keyword entry matches this torrent differently in the two
@@ -1309,6 +1380,7 @@ impl Engine {
             overridden,
             neutral,
             shadow: shadow_overrides,
+            ..
         } = self.released(item, doc, clock, reading);
         let (neutral_set, neutral_words) = rules::neutral_sets(&neutral);
         if let Some(r) = rec.as_deref_mut() {
@@ -1351,6 +1423,50 @@ impl Engine {
         (v, shadow_overrides)
     }
 
+    /// The core's worst case for a torrent with part of its files, where a
+    /// Neutralize entry waits for the rest: whatever the entry turns out
+    /// to do, the core holds the torrent at least as this says. `None`
+    /// where nothing waits, or nothing holds it.
+    ///
+    /// Each waiting entry's word is evidence and not context, and judging
+    /// is charged at its most. An exception to a core rule that waits
+    /// counts as waiting too.
+    fn worst_core(&self, item: &Item, doc: &Doc, clock: &Clock) -> Option<Decision> {
+        if doc.whole_list() {
+            return None;
+        }
+        let twice = doc.reads_twice() || self.keywords_differ(item, doc);
+        let readings: Vec<_> = [Reading::Joined, Reading::Before]
+            .into_iter()
+            .take(if twice { 2 } else { 1 })
+            .map(|reading| (reading, self.released(item, doc, clock, reading)))
+            .collect();
+        if !readings.iter().any(|(_, r)| !r.waiting.is_empty())
+            && !self.exception_waits(doc, |r| matches!(r, RuleRef::Core(_)))
+        {
+            return None;
+        }
+        clock.waits.set(true);
+        let doc = doc.again();
+        doc.adult_lookup().charge_most();
+        let mut worst: Option<Decision> = None;
+        for (reading, r) in readings {
+            let neutral = rules::worst_neutral(&r.neutral, &r.waiting);
+            for hit in self.core_hits(item, &doc, &neutral, reading, None, None) {
+                let holds_it = hit.rule == CoreRule::Cs0a
+                    || !r.overridden
+                        && hit.on
+                        && !self.excepted(RuleRef::Core(hit.rule), item, &doc, reading);
+                if !holds_it {
+                    continue;
+                }
+                let d = Decision::from(hit);
+                worst = worst.into_iter().chain([d]).max_by(by_firmness);
+            }
+        }
+        worst
+    }
+
     /// The core's hits in one reading, CS-0a's budget outcome among
     /// them: from the reading as found's signals where `seen` kept them,
     /// keeping this reading's in `paired`.
@@ -1358,7 +1474,7 @@ impl Engine {
         &self,
         item: &Item,
         doc: &Doc,
-        neutral: &TermSet,
+        neutral: &Neutral,
         reading: Reading,
         seen: Option<&Paired>,
         paired: Option<&mut Paired>,
@@ -1408,7 +1524,7 @@ impl Engine {
         item: &Item,
         facts: Option<&Facts>,
         doc: &Doc,
-        neutral: &TermSet,
+        neutral: &Neutral,
         neutral_words: &[String],
         clock: &Clock,
         reading: Reading,
@@ -1498,8 +1614,11 @@ impl Engine {
             // A stand-in for an unreadable rule, or a rule whose `unless`
             // was dropped ([`crate::load`]), never pre-empts what the
             // layers after it would decide: the strongest of them applies,
-            // so a drop stays a drop.
-            if self.stand_ins.contains(&r.id) {
+            // so a drop stays a drop. Nor does a rule whose exception waits
+            // for the missing files, as it may not count.
+            if self.stand_ins.contains(&r.id)
+                || self.exception_waits(doc, |e| e == RuleRef::User(r.id))
+            {
                 held = stronger_of(held, Some(d));
                 continue;
             }
@@ -1634,13 +1753,9 @@ impl Engine {
     /// SP-4 follows its original: while the rule that hid it is on, and
     /// not where your exception to that rule covers this torrent.
     fn follows_original(&self, at: AtCommit, item: &Item, doc: &Doc, reading: Reading) -> AtCommit {
-        AtCommit {
-            clone_of: at.clone_of.filter(|o| {
-                self.packs.is_on(o.rule)
-                    && !self.excepted(RuleRef::Pack(o.rule), item, doc, reading)
-            }),
-            ..at
-        }
+        at.following(|o| {
+            self.packs.is_on(o.rule) && !self.excepted(RuleRef::Pack(o.rule), item, doc, reading)
+        })
     }
 
     /// One pack rule's decision, before exceptions: the applied versions'
@@ -1719,7 +1834,8 @@ impl Engine {
             };
             (v, r.released.clone())
         };
-        both_readings(one(&view.joined), view.before.as_ref().map(one))
+        // No trail is kept where an entry waits, so no worst case either.
+        both_readings(one(&view.joined), view.before.as_ref().map(one), None)
     }
 
     /// The pack layer of a kept reading with `at`: SP-3 and SP-4 judged
@@ -1848,6 +1964,14 @@ impl Engine {
             .any(|e| e.rule == rule && rules::exception_matches(e, item, doc, reading))
     }
 
+    /// Whether the torrent's missing files could still change an exception
+    /// to one of the rules `to` names.
+    fn exception_waits(&self, doc: &Doc, to: impl Fn(RuleRef) -> bool) -> bool {
+        self.exceptions
+            .iter()
+            .any(|e| to(e.rule) && matches!(&e.what, Match::Query(q) if doc.undecided(q)))
+    }
+
     /// The decision on bare hashes, before anything is fetched: the floor,
     /// then a subscribed list that drops, unless something that needs the
     /// torrent's text could still let it through. Lists are released one
@@ -1958,20 +2082,18 @@ fn stronger_of(first: Option<Decision>, second: Option<Decision>) -> Option<Deci
     }
 }
 
-/// The stricter of two verdicts: the stronger decision (the first on a
-/// tie), and every shadow decision either logged.
-pub(crate) fn stricter(a: Verdict, b: Verdict) -> Verdict {
-    let decision = match (a.decision, b.decision) {
-        (Some(x), Some(y)) => Some(if y.action > x.action { y } else { x }),
-        (x, y) => x.or(y),
-    };
+/// The stricter of two verdicts, whichever comes first: the decision that
+/// holds more firmly ([`by_firmness`]), and every shadow decision either
+/// logged, once, the firmest first.
+pub fn stricter(a: Verdict, b: Verdict) -> Verdict {
     let mut shadow = a.shadow;
-    for d in b.shadow {
-        if !shadow.contains(&d) {
-            shadow.push(d);
-        }
+    shadow.extend(b.shadow);
+    shadow.sort_by(|x, y| by_firmness(y, x));
+    shadow.dedup();
+    Verdict {
+        decision: a.decision.into_iter().chain(b.decision).max_by(by_firmness),
+        shadow,
     }
-    Verdict { decision, shadow }
 }
 
 /// The current engine, shared by intake, prepare, commit and the API.
@@ -2467,6 +2589,396 @@ mod tests {
                 .collect(),
         );
         e
+    }
+
+    /// A CSX-5 entry by keyword.
+    fn csx5(id: u32, word: &str, strength: Strength, scope: Option<&str>) -> Override {
+        Override {
+            id,
+            what: Match::Keyword(word.into()),
+            strength,
+            scope: scope.map(|q| lodestar_search::parse(q).unwrap()),
+            expires_at: None,
+            shadow_until: None,
+        }
+    }
+
+    /// `e`'s verdict on a partial list of `n` plain files.
+    fn on_part_of(e: &Engine, name: &str, n: usize) -> Verdict {
+        let files: Vec<FileInfo> = (0..n)
+            .map(|i| FileInfo::new(vec![format!("plain {i}.mkv")], 1))
+            .collect();
+        let class = lodestar_classify::classify(name, &files);
+        let facts = Facts {
+            flags: lodestar_store::flags::FILES_PARTIAL,
+            ..facts_for(&class, &files)
+        };
+        let item = Item {
+            hashes: &[[1; 20]],
+            name,
+            files: &files,
+            content_type: ContentType::Video,
+        };
+        e.judge_classified(&item, Some(&facts), 1_000_000).0
+    }
+
+    /// On part of its files, a torrent an Override entry applies to passes
+    /// whatever a Neutralize entry waits for, and an entry in shadow mode
+    /// that waits leaves the verdict as it is without it.
+    #[test]
+    fn an_override_or_a_shadowed_entry_settles_a_partial_list() {
+        let held = |name: &str, entries: Vec<Override>| {
+            let mut e = stand_in_engine(&[]);
+            e.overrides.extend(entries);
+            on_part_of(&e, name, 1).decision.map(|d| d.rule)
+        };
+        let waits = |word| csx5(2, word, Strength::Neutralize, Some("ext:nfo"));
+        let cs4a = Some(RuleRef::Core(CoreRule::Cs4a));
+        assert_eq!(held("lexa rolea plain", vec![waits("plain")]), cs4a);
+        let over = csx5(1, "lexa", Strength::Override, None);
+        assert_eq!(held("lexa rolea plain", vec![over, waits("plain")]), None);
+
+        let name = "lexa rolea documentary";
+        assert_eq!(held(name, vec![]), None);
+        assert_eq!(held(name, vec![waits("documentary")]), cs4a);
+        let mut shadowed = waits("documentary");
+        shadowed.shadow_until = Some(2_000_000);
+        assert_eq!(held(name, vec![shadowed.clone()]), None);
+        // Until its shadow time ends.
+        shadowed.shadow_until = Some(1_000_000);
+        assert_eq!(held(name, vec![shadowed]), cs4a);
+    }
+
+    /// The fewest files `held` holds with.
+    fn edge(held: &dyn Fn(usize) -> bool) -> usize {
+        let (mut under, mut over) = (1, 60_000);
+        assert!(!held(under) && held(over));
+        while over - under > 1 {
+            let mid = (under + over) / 2;
+            if held(mid) {
+                over = mid;
+            } else {
+                under = mid;
+            }
+        }
+        over
+    }
+
+    /// With entries that wait, a torrent is held as too large to judge
+    /// (CS-0a) wherever it is with any of them applied and the others
+    /// absent.
+    #[test]
+    fn what_waits_keeps_the_hold_at_the_budget() {
+        let too_large = |v: Verdict| {
+            v.decision
+                .is_some_and(|d| d.rule == RuleRef::Core(CoreRule::Cs0a))
+        };
+        // Words `n` apart, for the rules' windows.
+        let apart = |from: &str, n: u32, to: &str| {
+            let fill = "plain ".repeat(n as usize - 1);
+            format!("{from} {fill}{to}")
+        };
+        let window = crate::core::WINDOW;
+        let wide = apart("rolea lexa", window + 1, "12 yo");
+        // A pair in one of the text's two readings, and more to search in
+        // the other.
+        let two_ways = format!(
+            "codex {}{}",
+            apart("rolea", window, "lexa").replacen("plain", "pl\u{2065}ain", 1),
+            " lexa\u{2065}x".repeat(1_000)
+        );
+        assert!(crate::normalize::splits([two_ways.as_str()]));
+        // The name, an Override entry's word, the Neutralize entries', and
+        // whether an exception to CS-4a waits too.
+        for (name, over, neutral, except) in [
+            (
+                "lexa rolea documentary",
+                Some("lexa"),
+                vec!["documentary"],
+                false,
+            ),
+            ("lexa rolea plain", Some("lexa"), vec![], true),
+            ("lexa rolea plain", None, vec![], true),
+            ("lexa rolea plain", None, vec!["plain"], true),
+            ("lexa rolea plain", Some("lexa"), vec!["rolea"], true),
+            (&wide, Some("rolea"), vec!["rolea", "lexa"], false),
+            // Another core rule holds it with the entry absent.
+            (&wide, None, vec!["rolea"], false),
+            (&two_ways, Some("plain"), vec!["codex", "rolea"], false),
+        ] {
+            let engine = |scopes: &[Option<Option<&str>>], exception: Option<&str>| {
+                let mut e = stand_in_engine(&[]);
+                let mut entries: Vec<_> = over
+                    .map(|w| csx5(1, w, Strength::Override, None))
+                    .into_iter()
+                    .collect();
+                for (i, (word, scope)) in neutral.iter().zip(scopes).enumerate() {
+                    entries
+                        .extend(scope.map(|q| csx5(i as u32 + 2, word, Strength::Neutralize, q)));
+                }
+                e.overrides.extend(entries);
+                e.exceptions.extend(exception.map(|q| Exception {
+                    id: 1,
+                    rule: RuleRef::Core(CoreRule::Cs4a),
+                    what: Match::Query(lodestar_search::parse(q).unwrap()),
+                }));
+                e
+            };
+            let waiting = engine(&[Some(Some("ext:nfo")); 2], except.then_some("files:<9"));
+            assert!(!too_large(on_part_of(&waiting, name, 1)), "{name}");
+            for applied in 0..1 << neutral.len() {
+                for exception in [None, Some("lexa")]
+                    .into_iter()
+                    .take(1 + usize::from(except))
+                {
+                    let some: Vec<_> = (0..neutral.len())
+                        .map(|i| (applied & (1 << i) != 0).then_some(None))
+                        .collect();
+                    let e = engine(&some, exception);
+                    let n = edge(&|n| too_large(on_part_of(&e, name, n)));
+                    assert!(
+                        too_large(on_part_of(&waiting, name, n)),
+                        "{name} {applied:b} {exception:?} {n}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Any decision a judgment can give, and ones it can't.
+    fn any_decision() -> impl proptest::strategy::Strategy<Value = Decision> {
+        use proptest::prelude::*;
+        let rule = prop_oneof![
+            4 => (0..CoreRule::ALL.len()).prop_map(|i| RuleRef::Core(CoreRule::ALL[i])),
+            1 => (0..PackRule::ALL.len()).prop_map(|i| RuleRef::Pack(PackRule::ALL[i])),
+            1 => (1u32..3).prop_map(RuleRef::List),
+            1 => (1u32..3).prop_map(RuleRef::User),
+            1 => (1u32..3).prop_map(RuleRef::Override),
+        ];
+        let action = prop_oneof![
+            1 => Just(Action::Flag),
+            1 => Just(Action::Demote),
+            1 => Just(Action::Hide),
+            4 => Just(Action::Quarantine),
+            1 => Just(Action::Drop),
+        ];
+        let evidence = prop_oneof![
+            Just(Evidence::Query),
+            (0u32..2).prop_map(|pos| Evidence::Sexual {
+                field: crate::Field::Name,
+                pos
+            }),
+            (0u32..2).prop_map(|i| Evidence::Sexual {
+                field: crate::Field::File(i),
+                pos: 0
+            }),
+        ];
+        (rule, action, proptest::collection::vec(evidence, 0..3)).prop_map(
+            |(rule, action, evidence)| Decision {
+                rule,
+                action,
+                evidence,
+            },
+        )
+    }
+
+    /// How long a hold lasts, written apart from [`by_firmness`]: the
+    /// floor's drop, one that never ends, a drop, one that ends in a
+    /// tombstone, one that ends; then the actions that hold nothing.
+    fn lasts(d: Option<&Decision>) -> u8 {
+        let Some(d) = d else { return 0 };
+        match (d.rule, d.action) {
+            (RuleRef::Core(CoreRule::Cs1a | CoreRule::Cs1b | CoreRule::Cs8a), _) => 8,
+            (RuleRef::Core(CoreRule::Cs0a), _) => 7,
+            (_, Action::Drop) => 6,
+            (RuleRef::Core(CoreRule::Cs5a | CoreRule::Cs5b), Action::Quarantine) => 5,
+            (_, Action::Quarantine) => 4,
+            (_, Action::Hide) => 3,
+            (_, Action::Demote) => 2,
+            (_, Action::Flag) => 1,
+        }
+    }
+
+    proptest::proptest! {
+        /// Joining verdicts gives the same whatever the order and however
+        /// often, and never holds less firmly than one of them.
+        #[test]
+        fn joined_verdicts_keep_the_firmest(
+            v in proptest::collection::vec(
+                (
+                    proptest::option::of(any_decision()),
+                    proptest::collection::vec(any_decision(), 0..3),
+                ),
+                3,
+            ),
+        ) {
+            let [a, b, c] = [0, 1, 2].map(|i: usize| Verdict {
+                decision: v[i].0.clone(),
+                shadow: v[i].1.clone(),
+            });
+            let join = |x: &Verdict, y: &Verdict| stricter(x.clone(), y.clone());
+            let ab = join(&a, &b);
+            proptest::prop_assert_eq!(&ab, &join(&b, &a));
+            proptest::prop_assert_eq!(join(&ab, &c), join(&a, &join(&b, &c)));
+            proptest::prop_assert_eq!(&join(&ab, &ab), &ab);
+            proptest::prop_assert_eq!(&join(&a, &a).decision, &a.decision);
+            for x in [&a, &b] {
+                proptest::prop_assert!(
+                    lasts(ab.decision.as_ref()) >= lasts(x.decision.as_ref())
+                );
+                proptest::prop_assert!(x.shadow.iter().all(|d| ab.shadow.contains(d)));
+                if let (Some(d), Some(j)) = (&x.decision, &ab.decision) {
+                    // Only the same decision ties.
+                    let tie = by_firmness(d, j) == Ordering::Equal;
+                    proptest::prop_assert_eq!(tie, d == j);
+                }
+            }
+        }
+    }
+
+    /// The store keeps the firmer of two quarantines by the same order,
+    /// for the core's rules, one of yours, a list and a pack, on a torrent
+    /// made adult. A core rule and any other never rank alike.
+    #[test]
+    fn the_store_ranks_holds_alike() {
+        use lodestar_store::{held_rule, hold_rank};
+        let held: Vec<_> = CoreRule::ALL
+            .map(RuleRef::Core)
+            .into_iter()
+            .chain([
+                RuleRef::User(1),
+                RuleRef::List(1),
+                RuleRef::Pack(PackRule::ALL[0]),
+            ])
+            .map(|rule| Decision {
+                rule,
+                action: Action::Quarantine,
+                evidence: Vec::new(),
+            })
+            .collect();
+        let rank = |d: &Decision| {
+            let adult = crate::reclassify::adult_hold(d);
+            hold_rank(&held_rule(&d.rule.id(), adult))
+        };
+        for a in &held {
+            for b in &held {
+                if rank(a) != rank(b) {
+                    assert_eq!(rank(a).cmp(&rank(b)), by_firmness(a, b), "{a:?} {b:?}");
+                } else {
+                    // Alike there, only the name differs.
+                    assert_eq!(lasts(Some(a)), lasts(Some(b)), "{a:?} {b:?}");
+                    let core = |d: &Decision| matches!(d.rule, RuleRef::Core(_));
+                    assert_eq!(core(a), core(b), "{a:?} {b:?}");
+                }
+            }
+        }
+    }
+
+    /// Of equals, the core's decision is named before your rule's, the
+    /// earlier rule before a later one.
+    #[test]
+    fn equal_holds_name_the_same_rule_either_way() {
+        let d = |rule| Verdict {
+            decision: Some(Decision {
+                rule,
+                action: Action::Quarantine,
+                evidence: Vec::new(),
+            }),
+            shadow: Vec::new(),
+        };
+        let core = RuleRef::Core;
+        for (first, second) in [
+            (core(CoreRule::Cs2a), core(CoreRule::Cs4a)),
+            (core(CoreRule::Cs4a), RuleRef::User(1)),
+            (core(CoreRule::Cs5b), core(CoreRule::Cs2a)),
+            (core(CoreRule::Cs0a), core(CoreRule::Cs5a)),
+            (RuleRef::Pack(PackRule::ALL[0]), RuleRef::User(1)),
+            (RuleRef::User(1), RuleRef::User(2)),
+        ] {
+            for v in [stricter(d(first), d(second)), stricter(d(second), d(first))] {
+                assert_eq!(v.decision.unwrap().rule, first);
+            }
+        }
+    }
+
+    /// Read as Adult, a torrent is held by an Adult-only rule where the
+    /// worst case has one beside another core rule: on one made Adult, that
+    /// hold is the one that lasts.
+    #[test]
+    fn the_worst_case_prefers_the_hold_that_lasts() {
+        let name = "rolea lexa plain plain plain plain plain plain plain plain 12 yo";
+        let files = [FileInfo::new(vec!["plain.mkv".into()], 1)];
+        let class = lodestar_classify::classify(name, &files).as_adult();
+        let facts = Facts {
+            flags: lodestar_store::flags::FILES_PARTIAL,
+            ..facts_for(&class, &files)
+        };
+        let item = Item {
+            hashes: &[[1; 20]],
+            name,
+            files: &files,
+            content_type: ContentType::Adult,
+        };
+        let decided = |entry: Option<Option<&str>>| {
+            let mut e = stand_in_engine(&[]);
+            e.overrides
+                .extend(entry.map(|q| csx5(1, "rolea", Strength::Neutralize, q)));
+            match e.judge(&item, Some(&facts), 0).decision.map(|d| d.rule) {
+                Some(RuleRef::Core(r)) => r,
+                r => panic!("not held by the core: {r:?}"),
+            }
+        };
+        assert_eq!(decided(None), CoreRule::Cs4a);
+        assert_eq!(decided(Some(None)), CoreRule::Cs5b);
+        assert!(decided(Some(Some("ext:nfo"))).adult_only());
+    }
+
+    /// Below the core, a waiting Neutralize entry counts by the files
+    /// listed so far. Over a shadow Override entry's log stands the
+    /// decision that does, once.
+    #[test]
+    fn a_waiting_entry_counts_below_the_core_by_the_files_so_far() {
+        let judged = |query: &str, scope: &str, name: &str, action: Action| {
+            let mut e = stand_in_engine(&[]);
+            e.load_rules(&lodestar_store::RuleSet {
+                rules: vec![lodestar_store::RuleRow {
+                    id: 1,
+                    query: query.into(),
+                    action: action.code(),
+                    enabled: true,
+                    shadow_until: None,
+                    unless_query: None,
+                }],
+                ..Default::default()
+            });
+            e.overrides.extend([
+                csx5(1, "documentary", Strength::Neutralize, Some(scope)),
+                Override {
+                    shadow_until: Some(2_000_000),
+                    ..csx5(2, "garden", Strength::Override, None)
+                },
+            ]);
+            on_part_of(&e, name, 1)
+        };
+        for (query, scope, hidden) in [
+            ("garden -documentary", "files:<9", true),
+            ("garden -documentary", "ext:nfo", false),
+            ("garden documentary", "files:<9", false),
+            ("garden documentary", "ext:nfo", true),
+        ] {
+            let d = judged(query, scope, "garden documentary", Action::Hide).decision;
+            let want = hidden.then_some((RuleRef::User(1), Action::Hide));
+            assert_eq!(d.map(|d| (d.rule, d.action)), want, "{query} {scope}");
+        }
+        // Your rule holds it with the entry absent, and the core in the
+        // worst case: the core's hold stands, on a tie too.
+        for action in [Action::Hide, Action::Quarantine] {
+            let v = judged("garden", "ext:nfo", "garden rolea lexa documentary", action);
+            let d = v.decision.unwrap();
+            assert_eq!(d.rule, RuleRef::Core(CoreRule::Cs4a));
+            let logged: Vec<_> = v.shadow.iter().map(|d| (d.rule, d.action)).collect();
+            assert_eq!(logged, [(RuleRef::Override(2), Action::Quarantine)]);
+        }
     }
 
     /// A torrent the core holds as too large to judge.
