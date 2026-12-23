@@ -133,6 +133,36 @@ pub fn judge_kept(
     (v, fix)
 }
 
+/// Too heavy for this node to judge in each of its readings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooHeavy;
+
+/// [`judge_kept`] on a node that judges a torrent with another reading only
+/// up to `cap` ([`lodestar_sources::parse::Parses::judged_cap`]), which
+/// weighs `weighs` with it. Past the cap, `item` is judged as it's kept,
+/// and a hold there stands; without one it's [`TooHeavy`], for the main
+/// node to judge in full. Never a verdict without its other readings that
+/// lets the torrent through.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn judge_within(
+    engine: &Engine,
+    item: &Item<'_>,
+    facts: &Facts<'_>,
+    adult: bool,
+    now: i64,
+    trail: Option<&mut Trail>,
+    other: &Other<'_>,
+    (weighs, cap): (usize, Option<usize>),
+) -> Result<(Verdict, Option<bool>), TooHeavy> {
+    if !other.is_some() || cap.is_none_or(|cap| weighs <= cap) {
+        return Ok(judge_kept(engine, item, facts, adult, now, trail, other));
+    }
+    let (v, fix) = judge_one(engine, item, facts, adult, now, trail);
+    let held =
+        (v.decision.as_ref()).is_some_and(|d| d.action >= lodestar_filter::Action::Quarantine);
+    if held { Ok((v, fix)) } else { Err(TooHeavy) }
+}
+
 fn judge_one(
     engine: &Engine,
     item: &Item<'_>,
@@ -302,6 +332,64 @@ mod tests {
         }
         let (v, _) = judge(&e, &item, &facts, 0, &other);
         assert_eq!(v.decision.map(|d| d.action), Some(Action::Hide));
+    }
+
+    /// Past a node's cap, a torrent with another reading keeps a hold on
+    /// the one it's kept in, and is otherwise no verdict at all: what only
+    /// its other reading holds is the main node's to find. Within the cap,
+    /// without one, or with no other reading, it's judged in full.
+    #[test]
+    fn past_the_cap_a_torrent_is_held_or_not_judged() {
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let kept = "Holiday.Caf\u{e9}";
+        let read = gbk.decode(kept.as_bytes()).into_owned();
+        let word = read.trim_start_matches("Holiday.Caf").to_owned();
+        let files = [FileInfo::new(vec!["Holiday.mkv".into()], 4 << 30)];
+        let class = classify(kept, &files);
+        let hashes = [[7u8; 20]];
+        let item = Item {
+            hashes: &hashes,
+            name: kept,
+            files: &files,
+            content_type: class.content_type,
+        };
+        let facts = Facts {
+            class: &class,
+            size: 4 << 30,
+            piece_len: 0,
+            flags: 0,
+            discovered_at: 0,
+            now: 0,
+        };
+        let some = Other::of(kept, &files, Some(gbk));
+        let (hide, hold, drop) = (Action::Hide, Action::Quarantine, Action::Drop);
+        for (query, action, past) in [
+            (word.as_str(), hide, Err(TooHeavy)),
+            (word.as_str(), hold, Err(TooHeavy)),
+            (word.as_str(), drop, Err(TooHeavy)),
+            // A mark isn't a hold: the other reading could hold it.
+            ("holiday", hide, Err(TooHeavy)),
+            ("holiday", hold, Ok(Some(hold))),
+            ("holiday", drop, Ok(Some(drop))),
+        ] {
+            let mut store =
+                lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default())
+                    .unwrap();
+            store.add_rule(query, action.code(), None, None).unwrap();
+            let filter = crate::default_filter();
+            let read = crate::StoreFilter::read(&store).unwrap();
+            assert!(crate::load_filter(&filter, &read).is_empty());
+            let e = filter.current();
+            let within = |other: &Other<'_>, weighs, cap| {
+                judge_within(&e, &item, &facts, false, 0, None, other, (weighs, cap))
+                    .map(|(v, _)| v.decision.map(|d| d.action))
+            };
+            assert_eq!(within(&some, 10, None), Ok(Some(action)), "{query}");
+            assert_eq!(within(&some, 10, Some(10)), Ok(Some(action)), "{query}");
+            assert_eq!(within(&some, 10, Some(9)), past, "{query}: {action:?}");
+            let as_kept = (query == "holiday").then_some(action);
+            assert_eq!(within(&Other::none(), 10, Some(9)), Ok(as_kept), "{query}");
+        }
     }
 
     #[test]

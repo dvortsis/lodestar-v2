@@ -14,6 +14,9 @@
 //! - **A worker's pool** is [`WORKER_ROOM`], and its decodes are capped to
 //!   fit it ([`Limits::max_decoded_bytes`]). A dict that needs more than
 //!   that is refused as oversize, which hands it back to the main node.
+//!   The room holds what follows the parse too: one torrent judged in each
+//!   of its readings ([`Parses::judged_cap`]), and the results not sent yet
+//!   ([`WORKER_RESULTS`]).
 //!
 //! A refusal for size (bytes, decode memory, files or items) is oversize;
 //! any other parse failure is invalid.
@@ -44,6 +47,17 @@ pub const POLL: Duration = Duration::from_millis(50);
 /// A worker's parse pool: what its budget leaves beside the rest of the
 /// process and its fetch pool (`lodestar` worker budget).
 pub const WORKER_ROOM: usize = 32 << 20;
+/// The most a torrent with another reading may weigh to be judged on a
+/// worker, that reading included; a heavier one is the main node's.
+pub const WORKER_JUDGED: usize = 20 << 20;
+/// The most of its results a worker holds until they're sent, but for one
+/// larger than that, which goes alone.
+pub const WORKER_RESULTS: usize = 4 << 20;
+/// What a judgment uses beside the torrent and its readings, whatever their
+/// size.
+const WORKER_JUDGING: usize = 8 << 20;
+// Together they're the room: none changes alone.
+const _: () = assert!(WORKER_JUDGED + WORKER_RESULTS + WORKER_JUDGING == WORKER_ROOM);
 
 /// The largest info dict any node admits (`fetch.max_metadata_mib`'s
 /// ceiling): every later parse of a stored dict uses these limits, so it
@@ -294,6 +308,8 @@ pub struct Parses {
     pool: Arc<Pool>,
     limits: Limits,
     wait: Duration,
+    /// [`Parses::judged_cap`].
+    judged: Option<usize>,
 }
 
 impl Parses {
@@ -309,6 +325,7 @@ impl Parses {
             pool: Pool::new(reserve(&limits, max_info_bytes).max(main_floor())),
             limits,
             wait: WAIT,
+            judged: None,
         }
     }
 
@@ -316,7 +333,10 @@ impl Parses {
     /// [`WORKER_ROOM`] holds, so a parse never waits for more than the
     /// one before it.
     pub fn worker(max_info_bytes: usize) -> Parses {
-        Parses::within(max_info_bytes, WORKER_ROOM)
+        Parses {
+            judged: Some(WORKER_JUDGED),
+            ..Parses::within(max_info_bytes, WORKER_ROOM)
+        }
     }
 
     /// Dicts up to `max_info_bytes`, decoded within what `room` holds.
@@ -330,6 +350,7 @@ impl Parses {
             pool: Pool::new(room),
             limits,
             wait: WAIT,
+            judged: None,
         }
     }
 
@@ -339,8 +360,22 @@ impl Parses {
         self
     }
 
+    /// The same pool and limits, judging a torrent with another reading up
+    /// to a weight of `cap` ([`Parses::judged_cap`]).
+    pub fn judging_up_to(mut self, cap: usize) -> Parses {
+        self.judged = Some(cap);
+        self
+    }
+
     pub fn limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// The most a torrent with another reading may weigh to be judged here,
+    /// that reading included: [`WORKER_JUDGED`] on a worker, no cap (`None`)
+    /// on the main node.
+    pub fn judged_cap(&self) -> Option<usize> {
+        self.judged
     }
 
     pub fn pool(&self) -> &Arc<Pool> {

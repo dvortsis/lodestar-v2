@@ -17,8 +17,8 @@ use lodestar_pipeline::default_filter;
 use lodestar_pipeline::gate::GateStats;
 use lodestar_pipeline::source_adult::AdultSources;
 use lodestar_pipeline::stages::{
-    ByteReceiver, ByteSender, FETCHED_BYTES, OUTBOUND_BYTES, Queues, Reports, Results, Running,
-    Weigh, WorkerLeases, WorkerStages, byte_queue,
+    ByteBudget, ByteReceiver, Charge, Closed, FETCHED_BYTES, OUTBOUND_BYTES, Outbox, Queues,
+    Reports, Results, Running, Weigh, WorkerLeases, WorkerStages, byte_queue,
 };
 use lodestar_pipeline::wire::ResultsBatch;
 use lodestar_sources::{
@@ -38,6 +38,35 @@ fn info(name: &str, pad: usize) -> Vec<u8> {
             (b"piece length".to_vec(), OwnedValue::Int(1 << 18)),
             (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 80])),
             (b"x-pad".to_vec(), OwnedValue::Bytes(vec![b'p'; pad])),
+        ]
+        .into_iter()
+        .collect(),
+    ))
+}
+
+/// An info dict of `files` files, each named in about 100 bytes: its
+/// prepared result holds each as a `FileInfo`.
+fn listed(name: &str, files: usize) -> Vec<u8> {
+    let file = |i: usize| {
+        let path = vec![OwnedValue::from(format!("{i:0>100}").as_str())];
+        OwnedValue::Dict(
+            [
+                (b"length".to_vec(), OwnedValue::Int(1)),
+                (b"path".to_vec(), OwnedValue::List(path)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    to_vec(&OwnedValue::Dict(
+        [
+            (
+                b"files".to_vec(),
+                OwnedValue::List((0..files).map(file).collect()),
+            ),
+            (b"name".to_vec(), OwnedValue::from(name)),
+            (b"piece length".to_vec(), OwnedValue::Int(1 << 18)),
+            (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
         ]
         .into_iter()
         .collect(),
@@ -112,13 +141,14 @@ fn worker(
     filter: Arc<lodestar_filter::Handle>,
     pool: PoolConfig,
     queues: Queues,
-    out: ByteSender<Results>,
+    out: impl Outbox<Results>,
 ) -> Worker {
     let defaults = StoreConfig::default();
     let leases = Arc::new(WorkerLeases::default());
     let (tx, rx) = mpsc::channel(1024);
     let (stop, shutdown) = Shutdown::new();
     let running = WorkerStages {
+        oversize: Arc::default(),
         parses: lodestar_pipeline::parse::Parses::main(16 << 20),
         worker: WORKER,
         pool,
@@ -275,6 +305,121 @@ async fn a_worker_prepares_without_a_store() {
         .await
         .expect("the prepare stage ends")
         .unwrap();
+}
+
+/// An outbox with a byte budget and no queue, as a worker's sealing is:
+/// records what's charged at once at most, and each result sent.
+struct Budgeted {
+    budget: ByteBudget,
+    /// Charged now, and the most so far.
+    charged: Arc<Mutex<(usize, usize)>>,
+    sent: mpsc::UnboundedSender<InfoHash>,
+}
+
+impl Budgeted {
+    fn count(&self, bytes: usize) {
+        let mut c = self.charged.lock().unwrap();
+        c.0 += bytes;
+        c.1 = c.1.max(c.0);
+    }
+}
+
+impl Outbox<Results> for Budgeted {
+    async fn send(&self, item: Results) -> Result<(), Closed> {
+        self.sent.send(item.key).map_err(|_| Closed)
+    }
+
+    fn try_charge(&self, bytes: usize) -> Result<Option<Charge>, Closed> {
+        let charge = self.budget.try_charge(bytes);
+        if charge.is_some() {
+            self.count(bytes);
+        }
+        Ok(charge)
+    }
+
+    async fn charge(&self, bytes: usize) -> Result<Charge, Closed> {
+        let charge = self.budget.charge(bytes).await;
+        self.count(bytes);
+        Ok(charge)
+    }
+
+    async fn send_charged(&self, r: Results, charge: Charge, bytes: usize) -> Result<(), Closed> {
+        let sent = self.send(r).await;
+        self.charged.lock().unwrap().0 -= bytes;
+        drop(charge);
+        sent
+    }
+}
+
+/// Results wait for their turn within the budget: six in a row at its edge
+/// go one by one, small ones share it, and one larger than all of it goes
+/// alone. None waits for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn results_go_out_within_their_budget() {
+    const BUDGET: usize = 1 << 20;
+    // Each file weighs about 350 bytes: how much is charged at once, at
+    // least and at most.
+    for (files, least, most) in [
+        (vec![2_600; 6], BUDGET / 2, BUDGET),
+        (vec![500; 20], BUDGET / 2, BUDGET),
+        (vec![2, 8_000, 2, 2], 2 * BUDGET, 4 * BUDGET),
+        (vec![8_000; 2], 2 * BUDGET, 4 * BUDGET),
+    ] {
+        let fetcher = Arc::new(MapFetch::default());
+        let keys: Vec<InfoHash> = (files.iter().enumerate())
+            .map(|(i, files)| {
+                let raw = listed(&format!("Torrent {i}"), *files);
+                let k = key_of(&raw);
+                fetcher.infos.lock().unwrap().insert(k, Some(raw));
+                k
+            })
+            .collect();
+        let charged = Arc::new(Mutex::new((0, 0)));
+        let (sent, mut got) = mpsc::unbounded_channel();
+        let out = Budgeted {
+            budget: ByteBudget::new(BUDGET),
+            charged: charged.clone(),
+            sent,
+        };
+        let told = Arc::new(Told::default());
+        // All in one batch, however slowly they're fetched.
+        let queues = Queues {
+            fetched_bytes: Some(64 << 20),
+            batch_wait: Duration::from_millis(200),
+            ..Queues::worker()
+        };
+        let pool = PoolConfig::default();
+        let w = worker(
+            fetcher,
+            told.clone(),
+            Arc::new(default_filter()),
+            pool,
+            queues,
+            out,
+        );
+        for (n, k) in keys.iter().enumerate() {
+            w.found(*k, 1 + n as u64).await;
+        }
+        let mut all: Vec<InfoHash> = Vec::new();
+        while all.len() < keys.len() {
+            let k = tokio::time::timeout(Duration::from_secs(20), got.recv()).await;
+            all.push(k.expect("a result waits for ever").expect("open"));
+        }
+        all.sort_by_key(|k| k.0);
+        let mut want = keys.clone();
+        want.sort_by_key(|k| k.0);
+        assert_eq!(all, want);
+        assert!(told.0.lock().unwrap().is_empty());
+        until(
+            "nothing charged",
+            || charged.lock().unwrap().0 == 0,
+            || format!("{:?}", charged.lock().unwrap()),
+        )
+        .await;
+        let peak = charged.lock().unwrap().1;
+        let bounds = least..=most;
+        assert!(bounds.contains(&peak), "{peak} charged at once: {bounds:?}");
+    }
 }
 
 /// A stalled link pauses fetching: with nobody reading what's queued for

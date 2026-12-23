@@ -44,7 +44,7 @@ use crate::source_adult::AdultSources;
 use crate::worker::{PrepareStage, WorkerFunnel, collect};
 use crate::writer::WriterStats;
 
-pub use crate::worker::{Insert, Results, WorkerLeases};
+pub use crate::worker::{Insert, OversizeCounts, Results, WorkerLeases};
 
 /// Keys per claim batch on the wire (§19.2: "≤ 512 or every 250 ms").
 pub const CLAIM_BATCH: usize = MAX_CLAIM_BATCH;
@@ -345,6 +345,44 @@ impl Charge {
             permit: part,
             covered: self.covered,
         }
+    }
+}
+
+/// A byte budget for an [`Outbox`] that queues nothing itself: what's
+/// charged counts until its [`Charge`] is dropped. An item larger than the
+/// whole budget takes all of it, so it waits for the rest and goes alone.
+#[derive(Debug, Clone)]
+pub struct ByteBudget {
+    budget: Arc<Semaphore>,
+    cap: u32,
+}
+
+impl ByteBudget {
+    pub fn new(cap: usize) -> ByteBudget {
+        let cap = cap.clamp(1, 1 << 30) as u32;
+        ByteBudget {
+            budget: Arc::new(Semaphore::new(cap as usize)),
+            cap,
+        }
+    }
+
+    fn permits(&self, bytes: usize) -> u32 {
+        bytes.clamp(1, self.cap as usize) as u32
+    }
+
+    /// `bytes` of it now, or `None` while there isn't room.
+    pub fn try_charge(&self, bytes: usize) -> Option<Charge> {
+        let permit = self
+            .budget
+            .clone()
+            .try_acquire_many_owned(self.permits(bytes));
+        permit.ok().map(Charge::of)
+    }
+
+    /// Waits for `bytes` of it.
+    pub async fn charge(&self, bytes: usize) -> Charge {
+        let permit = self.budget.clone().acquire_many_owned(self.permits(bytes));
+        Charge::of(permit.await.expect("the budget is never closed"))
     }
 }
 
@@ -660,6 +698,7 @@ pub struct WorkerStages {
     pub adult: AdultSources,
     /// How fetched dicts are parsed: this node's limits and parse pool.
     pub parses: crate::parse::Parses,
+    pub oversize: Arc<crate::worker::OversizeCounts>,
     pub queues: Queues,
 }
 
@@ -716,6 +755,7 @@ impl WorkerStages {
                     reports: self.reports.clone(),
                     leases: self.leases.clone(),
                     gate: self.gate.clone(),
+                    oversize: self.oversize.clone(),
                 }),
                 shutdown,
             },
@@ -732,6 +772,7 @@ impl WorkerStages {
             gate: self.gate,
             adult: self.adult,
             parses: self.parses,
+            oversize: self.oversize,
             batch_max: q.batch_max.max(1),
             batch_wait: q.batch_wait,
         };

@@ -874,6 +874,13 @@ pub enum Judged {
     /// It breaks the `Results` codec's rules, so the coordinator would
     /// refuse it: report the lease lost as [`Loss::Invalid`].
     Invalid { key: InfoHash, token: Token },
+    /// Judging it again in each of its readings would take more than a
+    /// worker's room ([`WORKER_JUDGED`]), and nothing holds it as it's
+    /// kept: report the lease lost as [`Loss::Oversize`], which hands the
+    /// key to the main node.
+    ///
+    /// [`WORKER_JUDGED`]: lodestar_sources::parse::WORKER_JUDGED
+    TooHeavy { key: InfoHash, token: Token },
     /// No snapshot is installed yet, so nothing may be judged: report the
     /// lease lost as [`Loss::Blocked`] (fail closed). The worker's runtime
     /// starts fetching only once a snapshot is in (WK-10).
@@ -890,6 +897,7 @@ impl std::fmt::Debug for Judged {
                 .finish_non_exhaustive(),
             Judged::Send(o) => f.debug_tuple("Send").field(o).finish(),
             Judged::Invalid { key, .. } => f.debug_struct("Invalid").field("key", key).finish(),
+            Judged::TooHeavy { key, .. } => f.debug_struct("TooHeavy").field("key", key).finish(),
             Judged::NotReady { key, .. } => f.debug_struct("NotReady").field("key", key).finish(),
         }
     }
@@ -933,6 +941,8 @@ pub struct Judge {
     worker: WorkerId,
     filter: Arc<Handle>,
     installed: RwLock<Option<Installed>>,
+    /// [`lodestar_sources::parse::Parses::judged_cap`] on a worker.
+    judged_cap: usize,
     pub counts: JudgeCounts,
 }
 
@@ -955,6 +965,7 @@ impl Judge {
             worker,
             filter: Arc::new(crate::default_filter()),
             installed: RwLock::new(None),
+            judged_cap: lodestar_sources::parse::WORKER_JUDGED,
             counts: JudgeCounts::default(),
         }
     }
@@ -1025,9 +1036,18 @@ impl Judge {
             let at = r.metadata_at;
             // The worker's own time: the commit judges again with the
             // lease's discovery time, which the worker doesn't have.
-            r.verdict = crate::writer::rejudge(&engine, &mut r, at, now);
-            r.version = inst.engine;
+            let cap = self.judged_cap;
             self.counts.rejudged.fetch_add(1, Ordering::Relaxed);
+            match crate::writer::rejudge_within(&engine, &mut r, at, now, cap) {
+                Ok(v) => r.verdict = v,
+                Err(crate::source_adult::TooHeavy) => {
+                    return Judged::TooHeavy {
+                        key: r.key,
+                        token: r.token,
+                    };
+                }
+            }
+            r.version = inst.engine;
         }
         let decision = r.verdict.decision.as_ref();
         if let Some(d) = decision.filter(|d| d.action == Action::Drop && by_hash(d.rule)) {
@@ -1145,6 +1165,10 @@ impl<O: Outbox<SealedRecord>> Outbox<Results> for Judging<O> {
             }
             Judged::Invalid { key, token } => {
                 lost(&key, token, Loss::Invalid);
+                None
+            }
+            Judged::TooHeavy { key, token } => {
+                lost(&key, token, Loss::Oversize);
                 None
             }
         };
@@ -1639,9 +1663,13 @@ mod tests {
             .into_iter()
             .collect(),
         ));
-        let info = Info::parse(&raw).unwrap();
+        prepared_from(engine, &raw)
+    }
+
+    fn prepared_from(engine: &Engine, raw: &[u8]) -> Results {
+        let info = Info::parse(raw).unwrap();
         let mut torrent = Preparer::from_dict(None, 3, false)
-            .prepare(&info, Some(&raw))
+            .prepare(&info, Some(raw))
             .unwrap();
         let files = crate::enrich::file_infos(
             &info.files,
@@ -1690,6 +1718,48 @@ mod tests {
         let r = prepared(&j.filter().current(), "plain", 1 << 20);
         assert!(matches!(j.judge_at(r, NOW), Judged::NotReady { .. }));
         assert_eq!(j.counts.refused.load(Ordering::Relaxed), 1);
+    }
+
+    /// A result judged again under a newer snapshot keeps to a worker's
+    /// room as its first judgment does: past the cap it's held as it's
+    /// kept, or left to the main node, never sent without its other
+    /// reading.
+    #[test]
+    fn a_second_judgment_keeps_to_the_cap() {
+        let (raw, _, word) = crate::readings::legacy_torrent();
+        let after = |query: &str, cap| {
+            let mut j = judge_with(&snapshot(Vec::new()));
+            j.judged_cap = cap;
+            let r = prepared_from(&j.filter().current(), &raw);
+            assert_eq!(r.verdict.decision, None);
+            let key = r.key;
+            // Under the snapshot it was judged with, there's nothing to
+            // judge again.
+            let same = prepared_from(&j.filter().current(), &raw);
+            assert!(matches!(j.judge_at(same, NOW), Judged::Send(_)));
+            let newer = snapshot(vec![rule(1, query, Action::Quarantine)]);
+            assert!(j.install(&newer, 6).is_empty());
+            (
+                key,
+                j.judge_at(r, NOW),
+                j.counts.held.load(Ordering::Relaxed),
+            )
+        };
+        for query in [&*word, "caf\u{e9}"] {
+            let (_, judged, held) = after(query, usize::MAX);
+            assert!(matches!(judged, Judged::Send(_)) && held == 1, "{judged:?}");
+        }
+        let (_, judged, held) = after("caf\u{e9}", 1);
+        assert!(matches!(judged, Judged::Send(_)) && held == 1, "{judged:?}");
+        for query in [&*word, "elsewhere"] {
+            let (key, judged, held) = after(query, 1);
+            match judged {
+                Judged::TooHeavy { key: k, token } => {
+                    assert_eq!((k, token, held), (key, Token(42), 0));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

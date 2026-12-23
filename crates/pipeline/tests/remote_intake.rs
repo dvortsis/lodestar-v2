@@ -2934,6 +2934,59 @@ fn a_key_handed_back_carries_nothing_from_the_report() {
     assert!(to_pool.try_recv().is_err());
 }
 
+/// A torrent a worker leaves to the main node, because judging it takes too
+/// much, isn't stored by that. The main node fetches it and judges it in
+/// each of its readings: what only the other one holds is held then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_left_to_the_main_node_is_judged_in_full() {
+    use lodestar_cluster::{HandBack, LocalIntake};
+    use lodestar_peer_wire::testing::{Accept, Behavior, FakePeer, Seed};
+    let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+    let name = "Caf\u{e9}";
+    let read = gbk.decode(name.as_bytes()).into_owned();
+    let word = read.trim_start_matches("Caf").to_owned();
+    let path = gbk.encode_exact("第一集.mp4").unwrap();
+    let mut raw = b"d5:filesld6:lengthi1048576e4:pathl".to_vec();
+    raw.extend(format!("{}:", path.len()).bytes());
+    raw.extend(path);
+    raw.extend(format!("eee4:name{}", bytes(name)).bytes());
+    raw.extend(format!("12:piece lengthi1048576e6:pieces20:{}e", "\0".repeat(20)).bytes());
+    let info = Info::parse(&raw).unwrap();
+    assert_eq!(info.legacy_encoding, gbk);
+    let key = info.primary_hash();
+    let mut rules = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let hold = lodestar_filter::Action::Quarantine.code();
+    rules.add_rule(&word, hold, None, None).unwrap();
+    let filter = Arc::new(lodestar_pipeline::default_filter());
+    let peer = FakePeer::spawn(vec![Seed::v1(raw)], Accept::Both, Behavior::Honest, vec![]).await;
+    let config = PipelineConfig {
+        filter: filter.clone(),
+        fetch: lodestar_peer_wire::FetchOptions {
+            allow_private: true,
+            ..Default::default()
+        },
+        ..config()
+    };
+    let rig = Rig::start(&[], 0, config, vec![Arc::new(PeerAt::new(peer.addr()))]).await;
+    // After the start, which loads the rules in its own store.
+    let read = lodestar_pipeline::StoreFilter::read(&rules).unwrap();
+    assert!(lodestar_pipeline::load_filter(&filter, &read).is_empty());
+    let token = rig.lease(W, key, 4);
+    let handed = rig.authority().hand_to_local(W, &key, token, now());
+    let HandBack::Handed(local, lease) = handed else {
+        panic!("handed")
+    };
+    assert_eq!(rig.stored(&key), None, "a report of it stores nothing");
+    let remote = rig.remote();
+    assert_eq!(remote.take_handed(key, local, lease), LocalIntake::Fetching);
+    until("the main node holds it", || {
+        remote.refuses_local(&key) && !rig.authority().in_flight(&key)
+    })
+    .await;
+    assert_eq!(rig.stored(&key), None);
+    rig.pipeline.shutdown().await.unwrap();
+}
+
 /// Parked keys handed to the built-in worker keep their privacy (§18.7,
 /// BEP 27: a key every source of which is private never reaches public
 /// peer finding), and one it refuses (held, or on the filter's hash

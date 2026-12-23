@@ -3900,6 +3900,40 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
 pub(crate) fn rejudge(engine: &Engine, r: &mut Results, discovered_at: i64, now: i64) -> Verdict {
     // An always-adult source found it: adult whatever the rules say.
     let (verdict, fix, trail) = judge_results(engine, r, r.source_adult, discovered_at, now);
+    keep_judgment(r, fix, trail);
+    verdict
+}
+
+/// [`rejudge`] on a worker, which judges a torrent with another reading
+/// only up to `cap` ([`crate::source_adult::judge_within`]).
+pub(crate) fn rejudge_within(
+    engine: &Engine,
+    r: &mut Results,
+    discovered_at: i64,
+    now: i64,
+    cap: usize,
+) -> Result<Verdict, crate::source_adult::TooHeavy> {
+    let mut trail = lodestar_filter::Trail::default();
+    let weighs = crate::stages::prepared_weight(&r.torrent, &r.files, &r.class, &r.verdict);
+    let other = Other::of(&r.torrent.name, &r.files, r.torrent.legacy_encoding());
+    let (verdict, fix) = with_item(r, discovered_at, now, |item, facts| {
+        crate::source_adult::judge_within(
+            engine,
+            item,
+            facts,
+            r.source_adult,
+            now,
+            Some(&mut trail),
+            &other,
+            (weighs, Some(cap)),
+        )
+    })?;
+    keep_judgment(r, fix, trail);
+    Ok(verdict)
+}
+
+/// Keeps what a second judgment of `r` found beside its verdict.
+fn keep_judgment(r: &mut Results, fix: Option<bool>, trail: lodestar_filter::Trail) {
     r.trail = trail;
     if fix != r.fix {
         r.torrent.enrichment = Some(crate::enrich::enrich_with_rule(
@@ -3909,7 +3943,6 @@ pub(crate) fn rejudge(engine: &Engine, r: &mut Results, discovered_at: i64, now:
         ));
         r.fix = fix;
     }
-    verdict
 }
 
 /// `r` through the filter as it's classified, in each of its readings, as

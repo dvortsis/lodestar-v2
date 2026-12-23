@@ -1269,6 +1269,7 @@ impl Pipeline {
         });
         let stages = WorkerStages {
             parses: parses.clone(),
+            oversize: Arc::default(),
             worker: WorkerId::LOCAL,
             pool: pool_config,
             fetcher,
