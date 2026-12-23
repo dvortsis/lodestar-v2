@@ -60,17 +60,17 @@ Measured with `size:ci`, `main` at `0a0dd284`.
 
 | Budget | `main` | This change | |
 |---|---|---|---|
-| Search results (lazy) | 45,819 B | 47,860 B | +2,041 B |
-| Discover route | 35,366 B | 36,548 B | +1,182 B |
-| Alert route | 36,050 B | 37,000 B | +950 B |
-| Search results key commands | 3,215 B | 3,545 B | +330 B |
-| Detail sections | 51,117 B | 51,355 B | +238 B |
+| Search results (lazy) | 45,819 B | 48,055 B | +2,236 B |
+| Discover route | 35,366 B | 36,606 B | +1,240 B |
+| Alert route | 36,050 B | 37,064 B | +1,014 B |
+| Search results key commands | 3,215 B | 3,558 B | +343 B |
+| Detail sections | 51,117 B | 51,369 B | +252 B |
 | Search table mode | 6,726 B | 6,801 B | +75 B |
 | Detail drawer | 28,476 B | 28,546 B | +70 B |
-| Logs route (within its limit) | 31,898 B | 32,146 B | +248 B |
+| Logs route (within its limit) | 31,898 B | 32,158 B | +260 B |
 | **Search's total first load** | **81,867 B** | **81,871 B** | **+4 B** |
 
-- **What it buys:** about 950 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
+- **What it buys:** about 1,010 B is shared by Search, Discover and an alert: page scroll with the reader's place kept, a focused row never hidden, the row fixes, and rows that grow with the text. Search also carries the pinned bars and rail, and the versions control's short form.
 - **The first load's 4 B** come from the route table and chunk names.
 - One trimming round took about 0.3 kB off Search and 0.6 kB off Discover. Measuring the pinned bars moved to the key commands' chunk, which loads after the rows.
 
