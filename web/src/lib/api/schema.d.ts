@@ -8990,6 +8990,12 @@ export interface components {
              *     the rollback begins.
              */
             restores_store?: boolean | null;
+            /**
+             * @description The version a rollback reinstalls was signed with a key that has
+             *     been rotated out since: the dialog warns, and Roll back stays
+             *     offered. Windows only; absent when false.
+             */
+            revoked_key?: boolean;
             /** @description `image` or a version. */
             to_version: string | null;
         };
@@ -12004,7 +12010,9 @@ export interface components {
              *     only) and `rollback_unavailable` (an
              *     update is offered, but a failed one couldn't be rolled back: the
              *     signed list has no installer for the running version and the update
-             *     helper isn't known to keep one; display only), …
+             *     helper isn't known to keep one; display only) and
+             *     `revoked_key_windows` (Windows' `revoked_key`, with its own steps:
+             *     `running.revoked_key` is true; display only), …
              */
             notices: string[];
             pending: null | components["schemas"]["PendingInstall"];

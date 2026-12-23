@@ -409,8 +409,8 @@ fn calibrate(name: &str, files: &[FileInfo], common: &[u64]) -> usize {
 /// it was 10.7 µs from four jobs on 2026-10-22). The budget holds on
 /// hardware like users run, not only on the fastest runners (owner,
 /// 2026-10-23: "Go with whatever makes for the best user experience"); a
-/// runner as fast as the Xeon 6973P-C (7.2 µs) reads its times about 1.5×
-/// higher.
+/// runner that calibrates at 7.2 µs and isn't in [`ENGINE_SPEED`] reads its
+/// times about 1.5× higher.
 ///
 /// To derive it for a runner type, run the budget test on a runner of
 /// that type (the log's CPU line names it) and take the `calibration:`
@@ -610,6 +610,63 @@ const ENGINE_SPEED: &[EngineSpeed] = &[
         runs: &[41937536173, 41931557263, 41914687461, 41908571127],
         dates: "2026-11-04..11-05",
         code: "38fd9309..7e02eacd",
+    },
+    // The two below come from later jobs than the rest, on rustc 1.100.1,
+    // where the 7763's 43 jobs of 2026-12-17..12-22 give 4.140 and calibrate
+    // at 11.07 µs (medians). Each job's ratio is divided by that 4.140, and
+    // the median times 10.59 ÷ 11.07, because `scaling` divides by the older
+    // CALIB_TYPICAL_NS; without it they'd read 4% too low.
+    // 1.091 × 10.59 ÷ 11.07; 1.066-1.228 over its jobs before that factor.
+    EngineSpeed {
+        model: "6973P",
+        skew: 1.044,
+        runs: &[
+            51174987234,
+            51066261518,
+            51022901572,
+            50972464239,
+            50438069056,
+            50430828276,
+            50373900826,
+            50060478031,
+        ],
+        dates: "2026-12-17..12-22",
+        code: "772e09f1..a8442e78",
+    },
+    // 1.076 × 10.59 ÷ 11.07; 1.047-1.104 over its jobs before that factor.
+    EngineSpeed {
+        model: "6975P",
+        skew: 1.030,
+        runs: &[
+            51098210167,
+            50962933275,
+            50908190588,
+            50740086532,
+            50731639624,
+            50690524222,
+            50674622445,
+            50672430440,
+            50651719405,
+            50598503916,
+            50538519268,
+            50521850888,
+            50509872977,
+            50479021441,
+            50464421360,
+            50459675615,
+            50457060755,
+            50448560972,
+            50437466732,
+            50427578632,
+            50341860806,
+            50323938848,
+            50254975541,
+            50221915474,
+            50194763511,
+            50193358940,
+        ],
+        dates: "2026-12-18..12-22",
+        code: "72af8142..098ec264",
     },
 ];
 
@@ -1022,15 +1079,16 @@ fn a_slowed_block_passes_on_re_measure() {
     );
 }
 
-/// #1167's job (a Xeon 6973P-C, unlisted, so scaled by the calibration):
-/// the attempt calibrated at 7.07 µs either side, a block of cases ran
-/// about 1.5× slow inside it, and the host stayed about 1.5× slow through
-/// every re-measure, its calibrations reading 10.6-12.5 µs.
-const DRIFTED_6973P: (&str, f64, f64) = ("Intel(R) Xeon(R) 6973P-C", 7.07, 31.1);
+/// #1167's job, on a Xeon 6973P-C when that model wasn't listed, so scaled
+/// by the calibration; the name here keeps it unlisted. The attempt
+/// calibrated at 7.07 µs either side, a block of cases ran about 1.5× slow
+/// inside it, and the host stayed about 1.5× slow through every re-measure,
+/// its calibrations reading 10.6-12.5 µs.
+const DRIFTED: (&str, f64, f64) = ("A model with no entry", 7.07, 31.1);
 
 #[test]
 fn a_host_slowed_through_the_re_measure_reads_as_it_would_quiet() {
-    let (cpu, calib, mixed) = DRIFTED_6973P;
+    let (cpu, calib, mixed) = DRIFTED;
     let speed = |s: f64| scaling(cpu, s, mixed).speed;
     // (first passes, re-measured passes, calibration before and after it)
     let cases = [
@@ -1081,7 +1139,7 @@ fn a_host_slowed_through_the_re_measure_reads_as_it_would_quiet() {
 fn a_steady_slowdown_fails_on_re_measure_however_slow_the_host() {
     for (cpu, calib, mixed) in [
         SLOWED_9V74,
-        DRIFTED_6973P,
+        DRIFTED,
         ("AMD EPYC 7763 64-Core Processor", 10.4, 43.3),
     ] {
         let speed = |s: f64| scaling(cpu, s, mixed).speed;
@@ -1169,7 +1227,7 @@ fn a_slowdown_past_the_speed_cap_fails_rather_than_clamps() {
 
 #[test]
 fn a_void_re_measure_under_budget_at_the_strict_scale_passes() {
-    let (cpu, calib, mixed) = DRIFTED_6973P;
+    let (cpu, calib, mixed) = DRIFTED;
     let speed = |s: f64| scaling(cpu, s, mixed).speed;
     // The calibrations 49% apart, the case 30 µs here: 44.3 µs at the
     // attempt's scale, the strictest, so no slowdown is needed to pass it.
@@ -1596,6 +1654,21 @@ fn a_listed_model_scales_by_its_calibration_and_skew() {
     assert!((s.speed - 1.021381).abs() < 1e-6, "{}", s.speed);
     assert!((48.0 / s.speed - 47.00).abs() < 0.01);
     // Its skew (43.4 ÷ 9.86 ÷ 4.02 = 1.095) is within MODEL_DRIFT.
+    assert!(s.notes.iter().all(|n| !n.starts_with("::warning::")));
+}
+
+/// #1658's job, on a 6973P-C with calibration 7.15 µs and mixed 32.8 µs.
+/// 7.15 ÷ 10.59 × 1.044 = 0.704873.
+#[test]
+fn the_xeon_6973p_and_6975p_are_told_apart() {
+    let s = scaling("Intel(R) Xeon(R) 6973P-C", 7.15, 32.8);
+    assert!((s.speed - 0.704873).abs() < 1e-6, "{}", s.speed);
+    assert!(s.how.contains("6973P's skew"), "{}", s.how);
+    assert!(s.notes.iter().all(|n| !n.starts_with("::warning::")));
+    // 7.47 ÷ 10.59 × 1.030 = 0.726544.
+    let s = scaling("Intel(R) Xeon(R) 6975P-C", 7.47, 33.5);
+    assert!((s.speed - 0.726544).abs() < 1e-6, "{}", s.speed);
+    assert!(s.how.contains("6975P's skew"), "{}", s.how);
     assert!(s.notes.iter().all(|n| !n.starts_with("::warning::")));
 }
 

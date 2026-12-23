@@ -450,7 +450,7 @@ lodestar_log::catalogue! {
         component: Filters,
         level: Warn,
         message: "A list is already subscribed outside the floor; floor = true in the config is ignored (mark it in the app)",
-        fields: { url: Url },
+        fields: { list: Label, url: Url },
     }
     /// A list's refresh failed; its status in the app says why.
     FILTERS_SUBSCRIPTION_REFRESH_FAILED {
