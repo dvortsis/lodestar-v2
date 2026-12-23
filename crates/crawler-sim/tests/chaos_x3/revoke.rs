@@ -64,7 +64,8 @@ const PER_ROUND: usize = ITS + 2;
 #[derive(Debug, Default)]
 pub struct Report {
     pub moments: BTreeSet<Moment>,
-    /// Leases that came back.
+    /// Leases the revoked workers had been given, and those that came back.
+    pub given: usize,
     pub returned: usize,
 }
 
@@ -218,6 +219,7 @@ impl Run {
         ensure(raced || before == leases.len(), || {
             format!("it held {before} of {} leases", leases.len())
         })?;
+        self.report.given += leases.len();
         self.report.returned += returned;
         ensure(authority.held_by(id) == 0, || {
             "it still holds a lease".to_owned()
@@ -285,8 +287,18 @@ impl Run {
         for mut w in std::mem::take(&mut self.revoked) {
             self.refused(&mut w).await?;
         }
-        // The loss in `Unanswered`'s batch may be in before the revoke.
-        finish(&self.base, &self.honest, &self.keys, self.found, 1).await
+        // The loss in `Unanswered`'s batch may be in before the revoke. Its
+        // lease then didn't come back: with every lease back, nothing may
+        // be lost.
+        let may_lose = (self.report.given - self.report.returned).min(1);
+        finish(
+            &self.base,
+            &self.honest,
+            &self.keys,
+            self.found,
+            may_lose as i64,
+        )
+        .await
     }
 }
 

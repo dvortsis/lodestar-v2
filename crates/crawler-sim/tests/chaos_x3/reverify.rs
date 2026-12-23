@@ -639,8 +639,7 @@ pub async fn run(seed: u64) -> Result<Report, String> {
     }
     // An honest worker's torrent a liar disputes, and the other way round.
     let contested = [(0, HONEST), (HONEST * EACH, 0)];
-    // A sampler key under which both are picked, and each worker has a pick
-    // and few enough that every one is checked.
+    // A sampler key under which both are picked and every worker has a pick.
     let sampler = loop {
         let mut key = [0; 16];
         key[..8].copy_from_slice(&rng.next_u64().to_le_bytes());
