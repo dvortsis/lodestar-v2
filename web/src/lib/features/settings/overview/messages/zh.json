@@ -27,6 +27,8 @@
 	"settings_overview_workers_start_failing": "工作节点暂时无法启动：{reason}。{when}重试。",
 	"settings_overview_workers_offline": "离线的工作节点：{count} 个。",
 	"settings_overview_workers_skewed": "时钟偏差超过一分钟的工作节点：{count} 个。",
+	"settings_overview_list_held": "黑名单 {name} 的新版本已搁置。在等待你决定期间，不会使用新版本。",
+	"settings_overview_lists_held": "有新版本被搁置的黑名单：{count} 个。在等待你决定期间，不会使用新版本。",
 	"settings_overview_workers_soon": "稍后",
 	"settings_overview_workers_reason_port_in_use": "另一个程序正在使用集群端口。请关闭该程序，或在 config.toml 的 [cluster] 中设置其他端口",
 	"settings_overview_workers_reason_address": "集群地址不属于这台电脑。请在 config.toml 的 [cluster] 中设置其他地址",

@@ -52,6 +52,8 @@ node measure.mjs    # spacing, radii, control heights, type, icons, motion
 | `flow-moderate-user-tasks.mjs`, `flow-moderate-user-followups.mjs` | The journeys behind part 4 |
 | `tile.py` | Joins screenshots side by side for reading |
 
+Since 2026-12-23 `signIn()` in `lib.mjs` gives a starting state for the browser: the session cookie and the page's own value, which a session needs since X-sec-SD-01-b. A script's own API requests send the value with `pageHeader()`.
+
 Two torrent hashes in `measure.mjs` and `flow-touch-targets.mjs` come from the fixture as built on 2026-11-12. If the fixture format changes, take new ones from `fixture.json`.
 
 `flow-first-run.mjs` needs a second server started without `LODESTAR_FIXTURE_PASSWORD`, and its address is fixed at `http://127.0.0.1:8292` in the script.

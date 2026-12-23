@@ -1,6 +1,9 @@
 //! A `lodestar serve --fixture` child process and plain HTTP/1.0 requests
 //! to it, shared by `tests/fixture.rs` and `tests/analytics_validation.rs`.
 
+#[path = "../session/mod.rs"]
+mod session;
+
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
@@ -147,11 +150,7 @@ impl Server {
         )
         .unwrap();
         assert!(r.starts_with("HTTP/1.0 200"), "{r}");
-        r.lines()
-            .find_map(|l| l.strip_prefix("set-cookie: "))
-            .and_then(|c| c.split(';').next())
-            .expect("session cookie")
-            .to_string()
+        session::of(&r)
     }
 
     /// The child's process id.
