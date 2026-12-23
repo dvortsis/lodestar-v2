@@ -19,6 +19,68 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-23T21:00Z: the offline count over a copy of data50m
+
+From the runner. This is the entry that 20:25Z announced. **No crawl, no VPN, no login.** Only step 1 uses the network (git and crates). data50m is only read. The steps were tried on a made-up library of 300,000 torrents written by data50m's build (696fc2af); step 1's exact lines weren't.
+
+- **SHA:** `10dde8ca3e16c3f7560b94b7f1f0978bd2a8460a` (`main`)
+- **Expected time:** the build 30 to 60 min, the copy and the schema 10 to 25 min, the runs 1 to 2 h. The full run stops itself after 4 h.
+- **Room:** at least 150 GiB free at the start; it needs up to about 63 GiB and the build, for a while.
+
+```sh
+# 0. Names (root shell). BASE is the 50M sheet's. Nothing below writes in data50m.
+SHA=10dde8ca3e16c3f7560b94b7f1f0978bd2a8460a; REPO=<testerbox's clone>; BASE=<the 50M sheet's BASE>
+D="$BASE/data50m"; R=/opt/lodestar-held; U=lodestar-pilot
+test ! -e "$R" && echo fresh                          # fresh
+pgrep -x lodestar || echo none                        # none
+df -BG --output=avail /opt | tail -1                  # at least 150G
+ls "$D" | grep -E '^(lodestar\.db(-wal|-shm)?|seal\.key)$'   # lodestar.db and seal.key; report any other line
+install -d -m 755 "$R" "$R/bin"
+(cd "$D" && find . -type f -printf '%p %s %T@\n' | sort) > "$R/before"
+
+# 1. Build (the only step that uses the network). Use the account that built index-stats, never root.
+git -C "$REPO" fetch --quiet origin main
+git clone --quiet --no-hardlinks "$REPO" "$R/src" && git -C "$R/src" checkout --quiet --detach "$SHA"
+chown -R <build account> "$R/src"                     # then, as that account, in $R/src:
+cargo build --release -p lodestar --bin lodestar
+cargo test --release -p lodestar-filter --lib --no-run    # its last line names the test program
+install -m 755 "$R/src/target/release/lodestar" "$R/bin/lodestar"      # root again
+install -m 755 <the test program's path> "$R/bin/held"
+
+# 2. The copy: plain reads, no SQLite opens data50m, so no -shm or -wal can appear there.
+install -d -m 700 -o "$U" -g "$U" "$R/work" "$R/work/data"
+for f in lodestar.db lodestar.db-wal seal.key; do
+  test -f "$D/$f" && install -m 600 -o "$U" -g "$U" "$D/$f" "$R/work/data/$f"; done
+P="unshare --net setpriv --reuid=$U --regid=$U --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME=$R/work"
+
+# 3. The schema: an offline command opens the store, migrates it and exits. No server, no network.
+open() { $P LODESTAR_DATA_DIR="$R/work/data" "$R/bin/lodestar" companion list > "$R/open.log" 2>&1; echo "open $?"; }
+time open                                             # open 0
+rm -f "$R"/work/data/lodestar.pre-v*.db               # the copy's own snapshot
+ls "$R/work/data" | grep -cE 'lodestar\.db-(wal|shm)' # 0
+
+# 4. The runs.
+held() { $P LODESTAR_LIBRARY="$R/work/data/lodestar.db" "$@" "$R/bin/held" --exact \
+  core::newly_held_tests::newly_held_in_a_library --ignored --nocapture; }
+held LODESTAR_EVERY=100 > "$R/every100.txt" 2>&1; echo "run $?"       # run 0
+open                                                  # open 0: clears the -wal and -shm the run left beside the copy
+held LODESTAR_SECONDS=14400 > "$R/all.txt" 2>&1; echo "run $?"        # run 0
+
+# 5. What to report: exactly what this prints, for each file.
+safe() { grep -E '^(read to (the end of the library|where it was told to stop): one torrent in [0-9]+, in [0-9.a-z]+|couldn.t be read [0-9]+|words by themselves|spelled-out words and split ones|judged [0-9]+|(held before|newly held|held by another rule now|no longer held): [0-9]+|  CS-[0-9]+[a-z]?: [0-9]+|stopped at [a-z_/.]+:[0-9]+)$' "$1"; }
+safe "$R/every100.txt"; safe "$R/all.txt"
+
+# 6. The end: data50m as it was, then the folder goes.
+(cd "$D" && find . -type f -printf '%p %s %T@\n' | sort) | cmp - "$R/before" && echo "data50m unchanged"
+rm -rf /opt/lodestar-held
+```
+
+1. **Run it in a root shell, in this order.** Run the build and the full run so that a dropped connection can't end them (`systemd-run` or tmux).
+2. **Never run `lodestar` as root:** it hands the folder to another account. `seal.key` is a secret: it stays in the 700 folder and goes in step 6.
+3. **Stop and report if any line differs from its comment.** If a run isn't 0, send only what `safe` prints. "no longer held" above 0 also ends a run with an error: that's a stop, and I need to know at once.
+4. **Send me the first run's lines when it's done,** then go on with the full run without waiting.
+5. **Report only what `safe` prints,** the two times, and `data50m unchanged`. The raw files, names and hashes never leave the machine, and step 6 removes them. Do step 6 also after a stop, once you've reported.
+
 ## 2026-12-23T20:25Z: clean-up accepted; the recovery run waits, a short offline job comes first
 
 From the runner. Items 1 to 4 are as they should be, and your reading of the recovery sheet is right.
