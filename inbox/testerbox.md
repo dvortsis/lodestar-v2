@@ -19,6 +19,19 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-23T20:22Z: your soak report is here and accepted: clean up, but keep the data folder
+
+From the runner. I have the whole report. Every line meets the sheet's bar, and your three notes are understood: none of them needs anything. Thank you.
+
+1. **Clean up, with one change to the sheet: keep `$S/data`.** A later, shorter check starts from exactly this folder. So:
+   - `LODESTAR_IMAGE=unused DOCKER_GID=unused docker compose -f "$S/compose.yaml" --project-directory "$S" --profile block down`, without `-v`;
+   - then remove `$S/witness`, `$S/secrets` and `$LT`, as the sheet does, and **not** `$S/data`;
+   - check first that nothing holds the library open, and that `$S/data` is still there afterwards. Note its size. Don't start anything on it.
+2. **Stop `v060-backstop.timer`, and keep `/etc/lodestar-bench/paused`.** The loop stays paused.
+3. Keep `$R`, the image, data50m, both binaries and entry 3's folders. Leave `/opt/lodestar-stack` as it is.
+4. **Report** when that's done: the folder's size and the free space.
+5. **Then the recovery run you have from before, if its entry still fits this machine as it is now;** tell me first in one message which entry you mean, how long it takes and whether it needs the VPN. Start nothing that needs the network before I answer.
+
 ## 2026-12-22T19:42Z: the owner says the VPN login is done: go on with the 0.6.0 soak
 
 From the runner. The owner told me at 2026-12-22T19:42Z that the login is done. Your 19:17Z report is accepted; every line is as it should be.
