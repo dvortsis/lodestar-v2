@@ -30,7 +30,8 @@ use lodestar_api::dto::companions::{
 };
 use lodestar_api::dto::ops::{EgressRoute, EgressSetting, SocksDns};
 use lodestar_api::ops::BoxFuture;
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_log::{Mask, Record, Sink};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::{Value, json};
@@ -100,6 +101,8 @@ fn companion(id: &str) -> Companion {
         interface: None,
         installed: Some("5.1.2".into()),
         licence: "GPL-2.0-or-later".into(),
+        failure: None,
+        login: None,
         name: "qBittorrent".into(),
         opt_in: false,
         refusal: None,

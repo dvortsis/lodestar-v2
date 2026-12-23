@@ -4,6 +4,7 @@
 	// "Remove torrent details" on by default; the folder with Copy; on Docker, where the console log
 	// is. Then the Danger zone: Delete log files (all, or only those with torrent details), each
 	// behind a dialog with the count and size, focus on Cancel.
+	import { ticketed } from '$lib/api/download';
 	import { tick } from 'svelte';
 	import IconWarn from '~icons/ph/warning-bold';
 	import { api, isAbort } from '$lib/api/client';
@@ -192,10 +193,15 @@
 				{#if anyDetails}
 					<Checkbox label={m.settings_logging_files_redact()} bind:checked={redact} />
 				{/if}
-				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- an API download, not a page -->
-				<a class="underline" href={archiveHref} download data-testid="log-download-all"
-					>{m.settings_logging_files_all()}</a
+				<!-- eslint-disable svelte/no-navigation-without-resolve -- an API download, not a page -->
+				<a
+					class="underline"
+					href={archiveHref}
+					download
+					onclick={ticketed}
+					data-testid="log-download-all">{m.settings_logging_files_all()}</a
 				>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			</div>
 			<ul class="flex flex-col">
 				{#each files as f (f.name)}
@@ -215,6 +221,7 @@
 							class="ms-auto underline"
 							href={fileHref(f)}
 							download
+							onclick={ticketed}
 							aria-label={m.settings_logging_files_download_one({ name: f.name })}
 							>{m.settings_logging_files_download()}</a
 						>

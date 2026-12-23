@@ -70,11 +70,16 @@ it('pauses polling while a selection is held or the list is scrolled deep', () =
 	grid.id = 'results';
 	grid.innerHTML = '<div role="grid"></div>';
 	document.body.append(grid);
+	// The page scrolls the list: deep is two windows of rows above the window's top.
 	const g = grid.querySelector<HTMLElement>('[role="grid"]')!;
-	Object.defineProperty(g, 'clientHeight', { value: 500 });
-	g.scrollTop = 900;
+	const at = (top: number) => (g.getBoundingClientRect = () => new DOMRect(0, top, 500, 9000));
+	at(300); // the page's top
 	expect(paused()).toBe(false);
-	g.scrollTop = 1200;
+	at(-2 * innerHeight);
+	expect(paused()).toBe(false);
+	at(-2 * innerHeight - 1);
 	expect(paused()).toBe(true);
+	at(300); // back up
+	expect(paused()).toBe(false);
 	grid.remove();
 });
