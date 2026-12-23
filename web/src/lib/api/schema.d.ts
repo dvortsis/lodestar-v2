@@ -3746,7 +3746,9 @@ export interface components {
             can_install: boolean;
             /**
              * @description Why not: `not_supervised`, `dev_build`, `noexec`, `not_writable`,
-             *     `package_managed`, `image_mode`, `trust_damaged`,
+             *     `package_managed`, `image_mode`, `trust_damaged`, `trust_not_saved`
+             *     (the last check's trust state couldn't be saved; the next check tries
+             *     again),
              *     `skipped_unreadable`, `noexec_unknown`, `channel_unavailable` or
              *     `not_built_yet` (Windows: this install path isn't built yet, e.g.
              *     the portable build, or no installer wired in); on Windows also

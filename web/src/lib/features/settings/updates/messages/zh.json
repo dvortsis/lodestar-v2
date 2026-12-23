@@ -87,6 +87,7 @@
 	"settings_updates_cannot_package_managed": "Lodestar 由包管理器安装。请使用包管理器更新。",
 	"settings_updates_cannot_image_mode": "已开启“容器镜像更新”，因此由镜像完成更新。",
 	"settings_updates_cannot_trust_damaged": "更新信任数据已损坏。请查看上方的通知。",
+	"settings_updates_cannot_trust_not_saved": "Lodestar 无法保存更新信任数据，因此不会安装任何内容。请确保存放 Lodestar 数据的磁盘有可用空间且 Lodestar 可以写入，然后再次检查。",
 	"settings_updates_cannot_channel_unavailable": "更新渠道目前不可用。",
 	"settings_updates_cannot_not_built_yet": "此版本尚未内置自我更新功能。",
 	"settings_updates_cannot_install_kind_unknown": "Lodestar 无法判断自己是如何安装的，因此无法自我更新。请用当初安装的方式更新。",
