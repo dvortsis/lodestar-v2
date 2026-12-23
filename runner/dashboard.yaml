@@ -689,6 +689,17 @@ placement:
   - X-release-dead-code
   - X-index-bytes-1m
   - X-regex-tie-order
+  - X-worker-cutoff-pause
+  - X-workers-checks-label
+  - X-rollback-guide
+  - X-requeue-size-v10
+  - X-release-publish-needs
+  - X-range-docset-overflow
+  - X-bench-vocab-baseline
+  - X-filter-budget-rederive
+  - X-win-slow-tests
+  - X-sandbox-level-log
+  - X-restore-search-time
   - X-flake-snapshot-clock
   - X-flake-pacer-clock
   - X-flake-cli-busy-binary
@@ -1075,6 +1086,17 @@ placement:
   - M8-PURGE
   - M8-DR
   - M8-DR-a
+  - X-va-legal-summary
+  - X-va-dialogs
+  - X-va-insights-phone
+  - X-va-theme-gates
+  - X-va-page-frame
+  - X-va-table-end
+  - X-discover-restart-note
+  - X-search-retry-focus
+  - X-files-tab-matched
+  - X-upload-answer
+  - X-restart-page-load
   - X-dra-*
   - X-discover-tabs-font-test
   - X-discover-adult-arrival-scroll
@@ -1147,7 +1169,10 @@ placement:
   - X-filter12-fix-b
   - X-filter12-fix-c
   - X-filter16-fix
-  - X-filter12-fix-web
+  - X-filter17-fix
+  - X-filter19-fix
+  - X-filter19-fix-b
+  - X-list-held-notice
   - X-sec-S4-15-17-18
   - X-sec-link-inputs
   - X-filter05-fix
@@ -1293,7 +1318,25 @@ placement:
   - X-sec-S6-11
   - X-sec-PURGE-H1-H5
   - X-sec-PURGE-H4
-  - X-sec-S6-01-09
+  - X-sec-S6-01
+  - X-sec-S6-07
+  - X-sec-S6-05
+  - X-sec-S6-05-b
+  - X-sec-SD-01
+  - X-sec-SD-01-b
+  - X-sec-SD-02
+  - X-sec-SD-03
+  - X-sec-SD-04
+  - X-sec-SD-09
+  - X-sec-SD-12
+  - X-sec-SD-13
+  - X-sec-SD-14
+  - X-sec-SD-15
+  - X-sec-SD-18-20
+  - X-sec-SD-21
+  - X-sec-SD-22
+  - X-sec-SD-23
+  - X-sec-SD-24
   - X-sec-S6-26
   - X-lease-epoch-durable
   - X-coldstart-walk
@@ -2657,12 +2700,14 @@ soak:
   start: '2026-11-06T13:12:25Z'
   end: '2026-11-06T13:12:25Z'
 notes:
-  updated: '2026-12-22T03:36Z'
+  updated: '2026-12-23T09:10Z'
   now:
   - label: The audit and your four answers (2026-12-22, §2.123)
     text: 'A second full audit of the project ran. The runner checked it and accepted most of it. You said "Go with all four" to its four questions. (1) 1.0 ships the faster crawler settings, once they pass a 24-hour run on testerbox through the VPN; you log in to the VPN once, after the 50M import run there. (2) The 50M import doesn''t hold up 1.0. (3) Prowlarr and Jackett are in 1.0; asked separately, you saved the torrent cache and the other add-ons for 1.1. (4) The bitmagnet comparison''s three crawl-speed measures are published but don''t hold up 1.0. The audit also found that the security release for v0.5.1 users has been ready to start since 2026-12-17, so it takes the next free slot (R-sec-cut). The full report is in docs/reviews/2026-12-22-comprehensive-audit.'
-  - label: All six slots are back with the runner (2026-12-22, §2.121)
-    text: 'Duet handed back the queue, all six build slots and three open pull requests at 2026-12-22T01:49Z. Only the runner merges again. New slices now start on the newest model version in their family (§2.122).'
+  - label: Eight build slots (2026-12-22, §2.127)
+    text: 'You said "Raise to eight". The two extra slots do work that hardly needs GitHub''s machines, starting with the design check''s results-list fixes and the Legal Notice summary.'
+  - label: All slots are back with the runner (2026-12-22, §2.121)
+    text: 'Duet handed back the queue, all build slots (six then) and three open pull requests at 2026-12-22T01:49Z. Only the runner merges again. New slices now start on the newest model version in their family (§2.122).'
   - label: Your answers (2026-12-12, §2.107)
     text: 'You took the runner''s recommendation on items 66 to 71. The 1.0 cut no longer waits on round 1; the crawler is re-measured on the release candidate and must still pass. A short security notice is in the README and the guide, and one security release cut from main comes before 1.0 (R-sec-cut), once the open blocking fixes merge. Alerts ship in 1.0 only if their delivery lands before the cut. Scheduled backups, the low-resource mode and the file-index modes move to 1.1. Still yours: the branch deletions and the advisories (item 20), the benchmark runner (item 52) and the rulesets (item 71).'
   - label: An audit of main (2026-12-12)
@@ -2685,8 +2730,8 @@ notes:
     text: 'You said "Let''s save them for 1.1". In 1.0 you can connect Prowlarr or Jackett, and Sonarr and Radarr can send Lodestar what they grab. The rest are built and tested, but the app doesn''t offer them until 1.1 connects them: the torrent cache, Nyaa, Internet Archive, Academic Torrents, your download clients as a source, and the lookups that identify a film, show, game or album (TMDB, TheTVDB, AniList, Wikidata and others). The runner told you AnimeTosho was one of them. That was wrong: it was dropped in November because the site had stopped.'
   - label: Estimates
     text: 'The dated estimates are withdrawn while the runner redraws the crawler gate''s path after round 1 (§2.112, runner records r57). New ones follow that plan record.'
-  - label: Six build sessions and two test sessions
-    text: 'By your yes of 2026-11-28 (§2.91), six build sessions run at once, up from D6''s four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). Since 2026-12-04 (§2.102) the runner session runs all six again, and reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
+  - label: Build sessions and test sessions
+    text: 'Eight build sessions run at once (§2.127), up from six (§2.91) and four (§2.85), with the two test sessions beside them, filled only when ready work fits the plan. The two extra slots take low-risk work first, and the runner steps back if CI queues grow. A review runs every 6 h to keep throughput up without lowering the bar, and updates this page''s plan and estimates (§2.92). The runner approves best-practice UX and performance decisions itself, flagged to you (§2.19, §2.26). Since 2026-12-04 (§2.102) the runner session runs every build slot, and reviews and merges every PR. The runner keeps the current list in its state file, shown on the slots view.'
   you:
   - label: New decisions from the reviews
     text: Owner queue item 20 (the draft security advisories); the runner gives you its detail directly. FILTER-01 and FILTER-03 are chosen (§2.70); the others are the runner's now (§2.69).
