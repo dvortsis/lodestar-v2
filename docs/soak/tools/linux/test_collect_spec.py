@@ -23,6 +23,7 @@ from test_collect import (COMMIT, CONTAINER_ID, SECRETS, Base, FakeDocker,  # no
 
 PUBLIC_IP = "198.51.100.7"
 PASSWORD = "rehearsal-password-1"
+PAGE = "5e55" * 16
 COOKIE = "lodestar_session=1796187443.8907f1dc60c36216df36d03130d7806c"
 CHRONY = "Reference ID    : C0A80001\nSystem time     : 0.000012345 seconds fast of NTP time\nLeap status     : Normal\n"
 
@@ -66,6 +67,8 @@ class SpecDocker(FakeDocker):
 class FakeAPI:
     """The settings and Insights APIs behind a login."""
 
+    page = PAGE  # None: a Lodestar from before 0.6.1
+
     def __init__(self, intensity="balanced", imports=0, system=None):
         self.intensity, self.imports, self.calls, self.expire = intensity, imports, [], False
         # GET /system, abridged: the build block as the shipped binary reports it.
@@ -78,8 +81,10 @@ class FakeAPI:
         self.calls.append((method, url.split("/api/v1", 1)[1], cookie))
         if url.endswith("/login"):
             ok = body == {"password": PASSWORD}
-            return (200, {"set-cookie": COOKIE + "; HttpOnly; Path=/"}, b'{"ok":true}') if ok else (401, {}, b"")
-        if cookie != COOKIE or self.expire:
+            answer = {"ok": True, "page_value": self.page} if self.page else {"ok": True}
+            return (200, {"set-cookie": COOKIE + "; HttpOnly; Path=/"}, json.dumps(answer).encode()) \
+                if ok else (401, {}, b"")
+        if cookie != COOKIE or getattr(cookie, "page", None) != self.page or self.expire:
             self.expire = False
             return 401, {}, b""
         if "/settings/crawler" in url:
@@ -222,7 +227,7 @@ class SpecRunTests(SpecBase):
             if not path.is_file() or path.name == "collector.py":
                 continue
             text = path.read_text()
-            for secret in SECRETS + (PUBLIC_IP, PASSWORD, COOKIE.split("=")[1], "/witness", "/data",
+            for secret in SECRETS + (PUBLIC_IP, PASSWORD, COOKIE.split("=")[1], PAGE, "/witness", "/data",
                                      "/mnt/user", "magnetico", "LODESTAR_SETUP_TOKEN"):
                 self.assertNotIn(secret, text, f"{secret!r} leaked into {path.name}")
 
@@ -345,9 +350,38 @@ class SpecRunTests(SpecBase):
         self.assertEqual(logins, 1)
         api.expire = True
         session = collect.LodestarAPI(self.lodestar.url, self.tmp / "password", api)
-        session.cookie = COOKIE
+        session.cookie = collect.SessionCookie(COOKIE, json.dumps({"page_value": PAGE}))
         self.assertEqual(session.settings()["intensity"], "balanced")
         self.assertEqual([p for _, p, _ in api.calls[-3:]], ["/settings/crawler", "/login", "/settings/crawler"])
+
+    def test_a_session_works_with_a_page_value_and_without_one(self):
+        password = self.tmp / "password"
+        password.write_text(PASSWORD)
+        for page in (PAGE, None):
+            api = FakeAPI()
+            api.page = page
+            session = collect.LodestarAPI(self.lodestar.url, password, api)
+            for _ in range(2):
+                self.assertEqual(session.settings()["intensity"], "balanced", page)
+            self.assertEqual(sum(1 for _, path, _ in api.calls if path == "/login"), 1, page)
+        # A login answer that isn't what it should be is an older server's.
+        for body in (b"", b"[]", b"<html>", b'{"ok":true}', b'{"page_value":7}', b'{"page_value":"a\\nb"}'):
+            self.assertIsNone(collect.SessionCookie(COOKIE, body).page, body)
+
+    def test_the_request_carries_the_cookie_and_the_page_value(self):
+        for page in (PAGE, None):
+            sent = []
+
+            class Opener:
+                def open(self, request, timeout):
+                    sent.append(request)
+                    raise OSError("sent")
+
+            cookie = collect.SessionCookie(COOKIE, json.dumps({"page_value": page}))
+            with unittest.mock.patch.object(collect, "OPENER", Opener()), self.assertRaises(OSError):
+                collect.api_request("GET", "http://127.0.0.1/api/v1/system", None, cookie)
+            self.assertEqual(sent[0].get_header("Cookie"), COOKIE)
+            self.assertEqual(sent[0].get_header("X-lodestar-page"), page)
 
     def test_settings_identity_is_retried_until_the_api_answers(self):
         api = FakeAPI()

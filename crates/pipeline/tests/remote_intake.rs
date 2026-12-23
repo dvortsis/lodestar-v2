@@ -2358,6 +2358,54 @@ async fn each_start_takes_a_later_epoch_than_the_last() {
     pipeline.shutdown().await.unwrap();
 }
 
+/// A start writes its epoch's floor synced to the disk, whether or not
+/// there was one before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_saves_its_epoch_durably() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+    let key = lodestar_pipeline::EPOCH_FLOOR_SETTING;
+    store
+        .connection()
+        .execute_batch(&format!(
+            "CREATE TEMP TABLE seen (sync INTEGER);
+             CREATE TEMP TRIGGER t1 AFTER INSERT ON main.settings WHEN new.key = '{key}'
+                 BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;
+             CREATE TEMP TRIGGER t2 AFTER UPDATE ON main.settings WHEN new.key = '{key}'
+                 BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;"
+        ))
+        .unwrap();
+    for _ in 0..2 {
+        let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+        store = pipeline.shutdown().await.unwrap();
+    }
+    let seen: String = store
+        .connection()
+        .query_row("SELECT group_concat(sync) FROM seen", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(seen, "2,2", "FULL at each start");
+}
+
+/// A start that can't write its epoch's floor fails, before any token is
+/// issued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_cant_save_its_epoch_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+    let key = lodestar_pipeline::EPOCH_FLOOR_SETTING;
+    store
+        .connection()
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.settings WHEN new.key = '{key}'
+                 BEGIN SELECT RAISE(ABORT, 'no floor'); END;"
+        ))
+        .unwrap();
+    let Err(e) = Pipeline::start(config(), store, vec![]).await else {
+        panic!("it started without its floor saved");
+    };
+    assert!(e.to_string().contains("no floor"), "{e}");
+}
+
 /// No lease is granted to a remote worker while the coordinator's
 /// have-filter is still filling at start (X-healthz-cold-start): a worker
 /// with no filter yet would claim and fetch keys already stored. Once the

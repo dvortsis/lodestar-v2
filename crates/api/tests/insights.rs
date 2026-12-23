@@ -31,7 +31,8 @@ use lodestar_api::settings::{
     Imported, Saved, SectionValues, SettingsApi, SettingsBatch, SettingsFailure, SettingsImport,
     SettingsIndex, SettingsPreview,
 };
-use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{AdultVisibility, ApiState, Auth};
 use lodestar_store::rusqlite::{self, params};
 use lodestar_store::{
     CohortCount, Counter, Event, SearchableCodes, SourceId, Store, StoreConfig, WriteBatch, flags,

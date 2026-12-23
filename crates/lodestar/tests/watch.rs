@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod common;
+mod session;
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -125,12 +126,7 @@ fn start() -> Server {
     )
     .unwrap();
     assert!(setup.starts_with("HTTP/1.0 200"), "{setup}");
-    let cookie = setup
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .expect("session cookie")
-        .to_string();
+    let cookie = session::of(&setup);
     Server {
         child,
         port,

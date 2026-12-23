@@ -139,6 +139,53 @@ test.describe('keyboard: Settings → Blocklist subscriptions', () => {
 		await expectNoA11yViolations(page);
 	});
 
+	test('the Overview says a held version waits, and opens this screen', async ({
+		page,
+		go,
+		kbd
+	}) => {
+		subs = mine();
+		subs.connected[0]!.held = true;
+		subs.connected[0]!.subscription.status = 'held';
+		await go('/settings');
+		await expect(page.getByTestId('attention-list_held')).toContainText(
+			'A new version of the blocklist BT_BlockLists is held back.'
+		);
+		await expectNoA11yViolations(page);
+		const open = page
+			.getByTestId('attention-list')
+			.getByRole('link', { name: 'Open Blocklist subscriptions' });
+		await kbd.tabTo(open, 100);
+		await kbd.press('Enter');
+		await expect(
+			page.getByRole('heading', { level: 1, name: 'Blocklist subscriptions' })
+		).toBeVisible();
+		// Decided: the row is gone the next time the Overview shows.
+		subs = mine();
+		await page.goBack();
+		// Any other row or the empty line: the reads are in.
+		await expect(
+			page.getByTestId('attention-empty').or(page.getByTestId('attention-list'))
+		).toBeVisible();
+		await expect(page.getByTestId('attention-list_held')).toHaveCount(0);
+	});
+
+	test('on a phone, a long name wraps and the link goes below it', async ({ page, go }) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		subs = mine();
+		subs.connected[0]!.held = true;
+		subs.connected[0]!.subscription.name = 'x'.repeat(200);
+		await go('/settings');
+		const row = page.getByTestId('attention-list_held');
+		await expect(row).toBeVisible();
+		const text = (await row.boundingBox())!;
+		const link = (await page.getByTestId('attention-list').getByRole('link').boundingBox())!;
+		expect(link.y).toBeGreaterThanOrEqual(text.y + text.height);
+		// Nothing runs past its own box, which keeps clear of the page's edge.
+		expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+		expect(text.x + text.width).toBeLessThanOrEqual(390);
+	});
+
 	test('connecting shows the strictness first and asks for no password', async ({
 		page,
 		go,

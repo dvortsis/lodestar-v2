@@ -21,6 +21,7 @@ use lodestar_store::{Store, StoreConfig};
 use serde_json::Value;
 
 mod common;
+mod session;
 
 const PASSWORD: &str = "correct horse battery";
 /// Long enough for the slowest CI runner to start the binary.
@@ -108,12 +109,7 @@ impl Server {
             )
         };
         assert!(r.starts_with("HTTP/1.0 200"), "{r}");
-        s.cookie = r
-            .lines()
-            .find_map(|l| l.strip_prefix("set-cookie: "))
-            .and_then(|c| c.split(';').next())
-            .expect("a session cookie")
-            .to_owned();
+        s.cookie = session::of(&r);
         s
     }
 

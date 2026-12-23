@@ -104,7 +104,11 @@ describe('send', () => {
 		const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
 		expect(url).toBe('/api/v1/torrents/upload');
 		expect(init.method).toBe('POST');
-		expect(init.headers).toEqual({ 'Content-Type': CONTENT_TYPE, Accept: 'application/json' });
+		expect(init.headers).toEqual({
+			'Content-Type': CONTENT_TYPE,
+			Accept: 'application/json',
+			'X-Lodestar-Page': 'none'
+		});
 		expect(init.body).toBe(file);
 		expect(init.credentials).toBe('same-origin');
 		expect(init.redirect).toBe('error');

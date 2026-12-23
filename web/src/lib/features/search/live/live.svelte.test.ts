@@ -415,3 +415,21 @@ it.each([
 		spy.mockRestore();
 	}
 });
+
+it("a closing tab frees its registration with the page's own value", async () => {
+	const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+		async () => new Response()
+	);
+	vi.stubGlobal('fetch', fetch);
+	const { live } = setup();
+	live.start();
+	registers('a1');
+	await live.follow(q);
+	localStorage.setItem('lodestar.page', 'mine');
+	dispatchEvent(new Event('pagehide'));
+	localStorage.removeItem('lodestar.page');
+	vi.unstubAllGlobals();
+	const [url, init] = fetch.mock.calls[0]!;
+	expect(url).toBe('/api/v1/search/live/a1');
+	expect(init).toMatchObject({ method: 'DELETE', headers: { 'X-Lodestar-Page': 'mine' } });
+});

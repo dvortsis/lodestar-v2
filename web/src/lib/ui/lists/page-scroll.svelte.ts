@@ -4,7 +4,8 @@
 // doesn't carry it.
 //
 // Rows brought into view stay clear of the list's own `scroll-margin`, which a page with sticky bars
-// sets, and of the root's `scroll-padding` (the restart tray's room). The list keeps the reader's place itself, as not every browser anchors scrolling.
+// sets, and of the root's `scroll-padding` (the restart tray's room). The list keeps the reader's
+// place itself, as not every browser anchors scrolling.
 import { observeWindowOffset, observeWindowRect, type Virtualizer } from '@tanstack/svelte-virtual';
 
 type Whole = Virtualizer<HTMLElement, HTMLElement>;

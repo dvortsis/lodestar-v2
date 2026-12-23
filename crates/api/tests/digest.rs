@@ -19,7 +19,8 @@ use lodestar_api::ops::{
     BoxFuture, CrawlerRuntime, ExternalAddress, FetchStatus, NetworkCheck, OpsApi, OpsError,
     PortMapping, ReachReason, Source, SourcePatch, StatsResponse,
 };
-use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{AdultVisibility, ApiState, Auth};
 use lodestar_store::rusqlite::{self, params};
 use lodestar_store::{
     CohortCount, Counter, Event, SearchableCodes, SourceId, Store, StoreConfig, WriteBatch, flags,

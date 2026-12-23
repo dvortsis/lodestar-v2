@@ -10,6 +10,13 @@
 //!   HMAC-SHA256'd with a random 256-bit key from the same file.
 //!   Changing the password, or signing out other sessions, rotates the
 //!   key, which ends every session.
+//! - **The page's own value** ([`SignedIn`]): every route that sets a
+//!   session cookie also answers with a value derived from that session,
+//!   which the web page keeps in its own storage and sends as
+//!   [`PAGE_HEADER`]. No other route answers with it.
+//! - **Download tickets** ([`download`]): a browser's plain link can't
+//!   send a header, so the page asks for a link that is good for a
+//!   minute, for one address and one session.
 //! - **Login attempts** are rate-limited per IP; Argon2 makes each one
 //!   slow anyway.
 //! - **Fresh-password confirmation** ([`require_fresh_password`], §20.11):
@@ -25,6 +32,7 @@
 //!   [`crate::legal::NOTICE_VERSION`] gets `409 notice_required` from every
 //!   session route until it accepts ([`Auth::accept_notice`]).
 
+mod download;
 mod guard;
 #[cfg(test)]
 mod hooks;
@@ -35,16 +43,17 @@ mod lock_tests;
 pub mod log_events;
 pub mod proxy;
 
+pub(crate) use download::downloads;
 pub use guard::{Access, feed_token, key_or_session};
-pub(crate) use http::logged_in;
 pub(crate) use http::{ApiDoc, SessionAuth, auth_error};
+pub(crate) use http::{logged_in, session_id};
 pub use http::{mount, protected, require_session, routes};
 pub use proxy::{PROXY_AUTH_ENV, ProxyConfig, ProxyError};
 
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -60,6 +69,8 @@ use limit::Buckets;
 use proxy::Proxy;
 
 pub const COOKIE: &str = "lodestar_session";
+/// The request header a page sends its session's value in.
+pub const PAGE_HEADER: &str = "x-lodestar-page";
 pub const MIN_PASSWORD_CHARS: usize = 10;
 const MAX_PASSWORD_BYTES: usize = 1024;
 const SESSION_TTL: Duration = Duration::from_secs(30 * 86_400);
@@ -170,6 +181,22 @@ impl std::fmt::Display for AuthError {
 
 impl std::error::Error for AuthError {}
 
+/// A new session: what a sign-in, the first-run setup, a password change
+/// and signing out the others answer with. `Debug` redacts both.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SignedIn {
+    /// The `Set-Cookie` header value.
+    pub cookie: String,
+    /// The page's own value, for the answer's body only.
+    pub page: String,
+}
+
+impl std::fmt::Debug for SignedIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignedIn(…)")
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct AuthFile {
     /// `argon2id$v=19$m=…,t=…,p=…$<salt hex>$<hash hex>`.
@@ -231,11 +258,15 @@ pub struct Auth {
     /// [`PROXY_AUTH_ENV`] is set: proxy auth is off for this run.
     proxy_forced_off: AtomicBool,
     secure_cookies: bool,
+    /// The port the server listens on ([`Auth::on_port`]).
+    port: u16,
     /// The notice version this build shows: [`crate::legal::NOTICE_VERSION`],
     /// or a test's ([`Auth::with_notice_version`]).
     notice_current: u32,
     /// `true` once a password is set: [`Auth::watch_set_up`].
     set_up: tokio::sync::watch::Sender<bool>,
+    /// When [`Auth::old_page`] last wrote its line (Unix seconds).
+    old_page_logged: AtomicU64,
     /// The [`HASH_SLOTS`]: one `Auth` per process, so process-wide.
     gate: Arc<Gate>,
 }
@@ -303,10 +334,19 @@ impl Auth {
             key_requests: Buckets::new(KEY_BURST, KEY_REFILL_PER_SEC, crate::keys::MAX_KEYS),
             proxy_forced_off: AtomicBool::new(false),
             secure_cookies,
+            port: 0,
             notice_current: crate::legal::NOTICE_VERSION,
             set_up,
+            old_page_logged: AtomicU64::new(0),
             gate: Arc::new(Gate::new()),
         })
+    }
+
+    /// Says which port the server listens on, before it serves: a page's own
+    /// value is for that port, so a changed one asks for the password again.
+    pub fn on_port(mut self, port: u16) -> Auth {
+        self.port = port;
+        self
     }
 
     /// Stops every limiter refilling, so tests that empty a bucket don't
@@ -485,13 +525,14 @@ impl Auth {
     pub fn setup(&self, ip: IpAddr, token: &str, password: &str) -> Result<String, AuthError> {
         let slot = self.hash_slot_now()?;
         self.setup_with_notice(&slot, ip, token, password, Some(self.notice_current))
+            .map(|s| s.cookie)
     }
 
     /// Claims the instance with the Legal Notice version the admin
     /// accepted, which must be the current one (`NoticeRequired`
     /// otherwise, after the token check, spending an attempt like any
     /// other refusal). The version is saved in the same write as the
-    /// password; returns a session cookie header value.
+    /// password.
     pub fn setup_with_notice(
         &self,
         slot: &HashSlot,
@@ -499,8 +540,8 @@ impl Auth {
         token: &str,
         password: &str,
         notice: Option<u32>,
-    ) -> Result<String, AuthError> {
-        let result = (|| -> Result<String, AuthError> {
+    ) -> Result<SignedIn, AuthError> {
+        let result = (|| -> Result<SignedIn, AuthError> {
             let expected = self.match_setup_token(ip, token)?;
             if notice != Some(self.notice_current) {
                 return Err(AuthError::NoticeRequired);
@@ -542,7 +583,7 @@ impl Auth {
             drop(writer);
             // Saved and published: the crawler may start (LEGAL-2).
             self.set_up.send_replace(true);
-            Ok(self.cookie(&key))
+            Ok(self.sign_in(&key, None))
         })();
         log_events::checked(ip, log_events::Check::Setup, &result);
         result
@@ -590,17 +631,21 @@ impl Auth {
     /// [`Auth::login_with`].
     pub fn login(&self, ip: IpAddr, password: &str) -> Result<String, AuthError> {
         let slot = self.hash_slot_now()?;
-        self.login_with(&slot, ip, password)
+        self.login_with(&slot, ip, password, None).map(|s| s.cookie)
     }
 
-    /// [`Auth::login`] in a slot the caller holds.
+    /// [`Auth::login`] in a slot the caller holds. `had` is the browser's
+    /// `Cookie` header: signing in again keeps the session it holds while
+    /// its nonce is younger than [`SESSION_TTL`], with a new expiry; then a
+    /// new one starts.
     pub fn login_with(
         &self,
         slot: &HashSlot,
         ip: IpAddr,
         password: &str,
-    ) -> Result<String, AuthError> {
-        let result = (|| -> Result<String, AuthError> {
+        had: Option<&str>,
+    ) -> Result<SignedIn, AuthError> {
+        let result = (|| -> Result<SignedIn, AuthError> {
             self.allow(ip)?;
             let (stored, key) = self.credentials();
             let Some(stored) = stored else {
@@ -611,7 +656,11 @@ impl Auth {
             }
             // Signed with the key the password was checked with: if a
             // change rotated it meanwhile, this cookie is already void.
-            Ok(self.cookie(&key))
+            let keep = had
+                .and_then(|c| session(&key, c))
+                .filter(|s| nonce_is_recent(s.nonce, now()))
+                .map(|s| s.nonce);
+            Ok(self.sign_in(&key, keep))
         })();
         log_events::checked(ip, log_events::Check::SignIn, &result);
         result
@@ -651,6 +700,7 @@ impl Auth {
     pub fn change_password(&self, ip: IpAddr, old: &str, new: &str) -> Result<String, AuthError> {
         let slot = self.hash_slot_now()?;
         self.change_password_with(&slot, ip, old, new)
+            .map(|s| s.cookie)
     }
 
     /// [`Auth::change_password`] in a slot the caller holds: one slot
@@ -661,8 +711,8 @@ impl Auth {
         ip: IpAddr,
         old: &str,
         new: &str,
-    ) -> Result<String, AuthError> {
-        let result = (|| -> Result<String, AuthError> {
+    ) -> Result<SignedIn, AuthError> {
+        let result = (|| -> Result<SignedIn, AuthError> {
             self.allow(ip)?;
             // Both Argon2 runs (checking the old password, hashing the
             // new one) happen before any lock.
@@ -692,16 +742,16 @@ impl Auth {
             };
             let key = next.key;
             self.commit(&writer, next)?;
-            Ok(self.cookie(&key))
+            Ok(self.sign_in(&key, None))
         })();
         log_events::checked(ip, log_events::Check::PasswordChange, &result);
         result
     }
 
     /// Ends every session but the caller's: rotates the session key and
-    /// returns a new cookie for this browser. Confirm the password first
+    /// returns a new session for this browser. Confirm the password first
     /// ([`require_fresh_password`]).
-    pub fn rotate_sessions(&self) -> Result<String, AuthError> {
+    pub fn rotate_sessions(&self) -> Result<SignedIn, AuthError> {
         let writer = self.writer();
         let state = self.snapshot();
         if state.password.is_none() {
@@ -713,33 +763,63 @@ impl Auth {
         };
         let key = next.key;
         self.commit(&writer, next)?;
-        Ok(self.cookie(&key))
+        Ok(self.sign_in(&key, None))
     }
 
-    /// Whether a `Cookie` header carries a valid, unexpired session.
+    /// Whether a `Cookie` header carries a valid, unexpired session
+    /// cookie. Not a session yet: that needs the page's own value too
+    /// ([`Auth::session_id`]).
     pub fn verify(&self, cookie_header: &str) -> bool {
-        self.session_id(cookie_header).is_some()
+        self.with_key(|key| session(key, cookie_header).map(|_| ()))
+            .is_some()
     }
 
     /// The session's nonce, which names one sign-in for its lifetime,
-    /// when the `Cookie` header carries a valid, unexpired session;
-    /// `None` otherwise.
-    pub fn session_id<'c>(&self, cookie_header: &'c str) -> Option<&'c str> {
-        let value = cookie_value(cookie_header, COOKIE)?;
+    /// when the `Cookie` header carries a valid, unexpired session cookie
+    /// and `page` is the page's own value for it; `None` otherwise.
+    pub fn session_id<'c>(&self, cookie_header: &'c str, page: &str) -> Option<&'c str> {
+        self.with_key(|key| {
+            let nonce = session(key, cookie_header)?.nonce;
+            let value = page_value(key, self.port, nonce);
+            constant_time_eq(value.as_bytes(), page.as_bytes()).then_some(nonce)
+        })
+    }
+
+    /// The page's own value for the session a `Cookie` header carries, for
+    /// tests that hold a cookie: [`crate::testing`].
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn page_for_tests(&self, cookie_header: &str) -> Option<String> {
+        self.with_key(|key| {
+            Some(page_value(
+                key,
+                self.port,
+                session(key, cookie_header)?.nonce,
+            ))
+        })
+    }
+
+    /// A browser page that doesn't send [`PAGE_HEADER`] tried to sign in
+    /// from `ip` at `now`: logs it, at most once a minute.
+    pub(crate) fn old_page(&self, ip: IpAddr, now: u64) {
+        let last = self.old_page_logged.load(Relaxed);
+        // One of several at once writes it.
+        if now.saturating_sub(last) >= 60
+            && (self.old_page_logged)
+                .compare_exchange(last, now, Relaxed, Relaxed)
+                .is_ok()
+        {
+            lodestar_log::log_event!(
+                log_events::AUTH_SIGN_IN_OLD_PAGE,
+                client = lodestar_log::Client(ip)
+            );
+        }
+    }
+
+    /// Runs `f` with the session key; `None` while there's no password.
+    fn with_key<T>(&self, f: impl FnOnce(&[u8; 32]) -> Option<T>) -> Option<T> {
         let state = self.state.read().expect("auth lock");
         state.password.as_ref()?;
-        let mut it = value.split('.');
-        let (Some(expiry), Some(nonce), Some(mac), None) =
-            (it.next(), it.next(), it.next(), it.next())
-        else {
-            return None;
-        };
-        let expiry_secs = expiry.parse::<u64>().ok()?;
-        if expiry_secs <= now() {
-            return None;
-        }
-        let expected = sign(&state.key, expiry, nonce);
-        constant_time_eq(expected.as_bytes(), mac.as_bytes()).then_some(nonce)
+        f(&state.key)
     }
 
     /// A `Set-Cookie` value that clears the session.
@@ -750,15 +830,20 @@ impl Auth {
         )
     }
 
-    fn cookie(&self, key: &[u8; 32]) -> String {
+    /// A session under `key`, with a new expiry: under the nonce `keep`,
+    /// or a new one.
+    fn sign_in(&self, key: &[u8; 32], keep: Option<&str>) -> SignedIn {
         let expiry = (now() + SESSION_TTL.as_secs()).to_string();
-        let nonce = hex(&random::<16>());
+        let nonce = keep.map_or_else(|| new_nonce(now()), str::to_owned);
         let mac = sign(key, &expiry, &nonce);
-        format!(
-            "{COOKIE}={expiry}.{nonce}.{mac}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
-            SESSION_TTL.as_secs(),
-            self.secure()
-        )
+        SignedIn {
+            cookie: format!(
+                "{COOKIE}={expiry}.{nonce}.{mac}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
+                SESSION_TTL.as_secs(),
+                self.secure()
+            ),
+            page: page_value(key, self.port, &nonce),
+        }
     }
 
     fn secure(&self) -> &'static str {
@@ -977,12 +1062,61 @@ fn verify_password(slot: &HashSlot, encoded: &str, password: &str) -> bool {
 }
 
 fn sign(key: &[u8; 32], expiry: &str, nonce: &str) -> String {
+    labelled(key, "lodestar-session-v1", &[expiry, nonce])
+}
+
+/// The page's own value for the session `nonce` names, on the server's
+/// `port`. Its label is its own, so it's never a cookie's signature or a
+/// ticket's.
+fn page_value(key: &[u8; 32], port: u16, nonce: &str) -> String {
+    labelled(key, "lodestar-page-v3", &[&port.to_string(), nonce])
+}
+
+/// HMAC-SHA256 of `label` and `parts`, joined by `|`, in hex. No part but
+/// the last may hold a `|`.
+fn labelled(key: &[u8; 32], label: &str, parts: &[&str]) -> String {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("any key length");
-    mac.update(b"lodestar-session-v1|");
-    mac.update(expiry.as_bytes());
-    mac.update(b"|");
-    mac.update(nonce.as_bytes());
+    mac.update(label.as_bytes());
+    for part in parts {
+        mac.update(b"|");
+        mac.update(part.as_bytes());
+    }
     hex(&mac.finalize().into_bytes())
+}
+
+/// A session nonce: when it was made (Unix seconds, hex) and 128 random
+/// bits. It has no dot, so a session keeps working after a rollback.
+fn new_nonce(now: u64) -> String {
+    format!("{now:x}-{}", hex(&random::<16>()))
+}
+
+/// Whether a nonce says it was made less than [`SESSION_TTL`] ago. One
+/// from an older version says nothing, and one from the future isn't
+/// believed.
+fn nonce_is_recent(nonce: &str, now: u64) -> bool {
+    nonce
+        .split_once('-')
+        .and_then(|(made, _)| u64::from_str_radix(made, 16).ok())
+        .and_then(|made| now.checked_sub(made))
+        .is_some_and(|age| age < SESSION_TTL.as_secs())
+}
+
+/// The session a `Cookie` header carries: signed with `key`, unexpired.
+struct Session<'c> {
+    nonce: &'c str,
+}
+
+fn session<'c>(key: &[u8; 32], cookie_header: &'c str) -> Option<Session<'c>> {
+    let mut it = cookie_value(cookie_header, COOKIE)?.split('.');
+    let (Some(expiry), Some(nonce), Some(mac), None) = (it.next(), it.next(), it.next(), it.next())
+    else {
+        return None;
+    };
+    if expiry.parse::<u64>().ok()? <= now() {
+        return None;
+    }
+    constant_time_eq(sign(key, expiry, nonce).as_bytes(), mac.as_bytes())
+        .then_some(Session { nonce })
 }
 
 /// The value of cookie `name` in a `Cookie` header.
@@ -1410,20 +1544,21 @@ mod tests {
         assert!(!auth.verify(""));
         // The session id is the nonce, and only a verified cookie has one.
         let nonce = rest.split('.').next().unwrap();
-        assert_eq!(auth.session_id(&cookie), Some(nonce));
+        let page = auth.page_for_tests(&cookie).unwrap();
+        assert_eq!(auth.session_id(&cookie, &page), Some(nonce));
         for bad in [
             later.as_str(),
             past.as_str(),
             "lodestar_session=garbage",
             "",
         ] {
-            assert_eq!(auth.session_id(bad), None, "{bad}");
+            assert_eq!(auth.session_id(bad, &page), None, "{bad}");
         }
         let new = auth
             .change_password(IP, "correct horse battery", "a different password")
             .unwrap();
         assert!(!auth.verify(&cookie), "rotated key ends old sessions");
-        assert_eq!(auth.session_id(&cookie), None);
+        assert_eq!(auth.session_id(&cookie, &page), None);
         assert!(auth.verify(&header(&new)));
     }
 
@@ -1567,7 +1702,7 @@ mod tests {
                 tokio::spawn(async move {
                     let slot = auth.hash_slot().await?;
                     tokio::task::spawn_blocking(move || {
-                        auth.login_with(&slot, client(n), "correct horse battery")
+                        auth.login_with(&slot, client(n), "correct horse battery", None)
                     })
                     .await
                     .expect("joined")
@@ -1795,8 +1930,162 @@ mod tests {
         assert_eq!(auth.rotate_sessions(), Err(AuthError::NotSetUp));
         let token = auth.setup_token().unwrap();
         let old = header(&auth.setup(IP, &token, "correct horse battery").unwrap());
-        let new = header(&auth.rotate_sessions().unwrap());
+        let new = header(&auth.rotate_sessions().unwrap().cookie);
         assert!(!auth.verify(&old) && auth.verify(&new));
+    }
+
+    const PASSWORD: &str = "correct horse battery";
+
+    fn sign_in(auth: &Auth, had: Option<&str>) -> SignedIn {
+        let slot = auth.hash_slot_now().unwrap();
+        // Its own address each time: the login limit isn't what's tested.
+        let ip = IpAddr::V6(u128::from_le_bytes(random()).into());
+        auth.login_with(&slot, ip, PASSWORD, had).unwrap()
+    }
+
+    fn set_up(auth: &Auth) {
+        auth.setup(IP, &auth.setup_token().unwrap(), PASSWORD)
+            .unwrap();
+    }
+
+    /// A cookie signed with the live key under a nonce of the test's own.
+    fn cookie_with(auth: &Auth, nonce: &str) -> String {
+        let expiry = (now() + 60).to_string();
+        let mac = auth.with_key(|k| Some(sign(k, &expiry, nonce))).unwrap();
+        format!("{COOKIE}={expiry}.{nonce}.{mac}")
+    }
+
+    fn nonce_of(auth: &Auth, cookie: &str) -> String {
+        let h = header(cookie);
+        auth.with_key(|k| Some(session(k, &h)?.nonce.to_owned()))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_page_value_belongs_to_one_session() {
+        let (_dir, auth) = fresh();
+        set_up(&auth);
+        let (a, b) = (sign_in(&auth, None), sign_in(&auth, None));
+        assert!(auth.session_id(&header(&a.cookie), &a.page).is_some());
+        assert!(auth.session_id(&header(&a.cookie), &b.page).is_none());
+        assert!(auth.session_id("", &a.page).is_none());
+        for bad in ["", "none", &a.page[1..]] {
+            assert!(auth.session_id(&header(&a.cookie), bad).is_none(), "{bad}");
+        }
+        // Nor is a value made under another label.
+        let nonce = nonce_of(&auth, &a.cookie);
+        let v1 = auth.with_key(|k| Some(labelled(k, "lodestar-page-v1", &[&nonce])));
+        assert!(auth.session_id(&header(&a.cookie), &v1.unwrap()).is_none());
+        // It's neither the cookie's signature nor a ticket's.
+        assert!(!a.cookie.contains(&a.page));
+        assert_eq!(format!("{a:?}"), "SignedIn(…)");
+        let answer = crate::dto::auth::SignedInResponse {
+            ok: true,
+            page_value: a.page.clone(),
+        };
+        let shown = format!("{answer:?}");
+        assert!(
+            shown.contains("ok: true") && !shown.contains(&a.page),
+            "{shown}"
+        );
+        // A password change ends both.
+        let new = auth.change_password(IP, PASSWORD, "another long password");
+        assert!(auth.session_id(&header(&a.cookie), &a.page).is_none());
+        assert!(auth.session_id(&header(&new.unwrap()), &a.page).is_none());
+    }
+
+    /// A page's value is for the port the server listens on. After a change
+    /// the cookie still names the session, and signing in gives its value
+    /// for the new port.
+    #[test]
+    fn a_page_value_is_for_the_servers_port() {
+        let (dir, auth) = fresh();
+        set_up(&auth);
+        let load = |port| {
+            let auth = Auth::load(&dir.path().join("auth.json"), false).unwrap();
+            auth.on_port(port)
+        };
+        let before = load(8090);
+        let s = sign_in(&before, None);
+        let cookie = header(&s.cookie);
+        assert!(load(8090).session_id(&cookie, &s.page).is_some());
+
+        let after = load(9000);
+        assert!(after.verify(&cookie));
+        assert!(after.session_id(&cookie, &s.page).is_none());
+        let again = sign_in(&after, Some(&cookie));
+        assert_eq!(
+            nonce_of(&after, &again.cookie),
+            nonce_of(&before, &s.cookie)
+        );
+        assert!(
+            after
+                .session_id(&header(&again.cookie), &again.page)
+                .is_some()
+        );
+        assert!(after.session_id(&header(&again.cookie), &s.page).is_none());
+    }
+
+    #[test]
+    fn signing_in_again_keeps_the_session_for_thirty_days() {
+        let (_dir, auth) = fresh();
+        set_up(&auth);
+        let first = sign_in(&auth, None);
+        let again = sign_in(&auth, Some(&header(&first.cookie)));
+        assert!(
+            auth.session_id(&header(&again.cookie), &first.page)
+                .is_some()
+        );
+        assert_eq!(first.page, again.page);
+
+        let days = |n: u64| format!("{:x}-{}", now() - n * 86_400, hex(&random::<16>()));
+        let recent = days(29);
+        let kept = sign_in(&auth, Some(&cookie_with(&auth, &recent)));
+        assert_eq!(nonce_of(&auth, &kept.cookie), recent);
+        let ahead = format!("{:x}-{}", now() + 3_600, hex(&random::<16>()));
+        // Too old, from an older version, or from the future: a new one.
+        for planted in [days(30), days(400), hex(&random::<16>()), ahead, "-".into()] {
+            let cookie = cookie_with(&auth, &planted);
+            assert!(auth.verify(&cookie), "{planted}: a live session until now");
+            let s = sign_in(&auth, Some(&cookie));
+            let nonce = nonce_of(&auth, &s.cookie);
+            assert_ne!(nonce, planted);
+            assert!(nonce_is_recent(&nonce, now()));
+        }
+        // A cookie that isn't a session isn't kept either.
+        let forged = format!("{COOKIE}={}.{recent}.{}", now() + 60, "0".repeat(64));
+        let s = sign_in(&auth, Some(&forged));
+        assert_ne!(nonce_of(&auth, &s.cookie), recent);
+    }
+
+    /// A password change, and signing out the others, end a page's value at
+    /// once, however long ago its session began.
+    #[test]
+    fn a_page_value_of_any_age_ends_with_the_key() {
+        for change in ["password", "others"] {
+            let (_dir, auth) = fresh();
+            set_up(&auth);
+            let pages: Vec<(String, String)> = [0, 1, 29, 59]
+                .map(|days| {
+                    let made = now() - days * 86_400;
+                    let nonce = format!("{made:x}-{}", hex(&random::<16>()));
+                    let value = auth.with_key(|k| Some(page_value(k, auth.port, &nonce)));
+                    (cookie_with(&auth, &nonce), value.unwrap())
+                })
+                .into();
+            for (cookie, value) in &pages {
+                assert!(auth.session_id(cookie, value).is_some());
+            }
+            if change == "password" {
+                auth.change_password(IP, PASSWORD, "another long password")
+                    .unwrap();
+            } else {
+                auth.rotate_sessions().unwrap();
+            }
+            for (cookie, value) in &pages {
+                assert!(auth.session_id(cookie, value).is_none(), "{change}");
+            }
+        }
     }
 
     /// A leftover `auth.json.tmp` with wider permissions, or a symlink

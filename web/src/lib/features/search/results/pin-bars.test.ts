@@ -116,3 +116,17 @@ it('counts the box over the toolbar once, not on top of it', () => {
 	measure();
 	expect(cleared()).toEqual(['160px', '0px']);
 });
+
+it('moves nothing taller than the room when something is pinned: the results as a whole', () => {
+	const scroll = vi.fn();
+	vi.stubGlobal('scrollBy', scroll);
+	bar('[data-search-bar]', 70);
+	measure();
+	const results = document.getElementById('results')!;
+	results.tabIndex = -1;
+	results.getBoundingClientRect = () => new DOMRect(0, -1300, 100, 4000);
+	results.focus();
+	scroll.mockClear();
+	clear(70);
+	expect(scroll).not.toHaveBeenCalled();
+});

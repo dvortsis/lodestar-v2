@@ -1116,6 +1116,7 @@ placement:
   - X-sec-S8-42
   - X-sec-S8-42b
   - X-sec-S5-11-12
+  - X-sec-SD-11
   - X-upd-notice-owners
   - X-upd-notice-owners-guide
   - X-guide-polish
@@ -1225,6 +1226,7 @@ placement:
   - X-sec-S6-17
   - X-sec-S6-18
   - X-sec-S6-18b
+  - X-sec-SD-06
   - X-sec-S8-25
   - X-floor-renew-metrics-nits
   - X-import-progress-visible
@@ -1292,6 +1294,7 @@ placement:
   - X-sec-PURGE-H4
   - X-sec-S6-01-09
   - X-sec-S6-26
+  - X-lease-epoch-durable
   - X-coldstart-walk
   - X-cr-latency-regimes
   - X-search-load-10m

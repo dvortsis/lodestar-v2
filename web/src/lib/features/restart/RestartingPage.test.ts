@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
+import { keepPage, pageValue } from '$lib/api/client';
 import RestartingPage from './RestartingPage.svelte';
 import { restart } from './restart.svelte';
 
@@ -32,6 +33,8 @@ afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	restart.begin(null);
+	keepPage('');
+	assign.mockReset();
 });
 
 const fetchOk = () => vi.fn<typeof fetch>(async () => new Response('ok'));
@@ -84,6 +87,52 @@ it('never fetches another origin: it waits for this address to go quiet, then go
 	await until(() => expect(assign).toHaveBeenCalledTimes(1));
 	expect(assign).toHaveBeenCalledWith('http://nas.local:9000/settings');
 	for (const [url] of probe.mock.calls) expect(String(url)).toBe('/healthz');
+});
+
+it('clears the page value when the address changes, and not before', async () => {
+	keepPage('mine');
+	let up = true;
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async () => (up ? new Response('ok') : Promise.reject(new TypeError('down'))))
+	);
+	const kept: string[] = [];
+	assign.mockImplementation(() => kept.push(pageValue()));
+	render(RestartingPage, {
+		props: { target: 'http://nas.local:9000/', startedAt: 1, estimateSeconds: 1 }
+	});
+	await vi.advanceTimersByTimeAsync(5_000);
+	expect(pageValue()).toBe('mine');
+	up = false;
+	await vi.advanceTimersByTimeAsync(10_000);
+	await until(() => expect(assign).toHaveBeenCalledTimes(1));
+	expect(kept).toEqual(['']);
+});
+
+it.each([
+	['click', 0],
+	['auxclick', 1]
+])('clears the page value on a %s on the link to the new address', (type, button) => {
+	keepPage('mine');
+	vi.stubGlobal('fetch', fetchOk());
+	render(RestartingPage, {
+		props: { target: 'http://nas.local:9000/', startedAt: 1, estimateSeconds: 1 }
+	});
+	const link = screen.getByTestId('restarting-open');
+	link.addEventListener(type, (e) => e.preventDefault()); // no navigation in the test
+	expect(pageValue()).toBe('mine');
+	link.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button }));
+	expect(pageValue()).toBe('');
+});
+
+it('keeps the page value when the address stays the same', async () => {
+	keepPage('mine');
+	vi.stubGlobal('fetch', fetchOk());
+	api.get.mockResolvedValue({ started_at: 2, restart_required: [] });
+	render(RestartingPage, { props: { target: null, startedAt: 1, estimateSeconds: 0 } });
+	await vi.advanceTimersByTimeAsync(1_500);
+	await until(() => expect(reload).toHaveBeenCalled());
+	expect(pageValue()).toBe('mine');
 });
 
 it('stays on the page, with the link, while the old address still answers', async () => {

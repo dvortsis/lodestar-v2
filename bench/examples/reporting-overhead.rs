@@ -434,12 +434,14 @@ fn storage(hour: &Hour) -> Result<u64, Error> {
 struct App {
     router: Router,
     cookie: String,
+    page: String,
 }
 
 impl App {
     async fn get(&self, uri: &str) -> Result<(), Error> {
         let mut req = Request::get(uri)
             .header(header::COOKIE, &self.cookie)
+            .header(lodestar_api::auth::PAGE_HEADER, &self.page)
             .body(Body::empty())?;
         req.extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
@@ -556,7 +558,14 @@ async fn run(a: &Args) -> Result<bool, Error> {
         .next()
         .ok_or("cookie")?
         .to_string();
-    let app = Arc::new(App { router, cookie });
+    let body = axum::body::to_bytes(resp.into_body(), 1 << 16).await?;
+    let body: serde_json::Value = serde_json::from_slice(&body)?;
+    let page = body["page_value"].as_str().ok_or("page value")?.to_string();
+    let app = Arc::new(App {
+        router,
+        cookie,
+        page,
+    });
 
     // Keyword queries from the corpus's own names.
     let words: Vec<String> = {
