@@ -655,6 +655,18 @@ fn a_held_hashs_partner_is_never_looked_up() {
     hold_partner(&s, key.0, true);
     let got = adult_enrich::check(&mut s, &engine, ctx, id, T).unwrap();
     assert_eq!(got.err(), Some(Ineligible::Held));
+    // On a child-safety list by its own hash, before the engine knows.
+    s.connection()
+        .execute_batch("DELETE FROM tombstones")
+        .unwrap();
+    s.connection()
+        .execute(
+            "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 1, 0)",
+            [&key.0[..]],
+        )
+        .unwrap();
+    let got = adult_enrich::check(&mut s, &engine, ctx, id, T).unwrap();
+    assert_eq!(got.err(), Some(Ineligible::Held));
 }
 
 /// Pairs `hash` with another one, or holds that other one.

@@ -1021,6 +1021,28 @@ impl Store {
             .optional()?)
     }
 
+    /// Your correction of the torrent stored under a record's swarm
+    /// `hashes`: the first row under them whose own key is one of them, as
+    /// only that row is rewritten (`upgrade_unverified`). The default when
+    /// none is stored or you haven't corrected it.
+    pub fn correction_over(&self, hashes: &[[u8; 20]]) -> Result<ClassCorrection> {
+        for h in hashes {
+            let Some(id) = self.find(&lodestar_metainfo::InfoHash(*h))? else {
+                continue;
+            };
+            let own = self.correction(id)?;
+            let key: Option<[u8; 20]> = self
+                .conn
+                .prepare_cached("SELECT info_hash FROM torrents WHERE id = ?1")?
+                .query_row([id], |r| r.get(0))
+                .optional()?;
+            if key.is_some_and(|k| hashes.contains(&k)) {
+                return Ok(own.unwrap_or_default());
+            }
+        }
+        Ok(ClassCorrection::default())
+    }
+
     /// Your corrections, by torrent id, at most `limit`.
     pub fn corrections(&self, limit: usize) -> Result<Vec<(i64, ClassCorrection)>> {
         let mut stmt = self.conn.prepare_cached(

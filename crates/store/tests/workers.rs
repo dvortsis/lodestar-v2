@@ -641,6 +641,7 @@ const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
     matched: None,
+    core_beneath: false,
 };
 
 /// An IMP-1 job in `reading`, for the import-batch path.

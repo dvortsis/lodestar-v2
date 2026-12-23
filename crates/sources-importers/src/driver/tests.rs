@@ -1420,3 +1420,264 @@ fn a_source_written_mid_commit_is_refused_at_the_read_after_the_batch_ahead() {
         assert!(j.counters.conserved());
     }
 }
+
+/// An entry of yours in the second dump's engine that reads the junk score.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Entry {
+    /// A rule that drops junk.
+    Drop,
+    /// An Is adult classification rule.
+    Adult,
+    /// Both.
+    DropAdult,
+    /// The classification rule, and an exception to a list that has it.
+    ListAdult,
+    /// An exception, by query and by scope.
+    Query,
+    Scope,
+}
+
+/// One film, junk by its size, imported by two dumps in turn: the second
+/// under an engine that drops junk and reads [`SPREAD`] as the Adult-only
+/// core does. `own` is your correction of what the first stored, set
+/// `before` the second run or right before its commit.
+fn imported_twice(
+    name: &str,
+    own: Option<lodestar_store::ClassCorrection>,
+    before: bool,
+    entry: Entry,
+) -> (Store, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lodestar.db");
+    let mut store = Store::open(&db, StoreConfig::default()).unwrap();
+    let source = store.register_source(magnetico::ADAPTER, "1", NOW).unwrap();
+    let row = TorrentRow {
+        name: Value::Text(name.to_owned()),
+        ..TorrentRow::good(1, &[("Garden.Tour.2022.1080p.mkv", 5 << 20)])
+    };
+    // The second dump holds more, so it's another source, and more than a
+    // batch, so one is read ahead.
+    let mut more = rows(1..=ROWS);
+    more[0] = row;
+    let mut strict = stand_in();
+    let exception = |kind, value: &str, scope: Option<&str>| lodestar_store::OverrideRow {
+        id: 1,
+        kind,
+        value: value.as_bytes().to_vec(),
+        strength: 0,
+        scope: scope.map(Into::into),
+        created_at: 0,
+        expires_at: None,
+        shadow_until: None,
+        hits: 0,
+    };
+    let mut set = lodestar_store::RuleSet::default();
+    if [Entry::Adult, Entry::DropAdult, Entry::ListAdult].contains(&entry) {
+        strict.load_class_rules(&[(1, "junk:>0".into(), true)]);
+    }
+    match entry {
+        Entry::Adult => {}
+        Entry::ListAdult => {
+            strict.lists = vec![lodestar_filter::ListLayer {
+                id: 7,
+                action: lodestar_filter::Action::Drop,
+                hashes: std::sync::Arc::new([hash(1)].into_iter().collect()),
+            }];
+            set.exceptions.push(lodestar_store::ExceptionRow {
+                id: 1,
+                rule: "L-7".into(),
+                kind: lodestar_filter::load::KIND_QUERY,
+                value: b"junk:<1".to_vec(),
+            });
+        }
+        Entry::Drop | Entry::DropAdult => set.rules.push(lodestar_store::RuleRow {
+            id: 1,
+            query: "junk:>0".into(),
+            action: lodestar_filter::Action::Drop.code(),
+            enabled: true,
+            shadow_until: None,
+            unless_query: None,
+        }),
+        Entry::Query => set.overrides.push(exception(
+            lodestar_filter::load::KIND_QUERY,
+            "junk:<1",
+            None,
+        )),
+        Entry::Scope => set.overrides.push(exception(
+            lodestar_filter::load::KIND_KEYWORD,
+            "lexa",
+            Some("junk:<1"),
+        )),
+    }
+    let notes = strict.load_rules(&set);
+    assert!(notes.is_empty(), "{notes:?}");
+    let stop = AtomicBool::new(false);
+    let mut torrent = None;
+    for (n, engine) in [stand_in(), strict].iter().enumerate() {
+        // The first dump has a name nothing holds.
+        let first = if entry == Entry::Drop {
+            name
+        } else {
+            "Garden Tour"
+        };
+        more[0].name = Value::Text(if n == 0 { first } else { name }.to_owned());
+        let path = fixture(
+            dir.path(),
+            &format!("{n}.sqlite3"),
+            &more[..if n == 0 { 1 } else { more.len() }],
+        );
+        let mut a = adapter(&path);
+        let id = create(&mut store, &a);
+        if let (Some(t), Some(own)) = (torrent, own) {
+            if before {
+                assert!(store.set_correction(t, own).unwrap());
+            } else {
+                let other = db.clone();
+                let mut set = false;
+                HOOK.with(|h| {
+                    *h.borrow_mut() = Some(Box::new(move |at, _| {
+                        if at == Fault::BeforeCommit && !std::mem::replace(&mut set, true) {
+                            let mut s = Store::open(&other, StoreConfig::default()).unwrap();
+                            assert!(s.set_correction(t, own).unwrap());
+                        }
+                    }))
+                });
+            }
+        }
+        let r = block_on(run(&mut store, id, &mut a, &opts(source, engine, &stop)));
+        HOOK.with(|h| *h.borrow_mut() = None);
+        let r = r.unwrap();
+        assert_eq!(r.ended, Ended::Exhausted);
+        assert!(r.counters.conserved());
+        assert_eq!(r.records, if n == 0 { 1 } else { u64::from(ROWS) });
+        torrent = torrent.or_else(|| store.find(&lodestar_metainfo::InfoHash(hash(1))).unwrap());
+        assert!(torrent.is_some());
+    }
+    let last = lodestar_metainfo::InfoHash(hash(ROWS));
+    assert!(store.find(&last).unwrap().is_some(), "every batch is in");
+    let kept = store.torrent(torrent.unwrap()).unwrap().is_some();
+    assert_eq!(store.held_among(&[hash(1)]).unwrap(), [!kept]);
+    (store, kept)
+}
+
+/// An import over a torrent you corrected is judged with your correction,
+/// also one set right before its commit.
+#[test]
+fn an_import_follows_your_correction() {
+    let not_junk = lodestar_store::ClassCorrection {
+        adult: None,
+        not_junk: true,
+    };
+    let is_adult = lodestar_store::ClassCorrection {
+        adult: Some(true),
+        not_junk: true,
+    };
+    let not_adult = lodestar_store::ClassCorrection {
+        adult: Some(false),
+        not_junk: false,
+    };
+    for before in [true, false] {
+        for (name, own, kept) in [
+            ("Garden Tour", None, false),
+            ("Garden Tour", Some(not_junk), true),
+            ("Garden Tour", Some(not_adult), false),
+            (SPREAD, Some(not_junk), true),
+            (SPREAD, Some(is_adult), false),
+        ] {
+            let (store, got) = imported_twice(name, own, before, Entry::Drop);
+            assert_eq!(got, kept, "{name} {own:?} {before}");
+            let adult = store.adult_hold(&hash(1)).unwrap();
+            assert_eq!(adult, own == Some(is_adult), "{name} {own:?} {before}");
+        }
+    }
+}
+
+/// The child-safety core's hold on an import stands with your correction of
+/// the torrent it's over.
+#[test]
+fn the_cores_hold_on_an_import_stands_with_your_correction() {
+    let not_junk = lodestar_store::ClassCorrection {
+        adult: None,
+        not_junk: true,
+    };
+    for before in [true, false] {
+        for (entry, name) in [
+            (Entry::Adult, SPREAD),
+            (Entry::DropAdult, SPREAD),
+            (Entry::ListAdult, SPREAD),
+            (Entry::Query, "Rolea Lexa"),
+            (Entry::Scope, "Rolea Lexa"),
+        ] {
+            for own in [None, Some(not_junk)] {
+                let (store, kept) = imported_twice(name, own, before, entry);
+                let what = format!("{entry:?} {own:?} {before}");
+                assert!(!kept, "{what}");
+                let adult = store.adult_hold(&hash(1)).unwrap();
+                let beneath = [Entry::DropAdult, Entry::ListAdult].contains(&entry);
+                let named = entry == Entry::Adult || (beneath && own.is_some());
+                assert_eq!(adult, named, "{what}");
+            }
+        }
+    }
+}
+
+/// A later dump that lists a torrent you corrected with no file list, under
+/// a name a rule of yours drops, leaves it stored; one the child-safety
+/// core holds takes it.
+#[test]
+fn a_record_without_files_leaves_a_corrected_torrent() {
+    const NEAR: &str = "rolea lexa";
+    let not_junk = lodestar_store::ClassCorrection {
+        adult: None,
+        not_junk: true,
+    };
+    let beneath = format!("dropme {SPREAD}");
+    for (name, own, adult, kept) in [
+        ("dropme", None, false, false),
+        ("dropme", Some(not_junk), false, true),
+        (NEAR, Some(not_junk), false, false),
+        // The rule is what's named, over a core hold.
+        (&beneath, Some(not_junk), false, true),
+        (&beneath, Some(not_junk), true, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, source) = mem();
+        let mut engine = stand_in();
+        engine.load_rules(&lodestar_store::RuleSet {
+            rules: vec![lodestar_store::RuleRow {
+                id: 1,
+                query: "dropme".into(),
+                action: lodestar_filter::Action::Drop.code(),
+                enabled: true,
+                shadow_until: None,
+                unless_query: None,
+            }],
+            ..Default::default()
+        });
+        if adult {
+            engine.load_class_rules(&[(1, "studiox".into(), true)]);
+        }
+        let stop = AtomicBool::new(false);
+        let mut later = named(1, name);
+        later.total_size = Value::Integer(0);
+        // The later dump holds one more, so it's another source.
+        let dumps = [
+            vec![named(1, "Garden Tour")],
+            vec![later, named(2, "Another")],
+        ];
+        for (n, rows) in dumps.iter().enumerate() {
+            let path = fixture(dir.path(), &format!("{n}.sqlite3"), rows);
+            let mut a = adapter(&path);
+            let id = create(&mut store, &a);
+            let r = block_on(run(&mut store, id, &mut a, &opts(source, &engine, &stop))).unwrap();
+            assert!(r.ended == Ended::Exhausted && r.counters.conserved());
+            if let (0, Some(own)) = (n, own) {
+                let t = store.find(&lodestar_metainfo::InfoHash(hash(1))).unwrap();
+                assert!(store.set_correction(t.unwrap(), own).unwrap());
+            }
+        }
+        let found = store.find(&lodestar_metainfo::InfoHash(hash(1))).unwrap();
+        assert_eq!(found.is_some(), kept, "{name} {own:?}");
+        assert_eq!(store.held_among(&[hash(1)]).unwrap(), [!kept], "{name}");
+    }
+}

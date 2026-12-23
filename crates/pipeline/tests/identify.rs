@@ -697,6 +697,18 @@ fn a_held_hashs_partner_is_held() {
         .unwrap();
     let got = identify::check(&mut s, &engine, ctx, id, T).unwrap();
     assert_eq!(got.err(), Some(Ineligible::Held));
+    // On a child-safety list by its own hash, before the engine knows.
+    s.connection()
+        .execute_batch("DELETE FROM tombstones")
+        .unwrap();
+    s.connection()
+        .execute(
+            "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 1, 0)",
+            [&key.0[..]],
+        )
+        .unwrap();
+    let got = identify::check(&mut s, &engine, ctx, id, T).unwrap();
+    assert_eq!(got.err(), Some(Ineligible::Held));
 }
 
 /// The gate's reasons, one condition at a time, from the store: private,

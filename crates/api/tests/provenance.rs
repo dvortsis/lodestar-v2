@@ -472,6 +472,7 @@ fn import_magnetico(store: &mut Store, name: &str) -> String {
             hits: &[],
             marks: 0,
             matched: None,
+            core_beneath: false,
         },
     })];
     let r = store
