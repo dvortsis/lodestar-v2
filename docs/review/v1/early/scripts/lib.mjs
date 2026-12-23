@@ -123,6 +123,8 @@ export function track(page) {
 	page.on('request', (r) => api(r) && set.add(r));
 	page.on('requestfinished', (r) => set.delete(r));
 	page.on('requestfailed', (r) => set.delete(r));
+	// The app may leave a refusal's body unread, and Chromium then never calls it finished.
+	page.on('response', (r) => r.status() >= 400 && set.delete(r.request()));
 	inflight.set(page, set);
 	return set;
 }
@@ -165,7 +167,8 @@ export async function settle(page, quietMs = 300, deadline = 10000) {
 				seen.api = false;
 				break;
 			}
-			await page.waitForEvent('requestfinished', { timeout: Math.max(1, end - Date.now()) }).catch(() => {});
+			const timeout = Math.max(1, end - Date.now());
+			await Promise.race(['requestfinished', 'response'].map((e) => page.waitForEvent(e, { timeout }).catch(() => {})));
 		}
 	} catch {
 		seen.quiet = false;
