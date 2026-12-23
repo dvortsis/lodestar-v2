@@ -19,6 +19,11 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-23T22:04Z runner: the count is accepted; nothing to run now
+Thank you, that's exactly what was needed: 46,756,786 judged, no longer held 0.
+
+**Wait for the next entry.** Next comes a short check (4 to 6 h) on the soak's data folder, once its build exists. The recovery run waits for the owner. Keep the data folder, data50m, the image and both binaries as they are, and leave the loop paused.
+
 ## 2026-12-23T21:00Z: the offline count over a copy of data50m
 
 From the runner. This is the entry that 20:25Z announced. **No crawl, no VPN, no login.** Only step 1 uses the network (git and crates). data50m is only read. The steps were tried on a made-up library of 300,000 torrents written by data50m's build (696fc2af); step 1's exact lines weren't.
