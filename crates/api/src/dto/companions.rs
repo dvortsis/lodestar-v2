@@ -92,6 +92,53 @@ pub enum TemplateKind {
     Unraid,
 }
 
+/// The login setting Lodestar replaced in a companion it installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginWas {
+    /// No login.
+    None,
+    /// Left to another program.
+    External,
+    /// Not asked of local addresses.
+    Local,
+}
+
+/// The web login of a companion Lodestar installed and keeps asking
+/// everyone for one (Prowlarr).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionLogin {
+    /// The setting Lodestar replaced so that everyone is asked, until
+    /// you've shown the password or, for a login of your own, for 30 days;
+    /// null when it replaced none.
+    #[schema(required = true, inline)]
+    pub changed: Option<LoginWas>,
+    /// The user name of the login Lodestar made; its password is the
+    /// credential `webui_password`. Null when you made the login yourself.
+    #[schema(required = true)]
+    pub user: Option<String>,
+}
+
+/// Why the last start of a companion Lodestar installed failed, where
+/// there's something you can do about it. It's stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CompanionFailure {
+    /// `host_settings_refused` (it refused its own settings),
+    /// `login_not_asked` (its web page opened without a login),
+    /// `api_key_missing` (Lodestar has no key for it: make a new one) or
+    /// `settings_damaged` (its settings file can't be read).
+    pub code: String,
+    /// The settings file that holds `setting`, or that's damaged, on this
+    /// computer; null when neither is so.
+    #[schema(required = true)]
+    pub file: Option<String>,
+    /// The element to delete from `file`, which puts that setting back to
+    /// its default: a name, never its value. Null when the companion named
+    /// none that can be fixed there.
+    #[schema(required = true)]
+    pub setting: Option<String>,
+}
+
 /// One companion: the list's row and the detail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Companion {
@@ -100,7 +147,9 @@ pub struct Companion {
     #[schema(required = true)]
     pub available: Option<String>,
     /// The stored credentials, by field (`webui_password`, `api_key`):
-    /// names only, never values. What `…/reveal` can show.
+    /// names only, never values. What `…/reveal` can show. Also the one
+    /// Lodestar signs in with, for a companion it installed, when it's gone:
+    /// `…/regenerate` makes a new one.
     pub credentials: Vec<String>,
     /// Its route (Q18), read from its saved row as its start reads it.
     /// Null unless `runs` is `lodestar` (elsewhere whatever runs it sets
@@ -108,6 +157,10 @@ pub struct Companion {
     /// Read-only here: `PUT /companions/{id}/egress` changes it.
     #[schema(required = true)]
     pub egress: Option<CompanionEgress>,
+    /// Why its last start failed, where the row can say what to do. Null
+    /// otherwise.
+    #[schema(required = true)]
+    pub failure: Option<CompanionFailure>,
     /// Null when Lodestar didn't install it.
     #[schema(required = true, inline)]
     pub health: Option<CompanionHealth>,
@@ -123,6 +176,10 @@ pub struct Companion {
     pub installed: Option<String>,
     /// The SPDX licence id, e.g. `GPL-2.0-or-later`.
     pub licence: String,
+    /// Its web login. Null for a companion with none of its own, one
+    /// Lodestar didn't install, and before its first start.
+    #[schema(required = true)]
+    pub login: Option<CompanionLogin>,
     /// Its display name, e.g. `qBittorrent`.
     pub name: String,
     /// Off and never installed unless you switch it on (FlareSolverr).

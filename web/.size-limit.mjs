@@ -430,11 +430,14 @@ const settingsUpdatesModules = [/features\/settings\/updates\/(icon|about)\.ts$/
 const settingsCompanionsModules = [/features\/settings\/companions\/icon\.ts$/];
 // Companions' dialogs and panels load on the first press that needs them; gated on their own below.
 const settingsCompanionsParts = [
-	/features\/settings\/companions\/(InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held)\.svelte$/
+	/features\/settings\/companions\/(InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held|Login|Failure)\.svelte$/
 ];
 // The route editor (X-cmp-egress-ui) is one of those parts with its own entry (runner, §2.26): its
 // refusal and restart sentences would crowd the other parts' budget.
 const settingsCompanionsRoute = [/features\/settings\/companions\/Route\.svelte$/];
+// So are the row's web login and why a start failed (X-sec-S6-05): loaded after the first view, only
+// for a row that has one.
+const settingsCompanionsLogin = [/features\/settings\/companions\/(Login|Failure)\.svelte$/];
 // Outputs (OUT-2): the icon and purpose line load after the first view, like Companions'; its
 // 18+ dialog and Security's key flows (through `key-flows.ts`) load on the first press that needs them.
 const settingsOutputsModules = [/features\/settings\/outputs\/icon\.ts$/];
@@ -964,8 +967,13 @@ const settingsCompanionsPartsLazy = requireMeasuredJs(
 	companionsPartsOf(
 		(key) =>
 			settingsCompanionsParts.some((re) => re.test(key)) &&
-			!settingsCompanionsRoute.some((re) => re.test(key))
+			!settingsCompanionsRoute.some((re) => re.test(key)) &&
+			!settingsCompanionsLogin.some((re) => re.test(key))
 	)
+);
+const settingsCompanionsLoginLazy = requireMeasuredJs(
+	'Settings companions login and failure (on demand)',
+	companionsPartsOf((key) => settingsCompanionsLogin.some((re) => re.test(key)))
 );
 const settingsCompanionsRouteLazy = requireMeasuredJs(
 	'Settings companions route editor (on demand)',
@@ -1756,8 +1764,15 @@ export default [
 	// imports, its help and seven refusal sentences in en and zh, and the remove dialog's kept folder.
 	// + the install sandbox notice (X-sec-S6-16): 31.75 → 33.23 KB, measured 32.98 kB.
 	// + the held-row panel (X-companion-sandbox-start): 33.23 → 35.16 KB, measured 34.91 kB.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35.16 KB'),
+	// + what a new web login password came to (X-sec-S6-05): 35.16 → 35.45 KB, measured 35.33 kB.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35.45 KB'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
+	// The row's web login and why a start failed (X-sec-S6-05): measured 2.81 kB.
+	entry(
+		'Settings companions login and failure (on demand)',
+		settingsCompanionsLoginLazy,
+		'2.85 KB'
+	),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
@@ -1890,7 +1905,8 @@ export default [
 						: name === 'CompanionsScreen'
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
 								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
-								'34.46 KB'
+								// + loading the web login's part (X-sec-S6-05): 34.46 → 34.6 KB, measured 34.47 kB.
+								'34.6 KB'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									'35.9 KB'
