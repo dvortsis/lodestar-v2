@@ -88,6 +88,23 @@ impl Ledger {
         }
     }
 
+    /// The keys whose lease in `rows`, the saved queue's, may come back at
+    /// a start, though it ended: no remote worker was given the key after
+    /// it.
+    pub fn may_come_back(&self, rows: &HashMap<Hash, u64>) -> HashSet<Hash> {
+        let mut last: HashMap<&Hash, u64> = HashMap::new();
+        for (&token, (key, holder)) in &self.issued {
+            if *holder != WorkerId::LOCAL {
+                let l = last.entry(key).or_default();
+                *l = token.max(*l);
+            }
+        }
+        (rows.iter())
+            .filter(|&(k, t)| last.get(k) == Some(t))
+            .map(|(&k, _)| k)
+            .collect()
+    }
+
     /// Whether a worker of `minor` may still hold this ended lease: it's too
     /// old to be told which ended, and the lease's end is recorded.
     pub fn untold(&self, minor: u16, token: u64) -> bool {
@@ -272,6 +289,11 @@ pub struct CrashView {
     pub unsaved: HashSet<Hash>,
     /// Keys in the saved queue, but ended by a loss before the crash.
     pub ended_since: HashSet<Hash>,
+    /// Keys in the saved queue whose row names no holder: at the next start
+    /// they're the built-in worker's.
+    pub unnamed: HashSet<Hash>,
+    /// The lease each of the other rows names.
+    pub named: HashMap<Hash, u64>,
     pub uncounted: Uncounted,
 }
 
@@ -288,6 +310,9 @@ pub struct Uncounted {
 pub struct Since {
     pub found: HashSet<Hash>,
     pub lost: HashSet<Hash>,
+    /// The leases remote workers have held all along since the save: their
+    /// rows still name them.
+    pub kept: HashSet<Hash>,
     /// At most these counts were still in memory.
     pub made: Uncounted,
 }
@@ -300,6 +325,7 @@ impl CrashView {
         let counts = [(u.rows, m.rows), (u.losses, m.losses), (u.finds, m.finds)];
         if !self.unsaved.is_subset(&since.found)
             || !self.ended_since.is_subset(&since.lost)
+            || !self.unnamed.is_disjoint(&since.kept)
             || !counts.iter().all(|(lost, made)| (0..=*made).contains(lost))
         {
             return Err(format!(
@@ -308,6 +334,16 @@ impl CrashView {
         }
         Ok(())
     }
+}
+
+/// The remote leases in `saved` (as they were at the queue's save) that are
+/// the same in `now`. Any other key has changed hands since, or its lease
+/// has ended.
+pub fn kept(saved: &Table, now: &Table) -> HashSet<Hash> {
+    (saved.iter())
+        .filter(|&(k, l)| l.0 != WorkerId::LOCAL && now.get(k) == Some(l))
+        .map(|(&k, _)| k)
+        .collect()
 }
 
 /// Leases whose holder doesn't have them: `held` is what each worker holds.
@@ -616,11 +652,14 @@ mod tests {
         let since = Since {
             found: HashSet::from([K]),
             lost: other.clone(),
+            kept: HashSet::from([[3; 20]]),
             made: counts(1, 1, 1),
         };
         let v = CrashView {
             unsaved: HashSet::from([K]),
             ended_since: other.clone(),
+            unnamed: HashSet::from([[4; 20]]),
+            named: HashMap::new(),
             uncounted: counts(1, 0, 1),
         };
         assert!(v.explained_by(&since).is_ok());
@@ -642,6 +681,63 @@ mod tests {
             ..v.clone()
         };
         assert!(older.explained_by(&since).is_err(), "one not lost since");
+        let unnamed = CrashView {
+            unnamed: HashSet::from([[3; 20]]),
+            ..v.clone()
+        };
+        assert!(unnamed.explained_by(&since).is_err(), "still its holder's");
+    }
+
+    #[test]
+    fn only_the_same_remote_lease_is_kept() {
+        let kept = |saved, now| !kept(&saved, &now).is_empty();
+        assert!(kept(leased(A, 1), leased(A, 1)));
+        assert!(!kept(leased(A, 1), leased(B, 2)), "changed hands");
+        assert!(!kept(leased(A, 1), leased(A, 2)), "given again");
+        assert!(!kept(leased(A, 1), Table::new()), "ended");
+        assert!(!kept(Table::new(), leased(A, 1)), "granted since");
+        let local = || leased(WorkerId::LOCAL, 1);
+        assert!(!kept(local(), local()), "its row never names a holder");
+    }
+
+    /// `A` held the key at the save and `B` when the coordinator crashed:
+    /// it's the built-in worker's after the start, and `A`'s lease never
+    /// comes back.
+    #[test]
+    fn a_key_that_changed_hands_never_goes_back() {
+        let (none, key) = (HashSet::new(), HashSet::from([K]));
+        let restart = Cause::Restart {
+            forgotten: &key,
+            revived: &none,
+        };
+        let moved = || {
+            let (l, why) = after(leased(B, 2), false, &returned()).expect("a return");
+            assert_eq!(why, [Why::Returned]);
+            l
+        };
+        let mut l = moved();
+        l.observe(leased(WorkerId::LOCAL, 3), |_| false, &restart, 2)
+            .expect("a restart");
+        assert_eq!(
+            (l.why(1), l.why(2)),
+            (Some(Why::Returned), Some(Why::Restart))
+        );
+        let back = moved().observe(leased(A, 1), |_| false, &restart, 2);
+        assert!(back.is_err(), "the earlier lease");
+    }
+
+    #[test]
+    fn only_the_last_remote_lease_may_come_back() {
+        let mut l = Ledger::default();
+        for (holder, token) in [(A, 1), (B, 2), (WorkerId::LOCAL, 3)] {
+            l.issue(K, holder, token).expect("a token");
+        }
+        l.issue([2; 20], A, 4).expect("another key's");
+        let back = |token| !l.may_come_back(&HashMap::from([(K, token)])).is_empty();
+        assert!(back(2));
+        assert!(!back(1), "another worker had the key since");
+        assert!(!back(3), "the built-in worker's");
+        assert!(!back(4), "another key's");
     }
 
     #[test]
@@ -803,6 +899,8 @@ mod tests {
         let v = CrashView {
             unsaved: keys(0..2),
             ended_since: keys(2..3),
+            unnamed: keys(3..9),
+            named: HashMap::from([([9; 20], 1)]),
             uncounted: Uncounted {
                 rows: 2,
                 losses: 1,
