@@ -372,7 +372,7 @@
 								</EmptyState>
 							{/if}
 						{:else if d.hits.length > 0}
-							<div bind:this={listBox}>
+							<div class="dsc-list" bind:this={listBox}>
 								<VirtualList
 									bind:this={list}
 									items={d.hits}
