@@ -12,6 +12,8 @@ repository.workspace = true
 lodestar-dht.workspace = true
 lodestar-metainfo.workspace = true
 lodestar-peer-wire.workspace = true
+# WK-13b: a dict's own name and path bytes.
+lodestar-bencode.workspace = true
 lodestar-sources.workspace = true
 lodestar-store.workspace = true
 lodestar-tracker-scrape.workspace = true
@@ -42,7 +44,6 @@ workspace = true
 [dev-dependencies]
 lodestar-tracker-scrape = { workspace = true, features = ["testing"] }
 proptest = "1.11.0"
-lodestar-bencode.workspace = true
 lodestar-classify.workspace = true
 lodestar-filter.workspace = true
 lodestar-metainfo.workspace = true

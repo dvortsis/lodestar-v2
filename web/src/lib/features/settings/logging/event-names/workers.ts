@@ -150,6 +150,22 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_workers_reverify_failed_n,
 		m.settings_logging_ev_workers_reverify_failed_h
 	],
+	'workers.checks_unverifiable': [
+		m.settings_logging_ev_workers_checks_unverifiable_n,
+		m.settings_logging_ev_workers_checks_unverifiable_h
+	],
+	'workers.checks_dropped': [
+		m.settings_logging_ev_workers_checks_dropped_n,
+		m.settings_logging_ev_workers_checks_dropped_h
+	],
+	'workers.contradicted': [
+		m.settings_logging_ev_workers_contradicted_n,
+		m.settings_logging_ev_workers_contradicted_h
+	],
+	'workers.checked': [
+		m.settings_logging_ev_workers_checked_n,
+		m.settings_logging_ev_workers_checked_h
+	],
 	'workers.quarantined': [
 		m.settings_logging_ev_workers_quarantined_n,
 		m.settings_logging_ev_workers_quarantined_h
