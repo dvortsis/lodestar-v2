@@ -445,6 +445,12 @@ describe('a start that failed', () => {
 		await open();
 		await until(() => expect(text()).toContain('has no API key for Prowlarr'));
 	});
+	it('says to check the disk when its login could not be saved', async () => {
+		companions[1] = failed({ code: 'login_not_saved', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain("couldn't save its login setting"));
+		expect(text()).toContain("isn't full");
+	});
 	it('names a damaged settings file', async () => {
 		companions[1] = failed({ code: 'settings_damaged', file: '/data/config.xml', setting: null });
 		await open();

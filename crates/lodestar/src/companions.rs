@@ -134,10 +134,11 @@ fn shown_path(p: &Path) -> String {
 /// are in `home`, as the row says it.
 fn failure_of(code: &str, home: &Path) -> Option<CompanionFailure> {
     use lodestar_companions::configure::prowlarr;
-    use lodestar_companions::manager::{KEY_MISSING, SETTINGS_DAMAGED};
+    use lodestar_companions::manager::{KEY_MISSING, SETTINGS_DAMAGED, STORE_FAILED};
     let file = || Some(shown_path(&home.join("config.xml")));
     let (code, file, setting) = match code {
         prowlarr::LOGIN_NOT_ASKED | KEY_MISSING => (code, None, None),
+        STORE_FAILED => ("login_not_saved", None, None),
         SETTINGS_DAMAGED => (code, file(), None),
         _ => {
             let setting = prowlarr::settings_refused(code)?;
@@ -1881,7 +1882,12 @@ impl Service {
 
     /// Why its last start failed, where the row can say what to do.
     fn failure(&self, id: &CompanionId) -> Option<CompanionFailure> {
-        failure_of(self.manager.not_configured(id)?, &self.manager.home(id))
+        let code = self.manager.not_configured(id)?;
+        // Tried again while it runs: only one that was stopped for it says so.
+        if code == lodestar_companions::manager::STORE_FAILED && self.manager.supervised(id) {
+            return None;
+        }
+        failure_of(code, &self.manager.home(id))
     }
 
     /// The web login of a companion Lodestar installed, as its last start
@@ -4331,6 +4337,7 @@ mod tests {
         for (code, want) in [
             ("login_not_asked", ("login_not_asked", None, None)),
             ("api_key_missing", ("api_key_missing", None, None)),
+            ("store", ("login_not_saved", None, None)),
             ("settings_damaged", ("settings_damaged", Some(&file), None)),
             (
                 "host_settings_refused",

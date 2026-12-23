@@ -4500,6 +4500,8 @@ export interface components {
             /**
              * @description `host_settings_refused` (it refused its own settings),
              *     `login_not_asked` (its web page opened without a login),
+             *     `login_not_saved` (Lodestar couldn't save something about its
+             *     login, as on a full disk),
              *     `api_key_missing` (Lodestar has no key for it: make a new one) or
              *     `settings_damaged` (its settings file can't be read).
              */

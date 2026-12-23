@@ -1689,6 +1689,12 @@ impl Manager {
         unset.get(id).copied()
     }
 
+    /// Whether Lodestar runs `id` now, or starts it again by itself: false
+    /// once it's stopped.
+    pub fn supervised(&self, id: &CompanionId) -> bool {
+        self.0.p.run.status(id).is_some()
+    }
+
     /// The installed companions and their health (CMP-10).
     pub fn snapshot(&self) -> watch::Receiver<Snapshot> {
         self.0.snapshot.subscribe()
@@ -2197,8 +2203,16 @@ impl Manager {
         self.off(move |m| {
             // A password Lodestar made before yours stays stored: if you
             // changed only the user name, it's still the one that signs in.
+            let key = login_key(id);
+            if m.p
+                .rows
+                .noted(&key)
+                .is_ok_and(|w| w.as_deref() == Some(whose))
+            {
+                return Ok(());
+            }
             m.p.rows
-                .note(&login_key(id), Some(whose))
+                .note(&key, Some(whose))
                 .map_err(|_| failed("configure")("store"))
         })
         .await?;
@@ -2528,6 +2542,8 @@ const LOGIN_LIMIT: Duration = Duration::from_secs(60);
 /// that gets no answer takes up to 10 s.
 const SLOT_WAIT: Duration = Duration::from_secs(15);
 
+/// The part of the deadline the first try gets, however late it starts.
+const LAST_TRY: u32 = 5;
 /// How long until a configuration that failed in passing is tried again.
 const CONFIGURE_AGAIN: Duration = Duration::from_secs(2);
 
@@ -2989,16 +3005,40 @@ impl Manager {
             // When its login is next looked at, whatever its state does
             // until then.
             let mut look = tokio::time::Instant::now() + login_every;
+            // Since when the process that's up has had a login that isn't
+            // settled, and which run of it that is.
+            let mut unsettled: Option<(u64, tokio::time::Instant)> = None;
             loop {
                 let s = *status.borrow_and_update();
                 let state = s.state;
+                let up = matches!(state, State::Running | State::Unhealthy { .. });
+                if !up {
+                    unsettled = None;
+                } else if login && (!configured || checked != Some(s.run)) {
+                    let since = unsettled.filter(|(run, _)| *run == s.run);
+                    unsettled = since.or(Some((s.run, tokio::time::Instant::now())));
+                }
+                let by = match (unsettled, weak.upgrade()) {
+                    (_, None) => return,
+                    (None, _) => None,
+                    (Some((_, since)), Some(m)) => Some(since + m.deadline()),
+                };
                 let next = match state {
                     State::Running if last != Health::Healthy || checked != Some(s.run) => {
                         // Its login is settled again in every run: its own
                         // backup may have been restored in between.
                         configured &= !login || checked == Some(s.run);
                         checked = Some(s.run);
-                        if !check.healthy(id, &target).await {
+                        let healthy = check.healthy(id, &target);
+                        let healthy = match by {
+                            // Always long enough for one check.
+                            Some(by) => {
+                                let by = by.max(tokio::time::Instant::now() + CONFIGURE_AGAIN);
+                                tokio::time::timeout_at(by, healthy).await.unwrap_or(false)
+                            }
+                            None => healthy.await,
+                        };
+                        if !healthy {
                             Some(Health::Unhealthy)
                         } else if configured {
                             Some(Health::Healthy)
@@ -3010,7 +3050,7 @@ impl Manager {
                             // run takes it over; past the deadline it's
                             // stopped. The slot is kept until any stop.
                             let (me, slot, outcome) =
-                                match configure_run(&weak, id, run, &target, &status).await {
+                                match configure_run(&weak, id, run, &target, &status, by).await {
                                     Configured::Gone => return,
                                     Configured::Down => {
                                         // This run isn't settled yet.
@@ -3025,6 +3065,7 @@ impl Manager {
                             match outcome {
                                 Ok(()) => {
                                     configured = true;
+                                    unsettled = None;
                                     Some(Health::Healthy)
                                 }
                                 Err(e) => {
@@ -3053,6 +3094,14 @@ impl Manager {
                     }
                     last = h;
                 }
+                // Its health checks may go on failing while it's up: it
+                // isn't left so past the deadline either.
+                if let Some(by) = by.filter(|_| unsettled.is_some()) {
+                    match give_up_on(&weak, id, run, &version, &status, s.run, by).await {
+                        true => return,
+                        false => look = look.min(tokio::time::Instant::now() + CONFIGURE_AGAIN),
+                    }
+                }
                 loop {
                     tokio::select! {
                         changed = status.changed() => match changed {
@@ -3065,6 +3114,7 @@ impl Manager {
                     // Not settled yet, or not healthy when last checked:
                     // that comes first, and settles its login too.
                     if !configured || last != Health::Healthy {
+                        configured = false;
                         break;
                     }
                     match login_again(&weak, id, run, &target, &version, &status).await {
@@ -3075,6 +3125,14 @@ impl Manager {
                             // stopped if it can't be by the deadline.
                             configured = false;
                             checked = None;
+                            let Some(m) = weak.upgrade() else {
+                                return;
+                            };
+                            // Shown as being checked until it is.
+                            if !m.publish_run(id, run, &version, Health::Unknown) {
+                                return;
+                            }
+                            last = Health::Unknown;
                             break;
                         }
                     }
@@ -3170,6 +3228,45 @@ async fn login_again(
     }
 }
 
+/// Stops run `run` of `id`, whose login still isn't settled at `by`: what
+/// its health checks say of it kept it from being configured. Answers
+/// whether that's over. Not yet while an operation holds the slot, for up
+/// to another deadline, nor once its process has been replaced.
+async fn give_up_on(
+    weak: &std::sync::Weak<Inner>,
+    id: &'static CompanionId,
+    run: u64,
+    version: &Version,
+    status: &watch::Receiver<Status>,
+    process: u64,
+    by: tokio::time::Instant,
+) -> bool {
+    let now = tokio::time::Instant::now();
+    if now < by {
+        return false;
+    }
+    let Some(m) = weak.upgrade() else {
+        return true;
+    };
+    let slot = m.claim_for(id, Holder::Follower).ok();
+    if slot.is_none() && now < by + m.deadline() {
+        return false;
+    }
+    if !m.is_run(id, run) {
+        return true;
+    }
+    let s = *status.borrow();
+    let up = matches!(s.state, State::Running | State::Unhealthy { .. });
+    if !up || s.run != process {
+        return false;
+    }
+    let e = failed("configure")(m.p.run.refusal(id).unwrap_or("unhealthy"));
+    m.set_unset(id, Some(&e));
+    Manager(m).stop_unset(id, run, version, &e).await;
+    drop(slot);
+    true
+}
+
 /// How configuring a run ended.
 enum Configured {
     /// A later run has begun, or the manager is gone.
@@ -3183,13 +3280,15 @@ enum Configured {
 /// [`Manager::configure_now`] for run `run`, tried again while it only
 /// fails in passing, up to the deadline: no try runs past it. The slot is
 /// held for each try and let go in between, so an operation can take the
-/// companion over.
+/// companion over. `by`: when a login that isn't settled is given up on,
+/// though never before one try.
 async fn configure_run(
     weak: &std::sync::Weak<Inner>,
     id: &'static CompanionId,
     run: u64,
     target: &Target,
     status: &watch::Receiver<Status>,
+    by: Option<tokio::time::Instant>,
 ) -> Configured {
     let Some(deadline) = weak.upgrade().map(|m| m.deadline()) else {
         return Configured::Gone;
@@ -3220,7 +3319,10 @@ async fn configure_run(
             return Configured::Down;
         }
         let now = tokio::time::Instant::now();
-        let give_up = *give_up.get_or_insert(now + deadline);
+        let give_up = *give_up.get_or_insert_with(|| match by {
+            Some(by) => by.max(now + deadline / LAST_TRY),
+            None => now + deadline,
+        });
         let left = give_up.saturating_duration_since(now);
         let done = me.configure_within(id, target, left).await;
         // One that stopped meanwhile, even if it's up again, refused
@@ -3311,12 +3413,19 @@ pub const KEY_MISSING: &str = "api_key_missing";
 /// Its own settings file can't be read, so nothing can be written into it.
 pub const SETTINGS_DAMAGED: &str = "settings_damaged";
 
+/// The code when Lodestar couldn't save something about it, as on a full disk.
+pub const STORE_FAILED: &str = "store";
+
 /// Whether a configuration failed in a way that may pass: no answer, one
-/// cut off, or one from a companion that's still busy, not a refusal.
+/// cut off, or one from a companion that's still busy, not a refusal. Nor
+/// is a write of Lodestar's own that failed.
 fn passing(e: &ManagerError) -> bool {
     matches!(
         e,
         ManagerError::Step {
+            step: "configure" | "credentials",
+            code: STORE_FAILED,
+        } | ManagerError::Step {
             step: "configure",
             code: "timeout"
                 | "timed_out"

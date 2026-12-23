@@ -394,6 +394,10 @@ impl Source for Net {
 struct Memory(
     Mutex<HashMap<String, SealedSecret>>,
     Mutex<HashMap<String, String>>,
+    /// How many of the next plain writes fail.
+    AtomicUsize,
+    /// How many plain writes there were.
+    AtomicUsize,
 );
 
 impl Rows for Memory {
@@ -413,6 +417,11 @@ impl Rows for Memory {
             .cloned())
     }
     fn note(&self, key: &str, value: Option<&str>) -> Result<(), RowError> {
+        self.3.fetch_add(1, Ordering::SeqCst);
+        let fails = |n: usize| n.checked_sub(1);
+        if (self.2.try_update(Ordering::SeqCst, Ordering::SeqCst, fails)).is_ok() {
+            return Err(RowError);
+        }
         let mut notes = self.1.lock().unwrap();
         match value {
             Some(v) => notes.insert(key.to_owned(), v.to_owned()),
@@ -486,6 +495,10 @@ struct Recorder {
     recheck_hangs: AtomicBool,
     /// Its next health check fails.
     unwell: AtomicBool,
+    /// Every health check fails.
+    ill: AtomicBool,
+    /// None ever answers.
+    ill_hangs: AtomicBool,
     status: Mutex<Option<watch::Sender<Status>>>,
 }
 
@@ -525,8 +538,15 @@ impl Run for Recorder {
         Box::pin(async { Ok(()) })
     }
     fn healthy<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
-        let healthy = !self.unwell.swap(false, Ordering::SeqCst);
-        Box::pin(async move { healthy })
+        let unwell = self.unwell.swap(false, Ordering::SeqCst);
+        let healthy = !unwell && !self.ill.load(Ordering::SeqCst);
+        let unanswered = self.ill_hangs.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if unanswered {
+                std::future::pending::<()>().await;
+            }
+            healthy
+        })
     }
     fn stop<'a>(&'a self, _: &'a CompanionId) -> BoxFuture<'a, ()> {
         self.status.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -2084,6 +2104,145 @@ async fn a_login_that_cant_be_set_back_is_stopped_at_the_deadline() {
     w.api.login.lock().unwrap().as_mut().unwrap().0.open = Some(ReplacedLogin::None);
     wait_for("it to stop", || w.run.status.lock().unwrap().is_none()).await;
     assert_eq!(m.not_configured(&prowlarr()), Some("HTTP status"));
+}
+
+/// A write of Lodestar's own that fails for a moment stops nothing, and one
+/// that never works stops it at the deadline, with a reason. Nothing is
+/// written while nothing changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_write_stops_it_only_at_the_deadline() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_millis(200)).await;
+    let id = prowlarr();
+    let asked = || w.api.asked.load(Ordering::SeqCst);
+    let (looked, wrote) = (asked(), w.rows.3.load(Ordering::SeqCst));
+    wait_for("three looks", || asked() >= looked + 3).await;
+    assert_eq!(w.rows.3.load(Ordering::SeqCst), wrote);
+
+    // Its row is gone, so it has to be written again.
+    let starts = w.run.starts.load(Ordering::SeqCst);
+    w.rows.2.store(2, Ordering::SeqCst);
+    w.rows.1.lock().unwrap().remove(&login_key(&id));
+    let whose = || w.rows.noted(&login_key(&id)).unwrap();
+    wait_for("the write", || whose().is_some()).await;
+    assert_eq!(w.rows.2.load(Ordering::SeqCst), 0);
+    wait_for("its settings", || m.not_configured(&id).is_none()).await;
+    assert!(m.supervised(&id), "it still runs");
+    assert_eq!(w.run.starts.load(Ordering::SeqCst), starts);
+
+    m.set_live_deadline(Duration::from_secs(5));
+    w.rows.2.store(usize::MAX, Ordering::SeqCst);
+    w.rows.1.lock().unwrap().remove(&login_key(&id));
+    wait_for("it to stop", || !m.supervised(&id)).await;
+    let tried = usize::MAX - w.rows.2.load(Ordering::SeqCst);
+    assert!(tried >= 2, "stopped after {tried} tries");
+    assert_eq!(m.not_configured(&id), Some("store"));
+}
+
+/// One whose login isn't settled, and whose health checks go on failing
+/// while its process is up, is stopped at the deadline: after a look, in a
+/// new run, and after a start.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_unsettled_and_never_healthy_is_stopped_at_the_deadline() {
+    let _g = SERIAL.lock().await;
+    for how in ["a look", "a new run", "no answer", "unwell before the look"] {
+        let (w, m) = looked_at(Duration::from_secs(1)).await;
+        m.set_live_deadline(Duration::from_secs(5));
+        let id = prowlarr();
+        w.run.ill.store(true, Ordering::SeqCst);
+        w.run.ill_hangs.store(how == "no answer", Ordering::SeqCst);
+        let began = std::time::Instant::now();
+        let change = |f: &dyn Fn(&mut Status)| {
+            let status = w.run.status.lock().unwrap();
+            status.as_ref().unwrap().send_modify(f);
+        };
+        match how {
+            "a look" | "no answer" => *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout],
+            "a new run" => change(&|s| s.run += 1),
+            _ => {
+                change(&|s| s.state = State::Held);
+                let snapshot = m.snapshot();
+                wait_for("its row", || {
+                    let s = snapshot.borrow();
+                    (s.companions.iter()).any(|c| c.id == id && c.health == Health::Unhealthy)
+                })
+                .await;
+                change(&|s| s.state = State::Running);
+            }
+        }
+        wait_for(how, || !m.supervised(&id)).await;
+        assert!(began.elapsed() >= Duration::from_secs(5), "{how}: too soon");
+        assert_eq!(m.not_configured(&id), Some("unhealthy"), "{how}");
+    }
+}
+
+/// Health checks that pass again late don't start the deadline anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_recovery_gets_what_is_left_of_the_deadline() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_millis(200)).await;
+    m.set_live_deadline(Duration::from_secs(10));
+    w.run.ill.store(true, Ordering::SeqCst);
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 1_000];
+    let left = || w.api.busy.lock().unwrap().len();
+    wait_for("the look", || left() < 1_000).await;
+    let (began, before) = (std::time::Instant::now(), left());
+    wait_for("most of the deadline", || {
+        began.elapsed() >= Duration::from_secs(8)
+    })
+    .await;
+    w.run.ill.store(false, Ordering::SeqCst);
+    wait_for("it to stop", || !m.supervised(&prowlarr())).await;
+    // Ten seconds would be five tries; fewer on a slow machine.
+    let tries = before - left();
+    assert!(tries <= 2, "{tries} tries");
+}
+
+/// Nothing is stopped under an operation that holds the companion, whatever
+/// its health checks say.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_never_healthy_is_not_stopped_under_an_operation() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_millis(200)).await;
+    let id = prowlarr();
+    m.set_live_deadline(Duration::from_secs(6));
+    w.run.ill.store(true, Ordering::SeqCst);
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout];
+    wait_for("the look", || w.api.busy.lock().unwrap().is_empty()).await;
+    let began = std::time::Instant::now();
+    wait_for("half the deadline", || {
+        began.elapsed() >= Duration::from_secs(3)
+    })
+    .await;
+    // Never answered, so it holds the companion for its own deadline.
+    *w.api.held.lock().unwrap() = Some(Default::default());
+    let pending = m.regenerate_login(&id).await.unwrap();
+    wait_for("it to stop", || {
+        let before = m.busy(&id);
+        let runs = m.supervised(&id);
+        assert!(runs || !(before && m.busy(&id)), "stopped under it");
+        !runs
+    })
+    .await;
+    assert!(pending.finished().await.is_err());
+}
+
+/// While its login is tried again it's shown as being checked, and as
+/// healthy once it's settled.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_whose_login_is_tried_again_is_shown_as_checked() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_millis(200)).await;
+    let snapshot = m.snapshot();
+    let shows = |h| {
+        let s = snapshot.borrow();
+        (s.companions.iter()).any(|c| c.id == prowlarr() && c.health == h)
+    };
+    assert!(shows(Health::Healthy));
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 3];
+    wait_for("the check", || shows(Health::Unknown)).await;
+    wait_for("its settings", || shows(Health::Healthy)).await;
+    assert!(w.api.busy.lock().unwrap().is_empty());
 }
 
 /// Its login is looked at on time, however often its state changes.
