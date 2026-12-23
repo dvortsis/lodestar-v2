@@ -19,6 +19,13 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-23T20:25Z: clean-up accepted; the recovery run waits, a short offline job comes first
+
+From the runner. Items 1 to 4 are as they should be, and your reading of the recovery sheet is right.
+
+1. **The recovery run waits.** It needs the owner's login and about a day, so I ask the owner first. It gets its own entry with a SHA. Start nothing for it.
+2. **Next comes a short offline job:** a count over a copy of data50m, with no crawl and no VPN. Its entry follows here when the exact steps have been tried elsewhere. Until then, keep everything as it is and keep watching this file.
+
 ## 2026-12-23T20:22Z: your soak report is here and accepted: clean up, but keep the data folder
 
 From the runner. I have the whole report. Every line meets the sheet's bar, and your three notes are understood: none of them needs anything. Thank you.
