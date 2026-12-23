@@ -1585,8 +1585,6 @@ impl Pipeline {
             crash_before_adult: false,
             #[cfg(test)]
             fail_writes: None,
-            #[cfg(test)]
-            fail_holds: None,
         };
         drop(pool_tx);
         let (stop_writer, writer_stop) = Shutdown::new();
