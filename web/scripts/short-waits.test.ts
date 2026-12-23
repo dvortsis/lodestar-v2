@@ -1,11 +1,12 @@
 import { Linter } from 'eslint';
+import ts from 'typescript-eslint';
 import { describe, expect, it } from 'vitest';
 import { SHORT_WAITS } from './short-waits.mjs';
 
 const linter = new Linter();
 const problems = (code: string) =>
 	linter.verify(code, {
-		languageOptions: { ecmaVersion: 2024, sourceType: 'module' },
+		languageOptions: { parser: ts.parser as Linter.Parser },
 		rules: { 'no-restricted-syntax': ['error', ...SHORT_WAITS] }
 	});
 
@@ -20,11 +21,20 @@ describe('SHORT_WAITS', () => {
 		"screen.findByRole('button', {}, { timeout: 2000 });",
 		"findAllByText('x', {}, { timeout: 2000 });",
 		'const WAIT = { timeout: 2000 };',
+		'const WAIT = { timeout: 2000 } as const;',
+		'waitFor(f, { timeout: 2000 } as const);',
+		"waitFor(f, { 'timeout': 2000 });",
 		'configure({ asyncUtilTimeout: 2000 });',
 		'vi.setConfig({ testTimeout: 10_000 });',
 		"it('x', f, 5000);",
 		"it.only('x', f, 10_000);",
 		"it.each([1])('x', f, 5000);",
+		"it.each`a`('x', f, 5000);",
+		"it.concurrent.only('x', f, 5000);",
+		"it.concurrent.each([1])('x', f, 5000);",
+		"it('x', { timeout: 5000 }, f);",
+		"describe('x', { timeout: 10_000 }, f);",
+		"describe('x', f, 5000);",
 		'beforeEach(f, 5000);'
 	])('refuses %s', (code) => {
 		const found = problems(code);
@@ -42,6 +52,7 @@ describe('SHORT_WAITS', () => {
 		'vi.setConfig({ testTimeout: 15_000 });',
 		"it('x', f, 15_000);",
 		"it('5000', f);",
+		"describe('x', { timeout: 20_000 }, f);",
 		"it.each([1, 2])('%i', f);",
 		"toast.push({ text: 'Soon', timeout: 1000 });"
 	])('allows %s', (code) => {

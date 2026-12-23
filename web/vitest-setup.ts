@@ -10,8 +10,8 @@ const WAIT_MS = 10_000;
 configure({ asyncUtilTimeout: WAIT_MS });
 
 // Vitest has no setting for `vi.waitFor` and `vi.waitUntil`. A number is the call's own limit.
-const patient = <O extends object>(options?: number | O) =>
-	typeof options === 'number' ? options : { timeout: WAIT_MS, ...options };
+const patient = <O extends { timeout?: number }>(options?: number | O) =>
+	typeof options === 'number' ? options : { ...options, timeout: options?.timeout ?? WAIT_MS };
 const { waitFor, waitUntil } = vi;
 vi.waitFor = (callback, options) => waitFor(callback, patient(options));
 vi.waitUntil = (callback, options) => waitUntil(callback, patient(options));
