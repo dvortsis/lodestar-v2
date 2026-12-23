@@ -4046,8 +4046,9 @@ mod tests {
     #[test]
     fn the_running_file_is_the_one_this_process_started_from() {
         use super::super::overlay::{exe_sha256, running_sha256};
-        let sleep = std::fs::canonicalize("/bin/sleep").unwrap();
-        let mut child = std::process::Command::new(&sleep)
+        // By its usual name: it can be a link into one program for many
+        // commands, which goes by the name it's started under.
+        let mut child = std::process::Command::new("/bin/sleep")
             .arg("60")
             .spawn()
             .unwrap();
@@ -4055,6 +4056,7 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         let of = |path| lodestar_update::Sha256::of(&std::fs::read(path).unwrap());
+        let sleep = std::fs::canonicalize("/bin/sleep").unwrap();
         assert_eq!(got, Some(of(sleep)));
         let own = std::env::current_exe().unwrap();
         let fits = own.metadata().unwrap().len() <= lodestar_update::doc::MAX_ARTIFACT_SIZE;
