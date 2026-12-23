@@ -205,6 +205,11 @@
 			})}
 		</p>
 	{/if}
+	{#if c.login || c.failure}
+		{#await import('./Login.svelte') then { default: Login }}
+			<Login {c} />
+		{/await}
+	{/if}
 
 	{#if held && c.sandbox}
 		<!-- Held below its confirmed sandbox level: loads only for such a row. -->

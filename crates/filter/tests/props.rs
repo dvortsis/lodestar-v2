@@ -3697,6 +3697,8 @@ fn budget_worst_case() {
         .collect();
     // The phonetic letters, small capitals among them.
     let looks: Vec<char> = ('\u{1D00}'..='\u{1D22}').chain("1112".chars()).collect();
+    // Hangul's old letters.
+    let rare: Vec<char> = ('\u{1160}'..='\u{11FF}').chain("1112".chars()).collect();
     let words_of = |set: Vec<char>, len: usize, sep: &'static str| -> Shape {
         Box::new(move |n| each(n, |i| vec![words(&set, len, 4_000, i as u64 + 7, sep)]))
     };
@@ -3716,6 +3718,14 @@ fn budget_worst_case() {
             words_of("abcdefgh1112".chars().collect(), 8, " "),
         ),
         ("look-alikes read anew", words_of(looks.clone(), 8, " ")),
+        // Letters that take a search to tell they are letters, and a digit
+        // that stands for one.
+        ("long words of rare letters", words_of(rare, 60, " ")),
+        // The same with letters of an age word.
+        (
+            "long look-alikes and digits",
+            words_of("\u{1D00}gy\u{1D07}\u{1D05}3".chars().collect(), 90, " "),
+        ),
         ("long look-alikes", words_of(looks.clone(), 60, " ")),
         // The same between marks.
         (
@@ -3727,6 +3737,95 @@ fn budget_worst_case() {
         (
             "spelled out",
             Box::new(|n| each(n, |_| vec!["a b c d 1 ".repeat(400)])),
+        ),
+        // Rows of characters on their own, parted by longer words.
+        (
+            "rows of characters",
+            Box::new(|n| {
+                each(n, |i| {
+                    let row = format!("{}{}", "a 1 b c ".repeat(6), "word ");
+                    vec![format!("{i} {}", row.repeat(70))]
+                })
+            }),
+        ),
+        (
+            "short rows of characters",
+            Box::new(|n| each(n, |i| vec![format!("{i} {}", "a 1 b word ".repeat(350))])),
+        ),
+        (
+            "rows of characters, not ASCII",
+            Box::new(|n| {
+                each(n, |i| {
+                    let row = format!("{}{}", "\u{1D00} 1 b c ".repeat(6), "word ");
+                    vec![format!("{i} {}", row.repeat(60))]
+                })
+            }),
+        ),
+        (
+            "characters between signs",
+            Box::new(|n| each(n, |i| vec![format!("{i} {}", "@ y $/".repeat(400))])),
+        ),
+        (
+            "characters between more signs",
+            Box::new(|n| each(n, |i| vec![format!("{i} {}", "@ @ g $ $/".repeat(300))])),
+        ),
+        (
+            "characters between signs, not ASCII",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "@ @ \u{1D00} g 1 $ $/".repeat(200))]
+                })
+            }),
+        ),
+        (
+            "a letter and a digit, far apart",
+            Box::new(|n| {
+                let gap = ".".repeat(300);
+                each(n, move |i| {
+                    vec![format!("{i} {}", format!("a{gap}2{gap}").repeat(7))]
+                })
+            }),
+        ),
+        (
+            "digits far apart",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!(
+                        "{i} {}",
+                        format!("2{}", ".".repeat(300)).repeat(14)
+                    )]
+                })
+            }),
+        ),
+        (
+            "many signs between characters",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!(
+                        "{i} {}",
+                        format!("a {}2 ", "@ ".repeat(200)).repeat(10)
+                    )]
+                })
+            }),
+        ),
+        (
+            "many signs before a character",
+            Box::new(|n| each(n, |i| vec![format!("{i} {} a", "@".repeat(4_000))])),
+        ),
+        (
+            "paths of signs",
+            Box::new(|n| each(n, |_| vec!["@".repeat(250), "$ ".repeat(125)])),
+        ),
+        (
+            "characters far apart",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!(
+                        "{i} {}",
+                        format!("a{0}1{0}b word ", ".".repeat(60)).repeat(30)
+                    )]
+                })
+            }),
         ),
         ("distinct CJK", words_of(cjk, 1, " ")),
         ("characters sharing a slot", words_of(shared, 3, " ")),
@@ -4518,5 +4617,5 @@ fn typical_torrents_cost_what_they_did() {
             .expect("within the budget")
         })
         .sum();
-    assert_eq!(total, 9_806_331);
+    assert_eq!(total, 9_870_671);
 }

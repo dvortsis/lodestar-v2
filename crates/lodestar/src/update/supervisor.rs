@@ -1219,6 +1219,23 @@ impl Supervisor {
     }
 }
 
+/// What [`rollback_offline`] asks about: `failed` rolled back to
+/// `previous`, with the store restored from `snapshot` or kept.
+fn offline_summary(failed: &str, previous: &str, snapshot: Option<&str>) -> String {
+    use super::restore_scrub::{SETTINGS, no_interface};
+    let store = match snapshot {
+        Some(snap) => format!(
+            "the store is restored from {snap}: torrents stored since {failed} was installed \
+             are lost. {SETTINGS}"
+        ),
+        None => "the store is kept as it is.".to_string(),
+    };
+    format!(
+        "Roll {failed} back to {previous}: {store}{} {failed} is never installed again.",
+        no_interface(previous)
+    )
+}
+
 /// `lodestar rollback --update` (server stopped): takes the lock, then
 /// finishes a journal in progress or rolls the active overlay back to its
 /// previous version (reason `manual`, lost torrents unknown). It starts
@@ -1261,18 +1278,7 @@ pub fn rollback_offline(
             }
             let preview = journal::preview(&ctx, &active.version, &active.previous)
                 .map_err(Failure::Refused)?;
-            let restores = match preview {
-                Some(snap) => format!(
-                    "the store is restored from {snap}: torrents stored since {} was installed \
-                     are lost",
-                    active.version
-                ),
-                None => "the store is kept as it is".to_string(),
-            };
-            let summary = format!(
-                "Roll {} back to {}: {restores}. {} is never installed again.",
-                active.version, active.previous, active.version
-            );
+            let summary = offline_summary(&active.version, &active.previous, preview.as_deref());
             if !confirm(&summary)? {
                 println!("Nothing was changed.");
                 return Ok(());
@@ -1371,6 +1377,21 @@ fn exit_code(status: i32) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_offline_summary_says_what_stays_as_it_is_now() {
+        use crate::update::restore_scrub::SETTINGS;
+        let warning = "can't limit crawling to a VPN interface";
+        for (previous, warns) in [("0.5.1", true), ("0.6.0", false), ("image", false)] {
+            let restored = offline_summary("0.7.0", previous, Some("lodestar.pre-v13.db"));
+            assert!(restored.contains(SETTINGS), "{restored}");
+            assert_eq!(restored.contains(warning), warns, "{restored}");
+            let kept = offline_summary("0.7.0", previous, None);
+            assert!(kept.contains("the store is kept as it is."), "{kept}");
+            assert!(!kept.contains(SETTINGS), "{kept}");
+            assert_eq!(kept.contains(warning), warns, "{kept}");
+        }
+    }
 
     /// A supervisor over a fresh data folder, with `0.9.0` in probation
     /// (no attempt charged yet).
