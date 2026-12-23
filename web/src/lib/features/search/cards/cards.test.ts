@@ -8,12 +8,12 @@ describe('cards layout', () => {
 	it('picks one to three columns from the list width', () => {
 		expect([0, 200, 279, 560, 839, 840, 2000].map(columns)).toEqual([1, 1, 1, 2, 2, 3, 3]);
 	});
-	it('chunks hits into rows of cols, keyed by the first hash', () => {
+	it('chunks hits into rows of cols, keyed by the columns and the first hash', () => {
 		const hits = [1, 2, 3, 4, 5].map((n) => hit(n));
 		const rows = chunk(hits, 2);
 		expect(rows.map((r) => r.items.length)).toEqual([2, 2, 1]);
 		expect(rows.map((r) => r.start)).toEqual([0, 2, 4]);
-		expect(rows[1]!.key).toBe(hits[2]!.hash);
+		expect(rows[1]!.key).toBe(`2:${hits[2]!.hash}`);
 		expect(chunk([], 3)).toEqual([]);
 	});
 });
