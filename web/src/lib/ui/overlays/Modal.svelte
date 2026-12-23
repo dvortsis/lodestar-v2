@@ -16,7 +16,8 @@
 		trigger?: Snippet<[{ props: Record<string, unknown> }]>;
 		open?: boolean;
 		onOpenChange?: (open: boolean) => void;
-		placement: 'center' | 'left' | 'right' | 'bottom';
+		/** `top`: a fixed top edge, for content that changes height while it's used (the palette). */
+		placement: 'center' | 'top' | 'left' | 'right' | 'bottom';
 		/** Pass `false` to render the title for assistive tech only. */
 		showTitle?: boolean;
 		/** Where focus starts on open; when it returns nothing, the first focusable element. */
@@ -57,7 +58,8 @@
 
 	const panel: Record<Props['placement'], string> = {
 		center:
-			'ls-dialog fixed top-1/2 left-1/2 max-h-4/5 w-full max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-sheet',
+			'ls-dialog fixed inset-x-4 top-1/2 mx-auto max-h-4/5 max-w-lg -translate-y-1/2 rounded-sheet',
+		top: 'ls-dialog fixed inset-x-4 top-3/20 mx-auto max-h-4/5 max-w-lg rounded-sheet',
 		right: 'ls-sheet fixed inset-y-0 right-0 w-full max-w-(--drawer-overlay-width) rounded-s-sheet',
 		left: 'ls-sheet fixed inset-y-0 left-0 w-full max-w-(--drawer-overlay-width-narrow) rounded-e-sheet',
 		bottom: 'ls-sheet fixed inset-x-0 bottom-0 max-h-4/5 rounded-t-sheet'
@@ -73,14 +75,15 @@
 		</Dialog.Trigger>
 	{/if}
 	<Dialog.Portal>
-		<Dialog.Overlay class="ls-overlay fixed inset-0 z-40 bg-base-content/40" />
+		<!-- One layer for both: a modal opened over another puts its backdrop over that one. -->
+		<Dialog.Overlay class="ls-overlay fixed inset-0 z-50 bg-backdrop" />
 		<Dialog.Content
 			onOpenAutoFocus={focusInitial}
 			onCloseAutoFocus={restoreFocus}
 			data-side={placement === 'center' ? undefined : placement}
 			class="{panel[
 				placement
-			]} z-50 flex flex-col overflow-hidden border border-base-300 bg-base-100 text-body text-base-content"
+			]} z-50 flex flex-col overflow-auto border border-base-300 bg-base-100 text-body text-base-content"
 		>
 			<div class="flex items-start justify-between gap-3 p-4">
 				<Dialog.Title class={showTitle ? 'text-title font-semibold' : 'sr-only'}>
@@ -98,7 +101,9 @@
 			{/if}
 			<div class="min-h-0 flex-1 overflow-y-auto px-4 pb-4">{@render children()}</div>
 			{#if footer}
-				<div class="flex justify-end gap-2 border-t border-base-300 p-4">{@render footer()}</div>
+				<div class="ls-footer flex flex-wrap justify-end gap-2 border-t border-base-300 p-4">
+					{@render footer()}
+				</div>
 			{/if}
 		</Dialog.Content>
 	</Dialog.Portal>

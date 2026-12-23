@@ -4,6 +4,7 @@
 
 	let dialogOpen = $state(false);
 	let sheetOpen = $state(false);
+	let questionOpen = $state(false);
 	let drawerOpen = $state(false);
 	let drawerWidth = $state(560);
 	let lastMenu = $state('none');
@@ -77,6 +78,21 @@
 					<button {...props} type="button" class="btn">Open sheet</button>
 				{/snippet}
 				<p>Filters go here.</p>
+				<Dialog bind:open={questionOpen} title="Keep these filters?" closeLabel="Close question">
+					{#snippet trigger({ props })}
+						<button {...props} type="button" class="btn">Ask a question</button>
+					{/snippet}
+					<p>They apply to every search until you turn them off again.</p>
+					{#snippet footer()}
+						{#each ['Cancel', 'Until I turn them off', 'For 24 hours', 'For 1 hour'] as answer (answer)}
+							<button
+								type="button"
+								class={['btn', answer === 'For 1 hour' && 'btn-primary']}
+								onclick={() => (questionOpen = false)}>{answer}</button
+							>
+						{/each}
+					{/snippet}
+				</Dialog>
 			</Sheet>
 		</section>
 
