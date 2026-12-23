@@ -399,6 +399,14 @@ describe('the Updates screen', () => {
 			await fireEvent.click(await screen.findByTestId('updates-install-revoked'));
 			await until(() => expect(posts()).toHaveLength(1));
 			document.body.innerHTML = '';
+			// Windows' own code: the same button, and what to do by hand.
+			status.notices = ['revoked_key_windows'];
+			render(UpdatesScreen);
+			expect(
+				(await screen.findByTestId('updates-notice-revoked_key_windows')).textContent
+			).toContain('run the installer (.msi)');
+			expect(screen.getByTestId('updates-install-revoked')).toBeTruthy();
+			document.body.innerHTML = '';
 			status.notices = [];
 			render(UpdatesScreen);
 			await screen.findByTestId('updates-install');
@@ -904,6 +912,22 @@ describe('the Updates screen', () => {
 			);
 		});
 
+		it('says the key was replaced first, then what the version lacks', async () => {
+			offer();
+			status.rollback = { ...status.rollback, revoked_key: true, restores_store: true };
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			await screen.findByTestId('password-dialog-body-0');
+			const body = screen.getAllByTestId(/^password-dialog-body-/).map((p) => p.textContent);
+			expect(body).toHaveLength(4);
+			expect(body[1]).toContain('The key that signed 0.5.0 has been replaced.');
+			expect(body[2]).toContain("Version 0.5.0 can't limit crawling to a VPN interface");
+			expect(body[3]).toBe('This removes 3 torrents added since then.');
+			await fireEvent.click(screen.getByTestId('password-dialog-cancel'));
+			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
+		});
+
 		it.each([
 			['0.6.0', null],
 			['0.10.2', null],
@@ -972,6 +996,18 @@ describe('the Updates screen', () => {
 			expect(said.map(([name]) => name)).toEqual(says);
 			await fireEvent.click(screen.getByTestId('password-dialog-cancel'));
 			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
+		});
+
+		it("says when the previous version's signing key was replaced since", async () => {
+			offer();
+			(status.rollback as Record<string, unknown>).revoked_key = true;
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			await screen.findByTestId('password-dialog-input', undefined, { timeout: 10_000 });
+			expect(screen.getByTestId('password-dialog-body-1').textContent).toContain(
+				'The key that signed 0.5.0 has been replaced.'
+			);
 		});
 
 		it('the password dialog: Cancel sends nothing', async () => {

@@ -101,6 +101,10 @@
 			m.settings_updates_notice_revoked_key,
 			m.settings_updates_notice_revoked_key_body
 		],
+		revoked_key_windows: [
+			m.settings_updates_notice_revoked_key,
+			m.settings_updates_notice_revoked_key_windows_body
+		],
 		trust_damaged: [
 			m.settings_updates_notice_trust_damaged,
 			m.settings_updates_notice_trust_damaged_body
@@ -350,6 +354,9 @@
 								: all
 									? m.settings_updates_rollback_body_unknown_all({ version: name })
 									: m.settings_updates_rollback_body_unknown({ version: name }),
+						...(status?.rollback.revoked_key
+							? [m.settings_updates_rollback_revoked_key({ version: name })]
+							: []),
 						...(noInterface
 							? [
 									m.settings_updates_rollback_no_interface({
@@ -490,7 +497,7 @@
 					<Banner
 						kind="warning"
 						title={notice[code]?.[0]() ?? m.settings_updates_notice_unknown()}
-						action={code === 'revoked_key' && canInstall ? revokedInstall : undefined}
+						action={code.startsWith('revoked_key') && canInstall ? revokedInstall : undefined}
 					>
 						<span data-testid="updates-notice-{code}"
 							>{notice[code]?.[1]() ?? m.settings_updates_notice_unknown_body()}</span
