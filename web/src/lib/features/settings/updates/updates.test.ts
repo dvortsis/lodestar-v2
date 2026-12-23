@@ -453,6 +453,7 @@ describe('the Updates screen', () => {
 			[409, 'version_skipped', 'skipped that version'],
 			[409, 'install_unavailable', 'Another update is already running', 'busy'],
 			[409, 'install_unavailable', 'trust data is damaged', 'trust_damaged'],
+			[409, 'install_unavailable', "couldn't save its update trust data", 'trust_not_saved'],
 			[422, 'manual_confirmation_required', 'manual steps'],
 			[500, 'updates_not_saved', "wasn't saved"]
 		])('shows the %i %s answer and stays usable', async (code, name, text, reason?: string) => {

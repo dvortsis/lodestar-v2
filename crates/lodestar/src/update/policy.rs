@@ -50,6 +50,8 @@ pub enum Reason {
     ImageMode,
     /// `trust.json` doesn't verify.
     TrustDamaged,
+    /// The last check's trust state couldn't be saved.
+    TrustNotSaved,
     /// `skipped` can't be read: a skip mustn't be forgotten.
     SkippedUnreadable,
     /// No key is known for the channel (Nightly, until it exists).
@@ -75,6 +77,7 @@ impl Reason {
             Reason::PackageManaged => "package_managed",
             Reason::ImageMode => "image_mode",
             Reason::TrustDamaged => "trust_damaged",
+            Reason::TrustNotSaved => "trust_not_saved",
             Reason::SkippedUnreadable => "skipped_unreadable",
             Reason::ChannelUnavailable => "channel_unavailable",
             Reason::NotBuiltYet => "not_built_yet",
