@@ -1243,9 +1243,9 @@ impl<'a> Doc<'a> {
             })
     }
 
-    /// The enrichment: every field but `tags`, which only
-    /// [`Doc::tag_keys`] and [`Doc::has_tag`] read, since the Adult
-    /// reading's are its own.
+    /// The enrichment, for the fields read from it: not `tags`, which only
+    /// [`Doc::has_tag`] reads, since the Adult reading's are its own, nor
+    /// `titles` ([`Doc::titles`]) or the title identity, which it lacks.
     fn enrichment(&self) -> Option<&DocEnrichment> {
         if let Some(a) = &self.adult {
             return Some(a.found);
@@ -2199,17 +2199,19 @@ mod tests {
             prop_assert_eq!(lodestar_search::class_titles(&class).collect::<Vec<_>>(), e.titles);
         }
 
-        /// A rule matches the same whether the enrichment is made before
-        /// anything asks for it or when a rule first does, whichever rules
-        /// are read before it, as found and as Adult.
+        /// Every rule matches as the reference has it, which makes the whole
+        /// enrichment for each, whatever the classification holds, as found
+        /// and as Adult. One judgment answers them all, so a field is read
+        /// before and after the enrichment is made.
         #[test]
-        fn an_enrichment_made_late_reads_the_same(
+        fn any_classification_agrees_with_the_reference(
             class in any_class(),
             queries in prop::collection::vec(prop::sample::select(vec![
                 "matrix", "title:matrix", "title:grp", "year:1999", "year:>2000", "season:1",
                 "episode:3", "junk:>0", "res:1080p", "group:grp", "lang:de", "hdr:hdr10",
                 "audio:flac", "type:movie", "type:adult", "has:sample", "video:>50%",
-                "-res:1080p", "title:matrix -group:grp", "size:>1kb",
+                "-res:1080p", "title:matrix -group:grp", "size:>1kb", "codec:x264", "codec:x265",
+                "group:gr\u{FC}ppe",
             ]), 1..8),
         ) {
             let f = files(FILES);
@@ -2230,20 +2232,17 @@ mod tests {
             let adult = class.as_adult();
             let (found, as_adult) = (item(&class), item(&adult));
             let (found_facts, adult_facts) = (facts(&class), facts(&adult));
-            let answers = |early: bool| {
-                let doc = Doc::new(&found, Some(&found_facts));
-                if early {
-                    doc.enrichment();
+            let doc = Doc::new(&found, Some(&found_facts));
+            let second = doc.as_adult(&as_adult, Some(&adult_facts));
+            for q in &queries {
+                let node = parse(q).expect("parses");
+                for (d, item, facts) in
+                    [(&doc, &found, &found_facts), (&second, &as_adult, &adult_facts)]
+                {
+                    let expected = reference::matches(item, Some(facts), &node, &[]);
+                    prop_assert_eq!(d.matches(&node, &[]), expected, "{} as {:?}", q, item.content_type);
                 }
-                let read = |d: &Doc| -> Vec<bool> {
-                    let ask = |q: &&str| d.matches(&parse(q).expect("parses"), &[]);
-                    queries.iter().map(ask).collect()
-                };
-                let first = read(&doc);
-                let second = doc.as_adult(&as_adult, Some(&adult_facts));
-                (first, read(&second), doc.tag_keys().clone(), second.tag_keys().clone())
-            };
-            prop_assert_eq!(answers(false), answers(true));
+            }
         }
     }
 

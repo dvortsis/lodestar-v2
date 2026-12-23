@@ -621,8 +621,8 @@ impl DocKeys {
     }
 }
 
-/// [`tag_key`] of `key:value` as [`lodestar_search::DocEnrichment`]'s tags have it, the
-/// value lowercased.
+/// [`tag_key`] of `key:value` as [`lodestar_search::DocEnrichment`]'s tags
+/// have it, the value lowercased.
 fn tag_key_of(key: TagKey, value: &str) -> u64 {
     if !value.is_ascii() {
         return tag_key(&format!("{}:{}", key.as_str(), value.to_lowercase()));
