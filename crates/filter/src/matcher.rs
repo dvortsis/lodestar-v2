@@ -813,7 +813,7 @@ enum Texts<'a> {
 }
 
 /// A torrent's tags read as Adult, from its tags as found (`rest`):
-/// [`DocEnrichment::new`] writes the content type first and then the
+/// [`DocEnrichment::for_rules`] writes the content type first and then the
 /// adult kind, and nothing else in it reads the classification
 /// differently as Adult ([`Classification::as_adult`]).
 struct AdultTags<'a> {
@@ -926,7 +926,7 @@ impl<'a> Doc<'a> {
             }
             None => {
                 let _ = enrichment.set(facts.map(|f| {
-                    DocEnrichment::new(&Record::new(f.class), Some(&f.class.composition))
+                    DocEnrichment::for_rules(&Record::new(f.class), Some(&f.class.composition))
                 }));
                 None
             }
@@ -1251,7 +1251,7 @@ impl<'a> Doc<'a> {
         self.enrichment
             .get_or_init(|| {
                 let f = self.facts?;
-                Some(DocEnrichment::new(
+                Some(DocEnrichment::for_rules(
                     &Record::new(f.class),
                     Some(&f.class.composition),
                 ))
@@ -1763,7 +1763,7 @@ impl<'a> Doc<'a> {
 }
 
 /// The tags of a torrent read as Adult, and their keys, from its
-/// enrichment as found (`e`, with keys `keys`): [`DocEnrichment::new`]
+/// enrichment as found (`e`, with keys `keys`): [`DocEnrichment::for_rules`]
 /// reads the classification only for its first tags, the content type and
 /// then the adult kind, and [`Classification::as_adult`] changes nothing
 /// else it reads (`adult` is `found.as_adult()`). `None` where the tags
@@ -1807,7 +1807,7 @@ fn adult_tags<'a>(
     );
     #[cfg(debug_assertions)]
     {
-        let fresh = DocEnrichment::new(&Record::new(adult), Some(&adult.composition));
+        let fresh = DocEnrichment::for_rules(&Record::new(adult), Some(&adult.composition));
         let derived: Vec<&String> = tags.iter().collect();
         assert_eq!(
             derived,

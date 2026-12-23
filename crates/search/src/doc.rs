@@ -224,7 +224,17 @@ pub struct DocEnrichment {
 }
 
 impl DocEnrichment {
+    /// Every field, as the index stores them.
     pub fn new(record: &Record, comp: Option<&Composition>) -> DocEnrichment {
+        DocEnrichment {
+            title_identity: title_identity(record),
+            ..DocEnrichment::for_rules(record, comp)
+        }
+    }
+
+    /// Every field but [`DocEnrichment::title_identity`], which no filter
+    /// rule reads: it takes the title through the tokenizer.
+    pub fn for_rules(record: &Record, comp: Option<&Composition>) -> DocEnrichment {
         let mut e = DocEnrichment {
             junk: u64::from(record.junk.score),
             ambiguous: record.ambiguous,
@@ -272,7 +282,6 @@ impl DocEnrichment {
                 .chain(record.release_all("absolute")),
             MAX_EPISODES,
         );
-        e.title_identity = title_identity(record);
         if let Some(c) = comp {
             for cat in Category::ALL {
                 let (count, bytes) = (c.pct_count(cat), c.pct_bytes(cat));
@@ -894,6 +903,37 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         r
+    }
+
+    /// The enrichment for rules differs from the index's in the title
+    /// identity alone.
+    #[test]
+    fn the_enrichment_for_rules_has_all_but_the_title_identity() {
+        let r = record(&[
+            ("title", "Spider-Man"),
+            ("alt", "Another Title"),
+            ("year", "2002"),
+            ("season", "1-2"),
+            ("episode", "3"),
+            ("res", "1080p"),
+            ("lang", "de, en"),
+            ("group", "GRP"),
+        ]);
+        let (index, rules) = (
+            DocEnrichment::new(&r, None),
+            DocEnrichment::for_rules(&r, None),
+        );
+        assert_eq!(index.title_identity, title_identity(&r));
+        assert!(index.title_identity.is_some());
+        assert_eq!(rules.title_identity, None);
+        let title_identity = index.title_identity;
+        assert_eq!(
+            index,
+            DocEnrichment {
+                title_identity,
+                ..rules
+            }
+        );
     }
 
     /// One term per title identity, as B13 compares them: spelling
