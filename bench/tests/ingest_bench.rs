@@ -92,6 +92,11 @@ fn a_stall_cant_pass_the_gate() {
     assert!(ms.is_some_and(|ms| ms > 500.0), "p95 {ms:?}: {said}");
     let claims = row("paced.grant.claims")["value"].as_f64().unwrap();
     assert!(claims >= 90.0, "too few claims for the check: {said}");
+    let report = std::fs::read_to_string(dir.path().join("report.json")).unwrap();
+    assert!(
+        report.contains("plant-stall"),
+        "it says what it was: {report}"
+    );
 }
 
 /// A gate that judged no time would pass on nothing.

@@ -22,15 +22,15 @@
 //!   in every 250 ms whatever became of its earlier ones, and a claim's time
 //!   counts from when it was due. So a coordinator that stalls is charged for every
 //!   claim due meanwhile. In `max` a claim's time counts from when it's sent.
-//! - **Claims meet the writes:** each is due at a random moment (seeded) of
-//!   its 250 ms, because evenly spaced ones fall in step with the writes and
-//!   miss them. A probe asks for the store's write lock every 2 ms, and
+//! - **Some claims meet the writes:** each is due at a random moment
+//!   (seeded) of its 250 ms, because evenly spaced ones fall in step with
+//!   the writes and miss them. A probe asks for the store's write lock every 2 ms, and
 //!   `grant.in_write` gives the share and the p95 of the claims that were
 //!   waiting while a write held it. `store.writing` is the share of the time
 //!   it was held.
-//! - **Two rates:** the store takes torrents several times faster than the
-//!   index makes them searchable. `ingest.rate` is both, so the index's;
-//!   `store.rate` is the store's alone. Claims end before the store has
+//! - **Two rates:** the store takes torrents about two and a half times
+//!   faster than the index makes them searchable. `ingest.rate` is both, so
+//!   the index's; `store.rate` is the store's alone. Claims end before the store has
 //!   everything, so the grants of `max` are answered while it's busiest, and
 //!   `claims.lasted` says for how much of that time.
 //! - **Whose cost:** the workers run in a second process (this program,
@@ -52,8 +52,9 @@
 //!
 //! `--gate` exits 1 unless the report's verdict is `pass`: a budget was
 //! missed (`fail`) or couldn't be judged (`incomplete`). It means something
-//! only on a known machine: CI runs `--smoke` (`tests/ingest_bench.rs`),
-//! which judges the record size and no time.
+//! only on a known machine: CI runs `--smoke`, which judges the record size
+//! and no time, and `--gate --plant-stall`, which has to fail
+//! (`tests/ingest_bench.rs`).
 //!
 //! **Credentials** are made for each phase and never printed: the secret
 //! store's key and the key results are sealed with are random, and the CA
@@ -282,7 +283,7 @@ const LOOK: Duration = Duration::from_millis(2);
 /// lock every [`LOOK`], doesn't wait, and gives it back at once.
 struct Writes {
     stop: Arc<AtomicBool>,
-    seen: JoinHandle<(Vec<f64>, f64)>,
+    seen: JoinHandle<rusqlite::Result<(Vec<f64>, f64)>>,
 }
 
 impl Writes {
@@ -298,12 +299,15 @@ impl Writes {
                 looks += 1.0;
                 match conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK") {
                     Ok(()) => {}
-                    Err(_) => seen.push(unix_ms()),
+                    Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+                        seen.push(unix_ms());
+                    }
+                    Err(e) => return Err(e),
                 }
                 std::thread::sleep(LOOK);
             }
             let share = seen.len() as f64 / looks;
-            (seen, share)
+            Ok((seen, share))
         });
         Ok(Writes { stop, seen })
     }
@@ -312,8 +316,8 @@ impl Writes {
     /// their share of all looks.
     fn stop(self) -> Res<(Vec<f64>, f64)> {
         self.stop.store(true, Ordering::Relaxed);
-        let seen = self.seen.join();
-        seen.map_err(|_| "the write probe failed".into())
+        let seen = self.seen.join().map_err(|_| "the write probe failed")?;
+        seen.map_err(at("the write probe"))
     }
 }
 
@@ -1058,7 +1062,11 @@ async fn bench(a: &Args) -> Res<bool> {
         let id = format!("machine.calibration.{id}");
         rows.push(Row::measured(id, "none", ms, "ms", None));
     }
-    let mode = if a.smoke { "smoke" } else { "default" };
+    let mode = match (a.smoke, a.stall) {
+        (true, _) => "smoke",
+        (_, true) => "plant-stall",
+        _ => "default",
+    };
     let mut out = report(
         "ingest-bench",
         mode,
