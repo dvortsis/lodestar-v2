@@ -330,3 +330,39 @@ Answering the runner's four questions from the audit, each with its recommendati
 - X-sec-SD-02's version for the 0.6.0 line: slice/X-sec-SD-02-v060 at 3d7ee0007 (no PR), 2,916 store, pipeline and API tests pass; the workspace suite wasn't run there.
 - X-sec-SD-06: reviewed MERGE at 66e6a63d; it brings in X-sec-SD-11's reviewed head, resolves the overlap and opens its PR now; the runner reads the resolution; #1671 merges first.
 - X-sec-SD-23: FIX FIRST at 15cc1301 (1 blocking, 1 important); relands as slice/X-sec-SD-23-r2; its reviewer reads the difference. Superseded branch later: slice/X-sec-SD-23.
+- #1678 X-search-retry-focus: open at 84a8da23a, in review by a fresh reviewer.
+- X-sec-S6-05-r2: fix round pushed at d6211e1c9 (no PR), its reviewer reads the difference; X-sec-S6-05-b goes on locally, stacked on it.
+- X-search-style-retry, brief for r66: when one of the results' stylesheets fails to load, the page's own second try shows the results unstyled until a reload, because Vite counts the stylesheet as already asked for. To reproduce: open /search?q=… with one of the results' stylesheets blocked once, so the alert with Retry shows, then press any key. Option A: no automatic second try, the alert stays until Retry reloads the page (saves bytes, makes #1678's focus rule unnecessary, gives up automatic recovery). Option B: keep it and reload the stylesheet too. The runner decides at step 0.
+- #1673 X-sec-SD-01: test fix read by the runner (three lines), approved at 1b71ee08aab36ac23fa9872d5cfa70a9a1257d96; merge when green, the same day as X-sec-SD-01-b.
+- #1678 X-search-retry-focus: reviewed MERGE at 84a8da23a635dc46a7b634aa7da12dd4478ce74e, no findings to fix; merge when green.
+- #1679 X-filter04-08-fix: open; last commit read by the runner and approved at b46cc619a, but GitHub sees a conflict (two merge bases) and starts no CI; the session merges main, adds one decisions line and pushes once; the runner reads that and merges when green, filter budget above all.
+- #1670 X-data-folder-owner: fixes done, main merged in, full tests running, then one push; its reviewer reads the difference. #1674's nine findings are edited in, tests next.
+- #1664 X-va-results-list: last difference read by the runner, approved at 92f070c66bd7316c7b78f204e7721b506b76a50e; merge when green. #1677 (records r65) edits the same lines, so it waits: after #1664 merges, bring main in, resolve, push once.
+- #1670 X-data-folder-owner: fix round pushed at da6f8b0bc; its reviewer reads the difference; owns gains crates/lodestar/src/cli/mod.rs and src/services.rs (granted).
+- 2026-12-23T10:30Z: cancelled superseded test runs to free machines: main at 6ed542df and 37686106 (neither can be a cut point; c3de5beb's run stays), the closed records PR, and old heads of #1664, #1674 and #1677.
+- #1674 M8-CHAOS-3: fix round pushed at 255673f67; its reviewer reads the difference.
+- X-sec-S6-05-r2: re-check at d6211e1c9: product code ready, two new tests flaky (the test mock); one more push, which opens the PR; the runner reads that difference and merges when green.
+- #1679 X-filter04-08-fix: merge and decisions line read, approved at f317283333e6cb52423b641e80f2cf605057c9be; merge when green, filter budget above all.
+- #1674 M8-CHAOS-3: reviewed MERGE at 255673f67; one more small push (the allowed loss counts only a lease that didn't come back, two wordings); the runner reads it and merges when green.
+- X-sec-S6-05-r2: the three points are done locally, checks running, then one push and the PR.
+- 2026-12-23T11:06Z: merged #1671 X-sec-SD-11 (8436b405); every Windows job green.
+- #1670 X-data-folder-owner: FIX FIRST at da6f8b0bc (1 blocking, 3 important); one more round, the same reviewer reads it. Rule: where a command can't be shown to be safe, give the reason and the guide's link, no command.
+- 2026-12-23T11:10:48Z: merged #1678 X-search-retry-focus.
+- X-sec-SD-01-b: difference read and approved at ba82e4abb; its PR holds #1673's commits, so one test run covers both and merging it marks #1673 merged. The Windows MSI smoke job must be green.
+- 2026-12-23T11:22Z: cancelled main's runs at 6ef30bd9 and 8436b405 (a85efc68's stays) and #1674's at 255673f67, which its next push replaces.
+- #1674 M8-CHAOS-3: last difference read, approved at 29d1a3c5be1ab5cd16b5fbc0b6f93ccee5137c18; merge when green.
+- #1664 X-va-results-list: red at 92f070c66: in CI's older Chromium the focused row stays under the new-results banner (10 tests). A product fix follows; the runner reads the diff. #1677 (records) merges cleanly but starts about 15 heavy test jobs, so it runs when the queue is quiet, after the security fixes.
+- X-sec-SD-23: last difference read, approved at 167ca6ac760bdc2f1d8fac4217f6783c0f96e22b (slice/X-sec-SD-23-r3); its PR opens now; merge when green.
+- #1681 X-sec-SD-23 is open at 167ca6ac7, being tested.
+- #1682 X-sec-SD-06: open; resolution and merges read, approved at 74b7af441328e1157ba64b1706efb7f191c10025; merge when green.
+- For r66: X-flake-dialog-first-load (helper kind, tests and settings only): the first opening of a dialog times out in web tests on a busy machine. Slot 8 builds it, then X-va-dialogs (step 0 first).
+- #1683 X-sec-S6-05 part 1: open; last round read, approved at 0c3f6fd7122edbbfebfc4678de4c4bd2ce37f9b7; merge when green.
+- #1664 X-va-results-list: fixed, approved at 13c242b9875dea622ea428bea2fb51e3fb645b90; merge when green. X-va-results-list-b also fixes the row under the banner after the drawer closes (ResultsPanel.svelte:353), with a test.
+- X-va-results-list-b correction: the row can't end up under the banner after the drawer closes; closing it wrongly removed the banner. Fixed in -b; LiveHost.svelte granted with four conditions (resets, one registration, tests, Table).
+- X-list-held-notice step 0 ruled: web only (Overview's Needs attention row), no waiting time and no store version (a schema change isn't worth it); built beside the filter chain since it doesn't touch the filter; its owns narrow to web/src/lib/features/settings/overview/** in r66.
+- #1664: one more real fault (a new sort or query can land mid-list when a notice above the list comes or goes); fix goes into #1664 (page-scroll reset/place, tests, up to +30 B on three limits); 13c242b98's tests to be cancelled on the new head.
+- 13c242b98's test runs cancelled by the runner at 12:31Z.
+- X-filter19-fix: public text checked and OK'd with small changes; one push without a PR follows, then a fresh reviewer. If #1679's `filter budget` shows a worst shape over 12 ms, decide before its PR.
+
+- #1675 X-sec-SD-02: one more round after 6feeb44ea, then a fresh reviewer reads the difference.
+- 2026-12-23T12:40Z: nightlies: E2E and Release at c3de5beb green; the scheduled CI at 37686106, Fuzz and macOS nightlies at a85efc68 still queued. #1672 waits for its last summary check only.
