@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { STEPS, writeProgress } from '$lib/features/wizard/steps';
 import type { components } from '$lib/api/schema';
+import { connected } from '$lib/features/blocklists/fixtures';
 import type { FieldKey, FieldSpec, SectionValues } from '../form/types';
 import {
 	changedFromDefault,
@@ -135,6 +136,68 @@ describe('needsAttention', () => {
 			(section) => (section === 'network' ? 'network' : undefined)
 		);
 		expect(row).toMatchObject({ kind: 'restart', screen: 'network' });
+	});
+
+	describe('a blocklist version held back (X-list-held-notice)', () => {
+		const list = (id: number, held: boolean) => connected(id, { name: `List ${id}` }, held);
+		const rows = (...lists: ReturnType<typeof list>[]) =>
+			needsAttention(system(), undefined, undefined, undefined, { connected: lists });
+
+		it('names the one list that waits, and opens its screen', () => {
+			expect(rows(list(1, false), list(2, true))).toEqual([
+				{
+					kind: 'list_held',
+					severity: 'warning',
+					screen: 'blocklists',
+					count: 1,
+					detail: 'List 2'
+				}
+			]);
+		});
+
+		it('says so whatever else is true of the list', () => {
+			const failed = connected(1, { status: 'error', error: 'timed out' }, true);
+			const paused = connected(2, { enabled: false }, true);
+			expect(rows(failed)[0]).toMatchObject({ kind: 'list_held', count: 1 });
+			expect(rows(paused)[0]).toMatchObject({ kind: 'list_held', count: 1 });
+			// Only a held version waits, not a status that names one.
+			expect(rows(connected(3, { status: 'held' }))).toEqual([]);
+		});
+
+		it('is one row with the count when several wait', () => {
+			const [row, ...more] = rows(list(1, true), list(2, false), list(3, true));
+			expect(more).toEqual([]);
+			expect(row).toMatchObject({ kind: 'list_held', count: 2 });
+			expect(row!.detail).toBeUndefined();
+		});
+
+		it('says nothing when none waits, or there are no lists', () => {
+			expect(rows(list(1, false))).toEqual([]);
+			expect(rows()).toEqual([]);
+		});
+
+		it('comes after what has stopped working and before what is only news', () => {
+			const all = needsAttention(
+				system({
+					restart_required: ['network.dht_port'],
+					diagnostics: { recent_errors: 12 },
+					data_formats: { rebuild: { phase: 'building' } }
+				}),
+				{ reachable: false } as never,
+				undefined,
+				{ allowed: true, start_failure: null, offline: 1, skewed: 1, workers: [] },
+				{ connected: [list(1, true)] }
+			);
+			expect(all.map((r) => r.kind)).toEqual([
+				'unreachable',
+				'workers_offline',
+				'workers_skewed',
+				'restart',
+				'errors',
+				'list_held',
+				'rebuilding'
+			]);
+		});
 	});
 
 	describe('workers that cannot start (X-cluster-start-retry)', () => {

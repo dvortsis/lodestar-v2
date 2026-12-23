@@ -3766,7 +3766,9 @@ export interface components {
             can_install: boolean;
             /**
              * @description Why not: `not_supervised`, `dev_build`, `noexec`, `not_writable`,
-             *     `package_managed`, `image_mode`, `trust_damaged`,
+             *     `package_managed`, `image_mode`, `trust_damaged`, `trust_not_saved`
+             *     (the last check's trust state couldn't be saved; the next check tries
+             *     again),
              *     `skipped_unreadable`, `noexec_unknown`, `channel_unavailable` or
              *     `not_built_yet` (Windows: this install path isn't built yet, e.g.
              *     the portable build, or no installer wired in); on Windows also
@@ -4341,10 +4343,13 @@ export interface components {
             available: string | null;
             /**
              * @description The stored credentials, by field (`webui_password`, `api_key`):
-             *     names only, never values. What `…/reveal` can show.
+             *     names only, never values. What `…/reveal` can show. Also the one
+             *     Lodestar signs in with, for a companion it installed, when it's gone:
+             *     `…/regenerate` makes a new one.
              */
             credentials: string[];
             egress: null | components["schemas"]["CompanionEgress"];
+            failure: null | components["schemas"]["CompanionFailure"];
             /** @description Null when Lodestar didn't install it. */
             health: null | ("unknown" | "healthy" | "unhealthy");
             /**
@@ -4367,6 +4372,7 @@ export interface components {
             interface: null | ("follows" | "cant_follow" | "not_run_by_lodestar");
             /** @description The SPDX licence id, e.g. `GPL-2.0-or-later`. */
             licence: string;
+            login: null | components["schemas"]["CompanionLogin"];
             /** @description Its display name, e.g. `qBittorrent`. */
             name: string;
             /** @description Off and never installed unless you switch it on (FlareSolverr). */
@@ -4442,6 +4448,30 @@ export interface components {
         CompanionEgressRequest: {
             egress: components["schemas"]["EgressSetting"];
             password?: string | null;
+        };
+        /**
+         * @description Why the last start of a companion Lodestar installed failed, where
+         *     there's something you can do about it. It's stopped.
+         */
+        CompanionFailure: {
+            /**
+             * @description `host_settings_refused` (it refused its own settings),
+             *     `login_not_asked` (its web page opened without a login),
+             *     `api_key_missing` (Lodestar has no key for it: make a new one) or
+             *     `settings_damaged` (its settings file can't be read).
+             */
+            code: string;
+            /**
+             * @description The settings file that holds `setting`, or that's damaged, on this
+             *     computer; null when neither is so.
+             */
+            file: string | null;
+            /**
+             * @description The element to delete from `file`, which puts that setting back to
+             *     its default: a name, never its value. Null when the companion named
+             *     none that can be fixed there.
+             */
+            setting: string | null;
         };
         /** @description `POST /companions/{id}/guided/forget`: `confirm` is the companion's id. */
         CompanionForgetRequest: {
@@ -4529,6 +4559,23 @@ export interface components {
              * @example 2026-12-16T09:45:38Z
              */
             started?: string;
+        };
+        /**
+         * @description The web login of a companion Lodestar installed and keeps asking
+         *     everyone for one (Prowlarr).
+         */
+        CompanionLogin: {
+            /**
+             * @description The setting Lodestar replaced so that everyone is asked, until
+             *     you've shown the password or, for a login of your own, for 30 days;
+             *     null when it replaced none.
+             */
+            changed: null | ("none" | "external" | "local");
+            /**
+             * @description The user name of the login Lodestar made; its password is the
+             *     credential `webui_password`. Null when you made the login yourself.
+             */
+            user: string | null;
         };
         /** @description A companion's recent output, redacted again on the way out. */
         CompanionLogs: {
@@ -7352,11 +7399,17 @@ export interface components {
         /**
          * @description `GET /legal/notice`: the Legal Notice this build shows.
          * @example {
+         *       "summary": "- **An example point.** What the notice says, in short.",
          *       "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 6 · 2026-11-27**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
          *       "version": 6
          *     }
          */
         LegalNotice: {
+            /**
+             * @description A short summary of the notice, as a Markdown list, in English only.
+             *     The notice is what's confirmed; this is shown before it.
+             */
+            summary: string;
             /**
              * @description The notice as Markdown (headings, paragraphs, lists, bold, italics,
              *     code and links), in English only.
@@ -13534,7 +13587,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first). */
+            /** @description `not_installed`, `not_wired`, `busy`, `login_yours` (the web login is one you made in the companion: change it there), `login_not_set` (the companion didn't confirm the new password), `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first). */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -128,6 +128,7 @@ fn companion(spawn: SpawnSpec) -> Companion {
         probe: None,
         secrets: Vec::new(),
         stop: None,
+        prepare: None,
     }
 }
 

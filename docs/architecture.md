@@ -693,6 +693,7 @@ Settings is where the §10.0 reader sets Lodestar up and fixes it without readin
     - a source in error, a worker offline
     - errors logged in the last hour ("12 errors in the last hour · View", opening `/logs` filtered to errors)
     - torrent details turned on in the logs, with the time remaining and Turn off now (§12.1)
+    - a blocklist whose new version waits for your decision (§20.13)
     - no backup in 14 days
     - an update available, installing tonight, failed or rolled back (§12.2)
   - **Start here** (§10.10.1): the few things most people set, one row each, with the current state in words and one action:
@@ -3501,7 +3502,7 @@ Filtering must **block exactly what it's meant to block** and **avoid false posi
 
 ### 20.4 Matching that resists evasion without catching innocent names
 - **Normalization** (shared with the search tokenizer): Unicode NFKC, case and diacritic folding, look-alike characters mapped to one form (UTS #39 confusables skeleton), common letter-for-number swaps, separator collapsing (`a.b.c`, `a_b_c`), zero-width characters removed.
-  - **Other ways to read a word** (X-filter04-08-fix): its look-alike characters as the ASCII they're drawn like (UTS #39's table, generated into `normalize/confusables.rs`), and the digits in it as letters. They're **evidence for the child-safety core only:** they can add to what the first reading finds, never take away from it, and your rules, packs, exceptions and search don't read them.
+  - **Other ways to read a word** (X-filter04-08-fix): its look-alike characters as the ASCII they're drawn like (UTS #39's table, generated into `normalize/confusables.rs`), and the digits in it as letters. A word spelled out letter by letter is read so too (X-filter19-fix). They're **evidence for the child-safety core only:** they can add to what the first reading finds, never take away from it, and your rules, packs, exceptions and search don't read them.
 - **Precision tools:**
   - **word boundaries by default;**
   - **N-of-M** term combinations within a window;

@@ -101,6 +101,8 @@ fn companion(id: &str) -> Companion {
         interface: None,
         installed: Some("5.1.2".into()),
         licence: "GPL-2.0-or-later".into(),
+        failure: None,
+        login: None,
         name: "qBittorrent".into(),
         opt_in: false,
         refusal: None,

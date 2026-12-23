@@ -1,4 +1,5 @@
 // S-discover: /discover against the OpenAPI mock. Every answer is typed from schema.d.ts.
+import type { Page } from '@playwright/test';
 import { expectNoA11yViolations } from './a11y';
 import type { OpenApiMock } from './mock/openapi-mock';
 import { expect, test } from './support/test';
@@ -83,7 +84,166 @@ test.describe('tabs and URL state', () => {
 	});
 });
 
+/** Scrolls the page to its end: the page scrolls the list (VA-062). */
+const toEnd = (page: Page) =>
+	page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+
 test.describe('paging', () => {
+	test('in one column a button asks for more, so what is under Newest stays in reach', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		mock.on('getSettings', showAdultSettings(false));
+		mock.on('getDiscover', (request) =>
+			cursorOf(request)
+				? response({ newest: newest({ hits: [hit(51)], total: 51 }) })
+				: response({
+						newest: newest({ hits: page1, total: 51, next_cursor: 'c1' }),
+						rising: group({ hits: [hit(70)] })
+					})
+		);
+		await go('/discover');
+		const list = page.getByRole('listbox', { name: 'Newest torrents' });
+		await expect(list.getByRole('option').first()).toBeVisible();
+		await toEnd(page);
+		// The last section is on screen and nothing was asked for.
+		await expect(page.getByTestId(`discover-rising-${hash(70)}`)).toBeInViewport();
+		expect(mock.calls('getDiscover')).toHaveLength(1);
+		await page.getByRole('button', { name: 'Load more torrents' }).click();
+		await expect(page.getByTestId(`discover-row-${hash(51)}`)).toBeAttached();
+		await expect(page.getByRole('button', { name: 'Load more torrents' })).toHaveCount(0);
+		expect(mock.calls('getDiscover')).toHaveLength(2);
+	});
+
+	for (const [width, height, rows] of [
+		[390, 800, 20],
+		[390, 664, 20],
+		[1366, 650, 6]
+	] as const) {
+		test(`at ${width} × ${height} the last row takes focus on screen, with sections under or beside it`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height });
+			mock.on('getSettings', showAdultSettings(false));
+			const side = (from: number) =>
+				group({ hits: Array.from({ length: 10 }, (_, i) => hit(from + i)) });
+			mock.on('getDiscover', () =>
+				response({
+					newest: newest({ hits: page1.slice(0, rows), total: rows }),
+					rising: side(70),
+					recently_resolved: side(90)
+				})
+			);
+			await go('/discover');
+			const last = page.locator(`main [data-index="${rows - 1}"]`);
+			await page.locator('main [data-index="0"]').focus();
+			await page.keyboard.press('End');
+			await expect(last).toBeFocused();
+			await expect(last).toBeInViewport({ ratio: 1 });
+			await page.keyboard.press('ArrowUp');
+			await page.keyboard.press('ArrowDown');
+			await expect(last).toBeFocused();
+			await expect(last).toBeInViewport({ ratio: 1 });
+		});
+	}
+
+	test('Load more on a middle page hands focus to its first row too', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		mock.on('getSettings', showAdultSettings(false));
+		const more = Array.from({ length: 50 }, (_, i) => hit(i + 51));
+		mock.on('getDiscover', (request) =>
+			cursorOf(request)
+				? response({ newest: newest({ hits: more, total: 150, next_cursor: 'c2' }) })
+				: response({ newest: newest({ hits: page1, total: 150, next_cursor: 'c1' }) })
+		);
+		await go('/discover');
+		await page.getByRole('button', { name: 'Load more torrents' }).focus();
+		await page.keyboard.press('Enter');
+		await expect(page.locator('main [data-index="50"]')).toBeFocused();
+		await expect(page.locator('main [data-index="50"]')).toBeInViewport({ ratio: 1 });
+	});
+
+	for (const last of [false, true]) {
+		test(`a late ${last ? 'last' : 'middle'} page leaves a reader who scrolled away`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width: 390, height: 800 });
+			mock.on('getSettings', showAdultSettings(false));
+			mock.on('getDiscover', () =>
+				response({ newest: newest({ hits: page1, total: 150, next_cursor: 'c1' }) })
+			);
+			const rest = Array.from({ length: 50 }, (_, i) => hit(i + 51));
+			let answer = () => {};
+			const held = new Promise<void>((done) => (answer = done));
+			await page.route('**/api/v1/discover?*cursor=*', async (route) => {
+				await held;
+				await route.fulfill({
+					json: response({
+						newest: newest({ hits: rest, total: 150, next_cursor: last ? null : 'c2' })
+					})
+				});
+			});
+			await go('/discover');
+			await page.getByRole('button', { name: 'Load more torrents' }).focus();
+			await page.keyboard.press('Enter');
+			const before = await page.evaluate(() => scrollY);
+			await page.mouse.move(200, 500);
+			await page.mouse.wheel(0, -1500);
+			await expect.poll(() => page.evaluate(() => scrollY)).toBeLessThanOrEqual(before - 1500);
+			const y = await page.evaluate(() => scrollY);
+			const tall = await page.evaluate(() => document.documentElement.scrollHeight);
+			answer();
+			await expect
+				.poll(() => page.evaluate(() => document.documentElement.scrollHeight))
+				.toBeGreaterThan(tall + 1000);
+			// Focus stays under the rows, out of sight, where Tab or a press carries on from.
+			await expect
+				.poll(() => page.evaluate(() => !!document.activeElement?.closest('.dsc-foot')))
+				.toBe(true);
+			expect(await page.evaluate(() => scrollY)).toBe(y);
+		});
+	}
+
+	test('Load more hands focus on: to the first new row, or to Retry when the page fails', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		mock.on('getSettings', showAdultSettings(false));
+		let failing = true;
+		mock.on('getDiscover', (request) => {
+			if (!cursorOf(request))
+				return response({ newest: newest({ hits: page1, total: 51, next_cursor: 'c1' }) });
+			return failing
+				? { status: 502, body: { error: { code: 'bad_gateway', message: 'bad gateway' } } }
+				: response({ newest: newest({ hits: [hit(51)], total: 51 }) });
+		});
+		await go('/discover');
+		const more = page.getByRole('button', { name: 'Load more torrents' });
+		await more.focus();
+		await page.keyboard.press('Enter');
+		const again = page.getByRole('button', { name: 'Try again' });
+		await expect(again).toBeFocused();
+		await expect(again).toBeInViewport({ ratio: 1 });
+		await expect(page.getByText("Couldn't load more torrents")).toBeInViewport({ ratio: 1 });
+		// Retry takes its place under the rows, so focus never leaves it: here it loads the last page.
+		failing = false;
+		await page.keyboard.press('Enter');
+		await expect(page.locator('main [data-index="50"]')).toBeFocused();
+		await expect(page.locator('main [data-index="50"]')).toBeInViewport({ ratio: 1 });
+	});
+
 	test('scrolling to the end asks for the next page with the same type, and appends', async ({
 		page,
 		go,
@@ -93,12 +253,14 @@ test.describe('paging', () => {
 		await go('/discover?type=movie');
 		const list = page.getByRole('listbox', { name: 'Newest torrents' });
 		await expect(list.getByRole('option').first()).toBeVisible();
-		await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+		await toEnd(page);
 		await expect.poll(() => mock.calls('getDiscover').length).toBe(2);
 		const [, second] = mock.calls('getDiscover');
 		expect(cursorOf(second!)).toBe('c1');
 		expect(typeOf(second!)).toBe('movie');
-		await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+		// Its rows first: until they're in, the page's end is still the first page's.
+		await expect(page.getByTestId(`discover-row-${hash(51)}`)).toBeAttached();
+		await toEnd(page);
 		await expect(page.getByTestId(`discover-row-${hash(60)}`)).toBeVisible();
 		// The last page had no cursor: no third request.
 		// ...and the load-more sentinel is gone, so nothing will ask for one.
@@ -124,8 +286,9 @@ test.describe('paging', () => {
 		await go('/discover');
 		const list = page.getByRole('listbox', { name: 'Newest torrents' });
 		await expect(list.getByRole('option').first()).toBeVisible();
-		await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
-		await expect(page.getByText("Couldn't load more torrents")).toBeVisible();
+		await toEnd(page);
+		// Under the rows, where the reader is (1280 px wide: the page's end asked for the page).
+		await expect(page.getByText("Couldn't load more torrents")).toBeInViewport({ ratio: 1 });
 		await expect(list.getByRole('option').first()).toBeVisible(); // stale rows stay
 		// hasMore is cleared: the sentinel that would re-ask is gone, so there is no retry loop.
 		await expect(list.locator('[role="presentation"][aria-hidden="true"]')).toHaveCount(0);
