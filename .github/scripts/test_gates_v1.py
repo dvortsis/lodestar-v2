@@ -5,6 +5,7 @@ Run: python3 -I .github/scripts/test_gates_v1.py
 """
 
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -55,7 +56,7 @@ class Scratch(unittest.TestCase):
 class Chaos(Scratch):
     TEST = "long_seeds_fleet"
 
-    def run_chaos(self, bad="", none="", seconds=3, binary=None, least=1):
+    def run_chaos(self, bad="", none="", seconds=3, binary=None, **least):
         """One test, whose clock moves a second a look, from week 1."""
         exe = self.tmp / "exe"
         exe.write_text(CHAOS)
@@ -66,13 +67,14 @@ class Chaos(Scratch):
         with (unittest.mock.patch.object(gates, "CHAOS", [("chaos_fleet", self.TEST)]),
               unittest.mock.patch.object(gates, "binary", binary or (lambda _: str(exe))),
               unittest.mock.patch.dict(os.environ, {"CALLS": str(calls), "BAD": bad, "NONE": none})):
-            gates.chaos(self.results, seconds=seconds, now=7 * 86400 + 5, clock=lambda: next(ticks), least=least)
+            gates.chaos(self.results, seconds=seconds, now=7 * 86400 + 5, clock=lambda: next(ticks),
+                        **{"least": 1, **least})
         return self.saved()[f"chaos: {self.TEST}"], calls.read_text().splitlines()
 
     def test_it_runs_one_seed_at_a_time_until_the_time_is_up(self):
         got, calls = self.run_chaos()
         self.assertEqual(calls, [f"{s}..{s + 1} --ignored --exact {self.TEST}" for s in range(10_000, 10_003)])
-        self.assertEqual(got, {"state": "passed", "detail": "seeds 10000..10003"})
+        self.assertEqual(got, {"state": "passed", "detail": "seeds 10000..10003", "attempt": 1})
 
     def test_a_failure_names_its_seeds_and_none_of_the_output(self):
         # The test's own error output would go straight to the job's log.
@@ -84,7 +86,7 @@ class Chaos(Scratch):
         finally:
             os.dup2(kept, 2)
             os.close(kept)
-        self.assertEqual(got, {"state": "failed", "detail": "seeds 10000..10003, failing: 10001"})
+        self.assertEqual(got, {"state": "failed", "detail": "seeds 10000..10003, failing: 10001", "attempt": 1})
         self.assertNotIn("PLANTED", self.said() + (self.tmp / "errors").read_text())
 
     def test_it_stops_after_enough_failing_seeds(self):
@@ -97,6 +99,8 @@ class Chaos(Scratch):
         self.assertFalse(self.results.passed())
         self.assertEqual(self.run_chaos(least=3)[0]["state"], "passed")
         self.assertTrue(self.results.passed())
+        # As the job runs it.
+        self.assertEqual(inspect.signature(gates.chaos).parameters["least"].default, 20)
 
     def test_a_test_that_ran_nothing_or_didnt_build_or_hung_fails(self):
         self.assertEqual(self.run_chaos(none="10000")[0]["state"], "failed")
@@ -173,8 +177,11 @@ class Fuzz(Scratch):
         minutes = int(re.search(r"(?s)\n  fuzz:.*?timeout-minutes: (\d+)", WORKFLOW).group(1))
         self.assertLess(minutes, 360)
         for s in shards:
-            # Ten minutes a target for its build and any slow inputs.
+            # Ten minutes a target for the build and any slow inputs.
             self.assertLessEqual(len(s["targets"]) * (gates.FUZZ_SECONDS // 60 + 10), minutes)
+        # Built first, so the time a target took is its run's.
+        job = WORKFLOW.split("\n  fuzz:\n")[1]
+        self.assertLess(job.index("fuzz build --target"), job.index("gates_v1.py fuzz"))
 
 
 class Relevance(Scratch):
@@ -250,7 +257,7 @@ class Summary(unittest.TestCase):
             items = list(self.full().items())
             for name, part in [("a", items[:3]), ("b", items[3:])]:
                 (tmp / name).mkdir()
-                (tmp / name / "r.json").write_text(json.dumps(dict(part)))
+                (tmp / name / "r.json").write_text(json.dumps({i: {**r, "attempt": 1} for i, r in part}))
 
             def run():
                 return subprocess.run([sys.executable, "-I", str(SCRIPT), "summary", str(tmp)], text=True,
@@ -266,6 +273,47 @@ class Summary(unittest.TestCase):
                 r = run()
                 self.assertEqual(r.returncode, 1, broken)
                 self.assertIn("**not run**", r.stdout)
+                self.assertIn("couldn't be read: b/r.json", r.stdout)
+            # Even one whose items all have a result elsewhere: it may hold a failure.
+            (tmp / "c.json").write_text(json.dumps({i: {**r, "attempt": 2} for i, r in items}))
+            self.assertEqual(run().returncode, 1)
+            (tmp / "b/r.json").unlink()
+            self.assertEqual(run().returncode, 0)
+
+    def verdict(self, *attempts):
+        """The same whatever order the files are read in."""
+        first, last = (self.verdict_in(order, attempts) for order in (1, -1))
+        self.assertEqual(first, last, attempts)
+        return first
+
+    def verdict_in(self, order, attempts):
+        """The verdict on one item, from its state in each attempt (None: no
+        result), every other item having passed at once."""
+        item = gates.plan("workflow_dispatch")[-1]
+        with tempfile.TemporaryDirectory() as tmp:
+            for n, state in enumerate(attempts, 1):
+                results = {i: r for i, r in self.full("workflow_dispatch").items() if i != item} if n == 1 else {}
+                if state:
+                    results[item] = {"state": state, "detail": f"ran {n}"}
+                (Path(tmp) / f"{5 + order * n}.json").write_text(
+                    json.dumps({i: {**r, "attempt": n} for i, r in results.items()}))
+            found, unread = gates.read(tmp)
+        self.assertEqual(unread, [])
+        text, ok = self.summary(found, "workflow_dispatch")
+        row = next((line for line in text.splitlines() if line.startswith(f"| {item} |")))
+        return ok, row.split(" | ", 1)[1], "Start a new run" in text
+
+    def test_running_a_job_again_never_takes_back_a_failure(self):
+        for attempts, detail in [(("failed", "passed"), "attempt 1: ran 1"),
+                                 (("passed", "failed", "passed"), "attempt 2: ran 2"),
+                                 (("failed", "running"), "attempt 1: ran 1"),
+                                 (("failed", None, None), "attempt 1: ran 1")]:
+            self.assertEqual(self.verdict(*attempts), (False, f"**failed** | {detail} |", True), attempts)
+
+    def test_running_a_job_again_makes_good_what_didnt_finish(self):
+        for before in ("running", None):
+            self.assertEqual(self.verdict(before, "passed"), (True, "passed | ran 2 |", False), before)
+        self.assertEqual(self.verdict("passed", "running")[:2], (False, "**cut short** | ran 2 |"))
 
 
 class Exits(Scratch):
@@ -298,6 +346,20 @@ class Workflow(unittest.TestCase):
         relevance, upload = job.split("gates_v1.py relevance")
         self.assertIn("      - if: ${{ !cancelled() }}\n        run: python3 -I ", relevance)
         self.assertIn("      - if: always()\n        uses: actions/upload-artifact@", upload)
+        fuzz = WORKFLOW.split("\n  fuzz:\n")[1].split("\n  summary:\n")[0].split("gates_v1.py fuzz")[1]
+        self.assertEqual(re.findall(r"(?m)^      - (.*)\n        uses: (\S+)@", fuzz),
+                         [("if: always()", "actions/upload-artifact")] * 2)
+
+    def test_every_attempt_keeps_its_results(self):
+        names = re.findall(r"          name: (gates-results-.*)\n          path: \$\{\{ runner.temp \}\}/results\n", WORKFLOW)
+        self.assertEqual(names, ["gates-results-checks-attempt-${{ github.run_attempt }}",
+                                 "gates-results-fuzz-${{ matrix.shard }}-attempt-${{ github.run_attempt }}"])
+        self.assertNotIn("overwrite", WORKFLOW)
+        self.assertIn("          pattern: gates-results-*\n", WORKFLOW)
+
+    def test_only_a_run_by_hand_fuzzes(self):
+        job = WORKFLOW.split("\n  fuzz:\n")[1].split("\n    steps:\n")[0]
+        self.assertEqual(re.findall(r"(?m)^    if: (.*)$", job), ["github.event_name == 'workflow_dispatch'"])
 
     def test_no_expression_reaches_a_command(self):
         for run in re.findall(r"(?m)^ *(?:- )?run: (.*(?:\n {10,}.*)*)", WORKFLOW):

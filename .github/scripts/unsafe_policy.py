@@ -327,6 +327,7 @@ CMD_CARGO_CHANNEL = re.compile(rb"^[^\s]+\s+\+|\s-Z")
 CMD_CARGO_FUZZ = frozenset({
     (".github/workflows/ci.yml", b"cargo +nightly fuzz build --target x86_64-unknown-linux-gnu"),
     (".github/workflows/fuzz-nightly.yml", b"cargo +nightly fuzz build --target x86_64-unknown-linux-gnu"),
+    (".github/workflows/gates-v1.yml", b"cargo +nightly fuzz build --target x86_64-unknown-linux-gnu"),
     ("fuzz/run-shard.sh",
      b"cargo +nightly fuzz run --target x86_64-unknown-linux-gnu $t ${corpus[@]} -- ${flags[@]} -max_total_time=$seconds; then"),
 })

@@ -10,11 +10,14 @@
 RESULTS is a JSON file, written as each item starts and ends, so a job that is
 stopped still shows what it did. The summary works out the plan by itself: an
 item that started and never ended was cut short, and one with no result didn't
-run. Neither passes. The jobs' own results count too: an earlier attempt's
-files are still there when a job is run again and stops before its upload.
+run. Neither passes. The jobs' own results count too: a job can stop before its
+upload.
 
-chaos, relevance and fuzz exit 1 unless each of their items passed, so GitHub
-can run a failed job again.
+Each attempt's files stay. A job that is run again can make good what was cut
+short or didn't run, but an item that failed in any attempt has failed, because
+other seeds or a new round of fuzzing don't take a finding back.
+
+chaos, relevance and fuzz exit 1 unless each of their items passed.
 
 These logs are public and a failure may be a security problem, so a chaos
 failure gives the test and the seed, which reproduce it, and none of its
@@ -77,9 +80,10 @@ def plan(event):
 class Results:
     def __init__(self, path):
         self.path, self.items = Path(path), {}
+        self.attempt = int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
 
     def set(self, item, state, detail=""):
-        self.items[item] = {"state": state, "detail": detail}
+        self.items[item] = {"state": state, "detail": detail, "attempt": self.attempt}
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.items))
         tmp.replace(self.path)
@@ -97,7 +101,7 @@ def first_seed(now):
 def binary(target):
     """Builds the chaos test `target`; its path, or None."""
     r = subprocess.run(["cargo", "test", "--locked", "-p", "lodestar-crawler-sim", "--test", target, "--no-run",
-                        "--message-format=json"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+                        "--message-format=json-render-diagnostics"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
     if r.returncode != 0:
         return None
     built = (json.loads(line) for line in r.stdout.splitlines() if line.startswith("{"))
@@ -181,9 +185,10 @@ def fuzz(results, names, clock=time.monotonic):
 STATES = {"passed": "passed", "failed": "**failed**", "running": "**cut short**", None: "**not run**"}
 
 
-def summary(event, found, jobs, commit, ref, attempt="1"):
-    """The summary's text, and whether every planned item passed and every
-    job in `jobs` (its name and GitHub's result) succeeded."""
+def summary(event, found, jobs, commit, ref, attempt="1", unread=()):
+    """The summary's text, and whether every planned item passed, every job in
+    `jobs` (its name and GitHub's result) succeeded and every result file could
+    be read (`unread` names the others: one may hold a failure)."""
     items = plan(event)
     fuzzes = event == "workflow_dispatch"
     # Only a run that doesn't fuzz may skip the fuzz job.
@@ -191,12 +196,16 @@ def summary(event, found, jobs, commit, ref, attempt="1"):
            if r != "success" and not (j == "fuzz" and r == "skipped" and not fuzzes)]
     states = {i: found.get(i, {}).get("state") for i in items}
     passed = sum(s == "passed" for s in states.values())
-    ok = passed == len(items) and not bad
+    ok = passed == len(items) and not bad and not unread
     name = "1.0 long checks" if fuzzes else "Weekly long checks, without fuzzing"
     lines = [f"## {name}: {'passed' if ok else 'NOT passed'}", "",
              f"Commit `{commit}`, ref `{ref}`, attempt {attempt}. {passed} of {len(items)} planned items passed.", ""]
     if bad:
         lines += [f"**Jobs that didn't succeed: {', '.join(bad)}.** A result below can be from an earlier attempt.", ""]
+    if unread:
+        lines += [f"**Result files that couldn't be read: {', '.join(unread)}.**", ""]
+    if "failed" in states.values():
+        lines += ["What failed stays failed when a job is run again. Start a new run once it's dealt with.", ""]
     if not fuzzes:
         lines += ["The weekly run doesn't fuzz, so it isn't the release candidate's full check. "
                   "Start this workflow by hand on the candidate for that.", ""]
@@ -209,16 +218,22 @@ def summary(event, found, jobs, commit, ref, attempt="1"):
 
 
 def read(folder):
-    """Every result file under `folder`. One that can't be read counts as no
-    result, so its items show as not run."""
-    found = {}
+    """What each item did, from every attempt's files under `folder`: failed if
+    it failed in any of them, else what the latest one says. And the files that
+    couldn't be read."""
+    found, unread = {}, []
     for path in sorted(glob.glob(f"{folder}/**/*.json", recursive=True)):
         try:
-            for item, result in json.loads(Path(path).read_text()).items():
-                found[item] = {"state": result["state"], "detail": result["detail"]}
+            new = [(item, {"state": r["state"], "detail": r["detail"], "attempt": int(r["attempt"])})
+                   for item, r in json.loads(Path(path).read_text()).items()]
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
-            print(f"::warning::a result file couldn't be read: {Path(path).name}")
-    return found
+            unread.append(str(Path(path).relative_to(folder)))
+            continue
+        for item, result in new:
+            if result["state"] == "failed":
+                result["detail"] = f"attempt {result['attempt']}: {result['detail']}".rstrip(": ")
+            found[item] = max(found.get(item, result), result, key=lambda r: (r["state"] == "failed", r["attempt"]))
+    return found, unread
 
 
 def main(argv):
@@ -238,8 +253,9 @@ def main(argv):
         return 0 if results.passed() else 1
     elif len(argv) == 3 and argv[1] == "summary":
         jobs = {j: os.environ[j.upper()] for j in ("plan", "checks", "fuzz")}
-        text, ok = summary(os.environ["GITHUB_EVENT_NAME"], read(argv[2]), jobs, os.environ["GITHUB_SHA"],
-                           os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_RUN_ATTEMPT"])
+        found, unread = read(argv[2])
+        text, ok = summary(os.environ["GITHUB_EVENT_NAME"], found, jobs, os.environ["GITHUB_SHA"],
+                           os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_RUN_ATTEMPT"], unread)
         print(text)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write(text)
