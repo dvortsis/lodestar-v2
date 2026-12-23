@@ -1,0 +1,136 @@
+// The Legal Notice step (owner §2.126, visual audit VA-037), in setup and when it's asked again at
+// sign-in, with the real notice and summary: the box and Continue are always in view, the summary
+// first, the full text one click away. Waits are conditions with a 10 s deadline.
+import { readFileSync } from 'node:fs';
+import type { Page } from '@playwright/test';
+import { NOTICE_VERSION } from './support/notice';
+import { expect as baseExpect, test } from './support/test';
+import { enlargeText } from './support/text-size';
+
+const expect = baseExpect.configure({ timeout: 10_000 });
+const legal = (file: string) =>
+	readFileSync(new URL(`../../crates/api/src/legal/${file}`, import.meta.url), 'utf8');
+const NOTICE = { version: NOTICE_VERSION, summary: legal('summary.md'), text: legal('notice.md') };
+
+const PAGES = {
+	'/setup': { logged_in: false, notice_required: false, setup_required: true },
+	'/login': { logged_in: true, notice_required: true, setup_required: false }
+};
+
+/** Whether the box and Continue are drawn, whole, inside the window with nothing over them. */
+const inView = (page: Page) =>
+	page.evaluate(() =>
+		['input[name="notice"]', 'button[type="submit"]'].every((s) => {
+			const el = document.querySelector(s)!;
+			const r = el.getBoundingClientRect();
+			const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+			const bar = el.closest('[data-testid="legal-bar"]');
+			return r.top >= 0 && r.bottom <= innerHeight && !!at && !!bar?.contains(at);
+		})
+	);
+
+for (const [path, status] of Object.entries(PAGES))
+	for (const [width, height] of [
+		[320, 568],
+		[390, 800],
+		[844, 390],
+		[320, 256], // WCAG reflow: 1280 x 1024 at 400%
+		[1366, 768],
+		[1366, 1100]
+	] as const)
+		// 400% zoom is enough by itself: with twice the text too, the bar scrolls.
+		for (const size of height === 256 ? [1] : [1, 2])
+			test(`${path} at ${width} x ${height}, text at ${size * 100}%: the box and Continue stay in view`, async ({
+				page,
+				go,
+				mock
+			}) => {
+				await page.setViewportSize({ width, height });
+				mock.on('getAuthStatus', status);
+				mock.on('getLegalNotice', NOTICE);
+				await go(path);
+				await enlargeText(page, size);
+				const summary = page.getByRole('region', { name: 'Summary of the Legal Notice' });
+				await expect(summary).toBeVisible();
+				await expect(summary.getByRole('listitem')).toHaveCount(6);
+				await expect.poll(() => inView(page)).toBe(true);
+				// What takes focus, and the end of the page, are never behind the bar.
+				const bar = page.getByTestId('legal-bar');
+				const above = async (y: number) =>
+					expect(y).toBeLessThanOrEqual((await bar.boundingBox())!.y);
+				await expect
+					.poll(async () => {
+						const pad = await page.evaluate(() =>
+							parseFloat(document.documentElement.style.scrollPaddingBottom)
+						);
+						return Math.abs(pad - (await bar.boundingBox())!.height);
+					})
+					.toBeLessThanOrEqual(1);
+				expect((await bar.boundingBox())!.height).toBeLessThanOrEqual(height / 2 + 1);
+				const open = page.getByRole('button', { name: 'Read the full Legal Notice' });
+				await open.focus();
+				const at = (await open.boundingBox())!;
+				await above(at.y + at.height);
+				await page.keyboard.press('Enter');
+				const full = page.getByRole('region', { name: 'Legal Notice', exact: true });
+				await expect(full).toBeInViewport();
+				await expect.poll(() => inView(page)).toBe(true);
+				await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+				await expect.poll(() => inView(page)).toBe(true);
+				const end = (await full.boundingBox())!;
+				await above(Math.floor(end.y + end.height));
+				expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+					width
+				);
+			});
+
+test('confirming without opening the full text sends the notice version', async ({
+	page,
+	go,
+	mock
+}) => {
+	mock.on('getAuthStatus', PAGES['/login']);
+	mock.on('getLegalNotice', NOTICE);
+	mock.on('acceptLegalNotice', () => {
+		mock.on('getAuthStatus', { logged_in: true, notice_required: false, setup_required: false });
+		return { status: 200, body: { ok: true } };
+	});
+	await go('/login?next=/search');
+	const box = page.getByLabel('I have read the Legal Notice');
+	await expect(box).toBeEnabled();
+	await expect(box).not.toBeChecked();
+	await page.getByRole('button', { name: 'Continue' }).click();
+	await expect(page.getByText(/Confirm that you have read the Legal Notice/)).toBeVisible();
+	expect(mock.calls('acceptLegalNotice')).toHaveLength(0);
+	await expect.poll(() => inView(page)).toBe(true);
+	await box.check();
+	await page.getByRole('button', { name: 'Continue' }).click();
+	await expect(page).toHaveURL(/\/search/);
+	expect(mock.calls('acceptLegalNotice')[0]!.postDataJSON()).toEqual({ version: NOTICE_VERSION });
+});
+
+test('a failed request in a very short window leaves room to read, and the box in reach', async ({
+	page,
+	go,
+	mock
+}) => {
+	await page.setViewportSize({ width: 320, height: 256 });
+	mock.on('getAuthStatus', PAGES['/login']);
+	mock.on('getLegalNotice', NOTICE);
+	mock.on('acceptLegalNotice', {
+		status: 500,
+		body: { error: { code: 'internal', message: 'down' } }
+	});
+	await go('/login?next=/search');
+	const box = page.getByLabel('I have read the Legal Notice');
+	await box.check();
+	const next = page.getByRole('button', { name: 'Continue' });
+	await next.click();
+	const bar = page.getByTestId('legal-bar');
+	await expect(bar.getByRole('alert')).toBeVisible();
+	expect((await bar.boundingBox())!.height).toBeLessThanOrEqual(129);
+	for (const control of [box, next]) {
+		await control.focus();
+		await expect(control).toBeInViewport({ ratio: 1 });
+	}
+});

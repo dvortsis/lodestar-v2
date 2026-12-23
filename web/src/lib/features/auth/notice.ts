@@ -1,5 +1,5 @@
 // The Legal Notice (owner decision §2.38): fetched from the server, which builds it in, once per
-// page load. Setup sends its version with the password; the sign-in gate accepts it.
+// page load. Setup sends its version with the password; the sign-in gate records it.
 import { api, errorFromResponse } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
 
@@ -10,7 +10,7 @@ let cached: Promise<LegalNotice> | undefined;
 /**
  * The notice; a failed fetch isn't cached, so the next call tries again. Fetched directly, not
  * through `api`: it's open, so its answer proves nothing about the session, and `api` would mark
- * the tab signed in (a signed-out visitor of /setup, or the sign-in gate before Accept).
+ * the tab signed in (a signed-out visitor of /setup, or the sign-in gate before Continue).
  */
 export function loadNotice(): Promise<LegalNotice> {
 	cached ??= fetch('/api/v1/legal/notice', { headers: { Accept: 'application/json' } })
