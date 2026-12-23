@@ -3728,6 +3728,56 @@ fn budget_worst_case() {
             "spelled out",
             Box::new(|n| each(n, |_| vec!["a b c d 1 ".repeat(400)])),
         ),
+        // Rows of characters on their own, parted by longer words.
+        (
+            "rows of characters",
+            Box::new(|n| {
+                each(n, |i| {
+                    let row = format!("{}{}", "a 1 b c ".repeat(6), "word ");
+                    vec![format!("{i} {}", row.repeat(70))]
+                })
+            }),
+        ),
+        (
+            "short rows of characters",
+            Box::new(|n| each(n, |i| vec![format!("{i} {}", "a 1 b word ".repeat(350))])),
+        ),
+        (
+            "rows of characters, not ASCII",
+            Box::new(|n| {
+                each(n, |i| {
+                    let row = format!("{}{}", "\u{1D00} 1 b c ".repeat(6), "word ");
+                    vec![format!("{i} {}", row.repeat(60))]
+                })
+            }),
+        ),
+        (
+            "characters between signs",
+            Box::new(|n| each(n, |i| vec![format!("{i} {}", "@ y $/".repeat(400))])),
+        ),
+        (
+            "characters between more signs",
+            Box::new(|n| each(n, |i| vec![format!("{i} {}", "@ @ g $ $/".repeat(300))])),
+        ),
+        (
+            "characters between signs, not ASCII",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "@ @ \u{1D00} g 1 $ $/".repeat(200))]
+                })
+            }),
+        ),
+        (
+            "characters far apart",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!(
+                        "{i} {}",
+                        format!("a{0}1{0}b word ", ".".repeat(60)).repeat(30)
+                    )]
+                })
+            }),
+        ),
         ("distinct CJK", words_of(cjk, 1, " ")),
         ("characters sharing a slot", words_of(shared, 3, " ")),
         ("distinct Arabic", words_of(arabic, 2, " ")),
@@ -4518,5 +4568,5 @@ fn typical_torrents_cost_what_they_did() {
             .expect("within the budget")
         })
         .sum();
-    assert_eq!(total, 9_806_331);
+    assert_eq!(total, 9_845_461);
 }
