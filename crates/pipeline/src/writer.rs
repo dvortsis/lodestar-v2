@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
+use lodestar_classify::{ContentType, Correction};
 use lodestar_cluster::{Lease, WorkerId};
 use lodestar_filter::packs::sp4::AtCommit;
 use lodestar_filter::{
@@ -22,8 +23,9 @@ use lodestar_sources::{Discovery, Funnel, FunnelCounts, Loss, Stage};
 use lodestar_store::hot::flags as hot_flags;
 use lodestar_store::unverified::{Network, Promoted, RefiledUnverified};
 use lodestar_store::{
-    CohortCount, Counter, Event, Filtered, Held, HotColumns, Inserted, Prepared, PreparedTorrent,
-    QueuedKey, SHADOW, SourceId, Store, SwarmUpdate, Touch, WriteBatch, flags, swarm_flags,
+    CohortCount, Counter, Enriched, Event, Filtered, Held, HotColumns, Inserted, Prepared,
+    PreparedTorrent, QueuedKey, SHADOW, SourceId, Store, SwarmUpdate, Touch, WriteBatch, flags,
+    swarm_flags,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, interval_at};
@@ -302,6 +304,9 @@ pub(crate) struct Writer {
     /// Fails a commit's write while it returns `Some` ([`FailHook`]).
     #[cfg(test)]
     pub(crate) fail_writes: Option<FailHook>,
+    /// The same, right before a waiting hold's write.
+    #[cfg(test)]
+    pub(crate) fail_holds: Option<FailHook>,
 }
 
 /// A test hook run with the hashes a batch just marked pending.
@@ -488,6 +493,10 @@ impl CoreSweep {
 #[derive(Debug, Default)]
 pub(crate) struct HoldRetry {
     pub holds: Vec<unverified::Hold>,
+    /// Those a correction of yours could lift, each with the one it was
+    /// judged with: written only while that's still the one in force
+    /// ([`still_stands`]).
+    pub corrected: Vec<(unverified::Hold, Correction)>,
     /// The wait after a store error.
     pub backoff: Backoff,
 }
@@ -495,7 +504,29 @@ pub(crate) struct HoldRetry {
 impl HoldRetry {
     /// Has holds to write now.
     fn ready(&self) -> bool {
-        !self.holds.is_empty() && self.backoff.ready()
+        !self.is_empty() && self.backoff.ready()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.holds.is_empty() && self.corrected.is_empty()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.holds.len() + self.corrected.len()
+    }
+
+    /// Queues what a batch decided ([`commit_holds`]).
+    fn queue_batch(&mut self, holds: Vec<(unverified::Hold, Option<Correction>)>) {
+        for (h, judged) in holds {
+            match judged {
+                None => self.queue([h]),
+                Some(own) => {
+                    self.corrected.retain(|(q, _)| !replaces(&h, q));
+                    self.corrected.push((h, own));
+                }
+            }
+        }
     }
 
     /// Queues `holds` for writing again. A waiting hold is replaced only
@@ -506,13 +537,29 @@ impl HoldRetry {
     /// Any other hold waits beside it and both are written, leaving the
     /// store's precedence to decide; holds are never merged.
     fn queue(&mut self, holds: impl IntoIterator<Item = unverified::Hold>) {
-        let key = |h: &unverified::Hold| (h.held, h.rule.clone(), h.adult_hold);
         for h in holds {
-            self.holds
-                .retain(|q| !(key(q) == key(&h) && q.hashes.iter().all(|x| h.hashes.contains(x))));
+            self.holds.retain(|q| !replaces(&h, q));
             self.holds.push(h);
         }
     }
+}
+
+/// Whether the waiting hold `h`, judged with your correction `judged`,
+/// stands under `now`, the one in force: the child-safety core's while you
+/// say Is adult, any other while you say the same as then.
+fn still_stands(h: &unverified::Hold, judged: Correction, now: Correction) -> bool {
+    if h.core {
+        now.adult == Some(true)
+    } else {
+        now == judged
+    }
+}
+
+/// Whether the newer hold `h` takes the waiting `q`'s place
+/// ([`HoldRetry::queue`]).
+fn replaces(h: &unverified::Hold, q: &unverified::Hold) -> bool {
+    let key = |h: &unverified::Hold| (h.held, h.rule.clone(), h.adult_hold);
+    key(q) == key(h) && q.hashes.iter().all(|x| h.hashes.contains(x))
 }
 
 /// A result under a current lease, ready to commit, or verified metadata
@@ -534,9 +581,38 @@ struct Committing {
     /// The publisher a torrent cache's claims name for this file (SP-3);
     /// a fetched torrent's is read from its unverified item at commit.
     publisher: Option<String>,
+    /// Your correction of the torrent already stored under its key
+    /// ([`own_correction`]), which its type and its judgment follow.
+    /// `None` when it couldn't be read: the write reads it again before
+    /// anything is stored or held, and fails with the read.
+    own: Option<Correction>,
+    /// The correction its verdict and record were made with.
+    judged_with: Correction,
+    /// It was judged with an Is adult classification rule loaded, which
+    /// may have matched it.
+    adult_rules: bool,
+    /// What SP-3 and SP-4 found when it was judged, in commit order.
+    at: AtCommit,
 }
 
 impl Committing {
+    /// `results` under `lease`, not judged yet.
+    fn new(results: Results, lease: Lease, leased: bool) -> Committing {
+        Committing {
+            results,
+            lease,
+            leased,
+            verdict: None,
+            shadow: Vec::new(),
+            sealed: None,
+            publisher: None,
+            own: Some(Correction::default()),
+            judged_with: Correction::default(),
+            adult_rules: false,
+            at: AtCommit::default(),
+        }
+    }
+
     /// A cache's admitted file from source `source`, found at `at`: the
     /// record a worker would hand over for a BEP 9 fetch, under a lease
     /// that names the plugin as its only finder. Never in the funnel or
@@ -547,8 +623,8 @@ impl Committing {
         at: i64,
         private_source: bool,
     ) -> Committing {
-        Committing {
-            results: Results {
+        Committing::new(
+            Results {
                 key: a.key,
                 token: lodestar_cluster::Token(0),
                 worker: WorkerId::LOCAL,
@@ -572,7 +648,7 @@ impl Committing {
                 // or a stored torrent under its hash.
                 source_adult: false,
             },
-            lease: Lease {
+            Lease {
                 holder: WorkerId::LOCAL,
                 token: lodestar_cluster::Token(0),
                 cohort: at.div_euclid(3600),
@@ -582,12 +658,40 @@ impl Committing {
                 discovered_at: at,
                 finder: None,
             },
-            leased: false,
-            verdict: None,
-            shadow: Vec::new(),
-            sealed: None,
-            publisher: None,
+            false,
+        )
+    }
+
+    /// Whether filtering reads it as adult too, whatever detection says:
+    /// an always-adult source found it, or you said Is adult.
+    fn also_adult(&self) -> bool {
+        self.results.source_adult || self.judged_with.adult == Some(true)
+    }
+
+    /// Whether a correction of yours could lift its hold on `d`. Your rules
+    /// and the packs read the junk score, which Not junk clears, and the
+    /// type; the child-safety core and the subscribed lists read neither,
+    /// but for what the Adult-only core holds because you said Is adult,
+    /// and nothing else may have made it read so.
+    fn hold_reads_correction(&self, d: &Decision) -> bool {
+        match d.rule {
+            lodestar_filter::RuleRef::Core(_) | lodestar_filter::RuleRef::List(_) => {
+                self.judged_with.adult == Some(true)
+                    && self.adult_hold(d)
+                    && !self.results.source_adult
+                    && !self.adult_rules
+            }
+            _ => true,
         }
+    }
+
+    /// Whether a hold on `d` is an adult hold (§20.9): one by the
+    /// Adult-only core on a torrent detection doesn't call adult.
+    fn adult_hold(&self, d: &Decision) -> bool {
+        let relabelled = self.results.fix == Some(true)
+            || (self.judged_with.adult.is_some()
+                && self.results.class.content_type != ContentType::Adult);
+        relabelled && lodestar_filter::reclassify::adult_hold(d)
     }
 }
 
@@ -669,6 +773,8 @@ pub(crate) struct Retained {
 pub(crate) struct Failed {
     batch: Box<Ingest>,
     transient: bool,
+    /// It only met a correction set since it was judged: not counted yet.
+    moved: bool,
 }
 
 /// A store error worth trying the same batch again for (PIPE-03): the
@@ -678,6 +784,9 @@ pub(crate) struct Failed {
 /// before, so one batch can't stop ingest until a restart.
 fn transient(e: &lodestar_store::Error) -> bool {
     use lodestar_store::rusqlite::ErrorCode;
+    if moved(e) {
+        return true;
+    }
     matches!(
         e,
         lodestar_store::Error::Sqlite(s) if matches!(
@@ -690,6 +799,12 @@ fn transient(e: &lodestar_store::Error) -> bool {
             )
         )
     )
+}
+
+/// The write met a correction set since it was judged: the next try reads
+/// it.
+fn moved(e: &lodestar_store::Error) -> bool {
+    matches!(e, lodestar_store::Error::CorrectionsMoved)
 }
 
 /// A test hook run in the write's own task just before the transaction:
@@ -722,6 +837,9 @@ struct Outcome {
     swarm: Vec<bool>,
     /// The classification rules changed under the batch (§20.9).
     stale_class: bool,
+    /// A stored torrent you corrected was rewritten and is marked for the
+    /// backfill ([`corrected_marked`]).
+    corrected: bool,
 }
 
 impl Writer {
@@ -890,9 +1008,9 @@ impl Writer {
             failed.push(stop_save::QUEUE);
         }
         // One more try for holds still waiting, whatever their backoff.
-        if !self.hold_retry.holds.is_empty() {
+        if !self.hold_retry.is_empty() {
             self.retry_holds().await;
-            if !self.hold_retry.holds.is_empty() {
+            if !self.hold_retry.is_empty() {
                 failed.push(stop_save::HOLDS);
             }
         }
@@ -1256,15 +1374,7 @@ impl Writer {
                     .coordinator
                     .current(&r.key, r.token)
                     .filter(|l| l.holder == r.worker)?;
-                Some(Committing {
-                    results: r,
-                    lease,
-                    leased: true,
-                    verdict: None,
-                    shadow: Vec::new(),
-                    sealed: None,
-                    publisher: None,
-                })
+                Some(Committing::new(r, lease, true))
             })
             .collect();
         self.gate
@@ -1319,6 +1429,29 @@ impl Writer {
         })
     }
 
+    /// [`Writer::write_once`], tried again at once while all that fails it
+    /// is a correction set since it was judged: the next try reads it. One
+    /// that keeps meeting them is counted as any failed write.
+    async fn write(
+        &mut self,
+        batch: Ingest,
+        retry: &mpsc::Sender<Discovery>,
+    ) -> Result<Vec<(usize, i64, bool, bool)>, Failed> {
+        let mut out = self.write_once(batch, retry).await;
+        for _ in 1..CORRECTION_TRIES {
+            match out {
+                Err(Failed {
+                    batch, moved: true, ..
+                }) => out = self.write_once(*batch, retry).await,
+                _ => return out,
+            }
+        }
+        if let Err(Failed { moved: true, .. }) = &out {
+            self.write_failed(&lodestar_store::Error::CorrectionsMoved);
+        }
+        out
+    }
+
     /// One try at writing `batch`. The leases are checked again first, in
     /// the write's own task: a result whose lease moved while the batch
     /// waited is dropped, as the fence drops any stale result. On a
@@ -1326,7 +1459,7 @@ impl Writer {
     /// included; on a partial one (its promotions committed, the rest
     /// not), what was written is accounted and the rest comes back. `Ok`:
     /// the cache files stored, as [`Writer::commit_all`] returns them.
-    async fn write(
+    async fn write_once(
         &mut self,
         batch: Ingest,
         retry: &mpsc::Sender<Discovery>,
@@ -1363,6 +1496,25 @@ impl Writer {
         #[cfg(test)]
         let (between, marked, filter) = (self.between, self.marked, self.filter.clone());
         let joined = tokio::task::spawn_blocking(move || {
+            // Your corrections, read again when they may have changed since
+            // it was judged, or couldn't be read then: each result is
+            // judged with the one in force. A read that fails fails the
+            // try, as any read of the write's own does.
+            let mut committing = committing;
+            let (corrections_gen, unread) = match store.class_gen() {
+                Ok(g) => {
+                    let moved = class_gen != Some(g);
+                    let read = refresh_corrections(
+                        &store,
+                        &engine,
+                        sealer.as_deref(),
+                        &mut committing,
+                        moved,
+                    );
+                    (Some(g), read.err())
+                }
+                Err(e) => (None, Some(e)),
+            };
             // Fencing again (§19.3), on every try: a remote worker's lease
             // may have expired, and the key gone to another holder, while
             // the batch waited. Only cache files (no lease) follow the
@@ -1444,7 +1596,7 @@ impl Writer {
             let injected = fail_write.as_ref().and_then(|f| f(&mut store));
             #[cfg(not(test))]
             let injected: Option<lodestar_store::Error> = None;
-            let result = match injected {
+            let mut result = match unread.or(injected) {
                 Some(e) => Err(e),
                 None => transaction(
                     &mut store,
@@ -1458,10 +1610,14 @@ impl Writer {
                     now,
                     quarantine_until,
                     class_gen,
+                    corrections_gen,
                     &refused,
                     &promo,
                 ),
             };
+            if let Ok(o) = &mut result {
+                o.corrected = corrected_marked(&store, &o.stored);
+            }
             // SP-4's signatures this batch added (RP-5), in one row: after
             // the batch, whether or not it committed, so the set in memory
             // and the store agree. A failed write stays pending for the
@@ -1524,7 +1680,7 @@ impl Writer {
         // delivers it. Never written, so their holds go to the retry.
         if !fenced.is_empty() {
             self.gate.exclude(Excluded::Duplicate, fenced.len() as u64);
-            self.hold_retry.queue(commit_holds(&fenced, &[]));
+            self.hold_retry.queue_batch(commit_holds(&fenced, &[]));
         }
         let outcome = match result {
             Ok(mut o) => {
@@ -1533,12 +1689,9 @@ impl Writer {
                     // they're accounted below. The rest, the batch's
                     // touches, scrapes, events and counts included, waits
                     // to be tried again (PIPE-03), if the error allows.
-                    self.stats.errors.fetch_add(1, Ordering::Relaxed);
-                    self.stats.write_failures.failed(unix_now());
-                    lodestar_log::log_event!(
-                        crate::log_events::STORE_WRITE_FAILED,
-                        error = crate::log_events::store_error(&e)
-                    );
+                    if !moved(&e) {
+                        self.write_failed(&e);
+                    }
                     let written: Vec<usize> = o
                         .stored
                         .iter()
@@ -1554,6 +1707,7 @@ impl Writer {
                     return Err(Failed {
                         batch: Box::new(rest),
                         transient: transient(&e),
+                        moved: moved(&e),
                     });
                 } else if !batch.committing.is_empty() {
                     // A batch of torrents went through. A transaction of
@@ -1568,15 +1722,13 @@ impl Writer {
                 // Nothing written; the batch and its counts wait to be
                 // tried again, if the error allows, and its leases stay
                 // held (PIPE-03).
-                self.stats.errors.fetch_add(1, Ordering::Relaxed);
-                self.stats.write_failures.failed(unix_now());
-                lodestar_log::log_event!(
-                    crate::log_events::STORE_WRITE_FAILED,
-                    error = crate::log_events::store_error(&e)
-                );
+                if !moved(&e) {
+                    self.write_failed(&e);
+                }
                 return Err(Failed {
                     batch: Box::new(batch),
                     transient: transient(&e),
+                    moved: moved(&e),
                 });
             }
         };
@@ -1585,6 +1737,16 @@ impl Writer {
         let (mut batch, stored) = self.finish(batch, touches, swarm, outcome, retry).await;
         let mut claims = std::mem::take(&mut batch.cache_claims);
         Ok(self.found_cached(&mut claims, stored).await)
+    }
+
+    /// Counts and logs a batch's write that failed.
+    fn write_failed(&self, e: &lodestar_store::Error) {
+        self.stats.errors.fetch_add(1, Ordering::Relaxed);
+        self.stats.write_failures.failed(unix_now());
+        lodestar_log::log_event!(
+            crate::log_events::STORE_WRITE_FAILED,
+            error = crate::log_events::store_error(e)
+        );
     }
 
     /// Accounts a write's `outcome` for `batch`: the have-filter, the
@@ -1602,7 +1764,7 @@ impl Writer {
         let committing = &batch.committing;
         let first_cache = batch.first_cache;
         self.stats.transactions.fetch_add(1, Ordering::Relaxed);
-        if outcome.stale_class {
+        if outcome.stale_class || outcome.corrected {
             // Its torrents are marked: enrich them in another pass.
             self.reenrich.store(true, Ordering::Release);
         }
@@ -1881,7 +2043,9 @@ impl Writer {
     /// when the error would only repeat ([`transient`]), once the stop has
     /// begun, or should a batch already wait.
     fn retain(&mut self, failed: Failed) {
-        let Failed { batch, transient } = failed;
+        let Failed {
+            batch, transient, ..
+        } = failed;
         if !transient || self.stopping || self.retained.is_some() {
             self.lose(*batch);
             return;
@@ -1903,7 +2067,9 @@ impl Writer {
         };
         match self.write(batch, retry).await {
             Ok(_) => self.ingest_backoff.succeeded(),
-            Err(Failed { batch, transient }) if transient && !self.stopping => {
+            Err(Failed {
+                batch, transient, ..
+            }) if transient && !self.stopping => {
                 self.ingest_backoff
                     .failed_within(unix_now(), INGEST_RETRY_MAX);
                 self.retained = Some(Retained {
@@ -1939,7 +2105,8 @@ impl Writer {
     /// they are, its leases left held, so its keys aren't fetched again
     /// this run. Its counts are lost.
     fn lose(&mut self, batch: Ingest) {
-        self.hold_retry.queue(commit_holds(&batch.committing, &[]));
+        self.hold_retry
+            .queue_batch(commit_holds(&batch.committing, &[]));
         let (leased, cache) = batch.counts();
         self.gate.exclude(Excluded::StoreFailed, leased);
         self.stats
@@ -1976,7 +2143,9 @@ impl Writer {
     ///   a quarantine), with intake told before the write. One held under
     ///   rules that have since changed is judged again under the current
     ///   ones first ([`Writer::rejudge_stale_holds`]); should they change
-    ///   once more meanwhile, it's dropped unwritten.
+    ///   once more meanwhile, it's dropped unwritten. One for a torrent
+    ///   already stored commits as `Store` does instead: judged with your
+    ///   correction of it, and held or stored by that (§20.9).
     /// - **`Refused`** is counted and dropped (the judge task counts it).
     ///
     /// [`torrent_cache::judge`]: crate::torrent_cache::judge
@@ -1987,34 +2156,23 @@ impl Writer {
     ) {
         use crate::torrent_cache::Judged;
         let batch = self.rejudge_stale_holds(batch).await;
+        let over = self.held_over_stored(&batch).await;
         let version = self.filter.current().version;
         let cs = &self.stats.torrent_cache;
         let mut admitted = Vec::new();
         let mut claims = Vec::new();
         let mut holds = Vec::new();
-        for t in batch {
-            match t.judged {
-                Judged::Store(a) => {
-                    let publisher = t.claims.publisher.clone();
-                    let found = lodestar_sources::Found::key(a.key, 0)
-                        .with_claims(t.claims)
-                        .with_provenance(t.provenance);
-                    claims.push(Discovery {
-                        source: t.source,
-                        found,
-                        at: t.at,
-                        reply: false,
-                    });
-                    let mut c = Committing::lease_free(*a, t.source, t.at, t.private_source);
-                    c.publisher = publisher;
-                    admitted.push(c);
-                }
+        for (t, over) in batch.into_iter().zip(over) {
+            let file = match t.judged {
+                Judged::Store(file) => file,
+                Judged::Held { file, .. } if over => file,
                 Judged::Held {
                     hashes,
                     verdict,
                     version: judged_under,
                     sealed,
                     adult_hold,
+                    file: _,
                 } => {
                     // Counted as `stale` when it was judged again.
                     let Some(d) = verdict.decision.filter(|_| judged_under == version) else {
@@ -2037,11 +2195,26 @@ impl Writer {
                         core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
                         sig: None,
                     });
+                    continue;
                 }
                 Judged::Refused(_) => {
                     cs.refused.fetch_add(1, Ordering::Relaxed);
+                    continue;
                 }
-            }
+            };
+            let publisher = t.claims.publisher.clone();
+            let found = lodestar_sources::Found::key(file.key, 0)
+                .with_claims(t.claims)
+                .with_provenance(t.provenance);
+            claims.push(Discovery {
+                source: t.source,
+                found,
+                at: t.at,
+                reply: false,
+            });
+            let mut c = Committing::lease_free(*file, t.source, t.at, t.private_source);
+            c.publisher = publisher;
+            admitted.push(c);
         }
         if !holds.is_empty() {
             self.hold_cache(holds).await;
@@ -2061,6 +2234,32 @@ impl Writer {
             retry,
         )
         .await;
+    }
+
+    /// Whether each of `batch` is held and a torrent is stored under its
+    /// hashes. A read that fails counts as one: the commit reads it again.
+    async fn held_over_stored(&mut self, batch: &[crate::torrent_cache::ToCommit]) -> Vec<bool> {
+        use crate::torrent_cache::Judged;
+        let hashes: Vec<Vec<[u8; 20]>> = batch
+            .iter()
+            .map(|t| match &t.judged {
+                Judged::Held { hashes, .. } => hashes.clone(),
+                _ => Vec::new(),
+            })
+            .collect();
+        if hashes.iter().all(Vec::is_empty) {
+            return vec![false; batch.len()];
+        }
+        let store = self.store.take().expect("store");
+        let (store, over) = tokio::task::spawn_blocking(move || {
+            let stored = |h: &[u8; 20]| store.find(&InfoHash(*h)).map_or(true, |id| id.is_some());
+            let over = hashes.iter().map(|hs| hs.iter().any(stored)).collect();
+            (store, over)
+        })
+        .await
+        .expect("cache lookup task");
+        self.store = Some(store);
+        over
     }
 
     /// Judges again, on the blocking pool and under the current rules,
@@ -2109,8 +2308,9 @@ impl Writer {
                         Ok(j) => crate::torrent_cache::rejudge(&mut t.judged, j, engine.version),
                         Err(_) => {
                             failed += 1;
-                            if let Judged::Held { version, .. } = &mut t.judged {
+                            if let Judged::Held { version, file, .. } = &mut t.judged {
                                 *version = engine.version;
+                                file.version = engine.version;
                             }
                         }
                     }
@@ -2132,9 +2332,7 @@ impl Writer {
 
     /// Writes held cache files' holds (SRC-13b) as a held ingest verdict is
     /// written: marked for intake first, then the hold, removing the
-    /// unverified item under the key, or a stored torrent under it (an
-    /// import whose verified name is now known to be held), in the same
-    /// transaction.
+    /// unverified item under the key in the same transaction.
     async fn hold_cache(&mut self, holds: Vec<unverified::Hold>) {
         let mut store = self.store.take().expect("store");
         let held = self.held.clone();
@@ -2205,35 +2403,74 @@ impl Writer {
         let held = self.held.clone();
         let quarantine_secs = self.cfg.quarantine_secs;
         let holds = std::mem::take(&mut self.hold_retry.holds);
-        let (store, left, error) = tokio::task::spawn_blocking(move || {
+        let corrected = std::mem::take(&mut self.hold_retry.corrected);
+        #[cfg(test)]
+        let fail_hold = self.fail_holds.clone();
+        let (store, left, left_corrected, error) = tokio::task::spawn_blocking(move || {
             let now = unix_now();
-            let hashes: Vec<[u8; 20]> = holds.iter().flat_map(|h| h.hashes.clone()).collect();
+            let hashes: Vec<[u8; 20]> = holds
+                .iter()
+                .chain(corrected.iter().map(|(h, _)| h))
+                .flat_map(|h| h.hashes.clone())
+                .collect();
             let pending = held.pend(&hashes);
             // One transaction per hold, every hold each pass: one that
             // keeps failing never holds up the rest. A write, as a commit
             // writes a hold, deletes every stored torrent under its hashes.
             let mut left = Vec::new();
             let mut error = None;
-            for h in holds {
+            let write = |store: &mut Store, h: &unverified::Hold, holds_gen: Option<i64>| {
                 let f = h.filtered(now, quarantine_secs);
-                let written = store.write(&WriteBatch {
+                store.write(&WriteBatch {
                     filtered: std::slice::from_ref(&f),
-                    hold_sigs: &hold_sig(&h),
+                    hold_sigs: &hold_sig(h),
+                    holds_gen,
                     ..WriteBatch::default()
-                });
-                if let Err(e) = written {
+                })
+            };
+            for h in holds {
+                if let Err(e) = write(&mut store, &h, None) {
                     error.get_or_insert(e);
                     left.push(h);
                 }
             }
+            // One you have corrected otherwise since goes: what it was
+            // judged on isn't what you say now, and its torrent isn't
+            // stored either.
+            let mut left_corrected = Vec::new();
+            for (h, judged) in corrected {
+                let mut again = || {
+                    let g = store.class_gen()?;
+                    if still_stands(&h, judged, own_correction(&store, &h.hashes)?) {
+                        #[cfg(test)]
+                        if let Some(e) = fail_hold.as_ref().and_then(|f| f(&mut store)) {
+                            return Err(e);
+                        }
+                        write(&mut store, &h, Some(g))?;
+                    }
+                    Ok(())
+                };
+                let mut written = again();
+                for _ in 1..CORRECTION_TRIES {
+                    if !matches!(written, Err(lodestar_store::Error::CorrectionsMoved)) {
+                        break;
+                    }
+                    written = again();
+                }
+                if let Err(e) = written {
+                    error.get_or_insert(e);
+                    left_corrected.push((h, judged));
+                }
+            }
             // Written or failed: the store says which hold.
             hold_committed(&store, Some(pending), true);
-            (store, left, error)
+            (store, left, left_corrected, error)
         })
         .await
         .expect("hold retry task");
         self.store = Some(store);
         self.hold_retry.holds = left;
+        self.hold_retry.corrected = left_corrected;
         match error {
             None => self.hold_retry.backoff.succeeded(),
             Some(e) => {
@@ -3135,6 +3372,9 @@ fn judge(
     let sp3_on = engine.packs.is_on(lodestar_filter::PackRule::Sp3);
     let sp4_on = engine.packs.is_on(lodestar_filter::PackRule::Sp4);
     let sigs = &engine.spam_sigs;
+    // One small read per batch while you've corrected nothing. One that
+    // fails leaves it to each torrent's own read.
+    let corrected = store.corrections(1).map_or(true, |c| !c.is_empty());
     for c in &mut committing {
         // A cache's file was looked up as public. Whether a private
         // source has stored the key since is read here, so the commit
@@ -3146,14 +3386,25 @@ fn judge(
         // lease's, or the source of an unverified item it promotes.
         // Judged again as adult before anything is stored.
         let newly_adult = !c.results.source_adult && source_adult(store, adult, c, unverified);
+        // Your correction of the stored torrent it rewrites: its metadata
+        // changes, what you said of it doesn't.
+        if corrected {
+            c.own = own_correction(store, &swarm_hashes(&c.results)).ok();
+        }
+        let own = c.own.unwrap_or_default();
+        c.judged_with = own;
+        c.adult_rules = engine.reads_adult();
         let r = &mut c.results;
         r.source_adult |= newly_adult;
-        let mut verdict =
-            if r.worker == WorkerId::LOCAL && r.version == engine.version && !newly_adult {
-                std::mem::take(&mut r.verdict)
-            } else {
-                rejudge(engine, r, c.lease.discovered_at, unix_now())
-            };
+        let mut verdict = if r.worker == WorkerId::LOCAL
+            && r.version == engine.version
+            && !newly_adult
+            && own == Correction::default()
+        {
+            std::mem::take(&mut r.verdict)
+        } else {
+            rejudge_own(engine, r, own, c.lease.discovered_at, unix_now())
+        };
         // SP-3 (RP-4) and SP-4 (RP-5): prepare's verdict leaves them out;
         // they're judged here, in commit order.
         // SP-3 is counted with it off too, so switching it on finds the
@@ -3179,25 +3430,9 @@ fn judge(
             flood: flood_level,
             clone_of,
         };
+        c.at = at;
         if at.any() {
-            let again = judge_at_commit(engine, &c.results, c.lease.discovered_at, at, now);
-            verdict = crate::source_adult::stricter(verdict, again);
-            // A shadow entry the two judgments both logged with their
-            // own decision's action (a CSX-5 entry in shadow mode) is
-            // logged once, with the decision that stands.
-            let mut seen = Vec::new();
-            verdict.shadow.retain(|d| {
-                let first = !seen.contains(&d.rule);
-                seen.push(d.rule);
-                first || !matches!(d.rule, lodestar_filter::RuleRef::Override(_))
-            });
-            if let Some(d) = &verdict.decision {
-                for e in &mut verdict.shadow {
-                    if matches!(e.rule, lodestar_filter::RuleRef::Override(_)) {
-                        e.action = d.action;
-                    }
-                }
-            }
+            verdict = with_commit_rules(engine, c, verdict, now);
         }
         // SP-4's set (RP-5): SP-2 hiding, or SP-3 demoting or hiding, a
         // torrent this commit stores adds its signature, in memory now so
@@ -3214,16 +3449,135 @@ fn judge(
         {
             sigs.add(s, original);
         }
-        c.verdict = verdict.decision;
-        c.shadow = verdict.shadow;
-        if c.verdict
-            .as_ref()
-            .is_some_and(|h| h.action == Action::Quarantine)
-        {
-            c.sealed = sealer.and_then(|s| s.seal(&c.results.torrent.name).ok());
-        }
+        set_verdict(sealer, c, verdict);
     }
     committing
+}
+
+/// `verdict` with SP-3 and SP-4 judged as `c.at` found them: the stricter
+/// of the two stands.
+fn with_commit_rules(engine: &Engine, c: &Committing, verdict: Verdict, now: i64) -> Verdict {
+    let adult = c.also_adult();
+    let again = judge_at_commit(engine, &c.results, c.lease.discovered_at, c.at, adult, now);
+    let mut verdict = crate::source_adult::stricter(verdict, again);
+    // A shadow entry the two judgments both logged with their own
+    // decision's action (a CSX-5 entry in shadow mode) is logged once,
+    // with the decision that stands.
+    let mut seen = Vec::new();
+    verdict.shadow.retain(|d| {
+        let first = !seen.contains(&d.rule);
+        seen.push(d.rule);
+        first || !matches!(d.rule, lodestar_filter::RuleRef::Override(_))
+    });
+    if let Some(d) = &verdict.decision {
+        for e in &mut verdict.shadow {
+            if matches!(e.rule, lodestar_filter::RuleRef::Override(_)) {
+                e.action = d.action;
+            }
+        }
+    }
+    verdict
+}
+
+/// Sets what `c` was judged, and seals its name for a quarantine.
+fn set_verdict(sealer: Option<&Sealer>, c: &mut Committing, verdict: Verdict) {
+    c.verdict = verdict.decision;
+    c.shadow = verdict.shadow;
+    if c.sealed.is_none()
+        && c.verdict
+            .as_ref()
+            .is_some_and(|h| h.action == Action::Quarantine)
+    {
+        c.sealed = sealer.and_then(|s| s.seal(&c.results.torrent.name).ok());
+    }
+}
+
+fn swarm_hashes(r: &Results) -> Vec<[u8; 20]> {
+    r.torrent.swarm_hashes().map(|h| h.0).collect()
+}
+
+/// Your correction of the stored torrent a commit of the torrent with
+/// these swarm `hashes` is over: the first one under them whose own key is
+/// one of them, as only that row is rewritten (`upgrade_unverified`). The
+/// default when none is stored or you haven't corrected it. Blocking.
+fn own_correction(store: &Store, hashes: &[[u8; 20]]) -> Result<Correction, lodestar_store::Error> {
+    for h in hashes {
+        let Some(id) = store.find(&InfoHash(*h))? else {
+            continue;
+        };
+        let own = store.correction(id)?;
+        let Some(row) = store.torrent_any(id)? else {
+            continue;
+        };
+        if hashes.contains(&row.info_hash.0) {
+            return Ok(own.map(crate::enrich::correction).unwrap_or_default());
+        }
+    }
+    Ok(Correction::default())
+}
+
+/// Reads your corrections of what `committing` is committed over: each
+/// one that couldn't be read when it was judged, or every one when they
+/// may have `moved` since. A result whose correction isn't the one it was
+/// judged with is judged again. Stops at the first read that fails.
+fn refresh_corrections(
+    store: &Store,
+    engine: &Engine,
+    sealer: Option<&Sealer>,
+    committing: &mut [Committing],
+    moved: bool,
+) -> Result<(), lodestar_store::Error> {
+    for c in committing.iter_mut().filter(|c| moved || c.own.is_none()) {
+        match own_correction(store, &swarm_hashes(&c.results)) {
+            Ok(own) => judge_corrected(engine, sealer, c, own),
+            Err(e) => {
+                c.own = None;
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Judges `c` with `own`, the correction in force, in place of the verdict
+/// made with another. SP-3 and SP-4 stand as counted.
+fn judge_corrected(engine: &Engine, sealer: Option<&Sealer>, c: &mut Committing, own: Correction) {
+    c.own = Some(own);
+    if own == c.judged_with {
+        return;
+    }
+    c.judged_with = own;
+    c.adult_rules = engine.reads_adult();
+    let now = unix_now();
+    let r = &mut c.results;
+    let of = |adult| Correction { adult, ..own };
+    r.class = lodestar_classify::classify_corrected(&r.torrent.name, &r.files, of(None));
+    let (enriched, _) =
+        lodestar_filter::reclassify::enrich_corrected(&r.torrent.name, &r.files, of(r.fix));
+    r.torrent.enrichment = Some(enriched);
+    let mut v = rejudge_own(engine, r, own, c.lease.discovered_at, now);
+    if c.at.any() {
+        v = with_commit_rules(engine, c, v, now);
+    }
+    set_verdict(sealer, c, v);
+}
+
+/// Whether one of the rows already stored among `stored` is one you
+/// corrected that the write marked for the backfill. A read that fails
+/// counts: the pass then finds out.
+fn corrected_marked(store: &Store, stored: &[(usize, i64, bool, Vec<InfoHash>)]) -> bool {
+    if stored.iter().all(|s| s.2) || store.corrections(1).is_ok_and(|c| c.is_empty()) {
+        return false;
+    }
+    let marked = |id: i64| -> Result<bool, lodestar_store::Error> {
+        Ok(store.correction(id)?.is_some()
+            && store
+                .enrichment(id)?
+                .is_none_or(|e| e.version != lodestar_classify::ENRICHMENT_VERSION))
+    };
+    stored
+        .iter()
+        .any(|&(_, id, new, _)| !new && marked(id).unwrap_or(true))
 }
 
 /// Whether the store holds `r`'s key as private now: a torrent under one
@@ -3297,17 +3651,17 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
             decision: c.verdict.take(),
             shadow: std::mem::take(&mut c.shadow),
         };
-        let now = rejudge(engine, &mut c.results, c.lease.discovered_at, unix_now());
-        let v = crate::source_adult::stricter(then, now);
-        c.verdict = v.decision;
-        c.shadow = v.shadow;
-        if c.sealed.is_none()
-            && c.verdict
-                .as_ref()
-                .is_some_and(|h| h.action == Action::Quarantine)
-        {
-            c.sealed = sealer.and_then(|s| s.seal(&c.results.torrent.name).ok());
-        }
+        let own = c.judged_with;
+        // Either judgment may be the one that stands.
+        c.adult_rules |= engine.reads_adult();
+        let now = rejudge_own(
+            engine,
+            &mut c.results,
+            own,
+            c.lease.discovered_at,
+            unix_now(),
+        );
+        set_verdict(sealer, c, crate::source_adult::stricter(then, now));
     }
 }
 
@@ -3317,27 +3671,44 @@ fn judge_again(engine: &Engine, sealer: Option<&Sealer>, committing: &mut [Commi
 /// source) say now if they changed since prepare (§20.9). Its trail
 /// replaces the worker's, for the commit's second judgment.
 pub(crate) fn rejudge(engine: &Engine, r: &mut Results, discovered_at: i64, now: i64) -> Verdict {
+    rejudge_own(engine, r, Correction::default(), discovered_at, now)
+}
+
+/// [`rejudge`] with your correction `own` of the stored torrent, as the
+/// core re-judge reads a stored torrent
+/// ([`lodestar_filter::reclassify::rejudge_core`]): Is adult is judged as
+/// adult too, Not junk judges and stores it with no junk score, and Not
+/// adult sets the stored type only. It decides the type before any rule.
+fn rejudge_own(
+    engine: &Engine,
+    r: &mut Results,
+    own: Correction,
+    discovered_at: i64,
+    now: i64,
+) -> Verdict {
+    #[cfg(test)]
+    crate::torrent_cache::panic_on(r.key);
+    if own.not_junk {
+        let plain = Correction { adult: None, ..own };
+        r.class = lodestar_classify::classify_corrected(&r.torrent.name, &r.files, plain);
+    }
     // An always-adult source found it: adult whatever the rules say.
+    let adult = r.source_adult || own.adult == Some(true);
     let mut trail = lodestar_filter::Trail::default();
     let other = Other::of(&r.torrent.name, &r.files, r.torrent.legacy_encoding());
     let (verdict, fix) = with_item(r, discovered_at, now, |item, facts| {
-        crate::source_adult::judge_kept(
-            engine,
-            item,
-            facts,
-            r.source_adult,
-            now,
-            Some(&mut trail),
-            &other,
-        )
+        crate::source_adult::judge_kept(engine, item, facts, adult, now, Some(&mut trail), &other)
     });
     r.trail = trail;
-    if fix != r.fix {
-        r.torrent.enrichment = Some(crate::enrich::enrich_with_rule(
-            &r.torrent.name,
-            &r.files,
-            fix,
-        ));
+    let fix = match own.adult {
+        Some(_) => lodestar_filter::reclassify::rule_fix(own.adult, &r.class),
+        None => fix,
+    };
+    if fix != r.fix || own.not_junk {
+        let c = Correction { adult: fix, ..own };
+        let (enriched, _) =
+            lodestar_filter::reclassify::enrich_corrected(&r.torrent.name, &r.files, c);
+        r.torrent.enrichment = Some(enriched);
         r.fix = fix;
     }
     verdict
@@ -3607,13 +3978,14 @@ fn judge_at_commit(
     r: &Results,
     discovered_at: i64,
     at: AtCommit,
+    adult: bool,
     now: i64,
 ) -> Verdict {
     let other = Other::of(&r.torrent.name, &r.files, r.torrent.legacy_encoding());
     with_item(r, discovered_at, now, |item, facts| {
-        let v = engine.judge_at_commit_reusing(&r.trail, item, facts, now, at, r.source_adult);
+        let v = engine.judge_at_commit_reusing(&r.trail, item, facts, now, at, adult);
         other.heaviest(engine, item, v, |alt| {
-            engine.judge_at_commit(alt, facts, now, at, r.source_adult)
+            engine.judge_at_commit(alt, facts, now, at, adult)
         })
     })
 }
@@ -3636,6 +4008,10 @@ const CORE_REJUDGE_SINGLE: u32 = 3;
 /// each further one up to the cap (seconds).
 const RETRY_FIRST: i64 = 5;
 const RETRY_MAX: i64 = 300;
+/// Tries at once of a write that met a correction set since it was judged
+/// ([`lodestar_store::Error::CorrectionsMoved`]), before it waits as any
+/// failed write does.
+const CORRECTION_TRIES: usize = 4;
 /// The longest a waiting ingest batch goes between tries (PIPE-03), in
 /// seconds: under [`WriteFailures::RECENT`], so a store that keeps failing
 /// keeps `/healthz` reporting it, as the flush's commit did every 5 s.
@@ -3649,8 +4025,13 @@ const STALL_RETRY_MAX: i64 = 6 * 3600;
 
 /// The holds a batch decided, as [`transaction`] writes them: for a
 /// commit that failed, so they're written again ([`HoldRetry`]). Those
-/// in `written` (a promotion's, in its own transaction) are left out.
-fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified::Hold> {
+/// in `written` (a promotion's, in its own transaction) are left out. With
+/// each that a correction of yours could lift goes the one it was judged
+/// with.
+fn commit_holds(
+    committing: &[Committing],
+    written: &[usize],
+) -> Vec<(unverified::Hold, Option<Correction>)> {
     committing
         .iter()
         .enumerate()
@@ -3662,18 +4043,19 @@ fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified:
                 Action::Quarantine => Held::Quarantine,
                 _ => return None,
             };
-            Some(unverified::Hold {
+            let judged = c.hold_reads_correction(d).then_some(c.judged_with);
+            let hold = unverified::Hold {
                 hashes: c.results.torrent.swarm_hashes().map(|h| h.0).collect(),
                 rule: d.rule.id(),
                 action: d.action.code(),
                 held,
                 sealed: c.sealed.clone(),
                 evidence: d.evidence_codes(),
-                adult_hold: c.results.fix == Some(true)
-                    && lodestar_filter::reclassify::adult_hold(d),
+                adult_hold: c.adult_hold(d),
                 core: matches!(d.rule, lodestar_filter::RuleRef::Core(_)),
                 sig: quarantine_sig(held, &c.results),
-            })
+            };
+            Some((hold, judged))
         })
         .collect()
 }
@@ -3712,6 +4094,7 @@ fn transaction(
     now: i64,
     quarantine_until: i64,
     class_gen: Option<i64>,
+    corrections_gen: Option<i64>,
     refused: &[bool],
     promo: &Promo<'_>,
 ) -> Result<Outcome, lodestar_store::Error> {
@@ -3761,9 +4144,7 @@ fn transaction(
                 expires_at: quarantine_until,
                 // Held by the Adult-only core only because your rule made
                 // it adult: a tombstone when the quarantine ends (§20.9).
-                adult_hold: !shadow
-                    && c.results.fix == Some(true)
-                    && lodestar_filter::reclassify::adult_hold(d),
+                adult_hold: !shadow && c.adult_hold(d),
             }
         })
         .collect();
@@ -3809,6 +4190,14 @@ fn transaction(
             }
         })
         .collect();
+    // A hold deletes what's stored under it: only on your corrections as
+    // they are now.
+    let mut holds_stored = false;
+    for c in committing.iter().filter(|c| held(c).is_some()) {
+        for h in c.results.torrent.swarm_hashes() {
+            holds_stored |= store.find(&h)?.is_some();
+        }
+    }
     // Promotion (§18.5): a verified torrent whose hash an unverified item
     // holds promotes it under the item's id, whichever path fetched it
     // (a verification fetch, or the crawler finding the same hash), and is
@@ -3831,7 +4220,7 @@ fn transaction(
             prepared.push(*pt);
             continue;
         }
-        match promote(store, &committing[i].results, pt, now, stale_promo, promo)? {
+        match promote(store, &committing[i], pt, now, stale_promo, promo)? {
             Promotion::None => {
                 rest.push(i);
                 prepared.push(*pt);
@@ -3885,6 +4274,7 @@ fn transaction(
         filtered: &filtered,
         hold_sigs: &hold_sigs,
         class_gen,
+        holds_gen: corrections_gen.filter(|_| holds_stored),
         lists_epoch: Some(promo.lists_epoch),
         core_epoch: Some(promo.core_epoch),
         prepared_by: &rest
@@ -3909,6 +4299,7 @@ fn transaction(
                 touched: Vec::new(),
                 swarm: Vec::new(),
                 stale_class: stale_promo,
+                corrected: false,
             });
         }
         Err(e) => return Err(e),
@@ -3953,6 +4344,7 @@ fn transaction(
         deleted: written.deleted,
         refused,
         stale_class: written.stale_class || stale_promo,
+        corrected: false,
         touched: written.touched[extra..].to_vec(),
         swarm: written.swarm,
     })
@@ -3997,13 +4389,23 @@ enum Promotion {
 /// already below the index watermark (`Store::promote`).
 fn promote(
     store: &mut Store,
-    r: &Results,
+    c: &Committing,
     pt: &PreparedTorrent<'_>,
     now: i64,
     stale_class: bool,
     promo: &Promo<'_>,
 ) -> Result<Promotion, lodestar_store::Error> {
     let stats = promo.stats;
+    let r = &c.results;
+    // Merged into a torrent already stored, which may take its metadata:
+    // it takes the type that goes with it too, marked for the backfill
+    // when the rules or your corrections changed since it was judged.
+    let mut merges = false;
+    for h in r.torrent.swarm_hashes() {
+        merges |= stale_class && store.find(&h)?.is_some();
+    }
+    // Your Not junk correction leaves no reason to add.
+    let not_junk = c.own.is_some_and(|c| c.not_junk);
     let mut out = Promotion::None;
     let hashes: Vec<[u8; 20]> = r.torrent.swarm_hashes().map(|h| h.0).collect();
     for h in r.torrent.swarm_hashes() {
@@ -4068,12 +4470,19 @@ fn promote(
         // Claims dropped above aren't applied.
         let claims = item.claims.as_ref().filter(|_| !drop_claims);
         let fixed = if stale_class {
+            let marked = |e: &Enriched| Enriched {
+                version: 0,
+                ..e.clone()
+            };
+            let e = r.torrent.enrichment.as_ref().filter(|_| merges);
             Some(Prepared {
-                enrichment: None,
+                enrichment: e.map(marked),
                 ..r.torrent.clone()
             })
         } else {
-            claims.and_then(|c| unverified::with_mismatch(&r.torrent, &r.files, c))
+            claims
+                .filter(|_| !not_junk)
+                .and_then(|c| unverified::with_mismatch(&r.torrent, &r.files, c))
         };
         // Counted once stored under the item's own id: a merge keeps the
         // stored torrent's enrichment, so there's no mismatch recorded.
@@ -4205,7 +4614,7 @@ mod tests {
                 Some(Action::Hide),
                 "{legacy:?}"
             );
-            let v = judge_at_commit(&engine, &r, 0, AtCommit::default(), 0);
+            let v = judge_at_commit(&engine, &r, 0, AtCommit::default(), false, 0);
             assert_eq!(
                 v.decision.map(|d| d.action),
                 Some(Action::Hide),
@@ -4359,6 +4768,7 @@ mod tests {
             marked: None,
             crash_before_adult: false,
             fail_writes: None,
+            fail_holds: None,
         }
     }
 
@@ -4401,15 +4811,7 @@ mod tests {
         };
         let mut w = writer(store, coordinator, gate);
         w.adult = AdultSources(bit(adult));
-        let c = Committing {
-            results: r,
-            lease,
-            leased: true,
-            verdict: None,
-            shadow: Vec::new(),
-            sealed: None,
-            publisher: None,
-        };
+        let c = Committing::new(r, lease, true);
         // Not stored yet, and only the DHT found it: not adult.
         assert!(!source_adult(w.store.as_ref().unwrap(), w.adult, &c, false));
         let store = w.store.as_mut().unwrap();
@@ -7793,9 +8195,9 @@ mod tests {
     }
 
     fn committing(r: Results, source: SourceId) -> Committing {
-        Committing {
-            results: r,
-            lease: Lease {
+        Committing::new(
+            r,
+            Lease {
                 holder: WorkerId::LOCAL,
                 token: Token(0),
                 cohort: 0,
@@ -7805,12 +8207,8 @@ mod tests {
                 discovered_at: 0,
                 finder: None,
             },
-            leased: true,
-            verdict: None,
-            shadow: Vec::new(),
-            sealed: None,
-            publisher: None,
-        }
+            true,
+        )
     }
 
     /// A torrent quarantined at commit keeps its payload's signature in
@@ -7880,6 +8278,7 @@ mod tests {
             100,
             100 + 86_400,
             None,
+            None,
             &[false, false, false],
             &promo,
         )
@@ -7922,9 +8321,9 @@ mod tests {
         let key = c.results.key.0;
         let holds = commit_holds(&[c], &[]);
         assert_eq!(holds.len(), 1);
-        assert_eq!(holds[0].sig, Some(want.sig));
+        assert_eq!(holds[0].0.sig, Some(want.sig));
         // As the retry writes each hold.
-        let h = &holds[0];
+        let h = &holds[0].0;
         store
             .write(&WriteBatch {
                 filtered: &[h.filtered(100, 86_400)],
@@ -7964,6 +8363,7 @@ mod tests {
                 0,
                 100,
                 100 + 86_400,
+                None,
                 None,
                 &[false],
                 &promo,
@@ -8089,6 +8489,7 @@ mod tests {
             0,
             100,
             100 + 86_400,
+            None,
             None,
             &[false],
             &promo,
@@ -9117,6 +9518,7 @@ mod tests {
                     flood: Some(lodestar_filter::flood::Level::Flag),
                     clone_of: None,
                 },
+                false,
                 10_000,
             ));
         }
@@ -9145,6 +9547,7 @@ mod tests {
                         flood: Some(lodestar_filter::flood::Level::Flag),
                         clone_of: None,
                     },
+                    false,
                     10_000,
                 ));
             }
@@ -9674,16 +10077,16 @@ mod tests {
             fail(&w, true);
             commit(&mut w, &c, results_named("Big Buck Bunny"), &retry).await;
             assert_eq!(find(&w, key), Some(id), "the write failed");
-            assert_eq!(w.hold_retry.holds.len(), 1, "kept");
+            assert_eq!(w.hold_retry.len(), 1, "kept");
             // Still failing: kept, after a backoff.
             w.retry_holds().await;
-            assert_eq!(w.hold_retry.holds.len(), 1);
+            assert_eq!(w.hold_retry.len(), 1);
             assert!(!w.hold_retry.ready(), "waits out the backoff");
             fail(&w, false);
             w.hold_retry.backoff.retry_due(i64::MAX);
             assert!(w.hold_retry.ready());
             w.retry_holds().await;
-            assert!(w.hold_retry.holds.is_empty());
+            assert!(w.hold_retry.is_empty());
             held_not_stored(&w, key, id);
         }
     }
@@ -9864,7 +10267,7 @@ mod tests {
                 assert_eq!(gate.excluded(Excluded::StoreFailed), 0);
                 assert_eq!(w.stats.stored.load(Ordering::Relaxed), 0);
                 assert_eq!(
-                    w.hold_retry.holds.len(),
+                    w.hold_retry.len(),
                     usize::from(drop_it),
                     "its hold, written on its own (drop: {drop_it})"
                 );
@@ -10077,7 +10480,7 @@ mod tests {
             .await;
             assert!(w.retained.is_none(), "not kept");
             assert_eq!(gate.excluded(Excluded::StoreFailed), 1, "lost");
-            assert_eq!(w.hold_retry.holds.len(), 1, "its hold, written on its own");
+            assert_eq!(w.hold_retry.len(), 1, "its hold, written on its own");
             assert!(w.ingest_backoff.ready());
             let other = results_named("Sintel 2010");
             let key = other.key;
@@ -10312,6 +10715,1074 @@ mod tests {
                 stopped.store.held_among(&[key.0]).unwrap(),
                 [true],
                 "the drop's hold, written on its own"
+            );
+        }
+    }
+
+    /// Your correction of a stored torrent whose metadata a commit
+    /// rewrites (§20.9).
+    mod corrected {
+        use super::*;
+        use lodestar_store::ClassCorrection;
+
+        const IS_ADULT: ClassCorrection = ClassCorrection {
+            adult: Some(true),
+            not_junk: false,
+        };
+        const NOT_ADULT: ClassCorrection = ClassCorrection {
+            adult: Some(false),
+            not_junk: false,
+        };
+        const NOT_JUNK: ClassCorrection = ClassCorrection {
+            adult: None,
+            not_junk: true,
+        };
+        /// A name with no adult reading, for a video of [`TINY`] bytes a
+        /// junk one.
+        const PLAIN: &str = "Garden Tour 1080p";
+        const TINY: i64 = 5 << 20;
+
+        struct Rig {
+            w: Writer,
+            coordinator: Arc<Coordinator>,
+            retry: mpsc::Sender<Discovery>,
+            _rx: mpsc::Receiver<Discovery>,
+            id: i64,
+            key: InfoHash,
+            raw: Vec<u8>,
+        }
+
+        /// A store holding an unverified import of the torrent `name`
+        /// (`length` bytes), classified as the backfill does, with your
+        /// correction `own`; and a writer over it.
+        fn rig(name: &str, length: i64, own: Option<ClassCorrection>) -> Rig {
+            rig_on(
+                Store::open_in_memory(StoreConfig::default()).unwrap(),
+                name,
+                length,
+                own,
+            )
+        }
+
+        fn raw_of(name: &str, length: i64) -> Vec<u8> {
+            to_vec(&OwnedValue::Dict(
+                [
+                    (b"length".to_vec(), OwnedValue::Int(length)),
+                    (
+                        b"name".to_vec(),
+                        OwnedValue::Bytes(format!("{name}.mp4").into_bytes()),
+                    ),
+                    (b"piece length".to_vec(), OwnedValue::Int(1 << 20)),
+                    (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+                ]
+                .into_iter()
+                .collect(),
+            ))
+        }
+
+        fn rig_on(mut store: Store, name: &str, length: i64, own: Option<ClassCorrection>) -> Rig {
+            let raw = raw_of(name, length);
+            let key = Info::parse(&raw).unwrap().primary_hash();
+            let other = raw_of("Imported Text", 900 << 20);
+            let mut info = Info::parse(&other).unwrap();
+            info.v1 = Some(key);
+            info.info_size = 0;
+            let src = store.register_source("magnetico", "1", 0).unwrap();
+            let id = store
+                .insert(&[lodestar_store::NewTorrent {
+                    info: &info,
+                    raw_info: None,
+                    discovered_at: 1,
+                    metadata_at: 1,
+                    extra_flags: flags::IMPORTED,
+                    source: src,
+                }])
+                .unwrap()[0]
+                .id();
+            let coordinator = Arc::new(Coordinator::new(1, 600, Arc::default()));
+            let w = writer(store, coordinator.clone(), Arc::new(GateStats::new(0)));
+            let (retry, _rx) = mpsc::channel(4);
+            let mut rig = Rig {
+                w,
+                coordinator,
+                retry,
+                _rx,
+                id,
+                key,
+                raw,
+            };
+            if let Some(own) = own {
+                assert!(rig.store().set_correction(id, own).unwrap());
+            }
+            crate::enrich::enrich_stored(rig.store(), 0, 10).unwrap();
+            assert!(!rig.marked(), "nothing waits for the backfill");
+            rig
+        }
+
+        impl Rig {
+            fn store(&mut self) -> &mut Store {
+                self.w.store.as_mut().unwrap()
+            }
+
+            /// The torrent as this node's own worker verified it, judged
+            /// under the rules in force.
+            fn verified(&mut self) -> Results {
+                let info = Info::parse(&self.raw).unwrap();
+                let mut r = results();
+                r.torrent = self.store().preparer().prepare(&info, None).unwrap();
+                r.files = crate::enrich::file_infos(
+                    &info.files,
+                    info.path_encoding,
+                    lodestar_classify::payload::Layout::of(&info),
+                );
+                let (enriched, class) = crate::enrich::enrich_infos(&r.torrent.name, &r.files);
+                r.torrent.enrichment = Some(enriched);
+                r.class = class;
+                r.key = self.key;
+                r.worker = WorkerId::LOCAL;
+                let engine = self.w.filter.current();
+                r.verdict = rejudge(&engine, &mut r, 0, unix_now());
+                r.version = engine.version;
+                r
+            }
+
+            /// The torrent's file as the torrent cache hands it over, or as
+            /// an upload does.
+            fn file(&mut self, upload: bool) -> crate::torrent_cache::ToCommit {
+                let source = SourceId::new(0).unwrap();
+                let engine = self.w.filter.current();
+                let mut preparer = self.store().preparer();
+                if upload {
+                    let body = [&b"d4:info"[..], &self.raw, b"e"].concat();
+                    let (_, commit) = crate::local_torrent::judge_one(
+                        &engine,
+                        &mut preparer,
+                        &self.w.parses,
+                        None,
+                        source,
+                        body,
+                        unix_now(),
+                    );
+                    return commit.expect("a commit");
+                }
+                crate::torrent_cache::ToCommit {
+                    source,
+                    judged: crate::torrent_cache::judge(
+                        &engine,
+                        &mut preparer,
+                        self.key,
+                        &self.raw,
+                        unix_now(),
+                    ),
+                    claims: Default::default(),
+                    provenance: Default::default(),
+                    at: unix_now(),
+                    info_raw: self.raw.clone(),
+                    key: self.key,
+                    private_source: false,
+                }
+            }
+
+            async fn commit(&mut self) {
+                let r = self.verified();
+                let r = leased(&self.coordinator, r);
+                self.w
+                    .commit(vec![r], vec![], vec![], vec![], &self.retry)
+                    .await;
+            }
+
+            /// The pass a set flag starts at the next flush, to its end.
+            async fn pass(&mut self) {
+                assert!(
+                    self.w.reenrich.swap(false, Ordering::AcqRel),
+                    "a pass was started"
+                );
+                self.w.backfill_after = 0;
+                self.w.backfill_done = false;
+                while !self.w.backfill_done {
+                    self.w.backfill().await;
+                }
+            }
+
+            fn marked(&mut self) -> bool {
+                !self
+                    .store()
+                    .unenriched(0, lodestar_classify::ENRICHMENT_VERSION, 10)
+                    .unwrap()
+                    .is_empty()
+            }
+
+            fn name(&mut self) -> String {
+                let id = self.id;
+                self.store().torrent_any(id).unwrap().unwrap().name
+            }
+
+            fn stored(&mut self) -> (bool, u8) {
+                let id = self.id;
+                let e = self.store().enrichment(id).unwrap().unwrap();
+                (e.content_type == ContentType::Adult.code(), e.junk_score)
+            }
+
+            /// The rule holding the key and whether it's an adult hold,
+            /// with nothing stored under it.
+            fn held(&mut self) -> Option<(String, bool)> {
+                let (id, key) = (self.id, self.key);
+                let q = self
+                    .store()
+                    .connection()
+                    .query_row(
+                        "SELECT rule FROM quarantine WHERE hash = ?1
+                         UNION ALL SELECT rule FROM tombstones WHERE hash = ?1",
+                        [&key.0[..]],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                    .map(|rule| match rule.strip_suffix("+adult") {
+                        Some(rule) => (rule.to_owned(), true),
+                        None => (rule, false),
+                    });
+                assert_eq!(
+                    q.is_some(),
+                    self.store().torrent_any(id).unwrap().is_none(),
+                    "held or stored"
+                );
+                q
+            }
+        }
+
+        /// The commit itself stores the type you set, and starts the pass
+        /// that brings the rest of the record up to date.
+        #[tokio::test]
+        async fn a_rewritten_row_keeps_the_type_you_set() {
+            for enrichers in [false, true] {
+                for own in [IS_ADULT, NOT_JUNK] {
+                    let mut r = rig(PLAIN, TINY, Some(own));
+                    if enrichers {
+                        r.w.enrichers = crate::adult_enrich::EnrichSources::listed(1 << 5);
+                    }
+                    let plain = r.verified().class;
+                    assert!(plain.content_type != ContentType::Adult && plain.junk.score > 0);
+                    r.commit().await;
+                    assert_eq!(r.name(), format!("{PLAIN}.mp4"), "rewritten");
+                    let want = |(adult, junk): (bool, u8)| {
+                        assert_eq!(adult, own.adult == Some(true), "{own:?} {enrichers}");
+                        assert_eq!(junk == 0, own.not_junk, "{own:?} {enrichers}");
+                    };
+                    want(r.stored());
+                    assert!(r.marked());
+                    r.pass().await;
+                    assert!(!r.marked());
+                    want(r.stored());
+                }
+            }
+        }
+
+        /// A row you haven't corrected is stored as detection has it, and
+        /// starts no pass.
+        #[tokio::test]
+        async fn an_uncorrected_row_starts_no_pass() {
+            let mut r = rig(PLAIN, TINY, None);
+            r.commit().await;
+            let (adult, junk) = r.stored();
+            assert!(!adult && junk > 0);
+            assert!(!r.marked() && !r.w.reenrich.load(Ordering::Acquire));
+        }
+
+        /// What the Adult-only core reads follows Is adult at the commit.
+        #[tokio::test]
+        async fn the_adult_only_core_reads_your_is_adult() {
+            let mut r = rig(NAME, 900 << 20, None);
+            r.commit().await;
+            assert_eq!(r.held(), None, "the control");
+            let mut r = rig(NAME, 900 << 20, Some(IS_ADULT));
+            r.commit().await;
+            assert_eq!(r.held(), Some(("CS-5a".into(), true)));
+        }
+
+        /// Not adult sets the stored type and nothing the core reads.
+        #[tokio::test]
+        async fn not_adult_changes_the_stored_type_only() {
+            let mut r = rig("Garden XXX Tour", 900 << 20, Some(NOT_ADULT));
+            assert_eq!(r.verified().class.content_type, ContentType::Adult);
+            r.commit().await;
+            assert_eq!(r.held(), None);
+            assert!(!r.stored().0);
+
+            let name = format!("{NAME} XXX");
+            let mut r = rig(&name, 900 << 20, Some(NOT_ADULT));
+            assert_eq!(r.verified().class.content_type, ContentType::Adult);
+            r.commit().await;
+            assert_eq!(r.held(), Some(("CS-5a".into(), false)));
+
+            // Read as adult for its source all the same: an adult hold.
+            let mut r = rig(NAME, 900 << 20, Some(NOT_ADULT));
+            r.w.adult = AdultSources(1 << 1);
+            r.commit().await;
+            assert_eq!(r.held(), Some(("CS-5a".into(), true)));
+        }
+
+        /// A torrent judged without your correction, which couldn't be
+        /// read, isn't held on that verdict: not by the try, and not by the
+        /// next, which reads it.
+        #[tokio::test]
+        async fn nothing_is_held_on_a_correction_not_read() {
+            let mut r = rig(PLAIN, TINY, Some(NOT_JUNK));
+            drop_rule(&r.w.filter, "junk:>0");
+            let on = Arc::new(AtomicBool::new(true));
+            unreadable(r.store(), &on);
+            r.commit().await;
+            assert!(r.w.retained.is_some(), "waits to be tried again");
+            let key = r.key;
+            assert_eq!(r.store().held_among(&[key.0]).unwrap(), [false]);
+            assert!(!r.w.held.contains(&key.0));
+            on.store(false, Ordering::Release);
+            let retry = r.retry.clone();
+            r.w.retry_retained(&retry).await;
+            assert_eq!(r.store().held_among(&[key.0]).unwrap(), [false]);
+            assert_eq!(r.name(), format!("{PLAIN}.mp4"));
+            assert_eq!(r.stored(), (false, 0));
+        }
+
+        /// Your rules read the junk score your correction leaves.
+        #[tokio::test]
+        async fn your_rules_read_your_not_junk() {
+            for (own, held) in [(None, true), (Some(NOT_JUNK), false)] {
+                let mut r = rig(PLAIN, TINY, own);
+                drop_rule(&r.w.filter, "junk:>0");
+                r.commit().await;
+                let key = r.key;
+                assert_eq!(r.store().held_among(&[key.0]).unwrap(), [held]);
+                let id = r.id;
+                assert_eq!(r.store().torrent_any(id).unwrap().is_none(), held);
+            }
+        }
+
+        /// A correction set after the batch was judged is applied by the
+        /// pass its write starts, and judged then.
+        #[tokio::test]
+        async fn a_correction_set_after_judging_is_applied_by_the_pass() {
+            for (name, held) in [(PLAIN, None), (NAME, Some(("CS-5a".to_owned(), true)))] {
+                let mut r = rig(name, TINY, None);
+                let id = r.id;
+                r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                    assert!(s.set_correction(id, IS_ADULT).unwrap());
+                    None
+                }));
+                r.commit().await;
+                assert_eq!(r.name(), format!("{name}.mp4"));
+                assert!(r.marked());
+                r.pass().await;
+                assert_eq!(r.held(), held);
+                if held.is_none() {
+                    assert!(r.stored().0);
+                }
+            }
+        }
+
+        /// The same for a promotion merged into the stored torrent.
+        #[tokio::test]
+        async fn a_merge_after_a_correction_is_judged_by_the_pass() {
+            use lodestar_store::claims::Claims;
+            for (name, own_first, held) in [
+                (PLAIN, false, None),
+                (PLAIN, true, None),
+                (NAME, false, Some(("CS-5a".to_owned(), true))),
+            ] {
+                let raw = raw_of(name, TINY);
+                let key = Info::parse(&raw).unwrap().primary_hash();
+                let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+                let feed = store.register_source("feed", "1", 0).unwrap();
+                let claims = Claims {
+                    name: Some("Claimed".into()),
+                    ..Claims::default()
+                };
+                store
+                    .put_unverified(&[lodestar_store::unverified::NewUnverified {
+                        network: Network::Bt,
+                        key: &key.0,
+                        source: feed,
+                        private_source: false,
+                        claims: Some(&claims),
+                        at: 1,
+                    }])
+                    .unwrap();
+                let mut r = rig_on(store, name, TINY, own_first.then_some(IS_ADULT));
+                let id = r.id;
+                r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                    assert!(s.set_correction(id, IS_ADULT).unwrap());
+                    None
+                }));
+                r.commit().await;
+                assert_eq!(r.w.stats.unverified.merged.load(Ordering::Relaxed), 1);
+                assert_eq!(r.name(), format!("{name}.mp4"));
+                assert!(r.marked(), "{name} {own_first}");
+                r.pass().await;
+                assert_eq!(r.held(), held);
+                if held.is_none() {
+                    assert!(r.stored().0);
+                }
+            }
+        }
+
+        /// Not junk holds through a merge whose claims list other files.
+        #[tokio::test]
+        async fn a_merge_adds_no_junk_reason_to_not_junk() {
+            use lodestar_store::claims::{ClaimedFile, Claims};
+            for (own, junk) in [(None, true), (Some(NOT_JUNK), false)] {
+                let raw = raw_of("Garden Tour", 900 << 20);
+                let key = Info::parse(&raw).unwrap().primary_hash();
+                let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+                let feed = store.register_source("feed", "1", 0).unwrap();
+                let claims = Claims {
+                    files: vec![ClaimedFile {
+                        path: "setup.exe".into(),
+                        size: Some(1),
+                    }],
+                    ..Claims::default()
+                };
+                store
+                    .put_unverified(&[lodestar_store::unverified::NewUnverified {
+                        network: Network::Bt,
+                        key: &key.0,
+                        source: feed,
+                        private_source: false,
+                        claims: Some(&claims),
+                        at: 1,
+                    }])
+                    .unwrap();
+                let mut r = rig_on(store, "Garden Tour", 900 << 20, own);
+                r.commit().await;
+                assert_eq!(r.w.stats.unverified.merged.load(Ordering::Relaxed), 1);
+                assert_eq!(r.stored().1 > 0, junk, "{own:?}");
+            }
+        }
+
+        /// A batch judged again under newer rules while it waited keeps
+        /// your correction.
+        #[tokio::test]
+        async fn a_waiting_batch_judged_again_keeps_your_correction() {
+            let mut r = rig(PLAIN, TINY, Some(IS_ADULT));
+            let filter = r.w.filter.clone();
+            let first = AtomicBool::new(true);
+            r.w.fail_writes = Some(Arc::new(move |_: &mut Store| {
+                first.swap(false, Ordering::AcqRel).then(|| {
+                    drop_rule(&filter, "\"no such words\"");
+                    busy()
+                })
+            }));
+            r.commit().await;
+            assert!(r.w.retained.is_some());
+            let retry = r.retry.clone();
+            r.w.retry_retained(&retry).await;
+            assert!(r.w.retained.is_none());
+            assert_eq!(r.name(), format!("{PLAIN}.mp4"));
+            assert!(r.stored().0);
+        }
+
+        fn busy() -> lodestar_store::Error {
+            lodestar_store::Error::Sqlite(sqlite_busy())
+        }
+
+        fn sqlite_busy() -> lodestar_store::rusqlite::Error {
+            use lodestar_store::rusqlite::ffi;
+            lodestar_store::rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_BUSY), None)
+        }
+
+        /// While on, every read of a correction fails as a busy store's
+        /// does.
+        fn unreadable(store: &Store, on: &Arc<AtomicBool>) {
+            use lodestar_store::rusqlite::functions::FunctionFlags;
+            let on = on.clone();
+            let conn = store.connection();
+            conn.create_scalar_function("readable", 1, FunctionFlags::SQLITE_UTF8, move |c| {
+                if on.load(Ordering::Acquire) {
+                    Err(sqlite_busy())
+                } else {
+                    c.get::<i64>(0)
+                }
+            })
+            .unwrap();
+            conn.execute_batch(
+                "CREATE TEMP VIEW class_corrections AS
+                 SELECT readable(torrent_id) AS torrent_id, adult, not_junk
+                 FROM main.class_corrections",
+            )
+            .unwrap();
+        }
+
+        /// A correction that can't be read fails the try and nothing is
+        /// stored, held or refused by it; the next try reads it. A torrent
+        /// you didn't correct is then stored as it would have been.
+        #[tokio::test]
+        async fn a_correction_that_cant_be_read_is_tried_again() {
+            for (own, held) in [
+                (None, None),
+                (Some(IS_ADULT), Some(("CS-5a".to_owned(), true))),
+            ] {
+                let mut r = rig(NAME, 900 << 20, own);
+                // Another torrent's, so the table is never empty.
+                let other = r.w.store.as_mut().unwrap();
+                let info = raw_of("Another", 900 << 20);
+                let dht = SourceId::new(0).unwrap();
+                let another = other
+                    .insert(&[lodestar_store::NewTorrent {
+                        info: &Info::parse(&info).unwrap(),
+                        raw_info: Some(&info),
+                        discovered_at: 1,
+                        metadata_at: 1,
+                        extra_flags: 0,
+                        source: dht,
+                    }])
+                    .unwrap()[0]
+                    .id();
+                assert!(other.set_correction(another, NOT_JUNK).unwrap());
+                let on = Arc::new(AtomicBool::new(true));
+                unreadable(other, &on);
+                r.commit().await;
+                assert!(r.w.retained.is_some(), "waits to be tried again");
+                assert_eq!(r.name(), "Imported Text.mp4");
+                let key = r.key;
+                assert!(!r.w.held.contains(&key.0), "nothing refused");
+                assert_eq!(r.held(), None);
+                on.store(false, Ordering::Release);
+                let retry = r.retry.clone();
+                r.w.retry_retained(&retry).await;
+                assert!(r.w.retained.is_none());
+                assert_eq!(r.held(), held);
+                if held.is_none() {
+                    assert_eq!(r.name(), format!("{NAME}.mp4"));
+                    assert!(!r.stored().0);
+                }
+            }
+        }
+
+        /// Nor when the batch is lost, or its lease has moved: what waits to
+        /// be held reads it. The child-safety core's hold stands, and so
+        /// does one on a torrent you haven't corrected.
+        #[tokio::test]
+        async fn a_lost_batch_holds_only_what_no_correction_lifts() {
+            for (name, own, core) in [
+                (PLAIN, Some(NOT_JUNK), false),
+                (PLAIN, None, true),
+                ("Rolea Lexa", Some(NOT_JUNK), true),
+            ] {
+                for lost in [true, false] {
+                    let mut r = rig(name, TINY, own);
+                    drop_rule(&r.w.filter, "junk:>0");
+                    let on = Arc::new(AtomicBool::new(true));
+                    // Another torrent's correction: the table is read.
+                    let info = raw_of("Another", 900 << 20);
+                    let another = r
+                        .store()
+                        .insert(&[lodestar_store::NewTorrent {
+                            info: &Info::parse(&info).unwrap(),
+                            raw_info: Some(&info),
+                            discovered_at: 1,
+                            metadata_at: 1,
+                            extra_flags: 0,
+                            source: SourceId::new(0).unwrap(),
+                        }])
+                        .unwrap()[0]
+                        .id();
+                    assert!(r.store().set_correction(another, NOT_JUNK).unwrap());
+                    unreadable(r.store(), &on);
+                    r.commit().await;
+                    let retry = r.retry.clone();
+                    if lost {
+                        assert!(r.w.last_try(&retry).await, "lost at the stop");
+                        on.store(false, Ordering::Release);
+                    } else {
+                        on.store(false, Ordering::Release);
+                        let kept = r.w.retained.as_mut().unwrap();
+                        kept.batch.committing[0].results.token.0 += 1;
+                        r.w.retry_retained(&retry).await;
+                    }
+                    r.w.retry_holds().await;
+                    let key = r.key;
+                    let held = r.store().held_among(&[key.0]).unwrap();
+                    assert_eq!(held, [core], "{name} {lost}");
+                }
+            }
+        }
+
+        /// A correction set, or cleared, between judging and the write
+        /// decides what's held: while the batch waits, and right before its
+        /// transaction.
+        #[tokio::test]
+        async fn a_hold_follows_the_correction_in_force() {
+            let none = ClassCorrection::default();
+            for waiting in [true, false] {
+                for (name, was, now, query) in [
+                    (PLAIN, none, NOT_JUNK, "junk:>0"),
+                    (NAME, IS_ADULT, none, "nomatch"),
+                ] {
+                    let mut r = rig(name, TINY, Some(was));
+                    drop_rule(&r.w.filter, query);
+                    let id = r.id;
+                    let first = AtomicBool::new(true);
+                    r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                        if !first.swap(false, Ordering::AcqRel) {
+                            return None;
+                        }
+                        assert!(s.set_correction(id, now).unwrap());
+                        waiting.then(busy)
+                    }));
+                    r.commit().await;
+                    // Right before the write, it's tried again at once.
+                    assert_eq!(r.w.retained.is_some(), waiting, "{name}");
+                    assert_eq!(r.w.stats.errors.load(Ordering::Relaxed), u64::from(waiting));
+                    let retry = r.retry.clone();
+                    r.w.retry_retained(&retry).await;
+                    assert!(r.w.retained.is_none());
+                    assert_eq!(r.held(), None, "{name} {waiting}");
+                    assert_eq!(r.name(), format!("{name}.mp4"));
+                    r.pass().await;
+                    assert_eq!(r.held(), None);
+                    let (adult, junk) = r.stored();
+                    assert!(!adult);
+                    if name == PLAIN {
+                        assert_eq!(junk, 0);
+                    }
+                }
+            }
+        }
+
+        /// A hold that waits to be written, its batch lost at the stop,
+        /// follows a correction set or cleared since.
+        #[tokio::test]
+        async fn a_waiting_hold_follows_the_correction_in_force() {
+            let none = ClassCorrection::default();
+            for (name, was, now, query) in [
+                (PLAIN, none, NOT_JUNK, "junk:>0"),
+                (NAME, IS_ADULT, none, "nomatch"),
+            ] {
+                for waits in [false, true] {
+                    let mut r = rig(name, TINY, Some(was));
+                    drop_rule(&r.w.filter, query);
+                    r.w.stopping = true;
+                    let id = r.id;
+                    r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
+                    r.commit().await;
+                    assert!(r.w.retained.is_none(), "lost");
+                    assert_eq!(r.w.hold_retry.corrected.len(), 1);
+                    if waits {
+                        r.store().set_correction(id, now).unwrap();
+                    }
+                    r.w.retry_holds().await;
+                    assert!(r.w.hold_retry.is_empty());
+                    assert_eq!(r.held().is_some(), !waits, "{name}");
+                }
+            }
+        }
+
+        /// The child-safety core's stands while anything still reads the
+        /// torrent as adult: you, an always-adult source or a rule.
+        #[tokio::test]
+        async fn a_waiting_core_hold_stands_while_read_as_adult() {
+            let both = ClassCorrection {
+                adult: Some(true),
+                not_junk: true,
+            };
+            let none = ClassCorrection::default();
+            for (now, source, rule) in [
+                (both, false, false),
+                (none, true, false),
+                (NOT_ADULT, true, false),
+                (none, false, true),
+            ] {
+                let mut r = rig(NAME, TINY, Some(IS_ADULT));
+                if source {
+                    r.w.adult = AdultSources(1 << 1);
+                }
+                if rule {
+                    r.w.filter.update_engine(|e| {
+                        e.load_class_rules(&[(1, "studiox".into(), true)]);
+                    });
+                }
+                r.w.stopping = true;
+                r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
+                r.commit().await;
+                let id = r.id;
+                r.store().set_correction(id, now).unwrap();
+                r.w.retry_holds().await;
+                assert_eq!(r.held(), Some(("CS-5a".into(), true)), "{now:?} {source}");
+            }
+        }
+
+        /// And while a rule loaded after it was first judged may do so.
+        #[tokio::test]
+        async fn a_waiting_core_hold_stands_under_a_rule_loaded_since() {
+            for (rule, held) in [(false, false), (true, true)] {
+                let mut r = rig(NAME, TINY, Some(IS_ADULT));
+                r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
+                r.commit().await;
+                assert!(r.w.retained.is_some());
+                if rule {
+                    r.w.filter.update_engine(|e| {
+                        e.load_class_rules(&[(1, "studiox".into(), true)]);
+                    });
+                }
+                let retry = r.retry.clone();
+                assert!(r.w.last_try(&retry).await, "lost at the stop");
+                let id = r.id;
+                r.store()
+                    .set_correction(id, ClassCorrection::default())
+                    .unwrap();
+                r.w.retry_holds().await;
+                assert_eq!(r.held().is_some(), held);
+            }
+        }
+
+        /// A file from the torrent cache or an upload follows your
+        /// correction of the torrent stored under its hash, as a fetched
+        /// one does.
+        #[tokio::test]
+        async fn a_file_for_a_corrected_torrent_follows_the_correction() {
+            for upload in [false, true] {
+                for (name, own, held) in [
+                    (PLAIN, None, true),
+                    (PLAIN, Some(NOT_JUNK), false),
+                    (PLAIN, Some(IS_ADULT), true),
+                    (NAME, None, false),
+                    (NAME, Some(IS_ADULT), true),
+                ] {
+                    let what = format!("{name} {own:?} {upload}");
+                    let mut r = rig(name, TINY, own);
+                    drop_rule(&r.w.filter, "junk:>0");
+                    let file = r.file(upload);
+                    // As the filter has it before the commit.
+                    let first = matches!(file.judged, crate::torrent_cache::Judged::Held { .. });
+                    assert_eq!(first, name == PLAIN, "{what}");
+                    let retry = r.retry.clone();
+                    r.w.commit_cache(vec![file], &retry).await;
+                    let hold = r.held();
+                    assert_eq!(hold.is_some(), held, "{what}");
+                    if name == NAME && held {
+                        assert_eq!(hold, Some(("CS-5a".into(), true)));
+                    }
+                    let cs = &r.w.stats.torrent_cache;
+                    assert_eq!(cs.held.load(Ordering::Relaxed), u64::from(held));
+                    assert_eq!(cs.existing.load(Ordering::Relaxed), u64::from(!held));
+                    if !held {
+                        assert_eq!(r.name(), format!("{name}.mp4"), "{what}");
+                        assert_eq!(r.stored(), (false, 0), "{what}");
+                    }
+                }
+            }
+        }
+
+        /// A held file whose judging panics each time once the rules changed
+        /// stays held as it was, with a torrent stored under its hash too.
+        #[tokio::test]
+        async fn a_held_file_that_panics_stays_held_over_a_stored_torrent() {
+            use crate::torrent_cache::PANICS_ON;
+            // A key no other test judges.
+            let mut r = rig("Panic Garden 1080p", TINY, None);
+            drop_rule(&r.w.filter, "junk:>0");
+            let file = r.file(false);
+            // The rule goes: judged again, it would be stored.
+            drop_rule(&r.w.filter, "\"no such words\"");
+            *PANICS_ON.lock().unwrap() = Some(r.key);
+            let retry = r.retry.clone();
+            r.w.commit_cache(vec![file], &retry).await;
+            *PANICS_ON.lock().unwrap() = None;
+            assert_eq!(r.w.stats.torrent_cache.errors.load(Ordering::Relaxed), 1);
+            assert!(r.held().is_some());
+        }
+
+        /// One set right before its write counts too.
+        #[tokio::test]
+        async fn a_file_follows_a_correction_set_before_its_write() {
+            for (now, held) in [(NOT_JUNK, false), (NOT_ADULT, true)] {
+                let mut r = rig(PLAIN, TINY, None);
+                drop_rule(&r.w.filter, "junk:>0");
+                let id = r.id;
+                let first = AtomicBool::new(true);
+                r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                    if first.swap(false, Ordering::AcqRel) {
+                        assert!(s.set_correction(id, now).unwrap());
+                    }
+                    None
+                }));
+                let file = r.file(false);
+                let retry = r.retry.clone();
+                r.w.commit_cache(vec![file], &retry).await;
+                assert!(r.w.retained.is_none() && r.w.hold_retry.is_empty());
+                assert_eq!(r.held().is_some(), held);
+            }
+        }
+
+        /// A waiting hold follows a correction set right before its write:
+        /// it's read again at once.
+        #[tokio::test]
+        async fn a_waiting_hold_follows_a_correction_set_before_its_write() {
+            for (now, held) in [(NOT_JUNK, false), (ClassCorrection::default(), true)] {
+                let mut r = rig(PLAIN, TINY, None);
+                drop_rule(&r.w.filter, "junk:>0");
+                r.w.stopping = true;
+                r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
+                r.commit().await;
+                assert_eq!(r.w.hold_retry.corrected.len(), 1);
+                let id = r.id;
+                let first = AtomicBool::new(true);
+                r.w.fail_holds = Some(Arc::new(move |s: &mut Store| {
+                    if first.swap(false, Ordering::AcqRel) {
+                        assert!(s.set_correction(id, now).unwrap());
+                    }
+                    None
+                }));
+                r.w.retry_holds().await;
+                assert!(r.w.hold_retry.is_empty(), "nothing waits");
+                assert_eq!(r.held().is_some(), held);
+            }
+        }
+
+        /// A Not junk correction cleared while the batch waits: your rules
+        /// read the junk score again.
+        #[tokio::test]
+        async fn a_cleared_not_junk_is_read_by_your_rules() {
+            let mut r = rig(PLAIN, TINY, Some(NOT_JUNK));
+            drop_rule(&r.w.filter, "junk:>0");
+            let id = r.id;
+            let first = AtomicBool::new(true);
+            r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                first.swap(false, Ordering::AcqRel).then(|| {
+                    s.set_correction(id, ClassCorrection::default()).unwrap();
+                    busy()
+                })
+            }));
+            r.commit().await;
+            assert_eq!(r.held(), None);
+            let retry = r.retry.clone();
+            r.w.retry_retained(&retry).await;
+            assert!(r.held().is_some());
+        }
+
+        /// An adult hold stays one when your correction can't be read again.
+        #[tokio::test]
+        async fn a_lost_adult_hold_keeps_its_mark() {
+            let mut r = rig(NAME, TINY, Some(NOT_ADULT));
+            r.w.adult = AdultSources(1 << 1);
+            r.w.fail_writes = Some(Arc::new(|_: &mut Store| Some(busy())));
+            r.commit().await;
+            let on = Arc::new(AtomicBool::new(true));
+            r.store().bump_class_gen().unwrap();
+            unreadable(r.store(), &on);
+            let retry = r.retry.clone();
+            assert!(r.w.last_try(&retry).await, "lost at the stop");
+            on.store(false, Ordering::Release);
+            r.w.retry_holds().await;
+            assert_eq!(r.held(), Some(("CS-5a".into(), true)));
+        }
+
+        /// At the stop too, a correction set right before the write only
+        /// has it tried again: the rest of the batch is stored.
+        #[tokio::test]
+        async fn a_correction_at_the_stop_loses_nothing() {
+            let mut r = rig(PLAIN, TINY, None);
+            drop_rule(&r.w.filter, "junk:>0");
+            r.w.stopping = true;
+            let id = r.id;
+            let first = AtomicBool::new(true);
+            r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                if first.swap(false, Ordering::AcqRel) {
+                    s.set_correction(id, NOT_JUNK).unwrap();
+                }
+                None
+            }));
+            let own = r.verified();
+            let both = vec![
+                leased(&r.coordinator, own),
+                leased(&r.coordinator, results_named("Another Film")),
+            ];
+            let key = both[1].key;
+            r.w.commit(both, vec![], vec![], vec![], &r.retry).await;
+            assert!(r.store().find(&key).unwrap().is_some());
+            assert_eq!(r.name(), format!("{PLAIN}.mp4"));
+            assert_eq!(r.held(), None);
+            assert!(r.w.hold_retry.is_empty());
+            assert_eq!(r.w.stats.errors.load(Ordering::Relaxed), 0);
+        }
+
+        /// A promotion the batch committed before its write met a correction
+        /// stands and is counted once; the rest is judged and tried again.
+        #[tokio::test]
+        async fn a_promotion_stands_while_the_rest_is_tried_again() {
+            use lodestar_store::claims::Claims;
+            for (now, held) in [(NOT_JUNK, false), (NOT_ADULT, true)] {
+                let mut r = rig(PLAIN, TINY, None);
+                drop_rule(&r.w.filter, "junk:>0");
+                let film = results_named("Another Film");
+                let key = film.key;
+                let feed = r.store().register_source("feed", "1", 0).unwrap();
+                let claims = Claims {
+                    name: Some("Claimed".into()),
+                    ..Claims::default()
+                };
+                r.store()
+                    .put_unverified(&[lodestar_store::unverified::NewUnverified {
+                        network: Network::Bt,
+                        key: &key.0,
+                        source: feed,
+                        private_source: false,
+                        claims: Some(&claims),
+                        at: 1,
+                    }])
+                    .unwrap();
+                let id = r.id;
+                let tries = Arc::new(AtomicU64::new(0));
+                let n = tries.clone();
+                r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                    if n.fetch_add(1, Ordering::Relaxed) == 0 {
+                        assert!(s.set_correction(id, now).unwrap());
+                    } else {
+                        assert!(s.find(&key).unwrap().is_some(), "promoted");
+                    }
+                    None
+                }));
+                let own = r.verified();
+                let both = vec![leased(&r.coordinator, own), leased(&r.coordinator, film)];
+                r.w.commit(both, vec![], vec![], vec![], &r.retry).await;
+                assert_eq!(tries.load(Ordering::Relaxed), 2);
+                assert!(r.w.retained.is_none() && r.w.hold_retry.is_empty());
+                assert_eq!(r.w.stats.errors.load(Ordering::Relaxed), 0);
+                assert_eq!(r.w.stats.unverified.promoted.load(Ordering::Relaxed), 1);
+                assert!(r.store().unverified(Network::Bt, &key.0).unwrap().is_none());
+                assert!(r.store().find(&key).unwrap().is_some());
+                assert_eq!(r.held().is_some(), held);
+            }
+        }
+
+        /// A write that keeps meeting corrections is tried so many times at
+        /// once, then waits, counted as one failed write.
+        #[tokio::test]
+        async fn a_write_that_keeps_meeting_corrections_waits() {
+            let mut r = rig(PLAIN, TINY, None);
+            drop_rule(&r.w.filter, "junk:>0");
+            let tries = Arc::new(AtomicU64::new(0));
+            let n = tries.clone();
+            r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                n.fetch_add(1, Ordering::Relaxed);
+                s.bump_class_gen().unwrap();
+                None
+            }));
+            r.commit().await;
+            assert_eq!(tries.load(Ordering::Relaxed), CORRECTION_TRIES as u64);
+            assert!(r.w.retained.is_some(), "waits to be tried again");
+            assert_eq!(r.w.stats.errors.load(Ordering::Relaxed), 1);
+            assert_eq!(r.held(), None);
+            r.w.fail_writes = None;
+            let retry = r.retry.clone();
+            r.w.retry_retained(&retry).await;
+            assert!(r.w.retained.is_none());
+            assert!(r.held().is_some());
+        }
+
+        /// A correction cleared while the batch waits leaves nothing of it
+        /// in what the write stores.
+        #[tokio::test]
+        async fn a_cleared_correction_is_gone_from_the_record() {
+            let mut r = rig(PLAIN, TINY, Some(NOT_JUNK));
+            let id = r.id;
+            let first = AtomicBool::new(true);
+            r.w.fail_writes = Some(Arc::new(move |s: &mut Store| {
+                first.swap(false, Ordering::AcqRel).then(|| {
+                    s.set_correction(id, ClassCorrection::default()).unwrap();
+                    busy()
+                })
+            }));
+            r.commit().await;
+            let retry = r.retry.clone();
+            r.w.retry_retained(&retry).await;
+            assert_eq!(r.name(), format!("{PLAIN}.mp4"));
+            assert!(r.stored().1 > 0);
+        }
+
+        /// SP-3 as counted at the commit is judged on the reading your
+        /// correction gives, when it's read with the batch and later.
+        #[test]
+        fn the_commit_rules_read_your_correction() {
+            let mut e = sp3_engine();
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            // Lets through what isn't adult, whatever a pack says.
+            store.add_allow("-type:adult").unwrap();
+            let (packs, versions) = (e.packs.clone(), e.pack_versions.clone());
+            e.load_rules(&store.rule_set().unwrap());
+            (e.packs, e.pack_versions) = (packs, versions);
+            let flooded = |own: Option<Correction>| {
+                let mut c = committing(results_named("Garden Tour"), SourceId::new(1).unwrap());
+                c.at.flood = Some(lodestar_filter::flood::Level::Demote);
+                c.own = own;
+                c.judged_with = own.unwrap_or_default();
+                c
+            };
+            let adult = crate::enrich::correction(IS_ADULT);
+            let sp3 = RuleRef::Pack(lodestar_filter::PackRule::Sp3);
+            let plain = with_commit_rules(
+                &e,
+                &flooded(Some(Correction::default())),
+                Verdict::default(),
+                1_000,
+            );
+            assert_eq!(plain.decision, None, "the control");
+            let v = with_commit_rules(&e, &flooded(Some(adult)), Verdict::default(), 1_000);
+            assert_eq!(v.decision.map(|d| d.rule), Some(sp3));
+            let mut late = flooded(None);
+            judge_corrected(&e, None, &mut late, adult);
+            assert_eq!(late.verdict.map(|d| d.rule), Some(sp3));
+        }
+
+        /// Of two rows under a hybrid's hashes, only the one a commit
+        /// rewrites lends it its correction.
+        #[test]
+        fn only_the_rewritten_rows_correction_counts() {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let mut r = results_named("Garden Tour");
+            let v2 = lodestar_metainfo::InfoHashV2([7; 32]);
+            r.torrent.info_hash_v2 = Some(v2);
+            let keys: Vec<InfoHash> = r.torrent.swarm_hashes().collect();
+            assert_eq!(keys.len(), 2);
+            let raw = raw_of("Imported Text", 1 << 20);
+            let ids: Vec<i64> = keys
+                .iter()
+                .map(|key| {
+                    let mut info = Info::parse(&raw).unwrap();
+                    info.v1 = Some(*key);
+                    store
+                        .insert(&[lodestar_store::NewTorrent {
+                            info: &info,
+                            raw_info: None,
+                            discovered_at: 1,
+                            metadata_at: 1,
+                            extra_flags: flags::IMPORTED,
+                            source: SourceId::new(0).unwrap(),
+                        }])
+                        .unwrap()[0]
+                        .id()
+                })
+                .collect();
+            assert_ne!(ids[0], ids[1]);
+            store.set_correction(ids[1], IS_ADULT).unwrap();
+            assert_eq!(
+                own_correction(&store, &swarm_hashes(&r)).unwrap(),
+                Correction::default()
+            );
+            store.set_correction(ids[0], NOT_JUNK).unwrap();
+            let own = own_correction(&store, &swarm_hashes(&r)).unwrap();
+            assert!(own.not_junk && own.adult.is_none());
+            // A row reached by a v2 hash it only claims isn't rewritten.
+            let c = store.connection();
+            c.execute("DELETE FROM torrents WHERE id = ?1", [ids[1]])
+                .unwrap();
+            c.execute(
+                "UPDATE torrents SET info_hash = zeroblob(20), info_hash_v2 = ?2 WHERE id = ?1",
+                lodestar_store::rusqlite::params![ids[0], &v2.0[..]],
+            )
+            .unwrap();
+            assert_eq!(store.find(&keys[1]).unwrap(), Some(ids[0]));
+            assert_eq!(
+                own_correction(&store, &swarm_hashes(&r)).unwrap(),
+                Correction::default()
             );
         }
     }

@@ -362,3 +362,62 @@ async fn a_key_on_the_floor_is_never_queued() {
     pipeline.shutdown().await.unwrap();
     assert!(asked.lock().unwrap().is_empty(), "never looked up");
 }
+
+/// Your correction of an import holds when the running node verifies it
+/// and rewrites its metadata: its type is the one you set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_corrected_import_keeps_its_type_when_verified() {
+    let own = |adult, not_junk| lodestar_store::ClassCorrection { adult, not_junk };
+    for own in [own(Some(true), false), own(None, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = info_dict("Real Name 1080p");
+        let peer = FakePeer::spawn(
+            vec![Seed::v1(raw.clone())],
+            Accept::Both,
+            Behavior::Honest,
+            vec![],
+        )
+        .await;
+        let path = dir.path().join("lodestar.db");
+        let mut store = Store::open(&path, StoreConfig::default()).unwrap();
+        let (key, id) = import_whole(&mut store, &raw);
+        assert!(store.set_correction(id, own).unwrap());
+        // Nothing waits for the pass a start runs.
+        let filter = lodestar_pipeline::default_filter();
+        let ctx = lodestar_pipeline::enrich::Backfill {
+            filter: Some(&filter),
+            sealer: None,
+            quarantine_secs: 0,
+            adult: Default::default(),
+        };
+        lodestar_pipeline::enrich::enrich_stored_with(&mut store, 0, 10, &ctx).unwrap();
+        let version = lodestar_classify::ENRICHMENT_VERSION;
+        assert!(store.unenriched(0, version, 10).unwrap().is_empty());
+        let reader = Store::open(&path, StoreConfig::default()).unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let pipeline = Pipeline::start(
+            config(),
+            store,
+            vec![finder(HashMap::from([(key, vec![peer.addr()])]), &asked)],
+        )
+        .await
+        .unwrap();
+        let m = pipeline.monitor();
+        until("the import upgraded", || {
+            m.verify_stats().upgraded.load(Ordering::Relaxed) == 1
+        })
+        .await;
+        until("the pass over the rewritten row", || {
+            reader.unenriched(0, version, 10).unwrap().is_empty()
+        })
+        .await;
+        let store = pipeline.shutdown().await.unwrap();
+        assert_upgraded(&store, id, "Real Name 1080p");
+        let e = store.enrichment(id).unwrap().unwrap();
+        let adult = lodestar_classify::ContentType::Adult.code();
+        assert_eq!(e.content_type == adult, own.adult == Some(true), "{own:?}");
+        if own.not_junk {
+            assert_eq!(e.junk_score, 0);
+        }
+    }
+}

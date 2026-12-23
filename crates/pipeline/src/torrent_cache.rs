@@ -309,7 +309,7 @@ pub enum Refusal {
     Busy,
 }
 
-/// A cached torrent that may be stored, with what the filter made of it:
+/// A cached torrent, with what the filter made of it:
 /// the same record the worker hands the writer for a BEP 9 fetch.
 #[derive(Debug)]
 pub struct Admitted {
@@ -317,7 +317,8 @@ pub struct Admitted {
     pub torrent: Prepared,
     pub files: Vec<FileInfo>,
     pub class: Classification,
-    /// A verdict that leaves it stored: none, or hide, demote or flag.
+    /// What the filter decided. One that may be stored has none, or hide,
+    /// demote or flag.
     pub verdict: Verdict,
     /// The rule-set version the verdict used: the writer judges again if
     /// the rules have moved on by its commit.
@@ -343,6 +344,9 @@ pub enum Judged {
         /// Held by the Adult-only core only because your rule made it
         /// adult: a tombstone when the quarantine ends (§20.9).
         adult_hold: bool,
+        /// The torrent itself: the writer's commit judges it with your
+        /// correction when one is stored under its hashes (§20.9).
+        file: Box<Admitted>,
     },
     Refused(Refusal),
 }
@@ -381,6 +385,16 @@ pub fn judge(
     judge_sealed(engine, preparer, &parses, None, key, raw_info, now)
 }
 
+/// The key whose judging panics, for the tests.
+#[cfg(test)]
+pub(crate) static PANICS_ON: std::sync::Mutex<Option<InfoHash>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn panic_on(key: InfoHash) {
+    let on = *PANICS_ON.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(on != Some(key), "injected");
+}
+
 /// [`judge`], sealing a quarantined name with `sealer` for its review, as
 /// the writer seals a fetched one.
 pub fn judge_sealed(
@@ -392,6 +406,8 @@ pub fn judge_sealed(
     raw_info: &[u8],
     now: i64,
 ) -> Judged {
+    #[cfg(test)]
+    panic_on(key);
     // Hint-free, as `worker::prepare_one` parses a fetched dict, under the
     // default limits and within the node's parse pool. The reserve is held
     // until it's prepared and judged.
@@ -445,10 +461,22 @@ pub fn judge_sealed(
         engine.judge_classified(alt, Some(&facts), now).0
     });
     let fix = crate::enrich::rule_fix(says, &class);
+    if fix.is_some() {
+        prepared.enrichment = Some(crate::enrich::enrich_with_rule(&prepared.name, &files, fix));
+    }
+    let file = Box::new(Admitted {
+        key,
+        torrent: prepared,
+        files,
+        class,
+        verdict: verdict.clone(),
+        version: engine.version,
+        fix,
+    });
     let held = verdict.decision.as_ref().map(|d| d.action);
     if matches!(held, Some(Action::Drop | Action::Quarantine)) {
         let sealed = (held == Some(Action::Quarantine))
-            .then(|| sealer.and_then(|s| s.seal(&prepared.name).ok()))
+            .then(|| sealer.and_then(|s| s.seal(&file.torrent.name).ok()))
             .flatten();
         let adult_hold = fix == Some(true)
             && verdict
@@ -461,20 +489,10 @@ pub fn judge_sealed(
             version: engine.version,
             sealed,
             adult_hold,
+            file,
         };
     }
-    if fix.is_some() {
-        prepared.enrichment = Some(crate::enrich::enrich_with_rule(&prepared.name, &files, fix));
-    }
-    Judged::Store(Box::new(Admitted {
-        key,
-        torrent: prepared,
-        files,
-        class,
-        verdict,
-        version: engine.version,
-        fix,
-    }))
+    Judged::Store(file)
 }
 
 /// A key user interest may look up: the item's or torrent's own key and
@@ -698,14 +716,24 @@ pub(crate) async fn judge_task(
 mod tests {
     use super::*;
 
+    /// A file a rule holds, as judged under rules at `version`.
     fn held(version: u64) -> Judged {
-        Judged::Held {
-            hashes: vec![[1; 20]],
-            verdict: Verdict::default(),
-            version,
-            sealed: None,
-            adult_hold: false,
-        }
+        let (raw, info, word) = crate::readings::legacy_torrent();
+        let mut store =
+            lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+        store
+            .add_rule(&word, Action::Quarantine.code(), None, None)
+            .unwrap();
+        let filter = crate::default_filter();
+        let rules = crate::StoreFilter::read(&store).unwrap();
+        assert!(crate::load_filter(&filter, &rules).is_empty());
+        let (engine, key) = (filter.current(), info.primary_hash());
+        let mut j = judge(&engine, &mut store.preparer(), key, &raw, 0);
+        let Judged::Held { version: v, .. } = &mut j else {
+            panic!("not held: {j:?}");
+        };
+        *v = version;
+        j
     }
 
     /// A cached file is judged in each of its readings: a rule that
