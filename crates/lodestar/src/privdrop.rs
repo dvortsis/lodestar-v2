@@ -35,6 +35,9 @@ pub enum Scope {
     /// in the data directory (`backup`, `rollback`, `vacuum`, `reindex`):
     /// the data directory is made the target account's first.
     DataDir,
+    /// `worker`: as [`Scope::DataDir`], for the worker's own folder; only
+    /// what a refusal says differs.
+    WorkerDir,
     /// `healthcheck` and `stats`: switch only; they never write.
     ProcessOnly,
 }
@@ -383,7 +386,7 @@ mod imp {
     };
 
     use super::{Ids, Line, Report, Scope, env_data_dir, parse_ids, status_field};
-    use crate::data_dir::owner::{self, Found, Owner};
+    use crate::data_dir::owner::{self, Found, Owner, Role};
 
     /// Deeper than anything Lodestar writes; past it, nothing is changed.
     const MAX_DEPTH: usize = 32;
@@ -410,9 +413,13 @@ mod imp {
             can_drop(&proc_status()?)?;
         }
         let mut report = Report::default();
-        if scope == Scope::DataDir {
+        if scope != Scope::ProcessOnly {
+            let role = match scope {
+                Scope::WorkerDir => Role::Worker,
+                _ => Role::Server,
+            };
             let dir = env_data_dir(env);
-            report.lines.push(chown_data_dir(&dir, ids)?);
+            report.lines.push(chown_data_dir(&dir, ids, role)?);
             // The restart proof's witness, which the image keeps outside
             // the data directory (CR-0d §1.5). Never fatal.
             if let Some(w) = env("LODESTAR_DHT_WITNESS_DIR").filter(|w| !w.is_empty()) {
@@ -584,7 +591,7 @@ mod imp {
     /// Makes `dir` (created if missing) the target account's. The tree is
     /// walked only if the directory itself has another owner, so a large
     /// index isn't rescanned on every start.
-    pub(super) fn chown_data_dir(dir: &Path, ids: Ids) -> Result<Line, String> {
+    pub(super) fn chown_data_dir(dir: &Path, ids: Ids, role: Role) -> Result<Line, String> {
         let shown = dir.display();
         match std::fs::symlink_metadata(dir) {
             Ok(m) if m.file_type().is_symlink() => {
@@ -620,14 +627,13 @@ mod imp {
         }
         // What stopped the hand-over: the owner and the fix, when it wasn't
         // allowed (a container without CHOWN, a network share).
-        let from = Owner(st.st_uid, st.st_gid);
+        let owner = Owner(st.st_uid, st.st_gid);
         let need = Owner(ids.uid, ids.gid);
-        let stopped = |s: Stopped| match s.denied {
-            true => format!(
-                "{}\n({})",
-                owner::message(dir, &Found::NotHandedOver(from), need),
-                s.text
-            ),
+        let stopped = |s: Stopped, seen| match s.denied {
+            true => {
+                let found = Found::NotHandedOver { owner, seen };
+                format!("{}\n({})", owner::message(dir, &found, need, role), s.text)
+            }
             false => s.text,
         };
         // Read access only now that the tree must be walked: the same
@@ -638,7 +644,7 @@ mod imp {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|e| stopped(Stopped::at(format!("opening {shown}"), e)))?;
+        .map_err(|e| stopped(Stopped::at(format!("opening {shown}"), e), false))?;
         drop(path_fd);
         let root = rustix::fs::stat("/").map_err(|e| format!("stat /: {e}"))?;
         if crate::data_dir::same_dir(&st, &root) {
@@ -646,17 +652,17 @@ mod imp {
                 "the data directory {shown} is the filesystem root; refusing to chown it"
             ));
         }
-        looks_like_data(fd.as_fd(), dir, from, need)?;
+        looks_like_data(fd.as_fd(), dir, owner, need, role)?;
         // The directory itself last: a walk that fails part-way is retried
         // on the next start, which only walks while its owner differs.
         let mut walk = Walk::default();
-        chown_tree(fd.as_fd(), dir, ids, 0, &mut walk).map_err(stopped)?;
+        chown_tree(fd.as_fd(), dir, ids, 0, &mut walk).map_err(|s| stopped(s, true))?;
         rustix::fs::fchown(
             &fd,
             Some(Uid::from_raw(ids.uid)),
             Some(Gid::from_raw(ids.gid)),
         )
-        .map_err(|e| stopped(Stopped::at(format!("chown {shown}"), e)))?;
+        .map_err(|e| stopped(Stopped::at(format!("chown {shown}"), e), true))?;
         walk.changed += 1;
         Ok(Line::Chowned {
             dir: dir.to_path_buf(),
@@ -948,16 +954,22 @@ mod imp {
     pub(super) fn looks_like_data(
         dir: rustix::fd::BorrowedFd<'_>,
         path: &Path,
-        from: Owner,
+        owner: Owner,
         need: Owner,
+        role: Role,
     ) -> Result<(), String> {
         match crate::data_dir::looks_like_data(dir) {
             Ok(true) => Ok(()),
-            Ok(false) => Err(owner::message(
-                path,
-                &Found::OthersFiles(from, owner::entries(dir)),
-                need,
-            )),
+            Ok(false) => {
+                // Refused either way; a worker's own folder gets its fix.
+                let workers = role == Role::Worker
+                    && matches!(crate::data_dir::looks_like_a_workers(dir), Ok(true));
+                let found = match workers {
+                    true => Found::Folder { owner, seen: true },
+                    false => Found::OthersFiles(owner, owner::entries(dir)),
+                };
+                Err(owner::message(path, &found, need, role))
+            }
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
@@ -1191,6 +1203,7 @@ mod tests {
             save_companions_rules,
         };
         use super::super::*;
+        use crate::data_dir::owner::Role;
 
         #[test]
         fn capabilities_must_be_gone() {
@@ -1244,7 +1257,7 @@ mod tests {
                 gid: st.st_gid,
             };
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-            let got = chown_data_dir(&dir, ids);
+            let got = chown_data_dir(&dir, ids, Role::Server);
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert!(matches!(got, Ok(Line::Owned { .. })), "{got:?}");
         }
@@ -1276,11 +1289,11 @@ mod tests {
             let link = tmp.path().join("link");
             symlink(&real, &link).unwrap();
             let ids = Ids { uid: 1, gid: 1 };
-            let e = chown_data_dir(&link, ids).unwrap_err();
+            let e = chown_data_dir(&link, ids, Role::Server).unwrap_err();
             assert!(e.contains("symlink"), "{e}");
             let file = tmp.path().join("file");
             std::fs::write(&file, b"").unwrap();
-            assert!(chown_data_dir(&file, ids).is_err());
+            assert!(chown_data_dir(&file, ids, Role::Server).is_err());
         }
 
         #[test]
@@ -1582,7 +1595,9 @@ mod tests {
                 uid: 4242,
                 gid: 4343,
             };
-            let line = chown_data_dir(&data, ids).unwrap().to_string();
+            let line = chown_data_dir(&data, ids, Role::Server)
+                .unwrap()
+                .to_string();
             assert!(line.contains("was owned by 0:0"), "{line}");
             // data, index, index/seg, index/seg/a, lodestar.db, link, dirlink
             assert!(line.contains("changed 7 entries"), "{line}");
@@ -1604,7 +1619,9 @@ mod tests {
 
             // Owned already: nothing is walked, even a stray root file.
             std::fs::write(data.join("stray"), b"").unwrap();
-            let line = chown_data_dir(&data, ids).unwrap().to_string();
+            let line = chown_data_dir(&data, ids, Role::Server)
+                .unwrap()
+                .to_string();
             assert!(line.contains("is owned by 4242:4343"), "{line}");
             assert_eq!(owner(&data.join("stray")), (0, 0));
 
@@ -1613,34 +1630,34 @@ mod tests {
             let other = tmp.path().join("srv");
             std::fs::create_dir_all(other.join("www")).unwrap();
             std::fs::write(other.join("www/site"), b"").unwrap();
-            let e = chown_data_dir(&other, ids).unwrap_err();
+            let e = chown_data_dir(&other, ids, Role::Server).unwrap_err();
             assert!(e.contains("doesn't look like Lodestar's"), "{e}");
             assert_eq!(owner(&other), (0, 0));
             assert_eq!(owner(&other.join("www/site")), (0, 0));
             std::fs::write(other.join("config.toml"), b"").unwrap();
-            chown_data_dir(&other, ids).unwrap();
+            chown_data_dir(&other, ids, Role::Server).unwrap();
             assert_eq!(owner(&other.join("www/site")), (4242, 4343));
             // An empty one is fine.
             let empty = tmp.path().join("empty");
             std::fs::create_dir(&empty).unwrap();
-            chown_data_dir(&empty, ids).unwrap();
+            chown_data_dir(&empty, ids, Role::Server).unwrap();
             assert_eq!(owner(&empty), (4242, 4343));
 
             // Never the whole filesystem.
             assert!(
-                chown_data_dir(Path::new("/"), ids)
+                chown_data_dir(Path::new("/"), ids, Role::Server)
                     .unwrap_err()
                     .contains("root")
             );
             assert!(
-                chown_data_dir(Path::new("/proc/.."), ids)
+                chown_data_dir(Path::new("/proc/.."), ids, Role::Server)
                     .unwrap_err()
                     .contains("root")
             );
 
             // Missing: created and handed over.
             let fresh = tmp.path().join("new/data");
-            chown_data_dir(&fresh, ids).unwrap();
+            chown_data_dir(&fresh, ids, Role::Server).unwrap();
             assert_eq!(owner(&fresh), (4242, 4343));
         }
 
@@ -1657,7 +1674,7 @@ mod tests {
             }
             std::fs::create_dir_all(&deep).unwrap();
             std::fs::write(data.join("lodestar.db"), b"").unwrap();
-            let line = chown_data_dir(&data, Ids { uid: 7, gid: 7 })
+            let line = chown_data_dir(&data, Ids { uid: 7, gid: 7 }, Role::Server)
                 .unwrap()
                 .to_string();
             assert!(

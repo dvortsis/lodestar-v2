@@ -19,7 +19,7 @@ use std::path::Path;
 #[cfg(unix)]
 pub mod owner;
 #[cfg(unix)]
-use owner::Owner;
+use owner::{Owner, Role};
 
 /// The mode the data folder gets on Unix.
 #[cfg(unix)]
@@ -74,6 +74,12 @@ pub const WORKER_MARKERS: [&std::ffi::CStr; 6] = [
     c"secrets.key",
     c"cluster",
 ];
+
+/// [`looks_like_data`] for a worker's folder ([`WORKER_MARKERS`]).
+#[cfg(target_os = "linux")]
+pub fn looks_like_a_workers(dir: rustix::fd::BorrowedFd<'_>) -> io::Result<bool> {
+    looks_like(dir, &WORKER_MARKERS)
+}
 
 /// [`looks_like_data`] with `markers`.
 #[cfg(unix)]
@@ -212,9 +218,9 @@ pub enum FolderError {
 #[cfg(unix)]
 pub fn refuse_open_to_writers(dir: &Path, prepare: Prepare) -> Result<(), FolderError> {
     use rustix::fs::{Mode, OFlags};
-    let markers: &[&std::ffi::CStr] = match prepare {
-        Prepare::Worker => &WORKER_MARKERS,
-        _ => &MARKERS,
+    let (role, markers): (Role, &[&std::ffi::CStr]) = match prepare {
+        Prepare::Worker => (Role::Worker, &WORKER_MARKERS),
+        _ => (Role::Server, &MARKERS),
     };
     if prepare != Prepare::No {
         ensure(dir).map_err(|source| FolderError::Create {
@@ -249,8 +255,9 @@ pub fn refuse_open_to_writers(dir: &Path, prepare: Prepare) -> Result<(), Folder
                 .filter(|st| e == rustix::io::Errno::ACCESS && st.st_uid != need.0);
             return Err(refused(match theirs {
                 Some(st) => {
-                    let found = owner::Found::Folder(Owner(st.st_uid, st.st_gid));
-                    owner::message(dir, &found, need)
+                    let owner = Owner(st.st_uid, st.st_gid);
+                    let found = owner::Found::Folder { owner, seen: false };
+                    owner::message(dir, &found, need, role)
                 }
                 None => format!("opening the data folder {}: {e}", dir.display()),
             }));
@@ -266,7 +273,7 @@ pub fn refuse_open_to_writers(dir: &Path, prepare: Prepare) -> Result<(), Folder
     let need = owner::current();
     if anothers(st.st_uid, need.0) {
         let found = owner::folder(dir, Owner(st.st_uid, st.st_gid), markers);
-        return Err(refused(owner::message(dir, &found, need)));
+        return Err(refused(owner::message(dir, &found, need, role)));
     }
     judge(dir, mode).map_err(refused)
 }

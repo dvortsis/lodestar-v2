@@ -116,9 +116,9 @@ fn run() -> ExitCode {
         | Command::Reindex
         | Command::ResetPairRecords { .. }
         | Command::Rollup(_)
-        | Command::Worker(_)
         | Command::Companion(_)
         | Command::Settings(_) => Some(privdrop::Scope::DataDir),
+        Command::Worker(_) => Some(privdrop::Scope::WorkerDir),
         Command::Healthcheck | Command::Stats(_) => Some(privdrop::Scope::ProcessOnly),
         Command::Lists => None,
         // Windows only, where there's no PUID/PGID drop; it reads no config.

@@ -1,21 +1,24 @@
 # X-data-folder-owner decisions
 
-When the data folder, or the database in it, belongs to another user and Lodestar can't change that, the start says whose it is, which user it needs, and what to run on Docker, Unraid or Linux. Who is refused, the exit codes and the hand-over at a `PUID`/`PGID` start are unchanged.
+When the data folder, or a file of Lodestar's in it, belongs to another user and Lodestar can't change that, the start says whose it is, which user it needs, and what to run on Docker, Unraid or Linux. Who is refused, the exit codes and the hand-over at a `PUID`/`PGID` start are unchanged.
 
 ## What the server does
 - **One text for every case** (`crates/lodestar/src/data_dir/owner.rs`): the reason on the first line, then the fix, then a link to the guide. It covers:
   - the folder, at a start as an ordinary user (`docker run --user`, or natively);
-  - the folder, at a `PUID`/`PGID` start that isn't allowed to hand it over (no CHOWN capability, some network shares);
+  - the folder, at a `PUID`/`PGID` start that isn't allowed to hand it over (no CHOWN capability, some network shares). If the server doesn't allow the change either, it says to use a folder on a local disk;
   - a missing folder in a parent that belongs to another user;
-  - `lodestar.db`, `lodestar.db-wal` or `lodestar.db-shm` in a folder that's fine, as after a copy or a restore by root.
-- **In a container it prints the Docker and the Unraid command, labelled** (the runner). It doesn't guess which one applies: the folder's path on the server isn't visible from inside. Natively it prints one command with the folder's own path.
-- **With `--user` the first advice is `PUID` and `PGID` instead,** since Lodestar then takes the folder over itself.
-- **`chown -R` always comes with its folder and "not on appdata or a whole share".** For the database it's a plain `chown` of the files concerned.
+  - Lodestar's own files in a folder that's fine, as after a copy or a restore by root.
+- **In a container it prints the Docker and the Unraid command, labelled** (the runner). It doesn't guess which one applies: the folder's path on the server isn't visible from inside. Natively it prints one command with the folder's full path, links resolved, since `chown -R` stops at a link.
+- **With `--user` the first advice is `PUID` and `PGID` instead,** since Lodestar then takes the folder over itself. It never advises group 0, which `PGID` refuses.
+- **A worker's folder is named as the worker's:** its own Unraid path, and no advice that it would be taken over, because a worker takes none.
+- **`chown -R` always comes with its folder and "not on appdata or a whole share".**
 - **A folder that holds other files and nothing of Lodestar's gets no command** (the runner), only how many files and folders are in it: a command there could give away a whole share. The advice is an empty folder.
-- **It only says it** (the runner): no owner is changed that wasn't changed before, the database's included.
-- **When it looks:** the folder's owner is read where it already was. The rest is read only after a start has failed for lack of permission, and only at the folder and those three files.
+- **A folder that's closed to Lodestar can't be told apart from that one.** It gets the command with what to check first: that it's empty or holds `lodestar.db` (a worker's: `secrets.key`).
+- **For files, a plain `chown` of the ones concerned** (the runner): `lodestar.db`, its `-wal` and `-shm`, `seal.key`, `secrets.key`, `auth.json` and `config.toml`. The runner named the database's three. The others are there because a restore by root leaves them all closed, and fixing only the database led to the next refusal. When folders in it are someone else's too, it says so and points to the guide.
+- **It only says it** (the runner): no owner is changed that wasn't changed before.
+- **When it looks:** the folder's owner is read where it already was. The rest is read only after a start has failed, and only at the folder, those files and the `index`, `bin` and `logs` folders.
 
 ## Tests
-- `data_dir/owner.rs`: each text, for a container and natively.
-- `tests/privdrop.rs`, the real binary, as root: a folder of another user's (open, closed, root's, missing), one with others' files, a hand-over that isn't allowed, and root's database in a folder that's right. No owner changes in any of them.
+- `data_dir/owner.rs`: each text, for a container and natively, for the server and a worker.
+- `tests/privdrop.rs`, the real binary, as root: a folder of another user's (open, closed, root's, missing), one with others' files, a worker's folder, a hand-over that isn't allowed, and root's files in a folder that's right. No owner changes in any of them.
 - **Not tested:** a real Unraid server.

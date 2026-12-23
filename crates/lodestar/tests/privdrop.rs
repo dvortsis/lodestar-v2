@@ -248,11 +248,16 @@ fn bad_ids_and_symlinked_data_dirs_stop_start_up() {
 
 /// The server on `data` as 1500:100 from the start (`docker run --user`).
 fn as_user(data: &Path) -> Command {
-    let plain = lodestar(data);
+    user(&lodestar(data))
+}
+
+/// `plain`, as 1500:100 from the start.
+fn user(plain: &Command) -> Command {
     let mut c = Command::new("setpriv");
     c.args(["--reuid=1500", "--regid=100", "--clear-groups"])
-        .arg(plain.get_program());
-    envs(&mut c, &plain);
+        .arg(plain.get_program())
+        .args(plain.get_args());
+    envs(&mut c, plain);
     c
 }
 
@@ -316,7 +321,7 @@ fn a_wrong_owner_is_named_with_the_command_that_fixes_it() {
         for part in [
             dir.to_str().unwrap(),
             "1500:100",
-            "PUID=1500 and PGID=100",
+            "PUID to 1500 and PGID to 100",
             "chown -R 1500:100 /path/to/data",
             "chown -R 1500:100 /mnt/cache/appdata/lodestar",
             "not on appdata or a whole share",
@@ -326,6 +331,10 @@ fn a_wrong_owner_is_named_with_the_command_that_fixes_it() {
     }
     assert_eq!(owner(&theirs), (4242, 4343));
     assert_eq!(owner(&roots), (0, 0));
+    // What the closed one holds couldn't be read: what to check first.
+    std::fs::write(closed.join("theirs"), b"").unwrap();
+    let e = refused(as_user(&closed));
+    assert!(e.contains("only if it's empty or holds lodestar.db"), "{e}");
 
     // Someone else's files in it: no command.
     std::fs::write(theirs.join("a"), b"").unwrap();
@@ -370,10 +379,43 @@ fn a_hand_over_that_isnt_allowed_says_so() {
     }
 }
 
-/// A database file another user owns, in a folder that's right (a restored
-/// or copied one): that file is named, and stays as it is.
+/// A worker takes no folder over: its own, of another user's, is refused
+/// with the command for the worker's folder, never the main Lodestar's.
 #[test]
-fn a_database_of_another_users_is_named() {
+fn a_workers_folder_is_named_as_the_workers() {
+    if !root() || !has_setpriv() {
+        return;
+    }
+    let tmp = open_tmp();
+    let data = folder(tmp.path(), "worker", (99, 100), 0o755);
+    std::fs::create_dir(data.join("cluster")).unwrap();
+    let worker = || {
+        let mut c = lodestar(&data);
+        c.arg("worker").env("LODESTAR_DEPLOYMENT", "docker");
+        c
+    };
+    let mut by_puid = worker();
+    by_puid.env("PUID", "1500").env("PGID", "100");
+    for c in [by_puid, user(&worker())] {
+        let e = refused(c);
+        for part in [
+            "belongs to another user (99:100), and the worker runs as 1500:100",
+            "chown -R 1500:100 /mnt/cache/appdata/lodestar-worker\n",
+        ] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+        assert!(
+            !e.contains("appdata/lodestar\n") && !e.contains("over itself"),
+            "{e}"
+        );
+    }
+    assert_eq!(owner(&data), (99, 100));
+}
+
+/// Files another user owns, in a folder that's right (copied or restored
+/// by root): the files are named, and stay as they are.
+#[test]
+fn files_of_another_users_are_named() {
     if !root() {
         return;
     }
@@ -382,11 +424,14 @@ fn a_database_of_another_users_is_named() {
     let db = data.join("lodestar.db");
     drop(lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap());
     std::fs::set_permissions(&db, PermissionsExt::from_mode(0o600)).unwrap();
-    let mut c = lodestar(&data);
-    c.env("PUID", "1500")
-        .env("PGID", "100")
-        .env("LODESTAR_DEPLOYMENT", "docker");
-    let e = refused(c);
+    let start = || {
+        let mut c = lodestar(&data);
+        c.env("PUID", "1500")
+            .env("PGID", "100")
+            .env("LODESTAR_DEPLOYMENT", "docker");
+        refused(c)
+    };
+    let e = start();
     for part in [
         "lodestar.db in the data folder",
         "(0:0)",
@@ -398,6 +443,20 @@ fn a_database_of_another_users_is_named() {
     }
     assert!(!e.contains("chown -R"), "{e}");
     assert_eq!(owner(&db), (0, 0));
+
+    // The key beside it, once the database is right.
+    std::os::unix::fs::chown(&db, Some(1500), Some(100)).unwrap();
+    let key = data.join("seal.key");
+    std::os::unix::fs::chown(&key, Some(0), Some(0)).unwrap();
+    std::fs::create_dir_all(data.join("bin")).unwrap();
+    std::os::unix::fs::chown(data.join("bin"), Some(0), Some(0)).unwrap();
+    std::fs::set_permissions(data.join("bin"), PermissionsExt::from_mode(0o700)).unwrap();
+    let e = start();
+    assert!(
+        e.contains("sudo chown 1500:100 /path/to/data/seal.key\n"),
+        "{e}"
+    );
+    assert!(e.contains("fix the whole folder"), "{e}");
 }
 
 /// Root without CAP_SETUID/CAP_SETGID (compose `cap_drop: ALL`): refused

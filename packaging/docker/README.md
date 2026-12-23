@@ -162,7 +162,7 @@ If the log says the data folder **doesn't look like Lodestar's**, the folder
 already holds other files and belongs to someone else. Lodestar won't take
 over a folder it didn't create. Point `/data` at an empty folder.
 
-If the log says the data folder, or `lodestar.db` in it, **belongs to another
+If the log says the data folder, or a file in it, **belongs to another
 user**, Lodestar couldn't change the owner itself. The message names the owner
 it found, the user it needs and the command to run. Stop the container and run
 that command on the server, for example:
@@ -171,8 +171,9 @@ that command on the server, for example:
 sudo chown -R 65532:65532 "$PWD/data"
 ```
 
-Use the folder you mapped to `/data`, and the user the message names. Never run
-it on `appdata` or a whole share: it changes the owner of everything inside.
+Use the folder you mapped to `/data`, and the user the message names. With a
+named volume, remove `--user` and set `PUID`/`PGID` instead. Never run the command
+on `appdata` or a whole share: it changes the owner of everything inside.
 
 <details><summary>What exactly happens at start-up</summary>
 

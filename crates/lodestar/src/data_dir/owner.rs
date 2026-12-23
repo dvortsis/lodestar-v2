@@ -1,4 +1,4 @@
-//! What a start says when the data folder, or the database in it, belongs
+//! What a start says when the data folder, or Lodestar's files in it, belong
 //! to another user (X-data-folder-owner): the owner it found, the user it
 //! needs, and the command that fixes it, for Docker, Unraid and Linux.
 //! Nothing here changes an owner or decides who is refused.
@@ -34,138 +34,206 @@ pub fn current() -> Owner {
     )
 }
 
+/// Whose folder it is: a worker keeps its own, apart from the main
+/// Lodestar's, and never takes one over from another user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Server,
+    Worker,
+}
+
 /// What belongs to someone else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
-    /// The data folder.
-    Folder(Owner),
+    /// The data folder; `seen` when what's in it could be read, and is
+    /// Lodestar's or nothing.
+    Folder { owner: Owner, seen: bool },
     /// The data folder, at a start that hands it over (`PUID`/`PGID`) and
     /// wasn't allowed to.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    NotHandedOver(Owner),
+    NotHandedOver { owner: Owner, seen: bool },
     /// The data folder, holding this many files and folders and none of
     /// Lodestar's.
     OthersFiles(Owner, usize),
     /// The folder the missing data folder would be made in.
     Parent(PathBuf, Owner),
-    /// Files of the database, by name, in a folder that's fine.
-    Database(Vec<String>, Owner),
+    /// Lodestar's own files, by name, in a folder that's fine; `more` when
+    /// folders in it are someone else's too.
+    Files {
+        names: Vec<String>,
+        owner: Owner,
+        more: bool,
+    },
 }
 
 /// Where the message is read: in a container the folder's path is the
 /// container's own, so the commands name the host's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
+enum Place {
     Container,
     Native,
 }
 
-impl Place {
-    fn this() -> Place {
-        match crate::companions::host().in_container {
-            true => Place::Container,
-            false => Place::Native,
-        }
-    }
-}
-
-/// [`message_for`], where this process runs.
-pub fn message(dir: &Path, found: &Found, need: Owner) -> String {
-    message_for(dir, found, need, Place::this())
+/// The message, where this process runs.
+pub fn message(dir: &Path, found: &Found, need: Owner, role: Role) -> String {
+    let place = match crate::companions::host().in_container {
+        true => Place::Container,
+        false => Place::Native,
+    };
+    message_for(dir, found, need, role, place)
 }
 
 /// The reason on the first line, then the fix, then the guide.
-fn message_for(dir: &Path, found: &Found, need: Owner, place: Place) -> String {
+fn message_for(dir: &Path, found: &Found, need: Owner, role: Role, place: Place) -> String {
     let shown = dir.display();
+    let (who, unraid, field, own) = match role {
+        Role::Server => (
+            "Lodestar",
+            "/mnt/cache/appdata/lodestar",
+            "Data",
+            "lodestar.db",
+        ),
+        Role::Worker => (
+            "the worker",
+            "/mnt/cache/appdata/lodestar-worker",
+            "State",
+            "secrets.key",
+        ),
+    };
+    let theirs = |o: &Owner| match o.0 == need.0 {
+        true => format!("another group ({o})"),
+        false => format!("another user ({o})"),
+    };
     let mut out = match found {
-        Found::Folder(o) => format!(
-            "the data folder {shown} belongs to another user ({o}), and Lodestar runs as {need}."
+        Found::Folder { owner, .. } => format!(
+            "the data folder {shown} belongs to {}, and {who} runs as {need}.",
+            theirs(owner)
         ),
-        Found::NotHandedOver(o) => format!(
-            "the data folder {shown} belongs to another user ({o}), and Lodestar wasn't \
-             allowed to give it to {need} (PUID:PGID)."
+        Found::NotHandedOver { owner, .. } => format!(
+            "the data folder {shown} belongs to {}, and {who} wasn't allowed to give it to \
+             {need} (PUID:PGID).",
+            theirs(owner)
         ),
-        Found::OthersFiles(o, n) => format!(
-            "the data folder {shown} belongs to another user ({o}) and doesn't look like \
-             Lodestar's: it holds other files (entries: {n}) and no lodestar.db, config.toml \
-             or index. Lodestar runs as {need} and changed nothing."
+        Found::OthersFiles(owner, n) => format!(
+            "the data folder {shown} belongs to {} and doesn't look like {}: it holds other \
+             files (entries: {n}). {} runs as {need} and changed nothing.",
+            theirs(owner),
+            match role {
+                Role::Server => "Lodestar's",
+                Role::Worker => "a worker's",
+            },
+            match role {
+                Role::Server => "Lodestar",
+                Role::Worker => "The worker",
+            }
         ),
-        Found::Parent(p, o) => format!(
-            "the data folder {shown} doesn't exist, and Lodestar, running as {need}, can't \
-             make it: {} belongs to another user ({o}).",
-            p.display()
+        Found::Parent(p, owner) => format!(
+            "the data folder {shown} doesn't exist, and {who}, running as {need}, can't make \
+             it: {} belongs to {}.",
+            p.display(),
+            theirs(owner)
         ),
-        Found::Database(files, o) => format!(
-            "{} in the data folder {shown} belongs to another user ({o}), and Lodestar runs \
-             as {need}.",
-            files.join(", ")
+        Found::Files { names, owner, .. } => format!(
+            "{} in the data folder {shown} belong{} to {}, and {who} runs as {need}.",
+            names.join(", "),
+            if names.len() == 1 { "s" } else { "" },
+            theirs(owner)
         ),
     };
     // Never a command here: it could give away a whole share.
     if let Found::OthersFiles(..) = found {
-        out.push_str(match place {
-            Place::Container => {
-                "\nMap an empty folder to it instead (on Unraid, the Data path, such as \
-                 /mnt/cache/appdata/lodestar)."
-            }
-            Place::Native => "\nPoint LODESTAR_DATA_DIR at an empty folder instead.",
-        });
+        let _ = match place {
+            Place::Container => write!(
+                out,
+                "\nMap an empty folder to it instead (on Unraid, the {field} path, such as \
+                 {unraid})."
+            ),
+            Place::Native => write!(out, "\nPoint it at an empty folder instead."),
+        };
         let _ = write!(out, "\nMore: {GUIDE}");
         return out;
     }
-    if place == Place::Container && matches!(found, Found::Folder(_) | Found::Parent(..)) {
+    // Root's group is no answer: PGID=0 is refused at the start.
+    let (pgid, to) = match need {
+        Owner(u, 0) => ("a group such as 100".to_owned(), u.to_string()),
+        Owner(u, g) => (g.to_string(), format!("{u}:{g}")),
+    };
+    let new_user = matches!(found, Found::Folder { .. } | Found::Parent(..));
+    if place == Place::Container && role == Role::Server && new_user {
         let _ = write!(
             out,
-            "\nThe simplest fix: start the container without --user (in Compose, user:) and \
-             set PUID={} and PGID={}. Lodestar then takes the folder over itself.\nOr stop \
-             Lodestar and run",
-            need.0, need.1
+            "\nThe simplest fix: start the container without --user (in Compose, user:), and \
+             set PUID to {} and PGID to {pgid}. Lodestar then takes the folder over itself.\n\
+             Or stop Lodestar and run",
+            need.0
         );
     } else {
-        out.push_str("\nStop Lodestar and run");
+        let _ = write!(out, "\nStop {who} and run");
     }
-    out.push_str(match found {
-        Found::Database(..) => " this on the server, then start it again:",
-        _ => {
-            " this on the server, then start it again. Use it only on Lodestar's own folder, \
-             not on appdata or a whole share:"
-        }
-    });
-    let command = |root: &str, target: &str| {
-        let on = |tail: &str| quoted(&format!("{target}{tail}"));
-        match found {
-            Found::Database(files, _) => {
-                let files: Vec<String> = files.iter().map(|f| on(&format!("/{f}"))).collect();
-                format!("{root}chown {need} {}", files.join(" "))
-            }
-            Found::Parent(..) => format!(
-                "{root}mkdir -p {t} && {root}chown -R {need} {t}",
-                t = on("")
-            ),
-            _ => format!("{root}chown -R {need} {}", on("")),
-        }
-    };
-    match place {
-        Place::Container => {
+    out.push_str(" this on the server, then start it again");
+    match found {
+        Found::Files { .. } => out.push(':'),
+        Found::Folder { seen: false, .. } | Found::NotHandedOver { seen: false, .. } => {
             let _ = write!(
                 out,
-                "\n  Docker: {}\n    (/path/to/data is the folder you mapped to {shown})\n  \
-                 Unraid: {}\n    (or your own Data path)",
-                command("sudo ", "/path/to/data"),
-                command("", "/mnt/cache/appdata/lodestar"),
+                ". What's in the folder can't be seen from here: use this only if it's empty \
+                 or holds {own}, and not on appdata or a whole share:"
             );
         }
-        Place::Native => {
-            let _ = write!(out, "\n  {}", command("sudo ", &shown.to_string()));
+        _ => {
+            let _ = write!(
+                out,
+                ". Use it only on {who}'s own folder, not on appdata or a whole share:"
+            );
         }
+    }
+    let command = |root: &str, target: &str| {
+        let t = quoted(target);
+        match found {
+            Found::Files { names, .. } => {
+                let each = names.iter().map(|n| quoted(&format!("{target}/{n}")));
+                format!("{root}chown {to} {}", each.collect::<Vec<_>>().join(" "))
+            }
+            Found::Parent(..) => format!("{root}mkdir -p {t} && {root}chown -R {to} {t}"),
+            _ => format!("{root}chown -R {to} {t}"),
+        }
+    };
+    let _ = match place {
+        Place::Container => write!(
+            out,
+            "\n  Docker: {}\n    (/path/to/data: the folder on the server that's {shown} in the \
+             container)\n  Unraid: {}\n    (or your own {field} path)",
+            command("sudo ", "/path/to/data"),
+            command("", unraid),
+        ),
+        Place::Native => write!(out, "\n  {}", command("sudo ", &full(dir))),
+    };
+    if let Found::NotHandedOver { .. } = found {
+        out.push_str("\nIf the server doesn't allow that either, use a folder on a local disk.");
+    }
+    if let Found::Files { more: true, .. } = found {
+        out.push_str(
+            "\nOther folders in it are someone else's too: the guide shows how to fix the \
+             whole folder.",
+        );
     }
     let _ = write!(out, "\nMore: {GUIDE}");
     out
 }
 
+/// `dir` from the root, through any link: `chown -R` on a link changes the
+/// link alone, and a relative path depends on where it's run.
+fn full(dir: &Path) -> String {
+    std::fs::canonicalize(dir)
+        .or_else(|_| std::path::absolute(dir))
+        .unwrap_or_else(|_| dir.to_path_buf())
+        .display()
+        .to_string()
+}
+
 /// Why a start failed with `e`, when the cause is an owner: `None` for any
 /// other failure, or when this account can use what it needs. Looks only
-/// after the failure, at the data folder and the database's own files.
+/// after the failure, at the data folder and Lodestar's own files in it.
 pub fn explain(dir: &Path, e: &(dyn Error + 'static)) -> Option<String> {
     if denied(e) { closed(dir) } else { None }
 }
@@ -176,7 +244,7 @@ pub fn closed(dir: &Path) -> Option<String> {
     if need.0 == 0 {
         return None;
     }
-    found(dir, need).map(|f| message(dir, &f, need))
+    found(dir, need).map(|f| message(dir, &f, need, Role::Server))
 }
 
 /// Whether `e` can come from a file this account mayn't use: an OS
@@ -213,16 +281,32 @@ fn found(dir: &Path, need: Owner) -> Option<Found> {
         return Some(folder(dir, o, &super::MARKERS));
     }
     let mut owner = None;
-    let files: Vec<String> = ["lodestar.db", "lodestar.db-wal", "lodestar.db-shm"]
-        .into_iter()
-        .filter(|name| {
-            let o = theirs(&dir.join(name), Access::READ_OK | Access::WRITE_OK);
-            owner = owner.or(o);
-            o.is_some()
-        })
-        .map(str::to_owned)
-        .collect();
-    Some(Found::Database(files, owner?))
+    let mut closed = |name: &str, access| {
+        let o = theirs(&dir.join(name), access);
+        owner = owner.or(o);
+        o.is_some()
+    };
+    let rw = Access::READ_OK | Access::WRITE_OK;
+    // The database is written; the rest is only read at a start, and a
+    // `config.toml` someone else keeps is fine while it can be read.
+    let names: Vec<String> = [
+        ("lodestar.db", rw),
+        ("lodestar.db-wal", rw),
+        ("lodestar.db-shm", rw),
+        ("seal.key", Access::READ_OK),
+        ("secrets.key", Access::READ_OK),
+        ("auth.json", Access::READ_OK),
+        ("config.toml", Access::READ_OK),
+    ]
+    .into_iter()
+    .filter(|(name, access)| closed(name, *access))
+    .map(|(name, _)| name.to_owned())
+    .collect();
+    let owner = owner.filter(|_| !names.is_empty())?;
+    let more = ["index", "bin", "logs"]
+        .iter()
+        .any(|d| theirs(&dir.join(d), all).is_some());
+    Some(Found::Files { names, owner, more })
 }
 
 /// The data folder `dir` of `owner`: [`Found::OthersFiles`] when it can be
@@ -231,11 +315,15 @@ pub(super) fn folder(dir: &Path, owner: Owner, markers: &[&std::ffi::CStr]) -> F
     use rustix::fd::AsFd;
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    match rustix::fs::open(dir, flags, Mode::empty()) {
-        Ok(fd) if matches!(super::looks_like(fd.as_fd(), markers), Ok(false)) => {
-            Found::OthersFiles(owner, entries(fd.as_fd()))
-        }
-        _ => Found::Folder(owner),
+    let Ok(fd) = rustix::fs::open(dir, flags, Mode::empty()) else {
+        return Found::Folder { owner, seen: false };
+    };
+    match super::looks_like(fd.as_fd(), markers) {
+        Ok(false) => Found::OthersFiles(owner, entries(fd.as_fd())),
+        looks => Found::Folder {
+            owner,
+            seen: looks.is_ok(),
+        },
     }
 }
 
@@ -256,71 +344,162 @@ mod tests {
 
     const NEED: Owner = Owner(1500, 100);
     const ROOT: Owner = Owner(0, 0);
+    const SEEN: Found = Found::Folder {
+        owner: ROOT,
+        seen: true,
+    };
 
     fn text(found: &Found, place: Place) -> String {
-        message_for(Path::new("/data"), found, NEED, place)
+        message_for(Path::new("/data"), found, NEED, Role::Server, place)
+    }
+
+    fn files(names: &[&str], more: bool) -> Found {
+        Found::Files {
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+            owner: ROOT,
+            more,
+        }
     }
 
     /// Each message: the reason with both users first, the guide last.
     #[test]
     fn every_message_names_the_folder_the_owner_and_the_user_needed() {
+        let (owner, unseen) = (ROOT, false);
         for found in [
-            Found::Folder(ROOT),
-            Found::NotHandedOver(ROOT),
+            SEEN,
+            Found::Folder {
+                owner,
+                seen: unseen,
+            },
+            Found::NotHandedOver { owner, seen: true },
+            Found::NotHandedOver {
+                owner,
+                seen: unseen,
+            },
             Found::OthersFiles(ROOT, 3),
             Found::Parent("/srv".into(), ROOT),
-            Found::Database(vec!["lodestar.db".into()], ROOT),
+            files(&["lodestar.db"], true),
         ] {
             for place in [Place::Container, Place::Native] {
-                let m = text(&found, place);
-                let first = m.lines().next().unwrap();
-                for part in ["/data", "(0:0)", "1500:100"] {
-                    assert!(first.contains(part), "{part}: {m}");
+                for role in [Role::Server, Role::Worker] {
+                    let m = message_for(Path::new("/data"), &found, NEED, role, place);
+                    let first = m.lines().next().unwrap();
+                    for part in ["/data", "(0:0)", "1500:100"] {
+                        assert!(first.contains(part), "{part}: {m}");
+                    }
+                    assert!(m.lines().last().unwrap().ends_with(GUIDE), "{m}");
+                    // Short enough for a container's log.
+                    assert!(m.lines().count() <= 9, "{m}");
+                    // The warning is beside every command on a whole folder.
+                    assert_eq!(
+                        m.contains("chown -R"),
+                        m.contains("not on appdata or a whole share"),
+                        "{m}"
+                    );
                 }
-                assert!(m.lines().last().unwrap().ends_with(GUIDE), "{m}");
-                // Short enough for a container's log.
-                assert!(m.lines().count() <= 9, "{m}");
-                // The warning is beside every command on a whole folder.
-                assert_eq!(
-                    m.contains("chown -R"),
-                    m.contains("not on appdata or a whole share"),
-                    "{m}"
-                );
             }
         }
     }
 
     #[test]
     fn a_container_gets_both_commands_and_the_simpler_fix() {
-        let m = text(&Found::Folder(ROOT), Place::Container);
+        let m = text(&SEEN, Place::Container);
         for part in [
             "without --user",
-            "PUID=1500 and PGID=100",
+            "set PUID to 1500 and PGID to 100.",
             "Docker: sudo chown -R 1500:100 /path/to/data\n",
-            "the folder you mapped to /data",
+            "the folder on the server that's /data",
             "Unraid: chown -R 1500:100 /mnt/cache/appdata/lodestar\n",
             "or your own Data path",
         ] {
             assert!(m.contains(part), "{part}: {m}");
         }
         // Started with PUID and PGID already: nothing about --user.
-        let m = text(&Found::NotHandedOver(ROOT), Place::Container);
+        let found = Found::NotHandedOver {
+            owner: ROOT,
+            seen: true,
+        };
+        let m = text(&found, Place::Container);
         assert!(!m.contains("--user"), "{m}");
         assert!(m.contains("sudo chown -R 1500:100 /path/to/data"), "{m}");
+        assert!(m.contains("a folder on a local disk"), "{m}");
+    }
+
+    /// A worker's folder is its own, and it takes none over: never the
+    /// main Lodestar's folder, nor the advice that it would.
+    #[test]
+    fn a_worker_is_never_sent_to_the_main_lodestars_folder() {
+        let found = [SEEN, Found::OthersFiles(ROOT, 3)];
+        for f in found {
+            let dir = Path::new("/data");
+            let m = message_for(dir, &f, NEED, Role::Worker, Place::Container);
+            assert!(m.contains("/mnt/cache/appdata/lodestar-worker"), "{m}");
+            assert!(!m.contains("appdata/lodestar\n"), "{m}");
+            assert!(m.contains("State path"), "{m}");
+            assert!(!m.contains("over itself") && !m.contains("--user"), "{m}");
+        }
+    }
+
+    /// `--user 1500` alone runs with root's group, which `PGID` refuses.
+    #[test]
+    fn roots_group_is_never_advised() {
+        let dir = Path::new("/data");
+        let need = Owner(1500, 0);
+        let m = message_for(dir, &SEEN, need, Role::Server, Place::Container);
+        assert!(m.contains("PGID to a group such as 100"), "{m}");
+        assert!(m.contains("chown -R 1500 /path/to/data"), "{m}");
+    }
+
+    /// The folder's contents couldn't be read: the command comes with what
+    /// to check first.
+    #[test]
+    fn a_folder_that_cant_be_seen_into_says_what_to_check() {
+        for (role, own) in [
+            (Role::Server, "holds lodestar.db"),
+            (Role::Worker, "holds secrets.key"),
+        ] {
+            let found = Found::Folder {
+                owner: ROOT,
+                seen: false,
+            };
+            for place in [Place::Container, Place::Native] {
+                let m = message_for(Path::new("/data"), &found, NEED, role, place);
+                assert!(m.contains("only if it's empty") && m.contains(own), "{m}");
+            }
+        }
     }
 
     #[test]
     fn natively_the_command_has_the_folders_own_path() {
-        let found = Found::Folder(ROOT);
-        let m = message_for(Path::new("/srv/it's mine"), &found, NEED, Place::Native);
+        let of =
+            |dir: &Path, found: &Found| message_for(dir, found, NEED, Role::Server, Place::Native);
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let real = base.join("it's mine");
+        std::fs::create_dir(&real).unwrap();
+        let word = format!("'{}/it'\\''s mine'", base.display());
+        let m = of(&real, &SEEN);
         assert!(
-            m.contains(r"  sudo chown -R 1500:100 '/srv/it'\''s mine'"),
+            m.contains(&format!("  sudo chown -R 1500:100 {word}\n")),
             "{m}"
         );
         assert!(!m.contains("Unraid") && !m.contains("--user"), "{m}");
-        let m = text(&Found::Parent("/".into(), ROOT), Place::Native);
+        // A link: the folder it leads to, since `chown -R` stops at a link.
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(of(&link, &SEEN).contains(&format!("1500:100 {word}\n")));
+        // The default folder, `data`, wherever the command is run.
+        let here = std::env::current_dir().unwrap();
+        let missing = here.join("no-such-folder");
+        let m = of(
+            Path::new("no-such-folder"),
+            &Found::Parent(".".into(), ROOT),
+        );
+        let missing = quoted(&missing.display().to_string());
         assert!(
-            m.contains("sudo mkdir -p /data && sudo chown -R 1500:100 /data"),
+            m.contains(&format!(
+                "sudo mkdir -p {missing} && sudo chown -R 1500:100 {missing}\n"
+            )),
             "{m}"
         );
     }
@@ -338,16 +517,39 @@ mod tests {
     }
 
     #[test]
-    fn the_database_command_names_its_files_and_not_the_folder() {
-        let files = vec!["lodestar.db".to_owned(), "lodestar.db-wal".to_owned()];
-        let m = text(&Found::Database(files, ROOT), Place::Container);
-        assert!(!m.contains("chown -R"), "{m}");
+    fn the_files_command_names_them_and_not_the_folder() {
+        let two = ["lodestar.db", "lodestar.db-wal"];
+        let m = text(&files(&two, false), Place::Container);
+        assert!(
+            !m.contains("chown -R") && !m.contains("whole folder"),
+            "{m}"
+        );
         for part in [
+            "lodestar.db, lodestar.db-wal in the data folder /data belong to",
             "sudo chown 1500:100 /path/to/data/lodestar.db /path/to/data/lodestar.db-wal\n",
             "/mnt/cache/appdata/lodestar/lodestar.db-wal\n",
         ] {
             assert!(m.contains(part), "{part}: {m}");
         }
+        let m = text(&files(&two[..1], true), Place::Container);
+        assert!(
+            m.contains("lodestar.db in the data folder /data belongs"),
+            "{m}"
+        );
+        assert!(
+            m.contains("the guide shows how to fix the whole folder"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_wrong_group_isnt_called_another_user() {
+        let found = Found::NotHandedOver {
+            owner: Owner(1500, 4343),
+            seen: true,
+        };
+        let m = text(&found, Place::Container);
+        assert!(m.contains("belongs to another group (1500:4343)"), "{m}");
     }
 
     #[test]
