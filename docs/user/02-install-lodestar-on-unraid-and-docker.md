@@ -217,7 +217,9 @@ A [worker](glossary.md#worker) never takes a folder over. Follow [A worker](#a-w
 
 If the log says the folder holds other files, it isn't Lodestar's folder. Don't change its owner: map an empty folder to `/data` instead.
 
-If the log says user numbers aren't the server's own, Docker runs rootless or with `userns-remap`. Use a [named volume](glossary.md#named-volume-and-bind-mount), and Docker sets its owner itself.
+If the log says user numbers may not be the server's own, Docker runs rootless or with `userns-remap`, or Lodestar runs in an LXC container. Don't use the commands below. In Docker, use a [named volume](glossary.md#named-volume-and-bind-mount), and Docker sets its owner itself.
+
+If the log says there's no command to give, Lodestar couldn't check everything in the folder. Check it yourself in steps 2 and 3 below.
 
 If the log still says the folder belongs to another user, give it to Lodestar yourself.
 
@@ -225,7 +227,21 @@ If the log still says the folder belongs to another user, give it to Lodestar yo
 > Type the folder's path exactly, and check first that the folder holds only Lodestar's files. Never run the command on `appdata`, `/mnt/user` or a whole share: it changes the owner of everything inside. Run it only on Lodestar's own folder instead.
 
 1. Stop Lodestar.
-2. In a terminal on the server, run the command for your setup. Replace `99:100` or `65532:65532` with the user the log says Lodestar runs as.
+2. In a terminal on the server, list what the folder holds. On Unraid, leave out `sudo` here and below.
+
+    ```bash
+    sudo ls -lA <your-data-folder>
+    ```
+
+   **Result:** The list is empty, or `lodestar.db` is in it and you know the rest. If not, it isn't Lodestar's folder: map an empty folder to `/data` instead.
+3. Look for files that also have a name somewhere else. A new owner would apply there too.
+
+    ```bash
+    sudo find <your-data-folder> -type f -links +1
+    ```
+
+   **Result:** Nothing is printed. If a file is listed, don't go on. Map a new, empty folder to `/data` and [restore a backup](03-keep-lodestar-safe.md#37-back-up-and-restore) there.
+4. In the same terminal, run the command for your setup. Replace `99:100` or `65532:65532` with the user the log says Lodestar runs as.
 
    Unraid, with your own **Data** path if you changed it:
 
@@ -240,7 +256,7 @@ If the log still says the folder belongs to another user, give it to Lodestar yo
     ```
 
    **Result:** Nothing is printed.
-3. Start Lodestar.
+5. Start Lodestar.
    **Result:** The log no longer names another user, and the web page opens.
 
 **To undo it,** run the same command again with the owner the log named first, such as `chown -R 0:0`. If the folder's files had different owners, this gives them all the same one.

@@ -165,7 +165,10 @@ over a folder it didn't create. Point `/data` at an empty folder.
 If the log says the data folder, or a file in it, **belongs to another
 user**, Lodestar couldn't change the owner itself. The message names the owner
 it found, the user it needs and the command to run. Stop the container and run
-that command on the server, for example:
+that command on the server. When it gives no command, Lodestar couldn't tell
+that one is safe: check first that the folder is empty or holds
+`lodestar.db`, and that `sudo find "$PWD/data" -type f -links +1` prints
+nothing. For example:
 
 ```sh
 sudo chown -R 65532:65532 "$PWD/data"
