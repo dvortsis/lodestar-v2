@@ -43,7 +43,14 @@ async function footer(dialog: Locator) {
 		out.push(
 			await b.evaluate((el) => {
 				const r = el.getBoundingClientRect();
-				const fits = el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight;
+				const text = document.createRange();
+				text.selectNodeContents(el);
+				const t = text.getBoundingClientRect();
+				// Its label, on as many lines as it takes, keeps clear of its edges.
+				const fits =
+					el.scrollWidth <= el.clientWidth &&
+					el.scrollHeight <= el.clientHeight &&
+					Math.min(t.top - r.top, r.bottom - t.bottom) >= 4;
 				return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, fits };
 			})
 		);
@@ -178,6 +185,76 @@ test.describe('a stack of buttons in a short window', () => {
 			})
 			.toBe(true);
 	});
+});
+
+/** Text longer than the window, and some that's only read out, at the end of the dialog's body. */
+const lengthen = (dialog: Locator) =>
+	dialog.locator('.ls-body').evaluate((el) => {
+		for (let i = 0; i < 12; i++) {
+			const p = document.createElement('p');
+			p.textContent = 'What this changes, and what it leaves alone.';
+			el.append(p);
+		}
+		const hidden = document.createElement('span');
+		hidden.className = 'sr-only';
+		hidden.textContent = 'Read out only';
+		el.append(hidden);
+	});
+
+for (const [width, height, size] of [
+	[390, 400, 2],
+	[390, 844, 2],
+	[1366, 400, 1]
+] as const)
+	test.describe(`more text than fits, ${width} x ${height}, text at ${size * 100}%`, () => {
+		test.use({ viewport: { width, height } });
+
+		for (const [name, open] of [
+			['two buttons', openDialog],
+			['four buttons', openQuestion]
+		] as const)
+			test(`${name}: no blank space under the footer, and the keyboard reaches it all`, async ({
+				page,
+				go
+			}) => {
+				await go(PATH);
+				await enlargeText(page, size);
+				const dialog = await open(page);
+				await lengthen(dialog);
+				const blank = await dialog.evaluate((el) => {
+					el.scrollTop = el.scrollHeight;
+					const end = el.querySelector('.ls-footer')!.getBoundingClientRect().bottom;
+					const under = el.getBoundingClientRect().bottom - end;
+					el.scrollTop = 0;
+					return under;
+				});
+				expect(blank).toBeLessThanOrEqual(2); // the border
+
+				const body = dialog.locator('.ls-body');
+				await dialog.getByRole('button', { name: /^Close/ }).focus();
+				const stacked = width < 480 && open === openQuestion;
+				if (!stacked) {
+					await page.keyboard.press('Tab');
+					await expect(body).toBeFocused();
+				}
+				// Whichever part scrolls, from where focus is.
+				const scroller = stacked ? dialog : body;
+				const left = () =>
+					scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+				expect(await left()).toBeGreaterThan(0);
+				await page.keyboard.press('End');
+				await expect.poll(left).toBeLessThanOrEqual(1);
+				await page.keyboard.press('Home');
+				await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBe(0);
+			});
+	});
+
+test("a body that fits isn't a Tab stop", async ({ page, go }) => {
+	await go(PATH);
+	const dialog = await openDialog(page);
+	await dialog.getByRole('button', { name: 'Close' }).focus();
+	await page.keyboard.press('Tab');
+	await expect(dialog.getByRole('textbox')).toBeFocused();
 });
 
 test.describe('hidden text in a footer', () => {

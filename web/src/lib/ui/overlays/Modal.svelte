@@ -56,6 +56,13 @@
 		el.focus();
 	}
 
+	// A body that scrolls is a Tab stop, so the arrow keys can reach text with no control beside it.
+	// Asked at each key, before Tab moves on, since what's in it changes while it's open.
+	function onkeydowncapture(event: KeyboardEvent & { currentTarget: HTMLElement }) {
+		const body = event.currentTarget.querySelector<HTMLElement>('.ls-body')!;
+		body.tabIndex = body.scrollHeight > body.clientHeight ? 0 : -1;
+	}
+
 	const panel: Record<Props['placement'], string> = {
 		center:
 			'ls-dialog fixed inset-x-4 top-1/2 mx-auto max-h-4/5 max-w-lg -translate-y-1/2 rounded-sheet',
@@ -80,6 +87,7 @@
 		<Dialog.Content
 			onOpenAutoFocus={focusInitial}
 			onCloseAutoFocus={restoreFocus}
+			{onkeydowncapture}
 			data-side={placement === 'center' ? undefined : placement}
 			class="{panel[
 				placement
@@ -99,7 +107,10 @@
 			{#if description}
 				<Dialog.Description class="px-4 pb-2 text-muted-text">{description}</Dialog.Description>
 			{/if}
-			<div class="min-h-0 flex-1 overflow-y-auto px-4 pb-4">{@render children()}</div>
+			<!-- `relative` holds text that's hidden from view inside it, which would stretch the panel. -->
+			<div class="ls-body relative min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+				{@render children()}
+			</div>
 			{#if footer}
 				<div class="ls-footer flex flex-wrap justify-end gap-2 border-t border-base-300 p-4">
 					{@render footer()}
