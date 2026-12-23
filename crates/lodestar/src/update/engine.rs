@@ -1241,6 +1241,7 @@ impl Engine {
             to_version: active.map(|a| a.previous),
             lost_torrents: super::probation::current().and_then(|c| c.lost_torrents()),
             restores_store,
+            revoked_key: false,
         }
     }
 

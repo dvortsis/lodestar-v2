@@ -37,7 +37,9 @@ pub use keys::Embedded;
 pub use minisign::{PublicKey, Signature};
 pub use semver;
 pub use trust::{Marks, TrustState};
-pub use verify::{Checked, Freshness, Manifest, Overlay, Pin, check, install, overlay};
+pub use verify::{
+    Checked, Freshness, Listed, Manifest, Overlay, Pin, check, install, listed, overlay,
+};
 
 use serde::{Deserialize, Serialize};
 

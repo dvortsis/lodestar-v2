@@ -18,6 +18,37 @@ fn checked_state(
         .next
 }
 
+/// A list's signer is named whether or not its key is still in force, only
+/// for a signature that verifies under a key that signs manifests.
+#[test]
+fn a_lists_signer_is_named_current_or_not() {
+    let t = trust();
+    let emb = t.embedded(vec![]);
+    let k5 = TestKey::new(5);
+    let rot = statement(&t.recovery, 1, Role::Release, &k5.public(), T);
+    let none = TrustState::default();
+    let rotated = TrustState::rebuild(&t.embedded(vec![rot.clone()]), &[]).unwrap();
+    let old = signed_manifest(&t.release, Channel::Stable, T, "0.5.4");
+    for state in [&none, &rotated] {
+        let l = crate::listed(&envelope(&old, None), &emb, state).unwrap();
+        assert_eq!(l.signer, t.release.public());
+        assert_eq!(l.releases[0].version.to_string(), "0.5.4");
+    }
+    let new = signed_manifest(&k5, Channel::Stable, T, "0.5.4");
+    let new = envelope(&new, None);
+    assert_eq!(
+        crate::listed(&new, &emb, &rotated).unwrap().signer,
+        k5.public()
+    );
+    assert_eq!(crate::listed(&new, &emb, &none), Err(Error::UnknownKey));
+    // Another role's key, and a signature over other bytes.
+    let freshness = signed_manifest(&t.freshness, Channel::Stable, T, "0.5.4");
+    assert!(crate::listed(&envelope(&freshness, None), &emb, &none).is_err());
+    let mut forged = signed_manifest(&t.release, Channel::Stable, T, "0.5.5");
+    forged.minisig = old.minisig;
+    assert!(crate::listed(&envelope(&forged, None), &emb, &none).is_err());
+}
+
 #[test]
 fn a_recovery_signed_rotation_shuts_the_old_key_out() {
     let t = trust();

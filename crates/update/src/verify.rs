@@ -344,6 +344,74 @@ fn find<'a>(releases: &'a [Release], version: &Version) -> Result<&'a Release, E
         .ok_or(Error::UnknownVersion)
 }
 
+/// The key that signed a manifest, and the manifest: any key that has
+/// signed manifests, current or not (the caller judges revocation).
+/// `chain` is extended by the manifest's own statements. With
+/// `offered_only`, a key whose role signs no offered channel (the nightly
+/// key in 1.0) is never even tried.
+fn signed_by(
+    chain: &mut Chain,
+    offered_only: bool,
+    manifest: &[u8],
+    sig: &Signature,
+) -> Result<(PublicKey, ManifestBody), Error> {
+    let roles: Vec<Role> = Role::ALL
+        .into_iter()
+        .filter(|r| r.channels().iter().any(|c| !offered_only || c.offered()))
+        .collect();
+    let signing = |chain: &Chain| {
+        roles
+            .iter()
+            .flat_map(|&r| chain.keys(r))
+            .find(|k| k.number() == sig.key_number())
+    };
+    let signer = match signing(chain) {
+        Some(k) => k,
+        None => {
+            chain.extend(&doc::statements_ahead(manifest)?, None)?;
+            signing(chain).ok_or(Error::UnknownKey)?
+        }
+    };
+    signer.verify(manifest, sig)?;
+    let parsed = ManifestBody::parse(manifest)?;
+    if offered_only && !parsed.channel.offered() {
+        return Err(Error::ChannelNotOffered);
+    }
+    chain.extend(&parsed.statements, None)?;
+    if chain.role_of(&signer) != Some(parsed.channel.role()) {
+        return Err(Error::UnknownKey);
+    }
+    Ok((signer, parsed))
+}
+
+/// Who signed a list of releases, and what it lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub signer: PublicKey,
+    pub releases: Vec<Release>,
+}
+
+/// The signer of `envelope`'s manifest and its releases: the signature is
+/// verified under any key `embedded` and `state` know to have signed
+/// manifests, current or not. A record of who signed what is installed,
+/// never a reason to install: no clock, expiry, mark or revocation is
+/// checked. [`check`] decides installs.
+pub fn listed(envelope: &[u8], embedded: &Embedded, state: &TrustState) -> Result<Listed, Error> {
+    let envelope = Envelope::parse(envelope)?;
+    let (body, sig) = doc::decode(
+        &envelope.manifest.body,
+        &envelope.manifest.minisig,
+        MAX_MANIFEST,
+    )?;
+    let mut chain = state.chain(embedded)?;
+    chain.extend(&embedded.statements, None)?;
+    let (signer, parsed) = signed_by(&mut chain, true, &body, &sig)?;
+    Ok(Listed {
+        signer,
+        releases: parsed.releases,
+    })
+}
+
 /// Verifies an installed overlay from the embedded root alone: the key
 /// statements (embedded, then the overlay manifest's own), the manifest's
 /// signature, then the binary's SHA-256 and size for `target`. No clock,
@@ -414,36 +482,7 @@ fn overlay_in(
     let sig = Signature::parse(minisig)?;
     let floor = Chain::embedded(embedded)?;
     let mut chain = floor.clone();
-    // The signer is any key that has signed manifests, current or not;
-    // revocation is judged below.
-    // With `offered_only`, a key whose role signs no offered channel
-    // (the nightly key in 1.0) is never even tried.
-    let roles = Role::ALL
-        .into_iter()
-        .filter(|r| r.channels().iter().any(|c| !offered_only || c.offered()));
-    let roles: Vec<Role> = roles.collect();
-    let signing = |chain: &Chain| {
-        roles
-            .iter()
-            .flat_map(|&r| chain.keys(r))
-            .find(|k| k.number() == sig.key_number())
-    };
-    let signer = match signing(&chain) {
-        Some(k) => k,
-        None => {
-            chain.extend(&doc::statements_ahead(manifest)?, None)?;
-            signing(&chain).ok_or(Error::UnknownKey)?
-        }
-    };
-    signer.verify(manifest, &sig)?;
-    let parsed = ManifestBody::parse(manifest)?;
-    if offered_only && !parsed.channel.offered() {
-        return Err(Error::ChannelNotOffered);
-    }
-    chain.extend(&parsed.statements, None)?;
-    if chain.role_of(&signer) != Some(parsed.channel.role()) {
-        return Err(Error::UnknownKey);
-    }
+    let (signer, parsed) = signed_by(&mut chain, offered_only, manifest, &sig)?;
     if floor.is_revoked(&signer) {
         return Err(Error::RevokedKey);
     }

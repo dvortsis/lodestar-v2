@@ -415,6 +415,7 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
                 let result = result.map(|o| o.unwrap_or(Outcome::Nothing));
                 if let Ok(updates_pin) = data_pin.beneath(UPDATES) {
                     publish_plan(ctx, &updates_pin, &running);
+                    super::signer::publish(ctx, &updates_pin);
                     answer(ctx, &updates_pin, &journal.id, &journal.to, &result, None);
                 }
                 drop(data_pin);
@@ -485,6 +486,7 @@ pub fn run(ctx: &Context, sys: &dyn System) -> Result<Outcome, Refusal> {
         msi::Action::Rollback => manual_rollback(ctx, sys, &running, &request, &version, written),
     };
     publish_plan(ctx, &updates_pin, &running);
+    super::signer::publish(ctx, &updates_pin);
     answer(
         ctx,
         &updates_pin,
@@ -1068,6 +1070,7 @@ pub(super) fn after_install(
             journal.restart = restart;
             journal.answer = None;
             let _ = rollback::write(ctx, &journal);
+            super::signer::record(ctx, &journal.to, Some(&run.pins));
             rollback::probation(ctx, sys, journal, restart)
         }
     }
@@ -1620,7 +1623,7 @@ fn request_waiting(ctx: &Context) -> bool {
 
 /// Reads at most `cap` bytes of a file opened as itself; `None` when it's
 /// missing, an error past `cap`.
-fn read_capped(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
+pub(super) fn read_capped(path: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
     match layout::open_nofollow(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -4490,6 +4493,208 @@ mod tests {
                 "{name}: {out:?}"
             );
         }
+    }
+
+    fn signers(path: &Path) -> Option<Value> {
+        Some(serde_json::from_slice(&std::fs::read(path).ok()?).unwrap())
+    }
+
+    /// An install leaves who signed its list, in staging and in the copy
+    /// the service reads; the next one keeps the entry of the version it
+    /// replaces. A damaged record is replaced. The copy holds a version, a
+    /// file hash and a key id for each, and nothing else.
+    #[test]
+    fn an_install_records_who_signed_it() {
+        use super::super::signer::SIGNERS;
+        let mut env = Env::new("0.6.0");
+        std::fs::create_dir_all(&env.ctx.staging.dir).unwrap();
+        std::fs::write(env.ctx.staging.dir.join(SIGNERS), b"{ damaged").unwrap();
+        env.offer("0.7.0");
+        let out = env.run(&Fake::default()).unwrap();
+        assert!(matches!(out, Outcome::Installed { .. }), "{out:?}");
+        let key = env.trust.release.public().id();
+        let entry = |version: &str, msi: &[u8]| json!({"version": version, "sha256": Sha256::of(msi).to_hex(), "key": key});
+        let want = json!({"format": 1, "entries": [entry("0.7.0", MSI)]});
+        assert_eq!(
+            signers(&env.ctx.staging.dir.join(SIGNERS)),
+            Some(want.clone())
+        );
+        assert_eq!(signers(&env.updates(SIGNERS)), Some(want.clone()));
+        env.ctx.running = Some(Version::new(0, 7, 0));
+        let next = env.envelope(Channel::Stable, NOW - 30, "0.8.0", b"the 0.8.0 msi");
+        env.leave("0.8.0", Channel::Stable, &next, b"the 0.8.0 msi");
+        let hand = Fake {
+            hand_off: true,
+            ..Fake::default()
+        };
+        assert_eq!(env.run(&hand).unwrap(), Outcome::HandedOff);
+        assert_eq!(signers(&env.updates(SIGNERS)), Some(want));
+        assert_eq!(as_copy(&env, &Fake::default()).unwrap(), 0);
+        env.ctx.running = Some(Version::new(0, 8, 0));
+        env.run(&Fake::default()).unwrap();
+        assert_eq!(
+            signers(&env.updates(SIGNERS)),
+            Some(json!({"format": 1, "entries": [
+                entry("0.8.0", b"the 0.8.0 msi"),
+                entry("0.7.0", MSI),
+            ]}))
+        );
+    }
+
+    /// The run that judges an install records its signer though this build
+    /// already knows the key was rotated out, whichever version began the
+    /// install; the install ends as it would.
+    #[test]
+    fn a_signer_already_rotated_out_is_recorded() {
+        use super::super::signer::SIGNERS;
+        use lodestar_update::Role;
+        use lodestar_update::testing::{TestKey, statement};
+        let mut env = Env::new("0.6.0");
+        env.offer("0.7.0");
+        let hand = Fake {
+            hand_off: true,
+            ..Fake::default()
+        };
+        assert_eq!(env.run(&hand).unwrap(), Outcome::HandedOff);
+        assert_eq!(as_copy(&env, &Fake::default()).unwrap(), 0);
+        env.ctx.running = Some(Version::new(0, 7, 0));
+        let k5 = TestKey::new(5).public();
+        let rot = statement(&env.trust.recovery, 1, Role::Release, &k5, 1);
+        env.ctx.embedded = env.trust.embedded(vec![rot]);
+        let out = env.run(&Fake::default()).unwrap();
+        assert!(matches!(out, Outcome::Installed { .. }), "{out:?}");
+        let copy = signers(&env.updates(SIGNERS)).unwrap();
+        assert_eq!(
+            copy["entries"][0]["key"],
+            json!(env.trust.release.public().id())
+        );
+    }
+
+    /// The record never changes how an install ends, whatever the list in
+    /// staging.
+    #[test]
+    fn an_unrecorded_signer_leaves_the_install_as_it_is() {
+        use super::super::signer::SIGNERS;
+        for other_list in [false, true] {
+            let mut env = Env::new("0.6.0");
+            env.offer("0.7.0");
+            let hand = Fake {
+                hand_off: true,
+                ..Fake::default()
+            };
+            assert_eq!(env.run(&hand).unwrap(), Outcome::HandedOff);
+            assert_eq!(as_copy(&env, &Fake::default()).unwrap(), 0);
+            let list = env.ctx.staging.incoming().join(ENVELOPE);
+            std::fs::remove_file(&list).unwrap();
+            if other_list {
+                let other = env.envelope(Channel::Stable, NOW - 30, "0.7.0", b"another msi");
+                std::fs::write(&list, other).unwrap();
+            }
+            env.ctx.running = Some(Version::new(0, 7, 0));
+            let out = env.run(&Fake::default()).unwrap();
+            assert!(matches!(out, Outcome::Installed { .. }), "{out:?}");
+            assert_eq!(signers(&env.updates(SIGNERS)), None);
+        }
+    }
+
+    /// An install whose copy left no answer, and one whose MSI couldn't be
+    /// kept, are recorded by the run that picks them up; an older entry for
+    /// the same file gives way to this install's list. Rolled back, the
+    /// version put back still has its entry.
+    #[test]
+    fn an_install_picked_up_later_is_recorded() {
+        use super::super::signer::SIGNERS;
+        for (answered, healthy, code) in [
+            (false, true, 0),
+            (true, true, 0),
+            (true, true, 3010),
+            (false, false, 0),
+        ] {
+            let mut env = Env::new("0.6.0");
+            env.offer("0.7.0");
+            env.run(&Fake::default()).unwrap();
+            env.ctx.running = Some(Version::new(0, 7, 0));
+            let msi = b"the 0.8.0 msi";
+            let next = env.envelope(Channel::Stable, NOW - 30, "0.8.0", msi);
+            env.leave("0.8.0", Channel::Stable, &next, msi);
+            let hand = Fake {
+                hand_off: true,
+                ..Fake::default()
+            };
+            assert_eq!(env.run(&hand).unwrap(), Outcome::HandedOff);
+            let staging = env.ctx.staging.dir.join(SIGNERS);
+            let mut old = signers(&staging).unwrap();
+            let mut entry = old["entries"][0].clone();
+            entry["version"] = json!("0.8.0");
+            entry["sha256"] = json!(Sha256::of(msi).to_hex());
+            entry["key"] = json!("0123456789ABCDEF");
+            old["entries"].as_array_mut().unwrap().push(entry);
+            std::fs::write(&staging, old.to_string()).unwrap();
+            if answered {
+                let copy = Fake {
+                    code,
+                    ..Fake::default()
+                };
+                assert_eq!(as_copy(&env, &copy).unwrap(), code);
+                // Gone before it can be kept.
+                std::fs::remove_file(env.ctx.staging.incoming().join("lodestar-0.8.0.msi"))
+                    .unwrap();
+            }
+            if code == 3010 {
+                // The old version still runs, until Windows restarts.
+                env.run(&Fake::default()).unwrap();
+                let copy = signers(&env.updates(SIGNERS)).unwrap();
+                assert_eq!(copy["entries"][1]["version"], "0.7.0", "{copy}");
+            }
+            env.ctx.running = Some(Version::new(0, 8, 0));
+            let out = env.run(&Fake {
+                unhealthy: !healthy,
+                ..Fake::default()
+            });
+            assert_eq!(matches!(out, Ok(Outcome::Installed { .. })), healthy);
+            let copy = signers(&env.updates(SIGNERS)).unwrap();
+            let key = |version: &str| {
+                let entries = copy["entries"].as_array().unwrap();
+                let e = entries.iter().find(|e| e["version"] == version);
+                e.map(|e| e["key"].clone())
+            };
+            let release = Some(json!(env.trust.release.public().id()));
+            assert_eq!(key("0.8.0"), release, "{copy}");
+            assert_eq!(key("0.7.0"), release, "{copy}");
+        }
+    }
+
+    /// An MSI fetched to keep the running version is recorded from the list
+    /// that names it.
+    #[test]
+    fn a_kept_running_msi_has_an_entry() {
+        let env = hand_installed();
+        offer_with_running(&env, Some(OLD_MSI));
+        env.run(&Fake::default()).unwrap();
+        let copy = signers(&env.updates(super::super::signer::SIGNERS)).unwrap();
+        assert_eq!(copy["entries"][0]["version"], "0.7.0", "{copy}");
+        assert_eq!(copy["entries"][1]["version"], "0.6.0", "{copy}");
+    }
+
+    /// `pins.json` keeps the shape earlier helpers read, which refuse a
+    /// field they don't know: a rollback to one still finds its MSI.
+    #[test]
+    fn the_pins_keep_the_shape_earlier_helpers_read() {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Earlier {
+            version: String,
+            channel: Channel,
+            sha256: String,
+            size: u64,
+        }
+        let env = Env::new("0.6.0");
+        env.offer("0.7.0");
+        env.run(&Fake::default()).unwrap();
+        let pins = std::fs::read(env.ctx.staging.current().join(PINS)).unwrap();
+        let pins: Earlier = serde_json::from_slice(&pins).unwrap();
+        assert_eq!(pins.version, "0.7.0");
     }
 
     /// The install handed to the helper's copy: the run ends, the copy

@@ -399,6 +399,14 @@ describe('the Updates screen', () => {
 			await fireEvent.click(await screen.findByTestId('updates-install-revoked'));
 			await until(() => expect(posts()).toHaveLength(1));
 			document.body.innerHTML = '';
+			// Windows' own code: the same button, and what to do by hand.
+			status.notices = ['revoked_key_windows'];
+			render(UpdatesScreen);
+			expect(
+				(await screen.findByTestId('updates-notice-revoked_key_windows')).textContent
+			).toContain('run the installer (.msi)');
+			expect(screen.getByTestId('updates-install-revoked')).toBeTruthy();
+			document.body.innerHTML = '';
 			status.notices = [];
 			render(UpdatesScreen);
 			await screen.findByTestId('updates-install');
@@ -898,6 +906,18 @@ describe('the Updates screen', () => {
 			await fireEvent.click(screen.getByTestId('password-dialog-confirm'));
 			await until(() =>
 				expect(mutations()).toEqual([`POST /updates/rollback {"confirm":true,"password":"${PW}"}`])
+			);
+		});
+
+		it("says when the previous version's signing key was replaced since", async () => {
+			offer();
+			(status.rollback as Record<string, unknown>).revoked_key = true;
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			await screen.findByTestId('password-dialog-input', undefined, { timeout: 10_000 });
+			expect(screen.getByTestId('password-dialog-body-1').textContent).toContain(
+				'The key that signed 0.5.0 has been replaced.'
 			);
 		});
 

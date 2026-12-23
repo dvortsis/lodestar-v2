@@ -80,6 +80,7 @@ export function badges(r: Release): string[] {
 /** The notice codes the screen words itself, in the order it lists them. */
 export const NOTICE_ORDER = [
 	'revoked_key',
+	'revoked_key_windows',
 	'trust_damaged',
 	'clock_behind',
 	'clock_ahead',
