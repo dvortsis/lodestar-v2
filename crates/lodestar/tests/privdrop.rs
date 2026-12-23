@@ -567,12 +567,17 @@ fn root_without_its_rights_is_never_told_to_take_the_files() {
     drop(lodestar_store::Store::open(&db, lodestar_store::StoreConfig::default()).unwrap());
     std::os::unix::fs::chown(&db, Some(1500), Some(100)).unwrap();
     std::fs::set_permissions(&db, PermissionsExt::from_mode(0o600)).unwrap();
-    let plain = lodestar(&data);
+    let mut plain = lodestar(&data);
+    plain
+        .env("PUID", "0")
+        .env("PGID", "0")
+        .env("LODESTAR_ALLOW_ROOT", "1");
     let mut c = Command::new("setpriv");
     c.args(["--bounding-set=-all", "--inh-caps=-all"])
         .arg(plain.get_program());
     envs(&mut c, &plain);
     let e = refused(c);
+    assert!(e.contains("lodestar.db") || e.contains("database"), "{e}");
     assert!(!e.contains("chown"), "{e}");
     assert_eq!(owner(&db), (1500, 100));
 }
