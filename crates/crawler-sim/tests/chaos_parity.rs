@@ -1007,9 +1007,10 @@ fn refusing_before_the_fetch(direct: &mut Outcome, keys: &[Key]) {
     }
 }
 
-/// The second: a lost key found again isn't fetched again, before or after,
-/// but since the leases (#23) each such find is its own harvest and loss.
-/// `direct` with those counted.
+/// The second: a key that was fetched and then lost, or refused, isn't
+/// fetched again when it's found again, before or after, but since the
+/// leases (#23) each such find is its own harvest and loss. `direct` with
+/// those counted.
 fn counting_every_find(direct: &mut Outcome) {
     let beta = SourceId::new(BETA as u8).unwrap();
     let lost = |loss| (beta, Stage::Lost as u8, loss as u8);
