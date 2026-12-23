@@ -1072,9 +1072,9 @@ jobs:
   # The selected fuzz targets, packed into at most six shards (X-ci-fuzz-pack):
   # one job per target spent about 3 minutes of setup per minute of fuzzing and
   # filled the account's runners. Each target still runs for exactly 60 s with
-  # its own seeds and corpus. A failing target doesn't stop the others; the
-  # failed targets' crash folders upload together as fuzz-artifacts-shard-<n>,
-  # and the job summary names them.
+  # its own seeds and corpus. A failing target doesn't stop the others. The
+  # log and the job summary name the failed ones, and what each kept is handed
+  # over encrypted (fuzz/run-shard.sh).
   fuzz:
     name: fuzz (shard ${{ matrix.shard }})
     needs: changes
@@ -1123,11 +1123,12 @@ jobs:
           FUZZ_SECONDS: "60"
         shell: bash
         run: fuzz/run-shard.sh
-      - if: always() && steps.run.outputs.any_failed == 'true'
+      # Encrypted by the script, and only what is too long for the log.
+      - if: always() && steps.run.outputs.has_upload == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/fuzz-artifacts
+          name: fuzz-findings-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/fuzz-findings
       - if: always() && steps.run.outputs.any_failed == 'true'
         env:
           FAILED: ${{ steps.run.outputs.failed }}
