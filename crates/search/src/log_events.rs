@@ -296,6 +296,7 @@ pub fn error(e: &crate::Error) -> LogError<'static> {
         E::LeaseExpired => LogError::kind("lease_expired"),
         E::NoSpace { .. } => LogError::kind("no_space"),
         E::RegexOff => LogError::kind("regex_off"),
+        E::NoHashes => LogError::kind("no_hashes"),
     }
 }
 

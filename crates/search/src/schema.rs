@@ -41,13 +41,17 @@
 //! (`payload_sig`, or `group_key` for `title_identity`; [`crate::key`]),
 //! so a collision of the narrow terms can't make a false match; MinHash
 //! band terms are candidates the caller confirms on the stored sizes.
+//! `hash` is gone: the store resolves info hashes ([`crate::hashes`]).
+//! `filter_size` is the filter's size where it differs from `size`, and
+//! the file index holds every file that doesn't count as padding
+//! ([`crate::files`]).
 //!
 //! Only `name` is stored; everything shown comes from SQLite.
 
 use lodestar_classify::Category;
 use tantivy::IndexSettings;
 use tantivy::schema::{
-    BytesOptions, Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
+    Field, IndexRecordOption, NumericOptions, Schema, TextFieldIndexing, TextOptions,
 };
 use tantivy::store::{Compressor, ZstdCompressor};
 
@@ -111,7 +115,10 @@ pub const fn narrow(key: u64) -> u64 {
 #[derive(Debug, Clone, Copy)]
 pub struct Fields {
     pub id: Field,
-    /// Every 20-byte swarm hash (v1, truncated v2).
+    /// Every 20-byte swarm hash (v1, truncated v2), before v10 only: this
+    /// build's schema has no such field ([`ABSENT`](crate::compile::ABSENT)),
+    /// and `hash:` is resolved by the store ([`crate::hashes`]). An older
+    /// index serving during the rebuild answers from it.
     pub hash: Field,
     pub name: Field,
     /// Each distinct directory name once, then every file name. Words
@@ -129,6 +136,14 @@ pub struct Fields {
     /// Flag names (keyword): private, v2, hybrid, …
     pub flag: Field,
     pub size: Field,
+    /// v10. The filter's size, where it isn't `size`: the sizes of the
+    /// files that don't count as padding
+    /// ([`lodestar_classify::payload::honoured_padding`]), added up. A fast
+    /// column only, absent on most documents, which then read `size`. Only
+    /// a filter rule's own search reads it ([`SearchIndex::query_rule`]).
+    ///
+    /// [`SearchIndex::query_rule`]: crate::SearchIndex::query_rule
+    pub filter_size: Field,
     pub files: Field,
     pub largest: Field,
     pub piece_len: Field,
@@ -249,9 +264,11 @@ pub const V7_FIELDS: [&str; 3] = ["file_bucket", "file_ext_bucket", "title_ident
 /// The field v9 added to the torrent index, tracked as [`V6_FIELDS`] are.
 pub const V9_FIELDS: [&str; 1] = ["payload_sig_flags"];
 
-/// The field v10 added to the torrent index. Not tracked on its own: it
-/// is written with `payload_sig`, whose population stands for both.
-pub const V10_FIELDS: [&str; 1] = ["payload_sig_key"];
+/// The fields v10 added to the torrent index. Not tracked on their own,
+/// nor reported missing on an older index: `payload_sig_key` is written
+/// with `payload_sig`, whose population stands for both, and a document
+/// without `filter_size` reads `size`.
+pub const V10_FIELDS: [&str; 2] = ["payload_sig_key", "filter_size"];
 
 /// The fast-field name of a category share.
 pub fn share_field(bytes: bool, cat: Category) -> String {
@@ -296,13 +313,15 @@ pub fn build() -> (Schema, Fields) {
         // v10: not stored (ids come from the column) and no fieldnorms
         // (`INDEXED` adds them; a numeric field is never BM25-scored).
         id: b.add_u64_field("id", NumericOptions::default().set_indexed().set_fast()),
-        hash: b.add_bytes_field("hash", BytesOptions::default().set_indexed()),
+        // v10: not in the index.
+        hash: crate::compile::ABSENT,
         name: b.add_text_field("name", text(true, true)),
         path: b.add_text_field("path", text(false, false)),
         text: b.add_text_field("text", text(false, false)),
         ext: b.add_text_field("ext", keyword.clone()),
         flag: b.add_text_field("flag", keyword.clone()),
         size: b.add_u64_field("size", num()),
+        filter_size: b.add_u64_field("filter_size", num()),
         files: b.add_u64_field("files", num()),
         largest: b.add_u64_field("largest", num()),
         piece_len: b.add_u64_field("piece_len", num()),

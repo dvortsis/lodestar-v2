@@ -361,7 +361,11 @@ mod tests {
     /// band's torrents.
     #[test]
     fn every_key_path_holds_under_a_forced_collision() {
-        let index = crate::SearchIndex::in_memory().unwrap();
+        let hash = |id: u64| [id as u8; 20];
+        let stored: crate::hashes::Resolved = (1..=5).map(|id| (hash(id), vec![id])).collect();
+        let index = crate::SearchIndex::in_memory()
+            .unwrap()
+            .with_hash_ids(std::sync::Arc::new(stored));
         let f = *index.fields();
         assert!(f.narrow_keys);
         // (id, signature, identity, band)
@@ -373,14 +377,12 @@ mod tests {
             (4, (None, Some(B), None)),
             (5, (Some(A ^ 1), Some(A ^ 1), Some(A ^ 1))),
         ];
-        let hash = |id: u64| [id as u8; 20];
         {
             let (raw, reader) = index.raw();
             let mut w: tantivy::IndexWriter = raw.writer_with_num_threads(1, 15 << 20).unwrap();
             for (id, (sig, identity, band)) in docs {
                 let mut d = TantivyDocument::new();
                 d.add_u64(f.id, id);
-                d.add_bytes(f.hash, &hash(id));
                 d.add_text(f.name, format!("doc{id}"));
                 d.add_i64(f.discovered, 1_700_000_000);
                 if let Some(s) = sig {

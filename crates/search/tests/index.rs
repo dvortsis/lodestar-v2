@@ -153,6 +153,12 @@ fn finds_torrents_by_any_swarm_hash() {
     let mut w = index.writer(15 << 20).unwrap();
     w.catch_up(&mut store, 10).unwrap();
     w.commit().unwrap();
+    // Nowhere to look it up is an error, never "not found".
+    assert!(matches!(
+        index.find_hash(&hash),
+        Err(lodestar_search::Error::NoHashes)
+    ));
+    let index = index.with_hash_ids(std::sync::Arc::new(std::sync::Mutex::new(store)));
     assert_eq!(index.find_hash(&hash).unwrap(), Some(1));
     assert_eq!(index.find_hash(&InfoHash([7; 20])).unwrap(), None);
 }
@@ -909,8 +915,10 @@ mod population {
         let mut w = index.writer::<TantivyDocument>(HEAP).unwrap();
         w.delete_all_documents().unwrap();
         for id in store.ids_after(0, 100_000).unwrap() {
+            let row = store.torrent(id).unwrap().unwrap();
             let tree = store.files(id).unwrap().unwrap();
-            for d in file_docs(id as u64, &tree) {
+            let layout = lodestar_store::hold_sig::layout(row.piece_len, row.flags);
+            for d in file_docs(id as u64, &tree, layout) {
                 let mut stripped = TantivyDocument::new();
                 for (field, v) in d.to_document(&f).field_values() {
                     if field != f.category && field != f.pieces_root {

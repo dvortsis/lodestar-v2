@@ -116,6 +116,7 @@ fn corpus() -> (SearchIndex, Vec<String>) {
     let mut w = index.writer(15 << 20).unwrap();
     w.catch_up(&mut store, 100).unwrap();
     w.commit().unwrap();
+    let index = index.with_hash_ids(std::sync::Arc::new(std::sync::Mutex::new(store)));
     let hashes = infos.iter().map(|i| hex(&i.primary_hash().0)).collect();
     (index, hashes)
 }

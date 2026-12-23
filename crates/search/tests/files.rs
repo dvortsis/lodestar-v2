@@ -292,11 +292,11 @@ fn word(field: TextField, w: &str) -> Node {
 /// One-atom `file:(ext:…)` clauses are answered from the torrent index
 /// (X-search-files-4, option (a), runner 2026-11-05): its extensions
 /// cover every file, while smart coverage leaves small images, documents
-/// and other files out of a large pack's file documents and hidden files
-/// out of every torrent's. So they gain those torrents (and a negation
-/// loses them). Clauses of two or more atoms, and words, still ask the
-/// file index; words differ from `path:` both ways, since the paths stop
-/// at `MAX_PATH_TOKENS` and the file index doesn't.
+/// and other files out of a large pack's file documents. So they gain
+/// those torrents (and a negation loses them). Clauses of two or more
+/// atoms, and words, still ask the file index; words differ from `path:`
+/// both ways, since the paths stop at `MAX_PATH_TOKENS` and the file
+/// index doesn't.
 #[test]
 fn one_atom_extension_clauses_cover_every_file_and_words_stay_on_the_file_index() {
     const MIB: i64 = 1 << 20;
@@ -397,8 +397,10 @@ fn one_atom_extension_clauses_cover_every_file_and_words_stay_on_the_file_index(
     assert_eq!(ids(&index, &word(TextField::Path, "readme")), vec![1]);
     assert_eq!(ids(&index, &file(word(TextField::Any, "zebra"))), vec![4]);
     assert_eq!(ids(&index, &word(TextField::Path, "zebra")), none);
-    // Where coverage is whole (under `SMART_ALL_FILES` files, nothing
-    // hidden) they agree.
+    // Where coverage is whole (under `SMART_ALL_FILES` files) they
+    // agree, on a hidden file too (v10).
+    assert_eq!(ids(&index, &file(word(TextField::Any, "c"))), vec![3, 4]);
+    assert_eq!(ids(&index, &word(TextField::Path, "c")), vec![3, 4]);
     assert_eq!(ids(&index, &file(word(TextField::Any, "cover"))), vec![2]);
     assert_eq!(ids(&index, &word(TextField::Path, "cover")), vec![2]);
 }
@@ -757,8 +759,9 @@ fn negated_words_answer_as_the_file_index_does() {
         .into_iter()
         .map(|h| h.0)
         .collect();
-    assert_eq!(&got[..6], [2, 3, 4, 7, 8, 9], "{got:?}");
-    assert!(!got.contains(&1) && !got.contains(&6));
+    // 6's hidden video is a content file, so it's found by it.
+    assert_eq!(&got[..6], [2, 3, 4, 6, 7, 8], "{got:?}");
+    assert!(!got.contains(&1));
     // The rare word goes through its postings (the candidates are the
     // torrent's `file_ext_bucket` terms); the common one doesn't.
     let plan = |q: &Node| format!("{:?}", index.query(q, NOW));

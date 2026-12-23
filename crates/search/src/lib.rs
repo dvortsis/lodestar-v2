@@ -17,6 +17,7 @@ pub mod facets;
 pub mod files;
 mod filter;
 mod handle;
+pub mod hashes;
 mod index;
 mod keep_score;
 mod key;

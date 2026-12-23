@@ -160,8 +160,12 @@ impl Lease {
             // complete answer with a partial one that happens to count
             // more, and nothing verifies twice.
             let shared = crate::regex_verify::Shared::of(compiled.query.as_ref());
-            let wide =
-                index.compile_shared(node, now, utc_offset, true, cancel, at, Some(&shared))?;
+            let how = index::How {
+                regex: Some(&shared),
+                hashes: Some(&compiled.hashes),
+                ..index::How::default()
+            };
+            let wide = index.compile_shared(node, now, utc_offset, true, cancel, at, how)?;
             crate::regex_verify::seal(wide.query.as_ref(), &searcher, cancel)?;
             let wider = count::total(&searcher, &wide, cancel)?;
             if wider.value > total.value {

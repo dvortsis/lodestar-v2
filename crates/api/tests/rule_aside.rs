@@ -61,7 +61,13 @@ fn setup(names: &[&str], indexed: bool) -> (FiltersApi, Vec<i64>, tempfile::Temp
         .map(|w| w.id())
         .collect();
     let index = indexed.then(|| {
-        let index = SearchIndex::in_memory().unwrap();
+        let ids = lodestar_search::hashes::StoreHashes::open(
+            &dir.path().join("t.db"),
+            StoreConfig::default(),
+        );
+        let index = SearchIndex::in_memory()
+            .unwrap()
+            .with_hash_ids(Arc::new(ids.unwrap()));
         let mut w = index.writer(15 << 20).unwrap();
         w.catch_up(&mut store, 10_000).unwrap();
         w.commit().unwrap();
@@ -422,6 +428,52 @@ fn the_pre_scan_matches_by_hash_and_puts_aside_what_wont_read() {
     assert!(!served(&api, by_hash), "matched by hash");
     assert!(!served(&api, unread), "won't read");
     assert!(served(&api, other));
+}
+
+/// A rule's `size:` puts aside what the filter reads that size for: the
+/// content files' sizes, not the size shown, where the two differ.
+#[test]
+fn a_size_rule_puts_aside_by_the_content_files_sizes() {
+    let (mut api, ids, _dir) = setup(&["Garden Tour 2022"], true);
+    let bytes = |s: &str| OwnedValue::Bytes(s.as_bytes().to_vec());
+    let file = |name: &str, length: i64, attr: &str| {
+        OwnedValue::Dict(
+            [
+                (b"attr".to_vec(), bytes(attr)),
+                (b"length".to_vec(), OwnedValue::Int(length)),
+                (b"path".to_vec(), OwnedValue::List(vec![bytes(name)])),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    // Both are content files by the rule.
+    let files = vec![file("walk.mkv", 1_000, ""), file("more.mkv", 500, "p")];
+    let raw = to_vec(&OwnedValue::Dict(
+        [
+            (b"files".to_vec(), OwnedValue::List(files)),
+            (b"name".to_vec(), bytes("Lake Walk 2021")),
+            (b"piece length".to_vec(), OwnedValue::Int(1 << 16)),
+            (b"pieces".to_vec(), OwnedValue::Bytes(vec![0; 20])),
+        ]
+        .into_iter()
+        .collect(),
+    ));
+    let info = Info::parse(&raw).unwrap();
+    assert_eq!(info.total_size, 1_000, "the size shown");
+    let new = NewTorrent {
+        info: &info,
+        raw_info: Some(&raw),
+        discovered_at: NOW - 100,
+        metadata_at: NOW - 100,
+        extra_flags: 0,
+        source: SourceId::new(0).unwrap(),
+    };
+    let walk = api.store.lock().unwrap().insert(&[new]).unwrap()[0].id();
+    index(&mut api, None);
+    add_rule(&api, "size:1500", "hide", None);
+    assert!(!served(&api, walk), "found by the index");
+    assert!(served(&api, ids[0]));
 }
 
 /// More than `MAX_ASIDE` torrents to put aside: none are, and the re-judge

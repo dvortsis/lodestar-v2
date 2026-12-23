@@ -26,13 +26,14 @@
 use std::path::{Path, PathBuf};
 
 use lodestar_bencode::{OwnedValue, to_vec};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use lodestar_filter::{Core, CsList, Engine, Handle, Lists, Sealer, Switches};
 use lodestar_metainfo::Info;
 use lodestar_pipeline::enrich::Backfill;
 use lodestar_pipeline::{StoreFilter, core_rejudge, load_filter};
-use lodestar_search::SearchIndex;
+use lodestar_search::hashes::{Hash, HashIds, Resolved};
+use lodestar_search::{CancelToken, SearchIndex};
 use lodestar_store::{
     NewSubscription, Prepared, PreparedTorrent, Refresh, SourceId, Store, StoreConfig, WriteBatch,
 };
@@ -179,6 +180,7 @@ struct World {
     dir: tempfile::TempDir,
     store: Option<Store>,
     index: SearchIndex,
+    taken: Taken,
     writer: lodestar_search::Indexer,
     filter: Arc<Handle>,
     /// What the config file lists: outside the store, as a file is.
@@ -198,6 +200,27 @@ struct World {
 
 fn db(dir: &Path) -> PathBuf {
     dir.join("t.db")
+}
+
+/// Which torrents the index took under which hashes, kept beside it: the
+/// store can't say what a document of a deleted torrent was under, and a
+/// check that the index lets it go must not ask the store.
+type Taken = Arc<Mutex<Resolved>>;
+
+/// An empty index whose look-ups read `taken`, emptied.
+fn index_of(taken: &Taken) -> SearchIndex {
+    taken.lock().unwrap().clear();
+    SearchIndex::in_memory()
+        .unwrap()
+        .with_hash_ids(Arc::new(FromTaken(taken.clone())))
+}
+
+struct FromTaken(Taken);
+
+impl HashIds for FromTaken {
+    fn ids(&self, hashes: &[Hash], cancel: &CancelToken) -> lodestar_search::Result<Resolved> {
+        self.0.lock().unwrap().ids(hashes, cancel)
+    }
 }
 
 impl World {
@@ -229,12 +252,14 @@ impl World {
                 interval_secs: 86_400,
             })
             .unwrap();
-        let index = SearchIndex::in_memory().unwrap();
+        let taken = Taken::default();
+        let index = index_of(&taken);
         let writer = index.writer(15 << 20).unwrap();
         let mut w = World {
             dir,
             store: Some(store),
             index,
+            taken,
             writer,
             filter: engine(),
             file: Vec::new(),
@@ -300,11 +325,37 @@ impl World {
         panic!("the re-judge ends");
     }
 
+    /// Before the index follows the store: records the hashes each stored
+    /// torrent is under now. One no longer stored keeps its last.
+    fn take_hashes(&mut self) {
+        let mut rows: Vec<(i64, Vec<Hash>)> = Vec::new();
+        {
+            let store = self.store();
+            for id in store.ids_after(0, 10_000).unwrap() {
+                let row = store.torrent_any(id).unwrap().unwrap();
+                let mut own = vec![row.info_hash.0];
+                own.extend(row.info_hash_v2.map(|h| h.truncated().0));
+                rows.push((id, own));
+            }
+        }
+        let mut taken = self.taken.lock().unwrap();
+        for (id, own) in rows {
+            let id = id as u64;
+            taken.values_mut().for_each(|ids| ids.retain(|i| *i != id));
+            for h in own {
+                let ids = taken.entry(h).or_default();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+
     /// The store and the index after a restore: the index is built again
     /// from the restored store, as a rollback does.
     fn reopen(&mut self) {
         self.store = Some(Store::open(db(self.dir.path()), StoreConfig::default()).unwrap());
-        self.index = SearchIndex::in_memory().unwrap();
+        self.index = index_of(&self.taken);
         self.writer = self.index.writer(15 << 20).unwrap();
     }
 
@@ -483,6 +534,7 @@ impl World {
                 self.start();
             }
         }
+        self.take_hashes();
         self.writer
             .catch_up(self.store.as_mut().unwrap(), 10_000)
             .unwrap();
@@ -657,6 +709,7 @@ proptest! {
             // re-judge (the writer's background pass) reaches it.
             w.check(false)?;
             w.settle();
+            w.take_hashes();
             w.writer.catch_up(w.store.as_mut().unwrap(), 10_000).unwrap();
             w.writer.commit().unwrap();
             w.index.refresh().unwrap();

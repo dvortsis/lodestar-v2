@@ -60,6 +60,7 @@ use lodestar_bench::dataset::{self, Row, Status, rss, rss_anon, slug};
 use lodestar_bench::latency_baseline::{self, Baseline};
 use lodestar_bench::synth::{self, Generator};
 use lodestar_metainfo::Info;
+use lodestar_search::hashes::StoreHashes;
 use lodestar_search::query::TagKey;
 use lodestar_search::recovery;
 use lodestar_search::suggest::{self, Shown};
@@ -709,6 +710,7 @@ fn run(
         build(&mut store, &index, a.seed, a.torrents, a.commit_every)?;
         store.checkpoint()?;
     }
+    index = index.with_hash_ids(Arc::new(StoreHashes::open(&db, StoreConfig::default())?));
     let reader = Store::open_reader(&db, StoreConfig::default())?;
     if a.hot {
         let hot = match ds {
@@ -901,6 +903,7 @@ fn run(
         let mut index = SearchIndex::open(&index_dir(&scratch.join("index")))?;
         titles = Some(Arc::clone(index.titles()));
         let db = scratch.join(dataset::DB);
+        index = index.with_hash_ids(Arc::new(StoreHashes::open(&db, StoreConfig::default())?));
         let reader = Store::open_reader(&db, StoreConfig::default())?;
         if a.hot {
             let hot = HotColumns::new();

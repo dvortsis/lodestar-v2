@@ -373,7 +373,11 @@ fn rewrite_older(
         let tree = store.files(id).unwrap().unwrap();
         let doc = lodestar_search::TorrentDoc::new(&row, &tree).to_document(&fields);
         w.add_document(map(&schema, &old, doc)).unwrap();
-        for d in lodestar_search::files::file_docs(id as u64, &tree) {
+        for d in lodestar_search::files::file_docs(
+            id as u64,
+            &tree,
+            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+        ) {
             fw.add_document(map(&file_schema, &old_files, d.to_document(&file_fields)))
                 .unwrap();
         }

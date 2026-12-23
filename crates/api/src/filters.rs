@@ -4601,7 +4601,7 @@ impl FiltersApi {
             let adult = engine.reads_adult() || self.adult_sources != 0;
             for node in nodes {
                 let node = for_index(node, widen, adult);
-                let compiled = index.query_cancelled(&node, now, 0, &self.shutdown).ok()?;
+                let compiled = index.query_rule(&node, now, &self.shutdown).ok()?;
                 let (hits, truncated) = index.matching_ids(&compiled, cap).ok()?;
                 if truncated {
                     return None;
@@ -4830,12 +4830,10 @@ impl FiltersApi {
         // yet, so it's all marked.
         let watermark = index.watermark().map_err(internal)?;
         index.refresh().map_err(internal)?;
-        let compiled = index
-            .query_cancelled(node, now, 0, stop)
-            .map_err(|e| match e {
-                lodestar_search::Error::Cancelled | lodestar_search::Error::OutOfTime => stopping(),
-                e => internal(e),
-            })?;
+        let compiled = index.query_rule(node, now, stop).map_err(|e| match e {
+            lodestar_search::Error::Cancelled | lodestar_search::Error::OutOfTime => stopping(),
+            e => internal(e),
+        })?;
         check()?;
         let (ids, truncated) = index
             .matching_ids(&compiled, MAX_REQUEUE)

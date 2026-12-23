@@ -311,6 +311,7 @@ pub(crate) mod tests {
             hot: None,
             regex: false,
             refs: Vec::new(),
+            hashes: Arc::default(),
             joins: crate::files::Joins::default(),
         }
     }

@@ -57,7 +57,7 @@ use tantivy::{DocId, Score, Searcher, SegmentOrdinal, SegmentReader, Term};
 
 use crate::cancel::{CHECK_EVERY, CancelToken};
 use crate::filter::PostFilter;
-use crate::index::{Error, Result, SearchIndex};
+use crate::index::{Error, How, Result, SearchIndex};
 use crate::query::Node;
 
 /// How far one run goes.
@@ -181,6 +181,10 @@ pub fn percolate(
 /// records no watermark has no later range to catch up in. Held, it
 /// would keep the torrent's promotion queued for as long as the setting
 /// stays off.
+///
+/// Info hashes that can't be looked up are an error of the whole pass,
+/// not a failed search: the store is at fault, not the query, and only a
+/// pass run again finds what this torrent matches.
 pub fn percolate_one(
     index: &SearchIndex,
     due: &[Due<'_>],
@@ -297,22 +301,42 @@ fn percolate_with(
         ran = true;
         let compiled = match &scan_cancel {
             Some(token) => {
-                let compiled = if one {
-                    index.compile_unrefused(query, now, d.utc_offset, d.stems, token, None, None)
+                if one {
+                    index.compile_unrefused(
+                        query,
+                        now,
+                        d.utc_offset,
+                        d.stems,
+                        token,
+                        None,
+                        How::default(),
+                    )
                 } else {
                     index.compile_cancelled(query, now, d.utc_offset, d.stems, token)
-                };
-                match compiled {
-                    Ok(compiled) => compiled,
-                    // Not run: it keeps its watermark, as a stopped scan does.
-                    Err(Error::Cancelled | Error::OutOfTime) => {
-                        out.stopped = true;
-                        break;
-                    }
-                    Err(e) => return Err(e),
                 }
             }
-            None => index.compile(query, now, d.utc_offset, d.stems),
+            None => index.try_compile(query, now, d.utc_offset, d.stems),
+        };
+        let compiled = match compiled {
+            Ok(compiled) => compiled,
+            // Not run: it keeps its watermark, as a stopped scan does.
+            Err(Error::Cancelled | Error::OutOfTime) => {
+                out.stopped = true;
+                break;
+            }
+            // Its info hashes couldn't be looked up: not "no match", so it
+            // keeps its watermark and runs again next time. A one-torrent
+            // pass has no watermark to keep: it fails whole, and the
+            // caller keeps the torrent queued.
+            Err(Error::Store(_) | Error::NoHashes) if !one => {
+                lodestar_log::log_event!(
+                    crate::log_events::PERCOLATE_SEARCH_FAILED,
+                    saved_search = lodestar_log::Count(d.id.unsigned_abs())
+                );
+                out.failed.push(d.id);
+                continue;
+            }
+            Err(e) => return Err(e),
         };
         let range: Box<dyn Query> = Box::new(RangeQuery::new(
             Bound::Excluded(term(d.watermark)),
