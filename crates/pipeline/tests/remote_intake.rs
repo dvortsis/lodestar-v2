@@ -1704,11 +1704,11 @@ async fn a_failed_row_update_pauses_before_the_next() {
          BEGIN SELECT RAISE(ABORT, 'refused'); END;");
     let errors = || rig.pipeline.writer_stats().errors.load(Ordering::Relaxed);
     let before = errors();
+    // From before the first try, so the time between the two is no longer.
+    let started = std::time::Instant::now();
     assert_eq!(rig.authority().evict(W), 1);
-    until("the first try fails", || errors() > before).await;
-    let first = std::time::Instant::now();
-    until("the second fails", || errors() > before + 1).await;
-    assert!(first.elapsed() >= Duration::from_secs(4));
+    until("two tries fail", || errors() > before + 1).await;
+    assert!(started.elapsed() >= Duration::from_secs(5));
     sql("DROP TRIGGER no_update");
     rig.pipeline.shutdown().await.unwrap();
 }

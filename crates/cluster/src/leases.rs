@@ -5465,8 +5465,8 @@ mod tests {
         assert!(matches!(ask(), BatchAnswer::Claimed { .. }));
     }
 
-    /// While saves keep failing, what's remembered stops growing: past
-    /// [`SAVED_FULL`] no remote worker gets a new key until one succeeds.
+    /// What's remembered of ended leases stops growing at [`SAVED_FULL`]: no
+    /// remote worker gets a new key until a save or updates bring it down.
     #[test]
     fn failing_saves_stop_new_grants_before_memory_grows() {
         let a = LeaseAuthority::new(1, 600, Arc::new(NoEvents));
@@ -5514,6 +5514,7 @@ mod tests {
             Claimed::Granted(_)
         ));
         a.begin_save();
+        assert_eq!(granted(&batch(1)), 0, "nor while a save runs");
         a.end_save(true);
         assert_eq!(granted(&batch(10)), 10);
         assert_eq!(a.ended_unsaved(), 0);

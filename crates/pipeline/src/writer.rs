@@ -233,6 +233,12 @@ pub(crate) struct WriterIo {
 /// The least time between two `pipeline.queue_save_failed` events.
 const QUEUE_FAILED_EVERY: Duration = Duration::from_secs(60);
 
+/// Whether a failure at `now` is logged, the last one logged being at
+/// `last`.
+fn queue_failed_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.duration_since(at) >= QUEUE_FAILED_EVERY)
+}
+
 pub(crate) struct Writer {
     /// When `pipeline.queue_save_failed` was last logged.
     pub queue_failed: Option<Instant>,
@@ -3139,8 +3145,9 @@ impl Writer {
         self.store = Some(store);
         if let Err(e) = result {
             self.stats.errors.fetch_add(1, Ordering::Relaxed);
-            if (self.queue_failed).is_none_or(|at| at.elapsed() >= QUEUE_FAILED_EVERY) {
-                self.queue_failed = Some(Instant::now());
+            let now = Instant::now();
+            if queue_failed_due(self.queue_failed, now) {
+                self.queue_failed = Some(now);
                 lodestar_log::log_event!(
                     crate::log_events::QUEUE_SAVE_FAILED,
                     error = crate::log_events::store_error(&e)
@@ -4342,6 +4349,15 @@ mod tests {
         conn.execute_batch("DROP TRIGGER fail_write").unwrap();
         conn.pragma_update(None, "max_page_count", 1_073_741_823i64)
             .unwrap();
+    }
+
+    #[test]
+    fn a_failing_queue_is_logged_once_a_minute() {
+        let first = Instant::now();
+        assert!(queue_failed_due(None, first));
+        let after = |secs| queue_failed_due(Some(first), first + Duration::from_secs(secs));
+        assert!(!after(0) && !after(5) && !after(59));
+        assert!(after(60) && after(600));
     }
 
     fn writer(store: Store, coordinator: Arc<Coordinator>, gate: Arc<GateStats>) -> Writer {
