@@ -253,8 +253,15 @@ async fn accepted(w: &Worker) -> Result<(), String> {
 
 /// The honest workers do everything left, then: nothing is in flight, the
 /// funnel reconciles, and each of `found` was harvested once and has at
-/// most one row, as many as the store counts.
-async fn finish(b: &Base, honest: &[Worker], known: &[Key], found: usize) -> Result<(), String> {
+/// most one row, as many as the store counts. At most `may_lose` were lost:
+/// every other one is stored.
+async fn finish(
+    b: &Base,
+    honest: &[Worker],
+    known: &[Key],
+    found: usize,
+    may_lose: i64,
+) -> Result<(), String> {
     let coord = b.coord();
     let start = std::time::Instant::now();
     loop {
@@ -288,5 +295,8 @@ async fn finish(b: &Base, honest: &[Worker], known: &[Key], found: usize) -> Res
         .count();
     ensure(f.stored == rows as i64 && f.late == 0, || {
         format!("{rows} rows for {f:?}")
+    })?;
+    ensure(f.lost <= may_lose, || {
+        format!("{} keys lost, not at most {may_lose}: {f:?}", f.lost)
     })
 }

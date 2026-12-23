@@ -29,6 +29,7 @@ use lodestar_cluster::{
 };
 use lodestar_pipeline::wire::filter_snapshot::SealedRecord;
 use lodestar_pipeline::wire::{ResultRecord, ResultsBatch};
+use lodestar_sources::Loss;
 
 use super::chaos::DEADLINE;
 use super::chaos::coord::wire_key;
@@ -51,6 +52,7 @@ pub enum Act {
     /// A list claiming to hold them.
     AnothersLeases,
     /// Payloads that are no results, counters, replies or acknowledgements.
+    /// The coordinator here does nothing with the last two.
     Payloads,
     /// A second `Hello`, as the honest worker.
     SecondHello,
@@ -293,21 +295,28 @@ impl Run {
         })
     }
 
+    /// Every kind of outcome for each of the honest worker's leases, the
+    /// losses the coordinator treats apart among them.
     fn outcomes(&self) -> ToCoordinator {
-        let outcome = [
+        let lost = |l: Loss| Outcome::Lost { reason: l as u8 };
+        let kinds = [
             Outcome::Fetched,
-            Outcome::Lost { reason: 0 },
             Outcome::PeerFound { reason: 0 },
+            lost(Loss::TimedOut),
+            lost(Loss::Oversize),
+            lost(Loss::Blocked),
         ];
-        ToCoordinator::Outcome(OutcomeBatch {
-            items: (self.leases().iter().zip(outcome))
-                .map(|(&(key, token), outcome)| OutcomeItem {
+        let leases = self.leases();
+        let items = (kinds.into_iter())
+            .flat_map(|outcome| {
+                (leases.iter()).map(move |&(key, token)| OutcomeItem {
                     key,
                     token,
                     outcome,
                 })
-                .collect(),
-        })
+            })
+            .collect();
+        ToCoordinator::Outcome(OutcomeBatch { items })
     }
 
     async fn ask(&mut self, parts: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
@@ -341,7 +350,18 @@ impl Run {
             }
             Act::AnothersOutcomes => {
                 let mut l = self.session().await?;
-                self.tell(&mut l, vec![self.outcomes()]).await?;
+                let outcomes = self.outcomes();
+                let ToCoordinator::Outcome(OutcomeBatch { items }) = &outcomes else {
+                    unreachable!("outcomes")
+                };
+                let sent = items.len() as u64;
+                let before = self.base.server().snapshot().stale_reports;
+                self.tell(&mut l, vec![outcomes]).await?;
+                // Each refused: a lease's "fetched" mark shows nowhere else.
+                let refused = self.base.server().snapshot().stale_reports - before;
+                ensure(refused == sent, || {
+                    format!("{refused} of {sent} outcomes were refused")
+                })?;
             }
             Act::AnothersResults => {
                 let mut l = self.session().await?;
@@ -409,6 +429,13 @@ impl Run {
                 ensure(status(&control) == Some(101), || {
                     format!("the control got {:?}", status(&control))
                 })?;
+                // One letter past the path.
+                let near = format!("{CLUSTER_PATH}x");
+                let got = self.ask(vec![request("GET", &near, true)]).await?;
+                ensure(
+                    status(&got).is_some_and(|s| (400..500).contains(&s)),
+                    || format!("{near} got {:?}", status(&got)),
+                )?;
                 for _ in 0..DRAWS {
                     let method = ["GET", "POST", "PUT", "DELETE", "OPTIONS"][self.rng.below(5)];
                     let tail: String = (0..self.rng.below(12))
@@ -544,7 +571,7 @@ impl Run {
             .unchanged(self.base.coord(), "a revoked worker's open connection")
             .await?;
 
-        finish(&self.base, &self.honest, &self.keys[..LEASES], LEASES).await?;
+        finish(&self.base, &self.honest, &self.keys[..LEASES], LEASES, 0).await?;
 
         // A certificate past its life, with a fresh one as the control.
         let old = self.join("expiring").await?;

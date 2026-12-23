@@ -33,7 +33,7 @@ const REVOKE_SEEDS: [u64; 1] = [0x1];
 /// Each has the worker do every act.
 const HOSTILE_SEEDS: [u64; 1] = [0x1];
 /// Together these check a lie of every kind, and draw every fault.
-const REVERIFY_SEEDS: [u64; 2] = [0x1, 0x2];
+const REVERIFY_SEEDS: [u64; 2] = [0x0, 0x8];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fleet_stays_polite_and_covers_a_lost_workers_share() {

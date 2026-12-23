@@ -8,7 +8,8 @@
 //!   and no honest worker is ever named, nor for a torrent a liar
 //!   reported differently;
 //! - only a checked, true row loses the unverified mark;
-//! - a named worker, paused as `serve` pauses one, is granted nothing more.
+//! - a named worker, paused as `serve` pauses one, has its claims refused;
+//! - a pick whose dict nobody has changes nothing and names nobody.
 //!
 //! WK-G's gate has one liar at the real rate of 1 in 200. The quarantine
 //! itself is `serve`'s, tested beside it (`lodestar`'s `cluster/ops.rs`).
@@ -60,8 +61,8 @@ const LIARS: usize = 2;
 /// Each worker's own keys, and those two workers report differently.
 const EACH: usize = 8;
 
-/// At most this many of a worker's results are checked, few enough that
-/// all of them always are.
+/// At most this many of a worker's results are picked, so every pick is
+/// checked.
 const CHECKS_EACH: usize = 4;
 
 /// What a lie is about.
@@ -354,6 +355,8 @@ pub struct Report {
     pub caught: BTreeMap<&'static str, usize>,
     /// True rows checked.
     pub cleared: usize,
+    /// Picks nobody has the dict of.
+    pub dark: usize,
 }
 
 struct Run {
@@ -365,6 +368,8 @@ struct Run {
     by: Vec<usize>,
     /// Two torrents each reported again, and differently, by another.
     contested: [(usize, usize); 2],
+    /// A pick whose dict nobody has.
+    dark: usize,
     sampler: [u8; 16],
     rng: Rng,
     report: Report,
@@ -552,7 +557,8 @@ impl Run {
         // A check of a row verified already ends as `gone`.
         let want = picked.iter().filter(|p| **p).count() as u64;
         let done = wait_until("every check to be done", SETTLE + DEADLINE, || {
-            let ended = n(&stats.passed) + n(&stats.failed) + n(&stats.gone);
+            let ended =
+                n(&stats.passed) + n(&stats.failed) + n(&stats.gone) + n(&stats.unverifiable);
             let seen = (ended, n(&stats.sampled));
             (seen.1 >= want && seen.0 >= seen.1, seen)
         })
@@ -560,6 +566,9 @@ impl Run {
         ensure(done.is_ok(), || format!("{done:?}: {stats:?}"))?;
         ensure(n(&stats.dropped) == 0, || format!("dropped: {stats:?}"))?;
 
+        ensure(n(&stats.unverifiable) > 0, || {
+            format!("the dict nobody has: {stats:?}")
+        })?;
         let mut expected: Vec<(WorkerId, &str)> = Vec::new();
         for (t, torrent) in self.torrents.iter().enumerate() {
             self.report.lies += usize::from(torrent.lie.is_some());
@@ -569,7 +578,9 @@ impl Run {
             ensure(name == torrent.said.name, || {
                 format!("torrent {t} is stored as {name:?}")
             })?;
-            let cleared = picked[t] && torrent.lie.is_none();
+            let checked = picked[t] && t != self.dark;
+            self.report.dark += usize::from(t == self.dark);
+            let cleared = checked && torrent.lie.is_none();
             ensure(unverified != cleared, || {
                 format!(
                     "torrent {t} (checked: {}) is unverified: {unverified}",
@@ -577,7 +588,7 @@ impl Run {
                 )
             })?;
             self.report.cleared += usize::from(cleared);
-            if let (true, Some(m)) = (picked[t], torrent.lie) {
+            if let (true, Some(m)) = (checked, torrent.lie) {
                 expected.push((self.workers[self.by[t]].id, m.as_str()));
                 *self.report.caught.entry(m.as_str()).or_default() += 1;
             }
@@ -628,8 +639,8 @@ pub async fn run(seed: u64) -> Result<Report, String> {
     }
     // An honest worker's torrent a liar disputes, and the other way round.
     let contested = [(0, HONEST), (HONEST * EACH, 0)];
-    // A sampler key under which both are checked, every worker has a check,
-    // and none has more than its queue takes.
+    // A sampler key under which both are picked, and each worker has a pick
+    // and few enough that every one is checked.
     let sampler = loop {
         let mut key = [0; 16];
         key[..8].copy_from_slice(&rng.next_u64().to_le_bytes());
@@ -645,13 +656,23 @@ pub async fn run(seed: u64) -> Result<Report, String> {
             break key;
         }
     };
-    let swarm = Swarm(torrents.iter().map(|t| (t.hash, t.raw.clone())).collect());
+    let picks: Vec<usize> = (0..torrents.len())
+        .filter(|&t| Sampler::new(sampler, ONE_IN).picks(&torrents[t].hash))
+        .filter(|&t| contested.iter().all(|c| c.0 != t))
+        .collect();
+    let dark = picks[rng.below(picks.len())];
+    let dicts = (torrents.iter().enumerate())
+        .filter(|(t, _)| *t != dark)
+        .map(|(_, t)| (t.hash, t.raw.clone()))
+        .collect();
+    let swarm = Swarm(dicts);
     let mut r = Run {
         c: Checked::start(&format!("reverify-{seed:x}"), swarm).await,
         workers: Vec::new(),
         torrents,
         by,
         contested,
+        dark,
         sampler,
         rng,
         report: Report::default(),

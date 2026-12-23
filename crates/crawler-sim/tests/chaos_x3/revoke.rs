@@ -139,6 +139,8 @@ impl Run {
     /// It's refused, and an honest worker isn't.
     async fn refused(&mut self, w: &mut Worker) -> Result<(), String> {
         w.forget_session();
+        // Where the coordinator is now: refused, not unreachable.
+        w.relay.retarget(self.base.coord().addr);
         ensure(w.connect().await.is_err(), || {
             "a revoked worker got a session".to_owned()
         })?;
@@ -283,7 +285,8 @@ impl Run {
         for mut w in std::mem::take(&mut self.revoked) {
             self.refused(&mut w).await?;
         }
-        finish(&self.base, &self.honest, &self.keys, self.found).await
+        // The loss in `Unanswered`'s batch may be in before the revoke.
+        finish(&self.base, &self.honest, &self.keys, self.found, 1).await
     }
 }
 

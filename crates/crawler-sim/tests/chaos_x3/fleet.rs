@@ -18,15 +18,14 @@
 //! `Placement`, which joins them in `serve`, is in the binary, where a
 //! test here can't link it: [`Fleet::sync`] does what its `update` does.
 //!
-//! **Not seen here:** what a worker cut off, and not yet aware of it, still
-//! dials under its old share (X-worker-cutoff-pause).
+//! **Not seen here:** X-worker-cutoff-pause.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lodestar_cluster::assign::{ASSIGN_V1_LEN, Assignment, INSTALL_PER_PEER_IP};
+use lodestar_cluster::assign::Assignment;
 use lodestar_cluster::placement::{Planner, Share};
 use lodestar_cluster::proto::{Capabilities, Hello, ToWorker};
 use lodestar_cluster::{
@@ -43,6 +42,11 @@ use super::{Base, ensure, lock};
 /// §19.2: a heartbeat every 5 s, and a session silent for three is closed.
 const BEAT: Duration = Duration::from_secs(5);
 const TIMEOUT_MS: i64 = 15_000;
+
+/// One install's connections to a peer IP, and an assignment's bytes: what
+/// they must be, not what the code says.
+const PER_PEER_IP: u32 = 2;
+const ASSIGNMENT_LEN: usize = 56;
 
 /// Steps after the first two joins.
 const STEPS: usize = 14;
@@ -125,7 +129,7 @@ async fn listen(mut s: WorkerSession, given: Arc<Mutex<Given>>, mut beats: mpsc:
                         // The server's empty greeting.
                         Ok(None) => {}
                         Ok(Some(new)) => {
-                            if a.payload.len() != ASSIGN_V1_LEN || new.encode() != Some(a.payload) {
+                            if a.payload.len() != ASSIGNMENT_LEN || new.encode() != Some(a.payload) {
                                 g.wrong.push(format!("an assignment with more in it: {new:?}"));
                             }
                             let old = g.assignment.map_or(0, |o| o.revision);
@@ -309,7 +313,9 @@ impl Fleet {
 
     /// The plan holds: one install per address, one keyspace, no gaps.
     fn check(&mut self) -> Result<(), String> {
-        let mut members: Vec<(u8, u32, Share)> = vec![(0, 0, self.planner.coordinator())];
+        // Each with every address it may be seen from.
+        let mut members: Vec<(Vec<u8>, u32, Share)> =
+            vec![(vec![0], 0, self.planner.coordinator())];
         for n in &self.nodes {
             let Some(a) = self.planner.assignment(n.id) else {
                 continue;
@@ -329,7 +335,11 @@ impl Fleet {
                 dht: a.dht,
                 politeness: a.politeness,
             };
-            members.push((n.at, n.id.0, share));
+            let places = match n.says {
+                Says::Two(other) => vec![n.at, other],
+                Says::Its | Says::Nothing => vec![n.at],
+            };
+            members.push((places, n.id.0, share));
         }
         let mut walked = [0u8; 256];
         for (_, _, s) in &members {
@@ -351,7 +361,7 @@ impl Fleet {
         }
         for at in 0..PLACES {
             let here: Vec<&Share> = (members.iter())
-                .filter(|m| m.0 == at)
+                .filter(|m| m.0.contains(&at))
                 .map(|m| &m.2)
                 .collect();
             self.report.most_shared = self.report.most_shared.max(here.len());
@@ -359,7 +369,7 @@ impl Fleet {
                 let open: u32 = (here.iter())
                     .map(|s| u32::from(s.politeness.connections_to(ip)))
                     .sum();
-                ensure(open <= u32::from(INSTALL_PER_PEER_IP), || {
+                ensure(open <= PER_PEER_IP, || {
                     format!("{open} connections to {ip} from {}: {here:?}", place(at))
                 })?;
             }
