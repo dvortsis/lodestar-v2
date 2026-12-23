@@ -152,7 +152,11 @@ fn commit_at(e: &Engine, t: &Torrent, flood: Option<Level>, adult: bool) -> Verd
     let clone_of = sig
         .filter(|_| e.packs.is_on(PackRule::Sp4))
         .and_then(|s| e.spam_sigs.get(s));
-    let at = AtCommit { flood, clone_of };
+    let at = AtCommit {
+        flood,
+        clone_of,
+        also_clone_of: None,
+    };
     let v = if at.any() {
         let v = e.judge_at_commit(&item, &facts, 1_000, at, adult);
         // Never weaker than prepare's verdict.

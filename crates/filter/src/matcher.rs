@@ -9,8 +9,8 @@
 //! - tags, years, seasons, episodes, shares and flags come from the same
 //!   enrichment the index stores ([`DocEnrichment`]).
 //!
-//! The one difference: fuzzy matching here is plain edit distance on the
-//! folded tokens.
+//! Two differences: fuzzy matching here is plain edit distance on the
+//! folded tokens, and `size:` is the judged files' own ([`Doc`]).
 //!
 //! Speed (§20.8): a query is [`compile`]d once, with its words already
 //! tokenized and hashed. Before the full match, [`Doc`] checks it
@@ -131,6 +131,97 @@ pub(crate) enum Compiled {
     File(Box<Compiled>),
     /// Dates, flags, hashes and shares, read as they are.
     Leaf(Box<Node>),
+}
+
+/// Whether a query that lets a torrent through waits for its whole file
+/// list: it reads what only the whole list tells (the size, how many
+/// files, the largest, a share of the content), what's worked out from
+/// the main files (the type, titles, year, season, quality), or that
+/// something isn't in it. What the name, or a listed file, does match
+/// doesn't wait: more files never undo it.
+pub fn waits_for_files(node: &Node) -> bool {
+    waits(node, false)
+}
+
+/// Whether a torrent's files could change what `node` answers, either way.
+pub fn turns_on_files(node: &Node) -> bool {
+    waits(node, false) || waits(node, true)
+}
+
+/// Every kind of clause and field is named, so a new one is decided here
+/// before it compiles.
+fn waits(node: &Node, negated: bool) -> bool {
+    use lodestar_search::query::TagKey;
+    match node {
+        Node::And { of } | Node::Or { of } => of.iter().any(|n| waits(n, negated)),
+        Node::Not { of } => waits(of, !negated),
+        Node::Word { field, .. }
+        | Node::Phrase { field, .. }
+        | Node::Near { field, .. }
+        | Node::Prefix { field, .. }
+        | Node::Fuzzy { field, .. } => match field {
+            TextField::Any | TextField::Path => negated,
+            TextField::Title => true,
+            TextField::Name => false,
+        },
+        Node::Range { field, .. } => match field {
+            NumField::Size
+            | NumField::Files
+            | NumField::Largest
+            | NumField::Piece
+            | NumField::Junk
+            | NumField::Year
+            | NumField::Season
+            | NumField::Episode => true,
+            // Never known at ingest, whatever the list.
+            NumField::Seeders | NumField::Leechers | NumField::Trackers | NumField::Dht => false,
+        },
+        Node::Share { .. } => true,
+        Node::Tag { key, .. } => match key {
+            TagKey::Type
+            | TagKey::Adult
+            | TagKey::Res
+            | TagKey::Hdr
+            | TagKey::Codec
+            | TagKey::Audio
+            | TagKey::Lang
+            | TagKey::Group
+            | TagKey::Resolved => true,
+            TagKey::Has => negated,
+            // The search index's: refused in a filter query.
+            TagKey::Imdb
+            | TagKey::Tmdb
+            | TagKey::Tvdb
+            | TagKey::Anidb
+            | TagKey::Anilist
+            | TagKey::Mbid
+            | TagKey::Olid
+            | TagKey::Igdb
+            | TagKey::Discogs
+            | TagKey::Steam
+            | TagKey::Wikidata => negated,
+        },
+        // A listed file that matches is one the torrent has.
+        Node::Ext { .. } | Node::File { .. } => negated,
+        // The torrent's own, whatever its files. Flags are named by text,
+        // so one this doesn't know waits. `partial:` asks about the list
+        // itself, so it's answered as the torrent is now.
+        Node::Flag { name, .. } => !matches!(
+            name.as_str(),
+            "private" | "v2" | "hybrid" | "imported" | "backfill" | "files_partial" | "ambiguous"
+        ),
+        Node::Date { field, .. } => match field {
+            DateField::Discovered | DateField::Seen => false,
+        },
+        Node::All | Node::TimeOfDay { .. } | Node::Hash { .. } => false,
+        // The search index's too, and what only the server builds.
+        Node::Sig { .. }
+        | Node::Verified { .. }
+        | Node::Source { .. }
+        | Node::Network { .. }
+        | Node::Regex { .. }
+        | Node::IdAtMost { .. } => negated,
+    }
 }
 
 impl Compiled {
@@ -775,6 +866,20 @@ impl<'a> Doc<'a> {
             tag_keys: OnceCell::new(),
             read_time: std::cell::Cell::new(false),
             adult_lookup: Lookup::Own(Default::default()),
+        }
+    }
+
+    /// The same torrent for another judgment: what was read from the name
+    /// and paths is shared, and the Adult lookup, whose cost depends on the
+    /// entries, is its own.
+    pub(crate) fn again<'b>(&'b self) -> Doc<'b>
+    where
+        'a: 'b,
+    {
+        Doc {
+            texts: Texts::Shared(self.texts()),
+            near: self.near,
+            ..Doc::new(self.item, self.facts)
         }
     }
 
@@ -1586,9 +1691,39 @@ impl<'a> Doc<'a> {
         }
     }
 
-    /// The torrent's size, as `size:` reads it.
+    /// The torrent's size, as `size:` reads it: its files' together, less
+    /// what counts as padding. Without its whole file list, the stated
+    /// one ([`Doc::releases`]).
     fn total_size(&self) -> u64 {
-        self.facts.map_or_else(|| self.content().bytes, |x| x.size)
+        match self.facts {
+            Some(f) if !self.whole_list() => f.size,
+            _ => self.content().bytes,
+        }
+    }
+
+    /// Whether the torrent's file list is complete: not a partial import
+    /// ([`lodestar_store::flags::FILES_PARTIAL`]) nor an import candidate,
+    /// or a held name, which have no list. One judged with files and
+    /// without facts is a fetched info dict, whose list is always whole.
+    pub(crate) fn whole_list(&self) -> bool {
+        !self.item.files.is_empty()
+            && self
+                .facts
+                .is_none_or(|f| f.flags & lodestar_store::flags::FILES_PARTIAL == 0)
+    }
+
+    /// Whether the rest of this torrent's files could change what `node`
+    /// answers, either way: it reads the files at all, and not all of them
+    /// are listed.
+    pub(crate) fn undecided(&self, node: &Node) -> bool {
+        !self.whole_list() && turns_on_files(node)
+    }
+
+    /// [`Doc::matches_within`] for a query that lets a torrent through (an
+    /// exception's, an override's or its scope): one that waits for the
+    /// whole file list ([`waits_for_files`]) doesn't match without it.
+    pub(crate) fn releases(&self, node: &Node) -> bool {
+        (self.whole_list() || !waits_for_files(node)) && self.matches_within(node, &[])
     }
 
     fn content(&self) -> &Content {
@@ -1599,7 +1734,7 @@ impl<'a> Doc<'a> {
             };
             for file in self.item.files.iter().filter(|f| !f.padding) {
                 c.count += 1;
-                c.bytes += file.size;
+                c.bytes = c.bytes.saturating_add(file.size);
                 c.largest = Some(c.largest.map_or(file.size, |l: u64| l.max(file.size)));
             }
             for f in self
@@ -2658,25 +2793,141 @@ mod tests {
         (text, prop::collection::vec(file, 0..6))
     }
 
+    /// Whether `node` lets a torrent of these files through.
+    fn released(node: &Node, name: &str, f: &[FileInfo], flags: i64) -> bool {
+        let class = classify(name, f);
+        let facts = Facts {
+            class: &class,
+            size: 1,
+            piece_len: 1 << 20,
+            flags,
+            discovered_at: 0,
+            now: 0,
+        };
+        let item = Item {
+            hashes: &[[1; 20]],
+            name,
+            files: f,
+            content_type: class.content_type,
+        };
+        Doc::new(&item, Some(&facts)).releases(node)
+    }
+
+    /// Titles, years and quality come from the files where the name says
+    /// nothing: over every pair of files that name them, a second file
+    /// never undoes what the first let through.
+    #[test]
+    fn a_second_file_never_undoes_what_the_first_released() {
+        let files = [
+            "Show.S01E02.2019.1080p.x265-GROUP.mkv",
+            "The.Matrix.1999.2160p.H264-OTHER.mkv",
+            "Another.S02E05.720p.mkv",
+            "Sample/show.sample.mkv",
+            "setup.exe",
+        ];
+        let mut some = 0;
+        for q in [
+            "title:show",
+            "year:2019",
+            "res:1080p",
+            "codec:x265",
+            "group:group",
+            "s:1",
+            "e:2",
+            "type:tv",
+            "type:movie",
+            "cat:video>60%",
+            "largest:<2MB",
+            "files:1",
+            "size:<2MB",
+            "junk:<50",
+            "has:sample",
+            "path:show",
+            "show",
+            "ext:mkv",
+            "-ext:exe",
+            "-path:setup",
+            "-title:matrix",
+            "-res:2160p",
+            "-file:(ext:exe)",
+            "file:(ext:mkv -path:matrix)",
+        ] {
+            let node = parse(q).unwrap();
+            for a in files {
+                for b in files {
+                    for size in [1, 4 << 30] {
+                        let file = |p: &str, size| {
+                            FileInfo::new(p.split('/').map(str::to_owned).collect(), size)
+                        };
+                        let f = [file(a, 1 << 20), file(b, size)];
+                        if released(
+                            &node,
+                            "video",
+                            &f[..1],
+                            lodestar_store::flags::FILES_PARTIAL,
+                        ) {
+                            some += 1;
+                            assert!(released(&node, "video", &f, 0), "{q}: {a} then {b}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(some > 100, "{some}");
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(4000))]
-        /// The compiled match, with its cheap check, agrees with the
-        /// previous matcher on any query and torrent, the cheap check
-        /// alone never contradicts the full match, and the query's gate
-        /// turns it away only where the cheap check says no.
+        /// A query that lets a torrent through on part of its files, and
+        /// doesn't wait for the rest, does so on all of them too.
         #[test]
-        fn agrees_with_the_reference(q in query(), (name, paths) in torrent(), neutral in any::<bool>()) {
+        fn more_files_never_undo_what_doesnt_wait(
+            q in query(),
+            (name, paths) in torrent(),
+            listed in 0usize..6,
+        ) {
             let Ok(node) = parse(&q) else { return Ok(()) };
             let f: Vec<FileInfo> = paths
                 .iter()
                 .map(|(p, s)| FileInfo::new(p.split('/').map(str::to_owned).collect(), *s))
                 .collect();
+            let released = |f: &[FileInfo], flags| released(&node, &name, f, flags);
+            let part = &f[..listed.min(f.len())];
+            if released(part, lodestar_store::flags::FILES_PARTIAL) {
+                prop_assert!(f.is_empty() || released(&f, 0), "{} on {:?} {:?} of {:?}", q, name, part, paths);
+            }
+        }
+
+        /// The compiled match, with its cheap check, agrees with the
+        /// previous matcher on any query and torrent, the cheap check
+        /// alone never contradicts the full match, and the query's gate
+        /// turns it away only where the cheap check says no.
+        #[test]
+        fn agrees_with_the_reference(
+            q in query(),
+            (name, paths) in torrent(),
+            neutral in any::<bool>(),
+            padding in prop::collection::vec((any::<bool>(), any::<bool>()), 6),
+            stated in 0u64..(64u64 << 30),
+            partial in any::<bool>(),
+        ) {
+            let Ok(node) = parse(&q) else { return Ok(()) };
+            let f: Vec<FileInfo> = paths
+                .iter()
+                .zip(padding)
+                .map(|((p, s), (claims, counts))| {
+                    let mut f = FileInfo::new(p.split('/').map(str::to_owned).collect(), *s);
+                    f.claims_padding = claims;
+                    f.padding = claims && counts;
+                    f
+                })
+                .collect();
             let class = classify(&name, &f);
             let facts = Facts {
                 class: &class,
-                size: f.iter().map(|f| f.size).sum(),
+                size: stated,
                 piece_len: 1 << 20,
-                flags: 0,
+                flags: if partial { lodestar_store::flags::FILES_PARTIAL } else { 0 },
                 discovered_at: 0,
                 now: 0,
             };

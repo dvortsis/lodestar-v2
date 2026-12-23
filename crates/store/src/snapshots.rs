@@ -2375,22 +2375,15 @@ fn scrub_source(tx: &Connection, plugin: &str, at: i64) -> rusqlite::Result<()> 
     Ok(())
 }
 
-/// How strong a tombstone or quarantine hold under `rule` is, in SQL with
-/// the adult mark as `?4` (`?1`–`?3` are still bound but unused): the
-/// locked floor's own rules first, then a kept hold
-/// ([`KEPT_RULES`](crate::KEPT_RULES), which only its own release lifts, so
-/// no carry replaces it with a hold a release by rule could free), then an
-/// adult hold (the one filtering can't rebuild, see `Store::purge_filter`),
-/// then any other, then a worker's floor report last: it lasts only its
-/// hold time, so any hold that doesn't expire wins over it (a carry still
-/// never renames a local floor row to one).
-fn hold_rank(rule: &str) -> String {
+/// How strong a tombstone or quarantine hold under `rule` is, in SQL:
+/// [`hold_rank`](crate::hold_rank)'s order, but a worker's floor report
+/// last: it lasts only its hold time, so any hold that doesn't expire wins
+/// over it (a carry still never renames a local floor row to one).
+fn carry_rank(rule: &str) -> String {
     format!(
-        "CASE WHEN {} THEN 4 WHEN {} THEN 3 \
-         WHEN substr({rule}, -length(?4)) = ?4 THEN 2 WHEN {} THEN 0 ELSE 1 END",
-        crate::filter::local_floor_sql(rule),
-        crate::filter::kept_hold_sql(rule),
-        crate::filter::worker_floor_sql(rule)
+        "(CASE WHEN {} THEN -1 ELSE {} END)",
+        crate::filter::worker_floor_sql(rule),
+        crate::filter::hold_rank_sql(rule)
     )
 }
 
@@ -2402,13 +2395,12 @@ fn hold_rank(rule: &str) -> String {
 /// - a CS-1 entry is kept as `add_cs_hashes` keeps it: your own
 ///   confirmation or report outranks an import;
 /// - a tombstone or quarantine row keeps the stronger hold
-///   ([`hold_rank`]), then the later one, the store's on a tie.
+///   ([`carry_rank`]), then the later one, the store's on a tie.
 ///
 /// Rows are copied as they are: a sealed name stays sealed, and the
 /// quarantine purge that follows expires or unseals them as the store
 /// did.
 fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
-    let floor = crate::filter::FLOOR_RULES;
     let mut add = tx.prepare(
         "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, ?2, ?3)
          ON CONFLICT (hash) DO UPDATE SET origin = excluded.origin
@@ -2421,28 +2413,26 @@ fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         add.execute(params![hash, origin, at, IMPORTED])?;
     }
     let mut add = tx.prepare(&format!(
-        "INSERT INTO tombstones (hash, rule, at) VALUES (?5, ?6, ?7)
+        "INSERT INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)
          ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, at = excluded.at
          WHERE ({}, excluded.at) >= ({}, tombstones.at)",
-        hold_rank("excluded.rule"),
-        hold_rank("tombstones.rule"),
+        carry_rank("excluded.rule"),
+        carry_rank("tombstones.rule"),
     ))?;
     let mut stmt = live.prepare("SELECT hash, rule, at FROM tombstones")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let (hash, rule, at): (Vec<u8>, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        add.execute(params![
-            floor[0], floor[1], floor[2], ADULT_HOLD, hash, rule, at
-        ])?;
+        add.execute(params![hash, rule, at])?;
     }
     let mut add = tx.prepare(&format!(
         "INSERT INTO quarantine (hash, rule, sealed, at, expires_at)
-         VALUES (?5, ?6, ?7, ?8, ?9)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, sealed = excluded.sealed,
              at = excluded.at, expires_at = excluded.expires_at
          WHERE ({}, excluded.at) >= ({}, quarantine.at)",
-        hold_rank("excluded.rule"),
-        hold_rank("quarantine.rule"),
+        carry_rank("excluded.rule"),
+        carry_rank("quarantine.rule"),
     ))?;
     // A hold's payload signature comes with it (V20, both stores): the
     // row the carry keeps takes the store's when it brings one.
@@ -2464,9 +2454,7 @@ fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         let (hash, rule, sealed, at, expires_at): (Vec<u8>, String, Option<Vec<u8>>, i64, i64) =
             (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
         let sig: Option<i64> = r.get(5)?;
-        add.execute(params![
-            floor[0], floor[1], floor[2], ADULT_HOLD, hash, rule, sealed, at, expires_at
-        ])?;
+        add.execute(params![hash, rule, sealed, at, expires_at])?;
         if let (Some(put), Some(sig)) = (put_sig.as_mut(), sig) {
             put.execute(params![hash, sig, at, rule])?;
         }
@@ -5023,16 +5011,15 @@ mod tests {
     }
 
     /// A rollback's merge ranks holds: the local floor, then a kept hold,
-    /// then an adult hold, then any other, then a worker's floor report.
+    /// then an adult hold, then any other of the core's, then any other,
+    /// then a worker's floor report.
     #[test]
-    fn hold_rank_puts_a_workers_report_below_every_other_hold() {
+    fn carry_rank_puts_a_workers_report_below_every_other_hold() {
         let conn = Connection::open_in_memory().unwrap();
         let rank = |rule: &str| -> i64 {
-            conn.query_row(
-                &format!("SELECT {}", hold_rank("?1")),
-                params![rule, "", "", ADULT_HOLD],
-                |r| r.get(0),
-            )
+            conn.query_row(&format!("SELECT {}", carry_rank("?1")), [rule], |r| {
+                r.get(0)
+            })
             .unwrap()
         };
         let order = [
@@ -5040,10 +5027,11 @@ mod tests {
             rank("CS-0a"),
             rank("CS-4+adult"),
             rank("CS-3"),
+            rank("U-1"),
             rank("worker-floor:7"),
         ];
-        assert_eq!(order, [4, 3, 2, 1, 0]);
-        assert_eq!(rank("WORKER-FLOOR:7"), 1, "the prefix is exact");
+        assert_eq!(order, [4, 3, 2, 1, 0, -1]);
+        assert_eq!(rank("WORKER-FLOOR:7"), 0, "the prefix is exact");
     }
 
     /// A rollback's copy gains the holds recorded since the snapshot

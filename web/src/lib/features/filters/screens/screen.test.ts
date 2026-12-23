@@ -541,3 +541,15 @@ describe('exceptions that never apply', () => {
 		expect(screen.queryByTestId('exceptions-inactive')).toBeNull();
 	});
 });
+
+describe('entries that wait for the whole file list', () => {
+	it('says so once, and only when the server reports one', async () => {
+		setup(false, { entries_wait_for_files: true });
+		expect((await screen.findAllByTestId('entries-wait')).length).toBe(1);
+	});
+	it('says nothing otherwise', async () => {
+		setup();
+		await screen.findByTestId('filters-exceptions');
+		expect(screen.queryByTestId('entries-wait')).toBeNull();
+	});
+});
