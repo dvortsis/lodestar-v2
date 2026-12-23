@@ -209,22 +209,24 @@ Lodestar normally makes **Data** belong to its own user on start. It can't alway
 - The container was started without the CHOWN permission, for example with `cap_drop: ALL`.
 - A database file was copied or restored by another user, into a folder that already belongs to Lodestar.
 
-Lodestar then stops. **(Newer than v0.5.1)** The log names the folder, the user that owns it, the user Lodestar needs and the command to run. v0.5.1 often says only "Permission denied" or "unable to open database file".
+Lodestar then stops. **(Newer than v0.5.1)** The log names the folder or the files, the user that owns them and the user Lodestar runs as. For an empty folder that Docker made, it also prints the command that fixes it. v0.5.1 often says only "Permission denied" or "unable to open database file".
 
 **Recommended:** set **PUID** and **PGID**, and remove `--user` or `user:`. Lodestar then takes the folder over itself on the next start. With a [named volume](glossary.md#named-volume-and-bind-mount), Compose's default, that's all you need: there is no folder of your own to change.
 
-A [worker](glossary.md#worker) never takes a folder over. Follow [A worker](#a-worker) above for it.
+If that doesn't fit, find your case:
 
-If the log says the folder holds other files, it isn't Lodestar's folder. Don't change its owner: map an empty folder to `/data` instead.
-
-If the log says user numbers may not be the server's own, Docker runs rootless or with `userns-remap`, or Lodestar runs in an LXC container. Don't use the commands below. In Docker, use a [named volume](glossary.md#named-volume-and-bind-mount), and Docker sets its owner itself.
-
-If the log says there's no command to give, Lodestar couldn't check everything in the folder. Check it yourself in steps 2 and 3 below.
-
-If the log still says the folder belongs to another user, give it to Lodestar yourself.
+| What you see | What to do |
+|---|---|
+| The log prints a command | Stop Lodestar, run the command in a terminal on the server, and start it again |
+| The log says the folder holds other files | It isn't Lodestar's folder. Map an empty folder to `/data` instead |
+| `/data` is mapped read-only (`:ro`) | Map an empty folder that Lodestar can write in instead |
+| Docker runs rootless or with `userns-remap` | Use a named volume. Docker sets its owner, and user numbers in the log aren't the server's |
+| Lodestar runs in an LXC container, without Docker | Follow the steps below in a terminal inside that container |
+| It's a [worker](glossary.md#worker) | Follow [A worker](#a-worker) above. A worker never takes a folder over |
+| The folder holds Lodestar's files, from a copy or a restore | Follow the steps below |
 
 > [!CAUTION]
-> Type the folder's path exactly, and check first that the folder holds only Lodestar's files. Never run the command on `appdata`, `/mnt/user` or a whole share: it changes the owner of everything inside. Run it only on Lodestar's own folder instead.
+> Type the folder's path exactly. Never run these commands on `appdata`, `/mnt/user` or a whole share: they change the owner of everything inside. Run them only on Lodestar's own folder instead.
 
 1. Stop Lodestar.
 2. In a terminal on the server, list what the folder holds. On Unraid, leave out `sudo` here and below.
@@ -233,15 +235,22 @@ If the log still says the folder belongs to another user, give it to Lodestar yo
     sudo ls -lA <your-data-folder>
     ```
 
-   **Result:** The list is empty, or `lodestar.db` is in it and you know the rest. If not, it isn't Lodestar's folder: map an empty folder to `/data` instead.
-3. Look for files that also have a name somewhere else. A new owner would apply there too.
+   **Result:** `lodestar.db` is in the list, and you know the rest. If not, it isn't Lodestar's folder: map an empty folder to `/data` instead.
+3. Look for other disks or shares mounted inside the folder. The command in step 5 would change their files too.
+
+    ```bash
+    findmnt -rno TARGET | grep -F <your-data-folder>/
+    ```
+
+   **Result:** Nothing is printed. If a folder is listed, unmount it, or leave out step 5 and map an empty folder to `/data` instead.
+4. Look for files that also have a name somewhere else. A new owner would apply there too.
 
     ```bash
     sudo find <your-data-folder> -type f -links +1
     ```
 
-   **Result:** Nothing is printed. If a file is listed, don't go on. Map a new, empty folder to `/data` and [restore a backup](03-keep-lodestar-safe.md#37-back-up-and-restore) there.
-4. In the same terminal, run the command for your setup. Replace `99:100` or `65532:65532` with the user the log says Lodestar runs as.
+   **Result:** Nothing is printed. If a file is listed, don't go on. Map an empty folder to `/data` and [restore a backup](03-keep-lodestar-safe.md#37-back-up-and-restore) there.
+5. In the same terminal, run the command for your setup. Replace `99:100` or `65532:65532` with the user the log says Lodestar runs as.
 
    Unraid, with your own **Data** path if you changed it:
 
@@ -256,12 +265,10 @@ If the log still says the folder belongs to another user, give it to Lodestar yo
     ```
 
    **Result:** Nothing is printed.
-5. Start Lodestar.
+6. Start Lodestar.
    **Result:** The log no longer names another user, and the web page opens.
 
 **To undo it,** run the same command again with the owner the log named first, such as `chown -R 0:0`. If the folder's files had different owners, this gives them all the same one.
-
-If the log names single files, such as `lodestar.db` or `seal.key`, run the command it prints instead. It changes only those files. If Lodestar then still stops with "Permission denied", other files came from that user too: run the command for the whole folder.
 
 ## 2.4 Install with Docker Compose
 <!-- index: Docker Compose; named volume; bind mount; docker-compose.yml -->

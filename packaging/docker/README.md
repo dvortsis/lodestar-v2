@@ -163,20 +163,12 @@ already holds other files and belongs to someone else. Lodestar won't take
 over a folder it didn't create. Point `/data` at an empty folder.
 
 If the log says the data folder, or a file in it, **belongs to another
-user**, Lodestar couldn't change the owner itself. The message names the owner
-it found, the user it needs and the command to run. Stop the container and run
-that command on the server. When it gives no command, Lodestar couldn't tell
-that one is safe: check first that the folder is empty or holds
-`lodestar.db`, and that `sudo find "$PWD/data" -type f -links +1` prints
-nothing. For example:
-
-```sh
-sudo chown -R 65532:65532 "$PWD/data"
-```
-
-Use the folder you mapped to `/data`, and the user the message names. With a
-named volume, remove `--user` and set `PUID`/`PGID` instead. Never run the command
-on `appdata` or a whole share: it changes the owner of everything inside.
+user**, Lodestar couldn't change the owner itself. Remove `--user` and set
+`PUID`/`PGID`, and it takes the folder over on the next start. For an empty
+folder that Docker made, the log also prints the command that fixes it. For
+anything else, follow
+[the guide](../../docs/user/02-install-lodestar-on-unraid-and-docker.md#if-the-data-folder-belongs-to-another-user),
+which checks the folder first.
 
 <details><summary>What exactly happens at start-up</summary>
 
@@ -221,8 +213,7 @@ sudo chown <your-uid>:<your-gid> data
 docker run --user <your-uid>:<your-gid> -v "$PWD/data:/data" ghcr.io/dvortsis/lodestar-v2:latest
 ```
 
-If the log says the data folder **belongs to another user**, remove `--user`
-and set `PUID`/`PGID` instead, or fix the folder's owner as above.
+If the log says the data folder **belongs to another user**, see above.
 
 Keep `/data` on local SSD/NVMe storage; the index does random I/O and the
 database is SQLite. Avoid network shares and FUSE filesystems.
