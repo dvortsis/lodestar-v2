@@ -1093,6 +1093,7 @@ placement:
   - X-fixed-sleep-asserts
   - X-rusqlite-041
   - X-importer-schema-limit
+  - X-importer-route
   - X-filter01-fix
   - X-filter01-rejudge
   - X-filter03-fix

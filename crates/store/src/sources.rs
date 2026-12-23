@@ -222,6 +222,12 @@ pub(crate) fn purging_or_purged(conn: &Connection, id: SourceId) -> Result<bool>
         .is_some())
 }
 
+/// The importers whose egress and proxy login the CLI saves
+/// (`lodestar import egress`), by plugin id. An import registers its
+/// importer in `sources`; no plugin of that id runs in the server, so
+/// [`Store::set_plugin_egress`] is the one way either is saved.
+const IMPORTERS: &[&str] = &["bitmagnet"];
+
 /// The `settings` keys of a source's consent record and own settings: what
 /// a purge drops besides its credentials (under [`secret_prefix`]).
 pub(crate) fn record_keys(plugin: &str) -> Vec<String> {
@@ -514,16 +520,17 @@ impl Store {
         Ok(())
     }
 
-    /// Saves the egress of `plugin`, an importer with no row in `sources`
-    /// (the Bitmagnet importer, which runs only from the CLI), with the
-    /// login for its proxy, in one transaction: `egress` sets (`Some`) or
-    /// removes (`None`) `sources.egress.<plugin>`, then each of
+    /// Saves the egress of `plugin`, an importer that runs only from the
+    /// CLI, with the login for its proxy, in one transaction: `egress` sets
+    /// (`Some`) or removes (`None`) `sources.egress.<plugin>`, then each of
     /// `secrets_set` is stored under `plugin`'s credential name and each of
     /// `secrets_remove` deleted, as [`Store::update_source_secrets`] keeps
     /// a source's. The caller has already checked the egress text decodes,
     /// and the secrets are sealed bytes: nothing here reads or echoes them.
     ///
-    /// Refused ([`Error::Invalid`]) for a plugin that has a row: a
+    /// An importer ([`IMPORTERS`]) is saved for whether or not it has a row
+    /// in `sources`: its first import gives it one, which nothing in the
+    /// app edits. Refused ([`Error::Invalid`]) for any other plugin that has a row: a
     /// registered source's settings and credentials go through its own
     /// checks.
     pub fn set_plugin_egress(
@@ -550,7 +557,7 @@ impl Store {
             [plugin],
             |r| r.get(0),
         )?;
-        if registered {
+        if registered && !IMPORTERS.contains(&plugin) {
             return Err(Error::Invalid(
                 "a registered source's egress and login are saved through its own settings",
             ));
@@ -895,7 +902,38 @@ mod tests {
         );
     }
 
-    /// A registered source's egress and login aren't written this way.
+    /// An importer's are saved after its first import has registered it as
+    /// they were before, in whatever state its row is.
+    #[test]
+    fn a_registered_importers_egress_and_login_are_saved() {
+        for importer in IMPORTERS {
+            let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let id = s.register_source(importer, "0.5.1", 0).unwrap();
+            let route = |s: &Store| s.source_setting(importer, SourceSetting::Egress).unwrap();
+            for state in [None, Some(SourceState::Disabled), Some(SourceState::Purged)] {
+                if let Some(state) = state {
+                    s.set_source_state(id, state).unwrap();
+                }
+                s.set_plugin_egress(importer, Some("direct"), &[("u", b"x")], &[])
+                    .unwrap();
+                assert_eq!(route(&s).as_deref(), Some("direct"));
+                assert_eq!(s.source_secret_names(importer).unwrap(), ["u"]);
+                s.set_plugin_egress(importer, None, &[], &["u"]).unwrap();
+                assert_eq!(route(&s), None);
+                assert!(s.source_secret_names(importer).unwrap().is_empty());
+            }
+        }
+        // Only the exact id: one that starts like it is any other plugin.
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        s.register_source("bitmagnet2", "1", 0).unwrap();
+        assert!(matches!(
+            s.set_plugin_egress("bitmagnet2", Some("direct"), &[], &[]),
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    /// Any other registered source's egress and login aren't written this
+    /// way.
     #[test]
     fn a_registered_source_is_refused() {
         let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
