@@ -230,7 +230,12 @@ pub(crate) struct WriterIo {
     pub stop: lodestar_sources::Shutdown,
 }
 
+/// The least time between two `pipeline.queue_save_failed` events.
+const QUEUE_FAILED_EVERY: Duration = Duration::from_secs(60);
+
 pub(crate) struct Writer {
+    /// When `pipeline.queue_save_failed` was last logged.
+    pub queue_failed: Option<Instant>,
     /// Offers each touched row to the verify feeder, never waiting
     /// (X-import-verify-refetch); `None` while it doesn't run.
     pub sightings: Option<crate::verify_feed::Sightings>,
@@ -3134,10 +3139,13 @@ impl Writer {
         self.store = Some(store);
         if let Err(e) = result {
             self.stats.errors.fetch_add(1, Ordering::Relaxed);
-            lodestar_log::log_event!(
-                crate::log_events::QUEUE_SAVE_FAILED,
-                error = crate::log_events::store_error(&e)
-            );
+            if (self.queue_failed).is_none_or(|at| at.elapsed() >= QUEUE_FAILED_EVERY) {
+                self.queue_failed = Some(Instant::now());
+                lodestar_log::log_event!(
+                    crate::log_events::QUEUE_SAVE_FAILED,
+                    error = crate::log_events::store_error(&e)
+                );
+            }
             return false;
         }
         true
@@ -4338,6 +4346,7 @@ mod tests {
 
     fn writer(store: Store, coordinator: Arc<Coordinator>, gate: Arc<GateStats>) -> Writer {
         Writer {
+            queue_failed: None,
             sightings: None,
             store: Some(store),
             adult: AdultSources::default(),

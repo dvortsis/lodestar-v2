@@ -183,16 +183,11 @@ struct SavedLeases {
     /// Keys whose row is to be updated now, oldest first. May name keys no
     /// longer in `ended`; they're skipped.
     todo: VecDeque<InfoHash>,
-    /// The last save failed.
-    failed: bool,
-    /// Saves keep failing and too much is remembered: no remote worker gets
-    /// a new key until one succeeds, so this stops growing.
-    full: bool,
 }
 
-/// Ended leases remembered when a save begins after a failed one, past
-/// which no key goes to a remote worker until a save succeeds. A store
-/// that can't save its queue would otherwise add a fleet's leases to them
+/// Ended leases remembered, past which no key goes to a remote worker
+/// until a save or updates of their rows bring them down again. A store
+/// that can't write its queue would otherwise add a fleet's leases to them
 /// every interval.
 pub const SAVED_FULL: usize = 4 * SAVED_IDLE;
 
@@ -215,7 +210,7 @@ impl SavedLeases {
 
     /// Whether `key` waits for its saved row.
     fn holds_back(&self, key: &InfoHash) -> bool {
-        self.full || self.names(key)
+        self.ended.len() + self.before.len() >= SAVED_FULL || self.names(key)
     }
 
     /// Whether `key`'s saved row may name a lease that has ended.
@@ -237,22 +232,15 @@ impl SavedLeases {
     fn begin(&mut self, last: Token) {
         self.up_to = last.0;
         self.saving = true;
-        self.full |= self.failed && self.ended.len() + self.before.len() >= SAVED_FULL;
-        if self.before.is_empty() {
-            self.before = std::mem::take(&mut self.ended);
-        } else {
-            self.before.extend(self.ended.drain());
-        }
+        self.before.extend(self.ended.drain());
         self.todo.clear();
     }
 
     /// The save ended: `saved`, or with the rows as they were.
     fn end(&mut self, saved: bool) {
         self.saving = false;
-        self.failed = !saved;
         let before = std::mem::take(&mut self.before);
         if saved {
-            self.full = false;
             return;
         }
         for (key, (token, _)) in before {
@@ -5437,6 +5425,44 @@ mod tests {
         a.begin_save();
         a.end_save(true);
         assert_eq!(a.ended_unsaved(), 0, "the save replaced the rows");
+    }
+
+    /// An update's answer counts only for the lease it was taken for: one
+    /// that ended since keeps its key waiting.
+    #[test]
+    fn a_late_update_clears_no_newer_lease() {
+        let a = LeaseAuthority::new(1, 600, Arc::new(NoEvents));
+        a.follow_saves(&[]);
+        let key = claim(1, 0).key;
+        let save = || {
+            a.begin_save();
+            a.end_save(true);
+        };
+        let lease_and_lose = || {
+            let Claimed::Granted(t) = a.claim(A, claim(1, 0), 0) else {
+                panic!("granted")
+            };
+            save();
+            a.report(A, &key, t, Some(1)).unwrap();
+            t
+        };
+        let first = lease_and_lose();
+        let ask = || a.claim_batch(B, &[claim(1, 0)], 0, None, None)[0];
+        assert_eq!(ask(), BatchAnswer::Busy);
+        let taken = a.take_ended(10);
+        assert_eq!(taken, [(key, first)]);
+        // The update is still under way as a save replaces the row, and the
+        // key is leased, saved and lost again.
+        save();
+        let second = lease_and_lose();
+        assert_ne!(first, second);
+        a.ended_saved(&taken, true);
+        assert_eq!(ask(), BatchAnswer::Busy, "the second is still saved");
+        a.ended_saved(&taken, false);
+        assert_eq!(a.take_ended(10), [(key, second)]);
+        assert!(a.take_ended(10).is_empty(), "once");
+        a.ended_saved(&[(key, second)], true);
+        assert!(matches!(ask(), BatchAnswer::Claimed { .. }));
     }
 
     /// While saves keep failing, what's remembered stops growing: past

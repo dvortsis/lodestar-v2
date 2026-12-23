@@ -911,13 +911,15 @@ impl Driver {
     }
 
     /// Saves the fetch queue as the pipeline's saver does every few
-    /// minutes of wall time, through the same calls.
+    /// minutes of wall time, through the same calls: the authority knows
+    /// what the saved rows say.
     async fn save_queue(&self) {
         let monitor = self.run().coord.pipeline.monitor();
-        let mut queue = monitor.remote().queue_rows();
+        let mut queue = monitor.remote().begin_save();
         queue.extend(monitor.pool().snapshot().await);
         let mut store = Store::open(self.db(), StoreConfig::default()).expect("the store");
         store.save_fetch_queue(&queue).expect("a saved queue");
+        self.authority().end_save(true);
     }
 
     /// Waits until one of these results is stored, sending batches refused

@@ -1529,6 +1529,7 @@ impl Pipeline {
         let authority = coordinator.authority().clone();
         let rollups_handle = rollups.clone();
         let writer = writer::Writer {
+            queue_failed: None,
             sightings: sightings.clone(),
             store: Some(store),
             adult,

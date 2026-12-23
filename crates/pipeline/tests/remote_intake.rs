@@ -1615,6 +1615,104 @@ async fn a_failed_row_update_is_tried_again() {
     rig.pipeline.shutdown().await.unwrap();
 }
 
+/// `key`'s saved row, held by worker 7 under `token`.
+fn held_row(key: InfoHash, token: u64) -> QueuedKey {
+    QueuedKey {
+        info_hash: key,
+        source: src(2),
+        cohort: now().div_euclid(3600),
+        strategy: 3,
+        priority: 0,
+        attempts: 0,
+        private_source: false,
+        held: Some(lodestar_store::QueueHolder { worker: W.0, token }),
+    }
+}
+
+/// Who `key`'s saved row names: `None` without a row.
+fn row_holder(store: &Store, key: InfoHash) -> Option<Option<(u32, u64)>> {
+    let rows = store.load_fetch_queue().unwrap();
+    let row = rows.into_iter().find(|q| q.info_hash == key)?;
+    Some(row.held.map(|h| (h.worker, h.token)))
+}
+
+/// A saved row the start didn't give back is updated before a remote worker
+/// gets its key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_the_start_didnt_give_back_is_updated_before_a_grant() {
+    const OTHER: WorkerId = WorkerId(8);
+    let key = InfoHash([1; 20]);
+    let config = PipelineConfig {
+        remote_workers: false,
+        ..config()
+    };
+    let rig = Rig::start(&[held_row(key, 5)], 0, config, vec![]).await;
+    let authority = rig.authority();
+    let rows = reader(&rig.db);
+    assert_eq!(row_holder(&rows, key), Some(Some((W.0, 5))));
+    let own = authority.get(&key).expect("the built-in worker's");
+    assert_eq!(own.holder, WorkerId::LOCAL);
+    assert!(authority.lost(&key, own.token, 1).is_some());
+    let c = Claim {
+        key,
+        source: src(2),
+        strategy: 3,
+        at: now(),
+    };
+    until("another worker gets it", || {
+        match authority.claim_batch(OTHER, &[c], now(), None, None)[0] {
+            BatchAnswer::Busy => false,
+            BatchAnswer::Claimed { .. } => true,
+            other => panic!("{other:?}"),
+        }
+    })
+    .await;
+    assert_eq!(row_holder(&rows, key), Some(None), "the row names nobody");
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// A saved row the start leaves out, its key being stored, names nobody
+/// once the pipeline runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_the_start_leaves_out_names_nobody() {
+    let rig = Rig::new(&[], 0).await;
+    let t = prepared(&rig.worker_store, &info("Left.Out.2026.mkv", GIB));
+    let key = t.info_hash;
+    let token = rig.lease(W, key, 1);
+    assert!(rig.sink.results(W, payload(1, vec![record(t, token)])));
+    rig.wait_stored(&key).await;
+    let authority = rig.authority();
+    until("its lease ends", || !authority.in_flight(&key)).await;
+    let Rig {
+        _dir, db, pipeline, ..
+    } = rig;
+    let mut store = pipeline.shutdown().await.unwrap();
+    store.save_fetch_queue(&[held_row(key, token.0)]).unwrap();
+    let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+    assert_eq!(row_holder(&reader(&db), key), Some(None));
+    pipeline.shutdown().await.unwrap();
+}
+
+/// A failed update waits before it's tried again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_row_update_pauses_before_the_next() {
+    let key = InfoHash([1; 20]);
+    let rig = Rig::start(&[held_row(key, 5)], 0, config(), vec![]).await;
+    let store = Store::open(&rig.db, StoreConfig::default()).unwrap();
+    let sql = |sql: &str| store.connection().execute_batch(sql).unwrap();
+    sql("CREATE TRIGGER no_update BEFORE UPDATE ON fetch_queue
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;");
+    let errors = || rig.pipeline.writer_stats().errors.load(Ordering::Relaxed);
+    let before = errors();
+    assert_eq!(rig.authority().evict(W), 1);
+    until("the first try fails", || errors() > before).await;
+    let first = std::time::Instant::now();
+    until("the second fails", || errors() > before + 1).await;
+    assert!(first.elapsed() >= Duration::from_secs(4));
+    sql("DROP TRIGGER no_update");
+    rig.pipeline.shutdown().await.unwrap();
+}
+
 /// Keys that change hands one after another share writes: at least 100 ms
 /// lies between two of them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
