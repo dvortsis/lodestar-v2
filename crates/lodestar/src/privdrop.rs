@@ -629,9 +629,9 @@ mod imp {
         // allowed (a container without CHOWN, a network share).
         let owner = Owner(st.st_uid, st.st_gid);
         let need = Owner(ids.uid, ids.gid);
-        let stopped = |s: Stopped, sure| match s.denied {
+        let stopped = |s: Stopped| match s.denied {
             true => {
-                let found = Found::NotHandedOver { owner, sure };
+                let found = Found::NotHandedOver(owner);
                 format!("{}\n({})", owner::message(dir, &found, need, role), s.text)
             }
             false => s.text,
@@ -644,7 +644,7 @@ mod imp {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|e| stopped(Stopped::at(format!("opening {shown}"), e), false))?;
+        .map_err(|e| stopped(Stopped::at(format!("opening {shown}"), e)))?;
         drop(path_fd);
         let root = rustix::fs::stat("/").map_err(|e| format!("stat /: {e}"))?;
         if crate::data_dir::same_dir(&st, &root) {
@@ -656,19 +656,13 @@ mod imp {
         // The directory itself last: a walk that fails part-way is retried
         // on the next start, which only walks while its owner differs.
         let mut walk = Walk::default();
-        chown_tree(fd.as_fd(), dir, ids, 0, &mut walk)
-            .map_err(|s| stopped(s, owner::sure(fd.as_fd(), need)))?;
+        chown_tree(fd.as_fd(), dir, ids, 0, &mut walk).map_err(stopped)?;
         rustix::fs::fchown(
             &fd,
             Some(Uid::from_raw(ids.uid)),
             Some(Gid::from_raw(ids.gid)),
         )
-        .map_err(|e| {
-            stopped(
-                Stopped::at(format!("chown {shown}"), e),
-                owner::sure(fd.as_fd(), need),
-            )
-        })?;
+        .map_err(|e| stopped(Stopped::at(format!("chown {shown}"), e)))?;
         walk.changed += 1;
         Ok(Line::Chowned {
             dir: dir.to_path_buf(),
@@ -971,10 +965,7 @@ mod imp {
                 let workers = role == Role::Worker
                     && matches!(crate::data_dir::looks_like_a_workers(dir), Ok(true));
                 let found = match workers {
-                    true => Found::Folder {
-                        owner,
-                        sure: owner::sure(dir, need),
-                    },
+                    true => Found::Folder(owner),
                     false => Found::OthersFiles(owner, owner::entries(dir)),
                 };
                 Err(owner::message(path, &found, need, role))

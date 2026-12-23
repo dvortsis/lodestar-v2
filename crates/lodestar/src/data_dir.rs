@@ -258,7 +258,7 @@ pub fn refuse_open_to_writers(dir: &Path, prepare: Prepare) -> Result<(), Folder
             return Err(refused(match theirs {
                 Some(st) => {
                     let owner = Owner(st.st_uid, st.st_gid);
-                    let found = owner::Found::Folder { owner, sure: false };
+                    let found = owner::Found::Folder(owner);
                     owner::message(dir, &found, need, role)
                 }
                 None => format!("opening the data folder {}: {e}", dir.display()),
@@ -274,7 +274,7 @@ pub fn refuse_open_to_writers(dir: &Path, prepare: Prepare) -> Result<(), Folder
     let mode = st.st_mode as u32;
     let need = owner::current();
     if anothers(st.st_uid, need.0) {
-        let found = owner::folder(dir, Owner(st.st_uid, st.st_gid), need, markers);
+        let found = owner::folder(dir, Owner(st.st_uid, st.st_gid), markers);
         return Err(refused(owner::message(dir, &found, need, role)));
     }
     judge(dir, mode).map_err(refused)
