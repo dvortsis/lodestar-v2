@@ -1,2 +1,2 @@
 200
-{"ok":true}
+{"ok":true,"page_value":"<page value>"}

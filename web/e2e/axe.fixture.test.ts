@@ -10,7 +10,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { WCAG_22_AA } from './a11y';
-import { fixtureCookies } from './support/fixture-session';
+import { fixtureSignIn } from './support/fixture-session';
 
 const url = process.env.E2E_FIXTURE_URL;
 const password = process.env.E2E_FIXTURE_PASSWORD;
@@ -56,7 +56,7 @@ async function expectNoSeriousViolations(page: Page, where: string) {
 
 test.beforeEach(async ({ page }) => {
 	// The project's global setup signed in once; this puts its session on the page.
-	await page.context().addCookies(fixtureCookies());
+	await fixtureSignIn(page.context());
 });
 
 test('/insights over the fixture data has no serious or critical violations', async ({ page }) => {

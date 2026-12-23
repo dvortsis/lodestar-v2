@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { ticketed } from '$lib/api/download';
 	import { PAGE_BODY_FULL, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
 	// A stage detail page (§10.9.5): breadcrumb and stage strip, 3–4 KPIs, one primary trend, then
 	// drivers and tables. One component for the four stages that have a typed endpoint; the data
@@ -517,6 +518,7 @@
 									class="ins-link target"
 									href={resolve(csv(c.csv) as Route)}
 									download
+									onclick={ticketed}
 									data-testid="insights-chart-{c.id}-csv">{m.insights_overview_csv()}</a
 								>
 							{/if}
@@ -539,6 +541,7 @@
 											class="ins-link target"
 											href={resolve(csv(b.csv) as Route)}
 											download
+											onclick={ticketed}
 											data-testid="insights-bars-{b.id}-csv">{m.insights_overview_csv()}</a
 										>
 									{/if}
@@ -654,6 +657,7 @@
 								class="ins-link target"
 								href={resolve(csv(t.csv) as Route)}
 								download
+								onclick={ticketed}
 								data-testid="insights-table-{t.id}-csv">{m.insights_overview_csv()}</a
 							>
 						{/if}

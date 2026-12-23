@@ -12,7 +12,7 @@ test('keyboard: first-run setup from the Legal Notice to /welcome', async ({
 	mock.on('getAuthStatus', { logged_in: false, notice_required: false, setup_required: true });
 	mock.on('setup', () => {
 		mock.on('getAuthStatus', { logged_in: true, notice_required: false, setup_required: false });
-		return { ok: true };
+		return { ok: true, page_value: 'v' };
 	});
 	await go('/setup');
 	// The Legal Notice comes first: the region is focusable so it can be scrolled; its links, then
@@ -83,7 +83,7 @@ test('keyboard: the token help is open from the start and closes, and Back retur
 
 test('keyboard: sign in and return to next', async ({ page, go, mock, kbd }) => {
 	mock.on('getAuthStatus', { logged_in: false, notice_required: false, setup_required: false });
-	mock.on('login', { ok: true });
+	mock.on('login', { ok: true, page_value: 'v' });
 	mock.on('getInsightsOverview', overviewFixture());
 	mock.on('getCrawler', crawlerFixture());
 	await go(`/login?next=${encodeURIComponent('/insights')}`);

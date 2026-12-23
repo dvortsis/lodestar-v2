@@ -16,6 +16,7 @@ use serde_json::Value;
 const PASSWORD: &str = "correct horse battery";
 
 mod common;
+mod session;
 
 fn request(port: u16, head: &str, body: &str) -> Option<String> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
@@ -134,7 +135,7 @@ fn system_reports_and_restarts_in_place() {
     });
     let mut server = Server { child, lines, log };
     let pid = server.child.id();
-    let port = server.port(1);
+    let mut port = server.port(1);
     wait_until("the server didn't come up", || healthy(port));
 
     let token = loop {
@@ -156,12 +157,7 @@ fn system_reports_and_restarts_in_place() {
     )
     .unwrap();
     assert!(setup.starts_with("HTTP/1.0 200"), "{setup}");
-    let cookie = setup
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .unwrap()
-        .to_string();
+    let cookie = session::of(&setup);
 
     // Signed out: nothing.
     let anon = request(port, "GET /api/v1/system HTTP/1.0", "").unwrap();
@@ -261,7 +257,7 @@ fn system_reports_and_restarts_in_place() {
     assert_eq!(body(&restart)["restarting"], true);
     // It comes back as the same process, on the port its new start
     // bound (it asks for any).
-    let port = server.port(2);
+    let old = std::mem::replace(&mut port, server.port(2));
     wait_until("it didn't come back", || healthy(port));
     assert!(
         server.child.try_wait().unwrap().is_none(),
@@ -269,7 +265,12 @@ fn system_reports_and_restarts_in_place() {
     );
     assert_eq!(server.child.id(), pid);
 
-    // The session may not survive; the password does.
+    // The page's value is for the port it was made on; the password
+    // signs in again.
+    if port != old {
+        let r = json_request(port, "GET", "/api/v1/system", &cookie, "");
+        assert!(r.starts_with("HTTP/1.0 401"), "{r}");
+    }
     let login = request(
         port,
         "POST /api/v1/login HTTP/1.0\r\nContent-Type: application/json",
@@ -277,12 +278,7 @@ fn system_reports_and_restarts_in_place() {
     )
     .unwrap();
     assert!(login.starts_with("HTTP/1.0 200"), "{login}");
-    let cookie = login
-        .lines()
-        .find_map(|l| l.strip_prefix("set-cookie: "))
-        .and_then(|c| c.split(';').next())
-        .unwrap()
-        .to_string();
+    let cookie = session::of(&login);
     let after = body(&json_request(port, "GET", "/api/v1/system", &cookie, ""));
     assert_eq!(after["restart_required"], serde_json::json!([]));
     assert!(after["started_at"].as_u64().unwrap() >= started_at);

@@ -35,6 +35,7 @@ use axum::response::{IntoResponse, Response};
 use lodestar_store::{KeyCheck, KeyKind};
 
 use super::Auth;
+use super::download::refuse;
 use super::http::{SessionAuth, logged_in, login_required, notice_required};
 use super::limit::retry_after;
 use crate::ApiState;
@@ -177,6 +178,10 @@ async fn guard(scope: u32, mut req: Request, next: Next) -> Response {
         return next.run(req).await;
     }
     let (secret, forms) = match presented(&req, scope == scope::FEEDS) {
+        // An app that reads Torznab or a feed gets the answer it can parse.
+        Presented::Nothing if scope == scope::SEARCH => {
+            return refuse(login_required(&auth), req.headers());
+        }
         Presented::Nothing => return login_required(&auth).into_response(),
         // Not a key, or two different ones in one request.
         Presented::Bad => return malformed(&auth, client(&auth, &req, peer)),

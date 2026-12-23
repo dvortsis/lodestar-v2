@@ -6,6 +6,67 @@ const BASE = '/api/v1';
 /** Calls to these never trigger the login redirect (a failed login is a 401 too). */
 const AUTH_PATHS = new Set(['/login', '/setup', '/auth', '/logout', '/legal/accept']);
 const AUTH_PAGES = ['/login', '/setup'];
+/** Each starts a new session and answers with the page's value for it. */
+const SIGNS_IN = /^\/(login|setup|password|sessions\/revoke-others)$/;
+
+// This page's own value for its session. Signing in returns it, the browser's storage keeps it, and
+// every request carries it in a header. It's read at each request, never cached, so a sign-in or a
+// password change in another tab applies here at once.
+// It lives here, not in a module of its own: every route loads this file, and a chunk costs more.
+const KEY = 'lodestar.page';
+export const PAGE = 'X-Lodestar-Page';
+/**
+ * How long a 401 waits for a newer value. The old session ends when the server saves the change,
+ * so its answer, with the new value, is already on its way to this tab or the other one.
+ */
+export const PAGE_WAIT_MS = 1_000;
+
+/** Holds the value for this tab only, when storage is blocked or full. */
+let memory = '';
+
+export function pageValue(): string {
+	try {
+		return localStorage.getItem(KEY) || memory;
+	} catch {
+		return memory;
+	}
+}
+
+/** Keeps the value a sign-in returned; an empty one forgets it (signing out). */
+export function keepPage(value: string): void {
+	memory = '';
+	try {
+		localStorage.setItem(KEY, value);
+	} catch {
+		// This tab only, and no older value in its place.
+		memory = value;
+		try {
+			localStorage.removeItem(KEY);
+		} catch {
+			// Blocked.
+		}
+	}
+}
+
+type Init = Omit<RequestInit, 'headers'> & { headers?: Record<string, string> };
+
+/**
+ * `fetch` with the page's value (`none` when there is none). A 401 is sent once more if the value
+ * changed meanwhile: a sign-in, a password change or "sign out the others", here or in another tab.
+ */
+export async function pageFetch(url: string, init?: Init): Promise<Response> {
+	const used = pageValue();
+	const send = () =>
+		fetch(url, { ...init, headers: { ...init?.headers, [PAGE]: pageValue() || 'none' } });
+	const res = await send();
+	// With no value kept there's nothing to wait for: signed out.
+	if (res.status !== 401 || !used) return res;
+	// Only a missing session: a wrong password is a 401 too.
+	if (!(await res.clone().text()).includes('"login_required"')) return res;
+	const end = Date.now() + PAGE_WAIT_MS;
+	while (pageValue() === used && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+	return init?.signal?.aborted || [used, ''].includes(pageValue()) ? res : send();
+}
 
 export type ErrorBody = components['schemas']['ErrorBody'];
 type ErrorEnvelope = components['schemas']['ErrorEnvelope'];
@@ -241,9 +302,10 @@ async function request(
 	const headers: Record<string, string> = { Accept: 'application/json' };
 	// The server's same-origin check rejects writes that aren't JSON.
 	if (method !== 'get') headers['Content-Type'] = 'application/json';
+	const signsIn = SIGNS_IN.test(path);
 	let res: Response;
 	try {
-		res = await fetch(url(path, o.path, o.query), {
+		res = await pageFetch(url(path, o.path, o.query), {
 			method: method.toUpperCase(),
 			headers,
 			body: o.body === undefined ? undefined : JSON.stringify(o.body),
@@ -259,10 +321,17 @@ async function request(
 		handleUnauthorized(err, path);
 		throw err;
 	}
-	sessionOk(path);
+	if (path === '/logout') keepPage('');
+	// The listeners below may send a request at once, which needs a new session's value.
+	if (!signsIn) sessionOk(path);
 	if (res.status === 204) return undefined;
 	try {
-		return await res.json();
+		const body = await res.json();
+		if (signsIn) {
+			keepPage(body.page_value ?? '');
+			sessionOk(path);
+		}
+		return body;
 	} catch (e) {
 		if (isAbort(e) || o.signal?.aborted) throw abortError();
 		throw new ApiError(res.status, 'bad_response', 'Response was not JSON');
