@@ -27,9 +27,10 @@
 	flex: 1 1 0;
 	padding-inline: 0;
 }
-/* Release names often differ only at their end. A narrow row's free second line shows more of it. */
-@container result-row (max-width: 480px) {
-	.cl-row .rr-row:not(.rr-compact) .rr-title {
+/* Release names often differ only at their end: in the List, where the raw name's line is free, they
+   take two. */
+.cl-row .rr-row:not(.rr-compact) {
+	.rr-title {
 		display: -webkit-box;
 		-webkit-box-orient: vertical;
 		-webkit-line-clamp: 2;
@@ -37,6 +38,15 @@
 		overflow-wrap: anywhere;
 		white-space: normal;
 		line-height: var(--text-small--line-height);
+	}
+	/* The badges say it on a wider row. */
+	.rr-extra {
+		display: none;
+	}
+}
+@container result-row (max-width: 480px) {
+	.cl-row .rr-row:not(.rr-compact) .rr-extra {
+		display: inline-flex;
 	}
 }
 .cl-more {

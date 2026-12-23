@@ -832,13 +832,22 @@ for (const width of [320, 390]) {
 		await go('/alerts/1');
 		for (const id of [1, 2]) {
 			const badge = page.getByTestId(`alert-row-${id}-suspect-badge`);
-			await expect(badge).toHaveText('Suspect seeders'); // read out in full
+			await expect(badge).toHaveText('Suspect seeders');
 			await expect
 				.poll(() =>
 					badge.evaluate((el) => {
 						const line = el.closest('.rr-facts')!.getBoundingClientRect();
-						const icon = el.querySelector('svg')!.getBoundingClientRect();
-						return icon.width > 8 && icon.bottom <= line.bottom + 1 && icon.right <= line.right + 1;
+						// The icon and the words, whole (standards §4).
+						const words = el.querySelector('span')!;
+						return [el.querySelector('svg')!, words].every((part) => {
+							const r = part.getBoundingClientRect();
+							return (
+								r.width > 8 &&
+								r.bottom <= line.bottom + 1 &&
+								r.right <= line.right + 1 &&
+								words.scrollWidth <= words.clientWidth
+							);
+						});
 					})
 				)
 				.toBe(true);

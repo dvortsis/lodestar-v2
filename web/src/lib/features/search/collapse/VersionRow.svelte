@@ -23,7 +23,16 @@
 	<Elbow class="cl-elbow" aria-hidden="true" />
 	{#if row.row === 'version'}
 		<span class="sr-only">{m.search_collapse_version_of({ title: parentTitle })}: </span>
-		<ResultRow hit={{ ...row.hit, title: null }} {density} {testid} root={false} />
+		{@const v = row.hit}
+		<!-- Where the badges give way (Compact, a phone): long names can differ only past their cut. -->
+		{#snippet resolution()}<span data-testid="{testid}-resolution">{v.resolution}</span>{/snippet}
+		<ResultRow
+			hit={{ ...v, title: null }}
+			{density}
+			{testid}
+			root={false}
+			extra={v.resolution ? resolution : undefined}
+		/>
 	{:else if row.row === 'more'}
 		<span class="cl-more" data-testid="{testid}-more"
 			>{row.total == null

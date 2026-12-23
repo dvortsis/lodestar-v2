@@ -19,9 +19,12 @@
 }
 /* Each row reads as one thing to open: a rule between rows, the hover tint, the pointer. On the
    list's own row, whose focus ring then stays on top of the tint. The rule takes no height. The
-   title's underline shows the hover where the tint is faint (Search's rows sit on the page itself). */
+   title's underline shows the hover where the tint is faint (Search's rows sit on the page itself).
+   A group's "Loading" or "none" line opens nothing, so it has the rule alone. */
 [data-index]:has(.rr-row, .cl-row) {
 	box-shadow: inset 0 var(--border) 0 var(--color-base-300);
+}
+[data-index]:has(.rr-row, .cl-more) {
 	cursor: pointer;
 	@media (hover: hover) {
 		&:hover {
@@ -213,6 +216,10 @@
 .rr-row .rr-actions {
 	opacity: 0;
 }
+/* Where they lie over the row, on the row's own tint. */
+.rr-row:hover .rr-actions {
+	background: var(--color-hover);
+}
 .rr-row:hover .rr-actions,
 .rr-row:focus-within .rr-actions,
 [aria-selected='true'] .rr-row .rr-actions,
@@ -254,26 +261,23 @@
 	/* DR-a-10: with a fine pointer the actions show only on hover, focus or selection, so they
 	   hold no space while hidden: they lie over the row's end, on the page's surface that Search's
 	   rows sit on, and the title takes the width. Under a coarse pointer they always show (§10.4),
-	   so they stay in flow. Beside the drawer, the hidden space cost a grouped row its seeders and
-	   age (VA-108). */
+	   so they stay in flow. Beside the drawer, the hidden space cost a grouped List row its seeders
+	   and age (VA-108): they lie beside the title and raw name there, clear of the facts. */
 	@media not (pointer: coarse) {
-		.rr-actions {
+		.rr-row:where(:not(.rr-compact)) .rr-actions {
 			position: absolute;
 			/* Inside the focused row's inset ring (lists.css), never over it. */
-			inset-block: var(--focus-ring-width);
+			inset-block-start: var(--focus-ring-width);
 			inset-inline-end: var(--focus-ring-width);
 			/* 12 px less the inset, so the actions still end at the row's own 12 px end padding. */
 			padding-inline: calc(var(--spacing) * 2) calc(var(--spacing) * 3 - var(--focus-ring-width));
 			background: var(--color-base-200);
 		}
-		.rr-row:hover .rr-actions {
-			background: var(--color-hover);
-		}
 	}
 }
 @container result-row (max-width: 600px) {
 	.rr-files,
-	.cl-others + .rr-facts .rr-optional {
+	.cl-others + .rr-facts :is(.rr-optional, .rr-badges:not(:has(> :not(.rr-optional)))) {
 		display: none;
 	}
 	@media (pointer: coarse) {
@@ -283,9 +287,7 @@
 	}
 }
 @container result-row (max-width: 480px) {
-	/* Out of sight, not out of the accessibility tree: the number beside the seeders is aria-hidden,
-	   and beside a feature's own fact the warning keeps its icon, as in Compact. */
-	.rr-extra + .rr-badges > .rr-badge:has(> .rr-icon) > span,
+	/* Out of sight, not out of the accessibility tree: the number beside the seeders is aria-hidden. */
 	.rr-swarm-words {
 		position: absolute;
 		width: 1px;
@@ -325,7 +327,24 @@
 		flex-direction: column-reverse;
 		gap: 0;
 	}
+	/* An alert's own fact and a warning don't fit one line: the raw name's free line takes the rest,
+	   so the warning keeps its words. A version's title has that line already. */
+	.rr-row:not(.rr-compact, .cl-row > *) .rr-facts:has(> .rr-extra + .rr-badges) {
+		height: 2lh;
+		row-gap: 0;
+		align-content: start;
+	}
 	.rr-action {
 		padding-inline: var(--spacing);
+	}
+	/* Compact's two lines leave no room beside them: over the end of both. */
+	@media not (pointer: coarse) {
+		.rr-compact .rr-actions {
+			position: absolute;
+			inset-block: var(--focus-ring-width);
+			inset-inline-end: var(--focus-ring-width);
+			padding-inline: calc(var(--spacing) * 2) calc(var(--spacing) * 3 - var(--focus-ring-width));
+			background: var(--color-base-200);
+		}
 	}
 }
