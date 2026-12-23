@@ -3,16 +3,27 @@
 // module, passed as VirtualList's `pageScroll`, so a list that scrolls itself (Logs, a file tree)
 // doesn't carry it.
 //
-// Rows brought into view stay clear of the root's `scroll-padding`, which a page with sticky bars
-// sets, and of the list's own `scroll-margin-top` (what lies over the rows alone). The list keeps the reader's place itself, as not every browser anchors scrolling.
+// Rows brought into view stay clear of the list's own `scroll-margin`, which a page with sticky bars
+// sets, and of the root's `scroll-padding` (the restart tray's room). The list keeps the reader's place itself, as not every browser anchors scrolling.
 import { observeWindowOffset, observeWindowRect, type Virtualizer } from '@tanstack/svelte-virtual';
 
 type Whole = Virtualizer<HTMLElement, HTMLElement>;
 type Virtual = Pick<Whole, 'options' | 'getTotalSize' | 'getVirtualItems' | 'measurementsCache'>;
-/** Any of `el` is in the window: focus may move on from it without pulling the reader back. */
+/** What covers the window's top and bottom for `el`: the page's scroll padding and its own margin. */
+export function pads(el: Element = document.documentElement) {
+	const page = getComputedStyle(document.documentElement);
+	const own = getComputedStyle(el);
+	const px = (v: string) => parseFloat(v) || 0; // `auto`, by default
+	return [
+		px(page.scrollPaddingTop) + px(own.scrollMarginTop),
+		px(page.scrollPaddingBottom) + px(own.scrollMarginBottom)
+	] as const;
+}
+/** Any of `el` is in sight: focus may move on from it without pulling the reader back. */
 export function onScreen(el: Element) {
+	const [above, below] = pads(el);
 	const { top, bottom } = el.getBoundingClientRect();
-	return top <= innerHeight && bottom >= 0;
+	return top <= innerHeight - below && bottom >= above;
 }
 const near = (a: number, b: number) => Math.abs(a - b) < 1;
 
@@ -27,14 +38,6 @@ export function createPageScroll() {
 	let shown: unknown;
 
 	const topNow = () => (el?.getBoundingClientRect().top ?? 0) + scrollY;
-	const pads = () => {
-		const s = getComputedStyle(document.documentElement);
-		const over = el ? getComputedStyle(el).scrollMarginTop : '';
-		return [
-			(parseFloat(s.scrollPaddingTop) || 0) + (parseFloat(over) || 0),
-			parseFloat(s.scrollPaddingBottom) || 0
-		] as const;
-	};
 	/**
 	 * Something above the list grew or shrank, or `by` px of rows came in above the ones on screen:
 	 * while the reader is in the rows, they stay put. From the last settled position, not the current
@@ -45,7 +48,7 @@ export function createPageScroll() {
 		const now = topNow();
 		if (by || !near(now, top)) {
 			// Also a reader at the first row, when it would go up under what is pinned.
-			if (seen > top || (now < top && seen > now - pads()[0])) scrollTo(0, seen + now - top + by);
+			if (seen > top || (now < top && seen > now - pads(el)[0])) scrollTo(0, seen + now - top + by);
 			top = now;
 		}
 		seen = scrollY;
@@ -91,7 +94,7 @@ export function createPageScroll() {
 			virt.getTotalSize(); // brings the rows' places up to date
 			const row = virt.measurementsCache[i];
 			if (!row) return;
-			const [above, below] = pads();
+			const [above, below] = pads(el);
 			const from = row.start - virt.options.scrollMargin + top - above;
 			const to = from + above + row.size + below - innerHeight;
 			// A row taller than the room shows its start.
@@ -101,7 +104,7 @@ export function createPageScroll() {
 		},
 		/** A new list: back to its first row, unless what is above the list is on screen. */
 		reset() {
-			const first = Math.max(0, top - pads()[0]);
+			const first = Math.max(0, top - pads(el)[0]);
 			if (scrollY > first) scrollTo(0, first);
 			seen = scrollY; // else `place` would take the reader back to where they were
 		},
@@ -121,7 +124,7 @@ export function createPageScroll() {
 			};
 		},
 		/** The height rows show in. */
-		height: () => innerHeight - pads()[0] - pads()[1]
+		height: () => innerHeight - pads(el)[0] - pads(el)[1]
 	};
 }
 export type PageScroll = ReturnType<typeof createPageScroll>;

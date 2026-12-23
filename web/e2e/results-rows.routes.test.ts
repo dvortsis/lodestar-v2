@@ -5,6 +5,7 @@ import { group, hit, siblings } from './detail.fixtures';
 import { body, expect, hashOf, server, type Hit } from './search-results.fixtures';
 import { expectNoA11yViolations } from './a11y';
 import { test } from './support/test';
+import { enlarge } from './support/text-size';
 
 const LONG = 'The Remarkable Voyages of the Lantern Keeper and Her Extraordinary Crew';
 const SHAPES: Partial<Hit>[] = [
@@ -97,23 +98,6 @@ const cut = (page: Page, large = false) =>
 			}),
 		large
 	);
-
-/** Text at `n` times its size, and the reader's own line height: the tokens every line is set in. */
-const enlarge = (page: Page, n: number) =>
-	page.addInitScript((n) => {
-		const sizes = { caption: [12, 16], small: [13, 18], body: [14, 20], 'body-lg': [16, 24] };
-		const css = Object.entries(sizes).map(
-			([k, [size, line]]) =>
-				`--text-${k}:${size! * n}px!important;--text-${k}--line-height:${line! * n}px!important`
-		);
-		const add = () => {
-			const style = document.createElement('style');
-			style.textContent = `:root{${css.join(';')}}`;
-			document.documentElement.append(style);
-		};
-		if (document.documentElement) add();
-		else document.addEventListener('readystatechange', add, { once: true });
-	}, n);
 
 for (const width of [320, 390, 1366]) {
 	for (const touch of [false, true]) {

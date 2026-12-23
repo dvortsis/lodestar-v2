@@ -7,6 +7,7 @@ import { body, expect, hashOf, hits, server } from './search-results.fixtures';
 import { expectNoA11yViolations } from './a11y';
 import { liveEvents } from './support/events-server';
 import { test } from './support/test';
+import { enlarge } from './support/text-size';
 
 const drawer = (page: Page) => page.getByTestId('drawer');
 const list = (page: Page) => page.locator('main [role="grid"], main [role="listbox"]').first();
@@ -70,6 +71,7 @@ async function settledScroll(page: Page) {
 	return was;
 }
 
+const busy = { status: 503, body: { error: { code: 'unavailable', message: 'busy' } } };
 const SIZES = [
 	{ width: 320, height: 800 },
 	{ width: 390, height: 800 },
@@ -99,7 +101,7 @@ for (const viewport of SIZES) {
 					expect(at).toEqual({ inner: 0, overflow: 'visible' });
 					// Not on screen with the first rows: it would read as if they were all.
 					await expect(page.getByTestId('results-end')).not.toBeInViewport();
-					await page.keyboard.press('End');
+					// Not by the End key: the browser animates that, and would go on after a jump.
 					await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
 					await expect(rowAt(page, 49)).toBeInViewport();
 					const last = (await rowAt(page, 49).boundingBox())!;
@@ -616,7 +618,6 @@ test.describe('Cards: the columns change', () => {
 });
 
 test.describe('what the rows are is said where the reader is', () => {
-	const busy = { status: 503, body: { error: { code: 'unavailable', message: 'busy' } } };
 	for (const viewport of [SIZES[1]!, { width: 1366, height: 800 }]) {
 		for (const density of ['comfortable', 'cards']) {
 			test(`a failed search shows from mid-list, ${density}, ${viewport.width} px`, async ({
@@ -647,6 +648,39 @@ test.describe('what the rows are is said where the reader is', () => {
 				await expect(rowAt(page, 0)).toBeInViewport();
 			});
 		}
+
+		test(`a failed search shows from under the bars too, ${viewport.width} px`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize(viewport);
+			let failing = false;
+			server(mock, () => (failing ? busy : body(hits(50))));
+			await go('/search?q=lantern');
+			await ready(page);
+			await expect(rowAt(page, 0)).toBeVisible();
+			const box = page.getByRole('combobox', { name: 'Search torrents' });
+			await box.focus();
+			await page.keyboard.press('End');
+			// The bar has its full height once its tools are in.
+			await expect(page.locator('[data-search-bar]').getByText('Builder')).toBeVisible();
+			// The results' top is in the window, and behind the pinned bars.
+			await page.evaluate(() => {
+				const results = document.querySelector('section.rp')!;
+				scrollBy(0, results.getBoundingClientRect().top - 20);
+			});
+			await settledScroll(page);
+			// Before the typing: the bar may search without waiting for Enter.
+			failing = true;
+			await page.keyboard.type(' keeper');
+			await page.keyboard.press('Enter');
+			const error = page.getByTestId('results-error');
+			await expect(error).toBeInViewport({ ratio: 1 });
+			await expect
+				.poll(async () => (await error.boundingBox())!.y - (await pinned(page)))
+				.toBeGreaterThanOrEqual(0);
+		});
 
 		test(`an expired page says it started over, ${viewport.width} px`, async ({
 			page,
@@ -802,9 +836,14 @@ test.describe('what the rows are is said where the reader is', () => {
 });
 
 /** A page of 50 rows with its live count registered, and the event that brings the banner. */
-async function liveRows(page: Page, mock: OpenApiMock, query = '') {
+async function liveRows(
+	page: Page,
+	mock: OpenApiMock,
+	query = '',
+	answer: Parameters<typeof server>[1] = () => body(hits(50))
+) {
 	const events = await liveEvents(page);
-	server(mock, () => body(hits(50)));
+	server(mock, answer);
 	mock.on('registerSearchLive', { status: 200, body: { id: 'a1', since: 100 } });
 	await page.goto(`/search?q=lantern${query}`);
 	await ready(page);
@@ -1065,6 +1104,113 @@ for (const width of [390, 1366]) {
 			expect(await topOf(page, seen)).toBe(at);
 		});
 	}
+}
+
+/** What lies over the focused element at its middle, near its top or near its bottom, if anything. */
+const covered = (page: Page) =>
+	page.evaluate(() => {
+		const el = document.activeElement!;
+		const r = el.getBoundingClientRect();
+		const name = `${el.tagName} "${(el.getAttribute('aria-label') ?? el.textContent ?? '').trim().slice(0, 40)}"`;
+		if (r.width < 2 || r.height < 2) return null; // for screen readers only
+		if (r.bottom <= 0 || r.top >= innerHeight) return `${name} is off screen`;
+		const x = r.left + r.width / 2;
+		for (const y of [r.top + 3, r.top + r.height / 2, r.bottom - 3]) {
+			const top = document.elementFromPoint(x, y);
+			if (!top || !(el.contains(top) || top.contains(el)))
+				return `${name} at ${Math.round(y)}: under ${top?.className || top?.tagName}`;
+		}
+		return null;
+	});
+
+// WCAG 2.4.11, for everything the keyboard reaches, whatever is pinned.
+for (const width of [390, 768, 1366]) {
+	for (const bulk of [false, true]) {
+		for (const [how, text] of [
+			['100% text', 1],
+			['200% text', 2],
+			// Older browsers leave what is on screen where it is: here none of them helps at all.
+			['no scroll margins', 1]
+		] as const) {
+			test(`nothing with focus is covered, ${width} px${bulk ? ', bulk bar' : ''}, ${how}`, async ({
+				page,
+				mock
+			}) => {
+				await page.setViewportSize({ width, height: 800 });
+				if (text > 1) await enlarge(page, text);
+				// A second page that fails: its message and Retry are under the rows.
+				const { arrive } = await liveRows(page, mock, '', (sent) =>
+					sent.cursor ? busy : body(hits(50), { next_cursor: 'p2', total: 100 })
+				);
+				if (how === 'no scroll margins')
+					await page.addStyleTag({
+						content: `#results, #results *:not([role$='grid']) { scroll-margin: 0 !important; }`
+					});
+				await bring(page, 12);
+				await rowAt(page, 12).focus();
+				if (bulk) {
+					await page.keyboard.press('x');
+					await expect(page.locator('.bb')).toBeVisible();
+				} else await arrive();
+				const seen: string[] = [];
+				for (const [key, stops] of [
+					['Shift+Tab', 30],
+					['Tab', 60]
+				] as const)
+					for (let i = 0; i < stops; i++) {
+						await page.keyboard.press(key);
+						await settledScroll(page);
+						// Past the page's first or last stop.
+						if (await page.evaluate(() => document.activeElement === document.body)) break;
+						const found = await covered(page);
+						if (found) seen.push(`${key} ${i}: ${found}`);
+					}
+				expect(seen).toEqual([]);
+			});
+		}
+	}
+}
+
+for (const width of [390, 1366]) {
+	test(`using what is pinned leaves the page where it is, ${width} px`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		server(mock, () => body(hits(50)));
+		await go('/search?q=lantern');
+		await ready(page);
+		await bring(page, 25);
+		const box = page.getByRole('combobox', { name: 'Search torrents' });
+		await box.click();
+		// The bar grows by its tools on the first focus, over the rows.
+		await expect(page.locator('[data-search-bar]').getByText('Builder')).toBeVisible();
+		const y = await settledScroll(page);
+		await expect(rowAt(page, 25)).toBeInViewport();
+		// Not a letter: that would run a new search, which rightly starts at its first row.
+		for (const key of ['End', 'ArrowLeft', 'Home', 'ArrowRight']) {
+			await page.keyboard.press(key);
+			expect(await settledScroll(page)).toBe(y);
+		}
+		// By focus(), as Tab here would take a suggestion, which is a new search too.
+		for (const name of ['Syntax', 'Builder', 'Natural phrasing']) {
+			await page.locator('[data-search-bar]').getByRole('button', { name }).focus();
+			expect(await settledScroll(page)).toBe(y);
+		}
+		// The toolbar is pinned from 1024 px, and the bulk bar everywhere.
+		if (width >= 1024) {
+			await page.locator('.tb select').first().focus();
+			expect(await settledScroll(page)).toBe(y);
+		}
+		await rowAt(page, 25).focus();
+		await page.keyboard.press('x');
+		const bulk = page.locator('.bb');
+		await expect(bulk).toBeVisible();
+		const now = await settledScroll(page);
+		await bulk.getByRole('button').first().focus();
+		expect(await settledScroll(page)).toBe(now);
+	});
 }
 
 for (const width of [390, 1366]) {

@@ -38,54 +38,66 @@ export function registerResultsCommands(
 
 /**
  * The page scrolls the rows under the sticky query bar and toolbar, and over the bulk bar
- * (results.css). Their heights are the page's scroll padding, so a row brought into view (the arrows,
- * Tab, the drawer closing) is never under one, and where the toolbar, rail and drawer stick. On the
- * page's frame, not the root: applying a theme clears the root's own properties. Here, with what
- * loads after the first rows: nothing is pinned before the page scrolls.
+ * (results.css). What they cover is the results' own scroll margin, so a row brought into view (the
+ * arrows, Tab, the drawer closing) is never under one, and where the toolbar, rail and drawer stick.
+ * Not the page's scroll padding: the browser would then scroll the page for focus or typing in the
+ * bars themselves. On the page's frame, not the root: applying a theme clears the root's own
+ * properties. Here, with what loads after the first rows: nothing is pinned before the page scrolls.
  */
-export function pinBars(panel: HTMLElement): () => void {
-	const root = document.documentElement.style;
+export function pinBars(panel: HTMLElement) {
 	const frame = panel.closest<HTMLElement>('[data-page-frame]')?.style;
 	const bar = document.querySelector('[data-search-bar]');
+	const results = panel.parentElement!;
 	const height = (el: Element | null) =>
 		el && getComputedStyle(el).position === 'sticky' ? (el as HTMLElement).offsetHeight : 0;
-	let pad = 0;
-	/** What has just been pinned covers the focused row, which was in sight: the row is brought in. */
-	const uncover = (was: number) => {
-		const row = document.activeElement;
-		if (!panel.contains(row) || !row?.closest('[data-index]')) return;
-		const { top, bottom } = row.getBoundingClientRect();
-		// Not scrollIntoView: Chrome 141 leaves a row that is on screen, whatever its scroll margin.
-		if (top < pad && bottom > was) scrollBy(0, top - pad);
+	let above = 0;
+	let below = 0;
+	/**
+	 * Scrolls what has focus in the results, their toolbar too, out from under what is pinned, if any of it was in sight
+	 * below `was`. By itself: Chrome 141's scrolling leaves what is on screen, whatever its margin.
+	 */
+	const clear = (was = 0) => {
+		const el = document.activeElement!;
+		// Not what is pinned itself. The toolbar is on wide windows, and under the query bar on others.
+		if (!results.contains(el) || height(el.closest('.tb, .lv-banner, .bb, .sticky'))) return;
+		const { top, bottom } = el.getBoundingClientRect();
+		if (bottom <= was || top >= innerHeight) return;
+		const up = top - above;
+		const by = up < 0 ? up : Math.min(up, Math.max(0, bottom - innerHeight + below));
+		if (by) scrollBy(0, by);
 	};
 	const measure = () => {
 		const first = height(bar);
 		// "Details couldn't load" (routes/search) lies over the toolbar.
 		const over = height(document.querySelector('#results > .sticky'));
 		const top = first + Math.max(over, height(document.querySelector('.tb')));
+		const bulk = document.querySelector('.bb');
+		const was = above;
+		// "N new results" waits under them, over the rows alone.
+		above = top + height(document.querySelector('.lv-banner'));
+		below = bulk ? height(bulk) + (parseFloat(getComputedStyle(bulk).bottom) || 0) : 0;
 		frame?.setProperty('--pin-bar', `${first}px`);
 		frame?.setProperty('--pin-top', `${top}px`);
-		const bulk = document.querySelector('.bb');
-		const under = bulk ? height(bulk) + (parseFloat(getComputedStyle(bulk).bottom) || 0) : 0;
-		const was = pad;
-		// The restart tray makes the same room at the page's end (RestartBanner), and keeps it.
-		const tray = parseFloat(document.body.style.paddingBottom) || 0;
-		root.scrollPadding = `${top}px 0 ${Math.max(under, tray)}px`;
-		// "N new results" waits under them, over the rows alone: theirs to clear (results.css), or focus
-		// going to the drawer or to its own Show would scroll the page.
-		const live = height(document.querySelector('.lv-banner'));
-		frame?.setProperty('--pin-over', `${live}px`);
-		pad = top + live;
+		frame?.setProperty('--clear-top', `${above}px`);
+		frame?.setProperty('--clear-bottom', `${below}px`);
 		// In the next frame: the list first makes up for the room the banner took above it.
-		if (pad > was) requestAnimationFrame(() => uncover(was));
+		if (above > was) requestAnimationFrame(() => clear(was));
+	};
+	// The keyboard's focus alone: a press must not move what it is on before it ends.
+	const focused = (e: FocusEvent) => {
+		if ((e.target as Element).matches(':focus-visible')) requestAnimationFrame(() => clear());
 	};
 	// The toolbar and the bulk bar come and go inside #results, which resizes with them.
 	const observer = new ResizeObserver(measure);
-	for (const el of [panel.parentElement, bar]) if (el) observer.observe(el);
+	for (const el of [results, bar]) if (el) observer.observe(el);
 	addEventListener('resize', measure); // a short window pins nothing
-	return () => {
-		observer.disconnect();
-		removeEventListener('resize', measure);
-		root.scrollPadding = '';
+	results.addEventListener('focusin', focused);
+	return {
+		clear,
+		stop() {
+			observer.disconnect();
+			removeEventListener('resize', measure);
+			results.removeEventListener('focusin', focused);
+		}
 	};
 }

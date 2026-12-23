@@ -11,7 +11,7 @@ The search page's results list (S-search-2a; architecture §10.4, §10.5, §10.1
 - `ResultsPanel.svelte` + `results.css`: the panel in `#results`: every state, the list, j/k. `results.css` also holds the page grid's rule (see the search README).
   - **Paging (S-search-3):** the list's sentinel asks for the next cursor page as it scrolls near the end. Under the list, a visible "Load more" does the same for the keyboard and AT, and an end line replaces it after the last page. One request either way (the store ignores a second `loadMore` while one is out). Focus stays on the button while a page loads, and moves to the end line, or to Retry when the page fails, if the button had it. A new page isn't announced, beyond the list's own "Loading more torrents…" status (§10.13).
   - **Scrolling (X-va-results-list):** the page scrolls the rows (`ui/lists/page-scroll.svelte.ts`), so the end line follows the last one. The query bar stays on screen, and from x-large the toolbar, the filter rail and the drawer too; a window under 40rem tall pins nothing from 40rem wide.
-- `commands.ts`: j/k in the `search` scope, and `pinBars`, which measures what is pinned for the page's scroll padding.
+- `commands.ts`: j/k in the `search` scope, and `pinBars`, which measures what is pinned: the results' scroll margin (`results.css`), and where the toolbar, rail and drawer stick.
 - `composition.ts`: a hit's composition as CategoryBar segments, summary and dominant share.
 - `links.ts`: resolved links for the empty state and the adult notice.
 

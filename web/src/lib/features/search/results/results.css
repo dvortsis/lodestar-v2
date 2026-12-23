@@ -117,10 +117,20 @@
 	top: var(--pin-top, 0);
 	z-index: 2; /* over Table's sticky column names, or Show can't be clicked */
 }
-.rp > :not(.lv-banner) {
+/* What the pinned bars cover (`pinBars`): the results' own margin, so the bars never count as
+   covered themselves. Not in Table, whose own box would take it for its rows. */
+#results,
+.tb,
+.tb * {
+	scroll-margin-top: var(--pin-bar, 0);
+}
+.rp {
+	scroll-margin-top: var(--pin-top, 0);
+}
+.rp > :not(.lv-banner, .bb, :has(> .rt)) {
 	&,
 	& * {
-		scroll-margin-top: var(--pin-over, 0);
+		scroll-margin-block: var(--clear-top, 0) var(--clear-bottom, 0);
 	}
 }
 /* "Details couldn't load" (routes/search) sticks too: under the query bar, not over it. */
