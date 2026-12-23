@@ -817,3 +817,32 @@ test.describe('X-narrow-states-2: no blank card', () => {
 		}
 	}
 });
+
+for (const width of [320, 390]) {
+	test(`a suspect torrent's warning shows beside the alert's own fact at ${width} px`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		detailMocks(mock, LANTERN, [
+			row(2, true, { swarm_suspect: true }),
+			row(1, true, { swarm_suspect: true, verified: false })
+		]);
+		await go('/alerts/1');
+		for (const id of [1, 2]) {
+			const badge = page.getByTestId(`alert-row-${id}-suspect-badge`);
+			await expect(badge).toHaveText('Suspect seeders'); // read out in full
+			await expect
+				.poll(() =>
+					badge.evaluate((el) => {
+						const line = el.closest('.rr-facts')!.getBoundingClientRect();
+						const icon = el.querySelector('svg')!.getBoundingClientRect();
+						return icon.width > 8 && icon.bottom <= line.bottom + 1 && icon.right <= line.right + 1;
+					})
+				)
+				.toBe(true);
+			await expect(page.getByTestId(`alert-row-${id}-matched`)).toBeInViewport();
+		}
+	});
+}

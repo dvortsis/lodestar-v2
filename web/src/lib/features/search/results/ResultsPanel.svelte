@@ -831,7 +831,7 @@
 						{#snippet row(r)}
 							{#if G && G.isGroupRow(r)}
 								<div role="gridcell" class="rp-cell" data-hash={G.hitOf(r).hash}>
-									<G.VersionRow row={r} testid="result-{r.key}" />
+									<G.VersionRow row={r} {density} testid="result-{r.key}" />
 								</div>
 							{:else}
 								{@const hit = r as SearchHit}

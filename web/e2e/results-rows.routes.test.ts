@@ -1,8 +1,9 @@
 // No row's content is cut (VA-002, VA-003): every badge, grouped rows and long names, in List and
 // Compact, with a mouse and by touch. A fact that doesn't fit drops whole; none shows a sliver.
 import type { Page } from '@playwright/test';
-import { hit } from './detail.fixtures';
+import { group, hit, siblings } from './detail.fixtures';
 import { body, expect, hashOf, server, type Hit } from './search-results.fixtures';
+import { expectNoA11yViolations } from './a11y';
 import { test } from './support/test';
 
 const LONG = 'The Remarkable Voyages of the Lantern Keeper and Her Extraordinary Crew';
@@ -209,4 +210,154 @@ for (const width of [320, 390, 1366]) {
 			});
 		}
 	}
+}
+
+const NAMES = [
+	'2160p.WEB-DL.DDP5.1.HEVC-GRP',
+	'1080p.BluRay.x264-OTHER',
+	'720p.HDTV.x264-SMALL'
+].map((end) => `The.Lantern.Keeper.2021.${end}`);
+/** One group of four versions, then plain rows. */
+const versions = (over: Partial<Hit> = {}) => [
+	hit({ id: 1, hash: hashOf(1), title: 'The Lantern Keeper', others: 3, ...over }),
+	...Array.from({ length: 6 }, (_, i) =>
+		hit({ id: i + 2, hash: hashOf(i + 2), title: `Lantern Keeper ${i + 2}`, ...over })
+	)
+];
+const others = {
+	...siblings(hashOf(1)),
+	other_versions: group(
+		NAMES.map((name, i) =>
+			hit({ id: 50 + i, hash: hashOf(50 + i), title: 'The Lantern Keeper', name })
+		)
+	)
+};
+/** The facts a row shows, in the order they stand on its line. */
+const factsOf = (page: Page, index: number) =>
+	page.locator(`main [data-index="${index}"] .rr-facts`).evaluate((line) => {
+		const box = line.getBoundingClientRect();
+		return [...line.children]
+			.map((el) => ({ el, r: el.getBoundingClientRect() }))
+			.filter(({ r }) => r.width > 1 && r.height > 1 && r.top < box.bottom - 0.5)
+			.sort((a, b) => a.r.left - b.r.left)
+			.map(({ el }) => [...el.classList].find((c) => c.startsWith('rr-') && c !== 'rr-fact'));
+	});
+
+for (const width of [320, 390, 1366]) {
+	for (const density of ['comfortable', 'compact']) {
+		test(`other versions are told apart by name, with the parent's facts, ${width} px, ${density}`, async ({
+			page,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 900 });
+			server(mock, () => body(versions(), { collapsed: true, groups: 7 }));
+			mock.on('getTorrentSiblings', others);
+			await page.goto(`/search?q=lantern&density=${density}`);
+			await expect(page.locator('[data-keys-ready]')).toBeVisible();
+			await page.locator('main [data-index="0"]').focus();
+			await page.keyboard.press('ArrowRight');
+			const rows = page.locator('main [data-row="version"]');
+			await expect(rows).toHaveCount(3);
+			await expect(rows.locator('.rr-title')).toHaveText(NAMES);
+			await page.evaluate(() => document.fonts.ready.then(() => undefined));
+			// A comfortable row has the room to show the whole name, however narrow.
+			if (density === 'comfortable')
+				for (const title of await rows.locator('.rr-title').all())
+					expect(await title.evaluate((t) => t.scrollHeight - t.clientHeight)).toBeLessThanOrEqual(
+						0
+					);
+			// The parent's, in the parent's order.
+			await expect.poll(() => factsOf(page, 1)).toEqual(await factsOf(page, 0));
+			expect(await cut(page)).toEqual([]);
+		});
+	}
+}
+
+for (const colorMode of ['light', 'dark'] as const) {
+	test.describe(`a row is one thing to open, ${colorMode}`, () => {
+		test.use({ themeId: `riverstone-${colorMode}`, colorMode });
+		test('a rule between rows, the hover tint, the pointer', async ({ page, mock }) => {
+			await page.setViewportSize({ width: 1366, height: 900 });
+			server(mock, () => body(versions()));
+			await page.goto('/search?q=lantern&density=comfortable');
+			const row = page.locator('main [data-index="2"]');
+			await expect(row).toBeVisible();
+			const look = () =>
+				row.evaluate((el) => {
+					const css = getComputedStyle(el);
+					const probe = document.createElement('i');
+					probe.style.background = 'var(--color-hover)';
+					document.body.append(probe);
+					const hover = getComputedStyle(probe).backgroundColor;
+					probe.remove();
+					return {
+						cursor: css.cursor,
+						rule: css.boxShadow.includes('inset'),
+						tint: css.backgroundColor === hover,
+						underline: getComputedStyle(el.querySelector('.rr-title')!).textDecorationLine
+					};
+				});
+			await page.mouse.move(0, 0);
+			await expect
+				.poll(look)
+				.toEqual({ cursor: 'pointer', rule: true, tint: false, underline: 'none' });
+			await row.hover();
+			await expect
+				.poll(look)
+				.toEqual({ cursor: 'pointer', rule: true, tint: true, underline: 'underline' });
+			await expectNoA11yViolations(page);
+		});
+	});
+}
+
+for (const width of [1366, 1440, 1600])
+	test(`beside the drawer at ${width} px, every row keeps its size, seeders and age (VA-108)`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		const flags = ['private', 'v2', 'ambiguous'];
+		server(mock, () => body(versions({ others: 3, flags }), { collapsed: true, groups: 7 }));
+		await page.goto('/search?q=lantern&density=comfortable');
+		await expect(page.locator('[data-keys-ready]')).toBeVisible();
+		await page.locator('main [data-index="0"]').focus();
+		await page.keyboard.press('Enter');
+		await expect(page.getByTestId('drawer')).toBeVisible();
+		for (let i = 0; i < 7; i++)
+			await expect
+				.poll(() => factsOf(page, i))
+				.toEqual(expect.arrayContaining(['rr-size', 'rr-swarm', 'rr-discovered']));
+	});
+
+for (const [width, scale] of [
+	[320, 1],
+	[320, 2],
+	[390, 2],
+	[1366, 2]
+] as const) {
+	test(`Cards at ${scale * 100}% text, ${width} px: no card is cut or lies over the next`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 1400 });
+		await enlarge(page, scale);
+		server(mock, () => body(rows(false), { collapsed: true, groups: SHAPES.length }));
+		await page.goto('/search?q=lantern&density=cards');
+		await expect(page.locator('.cd-tile').first()).toBeVisible();
+		await page.evaluate(() => document.fonts.ready.then(() => undefined));
+		expect(
+			await page.locator('.cd-tile').evaluateAll((tiles) =>
+				tiles.flatMap((t) => {
+					const name = t.querySelector('.cd-title')!.textContent;
+					const row = t.closest('[data-index]')!.getBoundingClientRect();
+					const out: string[] = [];
+					if (t.scrollHeight > t.clientHeight + 1)
+						out.push(`${name}: ${t.scrollHeight} px in ${t.clientHeight}`);
+					if (t.getBoundingClientRect().bottom > row.bottom + 0.5)
+						out.push(`${name}: past its row`);
+					return out;
+				})
+			)
+		).toEqual([]);
+	});
 }
