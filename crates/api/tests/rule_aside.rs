@@ -4,6 +4,7 @@
 //! writer's judgment of what waits serves each one the rule doesn't hold
 //! with the marks today's filter gives it.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -17,6 +18,9 @@ use lodestar_search::SearchIndex;
 use lodestar_store::{
     ClassCorrection, HotColumns, NewTorrent, SourceId, Store, StoreConfig, SwarmHot, flags,
 };
+
+#[path = "support/older_index.rs"]
+mod older_index;
 
 const NOW: i64 = 1_800_000_000;
 
@@ -511,19 +515,23 @@ fn a_size_rule_puts_aside_by_the_content_files_sizes() {
     assert!(served(&api, ids[0]));
 }
 
-/// The index and the filter read one size. Over whole and partial file
-/// lists, with a file that has padding's attribute, name and place in the
-/// pieces in every combination, a `size:` rule, its negation, and one on
-/// each side of a limit between the size read and the size shown put aside
-/// exactly the torrents the filter then hides, judging every one.
-#[test]
-fn a_size_rule_puts_aside_exactly_what_the_filter_hides() {
+/// Torrents to try `size:` rules on: each one's id with the size a rule
+/// reads, worked out here; the sizes to ask for; and, for each torrent
+/// read at another size than the one shown, a limit between the two.
+struct Sized {
+    torrents: Vec<(i64, u64)>,
+    sizes: BTreeSet<u64>,
+    limits: BTreeSet<u64>,
+}
+
+/// Stores, beside `lone` of one 1 GiB file, whole and partial file lists
+/// with a file that has padding's attribute, name and place in the pieces
+/// in every combination. Each is named *Lake Walk*.
+fn store_sized(api: &FiltersApi, lone: i64) -> Sized {
     const PIECE: i64 = 1 << 16;
-    let (mut api, ids, _dir) = setup(&["Lake Walk 2021"], false);
-    // Each torrent with the size a rule reads, worked out here.
-    let mut torrents: Vec<(i64, u64)> = vec![(ids[0], 1 << 30)];
-    let mut sizes = std::collections::BTreeSet::from([1u64 << 30]);
-    let mut limits = std::collections::BTreeSet::new();
+    let mut torrents: Vec<(i64, u64)> = vec![(lone, 1 << 30)];
+    let mut sizes = BTreeSet::from([1u64 << 30]);
+    let mut limits = BTreeSet::new();
     for path in [".pad/7", "_____padding_file_7_", "more.mkv"] {
         for attr in ["", "p"] {
             for to_the_piece in [true, false] {
@@ -534,7 +542,7 @@ fn a_size_rule_puts_aside_exactly_what_the_filter_hides() {
                     let second = PIECE - 1_000 - i64::from(!to_the_piece);
                     let files = [("walk.mkv", first, ""), (path, second, attr)];
                     let name = format!("Lake Walk {n}");
-                    let (id, shown) = store_listed(&api, &name, &files, partial);
+                    let (id, shown) = store_listed(api, &name, &files, partial);
                     // A padding name claims padding as the attribute does;
                     // the attribute alone doesn't make it so.
                     let padding = path != "more.mkv" && to_the_piece;
@@ -553,6 +561,25 @@ fn a_size_rule_puts_aside_exactly_what_the_filter_hides() {
         }
     }
     assert!(!limits.is_empty(), "some are read at another size");
+    Sized {
+        torrents,
+        sizes,
+        limits,
+    }
+}
+
+/// The index and the filter read one size. Over [`store_sized`]'s
+/// torrents, a `size:` rule, its negation, and one on each side of a limit
+/// between the size read and the size shown put aside exactly the torrents
+/// the filter then hides, judging every one.
+#[test]
+fn a_size_rule_puts_aside_exactly_what_the_filter_hides() {
+    let (mut api, ids, _dir) = setup(&["Lake Walk 2021"], false);
+    let Sized {
+        torrents,
+        sizes,
+        limits,
+    } = store_sized(&api, ids[0]);
     let all: Vec<i64> = torrents.iter().map(|(id, _)| *id).collect();
     let judge_every = |api: &FiltersApi| {
         judge_waiting(api);
@@ -612,6 +639,119 @@ fn a_size_rule_puts_aside_exactly_what_the_filter_hides() {
         judge_every(&api);
         assert!(all.iter().all(|&id| !hidden(&api, id)));
     }
+}
+
+/// Serves `api`'s store as it stands from an index of the version before
+/// this one, as during a rebuild.
+fn index_older(api: &mut FiltersApi, dir: &std::path::Path) {
+    let mut store = api.store.lock().unwrap();
+    {
+        let index = SearchIndex::open(&lodestar_search::index_dir(dir)).unwrap();
+        let mut w = index.writer(15 << 20).unwrap();
+        while w.catch_up(&mut store, 1_000).unwrap() > 0 {}
+        w.commit().unwrap();
+        w.finish().unwrap();
+    }
+    let older = (&lodestar_search::schema::V10_FIELDS[..], &[][..]);
+    let handle = older_index::serve_older(dir, &dir.join("t.db"), &mut store, older);
+    assert!(!handle.index().reads_rule_sizes());
+    drop(store);
+    api.index = Some(handle);
+}
+
+/// While an index without the filter's size serves, a rule on the size
+/// puts aside at least what the filter hides, however the clause is
+/// nested, and nothing the rest of the rule leaves out.
+#[test]
+fn an_older_index_puts_aside_every_torrent_a_size_rule_may_match() {
+    let (mut api, ids, dir) = setup(&["Lake Walk 2021", "Garden Tour 2022"], false);
+    let sized = store_sized(&api, ids[0]);
+    let garden = ids[1];
+    index_older(&mut api, dir.path());
+    let all: Vec<i64> = sized.torrents.iter().map(|(id, _)| *id).collect();
+    let log = api.index.as_ref().unwrap().index().reindex_watermark();
+    let log = log.unwrap();
+    let aside = |query: &str| {
+        {
+            let index = api.index.as_ref().unwrap().index();
+            let store = api.store.lock().unwrap();
+            assert_eq!(index.watermark().unwrap(), store.max_id().unwrap());
+            let seq = index.reindex_watermark().unwrap();
+            assert!(store.reindex_after(seq, 1).unwrap().is_empty());
+        }
+        add_rule(&api, query, "hide", None);
+        let every = all.iter().copied().chain([garden]);
+        let aside: Vec<i64> = every.filter(|&id| !served(&api, id)).collect();
+        // Back as it was indexed, for the next rule.
+        let id = api.store.lock().unwrap().rule_set().unwrap().rules[0].id;
+        apply(&api, Change::RemoveRule { id });
+        let store = api.store.lock().unwrap();
+        let c = store.connection();
+        let clear = "UPDATE torrents SET flags = flags & ~?1";
+        c.execute(clear, [flags::LIST_PENDING]).unwrap();
+        c.execute_batch("DELETE FROM list_pending").unwrap();
+        // The log as it was too: a seq missing from it reads as pruned.
+        c.execute("DELETE FROM reindex_log WHERE seq > ?1", [log])
+            .unwrap();
+        c.execute(
+            "UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'reindex_log'",
+            [log],
+        )
+        .unwrap();
+        aside
+    };
+    for n in &sized.limits {
+        let over = |read: u64| read > *n;
+        // Each query with whether it matches a *Lake Walk* read over the
+        // limit, and one read under it.
+        for (query, matches) in [
+            (format!("walk size:>{n}B"), [true, false]),
+            (format!("walk size:<{n}B"), [false, true]),
+            (format!("walk -size:<{n}B"), [true, false]),
+            (format!("walk -size:>{n}B"), [false, true]),
+            (format!("walk (size:>{n}B | tour)"), [true, false]),
+            (format!("walk -(size:<{n}B | tour)"), [true, false]),
+            (format!("walk -(lake size:<{n}B)"), [true, false]),
+            (format!("walk -(lake -size:>{n}B)"), [true, false]),
+        ] {
+            let aside = aside(&query);
+            for (id, read) in &sized.torrents {
+                if matches[usize::from(!over(*read))] {
+                    assert!(aside.contains(id), "{query} at {read}");
+                }
+            }
+            assert!(!aside.contains(&garden), "{query}: not a walk");
+        }
+    }
+    // A rule that doesn't read the size is searched for as it is.
+    assert_eq!(aside("tour"), [garden]);
+}
+
+/// Where an older index finds more than the bound allows with the size
+/// left open, it's searched with the rule as it is.
+#[test]
+fn an_older_index_past_the_bound_reads_the_size_shown() {
+    let (mut api, ids, dir) = setup(&["Lake Walk 2021", "Garden Tour 2022"], false);
+    let files = [("walk.mkv", 1_000, "")];
+    let (small, _) = store_listed(&api, "Lake Walk 2022", &files, false);
+    index_older(&mut api, dir.path());
+    // Stored past the watermark, with no file list to read: with one more
+    // torrent they're as many as the bound allows, with two too many.
+    api.store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                 file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+             SELECT randomblob(20), 'x', 1, 1, 1, 1, 1, 0, 1, 1, 1 FROM n",
+            [lodestar_store::MAX_ASIDE as i64 - 1],
+        )
+        .unwrap();
+    add_rule(&api, "walk size:<1MB", "hide", None);
+    assert!(!served(&api, small));
+    assert!(served(&api, ids[0]) && served(&api, ids[1]));
 }
 
 /// More than `MAX_ASIDE` torrents to put aside: none are, and the re-judge

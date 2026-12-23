@@ -1607,6 +1607,13 @@ impl SearchIndex {
         self.compile_cancelled(node, now, utc_offset, false, cancel)
     }
 
+    /// Whether a rule's `size:` ([`SearchIndex::query_rule`]) reads each
+    /// torrent's size as the filter does. An index without the column
+    /// (before v10) reads the size shown.
+    pub fn reads_rule_sizes(&self) -> bool {
+        self.fields.filter_size != compile::ABSENT
+    }
+
     /// [`SearchIndex::query_cancelled`] for a filter rule's query, at UTC:
     /// its `size:` reads each torrent's size as the filter does
     /// ([`Fields::filter_size`]), where a search reads the size shown. On
@@ -1881,7 +1888,7 @@ impl SearchIndex {
         } else {
             Resolved::new()
         };
-        let rule_sizes = how.rule_sizes && self.fields.filter_size != compile::ABSENT;
+        let rule_sizes = how.rule_sizes && self.reads_rule_sizes();
         // `file:(…)` clauses run on the file index first, but for what
         // the torrent index's bucket terms answer (X-search-files-5).
         let buckets = self.bucket_terms_ready(snapshot);

@@ -3807,6 +3807,36 @@ fn adult_as_any(node: &Node) -> Node {
     }
 }
 
+/// `node` with each clause on the torrent's size matching everything, or
+/// nothing where it's excluded (`not`): it matches wherever `node` does,
+/// whatever size each torrent is read at. `file:(size:…)` reads a file's
+/// size, and stays.
+fn size_as_any(node: &Node, not: bool) -> Node {
+    use lodestar_search::query::NumField;
+    match node {
+        Node::Range {
+            field: NumField::Size,
+            ..
+        } if not => Node::Not {
+            of: Box::new(Node::All),
+        },
+        Node::Range {
+            field: NumField::Size,
+            ..
+        } => Node::All,
+        Node::And { of } => Node::And {
+            of: of.iter().map(|n| size_as_any(n, not)).collect(),
+        },
+        Node::Or { of } => Node::Or {
+            of: of.iter().map(|n| size_as_any(n, not)).collect(),
+        },
+        Node::Not { of } => Node::Not {
+            of: Box::new(size_as_any(of, !not)),
+        },
+        n => n.clone(),
+    }
+}
+
 /// `row` as Update rule `change` leaves it.
 fn updated_rule(mut row: RuleRow, change: &Change, now: i64) -> ApiResult<RuleRow> {
     let Change::UpdateRule {
@@ -4592,7 +4622,11 @@ impl FiltersApi {
     /// ([`for_index`]): a Neutralize entry takes words away, an Is adult
     /// rule or an always-adult source reads a torrent as adult whatever
     /// type it's stored with, and a rule reads swarm health as never
-    /// scraped.
+    /// scraped. While an index without the filter's size serves (one from
+    /// before v10, during the rebuild), a clause on the size matches
+    /// everything ([`size_as_any`]), so more is put aside than the queries
+    /// match; where that's too many, the index is searched with the
+    /// queries as they are.
     ///
     /// The search runs, and the stored torrents are read, before the
     /// change takes the store lock. `None` when a node can't run in the
@@ -4600,6 +4634,22 @@ impl FiltersApi {
     /// would be put aside, all of `nodes` together: the re-judge of every
     /// stored torrent judges them.
     fn aside_for(&self, nodes: &[Node], now: i64) -> Option<(Vec<i64>, i64)> {
+        let older = self
+            .index
+            .as_ref()
+            .is_some_and(|h| !h.index().reads_rule_sizes());
+        if older && nodes.iter().any(|n| size_as_any(n, false) != *n) {
+            let wide = self.aside_in(nodes, now, true);
+            if wide.is_some() {
+                return wide;
+            }
+        }
+        self.aside_in(nodes, now, false)
+    }
+
+    /// [`FiltersApi::aside_for`], with each clause on the size matching
+    /// everything in the index where `any_size`.
+    fn aside_in(&self, nodes: &[Node], now: i64, any_size: bool) -> Option<(Vec<i64>, i64)> {
         let cap = lodestar_store::MAX_ASIDE;
         let engine = self.engine.current();
         let mut ids: Vec<i64> = Vec::new();
@@ -4622,7 +4672,10 @@ impl FiltersApi {
             let widen = engine.neutralizes();
             let adult = engine.reads_adult() || self.adult_sources != 0;
             for node in nodes {
-                let node = for_index(node, widen, adult);
+                let mut node = for_index(node, widen, adult);
+                if any_size {
+                    node = size_as_any(&node, false);
+                }
                 let compiled = index.query_rule(&node, now, &self.shutdown).ok()?;
                 let (hits, truncated) = index.matching_ids(&compiled, cap).ok()?;
                 if truncated {

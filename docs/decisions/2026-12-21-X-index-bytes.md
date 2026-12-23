@@ -41,6 +41,8 @@ G-import-50M entry 2 measured the torrent index at 658.6 B a torrent at 46.76M t
 - **This changes architecture §8 (flagged to the owner by the runner):** BEP 47 hidden files were skipped in the file index and are now indexed, since they're content. So a `file:(…)` search and a hit's matched files can now name one. Plain words, `path:` and `ext:` already found them. §8's text is corrected in this PR.
 - **Smart coverage is unchanged:** in a pack of more than 1,000 content files, small documents, images and other files are still left to the torrent's paths.
 - **Both start once v10 is built;** v9 keeps answering meanwhile.
+  - **While an index without the file size serves, a rule on size puts aside more than it matches,** until the filter has judged them (`aside_for`; the runner, 2026-12-23). Where that's more than a change may put aside (`MAX_ASIDE`), it's searched by the size shown, and the re-judge of every stored torrent judges the rest.
+- **The index and the filter agree on the size:** `crates/api/tests/rule_aside.rs` tries exact sizes, negations and limits over whole and partial file lists and every kind of padding. What a rule puts aside is exactly what the filter then hides.
 
 ## The upgrade from v9
 - **The bump goes through the existing schema-version handling.** v10 is a new `v10-t2` folder, built in the background while v9 serves, then swapped in.
