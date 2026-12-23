@@ -1109,8 +1109,7 @@ pub struct ClassRuleAdded {
     /// search index (only torrents arriving later are affected).
     #[schema(required = true)]
     pub queued: Option<usize>,
-    /// More stored torrents matched than are queued at once (1,000,000):
-    /// the rest are classified again when next re-enriched.
+    /// Always false: every stored torrent that matches is queued.
     pub truncated: bool,
 }
 
