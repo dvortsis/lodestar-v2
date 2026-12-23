@@ -11,6 +11,12 @@
 	let { name, failure }: Props = $props();
 	// Its folder there is only for administrators and the service.
 	const windows = $derived(/^[a-z]:\\/i.test(failure.file ?? ''));
+	// Set aside under a new name each time, as PowerShell takes it: in single quotes, any quote it
+	// reads as one doubled.
+	const rename = $derived(
+		`Rename-Item -LiteralPath '${failure.file?.replace(/['‘’‚‛]/g, '$&$&')}' ` +
+			`-NewName "config-$(Get-Date -Format yyyyMMdd-HHmmss).xml"`
+	);
 </script>
 
 <Banner kind="error" title={m.settings_companions_failed({ name })}>
@@ -20,7 +26,13 @@
 		<p>{m.settings_companions_failed_key({ name })}</p>
 	{:else if failure.code === 'settings_damaged'}
 		<p>{m.settings_companions_failed_damaged({ name })}</p>
-		<p><code class="break-all font-mono">{failure.file}</code></p>
+		<p>
+			{windows
+				? m.settings_companions_failed_rename_windows()
+				: m.settings_companions_failed_rename()}
+		</p>
+		<p><code class="break-all font-mono">{windows ? rename : failure.file}</code></p>
+		<p>{m.settings_companions_failed_new_file({ name })}</p>
 	{:else if failure.file && failure.setting}
 		<p>{m.settings_companions_failed_setting({ name, setting: failure.setting })}</p>
 		<ol class="list-decimal pl-6">

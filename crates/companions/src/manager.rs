@@ -539,7 +539,7 @@ struct Inner {
     /// `<data>/companions/.lock`, held for the manager's life: one
     /// journal writer per data folder across processes (serve and the CLI).
     _lock: std::fs::File,
-    busy: Mutex<Vec<CompanionId>>,
+    busy: Mutex<HashMap<CompanionId, Holder>>,
     /// The sandbox level the companions it starts get ([`host_sandbox`]).
     sandbox: Mutex<Sandboxed>,
     snapshot: watch::Sender<Snapshot>,
@@ -582,13 +582,22 @@ pub struct SandboxStatus {
     pub held: bool,
 }
 
+/// What holds a companion's slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    /// An install, update, removal, restart or regenerate.
+    Operation,
+    /// A follower configuring a run: it lets go after each try.
+    Follower,
+}
+
 /// Holds a companion's operation slot.
 struct Slot(Arc<Inner>, CompanionId);
 
 impl Drop for Slot {
     fn drop(&mut self) {
         let mut b = self.0.busy.lock().unwrap_or_else(|e| e.into_inner());
-        b.retain(|i| i != &self.1);
+        b.remove(&self.1);
     }
 }
 
@@ -886,12 +895,36 @@ impl Inner {
     }
 
     fn claim(self: &Arc<Self>, id: &CompanionId) -> Result<Slot, Refusal> {
+        self.claim_for(id, Holder::Operation)
+    }
+
+    fn claim_for(self: &Arc<Self>, id: &CompanionId, by: Holder) -> Result<Slot, Refusal> {
         let mut b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        if b.contains(id) {
+        if b.contains_key(id) {
             return Err(Refusal::Busy);
         }
-        b.push(id.clone());
+        b.insert(id.clone(), by);
         Ok(Slot(self.clone(), id.clone()))
+    }
+
+    /// Whether an operation holds `id`'s slot now.
+    fn operating(&self, id: &CompanionId) -> bool {
+        let b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        b.get(id) == Some(&Holder::Operation)
+    }
+
+    /// [`claim`](Self::claim) for an operation, which waits up to
+    /// [`SLOT_WAIT`] for a follower's try to end. Another operation still
+    /// refuses it at once.
+    async fn claim_soon(self: &Arc<Self>, id: &CompanionId) -> Result<Slot, Refusal> {
+        let give_up = tokio::time::Instant::now() + SLOT_WAIT;
+        loop {
+            match self.claim(id) {
+                Err(_) if !self.operating(id) && tokio::time::Instant::now() < give_up => {}
+                claimed => return claimed,
+            }
+            tokio::time::sleep(SLOT_POLL).await;
+        }
     }
 
     /// The catalogue's own spelling of `id`, for log labels.
@@ -1265,12 +1298,26 @@ impl Inner {
     fn write_settings_now(&self, id: &'static CompanionId) -> Result<Option<Secret>, ManagerError> {
         let secret = self.secret(id)?;
         if secret.is_none() && has_login(id) {
+            // Said first: a new key can't be written into a damaged file.
+            self.settings_read(id)?;
             return Err(failed("credentials")(KEY_MISSING));
         }
         if let (Some(s), Some(f)) = (&secret, field_of(id)) {
             self.write_credential(id, f, s)?;
         }
         Ok(secret)
+    }
+
+    /// Fails as [`SETTINGS_DAMAGED`] if its own settings file is there and
+    /// can't be read as one.
+    fn settings_read(&self, id: &CompanionId) -> Result<(), ManagerError> {
+        let home = crate::supervise::process::home_dir(&self.p.data, id);
+        let prof = profile(id, &home, 0).ok_or(Refusal::NoProfile)?;
+        let dir = config_dir(&self.p.data, id, prof.config.0)?;
+        match config_files::check_prowlarr(&dir, prof.config.1) {
+            Err(ConfigError::Malformed { .. }) => Err(failed("files")(SETTINGS_DAMAGED)),
+            _ => Ok(()),
+        }
     }
 
     /// The stored password of the login Lodestar looks after.
@@ -1549,7 +1596,7 @@ impl Manager {
         Ok(Manager(Arc::new(Inner {
             p: parts,
             _lock: lock,
-            busy: Mutex::new(Vec::new()),
+            busy: Mutex::default(),
             sandbox: Mutex::new(host_sandbox()),
             snapshot: watch::channel(Snapshot::default()).0,
             runs: Mutex::new(HashMap::new()),
@@ -1617,11 +1664,7 @@ impl Manager {
     /// refused `busy`. Only a moment's answer: the operation itself still
     /// claims the slot, and is refused if another took it meanwhile.
     pub fn busy(&self, id: &CompanionId) -> bool {
-        self.0
-            .busy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(id)
+        self.0.operating(id)
     }
 
     /// Whether any `integrations.clients` entry exists.
@@ -1666,7 +1709,7 @@ impl Manager {
         }
         let id = &entry.id;
         m.p.run.ready().map_err(failed("start"))?;
-        let _slot = m.claim(id)?;
+        let _slot = m.claim_soon(id).await?;
         // Before anything is downloaded: a hand-over that can't happen
         // (no settings to go to, or an entry that isn't Lodestar's)
         // refuses now, rather than after the whole install.
@@ -2003,6 +2046,17 @@ impl Manager {
         id: &'static CompanionId,
         target: &Target,
     ) -> Result<(), ManagerError> {
+        self.configure_within(id, target, self.0.deadline()).await
+    }
+
+    /// [`configure_now`](Self::configure_now), given up as `timed_out`
+    /// after `limit`.
+    async fn configure_within(
+        &self,
+        id: &'static CompanionId,
+        target: &Target,
+        limit: Duration,
+    ) -> Result<(), ManagerError> {
         let secret = self.off(move |m| m.secret(id)).await?;
         let opened = Opened {
             field: field_name(id),
@@ -2017,7 +2071,7 @@ impl Manager {
                 .await
                 .map_err(|e| failed("configure")(configure::code(&e)))
         };
-        let done = match tokio::time::timeout(self.0.deadline(), configured).await {
+        let done = match tokio::time::timeout(limit, configured).await {
             Ok(done) => done,
             Err(_) => Err(failed("configure")("timed_out")),
         };
@@ -2203,7 +2257,7 @@ impl Manager {
         let m = &self.0;
         let entry = m.entry(id)?;
         let id = &entry.id;
-        let _slot = m.claim(id)?;
+        let _slot = m.claim_soon(id).await?;
         // Only a companion Lodestar installed (`not_installed` otherwise)
         // has its managed entry taken out, and that first: a failure
         // leaves everything as it was, to try again.
@@ -2377,6 +2431,10 @@ pub const LIVE_DEADLINE: Duration = Duration::from_secs(5 * 60);
 /// slot while an operation holds it.
 const SLOT_POLL: Duration = Duration::from_millis(250);
 
+/// How long an operation waits for a follower's try to end: a request
+/// that gets no answer takes up to 10 s.
+const SLOT_WAIT: Duration = Duration::from_secs(15);
+
 /// How long until a configuration that failed in passing is tried again.
 const CONFIGURE_AGAIN: Duration = Duration::from_secs(2);
 
@@ -2497,7 +2555,7 @@ impl Manager {
             return Err(Refusal::NotInstalled.into());
         }
         let id = &entry.id;
-        let slot = m.claim(id)?;
+        let slot = m.claim_soon(id).await?;
         let version = match self.off(move |m| m.record(id)).await? {
             Some(Record { op: Some(_), .. }) => return Err(Refusal::Busy.into()),
             Some(Record {
@@ -2832,8 +2890,9 @@ enum Configured {
 }
 
 /// [`Manager::configure_now`] for run `run`, tried again while it only
-/// fails in passing, up to the deadline. The slot is held for each try and
-/// let go in between, so an operation can take the companion over.
+/// fails in passing, up to the deadline: no try runs past it. The slot is
+/// held for each try and let go in between, so an operation can take the
+/// companion over.
 async fn configure_run(
     weak: &std::sync::Weak<Inner>,
     id: &'static CompanionId,
@@ -2844,14 +2903,16 @@ async fn configure_run(
     let Some(deadline) = weak.upgrade().map(|m| m.deadline()) else {
         return Configured::Gone;
     };
-    let give_up = tokio::time::Instant::now() + deadline;
-    // The process's run, while it's up.
-    let up = || {
+    // Which process runs, whatever its health checks say of it.
+    let process = || {
         let s = *status.borrow();
-        (s.state == State::Running).then_some(s.run)
+        matches!(s.state, State::Running | State::Unhealthy { .. }).then_some(s.run)
     };
+    // From the first try on.
+    let mut give_up = None;
     loop {
-        let (me, slot) = match slot_for(weak, id, run).await {
+        let wait_until = give_up.unwrap_or_else(|| tokio::time::Instant::now() + deadline);
+        let (me, slot) = match slot_for(weak, id, run, wait_until).await {
             Ok(Some((m, slot))) => (Manager(m), slot),
             Ok(None) => return Configured::Gone,
             Err(e) => {
@@ -2863,17 +2924,21 @@ async fn configure_run(
         };
         // It may have stopped running while it waited (held for its route):
         // then it's configured when it runs again, never while it's down.
-        let before = up();
+        let before = process();
         if before.is_none() {
             return Configured::Down;
         }
-        let done = me.configure_now(id, target).await;
+        let now = tokio::time::Instant::now();
+        let give_up = *give_up.get_or_insert(now + deadline);
+        let left = give_up.saturating_duration_since(now);
+        let done = me.configure_within(id, target, left).await;
         // One that stopped meanwhile, even if it's up again, refused
         // nothing.
-        if done.is_err() && up() != before {
+        if done.is_err() && process() != before {
             return Configured::Down;
         }
-        let again = matches!(&done, Err(e) if passing(e)) && tokio::time::Instant::now() < give_up;
+        let again = matches!(&done, Err(e) if passing(e))
+            && tokio::time::Instant::now() + CONFIGURE_AGAIN < give_up;
         if !again {
             return Configured::Done(me, Some(slot), done);
         }
@@ -2886,17 +2951,14 @@ async fn configure_run(
 /// The companion's slot for run `run`, waited for while an operation
 /// holds it, with the manager it belongs to. `None` once a later run has
 /// begun (that operation owns the companion now) or the manager is gone;
-/// `busy` if it's still held after the deadline. Holds the manager only
+/// `busy` if it's still held at `give_up`. Holds the manager only
 /// for each look, never while it waits.
 async fn slot_for(
     weak: &std::sync::Weak<Inner>,
     id: &CompanionId,
     run: u64,
+    give_up: tokio::time::Instant,
 ) -> Result<Option<(Arc<Inner>, Slot)>, ManagerError> {
-    let Some(deadline) = weak.upgrade().map(|m| m.deadline()) else {
-        return Ok(None);
-    };
-    let give_up = tokio::time::Instant::now() + deadline;
     loop {
         let Some(m) = weak.upgrade() else {
             return Ok(None);
@@ -2904,7 +2966,7 @@ async fn slot_for(
         if !m.is_run(id, run) {
             return Ok(None);
         }
-        if let Ok(slot) = m.claim(id) {
+        if let Ok(slot) = m.claim_for(id, Holder::Follower) {
             // Checked again under the slot: nothing can begin a run now.
             return Ok(m.is_run(id, run).then_some((m, slot)));
         }

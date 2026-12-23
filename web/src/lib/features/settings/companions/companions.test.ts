@@ -450,6 +450,21 @@ describe('a start that failed', () => {
 		await open();
 		await until(() => expect(text()).toContain('settings file is damaged'));
 		expect(text()).toContain('/data/config.xml');
+		expect(text()).toContain('Rename this file');
+		expect(text()).not.toContain('PowerShell');
+		expect(text()).toContain('If it uses Postgres');
+	});
+	it('gives a command to rename a damaged file on Windows', async () => {
+		const file = "C:\\ProgramData\\Ann's ‘Lodestar’ $(x)\\config.xml";
+		companions[1] = failed({ code: 'settings_damaged', file, setting: null });
+		await open();
+		await until(() => expect(text()).toContain('PowerShell with Run as administrator'));
+		expect(text()).toContain(
+			"Rename-Item -LiteralPath 'C:\\ProgramData\\Ann''s ‘‘Lodestar’’ $(x)\\config.xml' " +
+				'-NewName "config-$(Get-Date -Format yyyyMMdd-HHmmss).xml"'
+		);
+		expect(text()).toContain("Don't open the folder in File Explorer");
+		expect(text()).not.toContain('Rename this file');
 	});
 	it('points to the log when no setting is known', async () => {
 		companions[1] = failed({ code: 'host_settings_refused', file: null, setting: null });

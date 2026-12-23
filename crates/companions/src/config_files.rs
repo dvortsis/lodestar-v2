@@ -885,6 +885,14 @@ pub fn write_prowlarr(
     write_atomic(dir, name, text.expose().as_bytes())
 }
 
+/// Whether [`write_prowlarr`] could read the file there is, if there's one.
+/// Writes nothing.
+pub fn check_prowlarr(dir: &ConfigDir, name: &str) -> Result<(), ConfigError> {
+    let existing = read_existing(dir, name)?;
+    let any_key = Secret::new("0".repeat(32));
+    prowlarr_config(existing.as_deref().map(String::as_str), &any_key).map(drop)
+}
+
 fn io_err(op: &'static str) -> impl Fn(io::Error) -> ConfigError {
     move |e| ConfigError::Io { op, kind: e.kind() }
 }

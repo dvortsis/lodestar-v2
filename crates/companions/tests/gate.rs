@@ -563,6 +563,10 @@ struct Api {
     asked: AtomicUsize,
     /// `login` answers this once its run is no longer up.
     down: std::sync::Mutex<Option<Arc<Recorder>>>,
+    /// `login` is refused as its process has just been replaced.
+    replaced: std::sync::Mutex<Option<Arc<Recorder>>>,
+    /// Past `busy`, `login` says it was asked, then waits here to be let go.
+    held: std::sync::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     /// What `login` answers first, first to last.
     busy: std::sync::Mutex<Vec<AdapterError>>,
     /// Its page says it asked for no login.
@@ -605,10 +609,22 @@ impl ApiConfigure for Api {
             (status.as_ref().unwrap()).send_modify(|s| s.state = down);
             return Box::pin(async { Err(AdapterError::Unauthorized) });
         }
+        if let Some(run) = self.replaced.lock().unwrap().take() {
+            let status = run.status.lock().unwrap();
+            (status.as_ref().unwrap()).send_modify(|s| s.run += 1);
+            return Box::pin(async { Err(AdapterError::Unauthorized) });
+        }
         let mut busy = self.busy.lock().unwrap();
         if !busy.is_empty() {
             let e = busy.remove(0);
             return Box::pin(async move { Err(e) });
+        }
+        if let Some((asked, go_on)) = self.held.lock().unwrap().take() {
+            return Box::pin(async move {
+                asked.notify_one();
+                go_on.notified().await;
+                Err(AdapterError::Timeout)
+            });
         }
         let state = self.login.lock().unwrap().as_ref().map(|(s, took)| {
             let mark = took.as_ref().map(|p| Mark(sha2::Sha256::digest(p).into()));
@@ -1379,6 +1395,17 @@ async fn a_passing_failure_is_tried_again() {
     })
     .await;
 
+    // Another process took over while it was configured: what the first
+    // refused isn't the new one's.
+    *w.api.replaced.lock().unwrap() = Some(w.run.clone());
+    new_run(4);
+    until("the new process to be configured", &|| {
+        w.api.replaced.lock().unwrap().is_none() && w.api.configured.load(Ordering::SeqCst)
+    })
+    .await;
+    assert!(w.run.status.lock().unwrap().is_some(), "it still runs");
+    until("no failure", &|| m.not_configured(&prowlarr()).is_none()).await;
+
     // A restart answered by a cut-off exchange: followed, and settled.
     w.api.configured.store(false, Ordering::SeqCst);
     *w.api.busy.lock().unwrap() = vec![AdapterError::Protocol("HTTP exchange")];
@@ -1412,6 +1439,120 @@ async fn a_passing_failure_is_tried_again() {
     *w.api.busy.lock().unwrap() = vec![AdapterError::Unauthorized];
     run_until("it to stop", &|| w.run.status.lock().unwrap().is_none()).await;
     assert_eq!(m.not_configured(&prowlarr()), Some("unauthorized"));
+}
+
+/// One that never settles is stopped at the deadline, and no try starts
+/// that would only begin after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_never_settles_is_stopped_at_the_deadline() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    m.set_live_deadline(Duration::from_secs(5));
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 1_000];
+    let status = || w.run.status.lock().unwrap();
+    // Its health checks fail too: that's still the same process.
+    let sick = State::Unhealthy { failures: 1 };
+    status().as_ref().unwrap().send_modify(|s| s.run = 10);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while status().is_some() {
+            if w.api.busy.lock().unwrap().len() < 1_000
+                && let Some(s) = &*status()
+            {
+                s.send_if_modified(|s| std::mem::replace(&mut s.state, sick) != sick);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it was never stopped");
+    // At 0, 2 and 4 s, or fewer on a slow machine.
+    let tries = 1_000 - w.api.busy.lock().unwrap().len();
+    assert!((1..=3).contains(&tries), "{tries} tries");
+    assert_eq!(m.not_configured(&prowlarr()), Some("timeout"));
+}
+
+/// A try that gets no answer is cut off at the deadline, counted from the
+/// first try, not from its own start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_try_with_no_answer_ends_at_the_deadline() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let deadline = Duration::from_secs(8);
+    m.set_live_deadline(deadline);
+    // Tries at 0 and 2 s fail in passing; the one at 4 s is never answered.
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 2];
+    let asked = Arc::<tokio::sync::Notify>::default();
+    *w.api.held.lock().unwrap() = Some((asked.clone(), Arc::default()));
+    let status = || w.run.status.lock().unwrap();
+    status().as_ref().unwrap().send_modify(|s| s.run = 10);
+    let wait = Duration::from_secs(60);
+    tokio::time::timeout(wait, asked.notified())
+        .await
+        .expect("it wasn't tried again");
+    let began = std::time::Instant::now();
+    tokio::time::timeout(wait, async {
+        while status().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it was never stopped");
+    assert!(began.elapsed() < deadline, "{:?}", began.elapsed());
+    assert_eq!(m.not_configured(&prowlarr()), Some("timed_out"));
+}
+
+/// A restart or a removal waits for a try that's under way, and isn't
+/// refused as busy.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operation_waits_for_a_try_to_end() {
+    let _g = SERIAL.lock().await;
+    let id = prowlarr();
+    let w = World::new();
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    let (m, _) = w.install().await;
+    let trying = async || {
+        let (asked, go_on) = (Arc::default(), Arc::<tokio::sync::Notify>::default());
+        *w.api.held.lock().unwrap() = Some((Arc::clone(&asked), go_on.clone()));
+        let runs = AtomicUsize::new(10);
+        tokio::time::timeout(Duration::from_secs(30), async {
+            // Announced until the follower watches.
+            while w.api.held.lock().unwrap().is_some() {
+                let n = runs.fetch_add(1, Ordering::SeqCst) as u64;
+                if let Some(status) = &*w.run.status.lock().unwrap() {
+                    status.send_modify(|s| s.run = n);
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            asked.notified().await;
+        })
+        .await
+        .expect("nothing was tried");
+        go_on
+    };
+    let go_on = trying().await;
+    assert!(!m.busy(&prowlarr()), "no operation runs");
+    {
+        let mut restart = std::pin::pin!(m.restart(&id));
+        let early = tokio::time::timeout(Duration::ZERO, restart.as_mut()).await;
+        assert!(early.is_err(), "it waits: {early:?}");
+        go_on.notify_one();
+        let pending = restart.await.expect("the restart was refused");
+        assert!(m.busy(&prowlarr()));
+        // An operation still refuses another at once.
+        assert_eq!(m.restart(&prowlarr()).await.unwrap_err().code(), "busy");
+        pending.finished().await.unwrap();
+    }
+    let go_on = trying().await;
+    let mut removal = std::pin::pin!(m.remove(&id));
+    // It runs in a task of its own, so it's given a moment to be refused.
+    let early = tokio::time::timeout(Duration::from_millis(500), removal.as_mut()).await;
+    assert!(early.is_err(), "it waits: {early:?}");
+    go_on.notify_one();
+    removal.await.expect("the removal was refused");
 }
 
 /// The reason a start failed is that start's own: an earlier one's goes as
@@ -1455,6 +1596,8 @@ async fn a_failed_start_gives_its_own_reason() {
     let key = CredentialKey::new(prowlarr(), Field::ApiKey).row_key();
     assert!(w.rows.get(&key).unwrap().is_none());
     assert_eq!(stored(&w), password);
+    // So the file is what it names, until that's put right.
+    assert_eq!(m.not_configured(&prowlarr()), Some("settings_damaged"));
 
     std::fs::write(&file, good).unwrap();
     assert_eq!(restart().await, Some("api_key_missing"));

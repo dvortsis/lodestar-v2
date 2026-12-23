@@ -1764,15 +1764,12 @@ export default [
 	// imports, its help and seven refusal sentences in en and zh, and the remove dialog's kept folder.
 	// + the install sandbox notice (X-sec-S6-16): 31.75 → 33.23 KB, measured 32.98 kB.
 	// + the held-row panel (X-companion-sandbox-start): 33.23 → 35.16 KB, measured 34.91 kB.
-	// + what a new web login password came to (X-sec-S6-05): 35.16 → 35.45 KB, measured 35.33 kB.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35.45 KB'),
+	// + what a new web login password came to (X-sec-S6-05): 35.16 → 35.47 KB, measured 35.46 kB,
+	// 0.13 of it a line that came to the templates meanwhile (X-sec-SD-09).
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35.47 KB'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6 KB'),
-	// The row's web login and why a start failed (X-sec-S6-05): measured 2.81 kB.
-	entry(
-		'Settings companions login and failure (on demand)',
-		settingsCompanionsLoginLazy,
-		'2.85 KB'
-	),
+	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB.
+	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3.2 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
