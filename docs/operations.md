@@ -36,7 +36,7 @@ Common environment variables (the update settings have their own `LODESTAR_UPDAT
 | `LODESTAR_HTTP_BIND` | Web UI and API address | `0.0.0.0:8090` |
 | `LODESTAR_DHT_PORT` | Port for the DHT socket | `6881` |
 | `LODESTAR_DHT_ENABLED` | `true` or `false` | `true` |
-| `LODESTAR_INTENSITY` | `low`, `balanced` or `aggressive` | `balanced` |
+| `LODESTAR_INTENSITY` | `low`, `balanced` or `aggressive`. While it's set, the app shows the setting but can't change it. Empty counts as not set (newer than v0.6.1; before, Lodestar doesn't start with it empty) | `balanced` |
 | `LODESTAR_SCRAPE_ENABLED` | Tracker and DHT scrapes (§9): `true` or `false` | `true` |
 | `LODESTAR_HTTP_ALLOWED_HOSTS` | Extra names the web UI and API answer to, comma-separated (same as `http.allowed_hosts`); replaces the file's list; read at start. Others get 421. See the [guide](user/03-keep-lodestar-safe.md#open-lodestar-by-a-name) | empty |
 | `LODESTAR_SECURE_COOKIES` | `true` when Lodestar sits behind a TLS reverse proxy (same as `http.secure_cookies`) | `false` |
