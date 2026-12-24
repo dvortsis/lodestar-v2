@@ -3783,6 +3783,59 @@ fn budget_worst_case() {
                 })
             }),
         ),
+        // Rows whose letters are words that stand beside a number, in more
+        // ways than one, but for the last.
+        (
+            "long rows of words beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    let row = format!("{}q word ", "e p s ".repeat(20));
+                    vec![format!("{i} {}", row.repeat(30))]
+                })
+            }),
+        ),
+        (
+            "short rows of words beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "e p s e p s e q word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "short rows of words and signs beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "s e p $ e p s q word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "rows that spell numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "s e p s e p t 1 word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "look-alikes around many parts",
+            Box::new(|n| {
+                each(n, |i| {
+                    let word = "\u{D7}a1b2c3d4e5f6g7h8i9j1k2l3m4n5o6p7\u{D7} ";
+                    vec![format!("{i} {}", word.repeat(60))]
+                })
+            }),
+        ),
+        (
+            "a look-alike between many parts",
+            Box::new(|n| {
+                each(n, |i| {
+                    let word = "a1b2c3d4e5f6g7h8\u{D7}a1b2c3d4e5f6g7h8 ";
+                    vec![format!("{i} {}", word.repeat(60))]
+                })
+            }),
+        ),
         (
             "rows of characters, not ASCII",
             Box::new(|n| {

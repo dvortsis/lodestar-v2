@@ -681,9 +681,8 @@ pub struct Tokenizer {
     /// Words ended so far.
     words: u32,
     looks: Looks,
-    /// The first reading's words where a spelling stands: hash and position,
-    /// sorted.
-    seen: Vec<(u64, u32)>,
+    /// The first reading's words where a spelling stands.
+    seen: Seen,
     /// Where the spelling starts, and where it ends.
     seen_at: (i64, i64),
     plain: String,
@@ -788,19 +787,74 @@ struct Drawn {
 
 impl Drawn {
     /// Whether the characters in `range` spell a number ([`numbered`]), with
-    /// the signs among them or without.
-    fn numbered(&self, range: std::ops::Range<usize>) -> bool {
-        let text = &self.text[range.clone()];
-        let sign = |i: usize| self.signs >> (range.start + i) & 1 == 1;
-        numbered(text)
-            || (0..text.len()).any(sign)
-                && numbered(
-                    &text
-                        .char_indices()
-                        .filter(|(i, _)| !sign(*i))
-                        .map(|(_, c)| c)
-                        .collect::<String>(),
-                )
+    /// the signs among them or without, and what finding out costs.
+    fn numbered(&self, range: std::ops::Range<usize>) -> (bool, u64) {
+        let text = &self.text.as_bytes()[range.clone()];
+        let once = cost::NUMBERED + text.len() as u64 * cost::NUMBERED_BYTE;
+        if numbered(text) {
+            return (true, once);
+        }
+        let mut without = [0; MAX_PLANNED_BYTES];
+        let mut n = 0;
+        for (i, b) in range.zip(text) {
+            if self.signs >> i & 1 == 0 {
+                without[n] = *b;
+                n += 1;
+            }
+        }
+        match n < text.len() {
+            true => (numbered(&without[..n]), 2 * once),
+            false => (false, once),
+        }
+    }
+}
+
+/// Words by their position, each found without a search.
+#[derive(Debug, Default)]
+struct Seen {
+    /// The first position with a word.
+    low: u32,
+    /// Where each position's words start in `hashes`, from `low` on, and
+    /// where the last one's end.
+    starts: Vec<u32>,
+    hashes: Vec<u64>,
+}
+
+impl Seen {
+    /// Keeps the words of `tokens`, but for the extra ones, in place of
+    /// those kept.
+    fn fill(&mut self, tokens: &[Token]) {
+        let words = || tokens.iter().filter(|t| !t.extra());
+        self.starts.clear();
+        self.hashes.clear();
+        let (Some(low), Some(high)) = (words().map(|t| t.pos).min(), words().map(|t| t.pos).max())
+        else {
+            return;
+        };
+        self.low = low;
+        let at = |t: &Token| (t.pos - low) as usize;
+        // How many each has, one place further on: then where each starts,
+        // which moves on to where it ends as its words go in.
+        self.starts.resize((high - low) as usize + 3, 0);
+        words().for_each(|t| self.starts[at(t) + 2] += 1);
+        for i in 2..self.starts.len() {
+            self.starts[i] += self.starts[i - 1];
+        }
+        self.hashes.resize(words().count(), 0);
+        for t in words() {
+            let start = &mut self.starts[at(t) + 1];
+            self.hashes[*start as usize] = t.hash;
+            *start += 1;
+        }
+    }
+
+    /// The words at position `pos`.
+    fn at(&self, pos: i64) -> &[u64] {
+        let i = usize::try_from(pos - i64::from(self.low)).ok();
+        match i.and_then(|i| self.starts.get(i..i.checked_add(2)?)) {
+            Some(&[start, end]) => &self.hashes[start as usize..end as usize],
+            _ => &[],
+        }
     }
 }
 
@@ -998,6 +1052,10 @@ mod cost {
     pub const DRAWN: u64 = 80;
     /// A character put on such a row.
     pub const DRAWN_BYTE: u64 = 4;
+    /// Finding out whether a row spells a number ([`super::numbered`]), plus
+    /// [`NUMBERED_BYTE`] per byte.
+    pub const NUMBERED: u64 = 40;
+    pub const NUMBERED_BYTE: u64 = 8;
     /// A character of non-ASCII text whose reading is cached, plus
     /// [`OP`] per [`super::Op`].
     pub const CHAR: u64 = 6;
@@ -1422,10 +1480,7 @@ impl Tokenizer {
     fn emit_alt(&mut self, alt: &str, (first, at): (u32, usize), out: &mut Vec<Token>) {
         let there = &out[at..];
         self.work += cost::LOOKS + there.len() as u64 * cost::TOKEN;
-        self.seen.clear();
-        self.seen
-            .extend(there.iter().filter(|t| !t.extra()).map(|t| (t.hash, t.pos)));
-        self.seen.sort_unstable();
+        self.seen.fill(there);
         let first = i64::from(first);
         let end = i64::from(self.pos);
         self.seen_at = (first, end);
@@ -1567,13 +1622,11 @@ impl Tokenizer {
         let (seen, (from, to)) = (&self.seen, self.seen_at);
         let has = |t: &Token| {
             if !extras_on(Extras::All) {
-                let at = seen.partition_point(|s| s.0 < t.hash);
-                return seen.get(at).is_some_and(|s| s.0 == t.hash);
+                return seen.hashes.contains(&t.hash);
             }
-            [from, to - i64::from(advance)].iter().any(|at| {
-                u32::try_from(at + i64::from(t.pos))
-                    .is_ok_and(|pos| seen.binary_search(&(t.hash, pos)).is_ok())
-            })
+            [from, to - i64::from(advance)]
+                .iter()
+                .any(|at| seen.at(at + i64::from(t.pos)).contains(&t.hash))
         };
         for (t, guarded) in &plan.tokens {
             if !guarded || out.len() - self.start < MAX_TOKENS {
@@ -1885,10 +1938,14 @@ impl Tokenizer {
         }
         // And in more ways, unless it spells a number.
         let (from, to) = (before, n - after);
-        if extras_on(Extras::All) && d.letters >= 2 && !d.numbered(from..to) {
-            for (from, to) in [(from + 1, to), (from, to - 1), (from + 1, to - 1)] {
-                if to >= from + MIN_SPELLED {
-                    self.row_word(&d, from..to, MIN_TRIMMED_AGE, out);
+        if extras_on(Extras::All) && d.letters >= 2 && to - from > MIN_SPELLED {
+            let (number, work) = d.numbered(from..to);
+            self.work += work;
+            if !number {
+                for (from, to) in [(from + 1, to), (from, to - 1), (from + 1, to - 1)] {
+                    if to >= from + MIN_SPELLED {
+                        self.row_word(&d, from..to, MIN_TRIMMED_AGE, out);
+                    }
                 }
             }
         }
@@ -2227,92 +2284,89 @@ fn is_episode(run: &str) -> bool {
 
 /// Whether a row spells a number: a season, episode, date, version or
 /// resolution, or the word beside one. Its letters are words that stand
-/// beside a number, or a single one where a number has it.
-fn numbered(row: &str) -> bool {
-    const BESIDE: [&str; 59] = [
-        "season",
-        "episode",
-        "eps",
-        "ep",
-        "vol",
-        "volume",
-        "part",
-        "pt",
-        "disc",
-        "disk",
-        "cd",
-        "dvd",
-        "chapter",
-        "ch",
-        "no",
-        "version",
-        "ver",
-        "rev",
-        "build",
-        "alpha",
-        "beta",
-        "rc",
-        "st",
-        "nd",
-        "rd",
-        "th",
-        "fps",
-        "am",
-        "pm",
-        "hd",
-        "bit",
-        "january",
-        "february",
-        "march",
-        "april",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-        "jan",
-        "feb",
-        "mar",
-        "apr",
-        "may",
-        "jun",
-        "jul",
-        "aug",
-        "sept",
-        "sep",
-        "oct",
-        "nov",
-        "dec",
-        "mon",
-        "wed",
-        "fri",
-        "sun",
-    ];
-    // Without the words, a digit for each number.
-    const SHAPES: [&str; 23] = [
-        "0", "s0", "e0", "s0e", "0e", "0e0", "s0e0", "s0e0e", "s0e0e0", "s0e0p", "s0e0i", "v0",
-        "v0a", "v0b", "v0a0", "v0b0", "v0r0", "0p", "0i", "0k", "0x0", "0x0p", "0x0i",
-    ];
-    fn words(run: &str) -> bool {
-        let mut rests = BESIDE.iter().filter_map(|w| run.strip_prefix(w));
-        run.is_empty() || rests.any(words)
-    }
-    let mut shape = String::new();
-    for run in row.split_inclusive(|c: char| c.is_ascii_digit()) {
-        let letters = run.trim_end_matches(|c: char| c.is_ascii_digit());
-        if !words(letters) {
-            if letters.len() > 1 {
+/// beside a number ([`beside`]), or a single one where a number has it
+/// ([`SHAPES`]).
+fn numbered(row: &[u8]) -> bool {
+    let mut shape = [0; 6];
+    let mut n = 0;
+    let mut rest = row;
+    while !rest.is_empty() {
+        let run = rest.iter().take_while(|b| !b.is_ascii_digit()).count();
+        let letters = &rest[..run];
+        let digits = rest[run..].iter().take_while(|b| b.is_ascii_digit());
+        rest = &rest[run + digits.count()..];
+        let letter = match letters {
+            _ if all_beside(letters) => None,
+            [b] => Some(*b),
+            _ => return false,
+        };
+        // The last run may have no digits after it.
+        let digit =
+            (!rest.is_empty() || row.last().is_some_and(u8::is_ascii_digit)).then_some(b'0');
+        for b in letter.into_iter().chain(digit) {
+            if b == b'0' && n > 0 && shape[n - 1] == b'0' {
+                continue;
+            }
+            if n == shape.len() {
                 return false;
             }
-            shape.push_str(letters);
-        }
-        if letters.len() < run.len() && !shape.ends_with('0') {
-            shape.push('0');
+            shape[n] = b;
+            n += 1;
         }
     }
-    shape.is_empty() && !row.is_empty() || SHAPES.contains(&shape.as_str())
+    let shape = &shape[..n];
+    !row.is_empty() && (n == 0 || SHAPES.iter().any(|s| s.as_bytes() == shape))
+}
+
+/// The shapes of a number that has single letters: a 0 for each run of its
+/// digits, and no word that stands beside a number.
+const SHAPES: [&str; 23] = [
+    "0", "s0", "e0", "s0e", "0e", "0e0", "s0e0", "s0e0e", "s0e0e0", "s0e0p", "s0e0i", "v0", "v0a",
+    "v0b", "v0a0", "v0b0", "v0r0", "0p", "0i", "0k", "0x0", "0x0p", "0x0i",
+];
+
+/// Whether `letters` are words that stand beside a number, one after the
+/// other: each place is looked at once, however many ways lead there.
+fn all_beside(letters: &[u8]) -> bool {
+    // A bit for each place a word ends at, or the first starts at.
+    let mut ends = 1u128;
+    debug_assert!(letters.len() <= MAX_PLANNED_BYTES);
+    for at in 0..letters.len() {
+        if ends >> at == 0 {
+            return false;
+        }
+        if ends >> at & 1 == 1 {
+            let words = beside(letters[at]).iter();
+            for w in words.filter(|w| letters[at..].starts_with(w.as_bytes())) {
+                ends |= 1 << (at + w.len());
+            }
+        }
+    }
+    ends >> letters.len() & 1 == 1
+}
+
+/// The words that stand beside a number and start with `first`.
+fn beside(first: u8) -> &'static [&'static str] {
+    match first {
+        b'a' => &["alpha", "am", "apr", "april", "aug", "august"],
+        b'b' => &["beta", "bit", "build"],
+        b'c' => &["cd", "ch", "chapter"],
+        b'd' => &["dec", "december", "disc", "disk", "dvd"],
+        b'e' => &["ep", "episode", "eps"],
+        b'f' => &["feb", "february", "fps", "fri"],
+        b'h' => &["hd"],
+        b'j' => &["jan", "january", "jul", "july", "jun", "june"],
+        b'm' => &["mar", "march", "may", "mon"],
+        b'n' => &["nd", "no", "nov", "november"],
+        b'o' => &["oct", "october"],
+        b'p' => &["part", "pm", "pt"],
+        b'r' => &["rc", "rd", "rev"],
+        b's' => &["season", "sep", "sept", "september", "st", "sun"],
+        b't' => &["th"],
+        b'v' => &["ver", "version", "vol", "volume"],
+        b'w' => &["wed"],
+        _ => &[],
+    }
 }
 
 #[cfg(test)]
@@ -3029,7 +3083,7 @@ pub(crate) mod tests {
         };
         // As version 11 of the core was charged, and with what's read since.
         assert_eq!(pinned(Extras::Spelled), 14_910_903_126_563_065_138);
-        assert_eq!(pinned(Extras::All), 1_359_358_105_275_937_097);
+        assert_eq!(pinned(Extras::All), 7_673_867_513_069_609_865);
     }
 
     /// What a read is charged decides what's too large to judge, so how the
@@ -3103,27 +3157,32 @@ pub(crate) mod tests {
                 assert_eq!(charges(name, &owned(paths)), *charged, "{name} {paths:?}");
             }
         }
-        // More to read in these.
+        // More to read in these, or to look at.
         for (name, before, now) in [
             (
                 "@ $ @ $ y o @ é",
                 [3260, 5376, 3260, 5376],
-                [3534, 5376, 3534, 5376],
+                [3678, 5376, 3678, 5376],
             ),
             (
                 "g a r d e n é r 0 a d",
                 [5141, 8932, 5141, 8932],
-                [5862, 8932, 5862, 8932],
+                [5990, 8932, 5990, 8932],
             ),
             (
                 "x g 4 r d e n x",
                 [2019, 1696, 2019, 1696],
-                [2641, 1696, 2641, 1696],
+                [2745, 1696, 2745, 1696],
             ),
             (
                 "road / x g 4 r d e n 2 é",
                 [6802, 9662, 6802, 9662],
-                [7391, 9662, 7391, 9662],
+                [7487, 9662, 7487, 9662],
+            ),
+            (
+                "s 0 1 e 0 1",
+                [1186, 1272, 1186, 1272],
+                [1274, 1272, 1274, 1272],
             ),
         ] {
             EXTRAS.set(Extras::Spelled);
@@ -3161,15 +3220,17 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(before, 15_249_017_327_288_663_727);
-        assert_eq!(now, 8_105_947_284_869_378_812);
+        assert_eq!(now, 3_167_860_963_260_436_076);
     }
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
 
         /// What a read has made since version 11 of the core only adds
-        /// tokens and work: none where no three characters stand on their
-        /// own in a row and no spelling runs on over the end of a word.
+        /// tokens and work of reading the text: none where no three
+        /// characters stand on their own in a row and no spelling runs on
+        /// over the end of a word. (A judgment can still cost less, where a
+        /// hold comes before the classifier is asked.)
         #[test]
         fn reading_more_only_adds_charges(
             pieces in proptest::collection::vec((
@@ -3887,7 +3948,7 @@ pub(crate) mod tests {
             "s1ep1",
             "s1@e1",
         ] {
-            assert!(numbered(&number.replace('@', "")), "{number}");
+            assert!(numbered(number.replace('@', "").as_bytes()), "{number}");
             let letters: Vec<String> = number.chars().map(String::from).collect();
             for gap in [" ", ".", "-"] {
                 let text = format!("plain {} plain", letters.join(gap));
@@ -3902,7 +3963,7 @@ pub(crate) mod tests {
             "garden", "g4rden", "xg4rden", "1garden2", "", "l3x4", "l3x4x", "4l3x4x", "0garden",
             "g0ld3n",
         ] {
-            assert!(!numbered(word), "{word}");
+            assert!(!numbered(word.as_bytes()), "{word}");
         }
     }
 
@@ -4043,6 +4104,120 @@ pub(crate) mod tests {
                 extras(text).iter().all(|t| t.hash != term_hash("garden")),
                 "{text}"
             );
+        }
+    }
+
+    /// Each word that stands beside a number is one, before it, after it,
+    /// by itself and beside each other word; so is each shape.
+    #[test]
+    fn every_word_beside_a_number_is_known() {
+        let words = "season episode eps ep vol volume part pt disc disk cd dvd chapter ch no \
+                     version ver rev build alpha beta rc st nd rd th fps am pm hd bit january \
+                     february march april june july august september october november december \
+                     jan feb mar apr may jun jul aug sept sep oct nov dec mon wed fri sun";
+        let words: Vec<&str> = words.split_whitespace().collect();
+        assert_eq!(
+            (b'a'..=b'z').map(|b| beside(b).len()).sum::<usize>(),
+            words.len()
+        );
+        let is = |row: String| assert!(numbered(row.as_bytes()), "{row}");
+        for w in &words {
+            is(w.to_string());
+            is(format!("{w}10"));
+            is(format!("10{w}"));
+            for other in &words {
+                is(format!("{w}{other}"));
+                is(format!("{w}4{other}"));
+            }
+            assert!(!numbered(format!("q{w}1").as_bytes()), "{w}");
+            assert!(!numbered(format!("1{w}q").as_bytes()), "{w}");
+        }
+        let shapes = "1 s1 e1 s1e 1e 1e1 s1e1 s1e1e s1e1e1 s1e1p s1e1i v1 v1a v1b v1a1 v1b1 \
+                      v1r1 1p 1i 1k 1x1 1x1p 1x1i";
+        assert_eq!(shapes.split_whitespace().count(), SHAPES.len());
+        for shape in shapes.split_whitespace() {
+            is(shape.to_string());
+            is(shape.replace('1', "10"));
+            if shape.starts_with('1') {
+                is(format!("may{shape}"));
+            }
+        }
+    }
+
+    /// Words one after the other are found however they split, as trying
+    /// every split finds them.
+    #[test]
+    fn words_beside_a_number_are_found_however_they_split() {
+        fn every_split(run: &str) -> bool {
+            run.is_empty()
+                || (1..=run.len()).any(|n| {
+                    beside(run.as_bytes()[0]).contains(&&run[..n]) && every_split(&run[n..])
+                })
+        }
+        let pieces = [
+            "ep", "eps", "sep", "sept", "s", "t", "th", "h", "no", "nov", "ver", "mar", "e", "p",
+        ];
+        let mut found = 0;
+        for case in 0..pieces.len().pow(4) {
+            let piece = |k: u32| pieces[case / pieces.len().pow(k) % pieces.len()];
+            let run: String = (0..4).map(piece).collect();
+            let is = all_beside(run.as_bytes());
+            assert_eq!(is, every_split(&run), "{run}");
+            found += usize::from(is);
+        }
+        assert!(found > 1_000, "{found}");
+        assert!(all_beside("eps".repeat(MAX_PLANNED_BYTES / 3).as_bytes()));
+    }
+
+    /// A sign among a number's characters is a letter of it, or none.
+    #[test]
+    fn a_number_with_signs_is_left_whole() {
+        for text in [
+            "m @ y 1",
+            "j @ n 1 4",
+            "p @ r t 1",
+            "1 $ t j a n",
+            "s 1 @ e 1",
+            "m a @ y 1",
+        ] {
+            let read = |kind| {
+                EXTRAS.set(kind);
+                extras(text)
+            };
+            assert_eq!(read(Extras::All), read(Extras::Spelled), "{text}");
+        }
+    }
+
+    /// Each word is found where it stands, and only there; an extra one
+    /// isn't.
+    #[test]
+    fn seen_words_are_found_by_their_place() {
+        let mut seen = Seen::default();
+        for places in [
+            &[][..],
+            &[0],
+            &[7],
+            &[3, 3, 9, 4, 3, 9],
+            &[5, 0, 5, 2],
+            &[u32::MAX, u32::MAX - 2],
+        ] {
+            let tokens: Vec<Token> = places
+                .iter()
+                .enumerate()
+                .map(|(i, p)| Token::new(*p, &format!("w{i}")))
+                .chain(places.iter().map(|p| Token::new(*p, "extra").as_extra()))
+                .collect();
+            seen.fill(&tokens);
+            let around = |p: &u32| [-2, -1, 0, 1, 2, 3].map(|d| i64::from(*p) + d);
+            for at in places
+                .iter()
+                .flat_map(around)
+                .chain([i64::MIN / 2, -1, 0, 1])
+            {
+                let words = |t: &&Token| !t.extra() && i64::from(t.pos) == at;
+                let there: Vec<u64> = tokens.iter().filter(words).map(|t| t.hash).collect();
+                assert_eq!(seen.at(at), there, "{places:?} at {at}");
+            }
         }
     }
 
