@@ -21,7 +21,7 @@ use lodestar_network_policy::iface::Down;
 use lodestar_network_policy::iface::{Guard, Interface, Link};
 use lodestar_peer_wire::{FailureKind, Fetched};
 use lodestar_pipeline::{Control, DhtSource, Pipeline, PipelineConfig};
-use lodestar_sources::{BoxFuture, Fetcher};
+use lodestar_sources::{BoxFuture, Fetcher, Outside};
 use lodestar_store::{Store, StoreConfig};
 
 /// The longest any condition here is waited for.
@@ -144,6 +144,13 @@ async fn a_down_interface_holds_the_crawl_and_its_return_rebinds_the_dht() {
     s.control.sync(|| (false, Intensity::Balanced)).await;
     assert!(s.control.status().paused);
     assert!(!running(&s.dht), "no node, so no packet, while it's down");
+    // Nor a connection for anyone who borrows one (re-verification).
+    let pool = s.pipeline.monitor().pool().clone();
+    let borrowed = || {
+        let peer = SocketAddr::from(([192, 0, 2, 1], 6881));
+        pool.fetch_outside(peer, lodestar_metainfo::InfoHash([7; 20]), DEADLINE)
+    };
+    assert_eq!(borrowed().await, Outside::NotNow);
 
     up.store(true, Ordering::SeqCst);
     guard.poll();
@@ -151,11 +158,16 @@ async fn a_down_interface_holds_the_crawl_and_its_return_rebinds_the_dht() {
     assert_eq!(s.control.status().vpn.unwrap().down, None);
     until("the node to start", || running(&s.dht)).await;
 
+    until("the pool to run", || !pool.pauses().0).await;
+    assert!(matches!(borrowed().await, Outside::Failed(_)));
+
     // It goes: paused, and the node stops.
     up.store(false, Ordering::SeqCst);
     guard.poll();
     until("the hold", || s.control.status().paused).await;
     until("the node to stop", || !running(&s.dht)).await;
+    until("the pool to stop", || pool.pauses().0).await;
+    assert_eq!(borrowed().await, Outside::NotNow);
 
     // Back: a new node, on new sockets.
     up.store(true, Ordering::SeqCst);

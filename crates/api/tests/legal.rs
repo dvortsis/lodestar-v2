@@ -13,7 +13,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
-use lodestar_api::legal::{NOTICE, NOTICE_VERSION};
+use lodestar_api::legal::{NOTICE, NOTICE_VERSION, SUMMARY};
 use lodestar_api::testing::{router, send_page_value};
 use lodestar_api::{ApiState, Auth};
 use lodestar_store::{Store, StoreConfig};
@@ -161,6 +161,7 @@ async fn the_notice_is_served_open() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["version"], NOTICE_VERSION);
     assert_eq!(body["text"], NOTICE);
+    assert_eq!(body["summary"], SUMMARY);
 }
 
 /// `POST /setup` without the version, or with a stale one, is `409

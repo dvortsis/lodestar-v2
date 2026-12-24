@@ -37,9 +37,11 @@ use crate::adapter::{
     AdapterError, BoxFuture, CheckedPlan, ConfigPlan, Configure, ConfigureInput, GuardedHttp,
     HeaderName, HeaderValue, Limits, ProbeRequest, ProbeResponse, RequestPath, SettingKey, Target,
 };
+use crate::config_files::{BIND_ADDRESS, ReplacedLogin};
 use crate::credentials::Field;
 use crate::inputs::CompanionId;
 use crate::log_events::CONFIG_APPLIED;
+use crate::login_ask::LoginAsk;
 use lodestar_integrations::secret::Secret;
 
 use super::{
@@ -336,8 +338,10 @@ pub enum LoginUser {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoginState {
     pub user: LoginUser,
-    /// A login is asked of everyone.
-    pub asked: bool,
+    /// Whom it isn't asked of; `None` when everyone is asked.
+    pub open: Option<ReplacedLogin>,
+    /// Its web page is set to listen on this computer only.
+    pub loopback: bool,
     /// Changes whenever its password is set: a digest of the salted hash
     /// the settings give for it. `None` if they give none.
     pub mark: Option<Mark>,
@@ -388,8 +392,16 @@ pub async fn login(
             LOGIN_USER => LoginUser::Lodestar,
             _ => LoginUser::Yours,
         },
-        asked: matches!(text("authenticationMethod")?.as_str(), "forms" | "basic")
-            && text("authenticationRequired")? == "enabled",
+        open: match (
+            text("authenticationMethod")?.as_str(),
+            text("authenticationRequired")?.as_str(),
+        ) {
+            ("forms" | "basic", "enabled") => None,
+            ("forms" | "basic", _) => Some(ReplacedLogin::Local),
+            ("external", _) => Some(ReplacedLogin::External),
+            _ => Some(ReplacedLogin::None),
+        },
+        loopback: text("bindAddress")? == BIND_ADDRESS,
         mark: match host.get("password") {
             Some(serde_json::Value::String(p)) if !p.is_empty() => {
                 Some(Mark(Sha256::digest(p.as_bytes()).into()))
@@ -399,12 +411,16 @@ pub async fn login(
     })
 }
 
-/// Asks everyone for a login in a Prowlarr Lodestar installed, and with
-/// `password` makes [`LOGIN_USER`]'s login that.
+/// Asks for a login as `ask` says in a Prowlarr Lodestar installed, and
+/// with `password` makes [`LOGIN_USER`]'s login that. It takes effect at
+/// once: Prowlarr reads this setting again whenever its settings are saved.
+/// Its web page is set to listen on this computer only, too: a local
+/// address is then one of this computer's, as you're told.
 pub async fn set_login(
     http: &dyn GuardedHttp,
     target: &Target,
     input: &ConfigureInput<'_>,
+    ask: LoginAsk,
     password: Option<&Secret>,
 ) -> Result<(), AdapterError> {
     installed(input, target)?;
@@ -417,7 +433,12 @@ pub async fn set_login(
     if !basic {
         host.insert("authenticationMethod".to_owned(), "forms".into());
     }
-    host.insert("authenticationRequired".to_owned(), "enabled".into());
+    let required = match ask {
+        LoginAsk::Always => "enabled",
+        LoginAsk::NotLocal => "disabledForLocalAddresses",
+    };
+    host.insert("authenticationRequired".to_owned(), required.into());
+    host.insert("bindAddress".to_owned(), BIND_ADDRESS.into());
     if let Some(p) = password {
         host.insert("username".to_owned(), LOGIN_USER.into());
         host.insert("password".to_owned(), p.expose().into());

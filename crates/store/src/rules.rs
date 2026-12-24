@@ -1021,6 +1021,28 @@ impl Store {
             .optional()?)
     }
 
+    /// Your correction of the torrent stored under a record's swarm
+    /// `hashes`: the first row under them whose own key is one of them, as
+    /// only that row is rewritten (`upgrade_unverified`). The default when
+    /// none is stored or you haven't corrected it.
+    pub fn correction_over(&self, hashes: &[[u8; 20]]) -> Result<ClassCorrection> {
+        for h in hashes {
+            let Some(id) = self.find(&lodestar_metainfo::InfoHash(*h))? else {
+                continue;
+            };
+            let own = self.correction(id)?;
+            let key: Option<[u8; 20]> = self
+                .conn
+                .prepare_cached("SELECT info_hash FROM torrents WHERE id = ?1")?
+                .query_row([id], |r| r.get(0))
+                .optional()?;
+            if key.is_some_and(|k| hashes.contains(&k)) {
+                return Ok(own.unwrap_or_default());
+            }
+        }
+        Ok(ClassCorrection::default())
+    }
+
     /// Your corrections, by torrent id, at most `limit`.
     pub fn corrections(&self, limit: usize) -> Result<Vec<(i64, ClassCorrection)>> {
         let mut stmt = self.conn.prepare_cached(
@@ -1071,20 +1093,28 @@ impl Store {
     }
 
     /// Marks stored torrents' enrichment as outdated, so background
-    /// enrichment classifies them again. Returns how many were marked.
+    /// enrichment classifies them again. Returns how many are marked now;
+    /// one that already was isn't written again.
     ///
     /// Written in transactions of [`MARK_CHUNK`] rows, so the ingest
     /// writer never waits long for the database.
     pub fn mark_unenriched(&mut self, ids: &[i64]) -> Result<usize> {
         let mut n = 0;
         for chunk in ids.chunks(MARK_CHUNK) {
-            let tx = self.conn.transaction()?;
+            let tx = crate::begin_write(&mut self.conn)?;
             {
-                let mut stmt = tx.prepare_cached(
+                let mut ver = tx.prepare_cached(
+                    "SELECT parser_ver FROM torrent_parsed WHERE torrent_id = ?1",
+                )?;
+                let mut mark = tx.prepare_cached(
                     "UPDATE torrent_parsed SET parser_ver = 0 WHERE torrent_id = ?1",
                 )?;
                 for id in chunk {
-                    n += stmt.execute([id])?;
+                    let ver: Option<i64> = ver.query_row([id], |r| r.get(0)).optional()?;
+                    if ver.is_some_and(|v| v != 0) {
+                        mark.execute([id])?;
+                    }
+                    n += usize::from(ver.is_some());
                 }
             }
             tx.commit()?;
@@ -1092,29 +1122,38 @@ impl Store {
         Ok(n)
     }
 
-    /// Marks every stored torrent after id `after` for background
-    /// enrichment: those the search index hasn't reached yet.
-    ///
-    /// In transactions of [`MARK_CHUNK`] ids, since an index that's new or
-    /// rebuilding can be far behind.
-    pub fn mark_unenriched_after(&mut self, after: i64) -> Result<usize> {
-        let last: i64 = self.conn.query_row(
-            "SELECT COALESCE(MAX(torrent_id), 0) FROM torrent_parsed",
-            [],
-            |r| r.get(0),
-        )?;
-        let mut n = 0;
-        let mut lo = after;
-        while lo < last {
-            let hi = lo.saturating_add(MARK_CHUNK as i64);
-            n += self.conn.execute(
+    /// Marks the stored torrents with ids above `after` up to `to` for
+    /// background enrichment, in one statement: the caller keeps the
+    /// range to [`MARK_CHUNK`] ids. Returns how many are marked now; one
+    /// that already was isn't written again.
+    pub fn mark_unenriched_range(&mut self, after: i64, to: i64) -> Result<usize> {
+        self.conn
+            .prepare_cached(
                 "UPDATE torrent_parsed SET parser_ver = 0
-                 WHERE torrent_id > ?1 AND torrent_id <= ?2",
-                params![lo, hi],
-            )?;
-            lo = hi;
-        }
-        Ok(n)
+                 WHERE torrent_id > ?1 AND torrent_id <= ?2 AND parser_ver != 0",
+            )?
+            .execute([after, to])?;
+        let n: i64 = self
+            .conn
+            .prepare_cached(
+                "SELECT count(*) FROM torrent_parsed WHERE torrent_id > ?1 AND torrent_id <= ?2",
+            )?
+            .query_row([after, to], |r| r.get(0))?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
+    /// Stored torrents with ids above `after` that hold claims, ascending,
+    /// at most `limit`: a claim can make the stored record differ from
+    /// what detection makes of the torrent (an identification's title).
+    pub fn claimed_after(&self, after: i64, limit: usize) -> Result<Vec<i64>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT DISTINCT torrent_id FROM torrent_claims WHERE torrent_id > ?1
+                 ORDER BY torrent_id LIMIT ?2",
+            )?
+            .query_map(params![after, limit as i64], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Marks, among stored torrents with ids above `after` up to `to`, those

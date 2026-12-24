@@ -340,7 +340,7 @@ pub fn channel() -> (Uploads, mpsc::Receiver<Upload>) {
 
 /// What the judge hands on: an outcome, and the commit for the writer
 /// when there is one.
-fn judge_one(
+pub(crate) fn judge_one(
     engine: &lodestar_filter::Engine,
     preparer: &mut Preparer,
     parses: &Parses,
