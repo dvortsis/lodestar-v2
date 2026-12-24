@@ -24,10 +24,24 @@ flowchart LR
 
 The diagram in words: Lodestar discovers torrents on the DHT and fetches their descriptions from peers. It works out what each one contains and adds it to the index. Then it serves the index to your browser.
 
+### What you can add from 1.0
+<!-- index: worker; companion -->
+
+One Lodestar does all of this by itself. From version 1.0 you can add two things, and both are optional:
+
+| Add | What it does | Start here |
+|---|---|---|
+| A [worker](glossary.md#worker) | A second computer that crawls for your Lodestar. It helps most on another internet connection. | [Chapter 9](09-add-workers.md) |
+| A [companion](glossary.md#companion) | A separate program that Lodestar works with, such as the download client qBittorrent. | [Chapter 8](08-add-companions.md) |
+
+**Recommended:** run Lodestar on its own first. Add them later, if you miss something.
+
 ## 1.2 Know what Lodestar never does
 <!-- index: metadata only; offline by default; telemetry; lawful use; Legal Notice -->
 
 Lodestar never downloads the content of a torrent. It fetches only the small description a torrent publishes about itself, so no movies, music or software land on your disk.
+
+From 1.0, a download client you add as a [companion](glossary.md#companion) can download a torrent. It does so only when you ask it to, and it's a program of its own.
 
 Four more facts hold today:
 
@@ -77,6 +91,7 @@ You don't need an account, a licence key or an open port on your router.
 > [!TIP]
 > **Key takeaways**
 > - Lodestar stores torrent descriptions only and never downloads content.
+> - Workers and companions come with 1.0, and you don't need either to start.
 > - It sends no telemetry. Its regular traffic is the DHT crawl and swarm counts from public trackers.
 > - Put the data folder on fast local storage.
 

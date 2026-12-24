@@ -25,6 +25,8 @@ To reach Lodestar from outside your home:
 
 A [port forward](glossary.md#port-forwarding) is a router rule that sends traffic from the internet to one device. A VPN instead makes your remote device act as if it were at home.
 
+**From 1.0, keep port `8091` private too.** It's the [cluster port](glossary.md#cluster-port), which [workers](glossary.md#worker) connect to. It's closed unless you turn workers on. Never forward it on your router either: connect workers over your home network or a private network such as Tailscale ([section 9.2](09-add-workers.md#92-keep-the-cluster-port-private)).
+
 ### Choose who can open the web UI with Docker
 <!-- index: LODESTAR_WEB_IP; 127.0.0.1; ufw; firewalld; VPS; published port -->
 
