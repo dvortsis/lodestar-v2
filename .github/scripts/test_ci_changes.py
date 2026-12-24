@@ -227,7 +227,9 @@ class ChangedFileList(unittest.TestCase):
 
 class UpdateManifest(unittest.TestCase):
     def test_the_builder_release_yml_and_the_verifier_apply(self):
-        for f in [".github/scripts/update_manifest.py", ".github/scripts/install_minisign.sh", "docs/releases/v0.6.0.update.json", ".github/scripts/test_update_manifest.py",
+        for f in [".github/scripts/update_manifest.py", ".github/scripts/install_minisign.sh",
+                  ".github/scripts/publish_release.py", ".github/scripts/test_publish_release.py",
+                  "docs/releases/v0.6.0.update.json", ".github/scripts/test_update_manifest.py",
                   ".github/workflows/release.yml", "crates/update/src/doc.rs", "crates/update/examples/verify_envelope.rs"]:
             self.assertTrue(ci_changes.UPDATE_MANIFEST.match(f), f)
 

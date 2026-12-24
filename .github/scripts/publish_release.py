@@ -17,7 +17,9 @@ TAG is a final version (vX.Y.Z). `publish` refuses unless all of these hold:
   byte for byte the same and uploaded by the run, with SHA256SUMS, which lists
   exactly them, and its signature by KEY, made for this tag;
 - the draft's text is the tagged commit's;
-- no file has changed between that check and the publishing.
+- neither a file, the draft nor the tag has changed between that check and the
+  publishing.
+A read that fails is tried again; the one write never is.
 A release that's already published is checked the same way, but for its text,
 and left as it is, so a re-run goes on from there. It never creates or deletes
 a release, or changes a file, and changes nothing on a published release.
@@ -61,6 +63,20 @@ def gh(path, *args, data=None):
     if done.returncode != 0:
         raise Refused(f"GitHub refused {path}: {done.stderr.decode(errors='replace').strip()}")
     return done.stdout
+
+
+def reading(api, sleep):
+    """`api` for reads: tried again after any error. Many of them stand
+    behind the owner's approval."""
+    def read(path, *args):
+        for wait in (2, 5, 10, None):
+            try:
+                return api(path, *args)
+            except Refused:
+                if wait is None:
+                    raise
+                sleep(wait)
+    return read
 
 
 def minisign(pub, sums, signature):
@@ -129,9 +145,12 @@ def built(folder):
     return out
 
 
-def the_release(api, tag, sha):
-    """The one release with this tag, and whether it's the highest version."""
+def check_tag(api, tag, sha):
     need(json.loads(api(f"{REPO}/commits/refs/tags/{tag}"))["sha"] == sha, f"{tag} doesn't name this run's commit.")
+
+
+def the_release(api, tag):
+    """The one release with this tag, and whether it's the highest version."""
     releases = pages(api, f"{REPO}/releases")
     mine = [r for r in releases if r["tag_name"] == tag]
     need(len(mine) == 1, f"{len(mine)} releases have the tag {tag}, not one.")
@@ -155,7 +174,10 @@ def check_files(api, verify, tag, assets, files, pub):
     names = [a[0] for a in assets]
     want = sorted([*files, SUMS, SIGNATURE])
     missing, extra = sorted(set(want) - set(names)), sorted(set(names) - set(want))
-    need(names == want, f"the release's files aren't this run's (missing: {missing}; not this run's: {extra}).")
+    need(not extra, f"the release holds files that aren't this run's: {extra}. Look at how they got there; if the "
+                    "release is still a draft, delete them from it on GitHub, then re-run this job.")
+    need(names == want, f"the release's files aren't this run's: {missing} missing, or one is there twice. If it's "
+                        f"still a draft, re-run the job {DRAFT_JOB!r}, which uploads them again.")
     held = {}
     for name, asset, size, state, _, _, uploader in assets:
         need(state == "uploaded" and size > 0, f"{name} isn't fully uploaded.")
@@ -182,21 +204,25 @@ def publish(api, verify, tag, folder, files, pub, env, sleep=time.sleep):
          f"only the release run of {tag} publishes it.")
     need(env.get("GITHUB_ACTOR") == OWNER, "the owner didn't start this release run.")
     body, files = notes(folder, tag), built(files)
-    release, latest = the_release(api, tag, env.get("GITHUB_SHA"))
+    read = reading(api, sleep)
+    check_tag(read, tag, env.get("GITHUB_SHA"))
+    release, latest = the_release(read, tag)
     where = f"{REPO}/releases/{release['id']}"
     if release["draft"]:
         need(same_text(release["body"], body),
              f"the draft's text isn't docs/releases/{tag}.md's: it was edited. To put the tagged text back, "
-             f"re-run the job {DRAFT_JOB!r} (its page, Re-run job), then approve this one again.")
-    before = assets_of(api, release["id"])
-    check_files(api, verify, tag, before, files, pub)
+             f"re-run the job {DRAFT_JOB!r} (its page, Re-run job). That job and then this one each ask for the "
+             "owner's approval again.")
+    before = assets_of(read, release["id"])
+    check_files(read, verify, tag, before, files, pub)
     if not release["draft"]:
         return f"{tag} was already published, with this run's files; nothing was changed."
 
-    need(assets_of(api, release["id"]) == before, "a file on the draft changed during the check; nothing was published.")
-    now = json.loads(api(where))
+    need(assets_of(read, release["id"]) == before, "a file on the draft changed during the check; nothing was published.")
+    now = json.loads(read(where))
     need(now["draft"] and now["tag_name"] == tag and same_text(now["body"], body),
          "the draft changed during the check; nothing was published.")
+    check_tag(read, tag, env.get("GITHUB_SHA"))
     data = json.dumps({"draft": False, "prerelease": False, "make_latest": "true" if latest else "false"})
     lost = None
     try:
@@ -204,22 +230,28 @@ def publish(api, verify, tag, folder, files, pub, env, sleep=time.sleep):
     except Refused as e:
         lost = e
     # What GitHub holds decides, not its answer, which can get lost.
-    for wait in (0, 2, 5):
-        sleep(wait)
-        now = json.loads(api(where))
-        if not now["draft"]:
-            break
-    else:
-        raise lost or Refused(f"GitHub answered, but {tag} is still a draft.")
-    need(now["tag_name"] == tag and same_text(now["body"], body) and assets_of(api, release["id"]) == before,
+    try:
+        for wait in (0, 2, 5):
+            sleep(wait)
+            now = json.loads(read(where))
+            if not now["draft"]:
+                break
+        after = assets_of(read, release["id"])
+    except Refused as e:
+        raise Refused(f"{e} {tag} may already be published: re-run this job, which looks and goes on from there.") from e
+    need(not now["draft"], f"{lost or 'GitHub answered, but nothing changed.'} {tag} is still a draft: re-run this job.")
+    need(now["tag_name"] == tag and same_text(now["body"], body) and after == before,
          f"{tag} is published, but it changed at that moment: compare it with this run before anything else.")
-    if latest:
+    if not latest:
+        return f"{tag} is published. A higher version stays the latest release."
+    try:
         for wait in (0, 2, 5, 10):
             sleep(wait)
             if json.loads(api(f"{REPO}/releases/latest"))["tag_name"] == tag:
                 return f"{tag} is published, as the latest release."
-        return f"{tag} is published. GitHub doesn't show it as the latest release yet: look at the releases page."
-    return f"{tag} is published. A higher version stays the latest release."
+    except Refused:
+        pass  # It's out; only this question went unanswered.
+    return f"{tag} is published. GitHub doesn't show it as the latest release yet: look at the releases page."
 
 
 def main(argv, api=gh, verify=minisign, env=os.environ, sleep=time.sleep):

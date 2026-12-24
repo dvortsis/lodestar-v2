@@ -61,6 +61,7 @@ Usage: python3 .github/scripts/runner_guard.py [ROOT]
 Exit status 0 when clean, 1 with one line per problem.
 """
 
+import hashlib
 import importlib.machinery
 import json
 import re
@@ -243,6 +244,26 @@ PUBLISH_STEPS = [
              "TAG": "${{ needs.package-gate.outputs.tag }}"},
      "run": PUBLISH_RUN},
 ]
+# The job's other three steps, which the nightly runs too: the checkout of the
+# run's own commit, the packages, and the manifest, whose script is pinned by
+# its SHA-256 (a change to it changes the pin, in the same reviewed diff).
+MANIFEST_CHECKOUT = {
+    "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "with": {"sparse-checkout": ".github/scripts\ncrates/update/keys\ndocs/releases\npackaging/keys\n",
+             "persist-credentials": False}}
+MANIFEST_DOWNLOAD = {"uses": DOWNLOAD_ARTIFACT,
+                     "with": {"pattern": "package-{linux-*,windows}", "merge-multiple": True, "path": "built"}}
+MANIFEST_STEP = {"name": "Sign and publish the manifest", "env": {
+                  "GH_TOKEN": '${{ secrets.GITHUB_TOKEN }}',
+                  "RELEASE_SIGNING_KEY": "${{ startsWith(github.ref, 'refs/tags/v') && secrets.RELEASE_SIGNING_KEY || '' }}",
+                  "RELEASE_SIGNING_KEY_PASSWORD": "${{ startsWith(github.ref, 'refs/tags/v') && secrets.RELEASE_SIGNING_KEY_PASSWORD || '' }}",
+                  "NIGHTLY_SIGNING_KEY": "${{ !startsWith(github.ref, 'refs/tags/v') && secrets.NIGHTLY_SIGNING_KEY || '' }}",
+                  "TAG": '${{ needs.package-gate.outputs.tag }}',
+                  "VERSION": '${{ needs.package-gate.outputs.version }}',
+                  "MSI_VERSION": '${{ needs.package-gate.outputs.msi_version }}',
+                  "REPO": '${{ github.repository }}',
+}}
+MANIFEST_RUN_SHA256 = "035a551d8ea93a0d3a0ee3e0cbbdf9cbd80218e04dc244e3fc5372277778ed41"
 MANIFEST_ENV = "${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightly' }}"
 # The publishing program, in a step's text (its tests' name aside, and the
 # pattern for both in package-gate's list of paths), and the one form of it
@@ -771,8 +792,8 @@ def release_problems(wf):
 
 def publish_release_problems(jobs):
     """update-manifest publishes a final version's draft only by PUBLISH_STEPS,
-    once the image job (`publish`) succeeded too, in the owner's environment;
-    every other step of it is the nightly's as well."""
+    once the image job (`publish`) succeeded too, in the owner's environment.
+    All five steps are pinned; the other three are the nightly's as well."""
     where, job = f"{RELEASE}: job {MANIFEST_JOB}", jobs.get(MANIFEST_JOB) or {}
     out, steps = [], steps_of(job)
     if not {PUBLISH_JOB, DRAFT_JOB} <= set(needs_of(job)):
@@ -783,10 +804,18 @@ def publish_release_problems(jobs):
         out.append(f"{where} needs permissions: contents: write only")
     if set(job) & {"env", "defaults", "container", "services", "continue-on-error"}:
         out.append(f"{where}: no job env, defaults, container, services or continue-on-error")
-    if steps[-3:-1] != PUBLISH_STEPS:
-        out.append(f"{where}: the two steps before its last one must be runner_guard.PUBLISH_STEPS exactly")
-    if any("if" in s or "continue-on-error" in s for s in steps[:-3] + steps[-1:]):
-        out.append(f"{where}: only PUBLISH_STEPS have an if (the nightly runs every other step)")
+    if len(steps) != 5:
+        out.append(f"{where} has five steps, not {len(steps)}")
+    if steps[:2] != [MANIFEST_CHECKOUT, MANIFEST_DOWNLOAD]:
+        out.append(f"{where}: its first two steps must be runner_guard.MANIFEST_CHECKOUT and MANIFEST_DOWNLOAD exactly")
+    if steps[2:4] != PUBLISH_STEPS:
+        out.append(f"{where}: its third and fourth steps must be runner_guard.PUBLISH_STEPS exactly")
+    last = dict(steps[-1]) if steps else {}
+    run = hashlib.sha256(str(last.pop("run", "")).encode()).hexdigest()
+    if last != MANIFEST_STEP:
+        out.append(f"{where}: its last step must be runner_guard.MANIFEST_STEP exactly (no if: the nightly runs it)")
+    if run != MANIFEST_RUN_SHA256:
+        out.append(f"{where}: its last step's script changed: once reviewed, set MANIFEST_RUN_SHA256 to {run}")
     return out
 
 

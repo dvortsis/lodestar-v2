@@ -1368,6 +1368,10 @@ jobs:
         run: |
           minisign_dir=$(bash .github/scripts/install_minisign.sh)
           echo "$minisign_dir" >>"$GITHUB_PATH"
+      # The one place these run with the real minisign: a skip there fails.
+      - run: python3 -I .github/scripts/test_publish_release.py
+        env:
+          REQUIRE_MINISIGN: "1"
       - name: round trip
         run: |
           set -euo pipefail

@@ -875,6 +875,7 @@ class PackageAttest(unittest.TestCase):
         final = "        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')\n"
         needs = "    needs: [package-gate, publish, package-linux, package-windows, package-attest, package-release]\n"
         exactly = "must be runner_guard.PUBLISH_STEPS exactly"
+        first = "must be runner_guard.MANIFEST_CHECKOUT and MANIFEST_DOWNLOAD exactly"
         for old, new, why in [
                 (needs, needs.replace(" publish,", ""), "it publishes the release"),
                 (needs, needs.replace(", package-release]", "]"), "it publishes the release"),
@@ -893,7 +894,16 @@ class PackageAttest(unittest.TestCase):
                 ("          pattern: package-{linux-*,windows,sbom-*}\n", "          pattern: package-*\n", exactly),
                 ("      - name: Sign and publish the manifest\n",
                  "      - name: Sign and publish the manifest\n        if: startsWith(github.ref, 'refs/tags/v')\n",
-                 "the nightly runs every other step")]:
+                 "the nightly runs it"),
+                ("          persist-credentials: false\n", "          persist-credentials: false\n          ref: main\n", first),
+                ("          persist-credentials: false\n", "", first),
+                ("            docs/releases\n", "            docs\n", first),
+                ("          path: built\n", "          path: artifacts\n", first),
+                ("      - name: Sign and publish the manifest\n",
+                 "      - run: 'true'\n      - name: Sign and publish the manifest\n", "has five steps, not 6"),
+                ("          rm -f \"$work/signing.key\"\n", "", "set MANIFEST_RUN_SHA256"),
+                ("          MSI_VERSION: ${{ needs.package-gate.outputs.msi_version }}\n", "",
+                 "must be runner_guard.MANIFEST_STEP exactly")]:
             with self.subTest(old=old, new=new):
                 found = self.problems(swap(text, job, swap(job, old, new)))
                 self.assertTrue(any(why in p for p in found), found)

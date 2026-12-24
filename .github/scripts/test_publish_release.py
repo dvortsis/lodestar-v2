@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -47,6 +48,7 @@ class FakeGitHub:
         self.others = [{"tag_name": "v1.2.2", "draft": False, "prerelease": False},
                        {"tag_name": "v1.10.0", "draft": True, "prerelease": False},
                        {"tag_name": "v1.3.0-rc.1", "draft": False, "prerelease": True},
+                       {"tag_name": "v1.4.0", "draft": False, "prerelease": True},
                        {"tag_name": "update-manifest", "draft": False, "prerelease": True}]
         self.sha, self.latest = SHA, None
         self.uploads = dict(self.files)
@@ -141,6 +143,7 @@ class Case(unittest.TestCase):
 
 class Publish(Case):
     def test_publishes_the_checked_draft(self):
+        # Neither a draft nor a pre-release of a higher version keeps it from being the latest.
         code, out = self.go()
         self.assertEqual((code, out), (0, f"{TAG} is published, as the latest release.\n"))
         # Its text, name and files aren't sent: only that it's published.
@@ -198,7 +201,9 @@ class Publish(Case):
             with self.subTest(body):
                 self.reset()
                 self.hub.release["body"] = body
-                self.assertIn("re-run the job 'draft GitHub release'", self.refused("it was edited"))
+                out = self.refused("it was edited")
+                self.assertIn("re-run the job 'draft GitHub release'", out)
+                self.assertIn("each ask for the owner's approval again", out)
                 self.assertEqual(self.hub.release["body"], body)
 
     def test_the_files_are_this_runs(self):
@@ -216,7 +221,9 @@ class Publish(Case):
                 ("missing", drop(MSI), "aren't this run's"), ("no checksum file", drop(f"{MSI}.sha256"), "aren't this run's"),
                 ("no list", drop("SHA256SUMS"), "aren't this run's"),
                 ("unsigned", drop("SHA256SUMS.minisig"), "aren't this run's"),
-                ("one more", put("lodestar-1.2.3-extra.zip", b"x"), "not this run's: ['lodestar-1.2.3-extra.zip']"),
+                ("one more", put("lodestar-1.2.3-extra.zip", b"x"), "['lodestar-1.2.3-extra.zip']. Look at how"),
+                ("one more, what to do", put("lodestar-1.2.3-extra.zip", b"x"), "delete them from it on GitHub"),
+                ("missing, what to do", drop(MSI), "re-run the job 'draft GitHub release'"),
                 ("another file", put(MSI, b"evil"), f"{MSI} isn't the file this run built"),
                 ("another checksum file", put(f"{WEB}.sha256", b"x"), "isn't the file this run built"),
                 ("half uploaded", asset(MSI, state="starter"), "isn't fully uploaded"),
@@ -240,6 +247,14 @@ class Publish(Case):
         self.hub.uploads["x\n::add-mask::y"] = b"x"
         out = self.refused("aren't this run's")
         self.assertEqual(len(out.splitlines()), 1)
+
+    def test_what_github_says_cant_start_a_workflow_command(self):
+        def broken(path, *args, data=None):
+            raise pr.Refused("no\r\n::add-mask::x\x1b[2J é")
+
+        self.hub = broken
+        code, out = self.go()
+        self.assertEqual((code, out), (1, "::error::no??::add-mask::x?[2J ?\n"))
 
     def test_this_runs_files(self):
         def link():
@@ -269,6 +284,13 @@ class Publish(Case):
             self.reset()
             self.hub.hooks.append((sums_read, do))
             self.refused(why)
+        # The tag is asked for again last, right before the write.
+        self.reset()
+        self.hub.hooks.append((sums_read, lambda h: setattr(h, "sha", "b" * 40)))
+        self.refused("doesn't name this run's commit")
+        self.reset()
+        self.hub.hooks.append((patching, lambda h: self.assertEqual(h.calls[-2], f"/commits/refs/tags/{TAG}")))
+        self.assertEqual(self.go()[0], 0)
 
     def test_a_change_at_the_moment_of_publishing_is_reported(self):
         for do in (lambda h: h.change.update({MSI: {"digest": "sha256:0"}}), lambda h: h.release.update(body="x")):
@@ -300,6 +322,50 @@ class Publish(Case):
         code, out = self.go()
         self.assertEqual((code, real.writes), (1, []), out)
         self.assertIn("the connection was cut", out)
+
+    def flaky(self, fails, when=lambda path, args: "-X" not in args):
+        """The made-up GitHub, whose calls that match fail `fails` times each."""
+        real, seen = self.hub, {}
+
+        def api(path, *args, data=None):
+            if when(path, args):
+                seen[path] = seen.get(path, 0) + 1
+                if seen[path] <= fails:
+                    raise pr.Refused("unexpected EOF")
+            return real(path, *args, data=data)
+
+        self.hub = api
+        return real
+
+    def test_a_read_is_tried_again(self):
+        real = self.flaky(3, lambda path, args: "-X" not in args and "latest" not in path)
+        code, out = self.go()
+        self.assertEqual((code, len(real.writes)), (0, 1), out)
+        self.assertEqual(self.waits[:3], [2, 5, 10])
+        self.reset()
+        real = self.flaky(4)
+        self.assertEqual((self.go()[0], real.writes), (1, []))
+
+    def test_the_write_is_never_tried_again(self):
+        tries = []
+        self.flaky(9, lambda path, args: "-X" in args and not tries.append(path))
+        code, out = self.go()
+        self.assertEqual((code, len(tries)), (1, 1))
+        self.assertIn("unexpected EOF", out)
+        self.assertIn("is still a draft: re-run this job", out)
+
+    def test_no_answer_after_the_write(self):
+        real = self.hub
+        self.flaky(9, lambda path, args: "-X" not in args and bool(real.writes) and "latest" not in path)
+        code, out = self.go()
+        self.assertEqual((code, len(real.writes)), (1, 1))
+        self.assertIn("may already be published: re-run this job", out)
+        # Not knowing whether it's the latest yet doesn't fail the job.
+        self.reset()
+        self.flaky(9, lambda path, args: "latest" in path)
+        code, out = self.go()
+        self.assertEqual(code, 0, out)
+        self.assertIn("look at the releases page", out)
 
     def test_github_answers_but_it_stays_a_draft(self):
         self.hub.hooks.append((lambda path, args: path == "/releases/7", lambda h: h.release.update(draft=True)))
@@ -375,7 +441,8 @@ class Text(Case):
         self.assertEqual(self.hub.calls, [])
 
 
-@unittest.skipUnless(shutil.which("minisign"), "minisign isn't installed")
+# ci.yml sets REQUIRE_MINISIGN where it installs minisign: there these must run.
+@unittest.skipUnless(shutil.which("minisign") or os.environ.get("REQUIRE_MINISIGN"), "minisign isn't installed")
 class Minisign(Case):
     """The signature check with the real minisign and a throwaway key."""
 

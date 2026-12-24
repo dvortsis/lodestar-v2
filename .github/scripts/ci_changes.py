@@ -33,7 +33,8 @@ below; ci.yml's `untested` job, X-ci-trim). A pull request gets:
   a file directly in `docs/operations/`, `docs/operations.md`, or what the fleet
   tests read: `crates/lodestar/src/config.rs` and `docs/soak/tools/` (INFRA below);
 - the update-manifest round trip only if it touches the manifest builder,
-  its tests, install_minisign.sh, release.yml or `crates/update/`
+  publish_release.py, their tests, install_minisign.sh, release.yml or
+  `crates/update/`
   (UPDATE_MANIFEST below);
 - the RustSec advisory check only if it touches Cargo.lock, fuzz/Cargo.lock,
   a Cargo.toml, deny.toml, this workflow or this file (ADVISORIES below). Main and the nightly always run it,
@@ -169,7 +170,7 @@ INFRA = re.compile(
 # The update manifest's builder, the workflow that signs with it, and the
 # verifier it round-trips through.
 UPDATE_MANIFEST = re.compile(
-    r"^(\.github/scripts/((test_)?update_manifest\.py|install_minisign\.sh)$|\.github/workflows/release\.yml$|crates/update/"
+    r"^(\.github/scripts/((test_)?(update_manifest|publish_release)\.py|install_minisign\.sh)$|\.github/workflows/release\.yml$|crates/update/"
     r"|docs/releases/[^/]+\.update\.json$)"
 )
 
