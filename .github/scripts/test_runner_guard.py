@@ -863,11 +863,74 @@ class PackageAttest(unittest.TestCase):
     def test_the_update_manifest_waits_for_the_attestation(self):
         text = real("release.yml")
         cond = "      needs.package-attest.result == 'success' &&\n"
-        needs = "    needs: [package-gate, package-linux, package-windows, package-attest, package-release]\n"
+        needs = "    needs: [package-gate, publish, package-linux, package-windows, package-attest, package-release]\n"
         for old, new in [(cond, ""), (needs, needs.replace(" package-attest,", ""))]:
             with self.subTest(old=old):
                 self.assertTrue(any("update-manifest needs package-attest" in p for p in self.problems(
                     swap(text, old, new))))
+
+    def test_the_publishing_steps_are_pinned(self):
+        text = real("release.yml")
+        job = text[text.index("  update-manifest:\n"):]
+        final = "        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')\n"
+        needs = "    needs: [package-gate, publish, package-linux, package-windows, package-attest, package-release]\n"
+        exactly = "must be runner_guard.PUBLISH_STEPS exactly"
+        first = "must be runner_guard.MANIFEST_CHECKOUT and MANIFEST_DOWNLOAD exactly"
+        for old, new, why in [
+                (needs, needs.replace(" publish,", ""), "it publishes the release"),
+                (needs, needs.replace(", package-release]", "]"), "it publishes the release"),
+                (" && needs.publish.result == 'success'", "", "with if:"),
+                ("    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightly' }}\n",
+                 "    environment: nightly\n", "needs environment"),
+                ("    permissions:\n      contents: write\n",
+                 "    permissions:\n      contents: write\n      actions: read\n", "contents: write only"),
+                ("    timeout-minutes: 20\n", "    timeout-minutes: 20\n    env:\n      BASH_ENV: x\n", "no job env"),
+                ("      - name: Check the draft release and publish it\n" + final,
+                 "      - name: Check the draft release and publish it\n", exactly),
+                ("          HAS_RELEASE_KEY: ${{ secrets.RELEASE_SIGNING_KEY != '' }}\n",
+                 "          HAS_RELEASE_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}\n", exactly),
+                ("--files artifacts", "--files built", exactly),
+                ("packaging/keys/lodestar-release.pub -- ", "/tmp/other.pub -- ", exactly),
+                ("          pattern: package-{linux-*,windows,sbom-*}\n", "          pattern: package-*\n", exactly),
+                ("      - name: Sign and publish the manifest\n",
+                 "      - name: Sign and publish the manifest\n        if: startsWith(github.ref, 'refs/tags/v')\n",
+                 "the nightly runs it"),
+                ("          persist-credentials: false\n", "          persist-credentials: false\n          ref: main\n", first),
+                ("          persist-credentials: false\n", "", first),
+                ("            docs/releases\n", "            docs\n", first),
+                ("          path: built\n", "          path: artifacts\n", first),
+                ("      - name: Sign and publish the manifest\n",
+                 "      - run: 'true'\n      - name: Sign and publish the manifest\n", "has five steps, not 6"),
+                ("          rm -f \"$work/signing.key\"\n", "", "set MANIFEST_RUN_SHA256"),
+                ("          MSI_VERSION: ${{ needs.package-gate.outputs.msi_version }}\n", "",
+                 "must be runner_guard.MANIFEST_STEP exactly")]:
+            with self.subTest(old=old, new=new):
+                found = self.problems(swap(text, job, swap(job, old, new)))
+                self.assertTrue(any(why in p for p in found), found)
+
+    def test_nothing_else_publishes_a_release(self):
+        text = real("release.yml")
+        call = ("python3 -I .github/scripts/publish_release.py publish --dir docs/releases --files artifacts "
+                "--pub packaging/keys/lodestar-release.pub -- v1.2.3")
+        only = "only release.yml job update-manifest publishes a release"
+        printing = "python3 -I .github/scripts/publish_release.py text --dir docs/releases -- "
+        self.assertEqual(text.count(printing), 2)
+        for old in ('        run: ' + printing + '"$GITHUB_REF_NAME"\n',):
+            self.assertTrue(any(only in p for p in self.problems(swap(text, old, f"        run: {call}\n"))))
+        build = "      - name: Build the web UI\n"
+        for run in (call, printing + "v1.2.3", "cp .github/scripts/publish_release.py /tmp/x.py"):
+            with self.subTest(run=run):
+                self.assertTrue(any(only in p for p in self.problems(
+                    swap(text, build, f"      - name: Extra\n        run: {run}\n" + build))))
+        other = f"on: push\npermissions: {{}}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {call}\n"
+        self.assertTrue(any(only in p for p in g.check_workflow("other.yml", other)))
+
+    def test_the_nightly_runs_the_manifest_steps_it_ran_before(self):
+        import yaml
+        steps = yaml.safe_load(real("release.yml"))["jobs"]["update-manifest"]["steps"]
+        self.assertEqual([s.get("name", s.get("uses", "").split("@")[0]) for s in steps if "if" not in s],
+                         ["actions/checkout", "actions/download-artifact", "Sign and publish the manifest"])
+        self.assertEqual({s["if"] for s in steps if "if" in s}, {g.FINAL_TAG})
 
     def test_the_update_manifest_if_is_pinned_whole(self):
         import yaml
