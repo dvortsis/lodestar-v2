@@ -1,8 +1,9 @@
 // No row's content is cut (VA-002, VA-003): every badge, grouped rows and long names, in List and
 // Compact, with a mouse and by touch. A fact that doesn't fit drops whole; none shows a sliver.
 import type { Page } from '@playwright/test';
-import { hit } from './detail.fixtures';
+import { group, hit, siblings } from './detail.fixtures';
 import { body, expect, hashOf, server, type Hit } from './search-results.fixtures';
+import { expectNoA11yViolations } from './a11y';
 import { test } from './support/test';
 import { enlarge } from './support/text-size';
 
@@ -193,4 +194,260 @@ for (const width of [320, 390, 1366]) {
 			});
 		}
 	}
+}
+
+const NAMES = [
+	'2160p.WEB-DL.DDP5.1.HEVC-GRP',
+	'1080p.BluRay.x264-OTHER',
+	'720p.HDTV.x264-SMALL'
+].map((end) => `The.Lantern.Keeper.2021.${end}`);
+/** One group of four versions, then plain rows. */
+const versions = (over: Partial<Hit> = {}) => [
+	hit({ id: 1, hash: hashOf(1), title: 'The Lantern Keeper', others: 3, ...over }),
+	...Array.from({ length: 6 }, (_, i) =>
+		hit({ id: i + 2, hash: hashOf(i + 2), title: `Lantern Keeper ${i + 2}`, ...over })
+	)
+];
+const others = {
+	...siblings(hashOf(1)),
+	other_versions: group(
+		NAMES.map((name, i) =>
+			hit({ id: 50 + i, hash: hashOf(50 + i), title: 'The Lantern Keeper', name })
+		)
+	)
+};
+/** The facts a row shows, in the order they stand on its line. */
+const factsOf = (page: Page, index: number) =>
+	page.locator(`main [data-index="${index}"] .rr-facts`).evaluate((line) => {
+		const box = line.getBoundingClientRect();
+		return [...line.children]
+			.map((el) => ({ el, r: el.getBoundingClientRect() }))
+			.filter(({ r }) => r.width > 1 && r.height > 1 && r.top < box.bottom - 0.5)
+			.sort((a, b) => a.r.left - b.r.left)
+			.map(({ el }) => [...el.classList].find((c) => c.startsWith('rr-') && c !== 'rr-fact'));
+	});
+
+for (const width of [320, 390, 1366]) {
+	for (const density of ['comfortable', 'compact']) {
+		test(`other versions are told apart by name, with the parent's facts, ${width} px, ${density}`, async ({
+			page,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 900 });
+			server(mock, () => body(versions(), { collapsed: true, groups: 7 }));
+			mock.on('getTorrentSiblings', others);
+			await page.goto(`/search?q=lantern&density=${density}`);
+			await expect(page.locator('[data-keys-ready]')).toBeVisible();
+			await page.locator('main [data-index="0"]').focus();
+			await page.keyboard.press('ArrowRight');
+			const rows = page.locator('main [data-row="version"]');
+			await expect(rows).toHaveCount(3);
+			await expect(rows.locator('.rr-title')).toHaveText(NAMES);
+			await page.evaluate(() => document.fonts.ready.then(() => undefined));
+			// A comfortable row has the room to show the whole name, however narrow.
+			if (density === 'comfortable')
+				for (const title of await rows.locator('.rr-title').all())
+					expect(await title.evaluate((t) => t.scrollHeight - t.clientHeight)).toBeLessThanOrEqual(
+						0
+					);
+			// The parent's, in the parent's order.
+			await expect.poll(() => factsOf(page, 1)).toEqual(await factsOf(page, 0));
+			expect(await cut(page)).toEqual([]);
+		});
+	}
+}
+
+// Real release names are long, and alike up to their end.
+const ALIKE = 'The.Lantern.Keeper.Of.The.Northern.Lighthouse.And.The.Last.Winter.2021';
+const RESOLUTIONS = ['2160p', '1080p', '720p'] as const;
+for (const [width, density, drawer] of [
+	[320, 'compact', false],
+	[390, 'compact', false],
+	[768, 'compact', false],
+	[1366, 'compact', true],
+	[320, 'comfortable', false],
+	[390, 'comfortable', false],
+	[768, 'comfortable', false],
+	[1440, 'comfortable', true]
+] as const) {
+	test(`long names that differ only at their end are told apart, ${width} px, ${density}${drawer ? ', drawer' : ''}`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		server(mock, () => body(versions(), { collapsed: true, groups: 7 }));
+		mock.on('getTorrentSiblings', {
+			...siblings(hashOf(1)),
+			other_versions: group(
+				RESOLUTIONS.map((resolution, i) =>
+					hit({
+						id: 50 + i,
+						hash: hashOf(50 + i),
+						title: 'The Lantern Keeper',
+						name: `${ALIKE}.${resolution}.BluRay.x264-GRP`,
+						resolution
+					})
+				)
+			)
+		});
+		await page.goto(`/search?q=lantern&density=${density}`);
+		await expect(page.locator('[data-keys-ready]')).toBeVisible();
+		await page.locator('main [data-index="0"]').focus();
+		await page.keyboard.press('ArrowRight');
+		const rows = page.locator('main [data-row="version"]');
+		await expect(rows).toHaveCount(3);
+		if (drawer) {
+			await page.locator('main [data-index="0"]').focus();
+			await page.keyboard.press('Enter');
+			await expect(page.getByTestId('drawer')).toBeVisible();
+		}
+		await page.evaluate(() => document.fonts.ready.then(() => undefined));
+		// What the eye gets: the name whole, or the resolution beside it, once.
+		await expect
+			.poll(() =>
+				rows.evaluateAll((els) =>
+					els.map((row) => {
+						const title = row.querySelector('.rr-title')!;
+						const whole =
+							title.scrollWidth <= title.clientWidth && title.scrollHeight <= title.clientHeight;
+						const line = row.querySelector('.rr-facts')!.getBoundingClientRect();
+						const said = [...row.querySelectorAll('.rr-extra, [data-testid$="-badge-res"]')]
+							.filter((el) => {
+								const r = el.getBoundingClientRect();
+								return r.width > 2 && r.bottom <= line.bottom + 1 && r.right <= line.right + 1;
+							})
+							.map((el) => el.textContent!.trim());
+						return said.length === 1 ? said[0] : `whole ${whole}, said ${said.join()}`;
+					})
+				)
+			)
+			.toEqual([...RESOLUTIONS]);
+		// From 768 px the List has the room for the whole name too.
+		if (density === 'comfortable' && width >= 768)
+			for (const title of await rows.locator('.rr-title').all())
+				expect(await title.evaluate((t) => t.scrollHeight - t.clientHeight)).toBeLessThanOrEqual(0);
+		expect(await cut(page)).toEqual([]);
+	});
+}
+
+test('a group line that opens nothing has no pointer and no tint', async ({ page, mock }) => {
+	await page.setViewportSize({ width: 1366, height: 900 });
+	server(mock, () => body(versions(), { collapsed: true, groups: 7 }));
+	let answer = () => {};
+	const held = new Promise<void>((done) => (answer = done));
+	mock.on('getTorrentSiblings', async () => {
+		await held;
+		return { ...siblings(hashOf(1)), other_versions: group([]) };
+	});
+	await page.goto('/search?q=lantern&density=comfortable');
+	await expect(page.locator('[data-keys-ready]')).toBeVisible();
+	await page.locator('main [data-index="0"]').focus();
+	await page.keyboard.press('ArrowRight');
+	for (const state of ['loading', 'none']) {
+		const line = page.locator(`main [data-index]:has([data-row="${state}"])`);
+		await expect(line).toBeVisible();
+		await line.hover();
+		await expect(line).toHaveCSS('cursor', 'auto');
+		await expect(line).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		answer();
+	}
+});
+
+for (const colorMode of ['light', 'dark'] as const) {
+	test.describe(`a row is one thing to open, ${colorMode}`, () => {
+		test.use({ themeId: `riverstone-${colorMode}`, colorMode });
+		test('a rule between rows, the hover tint, the pointer', async ({ page, mock }) => {
+			await page.setViewportSize({ width: 1366, height: 900 });
+			server(mock, () => body(versions()));
+			await page.goto('/search?q=lantern&density=comfortable');
+			const row = page.locator('main [data-index="2"]');
+			await expect(row).toBeVisible();
+			const look = () =>
+				row.evaluate((el) => {
+					const css = getComputedStyle(el);
+					const probe = document.createElement('i');
+					probe.style.background = 'var(--color-hover)';
+					document.body.append(probe);
+					const hover = getComputedStyle(probe).backgroundColor;
+					probe.remove();
+					return {
+						cursor: css.cursor,
+						rule: css.boxShadow.includes('inset'),
+						tint: css.backgroundColor === hover,
+						underline: getComputedStyle(el.querySelector('.rr-title')!).textDecorationLine
+					};
+				});
+			await page.mouse.move(0, 0);
+			await expect
+				.poll(look)
+				.toEqual({ cursor: 'pointer', rule: true, tint: false, underline: 'none' });
+			await row.hover();
+			await expect
+				.poll(look)
+				.toEqual({ cursor: 'pointer', rule: true, tint: true, underline: 'underline' });
+			await expectNoA11yViolations(page);
+		});
+	});
+}
+
+for (const width of [1366, 1440, 1600])
+	test(`beside the drawer at ${width} px, every grouped row without a warning keeps its size, seeders and age (VA-108)`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		const flags = ['private', 'v2', 'ambiguous'];
+		server(mock, () => body(versions({ others: 3, flags }), { collapsed: true, groups: 7 }));
+		await page.goto('/search?q=lantern&density=comfortable');
+		await expect(page.locator('[data-keys-ready]')).toBeVisible();
+		await page.locator('main [data-index="0"]').focus();
+		await page.keyboard.press('Enter');
+		await expect(page.getByTestId('drawer')).toBeVisible();
+		for (let i = 0; i < 7; i++)
+			await expect
+				.poll(() => factsOf(page, i))
+				.toEqual(expect.arrayContaining(['rr-size', 'rr-swarm', 'rr-discovered']));
+		// Hovering brings the actions, clear of the facts.
+		const row = page.locator('main [data-index="2"]');
+		await row.hover();
+		await expect(row.locator('.rr-actions')).toHaveCSS('opacity', '1');
+		const tint = await row.evaluate((el) => getComputedStyle(el).backgroundColor);
+		await expect(row.locator('.rr-actions')).toHaveCSS('background-color', tint);
+		const facts = (await row.locator('.rr-facts').boundingBox())!;
+		const actions = (await row.locator('.rr-actions').boundingBox())!;
+		const apart = actions.y + actions.height <= facts.y || actions.x >= facts.x + facts.width;
+		expect(apart, JSON.stringify({ facts, actions })).toBe(true);
+	});
+
+for (const [width, scale] of [
+	[320, 1],
+	[320, 2],
+	[390, 2],
+	[1366, 2]
+] as const) {
+	test(`Cards at ${scale * 100}% text, ${width} px: no card is cut or lies over the next`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 1400 });
+		await enlarge(page, scale);
+		server(mock, () => body(rows(false), { collapsed: true, groups: SHAPES.length }));
+		await page.goto('/search?q=lantern&density=cards');
+		await expect(page.locator('.cd-tile').first()).toBeVisible();
+		await page.evaluate(() => document.fonts.ready.then(() => undefined));
+		expect(
+			await page.locator('.cd-tile').evaluateAll((tiles) =>
+				tiles.flatMap((t) => {
+					const name = t.querySelector('.cd-title')!.textContent;
+					const row = t.closest('[data-index]')!.getBoundingClientRect();
+					const out: string[] = [];
+					if (t.scrollHeight > t.clientHeight + 1)
+						out.push(`${name}: ${t.scrollHeight} px in ${t.clientHeight}`);
+					if (t.getBoundingClientRect().bottom > row.bottom + 0.5)
+						out.push(`${name}: past its row`);
+					return out;
+				})
+			)
+		).toEqual([]);
+	});
 }

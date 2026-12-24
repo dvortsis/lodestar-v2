@@ -79,32 +79,53 @@ describe('VersionRow', () => {
 	const row = (r: Partial<GroupRow> & { row: GroupRow['row'] }) =>
 		({ parent, key: 'k', ...r }) as GroupRow;
 
-	it('shows another version compactly, naming its group for screen readers', () => {
-		const v = hit(11, { resolution: '1080p', seeders: 1200 });
-		render(VersionRow, { row: row({ row: 'version', hit: v }), testid: 'v' });
-		expect(screen.getByTestId('v-title').textContent).toBe('Lantern Keeper 11');
+	it('shows another version by its own release name, naming its group for screen readers', () => {
+		const v = hit(11, { name: 'Lantern.Keeper.1080p.WEB-GRP', resolution: '1080p', seeders: 1200 });
+		render(VersionRow, {
+			row: row({ row: 'version', hit: v }),
+			density: 'comfortable',
+			testid: 'v'
+		});
+		expect(screen.getByTestId('v-title').textContent).toBe('Lantern.Keeper.1080p.WEB-GRP');
+		expect(screen.queryByTestId('v-raw')).toBeNull();
 		expect(screen.getByTestId('v').textContent).toContain('Other version of Lantern Keeper 1');
 		expect(screen.getByTestId('v').textContent).toContain('1080p');
 		expect(screen.getByTestId('v-size').textContent?.replace(/\s/g, ' ')).toBe('2.00 GiB');
-		expect(screen.getByTestId('v-seeders').textContent).toBe('1,200');
+		expect(screen.getByTestId('v-seeders').textContent).toBe('1,200 seeders');
 	});
 
 	it('counts the whole group in Show all, or names no number it can’t be sure of', () => {
-		const a = render(VersionRow, { row: row({ row: 'more', total: 8 }), testid: 'v' });
+		const a = render(VersionRow, {
+			row: row({ row: 'more', total: 8 }),
+			density: 'comfortable',
+			testid: 'v'
+		});
 		expect(screen.getByTestId('v-more').textContent).toBe('Show all 8');
 		a.unmount();
-		render(VersionRow, { row: row({ row: 'more', total: null }), testid: 'v' });
+		render(VersionRow, {
+			row: row({ row: 'more', total: null }),
+			density: 'comfortable',
+			testid: 'v'
+		});
 		expect(screen.getByTestId('v-more').textContent).toBe('Show all versions');
 	});
 
 	it('says when versions are loading, failed or missing', () => {
-		const a = render(VersionRow, { row: row({ row: 'loading' }), testid: 'v' });
+		const a = render(VersionRow, {
+			row: row({ row: 'loading' }),
+			density: 'comfortable',
+			testid: 'v'
+		});
 		expect(screen.getByRole('status').textContent).toBe('Loading other versions…');
 		a.unmount();
-		const b = render(VersionRow, { row: row({ row: 'failed' }), testid: 'v' });
+		const b = render(VersionRow, {
+			row: row({ row: 'failed' }),
+			density: 'comfortable',
+			testid: 'v'
+		});
 		expect(screen.getByTestId('v').textContent).toContain('Retry');
 		b.unmount();
-		render(VersionRow, { row: row({ row: 'none' }), testid: 'v' });
+		render(VersionRow, { row: row({ row: 'none' }), density: 'comfortable', testid: 'v' });
 		expect(screen.getByTestId('v').dataset.row).toBe('none');
 	});
 });
