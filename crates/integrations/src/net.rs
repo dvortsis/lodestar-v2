@@ -1665,8 +1665,8 @@ pub async fn connect_tcp_with(
 /// [`connect_tcp_with`] to a server nothing identifies (no TLS): the
 /// listener at an address on this computer is asked of `peer`
 /// ([`PeerCheck::listener`]) before connecting, and again once connected
-/// ([`PeerCheck::connected`]), ahead of anything being sent. A refusal is final: no other address of the
-/// host is tried. `timeout` covers it all.
+/// ([`PeerCheck::connected`]), ahead of anything being sent. A refusal is
+/// final: no other address of the host is tried. `timeout` covers it all.
 pub(crate) async fn connect_tcp_checked(
     resolver: &dyn Resolve,
     host: &str,

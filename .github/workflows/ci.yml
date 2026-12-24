@@ -676,6 +676,7 @@ jobs:
           bin=$(cargo test --workspace --test mail --no-run --message-format=json \
             | jq -r 'select(.profile.test == true and .target.name == "mail") | .executable')
           sudo -n ip addr add 10.99.99.1/32 dev lo
+          trap 'sudo -n ip addr del 10.99.99.1/32 dev lo' EXIT
           sudo -n "$bin" --test-threads=1 --nocapture 2>&1 | tee mail-root.log
           if grep -q skipped mail-root.log || ! grep -qF "test result: ok. 3 passed" mail-root.log; then
             echo "::error::the mail listener check skipped or failed as root"; exit 1
