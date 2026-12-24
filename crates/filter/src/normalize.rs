@@ -322,6 +322,22 @@ fn leet(c: char) -> Option<char> {
     })
 }
 
+/// Writes `text` into `form`, each character that stands for a letter
+/// ([`leet`]) as what `of` makes of it and that letter. What's between
+/// them is copied whole.
+fn swap(text: &str, form: &mut String, mut of: impl FnMut(char, char) -> char) {
+    form.clear();
+    let mut rest = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if let Some(letter) = leet(char::from(b)) {
+            form.push_str(&text[rest..i]);
+            form.push(of(char::from(b), letter));
+            rest = i + 1;
+        }
+    }
+    form.push_str(&text[rest..]);
+}
+
 /// ASCII bytes that start a word ([`START`]: letters and digits) or only
 /// continue one (`@` and `$`).
 const WORD: [u8; 256] = {
@@ -1104,6 +1120,27 @@ impl Tokenizer {
             for c in text.chars() {
                 let slot = c as usize % CHARS;
                 let metered = self.limit != 0;
+                // Between words, for a character this read has met and found
+                // in its slot: it's charged as below, and changes nothing.
+                if self.word.is_empty()
+                    && self.looks == Looks::Same
+                    && c.is_ascii()
+                    && c != '/'
+                    && (WORD[c as usize] == 0
+                        || matches!(c, '@' | '$') && self.drawn.text.len() > MAX_PLANNED_BYTES)
+                    && self.chars[slot].key == c as u32
+                    && (!metered || self.chars[slot].round == self.round)
+                {
+                    let plan = &self.chars[slot];
+                    self.work += cost::CHAR + plan.ops.len() as u64 * cost::OP;
+                    if metered {
+                        self.cold += cost::CHAR_PLAN + plan.decomposed * cost::DECOMPOSED;
+                    }
+                    if self.over() {
+                        return;
+                    }
+                    continue;
+                }
                 let fresh = if self.chars[slot].key == c as u32 {
                     metered && self.chars[slot].round != self.round
                 } else if metered && self.chars[slot].round == self.round {
@@ -1258,6 +1295,14 @@ impl Tokenizer {
     /// Emits the word's tokens: its parts, its whole form if it split,
     /// its letter-for-number reading, and joins spelled-out letters.
     fn end_word(&mut self, out: &mut Vec<Token>) {
+        // Between words, which most of them are.
+        if self.word.is_empty() {
+            self.words = self.words.wrapping_add(1);
+            if self.looks == Looks::Mixed {
+                self.looks = Looks::Same;
+            }
+            return;
+        }
         let word = std::mem::take(&mut self.word);
         if !word.is_empty() {
             let alt = std::mem::take(&mut self.alt);
@@ -1917,7 +1962,7 @@ fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut Strin
     let special = raw.bytes().any(|b| matches!(b, b'@' | b'$'));
     plain.clear();
     if special {
-        plain.extend(raw.chars().filter(|c| !matches!(c, '@' | '$')));
+        plain.extend(raw.split(['@', '$']));
     } else {
         plain.push_str(raw);
     }
@@ -1978,8 +2023,7 @@ fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut Strin
             plan.tokens.push((Token::new(0, plain), true));
         }
         if swappable() {
-            swapped.clear();
-            swapped.extend(raw.chars().map(|c| leet(c).unwrap_or(c)));
+            swap(raw, swapped, |_, letter| letter);
             if *swapped != *plain && swapped.chars().all(alphabetic) {
                 plan.tokens.push((Token::new(0, swapped), true));
             }
@@ -2180,20 +2224,28 @@ fn extra_forms(raw: &str, most: u32, tokens: &mut Vec<(Token, bool)>, form: &mut
     let mut run: Option<(usize, u32)> = None;
     let mut letters: Option<(usize, u32, usize)> = None;
     let mut count = 0;
-    let mut chars = raw.char_indices();
+    let mut after = 0;
     loop {
-        let next = chars.next();
-        let at = next.map_or(raw.len(), |(i, _)| i);
-        if let Some((_, c)) = next {
+        let at = after;
+        let next = raw[at..].chars().next();
+        if let Some(c) = next {
+            after += c.len_utf8();
             if !matches!(c, '@' | '$') {
                 let d = c.is_ascii_digit();
                 part += u32::from(digit.is_some_and(|p| p != d));
                 digit = Some(d);
             }
             if alphabetic(c) {
-                run.get_or_insert((at, part));
-                letters.get_or_insert((at, part, at)).2 = at + c.len_utf8();
                 count += 1;
+                // The letters after it are of the same part.
+                if c.is_ascii() {
+                    let more = &raw.as_bytes()[after..];
+                    let more = more.iter().take_while(|b| b.is_ascii_alphabetic());
+                    let more = more.count();
+                    (after, count) = (after + more, count + more);
+                }
+                run.get_or_insert((at, part));
+                letters.get_or_insert((at, part, at)).2 = after;
                 continue;
             }
             if leet(c).is_some() {
@@ -2230,15 +2282,14 @@ fn extra_forms(raw: &str, most: u32, tokens: &mut Vec<(Token, bool)>, form: &mut
                         return formed;
                     }
                     let mut nth = 0;
-                    form.clear();
-                    form.extend(text.chars().map(|c| {
+                    swap(text, form, |c, letter| {
                         if c != '1' {
-                            return leet(c).unwrap_or(c);
+                            return letter;
                         }
                         let l = if ones <= 2 { way >> nth & 1 } else { way };
                         nth += 1;
                         if l == 1 { 'l' } else { 'i' }
-                    }));
+                    });
                     let t = Token::new(pos, form).as_extra();
                     // Beside the forms so far, only the word's whole and
                     // swapped ones, the last two before, can be the same.
@@ -2829,6 +2880,125 @@ pub(crate) mod tests {
         // extra tokens, X-filter04-08-fix).
         assert_eq!(checked, 48);
         assert_eq!(charged, 14_910_903_126_563_065_138);
+    }
+
+    /// What a read is charged decides what's too large to judge, so how the
+    /// work is done never changes it. These are the charges of version 11 of
+    /// the core, as numbers: work and cold work in the joined reading, then
+    /// in the earlier one.
+    #[test]
+    fn a_read_is_charged_what_it_was() {
+        type Row = (&'static str, &'static [&'static [&'static str]], [u64; 4]);
+        let rows: &[Row] = &[
+            ("garden road.2024", &[], [756, 680, 756, 680]),
+            ("été", &[], [974, 1330, 974, 1330]),
+            ("é        a", &[], [1696, 3614, 1696, 3614]),
+            ("é - _ . , ! ( ) [ ] a", &[], [4574, 7024, 4574, 7024]),
+            ("é. / . / a", &[], [2234, 3614, 2234, 3614]),
+            ("é@@@@@@@@ $$$$ @ $", &[], [1947, 6052, 1947, 6052]),
+            ("@ $ @ $ y o @ é", &[], [3260, 5376, 3260, 5376]),
+            ("лето дорога сезон лето", &[], [4991, 8058, 4991, 8058]),
+            ("ⅷ ㎏ ﬁ é e\u{301}", &[], [3988, 4720, 3988, 4720]),
+            ("gar\u{605}den ro\u{605}ad", &[], [4010, 4486, 3846, 4902]),
+            (
+                "gar\u{605}den1road2\u{605}garden3road",
+                &[],
+                [5420, 8860, 5196, 9216],
+            ),
+            ("\u{605} \u{605} \u{605}é", &[], [2275, 2162, 1345, 2162]),
+            ("g4rden r0ad 1l1 é", &[], [5707, 6924, 5707, 6924]),
+            ("2@2gardenroad2@2road é", &[], [4477, 7602, 4477, 7602]),
+            ("g a r d e n é r 0 a d", &[], [5141, 8932, 5141, 8932]),
+            (
+                "né",
+                &[&["été", "a.  é"], &["été", "b /é"], &["лето", "a.  é"]],
+                [5974, 9606, 5974, 9606],
+            ),
+            (
+                "name",
+                &[&["gar\u{605}den", "é  1"], &["gar\u{605}den", "é  2"]],
+                [5446, 6134, 5376, 6342],
+            ),
+            // Two characters a table's length apart, which trade places.
+            (
+                "é \u{8E9} é \u{8E9} é \u{8E9}",
+                &[],
+                [1962, 4316, 1962, 4316],
+            ),
+            (
+                "é \u{820} \u{820} \u{820} \u{820}",
+                &[],
+                [1991, 3092, 1991, 3092],
+            ),
+        ];
+        let owned = |paths: &[&[&str]]| -> Vec<Vec<String>> {
+            paths
+                .iter()
+                .map(|p| p.iter().map(|s| s.to_string()).collect())
+                .collect()
+        };
+        // On a new tokenizer, and on one that has read all the rest.
+        let (mut joined, mut split) = (Tokenizer::default(), Tokenizer::splitting());
+        let mut charges = |name: &str, paths: &[Vec<String>]| {
+            let (work, cold, _) = metered(&mut Tokenizer::default(), name, paths);
+            let (split_work, split_cold, _) = metered(&mut Tokenizer::splitting(), name, paths);
+            let found = [work, cold, split_work, split_cold];
+            let (work, cold, _) = metered(&mut joined, name, paths);
+            let (split_work, split_cold, _) = metered(&mut split, name, paths);
+            assert_eq!([work, cold, split_work, split_cold], found, "{name}");
+            found
+        };
+        for (name, paths, charged) in rows {
+            assert_eq!(charges(name, &owned(paths)), *charged, "{name} {paths:?}");
+        }
+        // And of many texts made of such pieces, folded into one number.
+        let pieces = [
+            " ", "  ", ".", "-", "/", "@", "$", "@@@@", "$ ", "a", "y", "1", "garden", "g4rden",
+            "2024", "é", "\u{8E9}", "\u{820}", "лето", "\u{437}", "\u{605}", "\u{2065}", "ﬁ", "½",
+            "سورة", "1l1",
+        ];
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut below = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        let mut folded = 0u64;
+        for _ in 0..4_000 {
+            let mut text = |most: usize| -> String {
+                (0..below(most))
+                    .map(|_| pieces[below(pieces.len())])
+                    .collect()
+            };
+            let name = text(90);
+            let paths: Vec<Vec<String>> = (0..3).map(|_| vec![text(6), text(30)]).collect();
+            for n in charges(&name, &paths) {
+                folded = folded.wrapping_mul(1_000_003).wrapping_add(n);
+            }
+        }
+        assert_eq!(folded, 15_249_017_327_288_663_727);
+    }
+
+    /// So is a read of many signs, and one that passes its limit between
+    /// two words.
+    #[test]
+    fn long_runs_between_words_are_charged_what_they_were() {
+        let signs = format!("é {}", "@ ".repeat(70));
+        let charges = |mut tok: Tokenizer| {
+            let (work, cold, _) = metered(&mut tok, &signs, &[]);
+            [work, cold]
+        };
+        assert_eq!(charges(Tokenizer::default()), [2_689, 44_322]);
+        assert_eq!(charges(Tokenizer::splitting()), [2_689, 44_322]);
+        let stopped = |mut tok: Tokenizer| {
+            tok.meter(2_000);
+            tok.text(&format!("é{}garden", " ".repeat(1_000)), &mut Vec::new());
+            assert!(tok.over());
+            tok.work()
+        };
+        assert_eq!(stopped(Tokenizer::default()), 2_043);
+        assert_eq!(stopped(Tokenizer::splitting()), 2_043);
     }
 
     /// The earlier reading's tokenizer is kept per thread: a split read
