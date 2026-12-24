@@ -451,6 +451,12 @@ describe('a start that failed', () => {
 		await until(() => expect(text()).toContain("couldn't save its login setting"));
 		expect(text()).toContain("isn't full");
 	});
+	it('says what to try when its settings could not be confirmed', async () => {
+		companions[1] = failed({ code: 'not_confirmed', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain("couldn't confirm its settings"));
+		expect(text()).toContain('Choose Restart');
+	});
 	it('names a damaged settings file', async () => {
 		companions[1] = failed({ code: 'settings_damaged', file: '/data/config.xml', setting: null });
 		await open();
@@ -576,6 +582,7 @@ describe('the web login', () => {
 		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
 		expect(dialog.textContent).toContain('Any program or person on it can then control Prowlarr');
 		expect(dialog.textContent).toContain('any Docker container on this computer');
+		expect(dialog.textContent).toContain('a website you open in a browser');
 		expect(dialog.textContent).toContain('possibly people from the internet too');
 		expect(dialog.textContent).toContain('passes visitors on to Prowlarr');
 		expect(sent).toEqual([]);
@@ -583,7 +590,7 @@ describe('the web login', () => {
 		await fireEvent.input(password, { target: { value: 'secret-pw' } });
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 		await until(() => expect(bodies[PUT]).toEqual({ ask: 'not_local', password: 'secret-pw' }));
-		await until(() => expect(text()).toContain("Saved. It's in effect now."));
+		await until(() => expect(text()).toContain('Saved. Prowlarr does so now.'));
 		expect(text()).toContain('Login setting: not for local addresses.');
 		expect(text()).not.toMatch(/doesn't ask|can reach/);
 		expect(document.querySelector('[data-login-ask]')).toBeNull();
@@ -596,6 +603,22 @@ describe('the web login', () => {
 		await until(() => expect(bodies[PUT]).toEqual({ ask: 'always' }));
 		expect(screen.queryByRole('dialog')).toBeNull();
 		await until(() => expect(text()).toContain('It takes effect when Prowlarr next starts'));
+	});
+	it('says that everyone still signs in when it did not start again', async () => {
+		answers[PUT] = () => fail(409, 'login_restart_failed');
+		const form = await ask({ user: 'lodestar', changed: null, ask: 'not_local' });
+		await fireEvent.click(form.getByRole('radio', { name: 'Always (recommended)' }));
+		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
+		await until(() => expect(text()).toContain('so everyone still has to sign in'));
+		expect(text()).not.toContain('raw login_restart_failed text');
+	});
+	it('says that it was stopped when the setting could not be saved', async () => {
+		answers[PUT] = () => fail(409, 'login_not_saved');
+		const form = await ask({ user: 'lodestar', changed: null, ask: 'not_local' });
+		await fireEvent.click(form.getByRole('radio', { name: 'Always (recommended)' }));
+		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
+		await until(() => expect(text()).toContain("couldn't save the setting, so it stopped"));
+		expect(text()).not.toContain('raw login_not_saved text');
 	});
 	it('says why it was not saved', async () => {
 		answers[PUT] = () => fail(409, 'busy');

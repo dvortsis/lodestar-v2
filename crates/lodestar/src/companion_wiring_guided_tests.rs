@@ -1052,11 +1052,8 @@ async fn a_native_install_and_the_guided_steps_exclude_each_other() {
         Err(CompanionsError::Refused("awaiting_pin"))
     );
     drop(guided_step);
-    // Free again: it goes on to the manager, which has no pin to install.
-    assert_eq!(
-        install().await,
-        Err(CompanionsError::Refused("awaiting_pin"))
-    );
+    // Free again: it goes on to the manager, which offers another version.
+    assert_eq!(other("prowlarr").await, Err(CompanionsError::Mismatch));
     let installing = f.service.changes().try_lock_owned().unwrap();
     let id = || "qbittorrent".to_owned();
     let t = CompanionTarget::Loopback { port: 8080 };

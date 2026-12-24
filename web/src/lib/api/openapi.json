@@ -1886,7 +1886,7 @@
         "tags": [
           "companions"
         ],
-        "summary": "Sets whom its web login is asked of, at once and without a restart in\none that runs. Asking fewer people (`not_local`) needs the admin\n`password` (`428 confirm_required`); going back to `always` doesn't.\n`200` once saved: `applied` says whether the companion does so now; when\nit doesn't, it does from its next start.",
+        "summary": "Sets whom its web login is asked of. Lodestar restarts the companion when\nthe setting needs it, and answers once it runs again. Asking fewer people\n(`not_local`) needs the admin `password` (`428 confirm_required`); going\nback to `always` doesn't.\n`200` once saved: `applied` says whether the companion does so now; when\nit doesn't, it does from its next start.",
         "operationId": "setCompanionLogin",
         "parameters": [
           {
@@ -1951,7 +1951,7 @@
             }
           },
           "409": {
-            "description": "`takes_no_login`, `not_installed`, `busy`, `not_wired`. Nothing was saved.",
+            "description": "`takes_no_login`, `not_installed`, `busy`, `not_wired`, `sandbox_level_dropped`: nothing was saved. `login_restart_failed`: it didn't start with `not_local`, so `always` was saved. `login_not_saved`: that couldn't be saved, so it's stopped.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14973,7 +14973,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`login_not_saved` (Lodestar couldn't save something about its\nlogin, as on a full disk),\n`api_key_missing` (Lodestar has no key for it: make a new one) or\n`settings_damaged` (its settings file can't be read)."
+            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`login_not_saved` (Lodestar couldn't save something about its\nlogin, as on a full disk),\n`not_confirmed` (Lodestar couldn't check or set its settings in\ntime, or something else answered on its port),\n`api_key_missing` (Lodestar has no key for it: make a new one) or\n`settings_damaged` (its settings file can't be read)."
           },
           "file": {
             "type": [

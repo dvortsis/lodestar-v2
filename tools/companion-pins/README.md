@@ -19,6 +19,14 @@ The report's provenance is printed by the run itself, so check the run, not only
 2. `git diff <headSha> origin/main -- tools/companion-pins` must be empty: the tool and its trust policy are `main`'s.
 3. The report's `pin.py` and `upstream.py` SHA-256 match those files on `main`.
 4. The diff touches only pins and digests, and the report's dispatcher `Proxy` lines are still behind the own-proxy check (Prowlarr).
+5. For an artifact upstream signs (qBittorrent's Windows installer): look its key up by fingerprint on a key server, such as `keyserver.ubuntu.com`, and check that nothing revokes it. The run uses the committed key and can't tell.
+
+### Before each release
+Run the pins again for every pinned companion and compare them with `catalogue.json`, first on the release candidate:
+- **The same version:** nothing may differ. The tool refuses a file that changed (`sha_changed`); a changed image digest for the same tag needs a look.
+- **A newer stable version upstream:** read its release notes for security fixes, and re-pin if it has one that touches Lodestar's use of it.
+- **The release key:** look it up on `keyserver.ubuntu.com` as in step 5 above, since the comparison wouldn't notice a revocation.
+- **What each adapter relies on** is read again in the new version's source ahead of a re-pin (`docs/decisions/2026-12-23-X-cmp-pins.md` lists it).
 
 Locally, the same run:
 
@@ -35,4 +43,4 @@ python3 tools/companion-pins/pin.py --catalogue crates/companions/data/catalogue
 On any refusal it exits 1, says why on stderr and writes nothing.
 
 ### qBittorrent's Windows installer
-It's pinned with the Linux builds, at the same version, from SourceForge (read only at pin time, never by Lodestar) and only with the release key's signature on it. Until `keys/D8F3DA77AAC6741053599C136E4A2D025B7CC9A2.asc` is committed, the run fetches that key (checked by fingerprint after import) and prints it in the report. Commit it in the pin PR. The installer is also tied to its version: the final download URL, SourceForge's own feed (size and MD5 for that path) and the GitHub release tag's date must all agree.
+It's pinned with the Linux builds, at the same version, from SourceForge (read only at pin time, never by Lodestar) and only with the release key's signature on it. That key is committed as `keys/D8F3DA77AAC6741053599C136E4A2D025B7CC9A2.asc`, so a run looks no key up. The installer is also tied to its version: the final download URL, SourceForge's own feed (size and MD5 for that path) and the GitHub release tag's date must all agree.

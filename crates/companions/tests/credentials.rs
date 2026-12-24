@@ -239,16 +239,17 @@ fn usernames_are_checked() {
 // ---- Prowlarr ----
 
 /// Every element Lodestar writes.
-const PROWLARR_OURS: [&str; 5] = [
+const PROWLARR_OURS: [&str; 6] = [
     "BindAddress",
     "ApiKey",
     "AuthenticationMethod",
     "AuthenticationRequired",
     "AuthenticationEnabled",
+    "AllowedHosts",
 ];
 
 /// The login part of what's written.
-const LOGIN: &str = "<AuthenticationMethod>Forms</AuthenticationMethod>\n  <AuthenticationRequired>Enabled</AuthenticationRequired>\n  <AuthenticationEnabled>False</AuthenticationEnabled>";
+const LOGIN: &str = "<AuthenticationMethod>Forms</AuthenticationMethod>\n  <AuthenticationRequired>Enabled</AuthenticationRequired>\n  <AuthenticationEnabled>False</AuthenticationEnabled>\n  <AllowedHosts></AllowedHosts>";
 
 const PROWLARR_EXISTING: &str = "<Config>\n  <BindAddress>*</BindAddress>\n  <Port>9696</Port>\n  <SslPort>6969</SslPort>\n  <EnableSsl>False</EnableSsl>\n  <LaunchBrowser>True</LaunchBrowser>\n  <ApiKey>ffffffffffffffffffffffffffffffff</ApiKey>\n  <AuthenticationMethod>None</AuthenticationMethod>\n  <Branch>master</Branch>\n  <UrlBase></UrlBase>\n  <InstanceName>Prowl &amp; co</InstanceName>\n  <!-- kept -->\n</Config>";
 
@@ -303,6 +304,35 @@ fn prowlarr_adds_missing_keys_and_drops_duplicates() {
     );
 }
 
+/// Asking fewer people, the file names the hosts Prowlarr answers for, in
+/// the same write: it reads that list only as it starts.
+#[test]
+fn prowlarrs_hosts_go_with_the_login_setting() {
+    let hosts = |file: &str, ask| {
+        let (out, _) = prowlarr_config(Some(file), &Secret::new(KEY), ask).unwrap();
+        let text = out.expose();
+        assert_eq!(text.matches("<AllowedHosts>").count(), 1, "{file}");
+        let (_, rest) = text.split_once("<AllowedHosts>").unwrap();
+        rest.split_once("</AllowedHosts>").unwrap().0.to_owned()
+    };
+    let with = |v: &str| format!("<Config><AllowedHosts>{v}</AllowedHosts></Config>");
+    let own = "127.0.0.1,localhost";
+    // An address that means "every address" is no host to Prowlarr.
+    let every = [with("0.0.0.0"), with("[::]"), with(" ::;0.0.0.0,")];
+    for none in (["<Config/>".to_owned(), with(""), with(" , ;")].into_iter()).chain(every) {
+        assert_eq!(hosts(&none, LoginAsk::NotLocal), own, "{none}");
+    }
+    assert_eq!(hosts("<Config/>", LoginAsk::Always), "");
+    // Lodestar's own goes with the choice; yours stays, as you wrote it.
+    assert_eq!(hosts(&with(own), LoginAsk::NotLocal), own);
+    assert_eq!(hosts(&with(own), LoginAsk::Always), "");
+    for ask in [LoginAsk::Always, LoginAsk::NotLocal] {
+        for yours in ["My.lan;nas", "0.0.0.0,nas"] {
+            assert_eq!(hosts(&with(yours), ask), yours);
+        }
+    }
+}
+
 /// Whatever login settings a file has, what's written asks everyone for a
 /// login, and the setting it replaced is named, read as Prowlarr reads it.
 #[test]
@@ -347,6 +377,11 @@ fn prowlarr_always_asks_for_a_login() {
         let to_local = out.expose().replace(
             &format!("{required}Enabled"),
             &format!("{required}DisabledForLocalAddresses"),
+        );
+        let hosts = "<AllowedHosts>";
+        let to_local = to_local.replace(
+            &format!("{hosts}<"),
+            &format!("{hosts}127.0.0.1,localhost<"),
         );
         assert_eq!(local.expose(), to_local, "nothing else differs");
         let got = xml_descendants(out.expose());

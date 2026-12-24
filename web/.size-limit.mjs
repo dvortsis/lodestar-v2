@@ -1799,10 +1799,16 @@ export default [
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
-	// couldn't be saved (X-sec-S6-05-b).
-	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3.4 KB'),
-	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB.
-	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7.5 KB'),
+	// couldn't be saved (X-sec-S6-05-b); 3.52 kB with one for settings that weren't confirmed and a
+	// fuller warning (X-cmp-pins).
+	entry(
+		'Settings companions login and failure (on demand)',
+		settingsCompanionsLoginLazy,
+		'3.52 KB'
+	),
+	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
+	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins).
+	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7.7 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
