@@ -2167,7 +2167,7 @@ impl Manager {
             None => ask == LoginAsk::Always,
             // Local addresses are this computer's own only while its page
             // listens on nothing else.
-            Some(open) => open.chosen(ask) && state.loopback,
+            Some(open) => open.chosen(ask) && state.loopback && state.hosts,
         };
         if !has_password || !as_chosen {
             if let Some(open) = state.open.filter(|_| !as_chosen) {

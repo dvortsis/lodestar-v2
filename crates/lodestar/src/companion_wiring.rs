@@ -2240,6 +2240,21 @@ mod tests {
         );
     }
 
+    /// The answer to another qBittorrent on Windows names the pinned one,
+    /// and what to do with an older one.
+    #[test]
+    fn an_unsupported_qbittorrent_is_told_which_version_it_needs() {
+        use lodestar_companions::windows_qbittorrent::{Installer, VERSION_UNSUPPORTED};
+        let entry = lodestar_companions::builtin().unwrap();
+        let installer = Installer::of(entry.get("qbittorrent").unwrap()).unwrap();
+        let pinned = installer.version().as_str();
+        let (minor, _) = pinned.rsplit_once('.').unwrap();
+        let refused = GuidedError::from(CompanionsError::Refused(VERSION_UNSUPPORTED));
+        let said = lodestar_api::ApiError::from(refused).error_body().message;
+        assert!(said.contains(&format!("{pinned} or a later {minor} release")));
+        assert!(said.contains("Update an older one first") && said.contains("download page"));
+    }
+
     fn client(id: &str) -> DownloadClient {
         serde_json::from_value(serde_json::json!({
             "id": id, "name": "Home", "kind": "qbittorrent", "url": "http://10.0.0.2:8080/"

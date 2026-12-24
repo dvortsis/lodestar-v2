@@ -451,6 +451,12 @@ describe('a start that failed', () => {
 		await until(() => expect(text()).toContain("couldn't save its login setting"));
 		expect(text()).toContain("isn't full");
 	});
+	it('says what to try when its settings could not be confirmed', async () => {
+		companions[1] = failed({ code: 'not_confirmed', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain("couldn't confirm its settings"));
+		expect(text()).toContain('Choose Restart');
+	});
 	it('names a damaged settings file', async () => {
 		companions[1] = failed({ code: 'settings_damaged', file: '/data/config.xml', setting: null });
 		await open();
@@ -576,6 +582,7 @@ describe('the web login', () => {
 		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
 		expect(dialog.textContent).toContain('Any program or person on it can then control Prowlarr');
 		expect(dialog.textContent).toContain('any Docker container on this computer');
+		expect(dialog.textContent).toContain('a website you open in a browser');
 		expect(dialog.textContent).toContain('possibly people from the internet too');
 		expect(dialog.textContent).toContain('passes visitors on to Prowlarr');
 		expect(sent).toEqual([]);

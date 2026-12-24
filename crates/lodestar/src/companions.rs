@@ -153,6 +153,23 @@ fn failure_of(code: &str, home: &Path) -> Option<CompanionFailure> {
     })
 }
 
+/// [`failure_of`], as the row shows it: one tried again while it runs says
+/// nothing yet, and one stopped for any other reason says what to try.
+fn failure_shown(code: &str, supervised: bool, home: &Path) -> Option<CompanionFailure> {
+    let known = failure_of(code, home);
+    let passing = code == lodestar_companions::manager::STORE_FAILED || known.is_none();
+    if passing && supervised {
+        return None;
+    }
+    known.or_else(|| {
+        Some(CompanionFailure {
+            code: "not_confirmed".to_owned(),
+            file: None,
+            setting: None,
+        })
+    })
+}
+
 /// This platform, and whether it's a container. Stricter than the About
 /// screen's detection, which lets `LODESTAR_DEPLOYMENT` say otherwise:
 /// here any sign of one refuses native installs (Q17).
@@ -1887,12 +1904,11 @@ impl Service {
 
     /// Why its last start failed, where the row can say what to do.
     fn failure(&self, id: &CompanionId) -> Option<CompanionFailure> {
-        let code = self.manager.not_configured(id)?;
-        // Tried again while it runs: only one that was stopped for it says so.
-        if code == lodestar_companions::manager::STORE_FAILED && self.manager.supervised(id) {
-            return None;
-        }
-        failure_of(code, &self.manager.home(id))
+        failure_shown(
+            self.manager.not_configured(id)?,
+            self.manager.supervised(id),
+            &self.manager.home(id),
+        )
     }
 
     /// The web login of a companion Lodestar installed, as its last start
@@ -3796,10 +3812,10 @@ mod tests {
         assert_eq!(rows.get(&b.row.key).unwrap(), Some(b.row.value));
     }
 
-    /// The compiled-in catalogue. Nothing in it is pinned yet, and the
-    /// binary can't load another (the `testing` feature stays out of it),
-    /// so the manager's refusal before any download is tested where the
-    /// manager is, with a pinned catalogue.
+    /// The compiled-in catalogue. The binary can't load another (the
+    /// `testing` feature stays out of it), so no test here installs: that's
+    /// tested where the manager is. Only FlareSolverr still waits for its
+    /// pins.
     fn pinned() -> &'static Catalogue {
         lodestar_companions::builtin().unwrap()
     }
@@ -3874,20 +3890,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
         assert_eq!(
-            s.offer("qbittorrent".into()).await,
+            s.offer("flaresolverr".into()).await,
             Err(CompanionsError::Refused("awaiting_pin"))
         );
         let got = s
             .install(
-                "qbittorrent".into(),
-                "5.1.2".into(),
+                "prowlarr".into(),
+                "1.0.0".into(),
                 "ab".repeat(32),
                 None,
                 false,
             )
             .await;
-        assert_eq!(got, Err(CompanionsError::Refused("awaiting_pin")));
-        assert!(!dir.path().join("companions/qbittorrent").exists());
+        // Not the version or the hash on offer: refused before any download.
+        assert_eq!(got, Err(CompanionsError::Mismatch));
+        assert!(!dir.path().join("companions/prowlarr").exists());
         for (v, sha) in [
             ("5.1.2", "nope".to_owned()),
             ("not a version!", "ab".repeat(32)),
@@ -3981,7 +3998,7 @@ mod tests {
                 qbt.available.as_deref(),
                 qbt.refusal.as_deref()
             ),
-            ("qbittorrent", None, Some("awaiting_pin"))
+            ("qbittorrent", Some("5.3.1"), None)
         );
         assert_eq!((qbt.installed.as_ref(), qbt.health), (None, None));
         assert_eq!(qbt.licence, "GPL-2.0-or-later");
@@ -3993,6 +4010,11 @@ mod tests {
         let p = &all[1];
         assert_eq!(
             (p.available.as_deref(), p.refusal.as_deref()),
+            (Some("3.2.1.5871"), None)
+        );
+        let f = all.iter().find(|c| c.id == "flaresolverr").unwrap();
+        assert_eq!(
+            (f.available.as_deref(), f.refusal.as_deref()),
             (None, Some("awaiting_pin"))
         );
         assert_eq!(p.credentials, vec!["api_key".to_owned()]);
@@ -4358,6 +4380,21 @@ mod tests {
             assert_eq!(got, want);
         }
         assert_eq!(failure_of("timeout", home), None);
+
+        // Tried again while it runs, it has nothing to say yet.
+        let shown = |code, runs| failure_shown(code, runs, home).map(|f| f.code);
+        for code in ["timeout", "unhealthy", "listener_not_ours"] {
+            assert_eq!(shown(code, true), None, "{code}");
+            assert_eq!(shown(code, false).as_deref(), Some("not_confirmed"));
+        }
+        assert_eq!(shown("store", true), None);
+        assert_eq!(shown("store", false).as_deref(), Some("login_not_saved"));
+        for runs in [true, false] {
+            assert_eq!(
+                shown("login_not_asked", runs).as_deref(),
+                Some("login_not_asked")
+            );
+        }
     }
 
     /// One Lodestar installed lists the credential it signs in with even
@@ -4502,17 +4539,23 @@ mod tests {
             let got = gone.template("qbittorrent".into(), req(ok.clone())).await;
             assert_eq!(got.err(), Some(CompanionsError::Internal("data_folder")));
         }
-        // Valid inputs reach CMP-7's generator, which refuses an image
-        // that isn't pinned yet.
+        // Valid inputs reach CMP-7's generator.
         for kind in ["compose", "unraid"] {
             let mut body = ok.clone();
             body["kind"] = kind.into();
-            assert_eq!(
-                s.template("qbittorrent".into(), req(body)).await.err(),
-                Some(CompanionsError::Refused("awaiting_pin")),
-                "{kind}"
-            );
+            let made = s.template("qbittorrent".into(), req(body)).await;
+            assert!(made.is_ok(), "{kind}: {:?}", made.err());
         }
+        // An image that isn't pinned yet has no template.
+        assert_eq!(
+            s.template(
+                "flaresolverr".into(),
+                req(serde_json::json!({"kind": "compose"}))
+            )
+            .await
+            .err(),
+            Some(CompanionsError::Refused("awaiting_pin"))
+        );
         assert_eq!(
             s.template("nope".into(), req(ok)).await.err(),
             Some(CompanionsError::Unknown)
@@ -5478,23 +5521,23 @@ mod tests {
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
         let install = || {
             s.install(
-                "qbittorrent".into(),
-                "5.1.2".into(),
+                "prowlarr".into(),
+                "1.0.0".into(),
                 "ab".repeat(32),
                 None,
                 false,
             )
         };
-        assert_eq!(
-            install().await,
-            Err(CompanionsError::Refused("awaiting_pin"))
-        );
-        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        assert_eq!(install().await, Err(CompanionsError::Mismatch));
+        let prowlarr = CompanionId::parse("prowlarr").unwrap();
         s.rows
             .0
             .lock()
             .unwrap()
-            .set_settings_text(&[(&lodestar_companions::guided::origin_key(&qbt), "confirmed")])
+            .set_settings_text(&[(
+                &lodestar_companions::guided::origin_key(&prowlarr),
+                "confirmed",
+            )])
             .unwrap();
         assert_eq!(
             install().await,
@@ -5814,8 +5857,8 @@ mod tests {
                 c.runs
             }
         };
-        // Nothing in this catalogue is pinned: none can be installed here.
-        assert_eq!(runs(&s, "qbittorrent").await, CompanionRuns::NotHere);
+        // Not pinned yet, and never installed by Lodestar.
+        assert_eq!(runs(&s, "flaresolverr").await, CompanionRuns::NotHere);
         assert_eq!(runs(&s, "gluetun").await, CompanionRuns::NotHere);
         installed(&s, dir.path(), "qbittorrent").await;
         assert_eq!(runs(&s, "qbittorrent").await, CompanionRuns::Lodestar);
@@ -6184,13 +6227,14 @@ mod tests {
             .await,
             (Some("data_dir"), DATA_DIR_REQUIRED)
         );
-        // A template that isn't built keeps nothing.
+        // A template that isn't built (here, its downloads are in
+        // Lodestar's data folder) keeps nothing.
         let row = guided::folders_key(&CompanionId::parse("qbittorrent").unwrap());
         assert!(
             s.template(
                 "qbittorrent".into(),
                 compose_req(serde_json::json!({"data_dir": "/srv/lodestar",
-                    "config_dir": "/srv/apps/qbit", "downloads": "/srv/downloads"})),
+                    "config_dir": "/srv/apps/qbit", "downloads": "/srv/lodestar/downloads"})),
             )
             .await
             .is_err()
@@ -6787,17 +6831,12 @@ mod tests {
         let s = native_in(&dir);
         let root = dir.join("cfiles");
         let at = root.to_str().unwrap();
-        // The compiled-in catalogue isn't pinned, so generation refuses.
-        for (id, extra) in [
-            ("gluetun", serde_json::json!({"companions_dir": at})),
-            (
-                "prowlarr",
-                serde_json::json!({"route": "gluetun", "config_dir": "/srv/p", "companions_dir": at}),
-            ),
-        ] {
-            let got = s.template(id.into(), unraid_gluetun(extra)).await;
-            assert_eq!(got.err(), Some(CompanionsError::Refused("awaiting_pin")));
-        }
+        // FlareSolverr isn't pinned, so generation refuses.
+        let extra = serde_json::json!({"route": "gluetun", "companions_dir": at});
+        let got = s
+            .template("flaresolverr".into(), unraid_gluetun(extra))
+            .await;
+        assert_eq!(got.err(), Some(CompanionsError::Refused("awaiting_pin")));
         assert!(!root.exists());
     }
 

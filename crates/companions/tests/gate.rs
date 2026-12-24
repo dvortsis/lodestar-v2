@@ -500,6 +500,9 @@ struct Recorder {
     ill: AtomicBool,
     /// None ever answers.
     ill_hangs: AtomicBool,
+    /// The first check this long after the first one fails, as its process
+    /// is replaced meanwhile, and the new one is well.
+    replaced_after: Mutex<Option<(Duration, Option<Instant>)>>,
     status: Mutex<Option<watch::Sender<Status>>>,
 }
 
@@ -539,7 +542,18 @@ impl Run for Recorder {
         Box::pin(async { Ok(()) })
     }
     fn healthy<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
-        let unwell = self.unwell.swap(false, Ordering::SeqCst);
+        let mut unwell = self.unwell.swap(false, Ordering::SeqCst);
+        let mut replaced = self.replaced_after.lock().unwrap();
+        if let Some((after, first)) = &mut *replaced
+            && first.get_or_insert_with(Instant::now).elapsed() >= *after
+        {
+            *replaced = None;
+            unwell = true;
+            self.ill.store(false, Ordering::SeqCst);
+            if let Some(status) = &*self.status.lock().unwrap() {
+                status.send_modify(|s| s.run += 1);
+            }
+        }
         let healthy = !unwell && !self.ill.load(Ordering::SeqCst);
         let unanswered = self.ill_hangs.load(Ordering::SeqCst);
         Box::pin(async move {
@@ -687,6 +701,7 @@ impl ApiConfigure for Api {
         let mut l = self.login.lock().unwrap();
         let (state, took) = l.as_mut().unwrap();
         state.loopback = true;
+        state.hosts = true;
         state.open = match ask {
             LoginAsk::Always => None,
             LoginAsk::NotLocal => Some(ReplacedLogin::Local),
@@ -1240,6 +1255,7 @@ fn state(user: LoginUser, asked: bool) -> Option<(LoginState, Option<String>)> {
             user,
             open,
             loopback,
+            hosts: true,
             mark,
         },
         None,
@@ -2057,6 +2073,12 @@ async fn the_login_setting_is_kept_while_it_runs() {
     })
     .await;
     assert_eq!(open_to(&w), Some(ReplacedLogin::Local));
+    // And it names its hosts, without which it takes no settings.
+    w.api.login.lock().unwrap().as_mut().unwrap().0.hosts = false;
+    until("its hosts", &|| {
+        w.api.login.lock().unwrap().as_ref().unwrap().0.hosts
+    })
+    .await;
     // No answer is no reason to stop it.
     *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 3];
     until("three looks", &|| w.api.busy.lock().unwrap().is_empty()).await;
@@ -2226,6 +2248,31 @@ async fn one_never_healthy_is_not_stopped_under_an_operation() {
     })
     .await;
     assert!(pending.finished().await.is_err());
+}
+
+/// A process that took over as the deadline passed isn't stopped for the
+/// one before it: it's settled afresh.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_replaced_at_the_deadline_is_settled_afresh() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_millis(200)).await;
+    let id = prowlarr();
+    let deadline = Duration::from_secs(5);
+    m.set_live_deadline(deadline);
+    w.api.configured.store(false, Ordering::SeqCst);
+    w.run.ill.store(true, Ordering::SeqCst);
+    *w.run.replaced_after.lock().unwrap() = Some((deadline, None));
+    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout];
+    wait_for("the replacement", || {
+        w.run.replaced_after.lock().unwrap().is_none()
+    })
+    .await;
+    wait_for("its settings", || {
+        w.api.configured.load(Ordering::SeqCst) || !m.supervised(&id)
+    })
+    .await;
+    assert!(m.supervised(&id), "stopped for the one before it");
+    assert_eq!(m.not_configured(&id), None);
 }
 
 /// While its login is tried again it's shown as being checked, and as

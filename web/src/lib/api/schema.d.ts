@@ -4501,6 +4501,8 @@ export interface components {
              *     `login_not_asked` (its web page opened without a login),
              *     `login_not_saved` (Lodestar couldn't save something about its
              *     login, as on a full disk),
+             *     `not_confirmed` (Lodestar couldn't check or set its settings in
+             *     time, or something else answered on its port),
              *     `api_key_missing` (Lodestar has no key for it: make a new one) or
              *     `settings_damaged` (its settings file can't be read).
              */

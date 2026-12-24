@@ -14973,7 +14973,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`login_not_saved` (Lodestar couldn't save something about its\nlogin, as on a full disk),\n`api_key_missing` (Lodestar has no key for it: make a new one) or\n`settings_damaged` (its settings file can't be read)."
+            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`login_not_saved` (Lodestar couldn't save something about its\nlogin, as on a full disk),\n`not_confirmed` (Lodestar couldn't check or set its settings in\ntime, or something else answered on its port),\n`api_key_missing` (Lodestar has no key for it: make a new one) or\n`settings_damaged` (its settings file can't be read)."
           },
           "file": {
             "type": [

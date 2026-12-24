@@ -1,6 +1,7 @@
 //! Prowlarr through its API v1 (checked against upstream `develop`,
 //! `src/Prowlarr.Api.V1/Config/HostConfigController.cs` and
-//! `HostConfigResource.cs`; sources in `docs/decisions/2026-11-08-CMP-8b.md`).
+//! `HostConfigResource.cs`; sources in `docs/decisions/2026-11-08-CMP-8b.md`),
+//! and against the pinned `v3.2.1.5871` (`2026-12-23-X-cmp-pins.md`).
 //!
 //! - **Key:** every request carries `X-Api-Key`, a sensitive header.
 //!   `401` is a refused key.
@@ -56,7 +57,7 @@ pub const HOST_SETTINGS_REFUSED: &str = "host_settings_refused";
 /// holds: the name it gives when it refuses one, the refusal's code, and the
 /// element of `config.xml` that, once deleted, falls back to a default it
 /// accepts. Never a login's.
-const IN_ITS_FILE: [(&str, &str, &str); 6] = [
+const IN_ITS_FILE: [(&str, &str, &str); 8] = [
     ("LogSizeLimit", "host_setting_log_size", "LogSizeLimit"),
     ("Branch", "host_setting_branch", "Branch"),
     ("UrlBase", "host_setting_url_base", "UrlBase"),
@@ -65,6 +66,13 @@ const IN_ITS_FILE: [(&str, &str, &str); 6] = [
     ("SslCertPath", "host_setting_ssl", "EnableSsl"),
     // Checked only for updates by a script, which isn't the default.
     ("UpdateScriptPath", "host_setting_update", "UpdateMechanism"),
+    // From Prowlarr 3 on.
+    ("AllowedHosts", "host_setting_hosts", "AllowedHosts"),
+    (
+        "TrustedNetworks",
+        "host_setting_networks",
+        "TrustedNetworks",
+    ),
 ];
 
 /// Whether `code` says Prowlarr refused its own settings, and the element
@@ -100,6 +108,18 @@ pub const ID: &str = "prowlarr";
 pub const LOGIN_USER: &str = "lodestar";
 /// The refusal when Prowlarr answers its web page without a login.
 pub const LOGIN_NOT_ASKED: &str = "login_not_asked";
+
+/// The hosts it answers for, separated by commas: any while it's empty.
+const ALLOWED_HOSTS: &str = "allowedHosts";
+/// What Lodestar sets there where it has to name some: this computer's own
+/// names, which Prowlarr answers for anyway.
+const LOCAL_HOSTS: &str = "127.0.0.1,localhost";
+
+/// Whether a host list names none, as Prowlarr reads it.
+fn names_no_host(v: &serde_json::Value) -> bool {
+    v.as_str()
+        .is_none_or(|s| s.split([',', ';']).all(|h| h.trim().is_empty()))
+}
 
 const HOST: &str = "/api/v1/config/host";
 /// Its web page.
@@ -342,6 +362,10 @@ pub struct LoginState {
     pub open: Option<ReplacedLogin>,
     /// Its web page is set to listen on this computer only.
     pub loopback: bool,
+    /// It names the hosts it answers for, or is a version that has no such
+    /// list. One that asks fewer people for a login takes no settings
+    /// without it (Prowlarr 3).
+    pub hosts: bool,
     /// Changes whenever its password is set: a digest of the salted hash
     /// the settings give for it. `None` if they give none.
     pub mark: Option<Mark>,
@@ -402,6 +426,7 @@ pub async fn login(
             _ => Some(ReplacedLogin::None),
         },
         loopback: text("bindAddress")? == BIND_ADDRESS,
+        hosts: !host.get(ALLOWED_HOSTS).is_some_and(names_no_host),
         mark: match host.get("password") {
             Some(serde_json::Value::String(p)) if !p.is_empty() => {
                 Some(Mark(Sha256::digest(p.as_bytes()).into()))
@@ -415,7 +440,9 @@ pub async fn login(
 /// with `password` makes [`LOGIN_USER`]'s login that. It takes effect at
 /// once: Prowlarr reads this setting again whenever its settings are saved.
 /// Its web page is set to listen on this computer only, too: a local
-/// address is then one of this computer's, as you're told.
+/// address is then one of this computer's, as you're told. Asking fewer
+/// people, it has to name the hosts it answers for: a list of yours is
+/// kept, and Lodestar's own is taken away again with that choice.
 pub async fn set_login(
     http: &dyn GuardedHttp,
     target: &Target,
@@ -439,6 +466,14 @@ pub async fn set_login(
     };
     host.insert("authenticationRequired".to_owned(), required.into());
     host.insert("bindAddress".to_owned(), BIND_ADDRESS.into());
+    // A version without the list gets none.
+    if let Some(hosts) = host.get_mut(ALLOWED_HOSTS) {
+        match ask {
+            LoginAsk::NotLocal if names_no_host(hosts) => *hosts = LOCAL_HOSTS.into(),
+            LoginAsk::Always if hosts.as_str() == Some(LOCAL_HOSTS) => *hosts = "".into(),
+            _ => {}
+        }
+    }
     if let Some(p) = password {
         host.insert("username".to_owned(), LOGIN_USER.into());
         host.insert("password".to_owned(), p.expose().into());
