@@ -256,6 +256,8 @@ impl Server {
     }
 
     /// The exit status of a server expected to stop by itself.
+    // Off Unix, `stop` doesn't use it, and neither does every test that has this module.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn exit(&mut self) -> ExitStatus {
         let start = Instant::now();
         loop {
