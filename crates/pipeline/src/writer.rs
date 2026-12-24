@@ -5888,6 +5888,61 @@ mod tests {
         assert_eq!(held(&made, &yours), adult);
     }
 
+    /// The writer's own loop, with nothing coming in.
+    struct Looped {
+        run: tokio::task::JoinHandle<Stopped>,
+        finish: oneshot::Sender<Vec<QueuedKey>>,
+        _ends: Box<dyn std::any::Any + Send>,
+    }
+
+    impl Looped {
+        fn start(w: Writer) -> Looped {
+            let (results_tx, results) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 1);
+            let (touches_tx, touches) = mpsc::channel(1);
+            let (queues_tx, queues) = mpsc::channel(1);
+            let (swarm_tx, swarm) = mpsc::channel(1);
+            let (retry, retry_rx) = mpsc::channel(1);
+            let (finish, finished) = oneshot::channel();
+            let (claims_tx, claims) = mpsc::channel(1);
+            let run = tokio::spawn(w.run(WriterIo {
+                results,
+                touches,
+                queues,
+                retry,
+                finish: finished,
+                swarm,
+                claims,
+                cache: mpsc::channel(1).1,
+                stop: lodestar_sources::Shutdown::new().1,
+            }));
+            let ends = (
+                results_tx, touches_tx, queues_tx, swarm_tx, claims_tx, retry_rx,
+            );
+            Looped {
+                run,
+                finish,
+                _ends: Box::new(ends),
+            }
+        }
+
+        async fn stop(self) {
+            drop(self._ends);
+            self.finish.send(Vec::new()).unwrap();
+            tokio::time::timeout(Duration::from_secs(30), self.run)
+                .await
+                .expect("shutdown")
+                .unwrap();
+        }
+    }
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// A new payload key and the claims on stored torrents: the scan finds
     /// those whose file list it matches, and the writer holds them, with
     /// no sweep.
@@ -6193,7 +6248,7 @@ mod tests {
             lib.w = Library::writer(store);
             lib.note();
             lib.scan().await;
-            assert_eq!(lib.gone(), BAD[..1], "no scan for the keys it starts with");
+            assert_eq!(lib.gone(), BAD[..1], "a start covers the keys there are");
             for _ in 0..100 {
                 if lib.w.sweep.done {
                     break;
@@ -6242,6 +6297,38 @@ mod tests {
             let c = lib.store().connection();
             let left: i64 = c.query_row(left, [odd], |r| r.get(0)).unwrap();
             assert_eq!(left, 0);
+        }
+
+        /// The writer's own loop takes the scan's steps, and tries again
+        /// after an error. The sweep is over here.
+        #[tokio::test]
+        async fn the_writers_loop_scans() {
+            let mut lib = Library::new();
+            lib.scan().await;
+            // Reported: no gate is set, whose pass would judge them too.
+            let (found, hash) = (aside(vec![sig(&first())]), lib.reported);
+            lib.store()
+                .report_cs_hashes_aside(&[hash], 0, 1, Some(&found))
+                .unwrap();
+            lib.note();
+            lib.w.sweep.done = true;
+            lib.w.cfg.flush_every = Duration::from_millis(50);
+            let api = Store::open(&lib.db, StoreConfig::default()).unwrap();
+            let rename = |from: &str, to: &str| {
+                let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+                api.connection().execute_batch(&sql).unwrap();
+            };
+            rename("torrent_claims", "claims_away");
+            let (stats, ids) = (lib.w.stats.clone(), lib.ids.clone());
+            let looped = Looped::start(lib.w);
+            until("the scan fails", || {
+                stats.errors.load(Ordering::Relaxed) > 0
+            })
+            .await;
+            rename("claims_away", "torrent_claims");
+            let gone = |i: &usize| api.torrent_any(ids[*i]).unwrap().is_none();
+            until("the matches are held", || BAD.iter().all(gone)).await;
+            looped.stop().await;
         }
 
         /// The rules change right before a match is held: that hold isn't
@@ -6742,31 +6829,7 @@ mod tests {
             api.connection()
                 .execute_batch("ALTER TABLE torrent_claims RENAME TO claims_away")
                 .unwrap();
-            let (results_tx, results) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 1);
-            let (touches_tx, touches) = mpsc::channel(1);
-            let (queues_tx, queues) = mpsc::channel(1);
-            let (swarm_tx, swarm) = mpsc::channel(1);
-            let (retry, _retry_rx) = mpsc::channel(1);
-            let (finish_tx, finish) = oneshot::channel();
-            let (claims_tx, claims) = mpsc::channel(1);
-            let run = tokio::spawn(g.w.run(WriterIo {
-                results,
-                touches,
-                queues,
-                retry,
-                finish,
-                swarm,
-                claims,
-                cache: mpsc::channel(1).1,
-                stop: lodestar_sources::Shutdown::new().1,
-            }));
-            async fn until(what: &str, mut done: impl FnMut() -> bool) {
-                let deadline = std::time::Instant::now() + Duration::from_secs(60);
-                while !done() {
-                    assert!(std::time::Instant::now() < deadline, "{what}");
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            }
+            let looped = Looped::start(g.w);
             until("the failure is counted", || {
                 api.setting_i64(lodestar_store::CORE_GATE_CLAIMS_FAILED_KEY)
                     .unwrap()
@@ -6784,12 +6847,7 @@ mod tests {
             for id in &g.ids {
                 assert_eq!(api.torrent(*id).unwrap().is_some(), !g.bad.contains(id));
             }
-            drop((results_tx, touches_tx, queues_tx, swarm_tx, claims_tx));
-            finish_tx.send(Vec::new()).unwrap();
-            tokio::time::timeout(Duration::from_secs(30), run)
-                .await
-                .expect("shutdown")
-                .unwrap();
+            looped.stop().await;
         }
 
         /// Its progress moves with either pass: once the re-judge is over,

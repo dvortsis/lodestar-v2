@@ -3876,7 +3876,7 @@ mod tests {
             .unwrap();
         purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
         assert!(gated(&copy), "a re-judge under way");
-        // With no gate on the live store, as a report leaves it.
+        // Only the signature differs: the live store isn't gated.
         store
             .connection()
             .execute("INSERT INTO cs_sigs (sig, added_at) VALUES (77, ?1)", [T])
