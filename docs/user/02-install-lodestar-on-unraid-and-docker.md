@@ -3,10 +3,10 @@
 This chapter installs Lodestar from the Unraid template or with Docker Compose, then takes you through first run.
 
 > [!IMPORTANT]
-> This guide covers v0.6.0. Use image `ghcr.io/dvortsis/lodestar-v2:0.6.0` to stay on this release. The `latest` tag follows stable releases; `nightly` follows development.
+> This guide covers v0.6.1. Use image `ghcr.io/dvortsis/lodestar-v2:0.6.1` to stay on this release. The `latest` tag follows stable releases; `nightly` follows development.
 
 > [!WARNING]
-> **Update to v0.6.0 (2026-12-22):** v0.6.0 fixes security problems in v0.5.1. [Back up first](03-keep-lodestar-safe.md#37-back-up-and-restore): v0.5.1 can't open your library after the update. The [release notes](../releases/v0.6.0.md) have the steps.
+> **Update to v0.6.1:** it fixes security problems in v0.6.0 and v0.5.1. [Back up first](03-keep-lodestar-safe.md#37-back-up-and-restore): an older version can't open your library after the update. The [release notes](../releases/v0.6.1.md) have the steps.
 >
 > Keep Lodestar's web page (port 8090 by default) on your home network, also after the update: don't forward that port on your router or open it to the internet. To reach Lodestar away from home, use a [VPN](glossary.md#vpn) to your home network, such as WireGuard or Tailscale ([how](03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)).
 
@@ -29,14 +29,14 @@ To install from the template:
 2. Paste this command to download the template:
 
     ```bash
-    wget -O /boot/config/plugins/dockerMan/templates-user/lodestar.xml https://github.com/dvortsis/lodestar-v2/raw/v0.6.0/packaging/unraid/lodestar.xml
+    wget -O /boot/config/plugins/dockerMan/templates-user/lodestar.xml https://github.com/dvortsis/lodestar-v2/raw/v0.6.1/packaging/unraid/lodestar.xml
     ```
 
    **Result:** The command ends without an error.
 3. Open the **Docker** tab and select **Add Container**.
 4. In **Template**, choose **Lodestar** under **User templates**.
    **Result:** The form shows **Web UI**, **DHT / peers (UDP)** and **Data**.
-5. Set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.6.0`. Check the remaining fields against [section 2.2](#22-settings-in-the-unraid-template).
+5. Set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.6.1`. Check the remaining fields against [section 2.2](#22-settings-in-the-unraid-template).
 6. Select **Apply**.
    **Result:** Unraid pulls the image and starts the [container](glossary.md#container). A **Lodestar** icon appears on the Docker tab.
 
@@ -226,10 +226,10 @@ To install with the named volume:
 2. Download the compose file:
 
     ```bash
-    curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.0/docker-compose.yml
+    curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.1/docker-compose.yml
     ```
 
-3. Open `docker-compose.yml` in a text editor. Set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.6.0` and save it.
+3. Open `docker-compose.yml` in a text editor. Set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.6.1` and save it.
 4. Choose who can open the web UI. By default only the Docker host itself can, which suits a desktop or a rented server.
 
    | Where Lodestar runs | Who opens the web UI | What to do |
@@ -258,7 +258,7 @@ To install with the named volume:
     docker compose up -d
     ```
 
-   **Result:** Docker pulls the image and starts the container `lodestar`. The pinned image stays on v0.6.0.
+   **Result:** Docker pulls the image and starts the container `lodestar`. The pinned image stays on v0.6.1.
 8. Check which address the web UI uses:
 
     ```bash
@@ -307,12 +307,12 @@ To keep the data in a folder you own instead:
 
 Do not use `network_mode: host` unless you need it. It skips Docker's network translation for better DHT reach, but `LODESTAR_WEB_IP` then has no effect and Lodestar listens on every network the host has. If you use it, add `LODESTAR_HTTP_BIND: "192.168.1.20:8090"` under `environment:`, with your server's address, or `127.0.0.1:8090` on a rented server.
 
-Use `ghcr.io/dvortsis/lodestar-v2:0.6.0` in the `image:` field to update only when you decide.
+Use `ghcr.io/dvortsis/lodestar-v2:0.6.1` in the `image:` field to update only when you decide.
 
 For an exact image that a moved tag cannot change, use its digest instead of the tag. A digest identifies the image content; a tag can be moved. Once you have pulled the image, paste this in the server's terminal. It prints the value to put in the `image:` field:
 
 ```bash
-docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/dvortsis/lodestar-v2:0.6.0
+docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/dvortsis/lodestar-v2:0.6.1
 ```
 
 ### Add a watch folder (optional)

@@ -16,7 +16,7 @@ You can install an app from the Unraid app store or start a Docker container. Th
 
 ## How to use this guide
 
-Read chapters 1 to 3 in order the first time. Come back to a chapter by task. Anything marked **(planned)** is unavailable in v0.6.0, even if development builds already include it.
+Read chapters 1 to 3 in order the first time. Come back to a chapter by task. Anything marked **(planned)** is unavailable in v0.6.1, even if development builds already include it.
 
 ### Where to find each task
 
@@ -131,11 +131,11 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
 
 ## About this guide
 
-This guide covers the published **v0.6.0** release. Last updated `2026-12-22T06:00:00Z`. See the [release notes](../releases/v0.6.0.md) and [downloads](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.0).
+This guide covers the published **v0.6.1** release. Last updated `2026-12-22T06:00:00Z`. See the [release notes](../releases/v0.6.1.md) and [downloads](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.1).
 
 Facts come from the tagged packaging files, configuration, setup screens and release assets. [`docs/setup.facts.md`](../setup.facts.md) records the sources. Development plans and the v0.5.2 draft do not describe this release.
 
-Existing application captures show example data and may differ visually from v0.6.0. Follow the written release instructions for control order. Unraid figures are stamped illustrations. [`images/SHOTLIST.md`](images/SHOTLIST.md) records the pending release captures.
+Existing application captures show example data and may differ visually from v0.6.1. Follow the written release instructions for control order. Unraid figures are stamped illustrations. [`images/SHOTLIST.md`](images/SHOTLIST.md) records the pending release captures.
 
 <!-- nav:start -->
 ---
