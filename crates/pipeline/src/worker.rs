@@ -818,7 +818,7 @@ fn prepare_one(
             }
         }
     })?;
-    if let Some(room) = parses.torrent_room()
+    if let Some(room) = parses.list_room()
         && crate::stages::torrent_bytes(&info.list_size()) > room
     {
         oversize.parse.fetch_add(1, Ordering::Relaxed);

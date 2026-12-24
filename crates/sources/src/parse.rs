@@ -53,6 +53,9 @@ pub const WORKER_RESULTS: usize = 4 << 20;
 /// What's left of a worker's room for one torrent, from its parse to its
 /// result, whatever other results wait.
 pub const WORKER_TORRENT: usize = 28 << 20;
+/// The part of it that a torrent's file list may take. The rest is for what
+/// its counts leave out: the name, unknown keys and the stage's own.
+pub const WORKER_LIST: usize = 27 << 20;
 /// The most a torrent with another reading may weigh to be judged on a
 /// worker, that reading included; a heavier one is the main node's.
 pub const WORKER_JUDGED: usize = 16 << 20;
@@ -68,6 +71,7 @@ const WORKER_JUDGING_TWICE: usize = 24 << 20;
 // Under either budget the parts are the room: none changes alone.
 const _: () = {
     assert!(WORKER_RESULTS + WORKER_TORRENT == WORKER_ROOM);
+    assert!(WORKER_LIST < WORKER_TORRENT);
     assert!(WORKER_JUDGED + WORKER_JUDGING == WORKER_TORRENT);
     assert!(WORKER_JUDGED_TWICE + WORKER_JUDGING_TWICE == WORKER_TORRENT);
 };
@@ -383,7 +387,7 @@ impl Parses {
     /// one before it.
     pub fn worker(max_info_bytes: usize) -> Parses {
         let mut parses = Parses::within(max_info_bytes, WORKER_ROOM);
-        parses.limits.max_parse_bytes = WORKER_TORRENT;
+        parses.limits.max_parse_bytes = WORKER_LIST;
         parses.judged = Some(JudgedCap::WORKER);
         parses
     }
@@ -427,9 +431,10 @@ impl Parses {
         self.judged
     }
 
-    /// The most one torrent may take here from its parse to its result, or
+    /// The most one torrent's file list may take here from its parse to its
+    /// result, or
     /// `None` on the main node, which has no such bound.
-    pub fn torrent_room(&self) -> Option<usize> {
+    pub fn list_room(&self) -> Option<usize> {
         Some(self.limits.max_parse_bytes).filter(|&b| b != usize::MAX)
     }
 
