@@ -280,16 +280,19 @@ def cmd_v051(args):
     def signed_in():
         # The server may still be starting: a refused connection is tried again.
         with request(args.url, API + "/login", body={"password": "v051 fixture password"}) as r:
-            return re.match(r"([^=;\s]+=[^;\s]+)", r.headers.get("Set-Cookie", ""))
+            m = re.match(r"([^=;\s]+=[^;\s]+)", r.headers.get("Set-Cookie", ""))
+            # The page value is absent from a version without one.
+            text = r.read()
+            return m and (m.group(1), json.loads(text).get("page_value", "") if text else "")
 
-    cookie = wait_for("the fixture's password to sign in", SEARCH_WAIT, signed_in).group(1)
-    if get_json(args.url, API + "/auth", cookie).get("notice_required"):
+    session = wait_for("the fixture's password to sign in", SEARCH_WAIT, signed_in)
+    if get_json(args.url, API + "/auth", session).get("notice_required"):
         notice = get_json(args.url, API + "/legal/notice")["version"]
-        request(args.url, API + "/legal/accept", body={"version": notice}, cookie=cookie).close()
+        request(args.url, API + "/legal/accept", body={"version": notice}, session=session).close()
         print(f"accepted Legal Notice version {notice}")
 
     def found():
-        hits = get_json(args.url, API + "/search?q=fixture&limit=20", cookie)["hits"]
+        hits = get_json(args.url, API + "/search?q=fixture&limit=20", session)["hits"]
         return hits if len(hits) == 6 else None
 
     wait_for("a search to find the fixture's six torrents", SEARCH_WAIT, found)
@@ -300,7 +303,7 @@ def cmd_later(args):
     """Workers and companions are left out of this release (crates/lodestar/src/later.rs).
     Every route this build has for them, read from its OpenAPI document so none is missed,
     refuses, and the server says it has neither in the way the web page hides their screens by."""
-    cookie = read_cookie(args.state)
+    session = read_session(args.state)
     with open(OPENAPI, encoding="utf-8") as f:
         doc = json.load(f)
     paths = doc["paths"]
@@ -316,16 +319,16 @@ def cmd_later(args):
             content = methods[method].get("requestBody", {}).get("content", {})
             schema = content.get("application/json", {}).get("schema")
             body = None if method == "get" else example(doc, schema)
-            got = answer(args.url, url, method.upper(), body, cookie)
+            got = answer(args.url, url, method.upper(), body, session)
             if got not in LATER_ANSWERS[part]:
                 fail(f"{method.upper()} {path} answered {got}, not one of {LATER_ANSWERS[part]}")
             refused += 1
     if refused < 20:
         fail(f"only {refused} worker and companion routes found in {OPENAPI}")
-    workers = get_json(args.url, API + "/workers", cookie)
+    workers = get_json(args.url, API + "/workers", session)
     if workers.get("allowed") is not False or workers.get("workers") != []:
         fail(f"/workers should allow and list none: {workers!r}")
-    rows = {c["kind"]: (c["state"], c["count"]) for c in get_json(args.url, API + "/system", cookie)["connections"]}
+    rows = {c["kind"]: (c["state"], c["count"]) for c in get_json(args.url, API + "/system", session)["connections"]}
     for kind in ("workers", "companions"):
         if rows.get(kind) != ("off", None):
             fail(f"/system should report {kind} off with no count, not {rows.get(kind)!r}")
@@ -350,11 +353,14 @@ def example(doc, schema):
     return {"string": "x", "integer": 1, "number": 1, "boolean": True, "array": []}[kind]
 
 
-def answer(url, path, method, body, cookie):
+def answer(url, path, method, body, session):
     """The status and the error code a request gets."""
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url.rstrip("/") + path, data=data, method=method)
+    cookie, page = session
     req.add_header("Cookie", cookie)
+    if page:
+        req.add_header("X-Lodestar-Page", page)
     if data is not None:
         req.add_header("Content-Type", "application/json")
     try:
