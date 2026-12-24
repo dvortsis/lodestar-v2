@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# The recovery run's guarded part (README step 7). Run as root by
+# The recovery run's guarded part (README step 6). Run as root by
 # systemd-run, after the leak test has left gluetun up and healthy:
 #
 #   run.sh STACK REPORT IMAGE_ID
 #
 # 0. Refuses if a backstop or the disk watch has fired, the bench loop
-#    isn't paused, or the copy isn't the one prepare.sh sealed, with the
-#    image it was prepared with.
+#    isn't paused, automatic updates could restart Docker, or the crawl's
+#    copy isn't the same as the one prepare.sh sealed, with its image.
 # 1. The host guard (block-lib.sh, the fleet's reviewed functions), held
 #    and checked. Whatever ends this script (the watch's end, a stop, a
 #    signal from the backstop or the disk watch), the EXIT trap stops
-#    Lodestar, releases the guard and checks both of its rules are gone.
+#    Lodestar, releases the guard and checks both of its rules are gone. If
+#    Docker can't say that Lodestar is down, the guard stays on, and gluetun
+#    is stopped, which leaves Lodestar no network.
 # 2. Lodestar started in gluetun's network namespace, from the local image
 #    (never pulled), with gluetun left as the leak test left it. Up to
 #    30 min for /healthz: the migration and the re-judge are done already.
@@ -36,7 +38,10 @@ MEASURED=86400
 # 0. Nothing has fired.
 [[ ! -e $REPORT/backstop-fired && -e $PAUSED && ! -s $REPORT/disk.log ]] \
   || { echo "fail not_fired"; exit 2; }
-# The copy is the prepared one, untouched since, and this is its image.
+for unit in apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service; do
+  case $(systemctl is-active "$unit" 2>/dev/null) in inactive|failed|unknown) ;; *) echo "fail updates_paused"; exit 2 ;; esac
+done
+# The crawl's copy is the prepared one, whole and unused, with its image.
 [[ -s $REPORT/seal.json && ! -e $REPORT/healthy ]] \
   && python3 -I "$HERE/recovery.py" seal "$STACK/data" "$IMAGE_ID" 2>/dev/null | cmp -s - "$REPORT/seal.json" \
   || { echo "fail copy_sealed"; exit 2; }
@@ -46,13 +51,35 @@ BLOCK=$REPORT/block  # block-lib.sh's folder; nothing called here uses it
 # shellcheck source=/dev/null
 . "$STACK/block-lib.sh"
 
+# Lodestar is down only when Docker says so. One that doesn't answer isn't a
+# "no" (docs/soak/tools/cr_qual/qual.sh).
+lodestar_down() {
+  local said until=$((SECONDS + 150)) tries=0
+  while :; do
+    if said=$(timeout 30 docker inspect --type container -f '{{.State.Running}}' lodestar 2>&1); then
+      [[ $said == false ]] && return 0
+    elif [[ ${said,,} == *"no such container"* ]]; then  # a missing socket says "no such file"
+      return 0
+    fi
+    ((SECONDS < until && tries < 60)) || return 1
+    if ((tries++ < 1)); then stop_lodestar; else timeout 30 docker kill lodestar >/dev/null 2>&1; sleep 2; fi
+  done
+}
+
 held=""
 started=""
 release() {
   local in mg
   trap '' HUP INT TERM
   if [[ -n $started ]]; then
-    if stop_lodestar; then echo "ok lodestar_stopped"; else echo "fail lodestar_stopped"; fi
+    if lodestar_down; then
+      echo "ok lodestar_stopped"
+    else  # it may still crawl, in the tunnel: the guard stays on, and gluetun goes if it can
+      echo "fail lodestar_stopped"
+      timeout 60 docker stop -t 10 gluetun >/dev/null 2>&1
+      echo "fail guard_kept"
+      return
+    fi
   fi
   if [[ -n $held ]]; then
     host_guard_release

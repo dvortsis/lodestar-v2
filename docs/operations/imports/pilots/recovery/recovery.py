@@ -12,6 +12,8 @@ The commands, all run as root on testerbox with `python3 -I`:
                         leaves no file beside the store, so a store with a
                         write-ahead log is a stop. With --end that log is
                         read too: the copy goes next.
+  fold DB               writes a copy's write-ahead log into its store. A
+                        server that stops cleanly can still leave one.
   state DB              what the preparation compares: the schema version,
                         the core version the torrents were judged by,
                         whether a re-judge is under way, and the verify
@@ -24,13 +26,14 @@ The commands, all run as root on testerbox with `python3 -I`:
                         checks two `state` results: the store is migrated
                         and judged by this build, and the feeder hasn't
                         moved.
-  seal DATA IMAGE_ID    one digest of the copy's files (path, size, time,
-                        owner, inode) and the image, to tell that nothing
-                        touched the copy between the preparation and the run.
+  seal DATA IMAGE_ID    one digest of a copy's files (path, size, time,
+                        mode, owner) and the image: the crawl's copy is the
+                        prepared one, whole and untouched.
   crawling --container NAME --since EPOCH --until EPOCH
                         waits until the run's server crawls: the DHT, the
                         scrape and the feeder are on, fetches rise between
-                        two looks, and no re-judge has started.
+                        two looks, Docker calls it healthy, and no re-judge
+                        has started.
   watch --until EPOCH --start EPOCH --out DIR --stack DIR
                         every minute, gluetun's and Lodestar's container
                         state, the Docker events since the last check, and
@@ -106,6 +109,15 @@ class Stop(Exception):
     """A stop: the run ends here, and the reason goes in the report."""
 
 
+class Unread(Stop):
+    """Docker didn't answer, or not in a way that can be read. The watch
+    stops on it like on any other stop; a wait looks again (MISSED)."""
+
+
+# What a wait takes for one look that failed, not for an answer.
+MISSED = (Unread, OSError, subprocess.TimeoutExpired, ValueError, LookupError, AttributeError)
+
+
 # ---- scrape ---------------------------------------------------------------
 
 
@@ -178,10 +190,10 @@ def inspect(name, run=subprocess.run):
     r = run(["docker", "inspect", "--type", "container", "-f", FORMAT, name],
             capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
-        raise Stop("STOP: %s can't be inspected" % name)
+        raise Unread("STOP: %s can't be inspected" % name)
     parts = r.stdout.strip().split("|")
     if len(parts) != 6:
-        raise Stop("STOP: %s's state can't be read" % name)
+        raise Unread("STOP: %s's state can't be read" % name)
     cid, started, running, restarts, health, pid = parts
     return {"id": cid, "started": started, "running": running == "true",
             "restarts": restarts, "health": health, "pid": pid}
@@ -351,8 +363,25 @@ def open_stopped(db, connect=sqlite3.connect, log_too=False):
     wal = db + "-wal"
     log = os.path.lexists(wal) and os.lstat(wal).st_size > 0
     if log and not log_too:
-        raise Stop("STOP: the store has a write-ahead log, so its server didn't stop cleanly")
+        raise Stop("STOP: the store has a write-ahead log")
     return connect("file:%s?mode=ro%s" % (db, "" if log else "&immutable=1"), uri=True)
+
+
+def fold(db, connect=sqlite3.connect):
+    """The write-ahead log of a stopped copy written into its store, by SQLite
+    itself, and gone. Never for `data50m`, which is only read."""
+    wal = db + "-wal"
+    if not os.path.isfile(db) or os.path.islink(db):
+        raise Stop("STOP: no store file")
+    had = os.path.lexists(wal) and os.lstat(wal).st_size > 0
+    conn = connect("file:%s?mode=rw" % db, uri=True)
+    try:
+        busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+    finally:
+        conn.close()
+    if busy or (os.path.lexists(wal) and os.lstat(wal).st_size > 0):
+        raise Stop("STOP: the write-ahead log can't be written into the store")
+    return {"folded": had}
 
 
 def counts(db, connect=sqlite3.connect, log_too=False):
@@ -442,7 +471,7 @@ def log_events(container, since, run=subprocess.run):
     x = run(["docker", "logs", "--since", str(int(since)), container],
             capture_output=True, text=True, timeout=120, errors="replace")
     if x.returncode != 0:
-        raise Stop("STOP: %s's log can't be read" % container)
+        raise Unread("STOP: %s's log can't be read" % container)
     text = x.stdout + x.stderr
     return {k: len(re.findall(r"\bpipeline\.core_rejudge_%s\b" % k, text))
             for k in ("started", "done", "failed", "stalled")}
@@ -481,41 +510,43 @@ class Api:
 
 def settle(a, clock=time.time, sleep=time.sleep, seen=None, up=None, lag=None):
     """Until the re-judge is done (when one is due) and the index holds every
-    stored torrent, looked at twice a minute apart. A re-judge that fails or
-    skips torrents, a server that ends, or the time limit is a stop."""
+    stored torrent, looked at twice a minute apart. A batch that fails is
+    tried again by Lodestar, and a range it skips is judged later, so neither
+    ends the wait: `done` comes only once every torrent is judged. Both are
+    counted. A server that ends, one that doesn't answer for SILENT_LOOKS
+    looks in a row, a re-judge that isn't due, or the time limit is a stop."""
     seen = seen or (lambda: log_events(a.container, a.since))
     up = up or (lambda: inspect(a.container)["running"])
     if lag is None:
-        with open(a.password_file) as f:
-            lag = Api(a.url, f.read().strip()).lag
+        lag = Api(a.url, read(a.password_file).strip()).lag
     began, quiet, silent = clock(), 0, 0
     while True:
         if clock() >= a.until:
             raise Stop("STOP: the preparation passed its time limit")
-        if not up():
-            raise Stop("STOP: the preparation's server ended")
-        n = seen()
-        if n["failed"] or n["stalled"]:
-            raise Stop("STOP: the re-judge failed or skipped torrents")
-        if a.rejudge == "no" and n["started"]:
-            raise Stop("STOP: a re-judge started that wasn't due")
-        judged = n["done"] > 0 if a.rejudge == "yes" else True
+        settled = False
         try:
-            behind = lag() if judged else None
+            if not up():
+                raise Stop("STOP: the preparation's server ended")
+            n = seen()
+            if a.rejudge == "no" and n["started"]:
+                raise Stop("STOP: a re-judge started that wasn't due")
+            settled = (a.rejudge == "no" or n["done"] > 0) and lag() == 0
             silent = 0
-        except OSError:  # one answer that doesn't come isn't worth a day's work
-            behind, silent = None, silent + 1
+        except MISSED:  # one look that fails isn't worth a day's work
+            silent += 1
             if silent == SILENT_LOOKS:
                 raise Stop("STOP: the preparation's server doesn't answer")
-        quiet = quiet + 1 if judged and behind == 0 else 0
+        quiet = quiet + 1 if settled else 0
         if quiet == 2:
-            return {"settled_s": round(clock() - began)}
+            return {"settled_s": round(clock() - began), "rejudge_failed": n["failed"],
+                    "rejudge_stalled": n["stalled"]}
         sleep(WATCH_EVERY)
 
 
 def seal(data, image):
-    """One digest over every file and folder of the copy, by path, kind, size,
-    time, owner and inode, and the image it was prepared with."""
+    """One digest over every file and folder of a copy, by path, kind and mode,
+    size, time and owner, and the image it was prepared with. `cp -a` keeps
+    all of these, so a whole copy of the prepared copy has the same seal."""
     h = hashlib.sha256(image.encode())
 
     def failed(_):
@@ -529,7 +560,8 @@ def seal(data, image):
             path = os.path.join(root, name) if name else root
             s = os.lstat(path)
             size = s.st_size if name else 0
-            row = (os.path.relpath(path, data), s.st_mode, size, s.st_mtime_ns, s.st_uid, s.st_gid, s.st_ino)
+            target = os.readlink(path) if os.path.islink(path) else ""
+            row = (os.path.relpath(path, data), s.st_mode, size, s.st_mtime_ns, s.st_uid, s.st_gid, target)
             h.update(repr(row).encode())
     return h.hexdigest()
 
@@ -552,37 +584,44 @@ def crawl_look(text):
     return [out.get(k) for k in CRAWL_SERIES]
 
 
-def crawling(a, clock=time.time, sleep=time.sleep, seen=None, up=None, get=None, env=None):
+def crawling(a, clock=time.time, sleep=time.sleep, look=None, seen=None, get=None, env=None):
     """Until the run's server crawls: nodes in the DHT's table, the feeder
-    walking, and more fetch attempts than at the look before. A re-judge, or
-    a switch-off the container was given, is a stop at once; the time limit
-    is one too, so a held or paused crawler ends the run within minutes."""
+    walking, more fetch attempts than at the look before, and Docker calling
+    the container healthy (its first change to that is an event the watch
+    would stop on). A server that ended, a re-judge, or a switch-off the
+    container was given is a stop at once. A look that fails is taken again.
+    The time limit is a stop, so a held or paused crawler ends the run within
+    minutes."""
+    look = look or (lambda: inspect(a.container))
     seen = seen or (lambda: log_events(a.container, a.since))
-    up = up or (lambda: inspect(a.container)["running"])
     get = get or scrape
     env = env or (lambda: container_env(a.container))
-    if switched_off(env()):
-        raise Stop("STOP: the DHT or the scrape is switched off for the run")
     before = None
-    while True:
-        if clock() >= a.until:
-            raise Stop("STOP: nothing is being fetched")
-        if not up():
-            raise Stop("STOP: lodestar not running")
-        if any(seen().values()):
-            raise Stop("STOP: a re-judge runs")
-        nodes, walked, tried = crawl_look(get())
-        if before is not None and nodes and walked and tried is not None and tried > before:
-            return
-        before = tried if tried is not None else before
+    while clock() < a.until:
+        try:
+            c = look()
+            if not c["running"]:
+                raise Stop("STOP: lodestar not running")
+            if switched_off(env()):
+                raise Stop("STOP: the DHT or the scrape is switched off for the run")
+            if any(seen().values()):
+                raise Stop("STOP: a re-judge runs")
+            nodes, walked, tried = crawl_look(get())
+            if (c["health"] == "healthy" and before is not None and nodes and walked
+                    and tried is not None and tried > before):
+                return
+            before = tried if tried is not None else before
+        except MISSED:
+            pass
         sleep(30)
+    raise Stop("STOP: nothing is being fetched")
 
 
 def container_env(name, run=subprocess.run):
     x = run(["docker", "inspect", "--type", "container", "-f", "{{json .Config.Env}}", name],
             capture_output=True, text=True, timeout=30)
     if x.returncode != 0:
-        raise Stop("STOP: %s can't be inspected" % name)
+        raise Unread("STOP: %s can't be inspected" % name)
     return json.loads(x.stdout) or []
 
 
@@ -759,6 +798,8 @@ def args(argv=None):
     c = sub.add_parser("count")
     c.add_argument("db")
     c.add_argument("--end", action="store_true", help="after the run: read a write-ahead log too")
+    fo = sub.add_parser("fold")
+    fo.add_argument("db")
     st = sub.add_parser("state")
     st.add_argument("db")
     se = sub.add_parser("settle")
@@ -810,6 +851,7 @@ def prepared(a):
 # Each prints one JSON object, or a stop and exit 1.
 COMMANDS = {
     "count": lambda a: counts(a.db, log_too=a.end),
+    "fold": lambda a: fold(a.db),
     "state": lambda a: state(a.db),
     "versions": lambda a: versions(a.db, a.schema_rs),
     "settle": settle,
