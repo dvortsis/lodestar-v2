@@ -1881,6 +1881,236 @@
         ]
       }
     },
+    "/companions/{id}/login": {
+      "put": {
+        "tags": [
+          "companions"
+        ],
+        "summary": "Sets whom its web login is asked of, at once and without a restart in\none that runs. Asking fewer people (`not_local`) needs the admin\n`password` (`428 confirm_required`); going back to `always` doesn't.\n`200` once saved: `applied` says whether the companion does so now; when\nit doesn't, it does from its next start.",
+        "operationId": "setCompanionLogin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The catalogue id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionLoginChanged"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`bad_password`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`cross_origin`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_companion`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`takes_no_login`, `not_installed`, `busy`, `not_wired`. Nothing was saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`bad_body`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "`confirm_required`: no password.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: too many password attempts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`companions_unavailable`: companions are off in this process.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/companions/{id}/login/lodestar": {
+      "post": {
+        "tags": [
+          "companions"
+        ],
+        "summary": "Puts Lodestar's own web login, with a new random password, in place of\none you made in the companion, whose password you've lost, say. That\none stops working. The password is the credential `webui_password`,\nshown by its reveal.",
+        "operationId": "useLodestarLogin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The catalogue id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionAccepted"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`cross_origin`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_companion`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`takes_no_login`, `not_installed`, `busy`, `login_not_set` (the companion didn't confirm it), `sandbox_level_dropped`, `not_wired`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`companions_unavailable`: companions are off in this process.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/companions/{id}/logs": {
       "get": {
         "tags": [
@@ -14743,7 +14973,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`api_key_missing` (Lodestar has no key for it: make a new one) or\n`settings_damaged` (its settings file can't be read)."
+            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`login_not_saved` (Lodestar couldn't save something about its\nlogin, as on a full disk),\n`api_key_missing` (Lodestar has no key for it: make a new one) or\n`settings_damaged` (its settings file can't be read)."
           },
           "file": {
             "type": [
@@ -14888,12 +15118,26 @@
       },
       "CompanionLogin": {
         "type": "object",
-        "description": "The web login of a companion Lodestar installed and keeps asking\neveryone for one (Prowlarr).",
+        "description": "The web login of a companion Lodestar installed and looks after\n(Prowlarr).",
         "required": [
+          "ask",
           "changed",
           "user"
         ],
         "properties": {
+          "ask": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "Whom a companion's web login is asked of.",
+                "enum": [
+                  "always",
+                  "not_local"
+                ]
+              }
+            ],
+            "description": "Whom it's asked of, as you chose: `always` unless you changed it."
+          },
           "changed": {
             "oneOf": [
               {
@@ -14909,7 +15153,7 @@
                 ]
               }
             ],
-            "description": "The setting Lodestar replaced so that everyone is asked, until\nyou've shown the password or, for a login of your own, for 30 days;\nnull when it replaced none."
+            "description": "The setting Lodestar replaced so that everyone is asked, until\nyou've shown the password or, for a login of your own, for 30 days;\nnull when it replaced none, or when `ask` isn't `always`."
           },
           "user": {
             "type": [
@@ -14919,6 +15163,56 @@
             "description": "The user name of the login Lodestar made; its password is the\ncredential `webui_password`. Null when you made the login yourself."
           }
         }
+      },
+      "CompanionLoginChanged": {
+        "type": "object",
+        "description": "The choice was saved.",
+        "required": [
+          "applied",
+          "ask",
+          "id"
+        ],
+        "properties": {
+          "applied": {
+            "type": "boolean",
+            "description": "The companion does so now. False: it isn't running or didn't confirm\nit, and it does from its next start."
+          },
+          "ask": {
+            "type": "string",
+            "description": "Whom a companion's web login is asked of.",
+            "enum": [
+              "always",
+              "not_local"
+            ]
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionLoginRequest": {
+        "type": "object",
+        "description": "`PUT /companions/{id}/login`: whom to ask for its web login. `password`,\nthe admin password entered again, is needed for `not_local`.",
+        "required": [
+          "ask"
+        ],
+        "properties": {
+          "ask": {
+            "type": "string",
+            "description": "Whom a companion's web login is asked of.",
+            "enum": [
+              "always",
+              "not_local"
+            ]
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "CompanionLogs": {
         "type": "object",
@@ -20439,9 +20733,14 @@
         "description": "`GET /legal/notice`: the Legal Notice this build shows.",
         "required": [
           "version",
+          "summary",
           "text"
         ],
         "properties": {
+          "summary": {
+            "type": "string",
+            "description": "A short summary of the notice, as a Markdown list, in English only.\nThe notice is what's confirmed; this is shown before it."
+          },
           "text": {
             "type": "string",
             "description": "The notice as Markdown (headings, paragraphs, lists, bold, italics,\ncode and links), in English only."
@@ -20454,6 +20753,7 @@
           }
         },
         "example": {
+          "summary": "- **An example point.** What the notice says, in short.",
           "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 6 · 2026-11-27**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
           "version": 6
         }

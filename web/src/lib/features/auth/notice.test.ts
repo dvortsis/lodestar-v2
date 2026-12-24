@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { onSessionOk } from '$lib/api/client';
 import { FONT_WAIT_MS, fontsSettled, loadNotice, resetNoticeCache } from './notice';
 
+const NOTICE = { version: 3, summary: '- **S.** Short.', text: '# N' };
+
 afterEach(() => {
 	vi.useRealTimers();
 	delete (document as { fonts?: unknown }).fonts;
@@ -49,10 +51,30 @@ it('loads the open notice without counting it as proof of a session', async () =
 	const off = onSessionOk(ok);
 	vi.stubGlobal(
 		'fetch',
-		vi.fn(async () => new Response(JSON.stringify({ version: 3, text: '# N' }), { status: 200 }))
+		vi.fn(async () => new Response(JSON.stringify(NOTICE), { status: 200 }))
 	);
-	await expect(loadNotice()).resolves.toEqual({ version: 3, text: '# N' });
+	await expect(loadNotice()).resolves.toEqual(NOTICE);
 	expect(ok).not.toHaveBeenCalled();
 	off();
+	vi.unstubAllGlobals();
+});
+
+it.each([
+	['no version', { ...NOTICE, version: undefined }],
+	['a version in words', { ...NOTICE, version: '3' }],
+	['no summary', { ...NOTICE, summary: undefined }],
+	['an empty summary', { ...NOTICE, summary: ' ' }],
+	['no text', { ...NOTICE, text: undefined }],
+	['an empty text', { ...NOTICE, text: '' }],
+	['nothing', null]
+])('refuses an answer with %s, and asks again next time', async (_, body) => {
+	resetNoticeCache();
+	const answers = [body, NOTICE];
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async () => new Response(JSON.stringify(answers.shift()), { status: 200 }))
+	);
+	await expect(loadNotice()).rejects.toMatchObject({ code: 'bad_response' });
+	await expect(loadNotice()).resolves.toEqual(NOTICE);
 	vi.unstubAllGlobals();
 });

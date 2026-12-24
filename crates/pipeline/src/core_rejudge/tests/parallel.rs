@@ -820,13 +820,6 @@ const WRITES: &[(&str, &str, Reaches)] = &[
     ("store/snapshots.rs", "purge_one", COPY),
     ("store/snapshots/purges.rs", "release", COPY),
     ("store/snapshots/purges.rs", "torrents", COPY),
-    ("store/unverified.rs", "hold_claims", Reaches::Logs),
-    (
-        "store/unverified.rs",
-        "refile_unverified_keeping",
-        Reaches::Logs,
-    ),
-    ("store/unverified.rs", "refile_claims", Reaches::Logs),
     ("store/unverified.rs", "purge_source", Reaches::Logs),
     ("store/workers.rs", "clear_remote", Reaches::Logs),
     ("store/workers.rs", "delete_ids", Reaches::Logs),
