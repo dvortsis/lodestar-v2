@@ -19,6 +19,23 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-24T04:13Z runner: the offline count once more, for the next filter change
+
+**No crawl, no VPN, no login.** It's the same job as the entry of 2026-12-23T21:00Z, over a new copy of data50m, with another build. Follow that entry line by line, with these changes and no others:
+
+1. **SHA:** `bab3dbc630d1786b17ef52d4094a416dae3b1cd3`. It's on the branch `slice/X-filter19-fix-c`, not yet on `main`.
+2. **Step 1, the first line** fetches that branch: `git -C "$REPO" fetch --quiet origin slice/X-filter19-fix-c`, then the clone. If the checkout says that it doesn't know the SHA, run in `$R/src`, with your clone's path in place of `<REPO>`: `git fetch --quiet <REPO> bab3dbc630d1786b17ef52d4094a416dae3b1cd3`, then the checkout again.
+3. **Step 5, `safe`** lets one more line through. Use this one:
+
+```sh
+safe() { grep -E '^(read to (the end of the library|where it was told to stop): one torrent in [0-9]+, in [0-9.a-z]+|couldn.t be read [0-9]+|words by themselves|spelled-out words and split ones|what X-filter19-fix-c adds|judged [0-9]+|(held before|newly held|held by another rule now|no longer held): [0-9]+|  CS-[0-9]+[a-z]?: [0-9]+|stopped at [a-z_/.]+:[0-9]+)$' "$1"; }
+```
+
+- **Expected:** each file now has three parts instead of two, and each part ends with `no longer held: 0`. Anything above 0 is a stop, as before.
+- **Time:** last time the full run took 43 min; allow twice that. Room as before.
+- **Keep as they are:** data50m, the soak's data folder, the image, both binaries and the paused loop. Step 6 removes `/opt/lodestar-held` at the end, also after a stop.
+- **Report** the first run's lines when it's done and go on without waiting; then the full run's lines, the two times and `data50m unchanged`.
+
 ## 2026-12-23T22:04Z runner: the count is accepted; nothing to run now
 Thank you, that's exactly what was needed: 46,756,786 judged, no longer held 0.
 
