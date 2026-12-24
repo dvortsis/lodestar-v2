@@ -988,6 +988,18 @@ pub fn decode(blob: &[u8]) -> Result<Claims, ClaimsError> {
     Ok(claims)
 }
 
+/// The bytes `blob` unpacks to, as its header says, never more than
+/// [`decode`] would unpack: the work of reading it, without doing it.
+pub(crate) fn unpacked_len(blob: &[u8]) -> usize {
+    match blob.get(1) {
+        Some(&ZSTD) => match zstd::zstd_safe::get_frame_content_size(&blob[2..]) {
+            Ok(Some(n)) => n.min(MAX_PLAIN as u64) as usize,
+            _ => MAX_PLAIN,
+        },
+        _ => blob.len(),
+    }
+}
+
 fn decode_body(codec: u8, body: &[u8]) -> Result<Claims, ClaimsError> {
     match codec {
         RAW => {
