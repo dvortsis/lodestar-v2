@@ -25,6 +25,7 @@
 .rt-foot {
 	position: sticky;
 	inset-inline-start: 0;
+	padding-block: var(--spacing); /* the box would cut a focus ring at its end */
 }
 .rt-table {
 	width: 100%;

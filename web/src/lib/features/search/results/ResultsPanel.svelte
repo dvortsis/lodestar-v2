@@ -442,6 +442,12 @@
 						?.focus({ preventScroll: !here })
 		);
 	});
+	// The rows an expired page brings may all be new: the row with focus goes, and row 1 takes it.
+	$effect.pre(() => {
+		void results.query;
+		if (!results.expired || !listEl?.contains(document.activeElement)) return;
+		void tick().then(() => document.activeElement === document.body && nav()?.moveTo(0));
+	});
 	// A failed search or a list that started over says so above the rows. A reader further down goes
 	// to it, as to a new query's rows: the filter shows as applied, but the rows are the old ones.
 	$effect(() => {
@@ -498,7 +504,9 @@
 		)?.dataset.hash;
 	}
 	function focusOut(event: FocusEvent) {
-		if (listEl?.contains(event.relatedTarget as Node | null)) return;
+		const to = event.relatedTarget as Node | null;
+		// Table's foot is in the list's element, and is no row.
+		if (listEl?.contains(to) && !foot?.contains(to)) return;
 		setCommandTarget(null);
 	}
 

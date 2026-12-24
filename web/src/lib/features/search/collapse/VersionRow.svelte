@@ -18,6 +18,7 @@
 	const locale = $derived(currentLocale());
 	/** In Compact a name has one line, and names differ at their end: the cut goes before these. */
 	const END = 12;
+	let endWidth = $state(0);
 	const parentTitle = $derived(showBidi(row.parent.title ?? row.parent.name));
 </script>
 
@@ -29,7 +30,11 @@
 		<!-- Where the badges give way (Compact, a phone): long names can differ only past their cut. -->
 		{#snippet resolution()}<span data-testid="{testid}-resolution">{v.resolution}</span>{/snippet}
 		<!-- Plain names only: a right-to-left one, split, could read in another order. -->
-		{#snippet name()}<span class="cl-name">{v.name.slice(0, -END)}</span><span class="cl-end"
+		{#snippet name()}<span class="cl-whole sr-only">{v.name}</span><span
+				class="cl-part"
+				aria-hidden="true"
+				style:max-width="calc(100% - {endWidth}px)">{v.name.slice(0, -END)}</span
+			><span class="cl-part" aria-hidden="true" bind:offsetWidth={endWidth}
 				>{v.name.slice(-END)}</span
 			>{/snippet}
 		<ResultRow

@@ -2178,9 +2178,9 @@ export default [
 	// rows that cut no fact, two lines in a narrow Compact row, and rows that grow with the text.
 	// X-va-results-list-b (runner grant, 2026-12-23): 48,270 → 48,330 B, measured 48,330 B (+60 B): the same, and
 	// grouped rows that keep their facts beside the drawer.
-	// X-va-table-end (runner grant, 2026-12-24): 48,330 → 48,553 B, measured 48,553 B (+223 B, after one trim round): the
+	// X-va-table-end (runner grant, 2026-12-24): 48,330 → 48,595 B, measured 48,595 B (+265 B, after one trim round): the
 	// foot both views share, Table's in its box, and hover actions down to the title's end at large text.
-	entry('Search results (lazy)', resultsFirst, '48553 B'),
+	entry('Search results (lazy)', resultsFirst, '48595 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2292,15 +2292,16 @@ export default [
 	entry('Search cards (lazy)', cardsLazy, '8960 B'),
 	// X-row-rail (runner §2.26, 2026-11-28): 6.5 KB → 6,784 B, measured 6,725 B (+0.40 kB): the row chunk, as the cards.
 	// X-va-results-list (runner grant, 2026-12-23): 6,784 → 6,801 B, measured 6,801 B (6,726 B on main): the row chunk.
-	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 6,801 → 6,856 B, measured 6,856 B (+55 B): what follows the last
+	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 6,801 → 6,859 B, measured 6,859 B (+58 B): what follows the last
 	// row is in the table's box.
-	entry('Search table mode (on demand)', tableLazy, '6856 B'),
+	entry('Search table mode (on demand)', tableLazy, '6859 B'),
 	// GS-5: measured 3.01 KB (the rows, their logic, styles and messages), rounded up to 0.01 KB.
 	// X-gs-followups (runner §2.26): 3.02 → 3.05 KB, measured 3,044 B (+37 B): Show all's group
 	// total and its no-number wording.
 	// X-gs-followups-2 (runner §2.26): 3.05 → 3.08 KB, measured 3,078 B: the check that a siblings
 	// answer is about the torrent asked for.
-	entry('Search collapse rows (on demand)', collapseLazy, '3.08 KB'),
+	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 3,080 → 3,129 B, measured 3,129 B (+49 B): Compact names keep their ends.
+	entry('Search collapse rows (on demand)', collapseLazy, '3129 B'),
 	entry('Search column chooser (on demand)', chooserLazy, '3.4 KB'),
 	entry('Search bulk bar (on demand)', bulkLazy, '3.7 KB'),
 	entry('Search row checkboxes (on demand)', pickLazy, '1.7 KB'),
