@@ -214,7 +214,7 @@ fn refusal_message(code: &str) -> &'static str {
     match code {
         "not_wired" => "This version of Lodestar can't run companions yet, so nothing was changed.",
         "listener_untrusted" => {
-            "Another account runs the program on this companion's port, so Lodestar won't send it a key or password. Add the companion by its HTTPS address, or run it under Lodestar's account or as a service."
+            "Another account, or another companion, runs the program on this companion's port, so Lodestar won't send it a key or password. Add the companion by its HTTPS address, or run it under Lodestar's account or as a service."
         }
         "listener_unverified" => {
             "Lodestar can't tell which account runs the program on this companion's port, so it won't send it a key or password. Make sure the companion is running, then try again, or add it by its HTTPS address."
