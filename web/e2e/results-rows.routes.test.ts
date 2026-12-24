@@ -330,6 +330,102 @@ for (const [width, density, drawer] of [
 	});
 }
 
+for (const width of [320, 390, 768]) {
+	test(`in Compact, long names of one resolution show their ends, ${width} px`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		server(mock, () => body(versions(), { collapsed: true, groups: 7 }));
+		const long = `${ALIKE}.Directors.Cut.Remastered.1080p.BluRay.DTS-HD.MA.5.1`;
+		const names = [`${long}.x264-ONE`, `${long}.x265-TWO`, `${long} x265 - SIX`];
+		// Not split: a right-to-left name, cut in two, could read in another order.
+		const rtl = `${ALIKE}.${'\u05d0'.repeat(20)}`;
+		mock.on('getTorrentSiblings', {
+			...siblings(hashOf(1)),
+			other_versions: group(
+				[...names, rtl].map((name, i) =>
+					hit({ id: 50 + i, hash: hashOf(50 + i), name, resolution: '1080p' })
+				)
+			)
+		});
+		await page.goto('/search?q=lantern&density=compact');
+		await expect(page.locator('[data-keys-ready]')).toBeVisible();
+		await page.locator('main [data-index="0"]').focus();
+		await page.keyboard.press('ArrowRight');
+		const titles = page.locator('main [data-row="version"] .rr-title');
+		await expect(titles).toHaveCount(4);
+		expect(await titles.allTextContents()).toEqual([...names, rtl]);
+		await page.evaluate(() => document.fonts.ready.then(() => undefined));
+		// The end is whole inside the title, after a start that gives way.
+		for (let i = 0; i < 3; i++) {
+			const seen = await titles.nth(i).evaluate((t) => {
+				const [start, end] = [...t.children] as HTMLElement[];
+				const box = t.getBoundingClientRect();
+				const at = end!.getBoundingClientRect();
+				return {
+					cut: start!.scrollWidth > start!.clientWidth,
+					end: end!.textContent,
+					whole: at.right <= box.right + 1 && at.left >= start!.getBoundingClientRect().right - 1
+				};
+			});
+			expect(seen).toEqual({ cut: true, end: names[i]!.slice(-12), whole: true });
+		}
+		await expect(titles.nth(3).locator('*')).toHaveCount(0);
+		expect(await cut(page)).toEqual([]);
+	});
+}
+
+for (const width of [390, 700]) {
+	test(`at 200% text, hovering covers the whole end of a title and none of its facts, ${width} px`, async ({
+		page,
+		mock
+	}) => {
+		await enlarge(page, 2);
+		await page.setViewportSize({ width, height: 900 });
+		const name = `${ALIKE}.1080p.BluRay.x264-GRP`;
+		server(mock, () =>
+			body(
+				[
+					hit({ id: 1, hash: hashOf(1), title: null, name }),
+					hit({ id: 2, hash: hashOf(2), title: ALIKE, name }),
+					hit({ id: 3, hash: hashOf(3), title: ALIKE, name, others: 3 })
+				],
+				{ collapsed: true, groups: 3 }
+			)
+		);
+		await page.goto('/search?q=lantern&density=comfortable');
+		await expect(page.locator('[data-keys-ready]')).toBeVisible();
+		await page.evaluate(() => document.fonts.ready.then(() => undefined));
+		for (const i of [0, 1, 2]) {
+			const row = page.locator(`main [data-index="${i}"]`);
+			await row.hover({ position: { x: 20, y: 20 } });
+			await expect(row.locator('.rr-actions')).toHaveCSS('opacity', '1');
+			const gaps = await row.evaluate((el) => {
+				const at = (s: string) => el.querySelector(s)!.getBoundingClientRect();
+				const actions = at('.rr-actions').bottom;
+				return { title: actions - at('.rr-title').bottom, facts: at('.rr-facts').top - actions };
+			});
+			// The last of the title's line is the space under its letters.
+			expect(gaps.title, `row ${i}`).toBeGreaterThanOrEqual(-3);
+			expect(gaps.facts, `row ${i}`).toBeGreaterThanOrEqual(-3);
+		}
+	});
+}
+
+test('forced colours keep a rule between rows, and cut nothing for it', async ({ page, mock }) => {
+	await page.emulateMedia({ forcedColors: 'active' });
+	for (const density of ['comfortable', 'compact']) {
+		server(mock, () => body(versions(), { collapsed: true, groups: 7 }));
+		await page.goto(`/search?q=lantern&density=${density}`);
+		const row = page.locator('main [data-index="2"]');
+		await expect(row).toBeVisible();
+		await expect(row).toHaveCSS('border-top-style', 'solid');
+		await expect(row).toHaveCSS('border-top-width', '1px');
+		expect(await cut(page)).toEqual([]);
+	}
+});
+
 test('a group line that opens nothing has no pointer and no tint', async ({ page, mock }) => {
 	await page.setViewportSize({ width: 1366, height: 900 });
 	server(mock, () => body(versions(), { collapsed: true, groups: 7 }));

@@ -16,6 +16,8 @@
 	}
 	let { row, density, testid }: Props = $props();
 	const locale = $derived(currentLocale());
+	/** In Compact a name has one line, and names differ at their end: the cut goes before these. */
+	const END = 12;
 	const parentTitle = $derived(showBidi(row.parent.title ?? row.parent.name));
 </script>
 
@@ -26,12 +28,17 @@
 		{@const v = row.hit}
 		<!-- Where the badges give way (Compact, a phone): long names can differ only past their cut. -->
 		{#snippet resolution()}<span data-testid="{testid}-resolution">{v.resolution}</span>{/snippet}
+		<!-- Plain names only: a right-to-left one, split, could read in another order. -->
+		{#snippet name()}<span class="cl-name">{v.name.slice(0, -END)}</span><span class="cl-end"
+				>{v.name.slice(-END)}</span
+			>{/snippet}
 		<ResultRow
 			hit={{ ...v, title: null }}
 			{density}
 			{testid}
 			root={false}
 			extra={v.resolution ? resolution : undefined}
+			titled={density === 'compact' && /^[ -~]+$/.test(v.name) ? name : undefined}
 		/>
 	{:else if row.row === 'more'}
 		<span class="cl-more" data-testid="{testid}-more"

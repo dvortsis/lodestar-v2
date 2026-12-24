@@ -49,6 +49,21 @@
 		display: inline-flex;
 	}
 }
+/* In Compact, on one line: the middle gives way, never the end. */
+.cl-row .rr-title:has(> .cl-end) {
+	display: flex;
+	> span {
+		white-space: pre;
+	}
+}
+.cl-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.cl-end {
+	flex: none;
+}
 .cl-more {
 	color: var(--color-primary);
 	text-decoration: underline;
