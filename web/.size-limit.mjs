@@ -1792,7 +1792,11 @@ export default [
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
 	// couldn't be saved (X-sec-S6-05-b); 3.52 kB with one for settings that weren't confirmed and a
 	// fuller warning (X-cmp-pins).
-	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3.52 KB'),
+	entry(
+		'Settings companions login and failure (on demand)',
+		settingsCompanionsLoginLazy,
+		'3.52 KB'
+	),
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB.
 	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7.5 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
