@@ -328,8 +328,7 @@ pub fn check_with(
     // not from metadata that hashed to the key: not verified.
     g.stored = row.flags & flags::FILES_PARTIAL == 0;
     g.private_source = row.flags & flags::PRIVACY != 0;
-    g.held =
-        store.held_among(&hashes)?.into_iter().any(|h| h) || engine.blocked_hash(&hashes).is_some();
+    g.held = store.held_with_partners(&hashes)? || engine.blocked_hash(&hashes).is_some();
     g.filtered = row.flags & (flags::HIDDEN | flags::UNSERVED) != 0;
     let own = own_correction(store, &row, ctx.adult, id)?;
     // An always-adult source's find is adult whatever your correction says.

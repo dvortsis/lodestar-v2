@@ -37,7 +37,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
 use crate::claims::{self, Claims};
-use crate::filter::{self, Filtered};
+use crate::filter::Filtered;
 use crate::insights::SearchableCodes;
 use crate::sources::{SourceId, SourceState};
 use crate::{Error, PreparedTorrent, Result, Store, begin_write, flags};
@@ -1163,23 +1163,7 @@ impl Store {
     /// search index as [`Store::delete_torrents`] does.
     pub fn hold_claims(&mut self, holds: &[Filtered<'_>]) -> Result<Vec<i64>> {
         let tx = begin_write(&mut self.conn)?;
-        filter::write(&tx, holds)?;
-        let mut ids = Vec::new();
-        for f in holds.iter().filter(|f| f.held.is_some()) {
-            // Every stored torrent under the hash, as either of its own.
-            for h in f.hashes {
-                for id in crate::all_by_hash(&tx, h)? {
-                    if ids.contains(&id) {
-                        continue;
-                    }
-                    tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?
-                        .execute([id])?;
-                    tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
-                        .execute([id])?;
-                    ids.push(id);
-                }
-            }
-        }
+        let ids = crate::write_holds(&tx, holds, &[])?;
         tx.commit()?;
         if !ids.is_empty() {
             self.scrub_wal();
@@ -1355,27 +1339,15 @@ impl Store {
                 continue;
             };
             if let Some(f) = &r.filtered {
-                filter::write(&tx, std::slice::from_ref(f))?;
-                if f.held.is_some() {
-                    let mut hashes: Vec<[u8; 20]> = f.hashes.to_vec();
-                    if network == Network::Bt as i64
-                        && let Ok(k) = <[u8; 20]>::try_from(key.as_slice())
-                    {
-                        hashes.push(k);
-                    }
-                    for h in hashes {
-                        for tid in crate::all_by_hash(&tx, &h)? {
-                            if done.torrents_deleted.contains(&tid) {
-                                continue;
-                            }
-                            tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?
-                                .execute([tid])?;
-                            tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
-                                .execute([tid])?;
-                            done.torrents_deleted.push(tid);
-                        }
-                    }
+                let mut deleted = crate::write_holds(&tx, std::slice::from_ref(f), &[])?;
+                // And under the item's own key, whatever the caller passed.
+                if f.held.is_some()
+                    && network == Network::Bt as i64
+                    && let Ok(k) = <[u8; 20]>::try_from(key.as_slice())
+                {
+                    deleted.extend(crate::delete_stored_under(&tx, &[k])?);
                 }
+                done.torrents_deleted.extend(deleted);
             }
             if keep.contains(&r.id) && r.filtered.is_none_or(|f| f.held.is_none()) {
                 tx.prepare_cached(
@@ -1435,17 +1407,11 @@ impl Store {
                 done.rederive = true;
             }
             let Some(f) = &r.filtered else { continue };
-            filter::write(&tx, std::slice::from_ref(f))?;
-            if f.held.is_some()
-                && tx
-                    .prepare_cached("DELETE FROM torrents WHERE id = ?1")?
-                    .execute([r.torrent_id])?
-                    > 0
-            {
-                tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
-                    .execute([r.torrent_id])?;
-                done.torrents_deleted.push(r.torrent_id);
+            let mut deleted = crate::write_holds(&tx, std::slice::from_ref(f), &[])?;
+            if f.held.is_some() {
+                deleted.extend(crate::delete_stored_ids(&tx, &[r.torrent_id])?);
             }
+            done.torrents_deleted.extend(deleted);
         }
         // A backfill batch that read the held-back claim would write its
         // title back over the mark (§20.9).
