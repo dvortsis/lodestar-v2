@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-24T00:40:24Z",
+  "updated_at": "2026-12-24T03:40:16Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-24T00:40:24Z",
+  "last_heartbeat": "2026-12-24T03:40:16Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9534,11 +9534,11 @@
         "status": "watch; act if it repeats in CI"
       }
     ],
-    "last_heartbeat_note": "2026-12-24T00:40:24Z: newest commit with every test passed: 4aff915f. Newer runs were stopped or wait because the release goes first; none has a failed test.",
+    "last_heartbeat_note": "2026-12-24T03:40:16Z: 7b37d8bf passed every test; 275212de (#1697) is queued.",
     "last_green": {
-      "commit": "4aff915f",
-      "at": "2026-12-23T21:39:40Z",
-      "note": "full CI green; #1664, #1690, #1675, #1693, #1677 and #1692 merged since, CI running or queued"
+      "commit": "7b37d8bf",
+      "at": "2026-12-24T03:40:16Z",
+      "note": "full CI and web green; #1697 merged since, CI queued"
     }
   },
   "ops": [
@@ -11939,14 +11939,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-24T00:40:24Z",
+    "updated": "2026-12-24T03:40:16Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-filter19-fix-b",
         "role": "build",
         "agent": "claude",
-        "doing": "Two speed-ups for the content filter are approved and wait for GitHub's tests. A third filter change is in its last measurements",
+        "doing": "Two speed-ups for the content filter are in GitHub's tests. A third filter change is in its corrections after the review",
         "since": "2026-12-23T18:40:46Z",
         "status": "active",
         "owner": "runner",
@@ -11954,11 +11954,11 @@
       },
       {
         "slot": 2,
-        "slice": "X-sec-SD-24",
+        "slice": "X-worker-cutoff-pause",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for clusters is in GitHub's tests. The pause when a worker is cut off and the smaller search index are approved and come next",
-        "since": "2026-12-23T15:40:18Z",
+        "doing": "The pause when a worker is cut off is in GitHub's tests. The smaller search index comes next",
+        "since": "2026-12-24T03:40:16Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn8rS1ftrSjA1hGU236"
@@ -11968,7 +11968,7 @@
         "slice": "R-sec-cut",
         "role": "build",
         "agent": "claude",
-        "doing": "Security release 0.6.0: the Docker image is out. The Linux package for ARM needs a second try, then the downloads follow",
+        "doing": "Security release 0.6.0: the Docker image is out and all packages are built. The release page comes next",
         "since": "2026-12-22T04:15:32Z",
         "status": "active",
         "owner": "runner",
@@ -11979,7 +11979,7 @@
         "slice": "X-sec-SD-04",
         "role": "build",
         "agent": "claude",
-        "doing": "Private content-filter fixes: two are merged, the third is in review",
+        "doing": "Private content-filter fixes: two are merged, the third is in its last checks",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11990,7 +11990,7 @@
         "slice": "X-sec-SD-12",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for torrent sources, in its corrections after the review. The weekly long tests wait for GitHub",
+        "doing": "A private fix for torrent sources is approved and in GitHub's tests. A fix for an unsteady benchmark test is next",
         "since": "2026-12-23T21:39:40Z",
         "status": "active",
         "owner": "runner",
@@ -12001,7 +12001,7 @@
         "slice": "X-sec-SD-14",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for helper apps and for e-mail: the first is approved, the second in its last tests",
+        "doing": "Private fixes for helper apps and for e-mail: both approved, the first in GitHub's tests. Newer versions of the helper apps are in their checks",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12012,7 +12012,7 @@
         "slice": "X-va-results-list",
         "role": "build",
         "agent": "claude",
-        "doing": "Versions of the same torrent can be told apart in Search: approved, one small push left",
+        "doing": "Search rows are clearer (merged). The end of the table view is in review, Insights on phones is built",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-22T23:06:19Z",
@@ -12023,7 +12023,7 @@
         "slice": "X-va-dialogs",
         "role": "build",
         "agent": "claude",
-        "doing": "Dialogs that fit every screen: corrected, and the pull request waits for the release to finish",
+        "doing": "Dialogs that fit every screen: approved, waits for one merge",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-23T21:39:40Z",
@@ -12162,7 +12162,7 @@
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     }
   ],
-  "heartbeat": "2026-12-24T00:40:24Z",
+  "heartbeat": "2026-12-24T03:40:16Z",
   "updated": "2026-12-23T00:40:10Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13213,7 +13213,7 @@
     ]
   },
   "next_pick": {
-    "note": "2026-12-24T00:40:24Z: all eight slots are busy. Next, in order: the private security fixes; X-worker-cutoff-pause (slot 2); X-cmp-pins, then X-cmp-real-smoke (slot 6); X-va-insights-phone; X-consent-gate-lift-account (slot 5); M8-DOC-3a (after 0.6.0 is published); M8-DR (after the X-va fixes); small slices from the runner's notes.",
+    "note": "2026-12-24T03:40:16Z: all eight slots are busy. Next, in order: the private security fixes; X-index-bytes (slot 2, after #1702); X-cmp-pins, then X-cmp-real-smoke (slot 6); X-va-insights-phone (slot 7, after X-va-table-end); X-consent-gate-lift-account (slot 5); M8-DOC-3a (after 0.6.0 is published); M8-DR (after the X-va fixes); small slices from the runner's notes.",
     "unheld": true
   },
   "merge_order": [],

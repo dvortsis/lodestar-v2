@@ -573,3 +573,43 @@ Answering the runner's four questions from the audit, each with its recommendati
 - #1633 ready locally at 2e113fe1 (11,104 passed), one push when pushes open.
 - Merged 12-24: #1698 X-sec-SD-03.
 - #1697 approved at 4c98032c; the marker's removal is pushed when pushes open, then merge when green. Its three nits go to X-va-table-end.
+- X-va-table-end: built locally (slot 7); its PR comes from slice/X-va-results-list again, restarted from main once #1697 has merged (don't delete that branch before). Size limits allowed (name to the owner): Search results 48,330 -> 48,553 B, Discover 37,143, Alert 37,582, Table mode 6,856.
+- X-sec-SD-21 pushed at fa935f0a6db1a561b7ae7b7d5008ce72a2c17ae6 (no PR), in review by a fresh reviewer.
+- X-sec-SD-04: reviewed, one round; relanded as slice/X-sec-SD-04-r2 without a PR; reviewer ab3876acbfd4d5a0f reads the difference.
+- X-va-table-end ready locally (679 browser tests passed). Slot 7 starts X-va-insights-phone locally: step 0 to the runner first; it uses slice/X-va-results-list after X-va-table-end.
+- X-va-insights-phone: step 0 approved; its owns gain web/src/lib/charts/{LineChart.svelte,lineOptions.ts}. Below 1024 px a compact Pause stays sticky and intensity scrolls away (runner's refinement of §10.9; flag it to the owner). r66: new slice X-va-insights-phone-b (one status row, VO-09), waits for the owner.
+- Question for the owner (after the release): VO-09: Insights shows one row of five tiles in process order (Discover: hashes found; Fetch: metadata fetched; Understand: torrents stored; Index: searchable now; Serve: searches answered), each a link to its section, in place of today's two rows; health moves beside Pause; no number is lost. Recommended: yes.
+- X-sec-SD-26 pushed at 5b3d109ec8bd76cd2f1b693f7b44cbfb1d7df7a1 on top of X-sec-SD-14 (no PR), in review (reviewer ac768fdceef713adf).
+- r66: new slice X-claims-index (1.0, slot 4, deps X-sec-SD-04; store migration): the store finds claims by what they list without reading them all.
+- X-sec-SD-12-r2 at 0828fe4c: the round is done; one small addition, then its reviewer. Config dialog limit 6 -> 6.2 KB (name to the owner).
+- X-sec-SD-26: reviewed at 5b3d109e, one round (three points); reviewer ac768fdceef713adf reads the difference.
+- Merged 12-24: #1701 X-sec-SD-24. #1702 brings main in and pushes; the runner reads the merge.
+- X-sec-SD-21: reviewed at fa935f0a, one round; reviewer a764bea41a6c87480 reads the difference.
+- X-cmp-pins: built locally, /security-review done; goes up without a PR, then a fresh reviewer. Windows' guided steps need qBittorrent 5.3.1 or a later 5.3 (name to the owner with 1.0).
+- X-filter19-fix-c pushed at ea856aa8f7185f79d278ad3e1cf7e9bdc7dffd0e (no PR; base 8addcd89 = #1699 + #1700), in review by a fresh reviewer; then the count over data50m (its third part is this slice's own).
+- X-va-insights-phone built locally; sizes allowed (name to the owner): Insights overview 51,381 B, stage pages 32,508, stage charts on demand 25,655. Paired cards are equally high (reverses I26). Several series: dashed lines instead of bands.
+- 02:06Z: pushes open again one by one (packages built): #1697 first.
+- X-sec-SD-14 = #1703 at 5dfae72eee46881772e33732e79bb3cfa702e2e5, approved; merge when green; delete slice/X-sec-SD-14. X-sec-SD-26: connection screens 19,170 B (replaces 19,130; name to the owner).
+- #1697 at 1bcbb64fcab7136f2ec77c5ad5fcb8929fdba7fa (marker removed, read by the runner); merge when green; keep slice/X-va-results-list for X-va-table-end.
+- X-filter19-fix-c: reviewed at ea856aa8, one round; reviewer a99aa9b4fe9f8447d reads the difference.
+- X-sec-SD-04-r2: built, text approved; one push without a PR when its checks are clean, then reviewer ab3876acbfd4d5a0f.
+- #1703 X-sec-SD-14 now at 0a03583e9f0c81e1284a2748a1e3a0ad6518c227 (one import line for Windows, read by the runner); merge when green.
+- r66: clippy for a Windows target in the before-push list, if slot 6's commands work in a fresh session.
+- Windows check from Linux (r66, before-push list for Rust changes with Windows code): `rustup target add x86_64-pc-windows-gnu`; `apt-get install -y gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64`; `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc cargo clippy --target x86_64-pc-windows-gnu --workspace --all-targets -- -D warnings`. The runner tries the workspace form first. GNU flavour only; compiles tests, doesn't run them.
+- The Windows check catches the missing import at 5dfae72e, and the workspace form is clean at X-sec-SD-26's head (1 min 47 s warm, 0.8 GB); slot 6. The runner's own try is the fresh container.
+- X-sec-SD-12-r2 now at 8c6445e4052c5a781f30c7e85bb108a8e85aaa05, its reviewer reads the difference. Size limit: system event names 7,150 -> 7,300 B (name to the owner).
+- X-va-dialogs = #1704 at 3ea5ece3c4bc415a2f39d9876f5ca816d0ecae15, approved (difference read by the runner); merge when green after measuring sizes with #1697 and #1703.
+- Windows check tried by the runner in this container: fails at 5dfae72e with the missing type, workspace form clean at 0a03583e in 2 min 14 s after a warm start (3.5 GB build folder). Goes into the before-push list with r66.
+- #1704 brings #1697's and #1703's heads in (order: #1697, #1703, #1704); limits granted: Detail drawer 29,003 B, connection screens 18,672 B (then 19,170 with X-sec-SD-26). Measured by the runner. Now at ad6a341edee7cbbc2c96294d1eea4de80784149b, merges read by the runner.
+- X-sec-SD-12-r2 approved at 8c6445e4052c5a781f30c7e85bb108a8e85aaa05; its session opens the PR. Merges after #1697, #1703, #1704; measure sizes first.
+- X-sec-SD-12 = #1705 at 8c6445e4052c5a781f30c7e85bb108a8e85aaa05; delete slice/X-sec-SD-12-r2 after its merge.
+- r66 (CLAUDE.md, before-push list): one cargo target folder per worktree. Worktrees that share one can take another worktree's crates as fresh, so a test run may have tested other code (slot 5 found it).
+- X-worker-cutoff-pause = #1702 at 7b4ba0649dafe32635a285a72a72450835b46c95, approved (merge with #1701 read by the runner); merge when green, then slot 2 pushes #1633.
+- r66: new slice X-worker-large-result (1.0, slot 2, deps X-index-bytes): a torrent whose record is over 512 KiB, found by a worker, goes to the main node instead of being counted invalid. Step 0 first.
+- X-sec-SD-26 round at 90d358d758f592ae77609425a399aa99f1cce3f3 (on #1703's head), its reviewer reads it; new CI step in the root-tests job.
+- Flake seen once: `the_smoke_lands_everything_and_judges_no_time` (bench/tests/ingest_bench.rs) left its temporary folder behind; 8 of 8 repeats passed. Slice X-flake-ingest-bench-folder, slot 5.
+- X-sec-SD-04-r2: its own reviewer's findings fixed locally, full checks run again; the push is due about 04:00Z.
+- #1697 merged (X-va-results-list-b). Keep slice/X-va-results-list.
+- X-sec-SD-26 approved at 90d358d758f592ae77609425a399aa99f1cce3f3; one small commit, main after #1703 and #1704, then its PR; connection screens' limit up to 19,200 B (name to the owner); the runner reads the difference.
+- X-sec-SD-26: PR text approved; its small commit is local (74e05b40c).
+- X-va-table-end pushed at 1291acd04967ddc86314018fdc13fbc52595affe (slice/X-va-results-list, no PR), in review; main again before its PR.
