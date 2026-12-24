@@ -16,7 +16,7 @@ export async function confirmQueryLogging(retentionDays: number): Promise<boolea
 			],
 			actions: [
 				{ id: 'cancel', label: m.settings_form_cancel() },
-				{ id: 'on', label: m.settings_screen_privacy_confirm() }
+				{ id: 'on', label: m.settings_screen_privacy_confirm(), variant: 'primary' }
 			],
 			initial: 'cancel'
 		})) === 'on'
