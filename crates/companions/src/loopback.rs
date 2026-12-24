@@ -1124,7 +1124,7 @@ mod imp {
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
-    use super::{Account, Holder, Listening};
+    use super::{Account, Holder, Kin, Listening};
 
     /// `CREATE_NO_WINDOW`.
     const NO_WINDOW: u32 = 0x0800_0000;
