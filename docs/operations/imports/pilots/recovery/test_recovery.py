@@ -3,6 +3,7 @@ this folder (README "Files")."""
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -14,6 +15,14 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # -I leaves the script's own folder off the path
 import recovery as r  # noqa: E402
+
+
+def folder():
+    """A new folder, gone when the tests end."""
+    d = os.path.realpath(tempfile.mkdtemp())
+    unittest.addModuleCleanup(shutil.rmtree, d)
+    return d
+
 
 SCRAPE = """\
 # HELP lodestar_verify_feed_upgraded_total Queued imports upgraded.
@@ -129,7 +138,7 @@ class Clock:
 
 class Watch(unittest.TestCase):
     def run_watch(self, states, until, start=0, get=None, evs=None, netdev=None):
-        d = tempfile.mkdtemp()
+        d = folder()
         a = types.SimpleNamespace(until=until, start=start, out=d, stack=d)
         clock = Clock(0)
         rc = r.watch(a, clock=clock, sleep=clock.sleep, state=fake_state(states),
@@ -213,7 +222,7 @@ class Watch(unittest.TestCase):
         self.assertIsNone(r.wg_counters("  eth0: 1 2 3 4 5 6 7 8 9\n"))
 
     def test_a_late_tick_counts_the_scrapes_it_skips(self):
-        d = tempfile.mkdtemp()
+        d = folder()
         a = types.SimpleNamespace(until=3600, start=0, out=d, stack=d)
         clock = Clock(0)
 
@@ -273,7 +282,7 @@ class Versions(unittest.TestCase):
     SCHEMA = "const MIGRATIONS: &[(i64, &str)] = &[\n    (1, V1),\n    (24, V24),\n    (25, V25),\n];\n"
 
     def store(self, version):
-        d = tempfile.mkdtemp()
+        d = folder()
         db = os.path.join(d, "lodestar.db")
         c = sqlite3.connect(db)
         c.execute("CREATE TABLE schema_migrations (version INTEGER, applied_at INTEGER)")
@@ -309,7 +318,7 @@ class Versions(unittest.TestCase):
 
 class Counts(unittest.TestCase):
     def test_counts_read_the_flags_and_quality(self):
-        d = tempfile.mkdtemp()
+        d = folder()
         db = os.path.join(d, "lodestar.db")
         c = sqlite3.connect(db)
         c.executescript(
@@ -332,7 +341,7 @@ class Counts(unittest.TestCase):
 
     def test_no_store_is_a_stop(self):
         with self.assertRaises(r.Stop):
-            r.counts(os.path.join(tempfile.mkdtemp(), "none.db"))
+            r.counts(os.path.join(folder(), "none.db"))
 
 
 START = {"torrents": 46900000, "files_partial": 30000000, "imported_unverified": 31000000,
@@ -406,7 +415,7 @@ class Clean(unittest.TestCase):
                 self.assertNotEqual(r.clean(json.dumps({"x": bad})), [])
 
     def test_build_withholds_an_unclean_report(self):
-        d = tempfile.mkdtemp()
+        d = folder()
         with open(os.path.join(d, "watch.json"), "w") as f:
             json.dump({"stopped": "STOP: 203.0.113.7 replied"}, f)
         out, rc = r.build(d)
@@ -414,7 +423,7 @@ class Clean(unittest.TestCase):
         self.assertEqual(json.loads(out), {"withheld": 1})
 
     def test_build_skips_a_cut_last_line_only(self):
-        d = tempfile.mkdtemp()
+        d = folder()
         lines = [json.dumps(x) for x in day_samples()]
         with open(os.path.join(d, "samples.jsonl"), "w") as f:
             f.write("\n".join(lines) + "\n" + lines[0][:20])
@@ -426,7 +435,7 @@ class Clean(unittest.TestCase):
         self.assertEqual(json.loads(out)["stopped"], "STOP: samples.jsonl can't be read")
 
     def test_build_reads_the_folder(self):
-        d = tempfile.mkdtemp()
+        d = folder()
         with open(os.path.join(d, "samples.jsonl"), "w") as f:
             for s in day_samples():
                 f.write(json.dumps(s) + "\n")
@@ -445,7 +454,7 @@ class Signals(unittest.TestCase):
 
         def state():
             r.on_signal(signal.SIGTERM, None)
-        d = tempfile.mkdtemp()
+        d = folder()
         a = types.SimpleNamespace(until=3600, start=0, out=d, stack=d)
         clock = Clock(0)
         rc = r.watch(a, clock=clock, sleep=clock.sleep, state=state, get=lambda: "", free=lambda: 1.0,
@@ -569,13 +578,16 @@ def docker():
             box["gluetun"]["id"] = "other"
         done()
     if args[0] in ("stop", "kill"):
-        if args[-1] in box and not (args[-1] == "lodestar" and knobs["never_stops"]):
+        if args[-1] in box and not (args[-1] == "lodestar" and (knobs["never_stops"] or knobs["only_kill"] and args[0] == "stop")):
             box[args[-1]].update(running=False, exit=knobs["exit"])
         done(0 if args[-1] in box else 1)
     if args[0] == "rm":
         done(0 if box.pop(args[-1], None) else 1)
     if args[0] == "logs":
-        done(0, "" if knobs["no_token"] else "enter setup token AAAA-BBBB-CCCC-DDDD")
+        said = [] if knobs["no_token"] else ["enter setup token AAAA-BBBB-CCCC-DDDD"]
+        if knobs["clean"] and not box[args[-1]]["running"]:
+            said.append("INFO app.stopped_cleanly: stopped cleanly")
+        done(0, "\n".join(said))
     if args[0] == "inspect":
         if knobs["docker_gone"]:
             print("cannot connect: no such file or directory", file=sys.stderr)
@@ -638,7 +650,7 @@ def python3():
 
 
 {"docker": docker, "curl": curl, "iptables": iptables, "python3": python3,
- "systemctl": lambda: done(0, knobs["units"].get(args[-1], "inactive")),
+ "systemctl": lambda: done(0, knobs["units"].get(args[-1], "active" if args[-1].startswith("recovery-") else "inactive")),
  "git": lambda: done(0, knobs["source"]), "sleep": done}[me]()
 """
 IMAGE, COMMIT = "sha256:" + "a" * 64, "b" * 40
@@ -648,8 +660,7 @@ class Bench:
     """One folder with the stack, the report folder and the stand-ins."""
 
     def __init__(self, **knobs):
-        import shutil
-        self.d = tempfile.mkdtemp()
+        self.d = folder()
         self.bin, self.stack, self.report = (os.path.join(self.d, x) for x in ("bin", "stack", "report"))
         source = os.path.join(self.d, "source")
         for x in (self.bin, os.path.join(self.stack, "prepared"), os.path.join(self.stack, "secrets"), self.report,
@@ -660,7 +671,7 @@ class Bench:
         shutil.copy(os.path.join(HERE, *[".."] * 5, "infra", "fleet", "steps", "vm", "block-lib.sh"), self.stack)
         self.knobs = dict(label=COMMIT, source=COMMIT, internal="true", stays_up=True, judged=12, feeder_moves=False, exit=0, log_left=False,
                           no_token=False, healthy=True, notice=6, setup="200", units={}, compose_fails=False, gluetun_replaced=False,
-                          never_stops=False, docker_gone=False, network_mode="container:gluetun", lodestar_pid=11, guard_fails=False,
+                          never_stops=False, only_kill=False, clean=True, docker_gone=False, network_mode="container:gluetun", lodestar_pid=11, guard_fails=False,
                           settle=[0, {"settled_s": 5, "rejudge_failed": 1, "rejudge_stalled": 0}], crawling=[0, {"crawling": True}],
                           watch=[0, {}])
         self.set(**knobs)
@@ -805,6 +816,79 @@ class PauseCommands(unittest.TestCase):
         self.assertGreater(os.path.getsize(log), 0)
 
 
+class OneMoreStart(unittest.TestCase):
+    """The README's block for the one new start, run as written."""
+    FAILED = "ok copy_sealed\nok guard_held\nok lodestar_started\nfail lodestar_healthy\nok lodestar_stopped\nok guard_released\n"
+
+    def bench(self, log=FAILED, age=60, **units):
+        d = folder()
+        for x in ("bin", "S/secrets", "S/src/P", "RR"):
+            os.makedirs(os.path.join(d, x))
+
+        def put(name, text, mode=0o644):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(d, name), mode)
+        put("bin/systemctl", '#!/bin/sh\n[ "$1" = is-active ] || exit 0\nshift\nfor u; do case $u in %s) echo activating ;; *) echo inactive ;; esac; done\nexit 3\n'
+            % (units.get("busy") or "none"), 0o755)
+        put("bin/docker", '#!/bin/sh\necho "docker $*" >> "%s/calls"\n' % d, 0o755)
+        for name in ("hold", "back"):
+            put("RR/%s.sh" % name, 'echo "%s $*" >> "%s/calls"\n' % (name, d))
+        put("S/src/P/crawl-copy.sh", 'echo "copy" >> "%s/calls"; echo "ok crawl_copy"\n' % d)
+        put("S/secrets/wg0.conf", "x")
+        os.utime(os.path.join(d, "S/secrets/wg0.conf"), (time.time() - age,) * 2)
+        for name, text in (("run.log", log), ("leak1.log", "x"), ("image-id", IMAGE)):
+            put("RR/" + name, text)
+        return d
+
+    def block(self, d):
+        with open(os.path.join(HERE, "README.md")) as f:
+            part = f.read().split("### One more start")[1].split("\n### ")[0]
+        block = re.findall(r"```sh\n(.*?)```", part, re.S)[0]
+        open(os.path.join(d, "calls"), "w").close()
+        x = subprocess.run(["bash", "-c", block], capture_output=True, text=True, timeout=30, env={
+            "PATH": os.path.join(d, "bin") + ":/usr/bin:/bin", "S": os.path.join(d, "S"), "RR": os.path.join(d, "RR"), "P": "P"})
+        return x.stdout, r.read(os.path.join(d, "calls")).splitlines()
+
+    def test_it_pauses_testerbox_then_makes_a_new_copy(self):
+        d = self.bench()
+        out, calls = self.block(d)
+        self.assertEqual(calls, ["hold 29", "docker rm lodestar", "copy"], out)
+        self.assertIn("the one new start", out)
+        self.assertEqual(sorted(os.listdir(os.path.join(d, "RR", "first-start"))), ["leak1.log", "run.log"])
+
+    def test_it_works_once(self):
+        d = self.bench()
+        self.block(d)
+        shutil.copy(os.path.join(d, "RR", "first-start", "run.log"), os.path.join(d, "RR"))
+        out, calls = self.block(d)
+        self.assertIn("used already: stop", out)
+        self.assertEqual(calls, ["hold 29", "back "])
+
+    def test_a_failure_ahead_of_lodestar_may_start_again(self):
+        for log in ("ok copy_sealed\nfail endpoint_valid\n", "ok copy_sealed\nok guard_held\nfail gluetun_healthy\nok guard_released\n"):
+            self.assertIn("copy", self.block(self.bench(log))[1], log)
+
+    def test_what_may_not_start_again(self):
+        for log in ("fail backstop_set\n", "", "ok copy_sealed\nok guard_held\nfail gluetun_healthy\n",
+                    "ok copy_sealed\nok guard_held\nfail guard_held\nok guard_released\n",
+                    self.FAILED.replace("ok lodestar_stopped", "fail lodestar_stopped"), self.FAILED.replace("ok guard_released", "fail guard_released"),
+                    self.FAILED.replace("ok lodestar_stopped\n", ""), self.FAILED.replace("fail lodestar_healthy", "ok lodestar_crawling\nfail watch")):
+            d = self.bench(log)
+            out, calls = self.block(d)
+            self.assertIn("no new start: stop", out, log)
+            self.assertEqual(calls, ["hold 29", "back "], log)
+            self.assertFalse(os.path.exists(os.path.join(d, "RR", "first-start")))
+        self.assertIn("no new start: stop", self.block(self.bench(age=9001))[0])
+
+    def test_it_waits_for_the_updates_and_is_not_spent(self):
+        d = self.bench(busy="apt-daily.service")
+        out, calls = self.block(d)
+        self.assertIn("wait", out)
+        self.assertEqual(calls, ["hold 29"])
+        self.assertFalse(os.path.exists(os.path.join(d, "RR", "first-start")))
+
+
 class Limits(unittest.TestCase):
     def test_the_scripts_hold_the_sheet_s_time_limits(self):
         for name, limits in (("prepare.sh", ["HEALTHY_WITHIN=$((6 * 3600))", "SETTLED_WITHIN=$((24 * 3600))"]),
@@ -878,7 +962,9 @@ class PrepareRuns(unittest.TestCase):
             "settled": dict(settle=[1, {"stopped": "STOP: x"}]), "prepare_stopped": dict(exit=137), "prepared": dict(judged=9),
         }
         for name, knobs in list(cases.items()) + [("updates_paused", dict(units={"apt-daily.service": "activating"})),
-                                                  ("prepared", dict(feeder_moves=True))]:
+                                                  ("backstop_set", dict(units={"recovery-stop.timer": "inactive"})),
+                                                  ("backstop_set", dict(units={"recovery-disk.timer": "inactive"})),
+                                                  ("prepare_stopped", dict(clean=False)), ("prepared", dict(feeder_moves=True))]:
             with self.subTest(name, **knobs):
                 b = Bench(**knobs)
                 out = b.prepare()
@@ -1014,6 +1100,8 @@ class RunRuns(unittest.TestCase):
         for said, change in (("not_fired", lambda b: b.touch("report", "backstop-fired")), ("not_fired", lambda b: b.touch("report", "disk.log")),
                              ("not_fired", lambda b: os.remove(os.path.join(b.d, "paused"))),
                              ("updates_paused", lambda b: b.set(units={"apt-daily.timer": "active"})),
+                             ("backstop_set", lambda b: b.set(units={"recovery-stop.timer": "inactive"})),
+                             ("backstop_set", lambda b: b.set(units={"recovery-disk.timer": "inactive"})),
                              ("copy_sealed", used), ("copy_sealed", lambda b: b.touch("report", "healthy")),
                              ("copy_sealed", lambda b: os.remove(os.path.join(b.report, "seal.json")))):
             b = Bench().ready()
@@ -1023,14 +1111,30 @@ class RunRuns(unittest.TestCase):
         b = Bench().ready()
         self.assertEqual(b.run("run.sh", "sha256:" + "c" * 64), ["fail copy_sealed"])
 
-    def test_the_guard_stays_while_lodestar_may_run(self):
-        for knobs in (dict(never_stops=True), ):
+    def test_a_gluetun_that_is_not_healthy_or_not_there_gets_no_lodestar(self):
+        for said, change in (("gluetun_healthy", lambda boxes: boxes["gluetun"].update(health="unhealthy")),
+                             ("gluetun_present", lambda boxes: boxes.pop("gluetun"))):
             b = Bench().ready()
-            b.set(**knobs)
-            out = b.run("run.sh")
-            self.assertEqual(out[-2:], ["fail lodestar_stopped", "fail guard_kept"], b.err)
-            self.assertEqual(len(self.guard(b)), 2)
-            self.assertFalse(b.state()["boxes"]["gluetun"]["running"])
+            state = b.state()
+            change(state["boxes"])
+            b.write("state.json", state)
+            self.assertEqual(b.run("run.sh"), ["ok copy_sealed", "ok guard_held", "fail " + said, "ok guard_released"], b.err)
+            self.assertNotIn("lodestar", b.state()["boxes"])
+            self.assertEqual(self.guard(b), [])
+
+    def test_a_lodestar_that_only_a_kill_ends_is_down(self):
+        b = Bench().ready()
+        b.set(only_kill=True)
+        self.assertEqual(b.run("run.sh")[-2:], ["ok lodestar_stopped", "ok guard_released"], b.err)
+        self.assertFalse(b.state()["boxes"]["lodestar"]["running"])
+
+    def test_the_guard_stays_while_lodestar_may_run(self):
+        b = Bench().ready()
+        b.set(never_stops=True)
+        out = b.run("run.sh")
+        self.assertEqual(out[-2:], ["fail lodestar_stopped", "fail guard_kept"], b.err)
+        self.assertEqual(len(self.guard(b)), 2)
+        self.assertFalse(b.state()["boxes"]["gluetun"]["running"])
 
     def test_a_signal_stops_lodestar_and_releases_the_guard(self):
         import signal
@@ -1050,7 +1154,7 @@ class RunRuns(unittest.TestCase):
 
 class Prepared(unittest.TestCase):
     def store(self, schema=27, **settings):
-        db = os.path.join(tempfile.mkdtemp(), "lodestar.db")
+        db = os.path.join(folder(), "lodestar.db")
         c = sqlite3.connect(db)
         c.execute("CREATE TABLE schema_migrations (version INTEGER)")
         c.execute("INSERT INTO schema_migrations VALUES (?)", (schema,))
@@ -1097,6 +1201,10 @@ class Prepared(unittest.TestCase):
         self.assertEqual(r.fold(db), {"folded": True})
         self.assertEqual((r.counts(db)["torrents"], r.fold(db)), (2, {"folded": False}))
         c.close()
+        link = os.path.join(folder(), "linked")
+        os.symlink(os.path.dirname(db), link)
+        with self.assertRaises(r.Stop):  # it could lead to data50m
+            r.fold(os.path.join(link, "lodestar.db"))
 
     def test_a_copy_that_is_not_ready_is_a_stop(self):
         r.check_prepared(self.BEFORE, self.AFTER, 27, 12)
@@ -1213,7 +1321,7 @@ class Prepared(unittest.TestCase):
 
     def test_the_seal_sees_every_change(self):
         image = "sha256:" + "a" * 64
-        d = tempfile.mkdtemp()
+        d = folder()
         os.makedirs(os.path.join(d, "index", "sub"))
         a, b = os.path.join(d, "lodestar.db"), os.path.join(d, "index", "sub", "x")
         for path in (a, b):
@@ -1314,7 +1422,7 @@ class Args(unittest.TestCase):
         import io
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = r.main(["count", os.path.join(tempfile.mkdtemp(), "none.db")])
+            rc = r.main(["count", os.path.join(folder(), "none.db")])
         self.assertEqual(rc, 1)
         self.assertEqual(json.loads(buf.getvalue()), {"stopped": "STOP: no store file"})
 

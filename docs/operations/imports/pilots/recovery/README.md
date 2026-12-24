@@ -69,7 +69,7 @@ testerbox's standing limits, as at 50M (`../50m/README.md`, "Rules for this run"
 
 - **Two backstops stop what hangs.** They never resume the bench loop:
   - **step 1's, at 30 h:** the build, the copies and the preparation at their limits take 29 h;
-  - **step 4's, at 29 h from the login:** the first leak test within 30 min (its own limit is 30 more), 30 min to healthy, 30 min of warm-up, the 24 h, and the second leak test. At every limit that's 26.5 h. The other 2.5 h are for one new start ("One more start").
+  - **step 4's, at 29 h from the login:** the first leak test within 30 min (its own limit is 30 more), 30 min to healthy, 30 min of warm-up, the 24 h, and the second leak test. At every limit that's 26.5 h. A new start sets it again ("One more start").
 - **The warm-up and the measured 24 h count from Lodestar's first healthy `/healthz`** (runner), and the watch's `--until` enforces the 24 h.
 
 ## Disk
@@ -85,8 +85,9 @@ testerbox's standing limits, as at 50M (`../50m/README.md`, "Rules for this run"
 | **Floor at step 2** | **about 311 GiB** |
 
 - **The migration's snapshot fits in the same floor.** A store older than the build takes a full snapshot of `lodestar.db` (`VACUUM INTO lodestar.pre-v<N>.db`, 31 GiB) in its data folder on the first start, then migrates. `prepare.sh` deletes it once its checks have passed, ahead of the crawl's copy.
-- **The clones, the image and its build cache come out of the same disk.** Step 2 measures after they're there.
-- **testerbox had 344 GiB free on 2026-12-24.** Under the floor, report it. Nothing is deleted to make room.
+- **Step 0 asks for 25 GiB more,** about 336 GiB: the clones, the image and its build cache come out of the same disk. Step 2 measures after they're there, and prints what Docker holds.
+- **What the preparation adds to its copy comes out of the 50 GiB of growth.** So the check ahead of the crawl's copy is step 2's floor again, less the copy that's there by then.
+- **testerbox had 344 GiB free on 2026-12-24.** Under a floor, report it: the runner decides. Nothing is deleted or pruned to make room.
 
 ## Stop rules
 
@@ -98,7 +99,7 @@ Any of these is a stop. Do what "After a stop" says, report it and wait for the 
 - `data50m`'s size, file count, owner or mode differing between the start and the end;
 - `wg0.conf` not root's, not mode 600, or empty (step 4);
 - a leak test that doesn't exit 0 with `ok leak_test` as its last line;
-- any `fail` line from `prepare.sh`, `crawl-copy.sh` or `run.sh`. Among them: a Legal Notice of another version than the entry's, a re-judge that isn't done in 24 h, automatic updates that aren't paused, a verify feeder that moved during the preparation, a copy that isn't the prepared one, and a crawler that fetches nothing;
+- any `fail` line from `prepare.sh`, `crawl-copy.sh` or `run.sh`. Among them: a Legal Notice of another version than the entry's, a re-judge that isn't done in 24 h, a backstop or a disk watch that isn't set, automatic updates that aren't paused, a verify feeder that moved during the preparation, a copy that isn't the prepared one, and a crawler that fetches nothing;
 - the watch ending with a `stopped` reason, or the backstop or disk watch firing (checked ahead of steps 3 to 6, and by both scripts);
 - a store schema newer than the build.
 
@@ -131,17 +132,32 @@ Any of these is a stop. Do what "After a stop" says, report it and wait for the 
 
 ### One more start
 
-**The prepared copy is never started,** so a run that ends before it crawls costs minutes, not a day, and no second login. testerbox's session may do this **once, without asking,** when all of these hold:
-- `run.log` has no `ok lodestar_crawling`, and it does have `ok lodestar_stopped` and `ok guard_released`;
-- what stopped it isn't `fail not_fired`, `fail updates_paused`, or a `wg0` or guard finding;
-- it's less than 2 h 30 since the login.
+**The prepared copy is never started,** so a run that ends before it crawls costs minutes, not a day, and no second login. testerbox's session may do this **once, without asking.** The block pauses testerbox again, because "After a stop" ended the pause, and then checks all of this itself:
+- the new start isn't used yet;
+- it's less than 2 h 30 since the login, by the age of `wg0.conf`. Its content isn't read;
+- `run.log` shows that the run started from the sealed copy, never crawled, and left nothing behind: Lodestar was never started, or it stopped, and a guard that was held is released.
 
 ```sh
-n="$RR/first-start"; test ! -e "$n" && install -d -m 0700 "$n" && echo "the one new start"     # the one new start
-for f in run.log leak1.log crawling.json; do test ! -e "$RR/$f" || mv -- "$RR/$f" "$n/"; done
-docker rm lodestar                                           # lodestar
-bash "$S/src/$P/crawl-copy.sh" "$S" "$RR" "$(cat "$RR/image-id")"    # ok crawl_copy
+sh "$RR/hold.sh" 29
+systemctl list-timers 'recovery-*' --no-pager                # two timers; recovery-stop left ≈ 29h
+n="$RR/first-start"; log="$RR/run.log"; said() { grep -q "$1" "$log"; }
+may_start() {
+  [ $(($(date +%s) - $(stat -c %Y "$S/secrets/wg0.conf"))) -lt 9000 ] && said '^ok copy_sealed$' && ! said '^ok lodestar_crawling$' &&
+    ! said '^fail guard_' && { said '^ok lodestar_stopped$' || ! said 'lodestar_'; } && { ! said '^ok guard_held$' || said '^ok guard_released$'; }
+}
+if [ -e "$n" ]; then echo "used already: stop"; sh "$RR/back.sh"
+elif ! may_start; then echo "no new start: stop"; sh "$RR/back.sh"
+elif systemctl is-active apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service | grep -Evqx 'inactive|failed|unknown'; then
+  echo "wait for the updates to end, then run this block again"
+else
+  install -d -m 0700 "$n" && echo "the one new start" &&     # the one new start
+    for f in run.log leak1.log crawling.json; do [ ! -e "$RR/$f" ] || mv -- "$RR/$f" "$n/"; done
+  docker rm lodestar 2>/dev/null                             # lodestar, or nothing if it was never made
+  bash "$S/src/$P/crawl-copy.sh" "$S" "$RR" "$(cat "$RR/image-id")"    # ok crawl_copy
+fi
 ```
+
+- **`used already: stop`, `no new start: stop` or a `fail` line** is a stop. The first two have ended the pause already.
 
 Then step 5 from its start, whose 30 minutes don't count here, and step 6. **The leak test has to pass again.** If it doesn't, or the new start ends too, it's a stop: another one takes a new login and the runner's word. The report names both starts.
 
@@ -187,6 +203,8 @@ Everything below runs in a root shell (`sudo -i`) at testerbox's console.
    test -e /etc/lodestar-bench/paused && test -z "$(docker ps -q --filter ancestor=lodestar-bench-runner)" && echo "loop paused"   # loop paused
    docker ps -a --format '{{.Names}}' | grep -Ex 'gluetun|lodestar|lodestar-docker-proxy|recovery-prepare' || echo "no stack containers"
    pgrep -x lodestar || echo none                                 # none
+   K=$(du -s --block-size=1G "$BASE/data50m" | cut -f1); F=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9)
+   echo "free ${F} GiB, needed $((2 * K + 150)) GiB"; test "$F" -ge $((2 * K + 150)) && echo "room to build"   # room to build
    command -v curl iptables python3 jq tcpdump git awk            # seven paths
    v=$(docker compose version --short); printf '%s\n' 2.23.1 "$v" | sort -V -C && echo "compose $v"   # compose 2.23.1 or later
    install -d -m 0700 -o root -g root "$RR"
@@ -297,7 +315,8 @@ grep -hE 'pub const (SCHEMA|TOKENIZER)_VERSION' "$S/image-src/crates/search/src/
 K=$(du -s --block-size=1G "$BASE/data50m" | cut -f1); D=$(du -s --block-size=1G "$BASE/data50m/lodestar.db" | cut -f1)
 F=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9)
 echo "data50m ${K} GiB, snapshot ${D} GiB, free ${F} GiB, floor $((2 * K + 125)) GiB"
-test "$F" -ge $((2 * K + 125)) && echo "over the floor"       # over the floor
+docker system df                                              # sizes only: report them
+echo $((2 * K + 125)) > "$RR/floor-gib"; test "$F" -ge "$(cat "$RR/floor-gib")" && echo "over the floor"       # over the floor
 size() { find "$1" -type f -printf '%s\n' | awk '{ n++; b += $1 } END { printf "%d files, %.0f bytes\n", n, b }'; }
 size "$BASE/data50m" > "$RR/d50-start"
 cp -a "$BASE/data50m" "$S/prepared"; echo "copy $?"           # copy 0
@@ -346,7 +365,7 @@ cat "$RR/disk.log" 2>/dev/null; df -h /opt | tail -1         # no line from disk
 3. starts the image on the copy, on a Docker network with no way out, **with the DHT and the scrape off**. With the DHT on and nobody to reach, the verify feeder would try the first imports in vain and save its place behind them, and the crawl would start there;
 4. waits for healthy, then does the first-run setup: the Legal Notice version the entry names and no other, and a random password in a root-only file that's deleted at the end;
 5. waits until the re-judge has judged every torrent and the index holds them all, for 24 h at most. It counts the batches that failed or were skipped, and rides out an answer that doesn't come;
-6. stops Lodestar cleanly, writes any write-ahead log it left into the store, and checks that the store is at the image's schema and core version, that no re-judge is left, and that the verify feeder hasn't moved;
+6. stops Lodestar cleanly, checks its log says that every save worked, writes any write-ahead log it left into the store, and checks that the store is at the image's schema and core version, that no re-judge is left, and that the verify feeder hasn't moved;
 7. deletes the migration's snapshot, reads the start counts, and seals the copy: one digest over every file's path, kind and mode, size, time and owner, and the image.
 
 **When it has ended** (`systemctl is-active recovery-prepare` reads `inactive`):
@@ -367,7 +386,7 @@ ls "$S/prepared" | grep -c 'pre-v'                           # 0
 
 ```sh
 F=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9); K=$(du -s --block-size=1G "$S/prepared" | cut -f1)
-test "$F" -ge $((K + 125)) && echo "over the floor"          # over the floor
+test $((F + K + 2)) -ge "$(cat "$RR/floor-gib")" && echo "over the floor"   # over the floor (2 GiB for rounding)
 bash "$S/src/$P/crawl-copy.sh" "$S" "$RR" "$(cat "$RR/image-id")"    # ok crawl_copy
 du -s --block-size=1G "$S/data" | cut -f1 | tee "$RR/copy-gib-start"
 sh "$RR/back.sh"
@@ -380,7 +399,17 @@ sh "$RR/back.sh"
 
 ## Step 4: the owner's VPN login (once, the owner)
 
-**Wait for the runner's word that the owner is ready.** Set the names of step 0 again if the shell is new. Then the owner runs one command at testerbox, as soon as they can. The login has to come shortly ahead of the leak test: a key registered 17 min ahead of gluetun's first use got no handshake reply (`infra/dev-vm/linux-aws.md`).
+**Wait for the runner's word that the owner is ready.** Set the names of step 0 again if the shell is new. **Then pause testerbox, ahead of the login:** an update that's running can take longer than the 30 minutes the login leaves.
+
+```sh
+sh "$RR/hold.sh" 30
+systemctl list-timers 'recovery-*' --no-pager             # two timers; recovery-stop left ≈ 30h
+systemctl is-active apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service   # inactive, four times; or wait for a service to end
+```
+
+**Once all four are `inactive`, report "ready for the login".** If no login comes within 2 hours, run `sh "$RR/back.sh"` and report that.
+
+Then the owner runs one command at testerbox, as soon as they can. The login has to come shortly ahead of the leak test: a key registered 17 min ahead of gluetun's first use got no handshake reply (`infra/dev-vm/linux-aws.md`).
 
 **At testerbox's console:**
 
@@ -405,12 +434,11 @@ ssh -t <you>@<testerbox> "sudo /opt/lodestar-recovery/src/infra/dev-vm/pia-login
 stat -c '%U %a %s' "$S/secrets/wg0.conf"                     # root 600 <a size over 0>
 ```
 
-**And pauses testerbox again, straight away,** with the backstop at 29 h from the login:
+**And sets the backstop again, straight away,** so that it counts from the login:
 
 ```sh
 sh "$RR/hold.sh" 29
 systemctl list-timers 'recovery-*' --no-pager             # two timers; recovery-stop left ≈ 29h
-systemctl is-active apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service   # inactive, four times; or wait for a service to end
 ```
 
 ## Step 5: the first leak test
@@ -440,7 +468,7 @@ docker inspect -f '{{.State.Health.Status}}' gluetun         # healthy
 ## Step 6: the run
 
 `run.sh` (in this folder) runs as root under its own unit. It:
-1. refuses if the backstop or the disk watch has fired, the bench loop or the automatic updates aren't paused, or the copy isn't the sealed one with its image;
+1. refuses if the backstop or the disk watch has fired or isn't set, the bench loop or the automatic updates aren't paused, or the copy isn't the sealed one with its image;
 2. holds the host guard and checks both its rules are there;
 3. starts Lodestar in gluetun's network namespace from the local image (`--pull never --no-deps`), and checks gluetun's container is the one the leak test left;
 4. waits up to 30 min for `/healthz`, checking Lodestar runs and gluetun is the same all the while, and prints the start-up time (`count startup_s`);
@@ -623,7 +651,8 @@ Leak test, second:                     <exit>, <n> ok, fail lines: <names or non
   - the derived numbers over 24 h of fixture scrapes, the walk across a new pass with the old pass's tail, a counter that goes down, too few scrapes, and no rate;
   - a cut last line of `samples.jsonl` skipped, and any other unreadable line a stop;
   - that a full report is clean, that each banned kind is found, and that an unclean report is withheld;
-  - **the three scripts as they run,** with stand-ins for Docker, `curl`, `iptables` and `systemctl`: a whole run of each, every check failing in turn, a signal halfway, the clean-up, and the guard kept while Lodestar may still run;
+  - **the three scripts as they run,** with stand-ins for Docker, `curl`, `iptables` and `systemctl`: a whole run of each, every check failing in turn, a signal halfway, the clean-up, the guard kept while Lodestar may still run, and a Lodestar that only a kill ends;
+  - **the README's own commands, as written:** the pause, the way back, the backstop, the disk watch and the one new start;
   - `prepare.sh`'s syntax and order: the state read ahead of the start, no network but the internal one, the DHT and the scrape off, the checks ahead of the snapshot's removal, and the seal last;
   - `run.sh`'s syntax, and its order: the fired check and the seal ahead of the guard, the crawl's check ahead of the clock, the trap ahead of the guard, the guard ahead of Lodestar, the clock from healthy, Lodestar stopped ahead of the guard's release, and an iptables error never read as released.
 

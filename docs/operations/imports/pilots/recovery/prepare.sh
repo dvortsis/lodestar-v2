@@ -57,6 +57,9 @@ updates_paused() {
 
 [[ ! -e $REPORT/backstop-fired && -e $PAUSED && ! -s $REPORT/disk.log ]] || die not_fired
 updates_paused || die updates_paused
+for unit in recovery-stop.timer recovery-disk.timer; do  # the backstop and the disk watch
+  [[ $(systemctl is-active "$unit") == active ]] || die backstop_set
+done
 [[ ! -e $REPORT/seal.json && ! -e $REPORT/state-before.json && ! -e $WORK ]] || die prepare_fresh
 label=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE_ID")
 [[ $label == "$IMAGE_COMMIT" ]] || die image_commit
@@ -142,6 +145,8 @@ echo "count prepare_s $(($(date +%s) - began))"
 
 # 5. A clean stop, and the checks.
 timeout 700 docker stop -t 600 "$NAME" >/dev/null && [[ $(docker inspect -f '{{.State.ExitCode}}' "$NAME") == 0 ]] || die prepare_stopped
+# Lodestar also exits 0 when a save failed on the way down. This line says none did.
+timeout 60 docker logs --since "$began" "$NAME" 2>&1 | grep -F 'app.stopped_cleanly:' >/dev/null || die prepare_stopped
 "${PY[@]}" fold "$DB" >"$REPORT/fold.json" || die log_folded
 "${PY[@]}" state "$DB" >"$REPORT/state-after.json" || die state_after
 "${PY[@]}" prepared "$REPORT/state-before.json" "$REPORT/state-after.json" --schema "$SCHEMA_RS" --core "$CORE_RS" >"$REPORT/prepared.json" ||

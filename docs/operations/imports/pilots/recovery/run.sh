@@ -4,9 +4,9 @@
 #
 #   run.sh STACK REPORT IMAGE_ID
 #
-# 0. Refuses if a backstop or the disk watch has fired, the bench loop
-#    isn't paused, automatic updates could restart Docker, or the crawl's
-#    copy isn't the same as the one prepare.sh sealed, with its image.
+# 0. Refuses if a backstop or the disk watch has fired or isn't set, the
+#    bench loop isn't paused, automatic updates could restart Docker, or the
+#    crawl's copy isn't the same as the one prepare.sh sealed, with its image.
 # 1. The host guard (block-lib.sh, the fleet's reviewed functions), held
 #    and checked. Whatever ends this script (the watch's end, a stop, a
 #    signal from the backstop or the disk watch), the EXIT trap stops
@@ -40,6 +40,9 @@ MEASURED=86400
   || { echo "fail not_fired"; exit 2; }
 for unit in apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service; do
   case $(systemctl is-active "$unit" 2>/dev/null) in inactive|failed|unknown) ;; *) echo "fail updates_paused"; exit 2 ;; esac
+done
+for unit in recovery-stop.timer recovery-disk.timer; do  # the backstop and the disk watch
+  [[ $(systemctl is-active "$unit" 2>/dev/null) == active ]] || { echo "fail backstop_set"; exit 2; }
 done
 # The crawl's copy is the prepared one, whole and unused, with its image.
 [[ -s $REPORT/seal.json && ! -e $REPORT/healthy ]] \

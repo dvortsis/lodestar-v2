@@ -371,8 +371,8 @@ def fold(db, connect=sqlite3.connect):
     """The write-ahead log of a stopped copy written into its store, by SQLite
     itself, and gone. Never for `data50m`, which is only read."""
     wal = db + "-wal"
-    if not os.path.isfile(db) or os.path.islink(db):
-        raise Stop("STOP: no store file")
+    if not os.path.isfile(db) or os.path.realpath(db) != os.path.abspath(db):
+        raise Stop("STOP: no store file, or its path goes through a link")
     had = os.path.lexists(wal) and os.lstat(wal).st_size > 0
     conn = connect("file:%s?mode=rw" % db, uri=True)
     try:
