@@ -13,7 +13,7 @@ Visual audit VA-025, VA-030, VA-079 and VA-091. The runner approved the plan on 
 - **One rule for footers** (VA-079): Cancel first and outlined, other choices next, one filled main action last. Red is for what deletes, revokes, can't be undone, or lets held torrents through (runner, for Workers' release). The two 18+ dialogs, Filters' change dialog and the question about logging searches now follow it.
   - Leaving a screen with unsaved changes keeps "Discard" outlined, because Save is its filled action (runner).
 - **The command palette keeps its top edge** at 15% of the window while its list changes (VA-091): `placement="top"` on `Dialog`.
-- **Six size limits go up to their measured size** (runner). Each is a part loaded on demand that carries a dialog; no first view's limit changes:
+- **Seven size limits go up to their measured size** (runner). Each is a part loaded on demand that carries a dialog; no first view's limit changes:
 
   | Limit | Was | Now | This change adds |
   |---|---|---|---|
@@ -21,5 +21,6 @@ Visual audit VA-025, VA-030, VA-079 and VA-091. The runner approved the plan on 
   | Filters dialogs | 36,040 B | 36,272 B | 262 B |
   | Workers drawer and dialogs | 45,460 B | 45,712 B | 266 B |
   | Sources companion chip and setup | 31,480 B | 31,543 B | 266 B |
-  | Detail drawer | 28,879 B | 29,002 B | 123 B |
+  | Detail drawer | 28,880 B | 29,003 B | 123 B |
+  | Settings connection screens | 18,670 B | 18,672 B | 11 B |
   | Detail sections | 51,370 B | 51,493 B | 123 B |
