@@ -7,18 +7,18 @@
 mod room;
 
 use lodestar_pipeline::parse::WORKER_ROOM;
-use room::{MIB, Shape};
+use room::{Case, MIB};
 
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
 #[test]
-fn measure_one_shape() {
-    let Some(shape) = Shape::asked() else {
+fn measure_one_case() {
+    let Some(case) = Case::asked() else {
         return;
     };
     room::measure(
-        shape,
+        case,
         // Counts only what's allocated from here on.
         || {
             dhat::Profiler::builder()
@@ -32,17 +32,19 @@ fn measure_one_shape() {
 
 #[test]
 fn a_worker_keeps_to_its_room() {
-    if Shape::asked().is_some() {
+    if Case::asked().is_some() {
         return;
     }
     let (mut most, mut sent, mut left) = (0, 0, 0);
-    for shape in Shape::all() {
-        let [live, s, l] = shape.measured("measure_one_shape")[..] else {
+    for case in Case::all() {
+        let [live, s, l] = case.measured("measure_one_case")[..] else {
             panic!("three numbers");
         };
+        // Nothing was left: the folders' list was made whole.
+        let live = if l == 0 { live + case.hidden() } else { live };
         assert!(
             live <= WORKER_ROOM,
-            "{shape}: {live} bytes, of {}",
+            "{case}: {live} bytes, of {}",
             WORKER_ROOM
         );
         most = most.max(live);

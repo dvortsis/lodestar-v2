@@ -35,6 +35,11 @@ pub struct Limits {
     /// own, for a caller with less room; `usize::MAX` sets none. A torrent
     /// that needs more is refused as too large to read.
     pub max_decoded_bytes: usize,
+    /// A cap on what one parse holds at once: the decoded tree beside what's
+    /// read out of it, then that beside the file list built from it. For a
+    /// caller with less room; `usize::MAX` sets none. A torrent that needs
+    /// more is refused as too large to read.
+    pub max_parse_bytes: usize,
 }
 
 /// Slot memory a decode may take per byte of input: enough for every info
@@ -68,6 +73,7 @@ impl Limits {
         max_total_path_bytes: 32 << 20,
         max_extra_bytes: 64 << 10,
         max_decoded_bytes: usize::MAX,
+        max_parse_bytes: usize::MAX,
     };
 
     /// The most slot memory one decode may take, whatever its input: room
@@ -230,8 +236,60 @@ pub struct File {
 }
 
 impl File {
+    /// The bytes of the root and the hashes it has.
+    pub fn hash_bytes(&self) -> usize {
+        let h = &self.hashes;
+        self.pieces_root.map_or(0, |r| r.len())
+            + h.md5.map_or(0, |m| m.len())
+            + h.sha1.map_or(0, |s| s.len())
+            + h.ed2k.map_or(0, |e| e.len())
+    }
+
     pub fn is_padding(&self) -> bool {
         self.attrs.contains(FileAttrs::PADDING)
+    }
+}
+
+/// How large a file list is, for a caller to work out what handling it
+/// takes ([`ListSize::of`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ListSize {
+    pub files: usize,
+    /// Path segments of every file, and of every symlink target.
+    pub segments: usize,
+    /// Their bytes, as stored.
+    pub bytes: usize,
+    /// Those bytes outside ASCII, which decoding may grow.
+    pub beyond_ascii: usize,
+    /// Folders, counted again wherever a file's path leaves the one before
+    /// it: never fewer than there are.
+    pub folders: usize,
+    /// The files' roots and hashes ([`File::hash_bytes`]).
+    pub hash_bytes: usize,
+}
+
+impl ListSize {
+    pub fn of(files: &[File]) -> ListSize {
+        let mut size = ListSize {
+            files: files.len(),
+            ..ListSize::default()
+        };
+        let mut last: &[Vec<u8>] = &[];
+        for f in files {
+            size.hash_bytes += f.hash_bytes();
+            let (_, folders) = f.path.split_last().unwrap_or((&EMPTY, &[]));
+            let same = folders.iter().zip(last).take_while(|(a, b)| a == b);
+            size.folders += folders.len() - same.count();
+            last = folders;
+            for s in f.path.iter().chain(f.symlink_target.iter().flatten()) {
+                size.segments += 1;
+                size.bytes += s.len();
+                if !s.is_ascii() {
+                    size.beyond_ascii += s.iter().filter(|b| !b.is_ascii()).count();
+                }
+            }
+        }
+        size
     }
 }
 
@@ -319,11 +377,17 @@ struct PathBudget {
     bytes: usize,
     max_segments: usize,
     max_bytes: usize,
+    /// What the parse holds, against [`Limits::max_parse_bytes`].
+    held: usize,
+    max_held: usize,
 }
 
 impl PathBudget {
-    fn new(limits: &Limits) -> PathBudget {
+    /// A budget for paths read or built beside `held` bytes.
+    fn new(limits: &Limits, held: usize) -> PathBudget {
         PathBudget {
+            held,
+            max_held: limits.max_parse_bytes,
             segments: 0,
             bytes: 0,
             max_segments: limits.max_total_path_segments,
@@ -344,6 +408,18 @@ impl PathBudget {
             return Err(Error::LimitExceeded {
                 what: "total path bytes",
                 limit: self.max_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    /// `bytes` more held.
+    fn hold(&mut self, bytes: usize) -> Result<(), Error> {
+        self.held = self.held.saturating_add(bytes);
+        if self.held > self.max_held {
+            return Err(Error::LimitExceeded {
+                what: "parse memory",
+                limit: self.max_held,
             });
         }
         Ok(())
@@ -372,7 +448,7 @@ impl Info {
         if raw.first() != Some(&b'd') {
             return Err(wrong_type("info", "dictionary"));
         }
-        let value = bencode::decode_with(raw, &limits.decode_options(raw.len()))?;
+        let (value, tree_bytes) = bencode::decode_sized(raw, &limits.decode_options(raw.len()))?;
         let dict = value.as_dict().ok_or(wrong_type("info", "dictionary"))?;
         let mut warnings = Warnings::default();
 
@@ -424,9 +500,12 @@ impl Info {
         }
 
         let (mut drafts, single_file) = match version {
-            MetaVersion::V2 => (parse_file_tree(dict, limits, &mut warnings)?, false),
+            MetaVersion::V2 => (
+                parse_file_tree(dict, limits, tree_bytes, &mut warnings)?,
+                false,
+            ),
             MetaVersion::V1 | MetaVersion::Hybrid => {
-                parse_v1_files(dict, name_raw, name_utf8, limits, &mut warnings)?
+                parse_v1_files(dict, name_raw, name_utf8, limits, tree_bytes, &mut warnings)?
             }
         };
 
@@ -445,7 +524,10 @@ impl Info {
         }
 
         let tree = match version {
-            MetaVersion::Hybrid => Some(parse_file_tree(dict, limits, &mut warnings)?),
+            MetaVersion::Hybrid => {
+                let held = tree_bytes.saturating_add(drafts.iter().map(draft_bytes).sum());
+                Some(parse_file_tree(dict, limits, held, &mut warnings)?)
+            }
             MetaVersion::V1 | MetaVersion::V2 => None,
         };
 
@@ -490,22 +572,24 @@ impl Info {
         // Each file prefers its own valid `path.utf-8`; the name (unless
         // `name.utf-8` labels it), the legacy paths left and the symlink
         // targets share one encoding.
-        let mut unlabelled: Vec<&[u8]> = Vec::new();
-        if name_utf8.is_none() {
-            unlabelled.push(name_raw);
-        }
-        for d in &drafts {
-            if d.path_utf8.is_none() {
-                unlabelled.extend(d.path.iter().copied());
-            }
-            // BEP 52 strings are UTF-8, so a pure v2 target can't sway the
-            // encoding of every file name.
-            if version != MetaVersion::V2 {
-                unlabelled.extend(d.symlink_target.iter().flatten().copied());
-            }
-        }
+        // Read in place: a list of them would be held beside the drafts.
+        let unlabelled =
+            name_utf8
+                .is_none()
+                .then_some(name_raw)
+                .into_iter()
+                .chain(drafts.iter().flat_map(|d| {
+                    let path = d.path_utf8.is_none().then_some(&d.path);
+                    // BEP 52 strings are UTF-8, so a pure v2 target can't sway
+                    // the encoding of every file name.
+                    let target = d
+                        .symlink_target
+                        .as_ref()
+                        .filter(|_| version != MetaVersion::V2);
+                    path.into_iter().chain(target).flatten().copied()
+                }));
         let hint = opts.encoding_hint.filter(TextEncoding::is_name_encoding);
-        let detected = legacy_encoding(&unlabelled, &drafts, hint);
+        let detected = legacy_encoding(unlabelled, &drafts, hint);
         let legacy = match detected {
             TextEncoding::UTF8 => twin_plain_encoding(name_raw, name_utf8, &drafts, hint),
             e => e,
@@ -549,7 +633,9 @@ impl Info {
                 encoding: detected,
             },
         };
-        let (path_encoding, mut paths) = resolve_paths(&drafts, detected, limits)?;
+        let held = drafts.iter().chain(tree.iter().flatten());
+        let held = held.map(draft_bytes).sum();
+        let (path_encoding, mut paths) = resolve_paths(&drafts, held, detected, limits)?;
         enforce_path_limits(&mut paths, limits)?;
         if let Some(tree) = &tree {
             pair_hybrid(&mut drafts, &paths, tree, path_encoding)?;
@@ -587,6 +673,11 @@ impl Info {
             info_size: raw.len(),
             warnings: warnings.0,
         })
+    }
+
+    /// How large the file list is.
+    pub fn list_size(&self) -> ListSize {
+        ListSize::of(&self.files)
     }
 
     /// The 20-byte identity used for storage and DHT lookups: the v1 hash,
@@ -644,6 +735,8 @@ impl Info {
     }
 }
 
+static EMPTY: Vec<u8> = Vec::new();
+
 type RawPath<'a> = Vec<&'a [u8]>;
 
 /// Files that carry both a legacy `path` and its `path.utf-8` show which
@@ -657,12 +750,12 @@ const MAX_ENCODING_PAIRS: usize = 16;
 /// more evidence. Those files also give ground truth: if another encoding
 /// decodes more of their legacy paths to exactly their `path.utf-8`, that
 /// encoding is taken over the statistical guess (or the hint).
-fn legacy_encoding(
-    unlabelled: &[&[u8]],
-    drafts: &[Draft<'_>],
+fn legacy_encoding<'b>(
+    unlabelled: impl Iterator<Item = &'b [u8]> + Clone,
+    drafts: &[Draft<'b>],
     hint: Option<TextEncoding>,
 ) -> TextEncoding {
-    if unlabelled.iter().all(|s| std::str::from_utf8(s).is_ok()) {
+    if unlabelled.clone().all(|s| std::str::from_utf8(s).is_ok()) {
         return TextEncoding::UTF8;
     }
     let pairs: Vec<(&[&[u8]], &RawPath<'_>)> = drafts
@@ -671,10 +764,7 @@ fn legacy_encoding(
         .filter(|(raw, _)| raw.iter().any(|s| std::str::from_utf8(s).is_err()))
         .take(MAX_ENCODING_PAIRS)
         .collect();
-    let evidence = unlabelled
-        .iter()
-        .copied()
-        .chain(pairs.iter().flat_map(|(raw, _)| raw.iter().copied()));
+    let evidence = unlabelled.chain(pairs.iter().flat_map(|(raw, _)| raw.iter().copied()));
     let detected = TextEncoding::detect(evidence, hint);
     let fits = |e: TextEncoding| {
         pairs
@@ -727,7 +817,7 @@ fn twin_plain_encoding(
     if plain.is_empty() {
         return TextEncoding::UTF8;
     }
-    legacy_encoding(&plain, drafts, hint)
+    legacy_encoding(plain.iter().copied(), drafts, hint)
 }
 
 /// Whether a plain field beside its `.utf-8` twin reads, as UTF-8 or in
@@ -788,6 +878,7 @@ type Resolved = (TextEncoding, Vec<(OwnedPath, Option<OwnedPath>)>);
 
 fn resolve_paths(
     drafts: &[Draft<'_>],
+    held: usize,
     detected: TextEncoding,
     limits: &Limits,
 ) -> Result<Resolved, Error> {
@@ -796,7 +887,10 @@ fn resolve_paths(
         .iter()
         .any(|d| d.path_utf8.is_none() || d.symlink_target.is_some());
     if !legacy || detected == TextEncoding::UTF8 {
-        return Ok((TextEncoding::UTF8, map_paths(drafts, raw, raw, limits)?));
+        return Ok((
+            TextEncoding::UTF8,
+            map_paths(drafts, held, raw, raw, limits)?,
+        ));
     }
     // Every segment that reads as UTF-8: the `path.utf-8` ones, and the
     // legacy path and target segments that are valid UTF-8.
@@ -818,14 +912,17 @@ fn resolve_paths(
         };
         (
             detected,
-            map_paths(drafts, to_detected, to_detected, limits)?,
+            map_paths(drafts, held, to_detected, to_detected, limits)?,
         )
     } else {
         let to_utf8 = |s: &[u8]| match utf8_reading(detected, s) {
             Some(_) => s.to_vec(),
             None => detected.decode(s).into_owned().into_bytes(),
         };
-        (TextEncoding::UTF8, map_paths(drafts, raw, to_utf8, limits)?)
+        (
+            TextEncoding::UTF8,
+            map_paths(drafts, held, raw, to_utf8, limits)?,
+        )
     })
 }
 
@@ -918,29 +1015,52 @@ fn enforce_path_limits(
 
 /// Converts every path and target segment: `labelled` for `path.utf-8`
 /// segments, `legacy` for everything else. Conversion can grow text, so the
-/// total budget is charged again, file by file, on what's built.
+/// total budget is charged again, file by file, on what's built beside the
+/// `held` bytes of the drafts, and the file list it goes into.
 fn map_paths(
     drafts: &[Draft<'_>],
+    held: usize,
     labelled: impl Fn(&[u8]) -> Vec<u8>,
     legacy: impl Fn(&[u8]) -> Vec<u8>,
     limits: &Limits,
 ) -> Result<Vec<(OwnedPath, Option<OwnedPath>)>, Error> {
-    let mut budget = PathBudget::new(limits);
-    let legacy_path = |p: &[&[u8]]| -> OwnedPath { p.iter().map(|s| legacy(s)).collect() };
+    let mut budget = PathBudget::new(limits, held);
+    let each = size_of::<(OwnedPath, Option<OwnedPath>)>() + size_of::<File>();
+    budget.hold(drafts.len().saturating_mul(each))?;
+    // Converted into room for the worst case: every one is kept.
+    let fitted = |mut s: Vec<u8>| {
+        s.shrink_to_fit();
+        s
+    };
+    let legacy_path = |p: &[&[u8]]| -> OwnedPath { p.iter().map(|s| fitted(legacy(s))).collect() };
     let mut out = Vec::with_capacity(drafts.len());
     for d in drafts {
         let path = match &d.path_utf8 {
-            Some(p) => p.iter().map(|s| labelled(s)).collect(),
+            Some(p) => p.iter().map(|s| fitted(labelled(s))).collect(),
             None => legacy_path(&d.path),
         };
         budget.charge_path(&path)?;
+        budget.hold(owned_bytes(&path))?;
         let target = d.symlink_target.as_deref().map(legacy_path);
         if let Some(t) = &target {
             budget.charge_path(t)?;
+            budget.hold(owned_bytes(t))?;
         }
         out.push((path, target));
     }
     Ok(out)
+}
+
+/// What an owned path holds.
+fn owned_bytes(path: &OwnedPath) -> usize {
+    path.len() * size_of::<Vec<u8>>() + path.iter().map(Vec::len).sum::<usize>()
+}
+
+/// What a draft holds: itself, and its paths' slices into the input.
+fn draft_bytes(d: &Draft<'_>) -> usize {
+    let slices = |p: &Option<Vec<&[u8]>>| p.as_ref().map_or(0, Vec::len);
+    size_of::<Draft<'_>>()
+        + (d.path.len() + slices(&d.path_utf8) + slices(&d.symlink_target)) * size_of::<&[u8]>()
 }
 
 /// The info dictionary re-encoded without `pieces`, for the optional raw
@@ -985,6 +1105,7 @@ fn parse_v1_files<'a>(
     name_raw: &'a [u8],
     name_utf8: Option<&'a [u8]>,
     limits: &Limits,
+    held: usize,
     warnings: &mut Warnings,
 ) -> Result<(Vec<Draft<'a>>, bool), Error> {
     match (dict.get(b"length"), dict.get(b"files")) {
@@ -993,7 +1114,7 @@ fn parse_v1_files<'a>(
             let mut draft = file_props(dict, "length", limits, warnings)?;
             draft.path = vec![name_raw];
             draft.path_utf8 = name_utf8.map(|n| vec![n]);
-            charge_draft(&mut PathBudget::new(limits), &draft)?;
+            charge_draft(&mut PathBudget::new(limits, held), &draft)?;
             Ok((vec![draft], true))
         }
         (None, Some(files)) => {
@@ -1010,7 +1131,7 @@ fn parse_v1_files<'a>(
                 });
             }
             let mut out = Vec::with_capacity(files.len());
-            let mut budget = PathBudget::new(limits);
+            let mut budget = PathBudget::new(limits, held);
             for f in files.iter() {
                 let f = f
                     .as_dict()
@@ -1063,15 +1184,15 @@ fn parse_v1_files<'a>(
 }
 
 /// Charges the path a draft will be stored under (its `path.utf-8` when it
-/// has one) and its symlink target. A legacy `path` kept beside a
-/// `path.utf-8` is only a list of slices into the input, one bencode item
-/// each, so the item budget bounds it.
+/// has one) and its symlink target, and the memory the draft holds. A legacy
+/// `path` kept beside a `path.utf-8` is only a list of slices into the
+/// input, one bencode item each, so the item budget bounds it.
 fn charge_draft(budget: &mut PathBudget, d: &Draft<'_>) -> Result<(), Error> {
     budget.charge_path(d.path_utf8.as_ref().unwrap_or(&d.path))?;
     if let Some(t) = &d.symlink_target {
         budget.charge_path(t)?;
     }
-    Ok(())
+    budget.hold(draft_bytes(d))
 }
 
 /// Size, attributes, symlink target and hashes from a v1 file dictionary
@@ -1179,6 +1300,7 @@ fn path_list<'a>(
 fn parse_file_tree<'a>(
     dict: &Dict<'a>,
     limits: &Limits,
+    held: usize,
     warnings: &mut Warnings,
 ) -> Result<Vec<Draft<'a>>, Error> {
     let tree = dict
@@ -1190,7 +1312,7 @@ fn parse_file_tree<'a>(
     let mut prefix = Vec::new();
     let mut walk = Walk {
         out: &mut out,
-        budget: PathBudget::new(limits),
+        budget: PathBudget::new(limits, held),
         limits,
         warnings,
     };
@@ -1273,11 +1395,14 @@ fn walk_tree<'a>(
             }
             // Charged before the prefix is copied into this file.
             walk.budget.charge(prefix.len(), bytes)?;
+            // The list grows by doubling: up to twice its files' slots, and
+            // the half as large one it's copied from.
+            walk.budget.hold(2 * size_of::<Draft<'_>>())?;
             let symlink_target = symlink_target(props, attrs, limits);
             if let Some(t) = &symlink_target {
                 walk.budget.charge_path(t)?;
             }
-            walk.out.push(Draft {
+            let draft = Draft {
                 path: prefix.clone(),
                 path_utf8: None,
                 size,
@@ -1285,7 +1410,9 @@ fn walk_tree<'a>(
                 symlink_target,
                 pieces_root,
                 hashes: FileHashes::default(),
-            });
+            };
+            walk.budget.hold(draft_bytes(&draft))?;
+            walk.out.push(draft);
         } else {
             walk_tree(child, prefix, bytes, walk)?;
         }
@@ -1411,15 +1538,18 @@ mod tests {
                 .and_then(|t| detected.encode_exact(t))
         };
         Ok(if !legacy || detected == TextEncoding::UTF8 {
-            (TextEncoding::UTF8, map_paths(drafts, raw, raw, limits)?)
+            (TextEncoding::UTF8, map_paths(drafts, 0, raw, raw, limits)?)
         } else if labelled().next().is_none() {
-            (detected, map_paths(drafts, raw, raw, limits)?)
+            (detected, map_paths(drafts, 0, raw, raw, limits)?)
         } else if labelled().all(|s| reencode(s).is_some()) {
             let reencoded = |s: &[u8]| reencode(s).unwrap_or_else(|| s.to_vec());
-            (detected, map_paths(drafts, reencoded, raw, limits)?)
+            (detected, map_paths(drafts, 0, reencoded, raw, limits)?)
         } else {
             let decode = |s: &[u8]| detected.decode(s).into_owned().into_bytes();
-            (TextEncoding::UTF8, map_paths(drafts, raw, decode, limits)?)
+            (
+                TextEncoding::UTF8,
+                map_paths(drafts, 0, raw, decode, limits)?,
+            )
         })
     }
 
@@ -1502,7 +1632,7 @@ mod tests {
             prop_assume!(legacy_segments(&drafts).all(|s| utf8_reading(detected, s).is_none()));
             let limits = Limits::DEFAULT;
             prop_assert_eq!(
-                resolve_paths(&drafts, detected, &limits).unwrap(),
+                resolve_paths(&drafts, 0, detected, &limits).unwrap(),
                 resolve_legacy_only(&drafts, detected, &limits).unwrap()
             );
         }
@@ -1510,7 +1640,7 @@ mod tests {
         #[test]
         fn every_segment_reads_as_utf8_where_it_is_utf8(shape in shapes(), detected in encodings()) {
             let drafts = drafts(&shape);
-            let (encoding, paths) = resolve_paths(&drafts, detected, &Limits::DEFAULT).unwrap();
+            let (encoding, paths) = resolve_paths(&drafts, 0, detected, &Limits::DEFAULT).unwrap();
             for (d, (path, target)) in drafts.iter().zip(&paths) {
                 let want_path = d.path_utf8.as_ref().unwrap_or(&d.path);
                 let pairs = want_path

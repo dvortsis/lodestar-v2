@@ -366,13 +366,13 @@ impl Outbox<Results> for Budgeted {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn results_go_out_within_their_budget() {
     const BUDGET: usize = 1 << 20;
-    // Each file weighs about 350 bytes: how much is charged at once, at
+    // Each file weighs about 250 bytes: how much is charged at once, at
     // least and at most.
     for (files, least, most) in [
         (vec![2_600; 6], BUDGET / 2, BUDGET),
         (vec![500; 20], BUDGET / 2, BUDGET),
-        (vec![2, 8_000, 2, 2], 2 * BUDGET, 4 * BUDGET),
-        (vec![8_000; 2], 2 * BUDGET, 4 * BUDGET),
+        (vec![2, 10_000, 2, 2], 2 * BUDGET, 4 * BUDGET),
+        (vec![10_000; 2], 2 * BUDGET, 4 * BUDGET),
     ] {
         let fetcher = Arc::new(MapFetch::default());
         let keys: Vec<InfoHash> = (files.iter().enumerate())

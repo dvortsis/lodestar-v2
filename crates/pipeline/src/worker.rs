@@ -818,6 +818,12 @@ fn prepare_one(
             }
         }
     })?;
+    if let Some(room) = parses.torrent_room()
+        && crate::stages::torrent_bytes(&info.list_size()) > room
+    {
+        oversize.parse.fetch_add(1, Ordering::Relaxed);
+        return Err(Loss::Oversize);
+    }
     let mut prepared = preparer
         .prepare(&info, Some(&fk.fetched.info))
         .map_err(|e| {
@@ -1489,6 +1495,64 @@ mod tests {
             drop((first, out_rx, in_tx));
             task.abort();
         });
+    }
+
+    /// What a worker's room can't hold is oversize, and counted as too large
+    /// to read, whether the parse finds that (a small dict whose files share
+    /// one deep folder) or the count of what it read does (deep folders of
+    /// their own). The main node prepares both.
+    #[test]
+    fn a_list_past_a_workers_room_is_oversize_on_it_alone() {
+        let mut shared = b"d9:file tree".to_vec();
+        shared.extend((1..64).flat_map(|_| *b"d1:a"));
+        shared.push(b'd');
+        for i in 0..17_000 {
+            shared.extend(format!("5:{i:05}d0:d6:lengthi0eee").bytes());
+        }
+        shared.extend([b'e'; 64]);
+        shared.extend(b"12:meta versioni2e4:name1:n12:piece lengthi16384ee");
+        let mut own = b"d5:filesl".to_vec();
+        for i in 0..2_600 {
+            own.extend(b"d6:lengthi1e4:pathl");
+            own.extend((0..60).flat_map(|s| format!("6:{:06x}", i * 60 + s).into_bytes()));
+            own.extend(b"ee");
+        }
+        own.extend(b"e4:name1:n12:piece lengthi16384e6:pieces20:");
+        own.extend([0; 20]);
+        own.push(b'e');
+
+        let engine = crate::default_filter().current();
+        let mut preparer = Preparer::from_dict(None, 3, false);
+        let worker = Parses::worker(4 << 20);
+        let main = Parses::main(16 << 20);
+        for (raw, by_the_parse) in [(shared, true), (own, false)] {
+            assert_eq!(worker.info(&raw).is_err(), by_the_parse);
+            let key = lodestar_metainfo::Info::parse(&raw).unwrap().primary_hash();
+            let fk = FetchedKey {
+                key,
+                fetched: Fetched {
+                    info: raw,
+                    v2: by_the_parse,
+                    encrypted: false,
+                    pex: Vec::new(),
+                    client: None,
+                },
+                source: SourceId::new(1).unwrap(),
+                sources: 2,
+                cohort: 0,
+                strategy: 0,
+                discovered_at: 0,
+                private_source: false,
+            };
+            let counts = OversizeCounts::default();
+            let mut of = |parses: &Parses| {
+                prepare_one(&mut preparer, &engine, parses, &counts, &fk, false).map(|_| ())
+            };
+            assert_eq!(of(&worker), Err(Loss::Oversize));
+            assert_eq!(of(&main), Ok(()));
+            assert_eq!(counts.parse.load(Ordering::Relaxed), 1);
+            assert_eq!(counts.judgment.load(Ordering::Relaxed), 0);
+        }
     }
 
     /// A fetched dict is parsed under this node's limits: one over the

@@ -164,6 +164,31 @@ const VIEW_TEXT: usize = 14;
 /// The spaces joining a view segment's six parts.
 const VIEW_SEPARATORS: usize = 5;
 
+/// The most a torrent whose file list is `list` holds at once on a worker
+/// after its parse: the largest of its steps, from the counts alone. What
+/// judging another reading takes has its own cap
+/// ([`crate::parse::JudgedCap`]).
+pub(crate) fn torrent_bytes(list: &lodestar_metainfo::ListSize) -> usize {
+    use lodestar_store::filetree;
+    let segments = list.segments * size_of::<String>();
+    let parsed = list.files * size_of::<lodestar_metainfo::File>() + segments + list.bytes;
+    // Decoded, a byte outside ASCII takes three at most.
+    let copied = list.files * size_of::<lodestar_classify::FileInfo>()
+        + segments
+        + list.bytes
+        + 2 * list.beyond_ascii;
+    let blob = filetree::blob_bytes(list);
+    // The parsed list while its blob is made, then beside its copy; the
+    // copy while it's judged and its result is sealed.
+    [
+        parsed + filetree::encode_bytes(list),
+        parsed + blob + copied,
+        blob + copied + crate::parse::WORKER_JUDGING,
+    ]
+    .into_iter()
+    .fold(0, usize::max)
+}
+
 /// The heap a prepared torrent holds with what the worker made of it:
 /// its file list, classification and verdict, every buffer by [`alloc`],
 /// plus [`TRAIL_HEAP`] for the judgment's trail. A torrent with another

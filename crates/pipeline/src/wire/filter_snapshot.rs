@@ -737,6 +737,10 @@ impl SealedRecord {
     /// Seals `record` under `key` for `worker` (the id in its
     /// certificate). Refuses a record the `Results` codec would refuse.
     pub fn seal(record: &ResultRecord, key: &WireKey, worker: WorkerId) -> Result<SealedRecord> {
+        // Refused before it's copied: the blob alone wouldn't fit.
+        if record.torrent.files.data.len() > MAX_SEALED {
+            return Err(Error::TooLarge("sealed record"));
+        }
         let plain = ResultsBatch {
             batch: 0,
             records: vec![record.clone()],

@@ -157,14 +157,17 @@ impl BlobCodec {
             self.compressor = Some((active, c));
         }
         let (_, c) = self.compressor.as_mut().expect("just set");
-        let data = c.compress(raw)?;
+        let mut data = c.compress(raw)?;
         Ok(if data.len() < raw.len() {
+            // Made for the worst case: what's kept is what it took.
+            data.shrink_to_fit();
             Compressed {
                 codec: Codec::Zstd,
                 dict_id: active,
                 data,
             }
         } else {
+            drop(data);
             Compressed {
                 codec: Codec::Raw,
                 dict_id: None,

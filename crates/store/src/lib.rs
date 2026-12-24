@@ -2323,7 +2323,7 @@ fn prepare(
     info: &Info,
     raw_info: Option<&[u8]>,
 ) -> Result<Prepared> {
-    let files = codec.compress(&filetree::encode(&stored_files(info), info.path_encoding)?)?;
+    let files = codec.compress(&filetree::encode_stored(&info.files, info.path_encoding)?)?;
     let name = info.name.decode();
     let plain_name = info.name.encoding == TextEncoding::UTF8 && name.as_bytes() == info.name.raw;
     let raw = match raw_info.filter(|_| archive_raw) {
@@ -3063,18 +3063,6 @@ fn derive_flags(info: &Info) -> i64 {
     set(info.single_file, flags::SINGLE_FILE);
     set(!info.warnings.is_empty(), flags::WARNINGS);
     f
-}
-
-/// The files as [`prepare`] stores them.
-fn stored_files(info: &Info) -> std::borrow::Cow<'_, [File]> {
-    if info.files.iter().all(|f| f.symlink_target.is_none()) {
-        return std::borrow::Cow::Borrowed(&info.files);
-    }
-    let mut files = info.files.clone();
-    for f in &mut files {
-        f.symlink_target = None;
-    }
-    std::borrow::Cow::Owned(files)
 }
 
 /// The raw name bytes a commit stores, whoever prepared the row: only

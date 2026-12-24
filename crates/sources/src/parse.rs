@@ -50,12 +50,15 @@ pub const WORKER_ROOM: usize = 32 << 20;
 /// The most of its results a worker holds until they're sent. A larger one
 /// goes alone, before the next torrent is read.
 pub const WORKER_RESULTS: usize = 4 << 20;
+/// What's left of a worker's room for one torrent, from its parse to its
+/// result, whatever other results wait.
+pub const WORKER_TORRENT: usize = 28 << 20;
 /// The most a torrent with another reading may weigh to be judged on a
 /// worker, that reading included; a heavier one is the main node's.
 pub const WORKER_JUDGED: usize = 16 << 20;
 /// What a judgment under the filter's own budget uses beside the torrent.
 /// Measured 2026-12-24: 10.6 MiB at most.
-const WORKER_JUDGING: usize = 12 << 20;
+pub const WORKER_JUDGING: usize = 12 << 20;
 /// The most such a torrent may weigh for its other reading to be judged
 /// under twice the filter's budget.
 pub const WORKER_JUDGED_TWICE: usize = 4 << 20;
@@ -64,8 +67,9 @@ pub const WORKER_JUDGED_TWICE: usize = 4 << 20;
 const WORKER_JUDGING_TWICE: usize = 24 << 20;
 // Under either budget the parts are the room: none changes alone.
 const _: () = {
-    assert!(WORKER_RESULTS + WORKER_JUDGED + WORKER_JUDGING == WORKER_ROOM);
-    assert!(WORKER_RESULTS + WORKER_JUDGED_TWICE + WORKER_JUDGING_TWICE == WORKER_ROOM);
+    assert!(WORKER_RESULTS + WORKER_TORRENT == WORKER_ROOM);
+    assert!(WORKER_JUDGED + WORKER_JUDGING == WORKER_TORRENT);
+    assert!(WORKER_JUDGED_TWICE + WORKER_JUDGING_TWICE == WORKER_TORRENT);
 };
 
 /// How much a torrent with another reading may weigh, that reading
@@ -378,10 +382,10 @@ impl Parses {
     /// [`WORKER_ROOM`] holds, so a parse never waits for more than the
     /// one before it.
     pub fn worker(max_info_bytes: usize) -> Parses {
-        Parses {
-            judged: Some(JudgedCap::WORKER),
-            ..Parses::within(max_info_bytes, WORKER_ROOM)
-        }
+        let mut parses = Parses::within(max_info_bytes, WORKER_ROOM);
+        parses.limits.max_parse_bytes = WORKER_TORRENT;
+        parses.judged = Some(JudgedCap::WORKER);
+        parses
     }
 
     /// Dicts up to `max_info_bytes`, decoded within what `room` holds.
@@ -421,6 +425,12 @@ impl Parses {
     /// (`None`) on the main node.
     pub fn judged_cap(&self) -> Option<JudgedCap> {
         self.judged
+    }
+
+    /// The most one torrent may take here from its parse to its result, or
+    /// `None` on the main node, which has no such bound.
+    pub fn torrent_room(&self) -> Option<usize> {
+        Some(self.limits.max_parse_bytes).filter(|&b| b != usize::MAX)
     }
 
     pub fn pool(&self) -> &Arc<Pool> {

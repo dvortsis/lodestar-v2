@@ -2,8 +2,8 @@
 //! lists, for the two tests that measure what it holds (`worker_room.rs`
 //! its live bytes, `worker_room_rss.rs` its resident set).
 //!
-//! Each shape runs in a process of its own (the test binary run again for
-//! one shape), so nothing an earlier one freed is reused unseen.
+//! Each case runs in a process of its own (the test binary run again for
+//! one case), so nothing an earlier one freed is reused unseen.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 pub const MIB: usize = 1 << 20;
 /// A worker's fetch budget (`worker::runtime::HELD_BYTES`).
 const HELD: usize = 4 * MIB;
-const SHAPE: &str = "LODESTAR_WORKER_ROOM_SHAPE";
+const CASE: &str = "LODESTAR_WORKER_ROOM_CASE";
 const WORKER: WorkerId = WorkerId(7);
 
 struct Seeded(u64);
@@ -46,17 +46,18 @@ impl Seeded {
 }
 
 /// How often each kind of character is written: ASCII letters, digits, GBK
-/// pairs, and UTF-8 Chinese, Latin and Cyrillic.
-type Text = [u64; 6];
+/// pairs, single bytes past ASCII, and UTF-8 Chinese, Latin and Cyrillic.
+type Text = [u64; 7];
 
-const LETTERS: Text = [1, 0, 0, 0, 0, 0];
-const GBK: Text = [0, 0, 1, 0, 0, 0];
-const CHINESE: Text = [0, 0, 0, 1, 0, 0];
-const EUROPEAN: Text = [1, 0, 0, 0, 1, 1];
-const MIXED: Text = [2, 1, 2, 2, 1, 1];
-const MIXED_UTF8: Text = [2, 1, 0, 2, 1, 1];
+const LETTERS: Text = [1, 0, 0, 0, 0, 0, 0];
+const GBK: Text = [0, 0, 1, 0, 0, 0, 0];
+const BYTES: Text = [0, 0, 0, 1, 0, 0, 0];
+const CHINESE: Text = [0, 0, 0, 0, 1, 0, 0];
+const EUROPEAN: Text = [1, 0, 0, 0, 0, 1, 1];
+const MIXED: Text = [2, 1, 2, 1, 2, 1, 1];
+const MIXED_UTF8: Text = [2, 1, 0, 0, 2, 1, 1];
 
-/// One generated torrent, `count` times (each its own).
+/// One generated torrent's file list.
 #[derive(Clone, Copy)]
 pub struct Shape {
     text: Text,
@@ -66,77 +67,156 @@ pub struct Shape {
     segments: u64,
     /// Bytes a path segment has at least.
     segment: u64,
-    /// The name is GBK, else UTF-8 beyond ASCII: either way there's another
-    /// reading to judge.
-    legacy: bool,
-    pub count: u64,
-    /// The results are judged again before they're sealed, as under a newer
-    /// filter.
+    /// The name's text. Any but ASCII letters has another reading to judge.
+    name: Text,
+    layout: Layout,
+}
+
+/// How the file list is written.
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    /// A v1 list, every folder of its own.
+    Listed = 0,
+    /// The same, each file a link with a target as deep as its path.
+    Links = 1,
+    /// A v2 tree: every file in the same folder, `segments` deep.
+    Tree = 2,
+}
+
+/// The heaviest cases a random search found (2026-12-24): alone, in a row,
+/// and the heaviest that are sent.
+const HEAVIEST: [&str; 8] = [
+    "0;0,1,2,2,0,0,0,3,7,16393,40,20,2,1,2,1,2,1,1,2",
+    "1;2,5,1,1,0,0,2,6,9,11264,3,4,0,0,0,0,1,0,0,0;2,1,0,0,1,0,1,2,2,8387,64,24,0,0,0,0,1,0,0,2",
+    "1;2,5,1,1,0,0,1,6,9,14316,3,4,0,0,1,0,0,0,0,0;5,1,0,0,0,0,0,3,3,8554,64,12,1,0,0,0,0,0,0,2",
+    "0;1,1,2,0,0,0,0,8,8,8676,60,8,1,0,0,0,0,0,0,2;1,1,0,2,1,1,0,8,11,1050,2,8,0,0,0,1,0,0,0,0;5,2,1,0,2,0,2,12,15,574,2,1,2,1,2,1,2,1,1,1",
+    "0;1,0,0,1,0,0,2,6,7,134,12,250,1,0,0,0,0,0,0,0;0,1,0,1,0,0,5,12,12,10650,12,12,0,0,1,0,0,0,0,0",
+    "0;2,1,0,1,0,0,5,12,12,10680,12,12,0,0,1,0,0,0,0,0;1,0,0,1,0,0,2,7,7,144,24,125,2,1,2,1,2,1,1,0",
+    "0;0,0,1,1,0,0,0,2,5,1929,64,12,0,0,1,0,0,0,0,0",
+    "1;2,1,5,1,0,0,2,2,12,909,1,400,0,0,0,0,1,0,0,0;0,2,5,0,0,5,0,6,6,5970,63,1,0,0,1,0,0,0,0,0;0,5,2,0,5,0,1,4,4,50041,1,1,2,1,2,1,2,1,1,0",
+];
+
+/// Torrents a worker prepares in a row, each its own. `again`: their
+/// results are judged again before they're sealed, as under a newer filter.
+#[derive(Clone)]
+pub struct Case {
+    torrents: Vec<Shape>,
     again: bool,
 }
 
-impl fmt::Display for Shape {
+impl fmt::Display for Case {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for n in self.text.iter().chain(&self.word) {
-            write!(f, "{n},")?;
+        write!(f, "{}", u8::from(self.again))?;
+        for t in &self.torrents {
+            let counts = [t.files, t.segments, t.segment];
+            let all = t.text.iter().chain(&t.word).chain(&counts).chain(&t.name);
+            let all: Vec<String> = all.map(u64::to_string).collect();
+            write!(f, ";{},{}", all.join(","), t.layout as u8)?;
         }
-        write!(f, "{},{},{},", self.files, self.segments, self.segment)?;
-        let (legacy, again) = (u8::from(self.legacy), u8::from(self.again));
-        write!(f, "{legacy},{},{again}", self.count)
+        Ok(())
     }
 }
 
-impl Shape {
-    /// The shape this process is to measure, if it was started for one.
-    pub fn asked() -> Option<Shape> {
-        let asked = std::env::var(SHAPE).ok()?;
-        let n: Vec<u64> = asked.split(',').map(|n| n.parse().unwrap()).collect();
-        Some(Shape {
-            text: n[..6].try_into().unwrap(),
-            word: [n[6], n[7]],
-            files: n[8],
-            segments: n[9],
-            segment: n[10],
-            legacy: n[11] == 1,
-            count: n[12],
-            again: n[13] == 1,
-        })
+impl Case {
+    /// The case this process is to measure, if it was started for one.
+    pub fn asked() -> Option<Case> {
+        std::env::var(CASE).ok().map(|c| Case::read(&c))
     }
 
-    /// Shapes of every text: words short and long, paths short, long and
-    /// deep, from small lists to the largest a worker fetches, alone and
-    /// three in a row, judged once and again.
-    pub fn all() -> Vec<Shape> {
+    /// A case as it's written.
+    fn read(asked: &str) -> Case {
+        let (again, torrents) = asked.split_once(';').unwrap();
+        let torrent = |t: &str| {
+            let n: Vec<u64> = t.split(',').map(|n| n.parse().unwrap()).collect();
+            Shape {
+                text: n[..7].try_into().unwrap(),
+                word: n[7..9].try_into().unwrap(),
+                files: n[9],
+                segments: n[10],
+                segment: n[11],
+                name: n[12..19].try_into().unwrap(),
+                layout: [Layout::Listed, Layout::Links, Layout::Tree][n[19] as usize],
+            }
+        };
+        Case {
+            torrents: torrents.split(';').map(torrent).collect(),
+            again: again == "1",
+        }
+    }
+
+    /// Cases of every text: words short and long, paths from one segment to
+    /// 64, from small lists to the largest a worker fetches, alone, in a row
+    /// and a large one beside a small one, judged once and again.
+    pub fn all() -> Vec<Case> {
         let largest = lodestar_sources::pool::largest_dict(HELD) as u64;
-        let texts = [LETTERS, GBK, CHINESE, EUROPEAN, MIXED, MIXED_UTF8];
+        let texts = [LETTERS, GBK, BYTES, CHINESE, EUROPEAN, MIXED, MIXED_UTF8];
         let words = [[2, 6], [3, 3], [6, 9], [12, 12]];
-        let paths = [(1, 8), (3, 20), (1, 40), (2, 250), (1, 4000)];
+        let paths = [
+            (1, 8),
+            (3, 20),
+            (1, 40),
+            (8, 12),
+            (64, 1),
+            (2, 250),
+            (24, 16),
+            (1, 4000),
+            (48, 10),
+        ];
         // Bytes of the info dict, about.
-        let sizes = [60_000, 250_000, 1_000_000, 2_000_000, largest - 100_000];
-        let mut all = Vec::new();
-        for i in 0..60 {
-            let (segments, segment) = paths[i % 5];
-            let each = 34 + segments * (segment + 8);
-            all.push(Shape {
-                text: texts[i % 6],
-                word: words[(i / 6 + i) % 4],
-                files: (sizes[(i / 5) % 5] / each).max(1),
+        let sizes = [60_000, 250_000, 1_000_000, 2_000_000, largest - 200_000];
+        let mut all: Vec<Case> = HEAVIEST.iter().map(|c| Case::read(c)).collect();
+        for i in 0..90 {
+            let (segments, segment) = paths[i % 9];
+            let shape = |bytes: u64| Shape {
+                text: texts[i % 7],
+                word: words[(i / 7 + i) % 4],
+                files: (bytes / (34 + segments * (segment + 8))).max(1),
                 segments,
                 segment,
-                legacy: i % 2 == 0,
-                count: [1, 3][(i / 2) % 2],
+                name: [GBK, CHINESE, BYTES, LETTERS][i % 4],
+                layout: match i % 11 {
+                    3 => Layout::Links,
+                    7 | 10 => Layout::Tree,
+                    _ => Layout::Listed,
+                },
+            };
+            let bytes = sizes[(i / 9) % 5];
+            let small = Shape {
+                files: 17_000,
+                segments: 1,
+                segment: 8,
+                text: LETTERS,
+                layout: Layout::Listed,
+                ..shape(bytes)
+            };
+            all.push(Case {
+                torrents: match (i / 2) % 3 {
+                    0 => vec![shape(bytes)],
+                    1 => vec![shape(bytes); 3],
+                    _ => vec![small, shape(bytes), small],
+                },
                 again: i % 3 == 0,
             });
         }
         all
     }
 
+    /// What the allocator can't show: the smaller copy of the list of
+    /// folders while it grows (24 bytes each).
+    pub fn hidden(&self) -> usize {
+        let folders = |t: &Shape| match t.layout {
+            Layout::Tree => t.segments,
+            _ => t.files * (t.segments - 1),
+        };
+        self.torrents.iter().map(folders).max().unwrap_or(0) as usize * 24
+    }
+
     /// Runs the test `name` of this binary in a process of its own for this
-    /// shape; returns the numbers it printed after `MEASURED`.
+    /// case; returns the numbers it printed after `MEASURED`.
     pub fn measured(&self, name: &str) -> Vec<usize> {
         let out = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture", "--test-threads=1"])
-            .env(SHAPE, self.to_string())
+            .env(CASE, self.to_string())
             // As a worker runs (`lodestar`'s `thp.rs`).
             .env("MIMALLOC_ALLOW_THP", "0")
             .output()
@@ -150,9 +230,11 @@ impl Shape {
         let numbers = line.1.split_whitespace();
         numbers.map(|w| w.parse().unwrap()).collect()
     }
+}
 
-    fn write(&self, rng: &mut Seeded, t: &mut Vec<u8>, least: u64) {
-        let sum: u64 = self.text.iter().sum();
+impl Shape {
+    fn write(&self, text: &Text, rng: &mut Seeded, t: &mut Vec<u8>, least: u64) {
+        let sum: u64 = text.iter().sum();
         let utf8 = |t: &mut Vec<u8>, c: u32| {
             let c = char::from_u32(c).unwrap();
             t.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
@@ -160,7 +242,7 @@ impl Shape {
         while (t.len() as u64) < least.max(1) {
             for _ in 0..self.word[0] + rng.next(self.word[1] - self.word[0] + 1) {
                 let mut at = rng.next(sum);
-                let kind = (self.text.iter()).position(|&w| {
+                let kind = text.iter().position(|&w| {
                     let here = at < w;
                     at = at.saturating_sub(w);
                     here
@@ -169,39 +251,79 @@ impl Shape {
                     0 => t.push(b'a' + rng.next(26) as u8),
                     1 => t.push(b'0' + rng.next(10) as u8),
                     2 => t.extend([0xb0 + rng.next(39) as u8, 0xa1 + rng.next(94) as u8]),
-                    3 => utf8(t, 0x4e00 + rng.next(20_000) as u32),
-                    4 => utf8(t, 0xc0 + rng.next(300) as u32),
+                    3 => t.push(0xa1 + rng.next(63) as u8),
+                    4 => utf8(t, 0x4e00 + rng.next(20_000) as u32),
+                    5 => utf8(t, 0xc0 + rng.next(300) as u32),
                     _ => utf8(t, 0x410 + rng.next(64) as u32),
+                }
+                // Short segments stay short.
+                if t.len() as u64 >= least.max(1) {
+                    return;
                 }
             }
             t.push(b' ');
         }
     }
 
-    /// The `n`th torrent's v1 info dict, written straight to bytes.
+    /// The `n`th torrent's info dict, written straight to bytes.
     fn dict(&self, n: u64) -> Vec<u8> {
         let mut rng = Seeded(0x9e37_79b9_7f4a_7c15 + n);
-        let mut out = b"d5:filesl".to_vec();
-        for i in 0..self.files {
-            out.extend_from_slice(b"d6:lengthi1e4:pathl");
-            for s in 0..self.segments {
+        let string = |out: &mut Vec<u8>, t: &[u8]| {
+            out.extend_from_slice(format!("{}:", t.len()).as_bytes());
+            out.extend_from_slice(t);
+        };
+        let mut out = b"d".to_vec();
+        if self.layout == Layout::Tree {
+            out.extend_from_slice(b"9:file treed");
+            for _ in 1..self.segments {
                 let mut t = Vec::new();
-                if s == 0 {
-                    t = format!("{i} ").into_bytes();
-                }
-                self.write(&mut rng, &mut t, self.segment);
-                out.extend_from_slice(format!("{}:", t.len()).as_bytes());
-                out.extend_from_slice(&t);
+                self.write(&self.text, &mut rng, &mut t, self.segment);
+                string(&mut out, &t);
+                out.push(b'd');
             }
-            out.extend_from_slice(b"ee");
+            for i in 0..self.files {
+                let mut t = format!("{i:06} ").into_bytes();
+                self.write(&self.text, &mut rng, &mut t, self.segment);
+                string(&mut out, &t);
+                out.extend_from_slice(b"d0:d6:lengthi1e11:pieces root32:");
+                out.extend_from_slice(&[7; 32]);
+                out.extend_from_slice(b"ee");
+            }
+            out.extend((0..self.segments).map(|_| b'e'));
+            out.extend_from_slice(b"12:meta versioni2e");
+        } else {
+            out.extend_from_slice(b"5:filesl");
+            for i in 0..self.files {
+                let links = self.layout == Layout::Links;
+                let keys: &[&[u8]] = if links {
+                    &[b"d4:attr1:l6:lengthi0e4:pathl", b"e12:symlink pathl"]
+                } else {
+                    &[b"d6:lengthi1e4:pathl"]
+                };
+                for key in keys {
+                    out.extend_from_slice(key);
+                    for s in 0..self.segments {
+                        let mut t = Vec::new();
+                        if s == 0 {
+                            t = format!("{i} ").into_bytes();
+                        }
+                        self.write(&self.text, &mut rng, &mut t, self.segment);
+                        string(&mut out, &t);
+                    }
+                }
+                out.extend_from_slice(b"ee");
+            }
+            out.push(b'e');
         }
         let mut name = format!("n{n} ").into_bytes();
-        let of = |text| Shape { text, ..*self };
-        of(if self.legacy { GBK } else { CHINESE }).write(&mut rng, &mut name, 20);
-        out.extend_from_slice(format!("e4:name{}:", name.len()).as_bytes());
-        out.extend_from_slice(&name);
-        out.extend_from_slice(b"12:piece lengthi16384e6:pieces20:");
-        out.extend_from_slice(&[0; 20]);
+        self.write(&self.name, &mut rng, &mut name, 20);
+        out.extend_from_slice(b"4:name");
+        string(&mut out, &name);
+        out.extend_from_slice(b"12:piece lengthi16384e");
+        if self.layout != Layout::Tree {
+            out.extend_from_slice(b"6:pieces20:");
+            out.extend_from_slice(&[0; 20]);
+        }
         out.push(b'e');
         out
     }
@@ -301,13 +423,16 @@ fn judge() -> Arc<Judge> {
     Arc::new(judge)
 }
 
-/// Runs a worker's stages over `raws`, and returns how many were sent and
+/// The info dicts by the hash each is found under.
+fn by_key(raws: impl Iterator<Item = Vec<u8>>) -> HashMap<InfoHash, Vec<u8>> {
+    let key = |raw: &[u8]| lodestar_metainfo::Info::parse(raw).unwrap().primary_hash();
+    raws.map(|raw| (key(&raw), raw)).collect()
+}
+
+/// Runs a worker's stages over `infos`, and returns how many were sent and
 /// how many were left to the main node.
-async fn run(raws: Vec<Vec<u8>>, again: bool) -> [usize; 2] {
+async fn run(infos: HashMap<InfoHash, Vec<u8>>, again: bool) -> [usize; 2] {
     let ended = Ended::default();
-    let key =
-        |raw: &Vec<u8>| InfoHash(lodestar_peer_wire::testing::Seed::v1(raw.clone()).info_hash);
-    let infos: HashMap<InfoHash, Vec<u8>> = raws.into_iter().map(|r| (key(&r), r)).collect();
     let keys: Vec<InfoHash> = infos.keys().copied().collect();
     let leases = Arc::new(WorkerLeases::default());
     let (tx, rx) = mpsc::channel(64);
@@ -381,25 +506,25 @@ async fn run(raws: Vec<Vec<u8>>, again: bool) -> [usize; 2] {
     [sent, left]
 }
 
-/// Runs `shape`, with what `start` returns alive meanwhile, and prints what
+/// Runs `case`, with what `start` returns alive meanwhile, and prints what
 /// `grew` makes of it, how many were sent and how many were left to the
 /// main node. What's set up once isn't the torrents': done before `start`.
-pub fn measure<T>(shape: Shape, start: impl FnOnce() -> T, grew: impl FnOnce(T) -> usize) {
+pub fn measure<T>(case: Case, start: impl FnOnce() -> T, grew: impl FnOnce(T) -> usize) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .max_blocking_threads(1)
         .enable_all()
         .build()
         .unwrap();
-    let small = Shape { files: 2, ..shape };
     let small = Shape {
+        files: 2,
         segments: 1,
         segment: 4,
-        ..small
+        ..case.torrents[0]
     };
-    rt.block_on(run(vec![small.dict(9_999)], shape.again));
-    let raws = (0..shape.count).map(|n| shape.dict(n)).collect();
+    rt.block_on(run(by_key([small.dict(9_999)].into_iter()), case.again));
+    let infos = by_key((0..).zip(&case.torrents).map(|(n, t)| t.dict(n)));
     let started = start();
-    let [sent, left] = rt.block_on(run(raws, shape.again));
+    let [sent, left] = rt.block_on(run(infos, case.again));
     println!("MEASURED {} {sent} {left}", grew(started));
 }
