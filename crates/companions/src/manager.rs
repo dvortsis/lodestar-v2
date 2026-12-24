@@ -1346,6 +1346,17 @@ impl Inner {
         }
     }
 
+    /// Logs why its web login wasn't set.
+    fn log_login(&self, id: &CompanionId, e: &ManagerError) {
+        lodestar_log::log_event!(
+            INSTALL_FAILED,
+            companion = self.label(id),
+            version = "",
+            step = "login",
+            reason = e.code()
+        );
+    }
+
     /// The stored password of the login Lodestar looks after.
     fn stored_login(&self, id: &CompanionId) -> Result<Option<Secret>, ManagerError> {
         (Stored { m: self, id })
@@ -2537,6 +2548,9 @@ const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// How long setting or looking at a running companion's web login may take.
 const LOGIN_LIMIT: Duration = Duration::from_secs(60);
+/// The companion didn't start again as asked for a login of fewer people,
+/// so it asks everyone, as before.
+pub const LOGIN_RESTART_FAILED: &str = "login_restart_failed";
 
 /// How long an operation waits for a follower's try to end: a request
 /// that gets no answer takes up to 10 s.
@@ -2667,8 +2681,11 @@ impl Manager {
     }
 
     /// Asks for its web login as `ask` says: saved first, then set in a
-    /// running companion at once, without a restart. `false`: saved, but
-    /// it isn't seen to do so yet, and it does from its next start. One
+    /// running companion at once. Asking fewer people than before restarts
+    /// it: part of what goes with that is read only as it starts. If it
+    /// doesn't start, everyone is asked again and it fails as
+    /// [`LOGIN_RESTART_FAILED`]. `false`: saved, but it isn't seen to do so
+    /// yet, and it does from its next start. One
     /// that's to ask everyone again and won't is stopped, or tried again as
     /// at a start. Whoever calls this for [`LoginAsk::NotLocal`] has
     /// checked your password. Runs to completion in a task of its own.
@@ -2702,6 +2719,17 @@ impl Manager {
             }) => v,
             _ => return Err(Refusal::NotInstalled.into()),
         };
+        let runs = |s: watch::Receiver<Status>| {
+            matches!(s.borrow().state, State::Running | State::Unhealthy { .. })
+        };
+        let runs = m.p.run.status(id).is_some_and(runs);
+        let restart = runs
+            && ask == LoginAsk::NotLocal
+            && self.off(move |m| Ok(m.login_choice(id))).await?.ask != ask;
+        if restart {
+            // Refused before anything is saved or stopped.
+            self.off(move |m| m.sandbox_gate(id)).await?;
+        }
         self.off(move |m| {
             let folder = m.folder(id)?;
             // Asked of everyone already, with nothing on its way back.
@@ -2712,11 +2740,24 @@ impl Manager {
             Ok(())
         })
         .await?;
-        let runs = |s: watch::Receiver<Status>| {
-            matches!(s.borrow().state, State::Running | State::Unhealthy { .. })
-        };
-        if !m.p.run.status(id).is_some_and(runs) {
+        if !runs {
             return Ok(false);
+        }
+        if restart {
+            self.halt(id).await;
+            let started = self.start_in_time(entry, &version, "login").await;
+            if started.is_err() {
+                // Everyone is asked from here on: ahead of following it, so
+                // whatever runs next does.
+                let _ = self
+                    .off(move |m| Ok(login_ask::save(m.folder(id)?.root(), LoginAsk::Always)?))
+                    .await;
+            }
+            self.started(entry, &version, &started).await;
+            if let Err(e) = started {
+                m.log_login(id, &e);
+                return Err(failed("login")(LOGIN_RESTART_FAILED));
+            }
         }
         let target = Inner::target(entry)?;
         // Reading its key is part of it: without one it can't be told to ask
@@ -2735,13 +2776,7 @@ impl Manager {
         match settled {
             Ok(now) => Ok(now),
             Err(e) => {
-                lodestar_log::log_event!(
-                    INSTALL_FAILED,
-                    companion = m.label(id),
-                    version = "",
-                    step = "login",
-                    reason = e.code()
-                );
+                m.log_login(id, &e);
                 // Never left open to local addresses against your choice.
                 if ask == LoginAsk::Always {
                     m.set_unset(id, Some(&e));
@@ -2838,9 +2873,7 @@ impl Manager {
         };
         // Started again whatever the rotation did: a failed one put the
         // old credential back.
-        let started = tokio::time::timeout(self.0.deadline(), self.start_installed(entry, version))
-            .await
-            .unwrap_or_else(|_| Err(failed(op.step())("timed_out")));
+        let started = self.start_in_time(entry, version, op.step()).await;
         // Its health is the start's: a failed rotation still started it,
         // on the old credential.
         self.started(entry, version, &started).await;
@@ -2858,6 +2891,19 @@ impl Manager {
             );
         }
         result
+    }
+
+    /// [`start_installed`](Self::start_installed), given up as `timed_out`
+    /// at the deadline.
+    async fn start_in_time(
+        &self,
+        entry: &'static Entry,
+        version: &Version,
+        step: &'static str,
+    ) -> Result<(), ManagerError> {
+        tokio::time::timeout(self.0.deadline(), self.start_installed(entry, version))
+            .await
+            .unwrap_or_else(|_| Err(failed(step)("timed_out")))
     }
 
     /// [`ApiConfigure::release`], bounded like every settings write. One

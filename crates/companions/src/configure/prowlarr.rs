@@ -38,7 +38,7 @@ use crate::adapter::{
     AdapterError, BoxFuture, CheckedPlan, ConfigPlan, Configure, ConfigureInput, GuardedHttp,
     HeaderName, HeaderValue, Limits, ProbeRequest, ProbeResponse, RequestPath, SettingKey, Target,
 };
-use crate::config_files::{BIND_ADDRESS, ReplacedLogin};
+use crate::config_files::{BIND_ADDRESS, ReplacedLogin, hosts_instead, names_no_host};
 use crate::credentials::Field;
 use crate::inputs::CompanionId;
 use crate::log_events::CONFIG_APPLIED;
@@ -111,15 +111,6 @@ pub const LOGIN_NOT_ASKED: &str = "login_not_asked";
 
 /// The hosts it answers for, separated by commas: any while it's empty.
 const ALLOWED_HOSTS: &str = "allowedHosts";
-/// What Lodestar sets there where it has to name some: this computer's own
-/// names, which Prowlarr answers for anyway.
-const LOCAL_HOSTS: &str = "127.0.0.1,localhost";
-
-/// Whether a host list names none, as Prowlarr reads it.
-fn names_no_host(v: &serde_json::Value) -> bool {
-    v.as_str()
-        .is_none_or(|s| s.split([',', ';']).all(|h| h.trim().is_empty()))
-}
 
 const HOST: &str = "/api/v1/config/host";
 /// Its web page.
@@ -426,7 +417,9 @@ pub async fn login(
             _ => Some(ReplacedLogin::None),
         },
         loopback: text("bindAddress")? == BIND_ADDRESS,
-        hosts: !host.get(ALLOWED_HOSTS).is_some_and(names_no_host),
+        hosts: !host
+            .get(ALLOWED_HOSTS)
+            .is_some_and(|h| h.as_str().is_none_or(names_no_host)),
         mark: match host.get("password") {
             Some(serde_json::Value::String(p)) if !p.is_empty() => {
                 Some(Mark(Sha256::digest(p.as_bytes()).into()))
@@ -441,8 +434,9 @@ pub async fn login(
 /// once: Prowlarr reads this setting again whenever its settings are saved.
 /// Its web page is set to listen on this computer only, too: a local
 /// address is then one of this computer's, as you're told. Asking fewer
-/// people, it has to name the hosts it answers for: a list of yours is
-/// kept, and Lodestar's own is taken away again with that choice.
+/// people, it has to name the hosts it answers for ([`hosts_instead`]).
+/// Prowlarr reads that list only as it starts, so whoever changes to that
+/// choice restarts it.
 pub async fn set_login(
     http: &dyn GuardedHttp,
     target: &Target,
@@ -467,12 +461,10 @@ pub async fn set_login(
     host.insert("authenticationRequired".to_owned(), required.into());
     host.insert("bindAddress".to_owned(), BIND_ADDRESS.into());
     // A version without the list gets none.
-    if let Some(hosts) = host.get_mut(ALLOWED_HOSTS) {
-        match ask {
-            LoginAsk::NotLocal if names_no_host(hosts) => *hosts = LOCAL_HOSTS.into(),
-            LoginAsk::Always if hosts.as_str() == Some(LOCAL_HOSTS) => *hosts = "".into(),
-            _ => {}
-        }
+    if let Some(hosts) = host.get_mut(ALLOWED_HOSTS)
+        && let Some(set) = hosts_instead(hosts.as_str().unwrap_or_default(), ask)
+    {
+        *hosts = set.into();
     }
     if let Some(p) = password {
         host.insert("username".to_owned(), LOGIN_USER.into());

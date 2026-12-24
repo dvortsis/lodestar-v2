@@ -81,11 +81,14 @@
 			}
 			ondone(
 				applied
-					? m.settings_companions_ask_saved()
+					? m.settings_companions_ask_saved({ name })
 					: m.settings_companions_ask_saved_later({ name })
 			);
 		} catch (x) {
-			error = failureWords(x);
+			error =
+				(x as { code?: string }).code === 'login_restart_failed'
+					? m.settings_companions_ask_failed({ name })
+					: failureWords(x);
 		} finally {
 			busy = false;
 		}

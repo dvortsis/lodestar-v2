@@ -1797,8 +1797,9 @@ export default [
 		settingsCompanionsLoginLazy,
 		'3.52 KB'
 	),
-	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB.
-	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7.5 KB'),
+	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.59 kB with the
+	// restart it can need and a fuller warning (X-cmp-pins).
+	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7.6 KB'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),

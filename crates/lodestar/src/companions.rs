@@ -1480,6 +1480,10 @@ fn refused(e: ManagerError) -> CompanionsError {
                 code
                 @ ("managed_client_in_use" | "managed_source_in_use" | "sink_refused" | "timed_out"),
         } => CompanionsError::Refused(code),
+        ManagerError::Step {
+            code: code @ "login_restart_failed",
+            ..
+        } => CompanionsError::Refused(code),
         // A new password for its web login: yours to change in it, or it
         // didn't take the new one (it isn't running, say).
         ManagerError::Step {

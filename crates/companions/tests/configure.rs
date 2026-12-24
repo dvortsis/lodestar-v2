@@ -1285,19 +1285,26 @@ async fn prowlarrs_answers_are_told_apart() {
         assert_eq!(got, asked, "{status}");
     }
 
-    let good = prowlarr_handler(prowlarr_state());
-    let server = Server::start(Arc::new(move |seen: &Seen| match seen.method.as_str() {
-        "PUT" => reply(400, r#"[{"propertyName":"LogSizeLimit"}]"#),
-        _ => good(seen),
-    }))
-    .await;
-    let target = server.loopback();
-    let creds = Creds(HashMap::from([("api_key", API_KEY)]));
-    let input = ConfigureInput::new(&creds).installed(receipt(&target));
-    assert_eq!(
-        prowlarr::set_login(&http, &target, &input, LoginAsk::Always, None).await,
-        Err(AdapterError::Refused("host_setting_log_size"))
-    );
+    for (setting, code) in [
+        ("LogSizeLimit", "host_setting_log_size"),
+        ("AllowedHosts", "host_setting_hosts"),
+        ("TrustedNetworks", "host_setting_networks"),
+        ("Another", "host_settings_refused"),
+    ] {
+        let good = prowlarr_handler(prowlarr_state());
+        let server = Server::start(Arc::new(move |seen: &Seen| match seen.method.as_str() {
+            "PUT" => reply(400, format!(r#"[{{"propertyName":"{setting}"}}]"#)),
+            _ => good(seen),
+        }))
+        .await;
+        let target = server.loopback();
+        let creds = Creds(HashMap::from([("api_key", API_KEY)]));
+        let input = ConfigureInput::new(&creds).installed(receipt(&target));
+        assert_eq!(
+            prowlarr::set_login(&http, &target, &input, LoginAsk::Always, None).await,
+            Err(AdapterError::Refused(code))
+        );
+    }
 }
 
 /// Your own Prowlarr's login is never read or changed.

@@ -482,8 +482,8 @@ export interface paths {
         };
         get?: never;
         /**
-         * Sets whom its web login is asked of, at once and without a restart in
-         *     one that runs. Asking fewer people (`not_local`) needs the admin
+         * Sets whom its web login is asked of. Lodestar restarts the companion when
+         *     the setting needs it, and answers once it runs again. Asking fewer people (`not_local`) needs the admin
          *     `password` (`428 confirm_required`); going back to `always` doesn't.
          *     `200` once saved: `applied` says whether the companion does so now; when
          *     it doesn't, it does from its next start.
@@ -14181,7 +14181,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `takes_no_login`, `not_installed`, `busy`, `not_wired`. Nothing was saved. */
+            /** @description `takes_no_login`, `not_installed`, `busy`, `not_wired`, `sandbox_level_dropped`, or `login_restart_failed` (it didn't start again, so everyone is still asked). Nothing was saved. */
             409: {
                 headers: {
                     [name: string]: unknown;

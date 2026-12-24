@@ -456,14 +456,14 @@ If you've lost the password of your own login, select **Login setting** on the r
 - **Always (recommended).** Everyone signs in, on this computer too. This is how it starts, after an update too.
 - **Not for local addresses.** Nobody has to sign in on this computer. Lodestar asks for **Your Lodestar password** before it saves this.
 
-**Result:** The row says **Saved. It's in effect now.** Prowlarr isn't restarted. Going back to **Always** needs no password. If someone else may have used Prowlarr in the meantime, also make a new API key under **Passwords and keys**.
+**Result:** The row says **Saved. Prowlarr does so now.** Lodestar restarts Prowlarr when the setting needs it, so saving can take a little longer. If Prowlarr doesn't start again, everyone still has to sign in, and the row says so. Going back to **Always** needs no password. If someone else may have used Prowlarr in the meantime, also make a new API key under **Passwords and keys**.
 
 > [!WARNING]
 > With **Not for local addresses**, anything on this computer can control Prowlarr without a login: every program, every person who uses it, any Docker container on this computer, or a website you open in a browser on this computer.
 >
 > - **Keep Always if a program on this computer opens Prowlarr to others,** such as a [reverse proxy](glossary.md#tls-reverse-proxy) or a tunnel. Visitors who come through it may get in without a login, from your home network and possibly from the internet.
 > - Lodestar keeps Prowlarr's web page on this computer. It can't tell whether another program passes visitors on.
-> - Prowlarr then answers only at `127.0.0.1`, `localhost` and this computer's name, from its next restart. If you open it by another name, add that name under **Allowed Hosts** in Prowlarr's own settings. Lodestar keeps a list of your own as it is.
+> - Prowlarr then answers only at `127.0.0.1`, `localhost` and this computer's name. If you open it by another name, add that name under **Allowed Hosts** in Prowlarr's own settings, then select **Restart** for it in Lodestar. Lodestar keeps a list of your own as it is.
 
 If Prowlarr doesn't start because it refuses one of its own settings, its row says so. For a setting kept in Prowlarr's file, the row gives the file and the line to delete. Deleting it puts that setting back to normal and changes nothing else.
 
@@ -508,7 +508,7 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **This can't be done yet.** | Only qBittorrent can be added under **Companions you already run** today. |
 | **Lodestar is using a download client you set up yourself.** | You already added a download client by hand. Remove it in **Settings → Integrations**, then install qBittorrent from Lodestar again. |
 | A port is already in use | A companion Lodestar installed always uses its usual port on this computer, `8080` or `9696`, and can't be moved. Find the other program, stop it or move it, then select **Restart**. On Windows run `netstat -ano \| findstr :8080`. On Linux run `ss -ltnp`. |
-| **This companion isn't available to install yet.** | This version of Lodestar has no checked download for it. Run it as its own container (section 8.3 or 8.4), or install it yourself and use section 8.7. |
+| **This companion isn't available to install yet.** | This version of Lodestar has no checked download for it, and no checked image for its Compose or Unraid files either. Today that's only FlareSolverr, which Lodestar works without. |
 | **Lodestar is running in a container, so it can't install this program itself.** | Run the companion as its own container (section 8.3 or 8.4). |
 | **This program isn't available for this computer.** | There's no build for your system. Install it yourself and use section 8.7. |
 | **The sandbox on this computer is now lower than the level this companion was installed with, …** | Its sandbox level dropped. Find out why first, then accept the lower level only if you're sure. See [When the sandbox level drops](#when-the-sandbox-level-drops). |
