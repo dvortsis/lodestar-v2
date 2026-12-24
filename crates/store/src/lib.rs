@@ -1146,9 +1146,8 @@ impl Store {
             .map(|u| swarm::apply(&tx, u))
             .collect::<Result<_>>()?;
         insights::write(&tx, batch.counters, batch.cohorts, batch.events)?;
-        filter::write_with_sigs(&tx, batch.filtered, batch.hold_sigs)?;
         // Nothing stays stored under a hash this batch holds back.
-        let deleted = delete_held(&tx, batch.filtered)?;
+        let deleted = write_holds(&tx, batch.filtered, batch.hold_sigs)?;
         let stale_class = match batch.class_gen {
             Some(g) if rules::class_gen(&tx)? != g => {
                 let mut stmt = tx.prepare_cached(
@@ -1272,13 +1271,7 @@ impl Store {
         for r in refiled {
             if r.filtered.held.is_some() {
                 filter::refiled_sig(&tx, &self.codec, r, &mut sigs)?;
-                // Cached: the delete carries Insights' trigger.
-                deleted |= tx
-                    .prepare_cached("DELETE FROM torrents WHERE id = ?1")?
-                    .execute([r.id])?
-                    > 0;
-                tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
-                    .execute([r.id])?;
+                deleted |= !delete_stored_ids(&tx, &[r.id])?.is_empty();
             } else if r.flags != 0 {
                 let marked = tx.execute(
                     "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1 AND flags & ?2 != ?2",
@@ -1291,7 +1284,7 @@ impl Store {
             }
             filtered.push(r.filtered);
         }
-        filter::write_with_sigs(&tx, &filtered, &sigs)?;
+        deleted |= !write_holds(&tx, &filtered, &sigs)?.is_empty();
         tx.commit()?;
         if deleted {
             self.scrub_wal();
@@ -1402,7 +1395,7 @@ impl Store {
                 filtered.push(r.filtered);
             }
         }
-        filter::write_with_sigs(&tx, &filtered, &sigs)?;
+        deleted |= !write_holds(&tx, &filtered, &sigs)?.is_empty();
         tx.commit()?;
         if deleted {
             self.scrub_wal();
@@ -2376,11 +2369,17 @@ fn is_held(tx: &Connection, hashes: impl Iterator<Item = InfoHash>) -> Result<bo
     Ok(pairs::held_hashes(tx, &hashes)?.is_some())
 }
 
-/// Deletes the stored torrents under any hash a held decision in
-/// `filtered` covers, and logs them so the search indexer drops their
-/// documents: in the hold's own transaction, as every other hold path
-/// does. Returns the deleted ids.
-fn delete_held(tx: &Connection, filtered: &[Filtered<'_>]) -> Result<Vec<i64>> {
+/// Writes `filtered` with `sigs` ([`filter::write_with_sigs`]), and deletes
+/// the stored torrents under any hash a held decision among them covers,
+/// or a hash paired with it, each logged so the search indexer drops its
+/// document: every write that records a hold goes through here, so nothing
+/// stays stored under one. Returns the deleted ids.
+pub(crate) fn write_holds(
+    tx: &rusqlite::Transaction<'_>,
+    filtered: &[Filtered<'_>],
+    sigs: &[([u8; 20], u64)],
+) -> Result<Vec<i64>> {
+    filter::write_with_sigs(tx, filtered, sigs)?;
     let mut ids = Vec::new();
     for f in filtered.iter().filter(|f| f.held.is_some()) {
         ids.extend(delete_stored_under(tx, f.hashes)?);
