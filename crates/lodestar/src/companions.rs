@@ -134,10 +134,10 @@ fn shown_path(p: &Path) -> String {
 /// are in `home`, as the row says it.
 fn failure_of(code: &str, home: &Path) -> Option<CompanionFailure> {
     use lodestar_companions::configure::prowlarr;
-    use lodestar_companions::manager::{KEY_MISSING, SETTINGS_DAMAGED};
+    use lodestar_companions::manager::{DOWNLOADS_HOME, KEY_MISSING, SETTINGS_DAMAGED};
     let file = || Some(shown_path(&home.join("config.xml")));
     let (code, file, setting) = match code {
-        prowlarr::LOGIN_NOT_ASKED | KEY_MISSING => (code, None, None),
+        prowlarr::LOGIN_NOT_ASKED | KEY_MISSING | DOWNLOADS_HOME => (code, None, None),
         STORE_FAILED => ("login_not_saved", None, None),
         SETTINGS_DAMAGED => (code, file(), None),
         _ => {
@@ -2356,6 +2356,7 @@ pub(crate) fn downloads_rule(
     let real = check_downloads(data, id, Path::new(folder)).map_err(|e| match e {
         LimitsError::DownloadsOverlapData => "downloads_overlap_data",
         LimitsError::DownloadsInsideCompanion => "downloads_inside_companion",
+        LimitsError::DownloadsHome => "bad_downloads",
         _ => "downloads_not_found",
     })?;
     // Saved as the start will grant it, through any link; still a path
@@ -4395,6 +4396,7 @@ mod tests {
         for (code, want) in [
             ("login_not_asked", ("login_not_asked", None, None)),
             ("api_key_missing", ("api_key_missing", None, None)),
+            ("downloads_home", ("downloads_home", None, None)),
             ("store", ("login_not_saved", None, None)),
             ("settings_damaged", ("settings_damaged", Some(&file), None)),
             (
@@ -6423,7 +6425,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_first_native_qbittorrent_install_takes_a_downloads_folder() {
-        let (_t, dir) = plain_tmp();
+        let name = "companions::tests::a_first_native_qbittorrent_install_takes_a_downloads_folder";
+        let Some((_t, dir, people)) = with_a_home_of_its_own(name) else {
+            return;
+        };
         let s = native_in(&dir);
         let (qbt, prowlarr) = (
             CompanionId::parse("qbittorrent").unwrap(),
@@ -6444,6 +6449,13 @@ mod tests {
             })
         };
         assert_eq!(check(&qbt, None), refused("downloads_required"));
+        // Its account's home, what holds it and what's hidden in it, each a
+        // path that's fine by its form.
+        for bad in [people.join("me"), people.clone(), people.join("link")] {
+            assert!(HostPath::parse(bad.to_str().unwrap()).is_ok());
+            assert_eq!(check(&qbt, Some(&bad)), refused("bad_downloads"), "{bad:?}");
+        }
+        assert!(check(&qbt, Some(&people.join("me/dl"))).is_ok());
         let real = std::fs::canonicalize(&outside).unwrap();
         assert_eq!(
             check(&qbt, Some(&outside)),
@@ -6651,6 +6663,32 @@ mod tests {
         let t = tempfile::Builder::new().prefix("t").tempdir().unwrap();
         let p = std::fs::canonicalize(t.path()).unwrap();
         (t, p)
+    }
+
+    /// Runs the test `name` again in a process of its own whose `HOME` is
+    /// `<people>/me`: there, a temporary folder and `<people>`; here,
+    /// `None`, once it passed.
+    #[cfg(unix)]
+    fn with_a_home_of_its_own(name: &str) -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
+        const AGAIN: &str = "LODESTAR_TEST_OWN_HOME";
+        if let Some(people) = std::env::var_os(AGAIN) {
+            let (t, dir) = plain_tmp();
+            return Some((t, dir, people.into()));
+        }
+        let (_t, dir) = plain_tmp();
+        for d in ["me/.config", "me/dl"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::os::unix::fs::symlink(dir.join("me/.config"), dir.join("link")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("HOME", dir.join("me"))
+            .env(AGAIN, &dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        None
     }
 
     #[cfg(unix)]

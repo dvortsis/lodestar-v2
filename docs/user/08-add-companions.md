@@ -301,7 +301,7 @@ A companion installed before this check existed has no saved level. Its first st
 
 ### What Lodestar keeps an eye on
 
-Lodestar checks each companion's health every 30 seconds. After three failed checks it restarts it, waiting 1 second, then 2, doubling up to 5 minutes. After five crashes within 10 minutes it stops restarting it. The row then shows **Not responding**. Select **Restart** to try again. **Logs** shows its recent output, with passwords removed.
+Lodestar checks each companion's health every 30 seconds. After three failed checks it restarts it, waiting 1 second, then 2, doubling up to 5 minutes. After five crashes within 10 minutes it stops restarting it. The row then shows **Not responding**. Select **Restart** to try again. If the row says that qBittorrent's downloads folder is your home folder, remove qBittorrent and install it again with another folder, such as `/srv/downloads`: your downloads stay. **Logs** shows its recent output, with passwords removed.
 
 ### Install qBittorrent on Windows
 
@@ -516,7 +516,7 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **Something else is changing this companion. Try again in a minute.** | An install or restart is running. Wait for it to finish. |
 | **The Prowlarr source uses your own Prowlarr.** | Keep using your own Prowlarr. Lodestar never replaces it with its own. |
 | **Enter a downloads folder.** | qBittorrent needs one the first time Lodestar installs it. Type the full path of an existing folder, such as `/srv/downloads`. |
-| **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc`, or a home folder itself such as `/home/alex`, can't be used; a folder inside it, such as `/home/alex/Downloads`, can. |
+| **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc`, a home folder itself such as `/home/alex`, a folder that holds it, or a hidden folder in it such as `/home/alex/.config` can't be used, wherever your home folder is. An ordinary folder inside it, such as `/home/alex/Downloads`, can. |
 | **Lodestar can't write to that folder.** | Give Lodestar write access to the folder. With the Linux service, see the note in section 8.5. |
 | **That folder doesn't exist.** | Create the downloads folder first, then select **Install** again. |
 | **That folder is inside Lodestar's data folder or contains it.** | Choose a folder that has nothing to do with Lodestar's data folder, such as `/srv/downloads`. Downloads there could fill the disk Lodestar's database is on. |
