@@ -9,7 +9,8 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 2.1 | Unraid Add Container with Repository pinned to `0.5.1` and Data on the pool | Owner | Pending host capture; `unraid-template-illustration.svg` shows the main fields |
 | 2.3 | PUID 99 and PGID 100 in Advanced View | Owner | Pending host capture; `unraid-puid-pgid-illustration.svg` (its source stamp is `lodestar.xml:28-31` since the unused Hot path and Cold path fields were removed) |
 | 2.5 | Container log with setup token redacted | Owner | Pending host capture |
-| 2.5 | Setup: Legal Notice, token, then password | Release UI | `setup-screen.png` (Figure 2.3) |
+| 2.5 | Setup: the token step | Mock fixtures | Present (`setup-screen.png`, Figure 2.3, from `npm run docs:shots`) |
+| 2.5 | Setup: the Legal Notice step with its summary | Mock fixtures | Present (`setup-notice.png`, Figure 2.4, from `npm run docs:shots`); newer than v0.6.0 |
 | 3.3 | Settings → Crawler, VPN interface with `wg0` typed in and its note | Mock fixtures | Present (`settings-vpn-interface.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 3.3 | Insights and the status pill showing VPN down, with the reason | Mock fixtures | Present (`insights-vpn-down.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 3.3 | Unraid's WireGuard tunnel page (VPN Manager), with keys and addresses hidden | Owner | Pending host capture, with the Unraid version in the caption |
@@ -40,4 +41,4 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 9.7 | A worker's details with its actions and budget | Fixture capture | Present (`workers/workers-drawer.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 9.7 | Status pill with the fleet ("· 3 workers · 4.2k/h") and Insights By worker with Marginal gain | Fixture capture | Pending; needs a fleet and a per-worker stage fixture in `web/e2e/docs/shots.docs.ts` |
 
-`setup-notice.png` and `sources-{light,dark}.png` remain development assets. The guide does not use them.
+`sources-{light,dark}.png` remain development assets. The guide does not use them.
