@@ -43,8 +43,10 @@
 //!
 //! **After connecting** ([`peer`], [`PeerGuard`]): the same judgment is
 //! made of the socket on the server side of one connection, from its two
-//! ends, ahead of anything being sent on it. Its account comes from the same
-//! places: the connection's row in `/proc/net/tcp` on Linux; on Windows,
+//! ends, ahead of anything being sent on it. On Linux, the connection and
+//! the listener at its address both have to be trusted; they're read in one
+//! go. The account comes from the same places: the connection's and the
+//! listener's rows in `/proc/net/tcp` on Linux; on Windows,
 //! its owning process from `netstat -ano`'s row for that pair, then that
 //! process's owner SID (or program) through one PowerShell call by
 //! process id, with none for a process of Lodestar's own.
@@ -57,7 +59,7 @@
 //! blocking thread.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -277,17 +279,13 @@ pub fn is_loopback(ip: IpAddr) -> bool {
 
 /// Whether a listener bound to `bound` takes connections to `to`: the
 /// same address, its family's wildcard, or for an IPv4 `to`, an IPv6
-/// wildcard or mapped form. A dual-stack socket's v6-only flag can't be
-/// seen, so an IPv6 wildcard counts.
+/// wildcard. Either may be IPv4 in its mapped form. A dual-stack socket's
+/// v6-only flag can't be seen, so an IPv6 wildcard counts.
 pub fn takes(bound: IpAddr, to: IpAddr) -> bool {
-    match (bound, to) {
+    match (bound.to_canonical(), to.to_canonical()) {
         (IpAddr::V4(b), IpAddr::V4(t)) => b == t || b.is_unspecified(),
-        (IpAddr::V6(b), IpAddr::V4(t)) => {
-            b.is_unspecified()
-                || b.to_ipv4_mapped()
-                    .is_some_and(|m| m == t || m == Ipv4Addr::UNSPECIFIED)
-        }
-        (IpAddr::V6(b), IpAddr::V6(t)) => b == t || b == Ipv6Addr::UNSPECIFIED,
+        (IpAddr::V6(b), IpAddr::V4(_)) => b.is_unspecified(),
+        (IpAddr::V6(b), IpAddr::V6(t)) => b == t || b.is_unspecified(),
         (IpAddr::V4(_), IpAddr::V6(_)) => false,
     }
 }
@@ -436,10 +434,12 @@ pub fn listening(port: u16) -> Option<Listening> {
 }
 
 /// Who holds the server side of the connection from `local` to `remote`,
-/// begun at `since`, as one holder bound at `remote`'s address (no holder
-/// when no socket on this machine has that pair), or `None` when that can't
-/// be told. On Windows, a process created after `since` can't be told: the
-/// socket can't have been its own when the connection began. It blocks.
+/// begun at `since`, as holders bound at `remote`'s address (none when no
+/// socket on this machine has that pair), or `None` when that can't be told.
+/// On Linux the listeners at that address are holders too, and with none
+/// left there it can't be told. On Windows, a process created after `since`
+/// can't be told: the socket can't have been its own when the connection
+/// began. It blocks.
 pub fn peer(local: SocketAddr, remote: SocketAddr, since: SystemTime) -> Option<Listening> {
     imp::peer(local, remote, since)
 }
@@ -710,7 +710,9 @@ pub fn listening_or_own(port: u16) -> Option<Listening> {
         let holders = ["0.0.0.0", "::"]
             .iter()
             .map(|b| Holder {
-                bound: b.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+                bound: b
+                    .parse()
+                    .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
                 account: Some(own.clone()),
                 program: None,
                 kin: Kin::Apart,
@@ -871,25 +873,20 @@ mod imp {
             rows.extend(listener::connection_in_table(&text, v6, remote, local)?);
             listeners.extend(listener::bound_in_table(&text, v6, remote.port())?);
         }
+        // The listener that takes the address has to be trusted too, and
+        // with none left there it can't be told. A connection that isn't
+        // accepted yet (inode 0) has no other holder: its uid column
+        // doesn't name one.
         let mut sockets = Vec::new();
-        for (uid, inode) in rows {
-            if inode != 0 {
-                sockets.push((remote.ip(), uid, inode));
-                continue;
-            }
-            // Not accepted yet: no process holds the socket, and its uid
-            // column doesn't name one. It's the listener's that takes the
-            // address; with none there, it can't be told.
-            let taking: Vec<_> = listeners
-                .iter()
-                .filter(|(bound, _, _)| super::takes(*bound, remote.ip()))
-                .map(|(_, uid, inode)| (remote.ip(), *uid, *inode))
-                .collect();
-            if taking.is_empty() {
+        if !rows.is_empty() {
+            let taking = (listeners.into_iter()).filter(|(b, _, _)| super::takes(*b, remote.ip()));
+            sockets.extend(taking.map(|(_, uid, inode)| (remote.ip(), uid, inode)));
+            if sockets.is_empty() {
                 return None;
             }
-            sockets.extend(taking);
         }
+        let held = rows.into_iter().filter(|(_, inode)| *inode != 0);
+        sockets.extend(held.map(|(uid, inode)| (remote.ip(), uid, inode)));
         let mut holders = holders(proc, &own, sockets, &late);
         holders.sort_unstable_by_key(|h| (h.account.as_ref().map(Account::id), h.kin));
         holders.dedup();
@@ -975,7 +972,8 @@ mod imp {
             let header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
             // 127.0.0.1:8080 from 127.0.0.1:50000 (0xC350), under uid 1001.
             let row = "  0: 0100007F:1F90 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1001        0 4242 1 0 100 0 0 10 0\n";
-            fs::write(net.join("tcp"), format!("{header}{row}")).unwrap();
+            let listens = "  1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 5151 1 0 100 0 0 10 0\n";
+            fs::write(net.join("tcp"), format!("{header}{row}{listens}")).unwrap();
             let server: SocketAddr = "127.0.0.1:8080".parse().unwrap();
             let client: SocketAddr = "127.0.0.1:50000".parse().unwrap();
             let got = peer_in(dir.path(), client, server, Account::Uid(7)).unwrap();
@@ -994,7 +992,7 @@ mod imp {
             assert!(none.holders.is_empty());
             // Two owners on one pair: both are held to account.
             let twin = row.replace("1001", "1002");
-            fs::write(net.join("tcp"), format!("{header}{row}{twin}")).unwrap();
+            fs::write(net.join("tcp"), format!("{header}{row}{twin}{listens}")).unwrap();
             let both = peer_in(dir.path(), client, server, Account::Uid(7)).unwrap();
             assert_eq!(both.holders.len(), 2);
             // Not accepted yet (inode 0): its uid column, here 0, isn't an
@@ -1072,9 +1070,13 @@ mod imp {
             assert_eq!(asked(&served).await, Ok(()));
             assert_eq!(asked(&[listener(1001)]).await, untrusted);
             // It closed its port once it had the connection.
-            assert_eq!(asked(&[conn("01", 1001, 5)]).await, untrusted);
-            assert_eq!(asked(&[conn("08", 1001, 5)]).await, untrusted);
-            assert_eq!(asked(&[conn("01", 0, 5)]).await, Ok(()));
+            for (state, uid) in [("01", 1001), ("08", 1001), ("01", 0)] {
+                assert_eq!(
+                    asked(&[conn(state, uid, 5)]).await,
+                    unverified,
+                    "{state} {uid}"
+                );
+            }
             // And half of the connection, which it can still read from.
             for state in ["04", "05", "06", "07", "09", "0B"] {
                 assert_eq!(asked(&[conn(state, 1001, 5)]).await, unverified, "{state}");
@@ -1085,6 +1087,118 @@ mod imp {
             assert_eq!(asked(&[]).await, Ok(()));
             let other = row("0100007F:C351", "01", 1001, 5);
             assert_eq!(asked(&[other]).await, Ok(()));
+        }
+
+        /// The connection and the listener at its address both have to be
+        /// trusted, over IPv4, IPv6 and a mapped address.
+        #[tokio::test]
+        async fn a_connection_and_its_listener_are_both_judged() {
+            use super::super::{Approved, Listener, PeerGuard};
+            use lodestar_integrations::net::{ListenerRefusal, PeerCheck as _};
+            let dir = tempfile::tempdir().unwrap();
+            let net = dir.path().join("net");
+            fs::create_dir(&net).unwrap();
+            let approved = std::sync::Arc::new(Approved::new());
+            let proc = dir.path().to_owned();
+            // Lodestar's account is 7, and 1001 another. This process has the
+            // connection's socket open where that's 7's.
+            let fd = dir.path().join(std::process::id().to_string()).join("fd");
+            fs::create_dir_all(&fd).unwrap();
+            std::os::unix::fs::symlink("socket:[5]", fd.join("3")).unwrap();
+            let guard = PeerGuard::new(approved.clone()).with_read(std::sync::Arc::new(
+                move |local, remote, _| peer_in(&proc, local, remote, Account::Uid(7)),
+            ));
+            // Addresses as the table has them, on a little-endian computer.
+            const LO6: &str = "00000000000000000000000001000000";
+            const MAPPED: &str = "0000000000000000FFFF00000100007F";
+            const ANY6: &str = "00000000000000000000000000000000";
+            let untrusted = Err(ListenerRefusal::Untrusted);
+            let unverified = Err(ListenerRefusal::Unverified);
+            for (file, at, any, server, client) in [
+                (
+                    "tcp",
+                    "0100007F",
+                    "00000000",
+                    "127.0.0.1:8080",
+                    "127.0.0.1:50000",
+                ),
+                ("tcp6", LO6, ANY6, "[::1]:8080", "[::1]:50000"),
+                ("tcp6", MAPPED, ANY6, "127.0.0.1:8080", "127.0.0.1:50000"),
+            ] {
+                let (server, client): (SocketAddr, SocketAddr) =
+                    (server.parse().unwrap(), client.parse().unwrap());
+                let row = |ends: String, state: &str, uid: u32, inode: u32| {
+                    format!(
+                        "  0: {ends} {state} 00000000:00000000 00:00000000 00000000  {uid}        0 {inode} 1 0 100 0 0 10 0\n"
+                    )
+                };
+                let conn = |uid| row(format!("{at}:1F90 {at}:C350"), "01", uid, 5);
+                let listener =
+                    |bound: &str, uid| row(format!("{bound}:1F90 {any}:0000"), "0A", uid, 6);
+                let asked = async |rows: &[String]| {
+                    for f in ["tcp", "tcp6"] {
+                        let rows = if f == file {
+                            rows.concat()
+                        } else {
+                            String::new()
+                        };
+                        fs::write(net.join(f), format!("header\n{rows}")).unwrap();
+                    }
+                    let since = std::time::SystemTime::now();
+                    guard.check(client, server, since).await
+                };
+                for bound in [at, any] {
+                    // An app or a container's port that `root` serves.
+                    assert_eq!(asked(&[conn(0), listener(bound, 0)]).await, Ok(()), "{at}");
+                    let theirs = [conn(7), listener(bound, 1001)];
+                    assert_eq!(asked(&theirs).await, untrusted, "{at}");
+                    // Two listeners: both are held to account.
+                    let both = [conn(7), listener(at, 0), listener(any, 1001)];
+                    assert_eq!(asked(&both).await, untrusted, "{at}");
+                    // The one you approved for the port.
+                    approved.set(8080, Listener::Account(Account::Uid(1001)));
+                    assert_eq!(asked(&theirs).await, Ok(()), "{at}");
+                    approved.clear(8080);
+                }
+                // None left, or only another port's.
+                assert_eq!(asked(&[conn(0)]).await, unverified, "{at}");
+                let elsewhere = listener(any, 0).replace(":1F90", ":1F91");
+                assert_eq!(asked(&[conn(0), elsewhere]).await, unverified, "{at}");
+                if file == "tcp" {
+                    let beside = listener("0200007F", 0);
+                    assert_eq!(asked(&[conn(0), beside]).await, unverified);
+                }
+                // An untrusted connection stays one, whoever listens.
+                assert_eq!(
+                    asked(&[conn(1001), listener(any, 0)]).await,
+                    untrusted,
+                    "{at}"
+                );
+                assert_eq!(asked(&[conn(1001)]).await, unverified, "{at}");
+                // Nothing here has it: a container's port with no program
+                // of its own in front.
+                assert_eq!(asked(&[]).await, unverified, "{at}");
+            }
+
+            // IPv4 asked for in its mapped form, and not accepted yet: a
+            // listener on the IPv4 address counts beside an IPv6 one.
+            let row = |ends: &str, state: &str, uid: u32, inode: u32| {
+                format!(
+                    "  0: {ends} {state} 00000000:00000000 00:00000000 00000000  {uid}        0 {inode} 1 0 100 0 0 10 0\n"
+                )
+            };
+            let conn = row("0100007F:1F90 0100007F:C350", "01", 7, 0);
+            let v6 = row(&format!("{ANY6}:1F90 {ANY6}:0000"), "0A", 0, 6);
+            fs::write(net.join("tcp6"), format!("header\n{v6}")).unwrap();
+            let (server, client) = ("[::ffff:127.0.0.1]:8080", "[::ffff:127.0.0.1]:50000");
+            for (uid, want) in [(1001, untrusted), (0, Ok(()))] {
+                let v4 = row("0100007F:1F90 00000000:0000", "0A", uid, 7);
+                fs::write(net.join("tcp"), format!("header\n{conn}{v4}")).unwrap();
+                let since = std::time::SystemTime::now();
+                let (client, server) = (client.parse().unwrap(), server.parse().unwrap());
+                let got = guard.check(client, server, since).await;
+                assert_eq!(got, want, "{uid}");
+            }
         }
 
         #[test]
@@ -1832,6 +1946,15 @@ mod tests {
         assert!(takes(ip("::"), v6));
         assert!(!takes(ip("0.0.0.0"), v6));
         assert!(!takes(ip("127.0.0.1"), v6));
+        assert!(!takes(ip("::ffff:127.0.0.1"), v6));
+        // The same for IPv4 asked for in its mapped form.
+        let mapped = ip("::ffff:127.0.0.1");
+        for bound in ["127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1"] {
+            assert!(takes(ip(bound), mapped), "{bound}");
+        }
+        for bound in ["127.0.0.2", "::1", "::ffff:127.0.0.2"] {
+            assert!(!takes(ip(bound), mapped), "{bound}");
+        }
     }
 
     #[test]
