@@ -29,10 +29,15 @@ tokio-rustls = { version = "=0.26.6", default-features = false }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 zstd = "=0.14.3"
 
+# The clock that counts a machine's sleep (`cutoff`); already in the lockfile
+# through the binary crate.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { version = "1.1.5", features = ["time"] }
+
 [lints]
 workspace = true
 
 [dev-dependencies]
 proptest = "1.11.0"
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "test-util"] }

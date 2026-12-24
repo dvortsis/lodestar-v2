@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,14 +25,16 @@ use lodestar_pipeline::reverify::{
 };
 use lodestar_sources::pool::{Reservation, spawn};
 use lodestar_sources::{
-    BoxFuture, Fetcher, FunnelCounts, PeerIpCap, PeerRequest, PoolConfig, PoolHandle, PoolIo,
-    Shutdown,
+    BoxFuture, DialGate, Fetcher, FunnelCounts, Outside, PeerIpCap, PeerRequest, PoolConfig,
+    PoolHandle, PoolIo, Shutdown,
 };
 use lodestar_store::{Prepared, PreparedTorrent, SourceId, Store, StoreConfig, WriteBatch, flags};
 use proptest::prelude::*;
 use tokio::sync::{Semaphore, mpsc};
 
 const T: i64 = 1_700_000_000;
+/// Longer than anything in a test takes.
+const PATIENT: Duration = Duration::from_secs(600);
 const KEY: [u8; 16] = [0x42; 16];
 
 fn info_bytes(name: &str, private: bool) -> Vec<u8> {
@@ -784,6 +786,58 @@ async fn a_fetch_this_server_cant_make_is_not_now() {
 
     assert_eq!(calls.load(Ordering::Relaxed), 0, "nobody was dialled");
     assert_eq!(with(has_it()).refetch(key).await, dict(raw));
+}
+
+/// A check that waits for a connection, or has one, when its pool's gate
+/// shuts (a worker cut off from its coordinator) is not now, so it's put
+/// back. Another pool, whose gate is its own, goes on meanwhile.
+#[tokio::test]
+async fn a_check_cut_off_while_it_waits_is_not_now() {
+    let raw = info_bytes("cut off", false);
+    let key = Info::parse(&raw).unwrap().primary_hash();
+    let open = Arc::new(AtomicBool::new(true));
+    let gate = open.clone();
+    let one = PoolConfig {
+        max_sockets: 1,
+        gate: DialGate(Some(Arc::new(move || gate.load(Ordering::Acquire)))),
+        ..PoolConfig::default()
+    };
+    let dialled: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
+    let go = Arc::new(Semaphore::new(0));
+    let fetcher = Arc::new(Slow {
+        raw: raw.clone(),
+        good: addr(1),
+        go: go.clone(),
+        dialled: dialled.clone(),
+    });
+    let (pool, _running) = a_pool(fetcher.clone(), one);
+    let (other, _other_running) = a_pool(fetcher.clone(), PoolConfig::default());
+    let refetch = |pool, peer| {
+        let r = pool_refetch(pool, fetcher.clone(), vec![finder(key, vec![addr(peer)])]);
+        tokio::spawn(async move { r.refetch(key).await })
+    };
+    let has_it = refetch(&pool, 1);
+    until("the one connection taken", || {
+        *dialled.lock().unwrap() == [addr(1)]
+    })
+    .await;
+    let waits = tokio::spawn({
+        let pool = pool.clone();
+        async move { pool.fetch_outside(addr(2), key, PATIENT).await }
+    });
+    pool.queued().await;
+    open.store(false, Ordering::Release);
+    pool.queued().await;
+    assert_eq!(waits.await.unwrap(), Outside::NotNow);
+    assert_eq!(refetch(&pool, 3).await.unwrap(), Refetched::NotNow);
+    // The other pool lends as before.
+    let lent = refetch(&other, 1);
+    until("its dial", || dialled.lock().unwrap().len() == 2).await;
+    go.add_permits(2);
+    assert_eq!(lent.await.unwrap(), dict(raw.clone()));
+    // One already connected finishes.
+    assert_eq!(has_it.await.unwrap(), dict(raw));
+    assert_eq!(*dialled.lock().unwrap(), [addr(1), addr(1)]);
 }
 
 /// Hands over a dict from `good` alone, once `go` lets it; every other peer

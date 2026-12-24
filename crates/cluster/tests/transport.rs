@@ -312,6 +312,31 @@ async fn lifecycle(c: &Coord, mut a: WorkerSession, b: WorkerSession) {
     assert_eq!(s.leases + s.pending, 0);
 }
 
+/// A worker counts as stopped only while its last session ended with its
+/// own word that it had: not once it's back, nor when it's lost after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_is_stopped_until_it_starts_again() {
+    guard(async {
+        let c = coordinator(config()).await;
+        let nas = c.join("nas").await;
+        let is = |connected, stopped| {
+            move |s: &FleetSnapshot| {
+                let w = s.workers.iter().find(|w| w.worker != WorkerId::LOCAL);
+                w.is_some_and(|w| (w.connected, w.stopped) == (connected, stopped))
+            }
+        };
+        let session = c.session(&nas).await;
+        until(&c.server, is(true, false)).await;
+        session.drained().await.unwrap();
+        until(&c.server, is(false, true)).await;
+        let session = c.session(&nas).await;
+        until(&c.server, is(true, false)).await;
+        drop(session);
+        until(&c.server, is(false, false)).await;
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_lifecycle_over_mutual_tls() {
     guard(async {

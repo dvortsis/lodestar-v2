@@ -481,7 +481,7 @@ fn downloads_refusal(code: &str) -> String {
 }
 
 /// `p` as one shell word.
-fn quoted(p: &str) -> String {
+pub(crate) fn quoted(p: &str) -> String {
     match p
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
