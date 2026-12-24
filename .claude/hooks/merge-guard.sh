@@ -14,7 +14,10 @@
 # approves runs, by hand (X-sec-S5-05-07, X-sec-S5-08-09). That check runs
 # before the runner's exemption. One exception, for release 0.6.0 only: the
 # runner may run the three pushes in OWNER_GRANT (docs/owner-decisions.md
-# §2.124), each written out in full with its commit. A comment holding an
+# §2.124), each written out in full with its commit. And one way to publish:
+# the runner may run .github/scripts/publish_release.py, which puts the text
+# in a draft the owner's tag made, checks it and publishes it (§2.130); any
+# other change to a release stays refused, for the runner too. A comment holding an
 # operator instruction is refused for every session but the runner
 # (X-sec-S5-08-09). It reads the command as shell words
 # (TAG_CHECK, Python's shlex, including the commands inside `sh -c "..."`);
@@ -42,6 +45,11 @@ import json, os, re, shlex, sys, urllib.parse
 OWNER_GRANT = tuple(
     "git push https://github.com/dvortsis/lodestar-v2.git 0bb1099cd6f353cdc62d7af0c7844babb44108ad^0:" + ref
     for ref in ("refs/heads/release/v0.6.0", "refs/tags/v0.6.0-rc.1", "refs/tags/v0.6.0"))
+
+# The owner let the runner publish a checked draft release (2026-12-24,
+# docs/owner-decisions.md §2.130), by this program alone: the whole command
+# must look like this, for a final version.
+PUBLISH = re.compile(r"python3 -I \.github/scripts/publish_release\.py v[0-9]+\.[0-9]+\.[0-9]+ --publish")
 
 OPS = ";&|()<>"
 WORD_OR_OP = re.compile(r"[;&|()<>]+|[^\s;&|()<>]+")
@@ -530,7 +538,8 @@ def check_gh(args, whole):
 def main():
     raw = sys.stdin.read()
     home = os.environ.get("HOME", "")
-    if raw in OWNER_GRANT and home and os.path.isfile(os.path.join(home, ".lodestar-runner")):
+    runner = home and os.path.isfile(os.path.join(home, ".lodestar-runner"))
+    if runner and (raw in OWNER_GRANT or PUBLISH.fullmatch(raw)):
         return 0
     whole = re.sub(r"\\\n", " ", raw)
     # Read twice: as a whole, with quotes running across lines and comments
@@ -548,6 +557,10 @@ def main():
                 return 2
         for i, w in enumerate(cmd):
             name = os.path.basename(w)
+            if name == "publish_release.py" and any(a == "--publish" or unreadable(a) for a in cmd[i + 1:]):
+                print("only the build runner publishes a release, with the whole command written as "
+                      "`python3 -I .github/scripts/publish_release.py vX.Y.Z --publish`.")
+                return 2
             if name == "git":
                 reason = check_git(cmd[i + 1:], any(os.path.basename(x) in ("xargs", "parallel") for x in cmd[:i]))
             elif name == "gh":
@@ -600,6 +613,7 @@ if [ "$tool" = Bash ]; then
       # The parser didn't run (no python3) or failed: refuse only the
       # commands it exists to read, so reading and committing still work.
       if printf '%s\n' "$cmd" | grep -Eq -e '(^|[^[:alnum:]_.-])git([^;&|]*[[:space:]])?push([[:space:]]|$)' \
+           -e 'publish_release\.py.*--publish' \
            -e '(^|[^[:alnum:]_.-])gh[[:space:]].*(release|workflow[[:space:]]+run|graphql)' \
            -e '(^|[^[:alnum:]_.-])gh[[:space:]].*(secret|variable)[[:space:]].*(-e|--env)' \
            -e '(^|[^[:alnum:]_.-])gh[[:space:]].*api.*((-X|--method)[[:space:]=]*["'"'"']?(POST|PUT|PATCH|DELETE)|[[:space:]](-[fF]|--field|--raw-field|--input))'; then
