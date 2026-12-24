@@ -1200,10 +1200,11 @@ fn held_back(store: &Store, row: &TorrentRow) -> lodestar_store::Result<bool> {
     swarm_held(store, row)
 }
 
-/// Whether a filter holds any of the torrent's swarm hashes.
+/// Whether a filter holds any of the torrent's swarm hashes, or a hash
+/// paired with one.
 fn swarm_held(store: &Store, row: &TorrentRow) -> lodestar_store::Result<bool> {
     let hashes = store.torrent_swarm_hashes(row.id)?.unwrap_or_default();
-    Ok(store.held_among(&hashes)?.into_iter().any(|h| h))
+    store.held_with_partners(&hashes)
 }
 
 /// Whether text that came from an enrichment plugin is withheld for this
@@ -1953,6 +1954,32 @@ pub(crate) mod tests {
             store_flags::FILES_PARTIAL,
         ] {
             assert!(!lookup_wanted(&row(0b1, Some(0), f)), "{f:#x}");
+        }
+    }
+
+    /// A torrent is held back by a hold on its own hash or on one paired
+    /// with it, the child-safety lists' included.
+    #[test]
+    fn a_held_hashs_partner_is_held_back() {
+        for hold in [
+            "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'CS-2a', 0)",
+            "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 1, 0)",
+        ] {
+            for own in [true, false] {
+                let (store, row) = identified_store();
+                let other = [0x5a; 20];
+                let c = store.connection();
+                c.execute(
+                    "INSERT INTO swarm_pair_keys (k, sealed)
+                     VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
+                    [&row.info_hash.0[..], &other[..]],
+                )
+                .unwrap();
+                assert!(!held_back(&store, &row).unwrap());
+                let h = if own { &row.info_hash.0 } else { &other };
+                c.execute(hold, [&h[..]]).unwrap();
+                assert!(held_back(&store, &row).unwrap(), "{hold} {own}");
+            }
         }
     }
 

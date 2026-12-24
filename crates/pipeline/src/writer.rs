@@ -1316,8 +1316,12 @@ impl Writer {
             // Only what nothing holds again since: a batch on another
             // connection may have held an expired hash anew.
             let _ = store.sync_floor_lists();
+            // With the hashes paired with them, which a hold counts for too.
             if let Ok((expired, _)) = &r
-                && let Err(e) = held.remove_released(expired, |hs| store.held_among(hs))
+                && let Err(e) = store.swarm_partners(expired).and_then(|partners| {
+                    let all = [&expired[..], &partners[..]].concat();
+                    held.remove_released(&all, |hs| store.held_among(hs))
+                })
             {
                 lodestar_log::log_event!(
                     crate::log_events::FILTER_PURGE_FAILED,
@@ -3564,23 +3568,9 @@ fn swarm_hashes(r: &Results) -> Vec<[u8; 20]> {
 }
 
 /// Your correction of the stored torrent a commit of the torrent with
-/// these swarm `hashes` is over: the first one under them whose own key is
-/// one of them, as only that row is rewritten (`upgrade_unverified`). The
-/// default when none is stored or you haven't corrected it. Blocking.
+/// these swarm `hashes` is over ([`Store::correction_over`]). Blocking.
 fn own_correction(store: &Store, hashes: &[[u8; 20]]) -> Result<Correction, lodestar_store::Error> {
-    for h in hashes {
-        let Some(id) = store.find(&InfoHash(*h))? else {
-            continue;
-        };
-        let own = store.correction(id)?;
-        let Some(row) = store.torrent_any(id)? else {
-            continue;
-        };
-        if hashes.contains(&row.info_hash.0) {
-            return Ok(own.map(crate::enrich::correction).unwrap_or_default());
-        }
-    }
-    Ok(Correction::default())
+    store.correction_over(hashes).map(crate::enrich::correction)
 }
 
 /// Reads your corrections of what `committing` is committed over: each
@@ -6118,6 +6108,7 @@ mod tests {
                     hits: &[],
                     marks: 0,
                     matched: None,
+                    core_beneath: false,
                 },
             })
         };
@@ -6286,6 +6277,7 @@ mod tests {
                         hits: &[],
                         marks: 0,
                         matched: None,
+                        core_beneath: false,
                     },
                 })],
             })
@@ -6704,6 +6696,23 @@ mod tests {
             "the sweep's quarantine, expired"
         );
         assert!(w.held.contains(&stored), "the adult hold, now a tombstone");
+    }
+
+    /// A quarantine that ends lets the hash paired with its own be fetched
+    /// again too.
+    #[tokio::test]
+    async fn an_expired_quarantine_frees_the_paired_hash() {
+        let (mut w, _) = arms_writer();
+        w.cfg.quarantine_secs = -1;
+        let other = [0x5a; 20];
+        let pair = "INSERT INTO swarm_pair_keys (k, sealed)
+                    VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))";
+        let c = w.store.as_ref().unwrap().connection();
+        c.execute(pair, [&[1u8; 20][..], &other[..]]).unwrap();
+        run_arms(&mut w).await;
+        w.held.insert(other);
+        w.purge().await;
+        assert!(!w.held.contains(&[1; 20]) && !w.held.contains(&other));
     }
 
     /// The passes that wait for the core re-judge run once it's done, and

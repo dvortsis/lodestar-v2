@@ -817,3 +817,41 @@ test.describe('X-narrow-states-2: no blank card', () => {
 		}
 	}
 });
+
+for (const width of [320, 390]) {
+	test(`a suspect torrent's warning shows beside the alert's own fact at ${width} px`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
+		detailMocks(mock, LANTERN, [
+			row(2, true, { swarm_suspect: true }),
+			row(1, true, { swarm_suspect: true, verified: false })
+		]);
+		await go('/alerts/1');
+		for (const id of [1, 2]) {
+			const badge = page.getByTestId(`alert-row-${id}-suspect-badge`);
+			await expect(badge).toHaveText('Suspect seeders');
+			await expect
+				.poll(() =>
+					badge.evaluate((el) => {
+						const line = el.closest('.rr-facts')!.getBoundingClientRect();
+						// The icon and the words, whole (standards §4).
+						const words = el.querySelector('span')!;
+						return [el.querySelector('svg')!, words].every((part) => {
+							const r = part.getBoundingClientRect();
+							return (
+								r.width > 8 &&
+								r.bottom <= line.bottom + 1 &&
+								r.right <= line.right + 1 &&
+								words.scrollWidth <= words.clientWidth
+							);
+						});
+					})
+				)
+				.toBe(true);
+			await expect(page.getByTestId(`alert-row-${id}-matched`)).toBeInViewport();
+		}
+	});
+}

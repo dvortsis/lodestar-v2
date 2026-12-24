@@ -493,6 +493,7 @@ placement:
   - X-flake-dht-restored-sample
   - X-flake-web-waits
   - X-va-results-list
+  - X-va-results-list-b
   - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-plugin-panic-status
@@ -702,6 +703,7 @@ placement:
   - X-sandbox-level-log
   - X-restore-search-time
   - X-flake-snapshot-clock
+  - X-flake-cli-busy-binary
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths

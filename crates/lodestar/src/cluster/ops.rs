@@ -1313,6 +1313,47 @@ impl lodestar_pipeline::reverify::Verdicts for ReverifyVerdicts {
             }
         })
     }
+
+    // The rest is only told, never a quarantine.
+
+    fn flagged(&self, w: WorkerId, checked: u64, unverifiable: u64) {
+        lodestar_log::log_event!(
+            events::WORKERS_CHECKS_UNVERIFIABLE,
+            worker = lodestar_log::Count(u64::from(w.0)),
+            checked = lodestar_log::Count(checked),
+            unverifiable = lodestar_log::Count(unverifiable)
+        );
+    }
+
+    fn mostly_dropped(&self, w: WorkerId, picked: u64, dropped: u64) {
+        lodestar_log::log_event!(
+            events::WORKERS_CHECKS_DROPPED,
+            worker = lodestar_log::Count(u64::from(w.0)),
+            picked = lodestar_log::Count(picked),
+            dropped = lodestar_log::Count(dropped)
+        );
+    }
+
+    fn contradicted(&self, w: WorkerId) {
+        lodestar_log::log_event!(
+            events::WORKERS_CONTRADICTED,
+            worker = lodestar_log::Count(u64::from(w.0))
+        );
+    }
+
+    fn told(&self, w: WorkerId, day: lodestar_pipeline::reverify::WorkerChecks) {
+        lodestar_log::log_event!(
+            events::WORKERS_CHECKED,
+            worker = lodestar_log::Count(u64::from(w.0)),
+            results = lodestar_log::Count(day.results),
+            checked = lodestar_log::Count(day.checked - day.unverifiable),
+            per_100k = lodestar_log::Count(day.per_100k()),
+            unverifiable = lodestar_log::Count(day.unverifiable),
+            gone = lodestar_log::Count(day.gone),
+            dropped = lodestar_log::Count(day.dropped),
+            put_off = lodestar_log::Count(day.put_off)
+        );
+    }
 }
 
 #[cfg(test)]

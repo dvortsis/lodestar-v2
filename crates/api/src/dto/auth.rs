@@ -105,6 +105,7 @@ pub struct SetupTokenRequest {
 /// `GET /legal/notice`: the Legal Notice this build shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[schema(example = json!({
+    "summary": "- **An example point.** What the notice says, in short.",
     "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 6 · 2026-11-27**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
     "version": 6
 }))]
@@ -112,6 +113,9 @@ pub struct LegalNotice {
     /// Raised only when the notice changes in substance; send it back to
     /// accept.
     pub version: u32,
+    /// A short summary of the notice, as a Markdown list, in English only.
+    /// The notice is what's confirmed; this is shown before it.
+    pub summary: String,
     /// The notice as Markdown (headings, paragraphs, lists, bold, italics,
     /// code and links), in English only.
     pub text: String,

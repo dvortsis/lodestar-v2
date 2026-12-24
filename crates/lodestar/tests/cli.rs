@@ -549,6 +549,26 @@ fn store_openers_refuse_during_an_update_rollback() {
     assert_eq!(data.marker(), "first");
 }
 
+/// Starts a program that may be a copy just written. Another test's child,
+/// forked while the copy was being written, holds it open for writing until
+/// it starts its own program, and Linux refuses to start it meanwhile
+/// (`ETXTBSY`): only that is tried again, for up to 20 s.
+#[cfg(unix)]
+fn spawn_fresh(c: &mut Command) -> std::io::Result<std::process::Child> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        match c.spawn() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            started => return started,
+        }
+    }
+}
+
 /// Runs `lodestar <args>` in `cwd` with no data folder variable but those
 /// in `env`, and waits for it to exit, failing past a deadline (a `serve`
 /// that wasn't refused keeps serving). `unprivileged`: as an account of
@@ -592,7 +612,7 @@ fn exits(cwd: &Path, args: &[&str], env: &[(&str, &Path)], unprivileged: bool) -
     for (k, v) in env {
         c.env(k, v);
     }
-    let mut child = match c.spawn() {
+    let mut child = match spawn_fresh(&mut c) {
         Ok(child) => child,
         Err(e) if unprivileged && matches!(e.raw_os_error(), Some(1 | 13 | 22)) => {
             eprintln!("skipping: can't start an unprivileged process here ({e})");
