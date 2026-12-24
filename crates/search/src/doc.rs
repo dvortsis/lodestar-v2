@@ -2,7 +2,7 @@
 //! and enrichment record.
 
 use lodestar_classify::{Category, Classification, Composition, Record};
-use lodestar_metainfo::{InfoHash, Text};
+use lodestar_metainfo::Text;
 use lodestar_store::identify_sweep::Identified;
 use lodestar_store::{FileTree, TorrentRow, flags};
 use tantivy::TantivyDocument;

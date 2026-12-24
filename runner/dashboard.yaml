@@ -508,6 +508,7 @@ placement:
   - X-diskfull-start-message
   - X-bench-scratch-race
   - X-diskfull-folder-create
+  - X-data-folder-owner
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness
@@ -814,6 +815,7 @@ placement:
 - ws: ws-cr-tune
   match:
   - CR-5
+  - X-recovery-sheet-2
   - X-cr-qual-sheet
   - G-cr-qual
   - CR-COMB

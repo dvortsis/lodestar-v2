@@ -427,9 +427,9 @@ pub struct InsightsException {
     /// `filesystem` says which), `ephemeral_ports` (Windows has too
     /// few ports left for outgoing connections; `value` ports are left
     /// and `ports` has the fix), or `filter_core_gate` (a change made the
-    /// core hold more, and the store serves only the torrents the core
-    /// re-judge has judged: `core_gate` says where the re-judge stands,
-    /// and it has no `value`). `data_filesystem` and
+    /// core hold more, and the store serves only the torrents judged again
+    /// since, with what other sources say about them: `core_gate` says
+    /// where that stands, and it has no `value`). `data_filesystem` and
     /// `ephemeral_ports` are checked at most hourly.
     /// A client shows a kind it doesn't know generically.
     pub kind: String,
@@ -474,7 +474,8 @@ pub struct CoreGateProgress {
     /// 1 while it judges the torrents it judges first; 2 while it judges
     /// every torrent in id order. The store serves the torrents up to
     /// `after` in either: a change made while the gate is set starts
-    /// phase 1 again and keeps what's served.
+    /// phase 1 again and keeps what's served. It stays 2 while only what
+    /// other sources say about them is left to judge.
     pub phase: u8,
     /// The store serves the torrents up to this id.
     pub after: i64,
@@ -486,9 +487,10 @@ pub struct CoreGateProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
     /// Once the re-judge has failed to put aside the stored torrents
-    /// that wouldn't read in one of its batches three times in a row:
-    /// when the first of those failures was (Unix seconds). It tries the
-    /// batch again, and the store serves no more until it succeeds.
+    /// that wouldn't read in one of its batches, or to judge what other
+    /// sources say about them, three times in a row: when the first of
+    /// those failures was (Unix seconds). It tries again, and the store
+    /// serves no more until it succeeds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stalled_since: Option<i64>,
     /// With `stalled_since`: how many times in a row it has failed.

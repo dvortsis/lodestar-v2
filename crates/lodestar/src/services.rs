@@ -121,6 +121,23 @@ impl std::error::Error for CreateDataDir {
     }
 }
 
+/// `auth.json` couldn't be read. It keeps the error, so whose file it is
+/// can be said (`data_dir::owner`).
+#[derive(Debug)]
+struct ReadAuth(std::io::Error);
+
+impl std::fmt::Display for ReadAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "loading auth: {}", self.0)
+    }
+}
+
+impl std::error::Error for ReadAuth {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 impl Services {
     /// Opens the data directory and starts every service. The HTTP
     /// listener is bound but serves nothing until [`Services::run`].
@@ -524,7 +541,7 @@ impl Services {
                 config.http.secure_cookies,
             )
             .map(|a| a.on_port(port))
-            .map_err(|e| format!("loading auth: {e}"))
+            .map_err(ReadAuth)
         ));
         // The way back in after a proxy change locks you out (§12).
         let proxy_env = std::env::var(lodestar_api::auth::PROXY_AUTH_ENV).ok();
