@@ -181,9 +181,9 @@ pub enum DeliveryError {
 }
 
 /// What a mail server's port held by another program tells you.
-const MAIL_LISTENER_UNTRUSTED: &str = "another account on this computer, or a companion Lodestar runs, is listening on the mail server's port, so Lodestar won't send anything there. Set the channel's security to TLS or STARTTLS, or run the mail server as a system service";
+const MAIL_LISTENER_UNTRUSTED: &str = "another account on this computer, or a companion Lodestar runs, is listening on the mail server's port, so Lodestar won't send anything there. Set the channel's Encryption to TLS or STARTTLS, or run the mail server as a system service that opens its port as root";
 /// The same where who listens can't be told.
-const MAIL_LISTENER_UNVERIFIED: &str = "Lodestar can't tell which program is listening on the mail server's port, so it won't send anything there. Set the channel's security to TLS or STARTTLS, or run the mail server as a system service";
+const MAIL_LISTENER_UNVERIFIED: &str = "Lodestar can't tell which program is listening on the mail server's port, so it won't send anything there. Set the channel's Encryption to TLS or STARTTLS, or run the mail server as a system service that opens its port as root";
 
 impl fmt::Display for DeliveryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

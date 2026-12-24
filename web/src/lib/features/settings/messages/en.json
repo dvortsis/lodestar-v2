@@ -420,8 +420,8 @@
 	"settings_screen_listener_password": "Your Lodestar password",
 	"settings_screen_listener_approve": "Approve and test again",
 	"settings_screen_listener_changed": "The app listening on this port has changed. Test again to see which account runs it.",
-	"settings_screen_mail_listener_untrusted": "Another account on this computer, or a companion Lodestar runs, is listening on the mail server's port, so Lodestar won't send anything there. Set the channel's security to TLS or STARTTLS, or run the mail server as a system service.",
-	"settings_screen_mail_listener_unverified": "Lodestar can't tell which program is listening on the mail server's port, so it won't send anything there. Set the channel's security to TLS or STARTTLS, or run the mail server as a system service.",
+	"settings_screen_mail_listener_untrusted": "Another account on this computer, or a companion Lodestar runs, is listening on the mail server's port, so Lodestar won't send anything there. Set the channel's Encryption to TLS or STARTTLS, or run the mail server as a system service that opens its port as root.",
+	"settings_screen_mail_listener_unverified": "Lodestar can't tell which program is listening on the mail server's port, so it won't send anything there. Set the channel's Encryption to TLS or STARTTLS, or run the mail server as a system service that opens its port as root.",
 	"settings_screen_listener_unverified": "Lodestar can't tell which program is listening on this address, so it won't send credentials there. If the app runs in a container, enter the container's own address on its network, or use the app's HTTPS address. If a companion runs under the same account as the app, run Lodestar under an account of its own.",
 	"settings_screen_listener_approved": "Approved: {account} on port {port}",
 	"settings_screen_listener_remove": "Remove approval"

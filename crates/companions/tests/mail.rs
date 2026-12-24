@@ -4,7 +4,9 @@
 //! The mail server is this test binary, run filtered to [`fake_mail`] with
 //! `FAKE_MAIL` set, or a thread of this process. The part with a second
 //! account needs `root`, to start one under it; it's skipped otherwise, as
-//! everything here is where the host has no private address of its own.
+//! that whole test is where the host has no private address of its own. CI
+//! runs it as `root` ("mail listener check as root" in `ci.yml`), and fails
+//! when it's skipped.
 #![cfg(target_os = "linux")]
 
 use std::io::{BufRead, BufReader, Write};
@@ -12,11 +14,11 @@ use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
-use lodestar_companions::loopback::{self, Approved, PeerGuard};
-use lodestar_integrations::net::{ListenerRefusal, set_peer_check};
+use lodestar_companions::loopback::{self, Account, Approved, Holder, Kin, Listening, PeerGuard};
+use lodestar_integrations::net::{ListenerRefusal, NetPolicy, SystemResolver, set_peer_check};
 use lodestar_integrations::notify::email::{Email, EmailConfig, SmtpCredentials, SmtpSecurity};
 use lodestar_integrations::notify::{
     DeliveryError, Notification, NotificationKind, Notifier, RetryPolicy, deliver,
@@ -109,6 +111,63 @@ fn mail_to(at: SocketAddr) -> Email {
     Email::new(&c).unwrap()
 }
 
+/// The ports said to be under another account, whoever listens there.
+static ELSEWHERE: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+/// Sets this process's peer check, as `lodestar serve` does, with
+/// [`ELSEWHERE`] ahead of what the system says.
+fn check() {
+    static SET: Once = Once::new();
+    SET.call_once(|| {
+        let guard = PeerGuard::new(Arc::new(Approved::new())).with_listening(|port| {
+            if !ELSEWHERE.lock().unwrap().contains(&port) {
+                return loopback::listening(port);
+            }
+            Some(Listening {
+                own: Account::Uid(1000),
+                holders: vec![Holder {
+                    bound: IpAddr::from([127, 0, 0, 1]),
+                    account: Some(Account::Uid(1001)),
+                    program: None,
+                    kin: Kin::Apart,
+                }],
+                console: None,
+            })
+        });
+        set_peer_check(Arc::new(guard)).unwrap();
+    });
+}
+
+/// An e-mail channel as it's built everywhere takes the process's check,
+/// with nothing more asked for. It runs everywhere, as any account.
+#[tokio::test]
+async fn every_email_channel_takes_the_process_check() {
+    check();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let port = server.local_addr().unwrap().port();
+    ELSEWHERE.lock().unwrap().push(port);
+    let mut c = EmailConfig::new(
+        "127.0.0.1",
+        SmtpSecurity::None,
+        "lodestar@example.com",
+        vec!["me@example.com".into()],
+    );
+    c.port = port;
+    c.allow_private = true;
+    let to_loopback = NetPolicy::download_client();
+    let mail = Email::with_policy(&c, to_loopback, Arc::new(SystemResolver)).unwrap();
+    let sent = mail
+        .attempt(&Notification::new(NotificationKind::Alert, "title", "body"))
+        .await;
+    assert_eq!(
+        sent.map_err(|e| e.error),
+        Err(DeliveryError::MailListener(ListenerRefusal::Untrusted))
+    );
+    let came = server.accept().map(drop).map_err(|e| e.kind());
+    assert_eq!(came, Err(std::io::ErrorKind::WouldBlock), "it connected");
+}
+
 /// A mail server under `nobody`.
 struct Theirs(Child);
 
@@ -164,7 +223,7 @@ async fn mail_without_tls_goes_only_to_a_listener_lodestar_trusts() {
         eprintln!("skipped: no private address here");
         return;
     };
-    set_peer_check(Arc::new(PeerGuard::new(Arc::new(Approved::new())))).unwrap();
+    check();
     let mail = Notification::new(NotificationKind::Alert, "title", "body");
     let once = RetryPolicy {
         max_attempts: 1,

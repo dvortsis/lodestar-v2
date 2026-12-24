@@ -1664,8 +1664,8 @@ pub async fn connect_tcp_with(
 
 /// [`connect_tcp_with`] to a server nothing identifies (no TLS): the
 /// listener at an address on this computer is asked of `peer`
-/// ([`PeerCheck::listener`]) before connecting, and again once connected,
-/// ahead of anything being sent. A refusal is final: no other address of the
+/// ([`PeerCheck::listener`]) before connecting, and again once connected
+/// ([`PeerCheck::connected`]), ahead of anything being sent. A refusal is final: no other address of the
 /// host is tried. `timeout` covers it all.
 pub(crate) async fn connect_tcp_checked(
     resolver: &dyn Resolve,
@@ -1676,15 +1676,17 @@ pub(crate) async fn connect_tcp_checked(
     peer: &PeerSlot,
 ) -> Result<tokio::net::TcpStream, NetError> {
     let check = peer.get();
-    let asked = async |addr: SocketAddr| match &check {
-        Some(check) => check.listener(addr).await.map_err(NetError::Listener),
-        None => Ok(()),
-    };
     let connect = async {
         for addr in resolve_tcp(resolver, host, port, policy).await? {
-            asked(addr).await?;
+            if let Some(check) = &check {
+                check.listener(addr).await.map_err(NetError::Listener)?;
+            }
+            let since = std::time::SystemTime::now();
             if let Ok(stream) = tokio::net::TcpStream::connect(addr).await {
-                asked(addr).await?;
+                if let Some(check) = &check {
+                    let local = stream.local_addr().map_err(|_| NetError::Connect)?;
+                    (check.connected(local, addr, since).await).map_err(NetError::Listener)?;
+                }
                 return Ok(stream);
             }
         }

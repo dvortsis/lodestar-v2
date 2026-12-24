@@ -1462,7 +1462,7 @@ mod tests {
             _: SocketAddr,
             _: std::time::SystemTime,
         ) -> BoxFuture<'_, Result<(), ListenerRefusal>> {
-            unreachable!("only the listener is asked about")
+            unreachable!("asked through `connected`")
         }
         fn is_local(&self, _: std::net::IpAddr) -> bool {
             true
@@ -1475,6 +1475,15 @@ mod tests {
                 false => left.remove(0),
             };
             Box::pin(async move { next })
+        }
+        fn connected(
+            &self,
+            local: SocketAddr,
+            peer: SocketAddr,
+            _: std::time::SystemTime,
+        ) -> BoxFuture<'_, Result<(), ListenerRefusal>> {
+            assert_ne!(local, peer);
+            self.listener(peer)
         }
     }
 
