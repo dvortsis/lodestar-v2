@@ -1623,6 +1623,43 @@ mod tests {
         })
     }
 
+    /// What the drafts hold is counted beside the decoded tree, to the byte,
+    /// for a v1 list and for a v2 tree, whose list grows as it's walked.
+    #[test]
+    fn drafts_are_counted_beside_the_decoded_tree() {
+        // An unknown key makes the tree the most the parse holds.
+        let extra = format!("1:xl{}e", "i1e".repeat(5_000));
+        let v1 = format!(
+            "d5:filesl{}e4:name1:n12:piece lengthi16384e6:pieces20:{}{extra}e",
+            "d6:lengthi1e4:pathl1:a1:b1:cee".repeat(3),
+            "p".repeat(20),
+        );
+        let file = "d0:d6:lengthi0eee";
+        let v2 = format!(
+            "d9:file treed1:ad1:bd1:c{file}1:d{file}1:e{file}eee\
+             12:meta versioni2e4:name1:n12:piece lengthi16384e{extra}e"
+        );
+        let draft = size_of::<Draft<'_>>() + 3 * size_of::<&[u8]>();
+        for (raw, each) in [(v1, draft), (v2, draft + 2 * size_of::<Draft<'_>>())] {
+            let options = Limits::DEFAULT.decode_options(raw.len());
+            let (_, tree) = bencode::decode_sized(raw.as_bytes(), &options).unwrap();
+            let within = |max_parse_bytes| {
+                let limits = Limits {
+                    max_parse_bytes,
+                    ..Limits::DEFAULT
+                };
+                let opts = ParseOptions {
+                    limits,
+                    ..ParseOptions::default()
+                };
+                Info::parse_with(raw.as_bytes(), &opts)
+            };
+            let needs = tree + 3 * each;
+            assert_eq!(within(needs).unwrap().files.len(), 3);
+            assert!(within(needs - 1).unwrap_err().is_oversize());
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(512))]
 

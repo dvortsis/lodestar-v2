@@ -873,6 +873,35 @@ mod tests {
         }
     }
 
+    /// The decoded copy is counted at its largest: a byte outside ASCII that
+    /// takes three.
+    #[test]
+    fn a_decoded_list_is_counted_at_its_largest() {
+        let sjis = lodestar_metainfo::TextEncoding::for_label(b"shift_jis").unwrap();
+        // Half-width katakana: one byte each.
+        let mut dict = b"d5:filesld6:lengthi1e4:pathl".to_vec();
+        for _ in 0..10 {
+            dict.extend(b"400:");
+            dict.extend([0xb1; 400]);
+        }
+        dict.extend(b"eee4:name1:n12:piece lengthi16384e6:pieces20:");
+        dict.extend([0; 20]);
+        dict.push(b'e');
+        let opts = lodestar_metainfo::ParseOptions {
+            encoding_hint: Some(sjis),
+            ..Default::default()
+        };
+        let info = lodestar_metainfo::Info::parse_with(&dict, &opts).unwrap();
+        let layout = lodestar_classify::payload::Layout::of(&info);
+        let files = crate::enrich::file_infos(&info.files, info.path_encoding, layout);
+        let segments = files.iter().flat_map(|f| &f.path);
+        let text: usize = segments.map(String::capacity).sum();
+        assert_eq!(text, 3 * 4_000);
+        let list = info.list_size();
+        let blob = lodestar_store::filetree::blob_bytes(&list);
+        assert!(torrent_bytes(&list) >= blob + text + crate::parse::WORKER_JUDGING);
+    }
+
     /// A batch is sent full at once, or after the window from its first
     /// key, and never holds more than the limit (paused time).
     #[tokio::test(start_paused = true)]

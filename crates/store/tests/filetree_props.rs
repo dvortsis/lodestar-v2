@@ -115,3 +115,20 @@ proptest! {
         let _ = decode(&framed);
     }
 }
+
+/// Long names and folders are counted by their bytes.
+#[test]
+fn long_names_are_counted() {
+    let files: Vec<File> = (b'a'..b'd')
+        .map(|c| File {
+            path: vec![vec![c; 1_500], vec![c; 1_500]],
+            size: 1,
+            attrs: FileAttrs::default(),
+            symlink_target: None,
+            pieces_root: None,
+            hashes: FileHashes::default(),
+        })
+        .collect();
+    let blob = encode(&files, TextEncoding::UTF8).unwrap();
+    assert!((9_000..=blob_bytes(&ListSize::of(&files))).contains(&blob.len()));
+}
