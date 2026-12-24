@@ -2408,7 +2408,9 @@ export default [
 		// X-charts (runner §2.26, flagged to the owner §2.19): 30.95 → 31.35 KB, measured 31,350 B (+400 B): the
 		// line chart's time-axis padding, day-tick labels and product font, and the histogram's tick picker
 		// and "Earlier" edge-bin gap; LinkedBars' own bar colour comes along.
-		'31872 B'
+		// X-va-insights-phone (runner grant, 2026-12-24): 31,872 → 32,508 B, measured 32,508 B (+636 B): the overview's
+		// range bar, "so far", the previous period and one line for what isn't measured; the line chart's setup moved out.
+		'32508 B'
 	),
 	// X-insights-story-stages (runner §2.26): the overview's first view, `/insights`: its own JS and CSS,
 	// the panels that mount after first paint included. uPlot, the print layout (loaded after mount) and
@@ -2436,12 +2438,16 @@ export default [
 		// X-core-gate-stuck-copy (runner §2.26, 2026-12-20): 50,432 → 50,560 B, measured 50,459 B
 		// (with the review round): "No action needed." as its own line, left out while the re-judge is stuck (en and zh).
 		// X-sec-SD-01 (runner §2.26): 51,072 → 51,136 B, measured 51,083 B: a refused download opens as a page.
-		'51136 B'
+		// X-va-insights-phone (runner grant, 2026-12-24): 51,136 → 51,381 B, measured 51,381 B (+245 B): the one-row bar on
+		// narrow screens and "so far"; the line chart's setup moved out.
+		'51381 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
 		onDemandOf('/insights/[stage]', stageLazy),
-		'24.2 KB'
+		// X-va-insights-phone (runner grant, 2026-12-24): 24,200 → 25,655 B, measured 25,655 B: the line chart's setup
+		// (lineOptions.ts) loads with uPlot instead of with the page, plus the band, "so far" and the narrow layout.
+		'25655 B'
 	),
 	// The first-run wizard (S-wizard): /welcome's first view is the auth check, the shell and the
 	// progress list. Each step is a dynamic import made when it opens, so the first view stops at

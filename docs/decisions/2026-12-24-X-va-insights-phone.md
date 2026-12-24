@@ -10,7 +10,7 @@ The visual audit's package VP-5 (2026-12-22): VA-017 to VA-021, VA-023, VA-053 a
 - Something that takes focus behind the row moves clear of it.
 
 ## Line charts
-- **The previous period is the shaded band §10.9.2 asks for,** with a thin dashed edge, because the band alone is faint. Where a chart compares several series, bands would lie over each other: each has a thin dashed line in its own colour instead (VA-019). In forced colours a canvas keeps its own, so the band shows there too, and the legend now keeps the matching keys.
+- **The previous period is the shaded band §10.9.2 asks for,** with a thin dashed edge, because the band alone is faint. **The exception (agreed with the runner):** where a chart compares several series, bands would lie over each other: each has a thin dashed line in its own colour instead (VA-019). In forced colours a canvas keeps its own, so the band shows there too, and the legend now keeps the matching keys.
 - **The hour or day still running isn't part of the line (VA-054).** The line ends at the last whole one, and the open one is a ring marked "so far". The summary, the table and the legend's value say it too. A snapshot chart (searchable torrents) is a reading, whole at any time, so nothing changes there.
 - **A chart up to 720 px wide has short dates,** on two lines when the time or year is needed, and its unit over the plot. At 390 px the plot was half the chart; now it's over 70%, with four dates instead of one (VA-018).
 - A change in yield says "points", as it's a difference between two percentages.
@@ -20,3 +20,14 @@ The visual audit's package VP-5 (2026-12-22): VA-017 to VA-021, VA-023, VA-053 a
 - **Cards in a stack are 12 px apart, and a pair is equally high** (VA-053). The second reverses I26, which left each at its own height.
 - **Stage pages** use the overview's range bar and number size, and a chart no longer repeats its section's title (VA-020). They have no crawler controls, as before.
 - **"More measurements" is at most 480 px wide,** and what the server can't give yet is one line of names (VA-021).
+
+## Size (granted by the runner, `docs/owner-decisions.md` §2.26)
+Measured with `size:ci`.
+
+| Budget | Limit before | This change | |
+|---|---|---|---|
+| Insights overview | 51,136 B | 51,381 B | +245 B |
+| Insights stage pages | 31,872 B | 32,508 B | +636 B |
+| Insights stage charts, on demand | 24,200 B | 25,655 B | +1,455 B |
+
+**The line chart's setup now loads with the chart library,** after the page shows. It was part of both pages' first load, so most of the third rise is code that moved.
