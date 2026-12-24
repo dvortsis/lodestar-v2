@@ -3,10 +3,12 @@
 This chapter installs Lodestar from the Unraid template or with Docker Compose, then takes you through first run.
 
 > [!IMPORTANT]
-> This guide covers v0.5.1. Use image `ghcr.io/dvortsis/lodestar-v2:0.5.1` to stay on this release. The `latest` tag follows stable releases; `nightly` follows development.
+> This guide covers v0.6.0. Use image `ghcr.io/dvortsis/lodestar-v2:0.6.0` to stay on this release. The `latest` tag follows stable releases; `nightly` follows development.
 
 > [!WARNING]
-> **Security notice (2026-12-12):** v0.5.1 has known security problems. A security release with the fixes is being prepared. Until it's out, keep Lodestar's web page (port 8090 by default) on your home network. Don't forward that port on your router or open it to the internet. To reach Lodestar away from home, use a [VPN](glossary.md#vpn) to your home network, such as WireGuard or Tailscale ([how](03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)). This lowers the risk but doesn't remove it.
+> **Update to v0.6.0 (2026-12-24):** v0.6.0 fixes security problems in v0.5.1. [Back up first](03-keep-lodestar-safe.md#37-back-up-and-restore): v0.5.1 can't open your library after the update. The [release notes](../releases/v0.6.0.md) have the steps.
+>
+> Keep Lodestar's web page (port 8090 by default) on your home network, also after the update: don't forward that port on your router or open it to the internet. To reach Lodestar away from home, use a [VPN](glossary.md#vpn) to your home network, such as WireGuard or Tailscale ([how](03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)).
 
 > [!NOTE]
 > **What you will learn**
@@ -27,14 +29,14 @@ To install from the template:
 2. Paste this command to download the template:
 
     ```bash
-    wget -O /boot/config/plugins/dockerMan/templates-user/lodestar.xml https://github.com/dvortsis/lodestar-v2/raw/v0.5.1/packaging/unraid/lodestar.xml
+    wget -O /boot/config/plugins/dockerMan/templates-user/lodestar.xml https://github.com/dvortsis/lodestar-v2/raw/v0.6.0/packaging/unraid/lodestar.xml
     ```
 
    **Result:** The command ends without an error.
 3. Open the **Docker** tab and select **Add Container**.
 4. In **Template**, choose **Lodestar** under **User templates**.
    **Result:** The form shows **Web UI**, **DHT / peers (UDP)** and **Data**.
-5. Set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.5.1`. Check the remaining fields against [section 2.2](#22-settings-in-the-unraid-template).
+5. Set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.6.0`. Check the remaining fields against [section 2.2](#22-settings-in-the-unraid-template).
 6. Select **Apply**.
    **Result:** Unraid pulls the image and starts the [container](glossary.md#container). A **Lodestar** icon appears on the Docker tab.
 
@@ -77,7 +79,7 @@ Reserved for incoming peer connections **(planned)**. Lodestar only makes outbou
 
 ### Data
 
-The folder where Lodestar keeps its index, database and settings. It is the one folder that survives an update, because a container is rebuilt on every update. Lodestar needs no other folder mapped: everything lives here. The v0.5.1 template still shows **Hot path** and **Cold path** under **Advanced View**. Leave both empty, because Lodestar doesn't use them and a later template removes them.
+The folder where Lodestar keeps its index, database and settings. It is the one folder that survives an update, because a container is rebuilt on every update. Lodestar needs no other folder mapped: everything lives here. A template from v0.5.1 still shows **Hot path** and **Cold path** under **Advanced View**. Leave both empty, because Lodestar doesn't use them.
 
 **Recommended:** `/mnt/cache/appdata/lodestar`. Use a pool path (`/mnt/cache/...` or `/mnt/<pool>/...`), not `/mnt/user/...`. The `/mnt/user` path goes through Unraid's [FUSE](glossary.md#fuse) layer, which is slow for this workload and risky for [SQLite](glossary.md#sqlite).
 
@@ -97,9 +99,9 @@ The user ID and group ID Lodestar runs as. The [PUID and PGID](glossary.md#puid-
 
 ### TZ (advanced)
 
-The server's time zone. Newer than v0.5.1, it sets the time zone of the update [install window](glossary.md#install-window) and when the [digest](glossary.md#digest) goes out (its **Digest hour**). In v0.5.1 it has no effect, because nothing installs automatically. Log timestamps stay in UTC whatever you set.
+The server's time zone. It sets the time zone of the update [install window](glossary.md#install-window) and when the [digest](glossary.md#digest) goes out (its **Digest hour**). Log timestamps stay in UTC whatever you set.
 
-**Recommended:** your own time zone, as a name from the time zone list, such as `Europe/Berlin` or `America/New_York`. Then, newer than v0.5.1, the digest and updates come at the hours you chose. If unsure, leave `Etc/UTC`, and pick those hours in UTC.
+**Recommended:** your own time zone, as a name from the time zone list, such as `Europe/Berlin` or `America/New_York`. Then the digest and updates come at the hours you chose. If unsure, leave `Etc/UTC`, and pick those hours in UTC.
 
 - **Unraid:** select **Show more settings** in the template, and type the name in **TZ**.
 - **Docker Compose:** in `docker-compose.yml`, change the line under `environment:` to your zone:
@@ -128,7 +130,7 @@ How hard the crawler works: `low`, `balanced` or `aggressive`. Balanced opens ab
 
 The templates have no Log level field. The optional custom container variable
 `LODESTAR_LOG` sets how much Lodestar logs on every output: `error`, `warn`, `info` or `debug`.
-In v0.5.1, change this variable in the container configuration and restart to apply it.
+Change this variable in the container configuration and restart to apply it.
 If you add this variable to the container configuration, use `LODESTAR_LOG` as its key.
 
 **Recommended:** leave it unset; the default is `info`. Logs hold no torrent details by default.
@@ -176,7 +178,7 @@ To undo it, set **PUID** back to `99` and apply. Lodestar makes **Data** belong 
 
 #### A worker
 
-A [worker](glossary.md#worker) doesn't take over its **State path** on its own when the number changes, so you hand it over first. On a worker on another server, choose a number that server doesn't use.
+Workers come with 1.0. A [worker](glossary.md#worker) doesn't take over its **State path** on its own when the number changes, so you hand it over first. On a worker on another server, choose a number that server doesn't use.
 
 > [!CAUTION]
 > Type the worker's **State path** exactly, such as `/mnt/cache/appdata/lodestar-worker`. Never run the command on `/mnt/user`, `/mnt/cache/appdata` or a whole share: it changes the owner of everything inside. Run it only on the worker's own folder instead.
@@ -224,11 +226,10 @@ To install with the named volume:
 2. Download the compose file:
 
     ```bash
-    curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.5.1/docker-compose.yml
+    curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.0/docker-compose.yml
     ```
 
-   In step 3, also change the v0.5.1 file's line `- "8090:8090/tcp"` to `- "${LODESTAR_WEB_IP:-127.0.0.1}:8090:8090/tcp"`, as newer files already have it.
-3. Open `docker-compose.yml` in a text editor. Set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.5.1` and save it.
+3. Open `docker-compose.yml` in a text editor. Set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.6.0` and save it.
 4. Choose who can open the web UI. By default only the Docker host itself can, which suits a desktop or a rented server.
 
    | Where Lodestar runs | Who opens the web UI | What to do |
@@ -257,7 +258,7 @@ To install with the named volume:
     docker compose up -d
     ```
 
-   **Result:** Docker pulls the image and starts the container `lodestar`. The pinned image uses v0.5.1.
+   **Result:** Docker pulls the image and starts the container `lodestar`. The pinned image stays on v0.6.0.
 8. Check which address the web UI uses:
 
     ```bash
@@ -306,11 +307,15 @@ To keep the data in a folder you own instead:
 
 Do not use `network_mode: host` unless you need it. It skips Docker's network translation for better DHT reach, but `LODESTAR_WEB_IP` then has no effect and Lodestar listens on every network the host has. If you use it, add `LODESTAR_HTTP_BIND: "192.168.1.20:8090"` under `environment:`, with your server's address, or `127.0.0.1:8090` on a rented server.
 
-Use `ghcr.io/dvortsis/lodestar-v2:0.5.1` in the `image:` field to update only when you decide.
+Use `ghcr.io/dvortsis/lodestar-v2:0.6.0` in the `image:` field to update only when you decide.
 
-For an exact image that a moved tag cannot change, use `ghcr.io/dvortsis/lodestar-v2@sha256:2ffce5cb9988b3173a46aeafb2a62e24cf66962da39d3286da0adbbd5d864c17` instead. A digest identifies the image content; a tag can be moved.
+For an exact image that a moved tag cannot change, use its digest instead of the tag. A digest identifies the image content; a tag can be moved. Once you have pulled the image, paste this in the server's terminal. It prints the value to put in the `image:` field:
 
-### Add a watch folder (optional) **(newer than v0.5.1)**
+```bash
+docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/dvortsis/lodestar-v2:0.6.0
+```
+
+### Add a watch folder (optional)
 
 A watch folder is a folder where you drop `.torrent` files. Lodestar checks it every 10 seconds, adds each file the same way as an upload, then moves it into `added/` or `failed/` inside that folder. Past 100,000 kept files, new ones are deleted after import. The variable `LODESTAR_WATCH_DIR` tells Lodestar which folder to watch. It works in Docker Compose and on Unraid.
 
@@ -388,24 +393,21 @@ To create the admin password:
 
 2. Find the line that contains `enter setup token` and copy the word right after it. The line also has a time and a level at its start.
 3. Open `http://<server-ip>:8090` in your browser. Replace `<server-ip>` with your server's address, or use `localhost` on the same machine. With Compose, use the address `docker compose port lodestar 8090` printed in [section 2.4](#24-install-with-docker-compose) step 8.
-4. Enter the token, then select **Continue**.
-5. Read the **Legal Notice**. It says what Lodestar does on your network, what it finds, and what is yours to decide. Scroll the box to read all of it. Select **I have read the Legal Notice**, then **Continue**.
+4. Read the **Legal Notice**. It says what Lodestar does on your network, what it finds, and what is yours to decide. Scroll the box to read all of it. Select **I have read the Legal Notice**, then **Continue**.
+5. Paste the token, then select **Continue**.
 6. Choose a password from your password manager, enter it twice, and select **Create password and sign in**.
-   **Result:** Lodestar signs you in and shows **Setup complete**. It prints no token again.
-7. Select **Go to Search** to start, or **Review settings** to check your settings first.
+   **Result:** Lodestar signs you in and opens **Finish setting up**, a short wizard of optional steps. It prints no token again.
+7. Go through the steps, or skip any of them. You can change everything later in **Settings**.
 
-![Lodestar v0.5.1 setup token step before the Legal Notice and password](images/setup-v051-illustration.svg)
-*Figure 2.3: The v0.5.1 setup token step comes first. Illustration, not a live screenshot.*
+![The setup page's second step, Setup token, with the field for the token and Continue below it.](images/setup-screen.png)
+*Figure 2.3: The setup token comes after the Legal Notice.*
 
-**(Planned)** The next release asks for the Legal Notice first, then the setup token and the password. It then opens **Finish setting up**, a short wizard of optional steps, in place of **Setup complete**.
-
-In v0.5.1, setup does not gate all crawler network activity. Claim the instance promptly. The library fills slowly while the DHT routing table warms up.
+The crawler starts only once setup is done. Finish setup promptly all the same, so nobody else on your network can claim the instance. The library fills slowly while the DHT routing table warms up.
 
 > [!NOTE]
 > **What to expect in the first hours**
 > - Search works at once, but the index is small. It grows over days, not minutes.
-> - **v0.5.1:** after every start, including restarts and updates, sampling waits 6 hours before it resumes. New discoveries ramp up over the first hours after each start. Full speed starts after those 6 hours.
-> - **(Newer than v0.5.1)** There is no wait. Sampling starts as soon as Lodestar has found its first DHT nodes. The index still grows over days and weeks.
+> - There is no wait after a start. Sampling starts as soon as Lodestar has found its first DHT nodes. The index still grows over days and weeks.
 
 To read the notice again later, open **More** → **About**. The **Legal** section shows it.
 

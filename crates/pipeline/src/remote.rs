@@ -642,10 +642,9 @@ impl RemoteIntake {
                 || filter.current().blocked_hash(hashes).is_some()
         });
         let sampler = Arc::new(sampler);
-        let (offers, rx) = Offers::channel(sampler.clone(), self.reverify_stats.clone());
+        let (offers, rx) = Offers::channel(sampler, self.reverify_stats.clone());
         let task = Reverifier {
             parses,
-            sampler,
             refetch,
             verdicts,
             floor,
@@ -1075,7 +1074,14 @@ impl RemoteIntake {
             .clone();
         if let Some(offers) = offers {
             for r in results {
-                offers.offer(r.key, worker, &r.torrent, &r.files, r.private_source);
+                offers.offer(
+                    r.key,
+                    r.token,
+                    worker,
+                    &r.torrent,
+                    &r.files,
+                    r.private_source,
+                );
             }
         }
     }

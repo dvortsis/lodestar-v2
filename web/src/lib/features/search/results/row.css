@@ -17,6 +17,24 @@
 	overflow: hidden;
 	color: var(--color-base-content);
 }
+/* Each row reads as one thing to open: a rule between rows, the hover tint, the pointer. On the
+   list's own row, whose focus ring then stays on top of the tint. The rule takes no height. The
+   title's underline shows the hover where the tint is faint (Search's rows sit on the page itself).
+   A group's "Loading" or "none" line opens nothing, so it has the rule alone. */
+[data-index]:has(.rr-row, .cl-row) {
+	box-shadow: inset 0 var(--border) 0 var(--color-base-300);
+}
+[data-index]:has(.rr-row, .cl-more) {
+	cursor: pointer;
+	@media (hover: hover) {
+		&:hover {
+			background: var(--color-hover);
+			.rr-title {
+				text-decoration: underline;
+			}
+		}
+	}
+}
 .rr-main {
 	display: flex;
 	flex: 1 1 0;
@@ -112,8 +130,10 @@
 	flex: none;
 	align-items: center;
 	gap: var(--spacing);
+	max-width: 100%;
 }
-.rr-fact .rr-icon {
+.rr-fact .rr-icon,
+.rr-action .rr-icon {
 	flex: none;
 	width: var(--icon-size-row);
 	height: var(--icon-size-row);
@@ -121,7 +141,6 @@
 /* §10.2: 4 px tags in caption type. One line, with an icon too. */
 .rr-badge {
 	display: inline-flex;
-	min-width: 0;
 	align-items: center;
 	gap: var(--spacing);
 	padding-inline: var(--spacing);
@@ -132,9 +151,6 @@
 	line-height: var(--text-caption--line-height);
 }
 /* Very large text on a phone: a badge that must show ends in an ellipsis, never past the row. */
-.rr-badges {
-	max-width: 100%;
-}
 .rr-badges > * {
 	min-width: 0;
 	overflow: hidden;
@@ -146,13 +162,13 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-/* A badge you can click is a real button: the tag's look, no button chrome, out of the tab order (the list is the tab stop). */
 /* Availability: in words, or the arrow and number once the row is narrow (below). */
 .rr-swarm-num {
 	display: none;
 	align-items: center;
 	gap: var(--spacing);
 }
+/* A badge you can click is a real button: the tag's look, no button chrome, out of the tab order (the list is the tab stop). */
 .rr-badge-btn {
 	/* Not the 44 px every button takes under touch (app.css): the line is 18 px, so it would cut it. */
 	min-block-size: 0;
@@ -197,12 +213,12 @@
 .rr-action:hover {
 	background: var(--color-hover);
 }
-.rr-action .rr-icon {
-	width: var(--icon-size-row);
-	height: var(--icon-size-row);
-}
 .rr-row .rr-actions {
 	opacity: 0;
+}
+/* Where they lie over the row, on the row's own tint. */
+.rr-row:hover .rr-actions {
+	background: var(--color-hover);
 }
 .rr-row:hover .rr-actions,
 .rr-row:focus-within .rr-actions,
@@ -237,17 +253,41 @@
    480 px and under, all but size, availability, discovered and a feature's own fact. Past that,
    facts drop from the end of the line. Density stays the user's choice. */
 @container result-row (max-width: 720px) {
-	.rr-comp {
+	.rr-comp,
+	/* A grouped row's versions control needs the room sooner. */
+	.cl-others + .rr-facts .rr-files {
 		display: none;
+	}
+	/* DR-a-10: with a fine pointer the actions show only on hover, focus or selection, so they
+	   hold no space while hidden: they lie over the row's end, on the page's surface that Search's
+	   rows sit on, and the title takes the width. Under a coarse pointer they always show (§10.4),
+	   so they stay in flow. Beside the drawer, the hidden space cost a grouped List row its seeders
+	   and age (VA-108): they lie beside the title and raw name there, clear of the facts. */
+	@media not (pointer: coarse) {
+		.rr-row:where(:not(.rr-compact)) .rr-actions {
+			position: absolute;
+			/* Inside the focused row's inset ring (lists.css), never over it. */
+			inset-block-start: var(--focus-ring-width);
+			inset-inline-end: var(--focus-ring-width);
+			/* 12 px less the inset, so the actions still end at the row's own 12 px end padding. */
+			padding-inline: calc(var(--spacing) * 2) calc(var(--spacing) * 3 - var(--focus-ring-width));
+			background: var(--color-base-200);
+		}
 	}
 }
 @container result-row (max-width: 600px) {
-	.rr-files {
+	.rr-files,
+	.cl-others + .rr-facts :is(.rr-optional, .rr-badges:not(:has(> :not(.rr-optional)))) {
 		display: none;
+	}
+	@media (pointer: coarse) {
+		.rr-action-label {
+			display: none;
+		}
 	}
 }
 @container result-row (max-width: 480px) {
-	/* Out of sight, not out of the accessibility tree: the number beside it is aria-hidden. */
+	/* Out of sight, not out of the accessibility tree: the number beside the seeders is aria-hidden. */
 	.rr-swarm-words {
 		position: absolute;
 		width: 1px;
@@ -262,6 +302,7 @@
 	.rr-raw,
 	.rr-facts > :not(.rr-size):not(.rr-swarm):not(.rr-discovered):not(.rr-extra):not(.rr-badges),
 	.rr-optional,
+	.rr-badges:not(:has(> :not(.rr-optional))),
 	.rr-action-label {
 		display: none;
 	}
@@ -286,20 +327,22 @@
 		flex-direction: column-reverse;
 		gap: 0;
 	}
+	/* An alert's own fact and a warning don't fit one line: the raw name's free line takes the rest,
+	   so the warning keeps its words. A version's title has that line already. */
+	.rr-row:not(.rr-compact, .cl-row > *) .rr-facts:has(> .rr-extra + .rr-badges) {
+		height: 2lh;
+		row-gap: 0;
+		align-content: start;
+	}
 	.rr-action {
 		padding-inline: var(--spacing);
 	}
-	/* DR-a-10: with a fine pointer the actions show only on hover, focus or selection, so they
-	   hold no space while hidden: they lie over the row's end, on the page's surface that Search's
-	   rows sit on, and the title takes the width. Under a coarse pointer they always show (§10.4),
-	   so they stay in flow. */
+	/* Compact's two lines leave no room beside them: over the end of both. */
 	@media not (pointer: coarse) {
-		.rr-actions {
+		.rr-compact .rr-actions {
 			position: absolute;
-			/* Inside the focused row's inset ring (lists.css), never over it. */
 			inset-block: var(--focus-ring-width);
 			inset-inline-end: var(--focus-ring-width);
-			/* 12 px less the inset, so the actions still end at the row's own 12 px end padding. */
 			padding-inline: calc(var(--spacing) * 2) calc(var(--spacing) * 3 - var(--focus-ring-width));
 			background: var(--color-base-200);
 		}

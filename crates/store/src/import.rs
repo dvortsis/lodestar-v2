@@ -345,6 +345,9 @@ pub struct Decision<'a> {
     /// The hash a hash rule's hit matched (the engine's
     /// `matched_hash`): which of a candidate's hashes it's about.
     pub matched: Option<[u8; 20]>,
+    /// The child-safety core holds it too, beneath the rule of yours, the
+    /// pack or the list the hold names.
+    pub core_beneath: bool,
 }
 
 impl Decision<'_> {
@@ -903,6 +906,19 @@ impl Store {
     /// Commits one destination batch; see the module docs. The caller
     /// acknowledges the source only after this returns `Ok`.
     pub fn commit_import_batch(&mut self, batch: &ImportBatch<'_>) -> Result<BatchCommitted> {
+        self.commit_import_batch_at(batch, None)
+    }
+
+    /// [`Store::commit_import_batch`], only while the classification
+    /// generation is `holds_gen`, when it's given: the one your corrections
+    /// were read at, for a batch that holds records with them
+    /// ([`Error::CorrectionsMoved`]: nothing is written, and the caller
+    /// judges it again).
+    pub fn commit_import_batch_at(
+        &mut self,
+        batch: &ImportBatch<'_>,
+        holds_gen: Option<i64>,
+    ) -> Result<BatchCommitted> {
         if batch.position.len() > MAX_POSITION {
             return Err(Error::Invalid("import cursor position is too long"));
         }
@@ -940,6 +956,11 @@ impl Store {
         }
         if batch.seq != job.seq + 1 {
             return Err(Error::Invalid("import batch out of sequence"));
+        }
+        if let Some(g) = holds_gen
+            && crate::rules::class_gen(&tx)? != g
+        {
+            return Err(Error::CorrectionsMoved);
         }
         if job.control != Control::Running
             || !matches!(job.phase, Phase::Reading | Phase::Committing)
@@ -1359,10 +1380,23 @@ impl fmt::Debug for WaitingCandidate {
 #[derive(Debug, Clone, Copy)]
 pub struct RefiledCandidate<'a> {
     pub id: i64,
+    /// As [`Decision::core_beneath`].
+    pub core_beneath: bool,
     pub filtered: Filtered<'a>,
 }
 
 impl Store {
+    /// Whether a torrent is stored under one of `hashes` or a hash paired
+    /// with one.
+    pub fn stored_under(&self, hashes: &[[u8; 20]]) -> Result<bool> {
+        for h in crate::pairs::with_partners(&self.conn, hashes)? {
+            if !crate::all_by_hash(&self.conn, &h)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Up to `limit` waiting candidates after `after` (by id), of every
     /// job: one keyset page of the refile sweep.
     pub fn waiting_candidates(&self, after: i64, limit: usize) -> Result<Vec<WaitingCandidate>> {
@@ -1409,7 +1443,10 @@ impl Store {
     /// `filtered` or `quarantined` instead of `candidates`, so
     /// [`ImportCounters::conserved`] still holds. A job left with no
     /// issue moves from [`Phase::CompleteWithIssues`] to
-    /// [`Phase::Complete`].
+    /// [`Phase::Complete`]. Over a torrent you corrected, or one with
+    /// verified details, a hold that isn't the child-safety core's or a
+    /// hash rule's is a hit only (`spares_stored`); the candidate goes
+    /// either way.
     ///
     /// `current` is asked inside the transaction whether the rules the
     /// candidates were judged under are still the engine's: when they
@@ -1438,7 +1475,18 @@ impl Store {
                 .query_row([r.id], |row| row.get(0))
                 .optional()?;
             let Some(job) = job else { continue };
-            filter::write(&tx, std::slice::from_ref(&r.filtered))?;
+            let hits = std::slice::from_ref(&r.filtered);
+            let d = Decision {
+                hits,
+                marks: 0,
+                matched: None,
+                core_beneath: r.core_beneath,
+            };
+            if spares_stored(&tx, r.filtered.hashes, None, &d, false)? {
+                filter::write(&tx, &hits_only(hits))?;
+            } else {
+                crate::write_holds(&tx, hits, &[])?;
+            }
             // The hold's trigger deleted it when the hashes are its own;
             // this makes sure whatever the caller passed.
             tx.prepare_cached("DELETE FROM import_candidates WHERE id = ?1")?
@@ -1809,6 +1857,14 @@ fn own_hits<'a>(cand_hash: &'a [[u8; 20]; 1], hits: &[Filtered<'a>]) -> Vec<Filt
         .collect()
 }
 
+/// The stored row a record is judged over, found under one of its hashes.
+struct Over {
+    id: i64,
+    /// Whether it, and every row under the record's own hashes, has
+    /// verified, whole metadata ([`all_verified_whole`]).
+    whole: bool,
+}
+
 /// Whether stored row `id`, and with `under` every stored row under those
 /// hashes, has verified, whole metadata ([`verified_whole`]): which row a
 /// lookup finds first never decides it.
@@ -1824,6 +1880,74 @@ fn all_verified_whole(tx: &Transaction<'_>, id: i64, under: Option<&[[u8; 20]]>)
         }
     }
     Ok(true)
+}
+
+/// Whether a record's hold leaves what's stored alone: it's recorded as a
+/// hit and holds nothing. The one place that decides it, for the rows
+/// under `own` (the record's own hashes), under a hash paired with one of
+/// them, and `over`:
+///
+/// - a hash rule's hold on one of those hashes (`matched`,
+///   [`Decision::matched`]) stands;
+/// - any other is a hit only over a row with verified details
+///   ([`Over::whole`]), which is judged by them;
+/// - the child-safety core's stands otherwise, also beneath another
+///   ([`Decision::core_beneath`]), and so does a hash rule's on a hash the
+///   record only claims;
+/// - the rest are a hit only when they reach any torrent with verified
+///   details, or one you corrected. A record with files (`files`) was
+///   judged with your correction of the row keyed by one of its own hashes,
+///   so only the others' corrections count for it.
+fn spares_stored(
+    tx: &Transaction<'_>,
+    own: &[[u8; 20]],
+    over: Option<&Over>,
+    d: &Decision<'_>,
+    files: bool,
+) -> Result<bool> {
+    let reach = crate::pairs::with_partners(tx, own)?;
+    let held = || d.hits.iter().filter(|f| f.held.is_some());
+    // Which hash it matched isn't known: any the hit names.
+    let about_own = |f: &Filtered<'_>| match d.matched {
+        Some(m) => reach.contains(&m),
+        None => f.hashes.iter().all(|h| reach.contains(h)),
+    };
+    if held().any(|f| by_hash_rule(f.rule) && about_own(f)) {
+        return Ok(false);
+    }
+    if over.is_some_and(|o| o.whole) {
+        return Ok(true);
+    }
+    if d.core_beneath || held().any(|f| by_hash_rule(f.rule) || f.rule.starts_with("CS-")) {
+        return Ok(false);
+    }
+    let mut rows: Vec<i64> = over.map(|o| o.id).into_iter().collect();
+    for h in &reach {
+        rows.extend(crate::all_by_hash(tx, h)?);
+    }
+    let mut corrected =
+        tx.prepare_cached("SELECT 1 FROM class_corrections WHERE torrent_id = ?1")?;
+    let mut key = tx.prepare_cached("SELECT info_hash FROM torrents WHERE id = ?1")?;
+    for id in rows {
+        // `Store::correction_over` reads one such row, and no importer's
+        // record has two: a record with files names a v1 hash only.
+        let read = files && own.contains(&key.query_row([id], |r| r.get::<_, [u8; 20]>(0))?);
+        if (!read && corrected.exists([id])?) || verified_whole(tx, id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `hits` as filter hits that hold nothing.
+fn hits_only<'a>(hits: &[Filtered<'a>]) -> Vec<Filtered<'a>> {
+    hits.iter()
+        .map(|f| Filtered {
+            held: None,
+            sealed: None,
+            ..*f
+        })
+        .collect()
 }
 
 /// Whether a candidate's `hashes` are all its own: a single hash, or each
@@ -1843,23 +1967,17 @@ fn owns_hashes(tx: &Transaction<'_>, id: i64, hashes: &[InfoHash]) -> Result<boo
         .all(|h| h.0[..] == v1[..] || v2.as_deref() == Some(&h.0[..])))
 }
 
-/// A record held back by its decision over stored torrent `id`. A hold by
-/// a hash rule, or one over a stored row under the record's hashes that's
-/// unverified, partial or a remote worker's not yet verified, wins: the
-/// hold is written and every stored torrent under the record's hashes is
-/// deleted. A content rule's hold judged from the record's own
-/// (unverified) text over a verified, complete row only records the hits:
-/// the row is judged by its own metadata (no tombstone, no quarantine).
+/// Writes the hold of a record held back over stored torrent `id`, once
+/// [`spares_stored`] says it stands, and deletes what's stored under it.
 ///
 /// `own_hashes`: the record's hashes are its own: a torrent record's come
 /// from its info dict, and a candidate's are when it has one hash or each
-/// is the stored row's own ([`owns_hashes`]). Then a hash rule's hold is
-/// about the stored torrent too. A candidate that pairs the stored row
-/// with a v2 hash it claims: a hash rule's hold on it applies when the
-/// rule matched the candidate's own hash ([`Decision::matched`]), is
-/// written under that hash, and deletes what's stored under it; a match on
-/// the claimed hash is judged as a content rule's, which deletes the stored
-/// row `id` when it holds.
+/// is the stored row's own ([`owns_hashes`]). Then the hold is written
+/// under them all. A candidate that pairs the stored row with a v2 hash it
+/// claims is held under its own hash only, never the claimed one, and the
+/// stored row `id` it was judged over goes too, unless a hash rule matched
+/// the candidate's own hash: that says nothing of a row under the claimed
+/// one.
 fn held_over_stored(
     tx: &Transaction<'_>,
     id: i64,
@@ -1868,41 +1986,24 @@ fn held_over_stored(
     own_hashes: bool,
     deleted: &mut Vec<i64>,
 ) -> Result<()> {
+    if own_hashes {
+        let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
+        deleted.extend(crate::write_holds(tx, decision.hits, &[])?);
+        deleted.extend(crate::delete_stored_under(tx, &raw)?);
+        return Ok(());
+    }
+    let own = [hashes[0].0];
     let hash_hold = decision
         .hits
         .iter()
         .any(|f| f.held.is_some() && by_hash_rule(f.rule));
-    let by_hash = own_hashes && hash_hold;
-    let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
-    if !own_hashes && hash_hold && decision.matched == Some(hashes[0].0) {
-        // A hash rule matched the candidate's own hash: a hold on it, so
-        // on what's stored under it, never under the claimed one.
-        let own = [hashes[0].0];
-        filter::write(tx, &own_hits(&own, decision.hits))?;
-        deleted.extend(crate::delete_stored_under(tx, &own)?);
-    } else if by_hash {
-        filter::write(tx, decision.hits)?;
-        deleted.extend(crate::delete_stored_under(tx, &raw)?);
-    } else if !all_verified_whole(tx, id, own_hashes.then_some(&raw[..]))? {
-        if own_hashes {
-            filter::write(tx, decision.hits)?;
-            deleted.extend(crate::delete_stored_under(tx, &raw)?);
-        } else {
-            let own = [hashes[0].0];
-            filter::write(tx, &own_hits(&own, decision.hits))?;
-            deleted.extend(crate::delete_stored_ids(tx, &[id])?);
-        }
-    } else {
-        let hits: Vec<Filtered<'_>> = decision
-            .hits
-            .iter()
-            .map(|f| Filtered {
-                held: None,
-                sealed: None,
-                ..*f
-            })
-            .collect();
-        filter::write(tx, &hits)?;
+    let about_own = match decision.matched {
+        Some(m) => hash_hold && crate::pairs::with_partners(tx, &own)?.contains(&m),
+        None => false,
+    };
+    deleted.extend(crate::write_holds(tx, &own_hits(&own, decision.hits), &[])?);
+    if !about_own {
+        deleted.extend(crate::delete_stored_ids(tx, &[id])?);
     }
     Ok(())
 }
@@ -1920,6 +2021,7 @@ fn commit_torrent(
     }
     let p = t.torrent;
     let hashes: Vec<InfoHash> = p.swarm_hashes().collect();
+    let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
     if let Some(held) = store_hold(tx, &hashes, deleted)? {
         return Ok(held_outcome(held));
     }
@@ -1928,13 +2030,29 @@ fn commit_torrent(
         // whatever becomes of this record.
         adult_claimed(tx, id, &hashes, adult_mark)?;
         if let Some(held) = t.decision.held() {
-            held_over_stored(tx, id, &hashes, &t.decision, true, deleted)?;
+            let d = &t.decision;
+            let over = Over {
+                id,
+                whole: all_verified_whole(tx, id, Some(&raw))?,
+            };
+            if spares_stored(tx, &raw, Some(&over), d, true)? {
+                filter::write(tx, &hits_only(d.hits))?;
+                return Ok(held_outcome(held));
+            }
+            held_over_stored(tx, id, &hashes, d, true, deleted)?;
             return Ok(held_outcome(held));
         }
         merge(tx, id, batch, t.privacy)?;
         return Ok(RecordOutcome::Merged(id));
     }
-    filter::write(tx, t.decision.hits)?;
+    // Stored under a paired hash only: as over a stored row.
+    if let Some(held) = t.decision.held()
+        && spares_stored(tx, &raw, None, &t.decision, true)?
+    {
+        filter::write(tx, &hits_only(t.decision.hits))?;
+        return Ok(held_outcome(held));
+    }
+    deleted.extend(crate::write_holds(tx, t.decision.hits, &[])?);
     if let Some(held) = t.decision.held() {
         return Ok(held_outcome(held));
     }
@@ -2012,6 +2130,17 @@ fn commit_candidate(
         adult_claimed(tx, id, &hashes, adult_mark)?;
         if let Some(held) = cand.decision.held() {
             let own = owns_hashes(tx, id, &hashes)?;
+            let raw: Vec<[u8; 20]> = hashes.iter().map(|h| h.0).collect();
+            let under = if own { &raw[..] } else { &raw[..1] };
+            let d = &cand.decision;
+            let over = Over {
+                id,
+                whole: all_verified_whole(tx, id, own.then_some(&raw))?,
+            };
+            if spares_stored(tx, under, Some(&over), d, false)? {
+                filter::write(tx, &hits_only(d.hits))?;
+                return Ok(held_outcome(held));
+            }
             held_over_stored(tx, id, &hashes, &cand.decision, own, deleted)?;
             return Ok(held_outcome(held));
         }
@@ -2020,7 +2149,15 @@ fn commit_candidate(
     }
     if let Some(held) = cand.decision.held() {
         let own = [cand.hash.0];
-        filter::write(tx, &own_hits(&own, cand.decision.hits))?;
+        if spares_stored(tx, &own, None, &cand.decision, false)? {
+            filter::write(tx, &hits_only(cand.decision.hits))?;
+            return Ok(held_outcome(held));
+        }
+        deleted.extend(crate::write_holds(
+            tx,
+            &own_hits(&own, cand.decision.hits),
+            &[],
+        )?);
         return Ok(held_outcome(held));
     }
     // Never an empty name or a zero size: those are missing.
@@ -2247,6 +2384,7 @@ mod tests {
         hits: &[],
         marks: 0,
         matched: None,
+        core_beneath: false,
     };
 
     fn prepared(store: &Store, name: &str) -> Prepared {
@@ -2603,6 +2741,7 @@ mod tests {
         let id = store.waiting_candidates(0, 1).unwrap()[0].id;
         let hashes = [[1u8; 20]];
         let refiled = |held| RefiledCandidate {
+            core_beneath: false,
             id,
             filtered: Filtered {
                 hashes: &hashes,
@@ -2674,6 +2813,7 @@ mod tests {
         let other = [[2u8; 20]];
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let held = RefiledCandidate {
+                core_beneath: false,
                 id,
                 filtered: Filtered {
                     hashes: &other,
@@ -2937,6 +3077,7 @@ mod tests {
                     hits: &hit,
                     marks: 0,
                     matched: None,
+                    core_beneath: false,
                 },
             })];
             store
@@ -2992,6 +3133,7 @@ mod tests {
                     hits: &hit,
                     marks: 0,
                     matched: None,
+                    core_beneath: false,
                 },
             })];
             store
@@ -3013,12 +3155,23 @@ mod tests {
                 "{rule}"
             );
         }
-        // A content rule's hold on a hybrid torrent record over a partial
-        // row: both rows under its hashes go (a v1-only row and a row under
-        // its truncated v2 hash alone), as its hold covers both.
+        // A hold on a hybrid torrent record over two rows, a v1-only one and
+        // one under its truncated v2 hash alone, one of them partial. A
+        // rule's or a pack's leaves both: one has verified details. The
+        // core's takes both, as its hold covers both, also beneath a rule.
         // Either row may be the partial one: which row a lookup finds first
         // never decides it.
-        for partial_first in [true, false] {
+        for (partial_first, (rule, core_beneath, stays)) in
+            [true, false].into_iter().flat_map(|p| {
+                [
+                    ("P-1", false, true),
+                    ("U-1", false, true),
+                    ("U-1", true, false),
+                    ("CS-4a", false, false),
+                ]
+                .map(|c| (p, c))
+            })
+        {
             use lodestar_bencode::{OwnedValue, to_vec};
             let b = |s: &[u8]| OwnedValue::Bytes(s.to_vec());
             let leaf = OwnedValue::Dict(
@@ -3078,7 +3231,7 @@ mod tests {
                 .unwrap();
             let hit = [Filtered {
                 hashes: &hs,
-                rule: "P-1",
+                rule,
                 action: 4,
                 held: Some(Held::Tombstone),
                 sealed: None,
@@ -3099,6 +3252,7 @@ mod tests {
                     hits: &hit,
                     marks: 0,
                     matched: None,
+                    core_beneath,
                 },
             })];
             store
@@ -3114,15 +3268,18 @@ mod tests {
                     records: &records,
                 })
                 .unwrap();
-            // Both go, the verified, whole one too: nothing stays stored
-            // under a held hash.
-            assert_eq!(
-                n(&store, "SELECT count(*) FROM torrents"),
-                0,
-                "{partial_first}"
-            );
-            assert_eq!(n(&store, "SELECT count(*) FROM tombstones"), 2);
-            assert_eq!(n(&store, "SELECT count(*) FROM reindex_log"), 2);
+            // Both or neither: nothing stays stored under a held hash.
+            let what = format!("{partial_first} {rule} {core_beneath}");
+            let gone = if stays { 0 } else { 2 };
+            for (table, rows) in [
+                ("torrents", 2 - gone),
+                ("tombstones", gone),
+                ("reindex_log", gone),
+                ("filter_hits", 1),
+            ] {
+                let sql = format!("SELECT count(*) FROM {table}");
+                assert_eq!(n(&store, &sql), rows, "{table}: {what}");
+            }
         }
         // A hash already held: the record is refused and the stored torrent
         // under it deleted, as the hold's own write would have.
@@ -3258,6 +3415,7 @@ mod tests {
                         hits: &hits,
                         marks: 0,
                         matched: None,
+                        core_beneath: false,
                     },
                 },
             );
@@ -3311,6 +3469,7 @@ mod tests {
                         hits: &hits,
                         marks: 0,
                         matched: None,
+                        core_beneath: false,
                     },
                 },
             );
@@ -3335,6 +3494,7 @@ mod tests {
                     hits: &hits,
                     marks: 0,
                     matched: None,
+                    core_beneath: false,
                 },
             },
         );
@@ -3392,6 +3552,7 @@ mod tests {
                     hits: &hits,
                     marks: 0,
                     matched: Some(matched),
+                    core_beneath: false,
                 },
             })];
             store
