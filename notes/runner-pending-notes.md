@@ -531,3 +531,45 @@ Answering the runner's four questions from the audit, each with its recommendati
 - #1692 X-sec-S6-05-b merged. X-filter-perf-1223 reviewed MERGE at 87578d3d; two small points with its PR; the runner reads that difference.
 - X-va-dialogs pushed at e7cce30c8b9b597e7846a0d5c3da262215333d00 (on #1691's head, no PR), its reviewer reads the difference; before its PR: main in (#1692 merged), Settings companions parts measured again.
 - X-sec-SD-14 pushed at 3d65a9710ffc1154db2804c0c1664049f697a1e0 (no PR), in review.
+- X-sec-SD-03 approved at e1d8ae560; one missing test goes in with its PR; the runner reads that difference.
+- r66: new small slice X-cmp-home-guard (1.0, slot 6, deps X-cmp-pins; crates/companions): which downloads folders are refused.
+- Known browser-test flake on main since #1664: search-browse.routes.test.ts "browse paging uses the same AST and explicit queries take precedence" (clicks a button that the next page takes away). Fixed in #1697; another pull request that fails only on it re-runs once.
+- r66: new slices X-search-recheck-line (1.0, web: Search says when the library is being checked again after a rules change, with Insights' sentence) and X-claims-rejudge-readers (after 1.0: profile, then judge claims on the reader threads).
+- X-sec-SD-03 = #1698 at 6d4533723aeaf9822274dc8d2b599bf8c12c4b9c, approved (the runner read the last difference); merge when green; delete slice/X-sec-SD-03.
+- X-filter-perf-1223 = #1699 at 3ac5a20143aea4b7789e5a2679d1f51889721ad6; the runner reads the difference; merge when green; delete slice/X-filter-perf-1223.
+- #1699 X-filter-perf-1223 approved at 3ac5a20143aea4b7789e5a2679d1f51889721ad6 (the runner read the difference).
+- X-sec-SD-14 approved at 3d65a971; one round goes in before its pull request, its reviewer ac768fdceef713adf reads the difference.
+- r66: X-sec-SD-27 (important, held, 1.0, slot 6, deps X-cmp-pins; on R-v1-cut and G-v1-security); its register row.
+- #1633 X-index-bytes: round pushed at 9cf603bf8c9723d2fcd416c7ed739aa3534497e0; reviewer aca3d69e07dc607cc reads the difference; when it merges tell slot 8 (X-files-tab-matched).
+- X-sec-SD-24: size limit "Settings logging event names, workers" 6,370 to 7,488 B allowed (four new events; measured 6,800 B; name to the owner); then one push and its PR.
+- X-va-dialogs: one small fault left at e7cce30c8 (a dialog scrolls into empty space); one push; the runner reads the difference; PR after #1691.
+- testerbox count over all of data50m done (21:20:46Z to 22:03:56Z, 2,590 s): 46,756,786 judged, 0 couldn't be read; newly held 499 (CS-0a 497, CS-2a 1, CS-4a 1) and 4 more with spelled-out and split words (CS-0a 3, CS-2a 1); no longer held 0. Opening the copy took 8 min 12 s. data50m unchanged, cleaned up, 344 GiB free.
+- X-sec-SD-12 pushed at 5c6b14982b00c2606caa4dccb8b3e672c9c7530a (no PR), in review by a fresh reviewer.
+- X-filter19-fix-b = #1700 at 6f14977ea9533904fb985a1bce32a278cd50b155; merge when green; delete slice/X-filter19-fix-b.
+- #1694 M8-PERF-2 merged. Delete slice/M8-PERF-2.
+- X-filter19-fix-c: approach approved (prototype: 0 ordinary names newly held, cost unchanged for ordinary torrents); after #1699 and #1700; before its merge testerbox counts over the whole of data50m again.
+- X-va-dialogs size limits, final (replace the earlier ones; name to the owner): Settings companions parts 35,701 B, Filters dialogs 36,241, Workers drawer and dialogs 45,681, Detail drawer 29,002, Detail sections 51,493, Sources companion chip and setup 31,512. Its review points are done; the push follows #1691.
+- #1691 X-va-legal-summary merged. Delete slice/X-va-legal-summary. Slot 8's user-docs follow-up waits for #1644.
+- X-va-dialogs size limits, final again: Settings companions parts 35,732 B, Filters dialogs 36,272, Workers drawer and dialogs 45,712, Sources companion chip and setup 31,543; the two others unchanged.
+- X-sec-SD-24 = #1701 at 2f553ecb50a097804eee7c8517fbbfac653d2e0b, approved (the runner read the last difference); merge when green; delete slice/X-sec-SD-24. X-worker-cutoff-pause's PR comes next.
+- X-worker-cutoff-pause = #1702 at ef12e0355cfcac6384e74815d50ff9d5ac93394e, approved; conflicts with #1701, which merges first; its CI was cancelled by the runner and runs on the head that has #1701 in; the runner reads that merge.
+- 22:42Z: the runner cancelled the queued runs of #1633, #1695, #1697, #1698, #1699, #1700, #1701 and main's older ones, to give 0.6.0's release run GitHub's machines. Re-run their cancelled jobs once the release's packages are built.
+- #1697: re-running run E2E's failed jobs is enough for the pictures (every long job had passed at 4c98032c); do it with the others after the release's packages.
+- r66: new small slice X-release-download-retry (slot 3; release.yml's plain downloads, zig's first of all, retry on every error: `curl --retry 3` doesn't repeat a cut TLS connection); before 1.0's tag.
+- X-update-notice-linux: ready locally at 538c91ed (11,061 passed); its PR when the runner says so.
+- #1633 X-index-bytes: behaviour approved at 9cf603bf; one missing test goes in with main, one push when pushes are open again; the runner reads the difference.
+- X-sec-SD-04: full checks pass (11,059 tests), its text is approved; pushed without a PR next, then a fresh reviewer; its PR opens after #1698 merges.
+- X-sec-SD-04 pushed at c8b9f6c0e9b324ba968a5a9d84d9e58f8abf40c5 (no PR), in review by a fresh reviewer.
+- X-sec-SD-21: built locally, its text is approved; pushed without a PR when its runs are done, then a fresh reviewer.
+- X-filter19-fix-c: text approved, CORE_VERSION 12; pushed without a PR next, then a fresh reviewer, then the count over data50m.
+- Merged 12-23: #1696 X-flake-cli-busy-binary.
+- X-sec-SD-12: reviewed, one round (six points); relanded as slice/X-sec-SD-12-r2 without a PR; reviewer a4d7eb93858fd6141 reads the difference.
+- X-release-download-retry: ready locally (release.yml, the Dockerfile; soak-screen.yml and ci.yml join its PR); PR after the release.
+- X-sec-SD-14: its round is done; pushed without a PR next; the same reviewer (ac768fdceef713adf) reads the difference.
+- X-sec-SD-14 pushed at 5dfae72e (no PR), its reviewer reads the round. X-sec-SD-26: connection screens 18,670 -> 19,130 B (name to the owner with 1.0).
+- X-sec-SD-14 approved at 5dfae72e by its reviewer; its PR next.
+- #1697: no pictures change; the marker's removal waits locally; the reviewer reads 62cfd51c3..4c98032c now.
+- r66: CLAUDE.md's before-push list gains `cargo metadata --locked --manifest-path fuzz/Cargo.toml` when a crate's dependencies change (#1701 went red on it).
+- #1633 ready locally at 2e113fe1 (11,104 passed), one push when pushes open.
+- Merged 12-24: #1698 X-sec-SD-03.
+- #1697 approved at 4c98032c; the marker's removal is pushed when pushes open, then merge when green. Its three nits go to X-va-table-end.
