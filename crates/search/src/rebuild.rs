@@ -1146,7 +1146,10 @@ impl Serving {
     /// and, up to `timeout`, for a title build under way, so nothing
     /// writes in the index's folder after it returns `true`: for a tool
     /// about to remove the folder (X-bench-scratch-race). `false` when the
-    /// title build is still going. The server doesn't call this.
+    /// title build is still going. Only the last writer's merges are waited
+    /// for: not those left by an earlier [`Serving::stop`], by a rebuild
+    /// that was stopped or swapped in, or by a writer reopened after an
+    /// error. The server doesn't call this.
     pub fn shutdown_and_finish(self, timeout: Duration) -> Result<bool> {
         self.halt(true)?;
         Ok(self.index().titles().close(timeout))
@@ -2942,6 +2945,12 @@ mod tests {
                 .shutdown_and_finish(Duration::from_secs(60))
                 .unwrap()
         );
+        // A builder woken from its wait still counts until its thread ends.
+        let end = Instant::now() + Duration::from_secs(10);
+        while titles.is_running() {
+            assert!(Instant::now() < end, "the builder didn't end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         titles.follow(db);
         assert!(!titles.is_running(), "a build started after the end");
         std::fs::remove_dir_all(&root).unwrap();
