@@ -37,6 +37,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (24, V24),
     (25, V25),
     (26, V26),
+    (27, V27),
 ];
 
 /// X-cluster-reconcile-keys (`docs/decisions/2026-12-19-X-cluster-reconcile-keys.md`):
@@ -51,6 +52,27 @@ const V25: &str = "
 ALTER TABLE fetch_queue ADD COLUMN holder INTEGER
     CHECK (holder IS NULL OR holder BETWEEN 1 AND 4294967295);
 ALTER TABLE fetch_queue ADD COLUMN token INTEGER;
+";
+
+/// What reading each version of a list came to: its lines (comments and
+/// blank ones left out), those that didn't read, and the entries past the
+/// most a list keeps. A table of its own, so reading them doesn't read the
+/// list. All or none are set: a row of NULLs is a version whose counts
+/// can't be had any more. A version without a row was read before this
+/// migration, and its list is fetched whole at its next refresh. And
+/// whether a list's last refresh was cut off before it finished. Additive
+/// only: an older build refuses the newer store, and a rollback to a copy
+/// from before V27 only forgets the counts.
+const V27: &str = "
+CREATE TABLE subscription_reads (
+    sub_id    INTEGER NOT NULL REFERENCES subscriptions (id) ON DELETE CASCADE,
+    pending   INTEGER NOT NULL,
+    lines     INTEGER,
+    invalid   INTEGER,
+    truncated INTEGER,
+    PRIMARY KEY (sub_id, pending)
+) STRICT, WITHOUT ROWID;
+ALTER TABLE subscriptions ADD COLUMN unfinished INTEGER NOT NULL DEFAULT 0;
 ";
 
 /// X-pair-keys (`docs/decisions/2026-12-19-X-pair-keys.md`): the hybrid
@@ -2252,12 +2274,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V25 builds all
-    /// refuse a V26 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V26 builds all
+    /// refuse a V27 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 26);
+        assert_eq!(latest, 27);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
@@ -2500,6 +2522,32 @@ mod tests {
         }
         conn.execute("UPDATE fetch_queue SET holder = 7", [])
             .unwrap();
+    }
+
+    /// V27 on a V26 store: a list keeps its versions, with no counts.
+    #[test]
+    fn v27_adds_counts_to_list_versions() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn, 0).unwrap();
+        migrate_with(&mut conn, None, &MIGRATIONS[..26]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO subscriptions (id, url, name, kind, action, interval_secs, etag)
+                 VALUES (1, 'https://a.example/l', 'a', 0, 5, 3600, 'v1');
+             INSERT INTO subscription_data (sub_id, pending, entries, data)
+                 VALUES (1, 0, 1, zeroblob(20));",
+        )
+        .unwrap();
+        migrate_with(&mut conn, None, &MIGRATIONS[..27]).unwrap();
+        assert_eq!(version(&conn), 27);
+        let row: (i64, i64) = conn
+            .query_row(
+                "SELECT entries, (SELECT count(*) FROM subscription_reads)
+                 FROM subscription_data",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (1, 0));
     }
 
     /// V21 on a V20 store with items from two sources on two networks,

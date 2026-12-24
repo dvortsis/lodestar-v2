@@ -26,7 +26,7 @@ use lodestar_filter::lists::{self, Format, IpSet, SharedIps};
 use lodestar_filter::{Action, Handle};
 use lodestar_integrations::net::NetError;
 use lodestar_log::{Count, Error, Url, log_event};
-use lodestar_store::{NewSubscription, Refresh, Store, Subscription};
+use lodestar_store::{ListCounts, NewSubscription, Refresh, Store, Subscription};
 use tokio::sync::{Semaphore, watch};
 
 use crate::update::route::{RouteSendError, UpdateRoute};
@@ -75,6 +75,15 @@ pub fn is_https(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "https")
 }
 
+/// A list's server as the log names it: scheme, host and port, nothing
+/// else of its address. The list's id beside it says which list.
+fn server(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(u) if u.has_host() => u.origin().ascii_serialization(),
+        _ => "?".to_owned(),
+    }
+}
+
 /// Adds the configured lists to the store (existing ones are kept as they
 /// are; removing a list is a weakening change made through the API). The
 /// lists stored and configured together are at most [`MAX_SUBSCRIPTIONS`].
@@ -110,8 +119,14 @@ pub fn sync_config(store: &mut Store, c: &Subscriptions) -> Result<(), String> {
             return Err(format!("subscriptions: at most {MAX_SUBSCRIPTIONS} lists"));
         }
     }
-    for key in &c.catalog {
-        let e = catalog(key).ok_or_else(|| format!("subscriptions: no catalog list {key:?}"))?;
+    // A refused entry is named by its place.
+    for (i, key) in c.catalog.iter().enumerate() {
+        let e = catalog(key).ok_or_else(|| {
+            format!(
+                "subscriptions: catalog entry {} isn't a key that `lodestar lists` shows",
+                i + 1
+            )
+        })?;
         store
             .add_subscription(&NewSubscription {
                 url: e.url,
@@ -124,10 +139,11 @@ pub fn sync_config(store: &mut Store, c: &Subscriptions) -> Result<(), String> {
             })
             .map_err(|e| e.to_string())?;
     }
-    for l in &c.lists {
+    for (i, l) in c.lists.iter().enumerate() {
         if let Some(f) = &l.format {
-            let format = Format::from_name(f)
-                .ok_or_else(|| format!("subscriptions: unknown format {f:?}"))?;
+            let format = Format::from_name(f).ok_or_else(|| {
+                format!("subscriptions: list {}'s format isn't a known one", i + 1)
+            })?;
             if format.is_ip() != (l.kind == ListKind::Ip) {
                 return Err(format!(
                     "subscriptions: {f} doesn't fit a {:?} list",
@@ -146,10 +162,11 @@ pub fn sync_config(store: &mut Store, c: &Subscriptions) -> Result<(), String> {
         // as part of the floor: that's done in the app, with the password.
         if l.floor {
             let existing = store.subscriptions().map_err(|e| e.to_string())?;
-            if existing.iter().any(|s| s.url == l.url && !s.floor) {
-                lodestar_log::log_event!(
+            if let Some(s) = existing.iter().find(|s| s.url == l.url && !s.floor) {
+                log_event!(
                     events::FILTERS_SUBSCRIPTION_FLOOR_IGNORED,
-                    url = Url::new(&l.url)
+                    list = Count(s.id as u64),
+                    url = Url::new(&server(&l.url))
                 );
             }
         }
@@ -181,6 +198,7 @@ struct Parsed {
     entries: i64,
     /// For an IP list, the set `data` encodes.
     ips: Option<IpSet>,
+    counts: ListCounts,
 }
 
 fn parse(sub: &Subscription, text: &str) -> Result<Parsed, String> {
@@ -196,18 +214,21 @@ fn parse(sub: &Subscription, text: &str) -> Result<Parsed, String> {
     }
     if format.is_ip() {
         let p = lists::parse_ips(text, format);
+        let counts = p.counts();
         let set = IpSet::new(p.entries);
         let entries = set.len() as i64;
         Ok(Parsed {
             data: set.encode(),
             entries,
             ips: Some(set),
+            counts,
         })
     } else {
         // In order and each once, as the gate reads it.
         let p = lists::parse_hashes(text);
         let entries = p.entries.len() as i64;
         Ok(Parsed {
+            counts: p.counts(),
             data: p.entries.concat(),
             entries,
             ips: None,
@@ -228,7 +249,7 @@ fn judge(
         .subscription_data(sub.id, false)
         .map_err(|e| e.to_string())?;
     let state = sub.gate.as_deref().and_then(gate::State::decode);
-    let verdict = match &parsed.ips {
+    let mut verdict = match &parsed.ips {
         Some(next) => {
             let old = applied.as_deref().and_then(IpSet::decode);
             gate::judge(
@@ -251,6 +272,20 @@ fn judge(
             )
         }
     };
+    if verdict.hold.is_none()
+        && let Some(applied) = applied
+    {
+        let read = store
+            .list_counts(sub.id, false)
+            .map_err(|e| e.to_string())?;
+        // An applied version without counts is taken to have read whole,
+        // or as this one did when it's the same.
+        let read = match read {
+            None if applied == parsed.data => parsed.counts,
+            read => read.unwrap_or_default(),
+        };
+        verdict.hold = gate::judge_reading(Some(read), parsed.counts);
+    }
     Ok(verdict)
 }
 
@@ -332,7 +367,7 @@ async fn download_within(
     let mut hops = 0;
     // Every hop goes through the guard's `send`, which checks the URL and
     // every address its name resolves to; a GET is safe to repeat.
-    let mut resp = loop {
+    let (mut resp, conditional) = loop {
         let mut req = reqwest::Request::new(reqwest::Method::GET, url.clone());
         let validators = [
             (IF_NONE_MATCH, &sub.etag),
@@ -343,6 +378,7 @@ async fn download_within(
                 req.headers_mut().insert(name, v);
             }
         }
+        let conditional = !req.headers().is_empty();
         let resp = route
             .send_detailed(limits.fetch_timeout, req)
             .await
@@ -358,7 +394,7 @@ async fn download_within(
                 RouteSendError::Net(e) => format!("download failed: {e}"),
             })?;
         if !matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            break resp;
+            break (resp, conditional);
         }
         hops += 1;
         if hops > MAX_REDIRECTS {
@@ -376,7 +412,8 @@ async fn download_within(
         url = target;
     };
     match resp.status().as_u16() {
-        304 => return Ok(Download::NotModified),
+        // Only an answer to a request that asked whether anything changed.
+        304 if conditional => return Ok(Download::NotModified),
         200 => {}
         code => return Err(format!("the server answered HTTP {code}")),
     }
@@ -450,22 +487,45 @@ fn parse_download(sub: &Subscription, limits: &Limits, download: Download) -> Fe
 
 /// Records what a fetch brought back. Returns whether the applied
 /// version changed.
-fn record(store: &mut Store, sub: &Subscription, fetched: Fetched, now: i64) -> bool {
+fn record(store: &mut Store, asked: &Subscription, fetched: Fetched, now: i64) -> bool {
     // Read again under the lock: the list may have changed since the
     // refresh read it (its window, its floor mark, its applied version).
-    let sub = match store.subscription(sub.id) {
+    let sub = match store.subscription(asked.id) {
         Ok(Some(s)) => s,
         Ok(None) => return false,
         Err(e) => {
             log_event!(
                 events::FILTERS_SUBSCRIPTION_RECORD_FAILED,
-                list = Count(sub.id as u64),
+                list = Count(asked.id as u64),
                 error = Error::new(&e)
             );
             return false;
         }
     };
     let sub = &sub;
+    // Asked for whole, only to count its lines, and the server sent what
+    // it last did: that was judged, and perhaps turned down, before.
+    if let Fetched::New {
+        parsed,
+        etag,
+        last_modified,
+    } = &fetched
+        && asked.etag.is_none()
+        && asked.last_modified.is_none()
+        && same_version(sub, etag.as_deref(), last_modified.as_deref())
+        // A list that never applied a version takes any with entries.
+        && (sub.updated_at.is_some() || parsed.entries == 0)
+    {
+        let why = asked.error.as_deref().filter(|_| asked.status == "held");
+        if let Err(e) = store.record_reread(sub.id, now, &parsed.data, parsed.counts, why) {
+            log_event!(
+                events::FILTERS_SUBSCRIPTION_RECORD_FAILED,
+                list = Count(sub.id as u64),
+                error = Error::new(&e)
+            );
+        }
+        return false;
+    }
     // A new version is judged first: the gate, then, for one that would
     // apply, the total.
     let fetched = match fetched {
@@ -503,7 +563,7 @@ fn record(store: &mut Store, sub: &Subscription, fetched: Fetched, now: i64) -> 
             log_event!(
                 events::FILTERS_SUBSCRIPTION_REFRESH_FAILED,
                 list = Count(sub.id as u64),
-                url = Url::new(&sub.url)
+                url = Url::new(&server(&sub.url))
             );
             (Refresh::Failed(why), false)
         }
@@ -521,7 +581,7 @@ fn record(store: &mut Store, sub: &Subscription, fetched: Fetched, now: i64) -> 
                     log_event!(
                         events::FILTERS_SUBSCRIPTION_HELD,
                         list = Count(sub.id as u64),
-                        url = Url::new(&sub.url)
+                        url = Url::new(&server(&sub.url))
                     );
                     let r = Refresh::Held {
                         data: &parsed.data,
@@ -545,7 +605,11 @@ fn record(store: &mut Store, sub: &Subscription, fetched: Fetched, now: i64) -> 
         }
     };
     let gate = matches!(refresh, Refresh::Updated { .. }).then_some(gate_state.as_slice());
-    match store.record_refresh_gated(sub.id, now, &refresh, gate) {
+    let counts = match &fetched {
+        Judged::New { parsed, .. } => Some(parsed.counts),
+        _ => None,
+    };
+    match store.record_refresh_counted(sub.id, now, &refresh, gate, counts) {
         Ok(0) => {}
         Ok(kept) => {
             // A floor-marked list only adds (§2.7).
@@ -565,8 +629,30 @@ fn record(store: &mut Store, sub: &Subscription, fetched: Fetched, now: i64) -> 
     changed
 }
 
+/// A list's error from its download until its refresh is recorded.
+const UNFINISHED: &str = "it didn't finish";
+/// How soon a refresh that didn't finish is tried again, in seconds.
+const RETRY_UNFINISHED: i64 = 3600;
+
 fn due(s: &Subscription, now: i64) -> bool {
-    s.enabled && s.checked_at.is_none_or(|t| now - t >= s.interval_secs)
+    let wait = if s.unfinished {
+        s.interval_secs.min(RETRY_UNFINISHED)
+    } else {
+        s.interval_secs
+    };
+    s.enabled && s.checked_at.is_none_or(|t| now - t >= wait)
+}
+
+/// Whether a response's validators are the ones stored with the version
+/// the server last sent.
+fn same_version(sub: &Subscription, etag: Option<&str>, last_modified: Option<&str>) -> bool {
+    fn strong(e: &str) -> &str {
+        e.strip_prefix("W/").unwrap_or(e)
+    }
+    match &sub.etag {
+        Some(e) => etag.map(strong) == Some(strong(e)),
+        None => sub.last_modified.is_some() && sub.last_modified.as_deref() == last_modified,
+    }
 }
 
 fn lock(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
@@ -599,6 +685,19 @@ pub async fn refresh_due(
         Err(_) => return 0,
     };
     let mut due: Vec<Subscription> = subs.into_iter().filter(|s| due(s, now)).collect();
+    let st = store.clone();
+    let due = tokio::task::spawn_blocking(move || {
+        let s = lock(&st);
+        // A version read before its counts were kept is asked for whole.
+        for sub in &mut due {
+            if !s.list_counted(sub.id).unwrap_or(false) {
+                (sub.etag, sub.last_modified) = (None, None);
+            }
+        }
+        due
+    })
+    .await;
+    let Ok(mut due) = due else { return 0 };
     // Never checked first, then the longest unchecked.
     due.sort_by_key(|s| (s.checked_at.is_some(), s.checked_at, s.id));
     let count = due.len();
@@ -615,6 +714,10 @@ pub async fn refresh_due(
             let _slot = slot;
             let download = download(&route, &limits, &sub).await;
             tokio::task::spawn_blocking(move || {
+                if matches!(download, Ok(Download::Body { .. })) {
+                    // Best effort: the refresh records it again at its end.
+                    let _ = lock(&st).note_list_checked(sub.id, now, UNFINISHED);
+                }
                 let fetched = match download {
                     Ok(d) => parse_download(&sub, &limits, d),
                     Err(e) => Fetched::Failed(e),
@@ -850,6 +953,352 @@ mod tests {
         );
     }
 
+    /// A version with far more unreadable lines than the applied one
+    /// waits; each version's counts are kept. A version kept without
+    /// counts is fetched whole, never asked about.
+    #[tokio::test]
+    async fn versions_keep_their_counts_and_a_worse_one_waits() {
+        let good: String = (1..=9).map(|i| format!("8.{i}.0.0/16\n")).collect();
+        let worse = format!("{good}nonsense\nmore nonsense\n");
+        let (url, server) = serve(vec![
+            (200, good.clone().into_bytes()),
+            (200, worse.into_bytes()),
+        ]);
+        let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
+        let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
+        {
+            // As a build from before the counts left it.
+            let set = IpSet::new(lists::parse_ips(&good, Format::Cidr).entries);
+            let v = Refresh::Updated {
+                data: &set.encode(),
+                entries: set.len() as i64,
+                etag: Some("\"v1\""),
+                last_modified: None,
+            };
+            store.lock().unwrap().record_refresh(sub.id, 0, &v).unwrap();
+        }
+        let day = 86_400;
+        refresh_due(&store, &loopback(), &limits, &filter, &ips, day).await;
+        let counts = |pending| {
+            let s = store.lock().unwrap();
+            let c = s.list_counts(sub.id, pending).unwrap();
+            c.map(|c| (c.lines, c.invalid, c.truncated))
+        };
+        assert_eq!(counts(false), Some((9, 0, 0)));
+        refresh_due(&store, &loopback(), &limits, &filter, &ips, 2 * day).await;
+        let now = store.lock().unwrap().subscription(sub.id).unwrap().unwrap();
+        assert_eq!(now.status, "held");
+        assert_eq!(
+            now.error.as_deref(),
+            Some("18% of its lines couldn't be read, up from 0%")
+        );
+        assert_eq!(
+            (counts(false), counts(true)),
+            (Some((9, 0, 0)), Some((11, 2, 0)))
+        );
+        let requests = server.join().unwrap();
+        let conditional = |r: &String| r.to_ascii_lowercase().contains("if-none-match");
+        assert!(!conditional(&requests[0]) && conditional(&requests[1]));
+    }
+
+    /// A version turned down before its list had counts stays turned down:
+    /// fetched whole, it's neither held again nor applied, and then the
+    /// list is asked about as usual.
+    #[tokio::test]
+    async fn a_declined_version_stays_declined_when_fetched_whole() {
+        let v1: String = (1..=9).map(|i| format!("8.{i}.0.0/16\n")).collect();
+        let v2 = "8.1.0.0/16\n";
+        let (url, server) = serve(vec![(200, v2.as_bytes().to_vec()), (304, vec![])]);
+        let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
+        let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
+        let encoded = |t: &str| IpSet::new(lists::parse_ips(t, Format::Cidr).entries).encode();
+        {
+            let mut s = store.lock().unwrap();
+            let updated = Refresh::Updated {
+                data: &encoded(&v1),
+                entries: 9,
+                etag: Some("\"v0\""),
+                last_modified: None,
+            };
+            s.record_refresh(sub.id, 0, &updated).unwrap();
+            let held = Refresh::Held {
+                data: &encoded(v2),
+                entries: 1,
+                etag: Some("\"v1\""),
+                last_modified: None,
+                why: "held",
+            };
+            s.record_refresh(sub.id, 0, &held).unwrap();
+            assert!(s.resolve_held_gated(sub.id, false, 0, None).unwrap());
+        }
+        for day in [40, 41] {
+            refresh_due(&store, &loopback(), &limits, &filter, &ips, day * 86_400).await;
+            let s = store.lock().unwrap();
+            assert_eq!(
+                s.subscription_data(sub.id, false).unwrap(),
+                Some(encoded(&v1))
+            );
+            assert_eq!(s.subscription_data(sub.id, true).unwrap(), None);
+            let now = s.subscription(sub.id).unwrap().unwrap();
+            assert_eq!((now.status.as_str(), now.error), ("unchanged", None));
+        }
+        let requests = server.join().unwrap();
+        let conditional = |r: &String| r.to_ascii_lowercase().contains("if-none-match");
+        assert!(!conditional(&requests[0]) && conditional(&requests[1]));
+    }
+
+    /// The validators a version came with, sent again.
+    #[test]
+    fn validators_name_a_version() {
+        let (store, ..) = setup(vec![list("https://a.example/l", ListKind::Ip, false)]);
+        let mut sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
+        for (etag, modified, got_etag, got_modified, want) in [
+            (Some("\"a\""), None, Some("\"a\""), None, true),
+            (Some("\"a\""), None, Some("W/\"a\""), None, true),
+            (Some("W/\"a\""), None, Some("\"a\""), None, true),
+            (Some("\"a\""), Some("x"), Some("\"b\""), Some("x"), false),
+            (Some("\"a\""), Some("x"), None, Some("x"), false),
+            (None, Some("x"), None, Some("x"), true),
+            (None, Some("x"), None, Some("y"), false),
+            (None, Some("x"), None, None, false),
+            (None, None, None, None, false),
+        ] {
+            sub.etag = etag.map(str::to_owned);
+            sub.last_modified = modified.map(str::to_owned);
+            let got = same_version(&sub, got_etag, got_modified);
+            assert_eq!(
+                got, want,
+                "{etag:?} {modified:?} {got_etag:?} {got_modified:?}"
+            );
+        }
+    }
+
+    /// A list whose versions have no counts, asked for whole: what waits
+    /// keeps waiting for its reason, and a version that's new is judged.
+    #[test]
+    fn a_whole_fetch_judges_only_what_is_new() {
+        let (store, ..) = setup(vec![list("https://a.example/l", ListKind::Ip, false)]);
+        let mut s = store.lock().unwrap();
+        let id = s.subscriptions().unwrap()[0].id;
+        let read = |sub: &Subscription, text: &str, etag: &str| Fetched::New {
+            parsed: parse(sub, text).unwrap(),
+            etag: Some(etag.to_owned()),
+            last_modified: None,
+        };
+        let sub = s.subscription(id).unwrap().unwrap();
+        let v1 = parse(&sub, "8.1.0.0/16\n8.2.0.0/16\n").unwrap().data;
+        let v2 = parse(&sub, "8.1.0.0/16\n").unwrap().data;
+        let updated = Refresh::Updated {
+            data: &v1,
+            entries: 2,
+            etag: Some("1"),
+            last_modified: None,
+        };
+        s.record_refresh(id, 1, &updated).unwrap();
+        let held = Refresh::Held {
+            data: &v2,
+            entries: 1,
+            etag: Some("2"),
+            last_modified: None,
+            why: "its reason",
+        };
+        s.record_refresh(id, 2, &held).unwrap();
+        let mut asked = s.subscription(id).unwrap().unwrap();
+        (asked.etag, asked.last_modified) = (None, None);
+        assert!(!record(
+            &mut s,
+            &asked,
+            read(&asked, "8.1.0.0/16\n", "2"),
+            3
+        ));
+        let now = s.subscription(id).unwrap().unwrap();
+        assert_eq!(
+            (now.status.as_str(), now.error.as_deref()),
+            ("held", Some("its reason"))
+        );
+        // New, with a line that doesn't read: judged, and it waits.
+        let text = "8.1.0.0/16\n8.2.0.0/16\n8.3.0.0/16\nnonsense\n";
+        assert!(!record(&mut s, &asked, read(&asked, text, "3"), 4));
+        let now = s.subscription(id).unwrap().unwrap();
+        assert_eq!(
+            now.error.as_deref(),
+            Some("25% of its lines couldn't be read")
+        );
+        // New, and it all reads: it applies.
+        let text = "8.1.0.0/16\n8.2.0.0/16\n8.3.0.0/16\n";
+        assert!(record(&mut s, &asked, read(&asked, text, "4"), 5));
+    }
+
+    /// The first version applies even when it's cut short; a later one
+    /// that is waits when the applied one wasn't.
+    #[test]
+    fn a_cut_version_waits_after_a_whole_one() {
+        let (store, ..) = setup(vec![list("https://a.example/l", ListKind::Ip, false)]);
+        let mut s = store.lock().unwrap();
+        let sub = s.subscriptions().unwrap().remove(0);
+        let read = |truncated: i64| {
+            let text = format!("8.1.0.0/16\n8.2.0.{truncated}/32\n");
+            let mut p = parse(&sub, &text).unwrap();
+            p.counts.truncated = truncated;
+            Fetched::New {
+                parsed: p,
+                etag: None,
+                last_modified: None,
+            }
+        };
+        let cut = |s: &Store, pending| s.list_counts(sub.id, pending).unwrap().unwrap().truncated;
+        assert!(record(&mut s, &sub, read(7), 1));
+        assert_eq!(cut(&s, false), 7);
+        assert!(record(&mut s, &sub, read(0), 2));
+        assert!(!record(&mut s, &sub, read(5), 3));
+        assert_eq!((cut(&s, false), cut(&s, true)), (0, 5));
+        assert_eq!(s.subscription(sub.id).unwrap().unwrap().status, "held");
+    }
+
+    /// A list is marked before what was downloaded is read.
+    #[tokio::test]
+    async fn a_download_is_noted_before_it_is_read() {
+        let (url, server) = serve(vec![(200, b"8.1.0.0/16\n".to_vec())]);
+        let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
+        store
+            .lock()
+            .unwrap()
+            .connection()
+            .execute_batch(
+                "CREATE TEMP TABLE seen (n INTEGER PRIMARY KEY, status TEXT, at INTEGER);
+                 CREATE TEMP TRIGGER see AFTER UPDATE OF checked_at ON main.subscriptions
+                 BEGIN INSERT INTO seen (status, at) VALUES (NEW.status, NEW.checked_at); END;",
+            )
+            .unwrap();
+        refresh_due(&store, &loopback(), &limits, &filter, &ips, 9).await;
+        let s = store.lock().unwrap();
+        let mut stmt = s
+            .connection()
+            .prepare("SELECT status, at FROM seen ORDER BY n")
+            .unwrap();
+        let seen: Vec<(String, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(seen, [("error".into(), 9), ("ok".into(), 9)]);
+        server.join().unwrap();
+    }
+
+    /// "Not changed" only answers a request that asked.
+    #[tokio::test]
+    async fn a_first_fetch_needs_the_list() {
+        let (url, server) = serve(vec![(304, vec![])]);
+        let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
+        refresh_due(&store, &loopback(), &limits, &filter, &ips, 1).await;
+        let sub = store.lock().unwrap().subscriptions().unwrap().remove(0);
+        assert_eq!(sub.error.as_deref(), Some("the server answered HTTP 304"));
+        server.join().unwrap();
+    }
+
+    /// A refresh that never got recorded says so, and is tried again
+    /// sooner than the next one is due.
+    #[test]
+    fn an_unfinished_refresh_is_tried_again_soon() {
+        let (store, ..) = setup(vec![list("https://a.example/l", ListKind::Ip, false)]);
+        let mut s = store.lock().unwrap();
+        let id = s.subscriptions().unwrap()[0].id;
+        let at = |s: &Store, now| due(&s.subscription(id).unwrap().unwrap(), now);
+        s.note_list_checked(id, 1000, UNFINISHED).unwrap();
+        assert!(!at(&s, 1000 + RETRY_UNFINISHED - 1));
+        assert!(at(&s, 1000 + RETRY_UNFINISHED));
+        s.record_refresh(id, 1000, &Refresh::Unchanged).unwrap();
+        assert!(!at(&s, 1000 + RETRY_UNFINISHED));
+        // So is one of a list with a version that waits, for its reason.
+        let held = Refresh::Held {
+            data: b"v",
+            entries: 1,
+            etag: None,
+            last_modified: None,
+            why: "its reason",
+        };
+        s.record_refresh(id, 2000, &held).unwrap();
+        assert!(!at(&s, 2000 + RETRY_UNFINISHED));
+        s.note_list_checked(id, 2000, UNFINISHED).unwrap();
+        assert!(at(&s, 2000 + RETRY_UNFINISHED));
+        let sub = s.subscription(id).unwrap().unwrap();
+        assert_eq!(
+            (sub.status.as_str(), sub.error.as_deref()),
+            ("held", Some("its reason"))
+        );
+        s.record_reread(id, 2000, b"v", ListCounts::default(), Some("its reason"))
+            .unwrap();
+        assert!(!at(&s, 2000 + RETRY_UNFINISHED));
+    }
+
+    /// The applied version, kept without counts, that comes back as it was
+    /// applies whatever its lines: it isn't held against itself.
+    #[test]
+    fn an_unchanged_version_without_counts_applies() {
+        let (store, ..) = setup(vec![list("https://a.example/l", ListKind::Ip, false)]);
+        let mut s = store.lock().unwrap();
+        let sub = s.subscriptions().unwrap().remove(0);
+        let text = "8.1.0.0/16\n8.2.0.0/16\nnonsense\n";
+        let parsed = parse(&sub, text).unwrap();
+        let v = Refresh::Updated {
+            data: &parsed.data,
+            entries: 2,
+            etag: None,
+            last_modified: None,
+        };
+        s.record_refresh(sub.id, 1, &v).unwrap();
+        assert_eq!(s.list_counts(sub.id, false).unwrap(), None);
+        let counts = parsed.counts;
+        let fetched = Fetched::New {
+            parsed,
+            etag: None,
+            last_modified: None,
+        };
+        assert!(record(&mut s, &sub, fetched, 2));
+        assert_eq!(s.subscription(sub.id).unwrap().unwrap().status, "ok");
+        assert_eq!(s.list_counts(sub.id, false).unwrap(), Some(counts));
+    }
+
+    /// A list whose first version was empty and turned down takes the next
+    /// one with entries, though the server sends the same validators.
+    #[test]
+    fn a_list_without_a_version_takes_one_under_the_same_validators() {
+        let (store, ..) = setup(vec![list("https://a.example/l", ListKind::Ip, false)]);
+        let mut s = store.lock().unwrap();
+        let id = s.subscriptions().unwrap()[0].id;
+        let held = Refresh::Held {
+            data: &IpSet::default().encode(),
+            entries: 0,
+            etag: Some("1"),
+            last_modified: None,
+            why: "the list is empty",
+        };
+        s.record_refresh(id, 1, &held).unwrap();
+        s.resolve_held_gated(id, false, 1, None).unwrap();
+        let mut asked = s.subscription(id).unwrap().unwrap();
+        asked.etag = None;
+        let read = |s: &mut Store, entries: i64, now| {
+            let mut parsed = parse(&asked, "8.1.0.0/16\n").unwrap();
+            if entries == 0 {
+                (parsed.data, parsed.entries) = (IpSet::default().encode(), 0);
+                parsed.ips = Some(IpSet::default());
+            }
+            let fetched = Fetched::New {
+                parsed,
+                etag: Some("1".to_owned()),
+                last_modified: None,
+            };
+            record(s, &asked, fetched, now)
+        };
+        // Still empty: it stays turned down.
+        assert!(!read(&mut s, 0, 2));
+        assert_eq!(s.subscription_data(id, true).unwrap(), None);
+        assert_eq!(s.subscription(id).unwrap().unwrap().status, "unchanged");
+        assert!(read(&mut s, 1, 3));
+        assert!(s.subscription_data(id, true).unwrap().is_none());
+        assert_eq!(s.subscription(id).unwrap().unwrap().entries, 1);
+    }
+
     #[tokio::test]
     async fn content_lists_drop_or_join_the_floor() {
         let a = [0xaa; 20];
@@ -952,6 +1401,80 @@ mod tests {
         assert!(sub.error.unwrap().contains("isn't text"));
         server.join().unwrap();
         assert!(ips.current().is_empty());
+    }
+
+    /// With every kind of value shown, a list's events name its server and
+    /// its id, and nothing else of its address. The log's outputs are the
+    /// process's, so this runs again in one of its own.
+    #[test]
+    fn the_log_names_a_lists_server_alone() {
+        const OWN: &str = "LODESTAR_TEST_LIST_EVENTS";
+        if std::env::var_os(OWN).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("subscriptions::tests::the_log_names_a_lists_server_alone")
+                .env(OWN, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        struct Shown;
+        static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        impl lodestar_log::Sink for Shown {
+            fn record(&self, r: &lodestar_log::Record<'_>) {
+                let line = r.text(lodestar_log::Mask(u32::MAX), None);
+                LINES.lock().unwrap().push(format!("{} {line}", r.event.id));
+            }
+        }
+        lodestar_log::set_sink(&Shown).unwrap();
+        let v1 = b"8.0.0.0/8\n172.32.0.0/12\n193.168.0.0/16\n".to_vec();
+        let (base, server) = serve(vec![
+            (200, v1),
+            (200, b"193.168.0.0/16\n".to_vec()),
+            (404, Vec::new()),
+        ]);
+        // A random word in every part after the server.
+        let mut raw = [0u8; 12];
+        getrandom::fill(&mut raw).unwrap();
+        let word: String = raw.iter().map(|b| char::from(b'g' + b % 16)).collect();
+        let rest = format!("/{word}?{word}={word}#{word}");
+        let url = format!("{base}{rest}");
+        let (store, filter, ips, limits) = setup(vec![list(&url, ListKind::Ip, false)]);
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for day in 0..3 {
+                let now = 10 + day * 86_400;
+                refresh_due(&store, &loopback(), &limits, &filter, &ips, now).await;
+            }
+        });
+        server.join().unwrap();
+        let https = format!("https://lists.example:8443{rest}");
+        for floor in [false, true] {
+            let config = Subscriptions {
+                lists: vec![list(&https, ListKind::Content, floor)],
+                ..Subscriptions::default()
+            };
+            sync_config(&mut store.lock().unwrap(), &config).unwrap();
+        }
+        let lines = LINES.lock().unwrap();
+        let host = base.strip_suffix("/list").unwrap();
+        for (event, id, at) in [
+            ("held", 1, host),
+            ("refresh_failed", 1, host),
+            ("floor_ignored", 2, "https://lists.example:8443"),
+        ] {
+            let line = lines
+                .iter()
+                .find(|l| l.starts_with(&format!("filters.subscription_{event} ")))
+                .unwrap_or_else(|| panic!("no {event} in {lines:?}"));
+            assert!(line.ends_with(&format!(" list={id} url={at}")), "{line}");
+        }
+        assert!(lines.iter().all(|l| !l.contains(&word)), "{lines:?}");
     }
 
     /// The §16 SSRF guard holds for list fetches: a literal private or
@@ -1107,6 +1630,27 @@ mod tests {
         };
         sync_config(&mut store, &catalog).unwrap();
         assert_eq!(store.subscriptions().unwrap().len(), 1);
+    }
+
+    /// A refused entry is named by its place, not by what was typed.
+    #[test]
+    fn a_refused_entry_is_named_by_its_place() {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        let typed = "no-such-word";
+        let catalog = Subscriptions {
+            catalog: vec!["firehol-level1".into(), typed.into()],
+            ..Subscriptions::default()
+        };
+        let e = sync_config(&mut store, &catalog).unwrap_err();
+        assert!(e.contains("catalog entry 2") && !e.contains(typed), "{e}");
+        let mut l = list("https://x.example/y", ListKind::Ip, false);
+        l.format = Some(typed.into());
+        let format = Subscriptions {
+            lists: vec![l],
+            ..Subscriptions::default()
+        };
+        let e = sync_config(&mut store, &format).unwrap_err();
+        assert!(e.contains("list 1's format") && !e.contains(typed), "{e}");
     }
 
     #[test]

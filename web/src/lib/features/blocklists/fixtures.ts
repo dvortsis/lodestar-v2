@@ -55,9 +55,12 @@ export const connected = (
 ): ConnectedList => ({
 	figures: figures({ measured: false, name: 'Mine' }),
 	held,
+	held_cut_entries: null,
+	held_skipped_lines: null,
 	subscription: {
 		action: 'drop',
 		checked_at: 1,
+		cut_entries: null,
 		enabled: true,
 		entries: 100,
 		error: null,
@@ -66,6 +69,7 @@ export const connected = (
 		id,
 		kind: 'ip',
 		name: 'Mine',
+		skipped_lines: null,
 		status: held ? 'held' : 'ok',
 		updated_at: 1_700_000_000,
 		url: 'https://lists.example.org/mine.p2p',

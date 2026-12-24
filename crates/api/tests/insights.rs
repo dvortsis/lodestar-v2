@@ -31,7 +31,8 @@ use lodestar_api::settings::{
     Imported, Saved, SectionValues, SettingsApi, SettingsBatch, SettingsFailure, SettingsImport,
     SettingsIndex, SettingsPreview,
 };
-use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{AdultVisibility, ApiState, Auth};
 use lodestar_store::rusqlite::{self, params};
 use lodestar_store::{
     CohortCount, Counter, Event, SearchableCodes, SourceId, Store, StoreConfig, WriteBatch, flags,
@@ -1241,6 +1242,10 @@ async fn the_core_gate_is_an_exception_until_the_re_judge_finishes() {
         for (key, value) in [
             (lodestar_store::CORE_PHASE_KEY, 2),
             (lodestar_store::CORE_GATE_AFTER_KEY, after),
+            (
+                lodestar_store::CORE_GATE_CLAIMS_KEY,
+                lodestar_store::GATE_DONE,
+            ),
         ] {
             s.connection()
                 .execute(

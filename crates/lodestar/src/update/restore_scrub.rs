@@ -25,6 +25,29 @@ use lodestar_store::snapshots;
 
 use crate::cli::util;
 
+/// What a restore does to the settings ([`snapshots::purge_for_restore`]),
+/// as every command that asks before one says it.
+pub const SETTINGS: &str = "Most settings go back to what they were then. The VPN interface, each \
+     source's and companion's own network setting and the webhook tokens stay as they are now.";
+/// What to do before going back to a version without the VPN interface
+/// setting.
+pub const KILL_SWITCH: &str = "If you use a VPN, turn on its kill switch first.";
+
+/// What going back to `version` means for the VPN interface, to follow
+/// other text: empty for 0.6.0, the first release with the setting, and
+/// later, and for `image` (this build, which has it).
+pub fn no_interface(version: &str) -> String {
+    match super::layout::parse_version(version) {
+        Some(v) if (v.major, v.minor) < (0, 6) => {
+            format!(
+                " Version {v} can't limit crawling to a VPN interface: it uses any route. \
+                 {KILL_SWITCH}"
+            )
+        }
+        _ => String::new(),
+    }
+}
+
 /// Scrubs `snapshot` in place against the live store at `live_db`, so it
 /// can be restored over it. `now` is the clock the purge's expiries use.
 ///
@@ -344,6 +367,151 @@ mod tests {
         drop(c);
         scrub(&s.live, &s.snap, NOW).unwrap();
         holds.assert_in(&s.snap);
+    }
+
+    /// A source's route comes with a login that opens with the keys the
+    /// install has now, whichever keys the snapshot's was sealed with.
+    #[test]
+    fn a_kept_proxy_login_opens_with_the_keys_the_install_has_now() {
+        use lodestar_integrations::{Secret, SecretStore};
+        use lodestar_sources::consent::{SOCKS5_PASSWORD, SOCKS5_USERNAME, SourceCredentials};
+        use std::sync::{Arc, Mutex};
+
+        let s = setup();
+        let data = s.live.parent().unwrap();
+        let open = |db: &Path| {
+            let store = Store::open(db, StoreConfig::default()).unwrap();
+            Arc::new(Mutex::new(store))
+        };
+        let save = |db: &Path, login: &str| {
+            let store = open(db);
+            let keys = SourceCredentials::new(store.clone(), data.to_path_buf());
+            let seal = |name| {
+                let value = Secret::new(format!("{login} {name}"));
+                keys.seal("bitmagnet", name, &value).unwrap()
+            };
+            let (user, pass) = (seal(SOCKS5_USERNAME), seal(SOCKS5_PASSWORD));
+            let login = [(SOCKS5_USERNAME, &user[..]), (SOCKS5_PASSWORD, &pass[..])];
+            let route = Some("socks5 10.8.0.1 1080 proxy");
+            let mut store = store.lock().unwrap();
+            store
+                .set_plugin_egress("bitmagnet", route, &login, &[])
+                .unwrap();
+        };
+        save(&s.snap, "earlier");
+        let mut keys = SecretStore::open_or_create(data).unwrap();
+        let first = keys.primary_key_id();
+        assert_ne!(keys.rotate().unwrap(), first);
+        save(&s.live, "current");
+        assert_eq!(keys.retire_old_keys().unwrap(), 1);
+
+        scrub(&s.live, &s.snap, NOW).unwrap();
+        let login = SourceCredentials::new(open(&s.snap), data.to_path_buf())
+            .socks5_now("bitmagnet")
+            .unwrap()
+            .expect("a login");
+        assert_eq!(
+            login.username.expose(),
+            format!("current {SOCKS5_USERNAME}")
+        );
+        assert_eq!(
+            login.password.expose(),
+            format!("current {SOCKS5_PASSWORD}")
+        );
+    }
+
+    /// Each companion's own route is kept, under the key the companions'
+    /// code reads.
+    #[test]
+    fn a_companions_route_stays_as_it_is_now() {
+        use lodestar_companions::inputs::CompanionId;
+
+        let s = setup();
+        let keys: Vec<String> = ["prowlarr", "qbittorrent", "flaresolverr"]
+            .iter()
+            .map(|id| crate::companions::egress_key(&CompanionId::parse(id).unwrap()))
+            .collect();
+        let row = |db: &Path, key: &str| {
+            let store = Store::open(db, StoreConfig::default()).unwrap();
+            store.setting_text(key).unwrap()
+        };
+        let route = "socks5 10.8.0.1 1080 proxy";
+        for (db, value) in [(&s.live, route), (&s.snap, "direct")] {
+            let mut store = Store::open(db, StoreConfig::default()).unwrap();
+            for key in &keys {
+                store.set_settings_text(&[(key, value)]).unwrap();
+            }
+        }
+        scrub(&s.live, &s.snap, NOW).unwrap();
+        for key in &keys {
+            assert_eq!(row(&s.snap, key).as_deref(), Some(route), "{key}");
+        }
+    }
+
+    /// What a restore keeps is read by the restored version as any saved
+    /// value is: an interface it refuses stops its start, and a source's
+    /// route it can't read is down.
+    #[test]
+    fn a_kept_value_is_read_like_any_saved_one() {
+        use lodestar_pipeline::control::{EgressSetting, saved_settings};
+
+        for (interface, refused) in [("\"a/ b:\"", true), ("7", true), ("\"wg0\"", false)] {
+            // Windows takes names Linux refuses.
+            let interface = if cfg!(windows) && interface == "\"a/ b:\"" {
+                "\" wg0\""
+            } else {
+                interface
+            };
+            let s = setup();
+            let mut live = Store::open(&s.live, StoreConfig::default()).unwrap();
+            live.set_settings_text(&[
+                ("settings.crawler.interface", interface),
+                ("sources.egress.bitmagnet", "tunnel 10.8.0.1"),
+                ("sources.egress.nyaa", "socks5 10.8.0.1 1080 proxy"),
+            ])
+            .unwrap();
+            drop(live);
+            scrub(&s.live, &s.snap, NOW).unwrap();
+            let store = Store::open(&s.snap, StoreConfig::default()).unwrap();
+            let config = crate::config::Config::default();
+            let started = crate::settings::with_saved_crawler(&config, &store).unwrap();
+            let got = started.dht.crawl_interface();
+            assert_eq!(got.is_err(), refused, "{interface}: {got:?}");
+            assert!(!matches!(got, Ok(None)), "{interface}: unset");
+            let route = |plugin| saved_settings(&store, plugin, false).unwrap().egress;
+            assert!(route("bitmagnet").is_err(), "down");
+            assert!(matches!(route("nyaa"), Ok(EgressSetting::Socks5(_))));
+        }
+    }
+
+    /// A live store that can't be read refuses the restore, says which
+    /// file, and leaves both as they were.
+    #[test]
+    fn an_unreadable_live_store_refuses_the_restore() {
+        let s = setup();
+        for side in util::side_files(&s.live) {
+            let _ = fs::remove_file(side);
+        }
+        fs::write(&s.live, b"not a database".repeat(600)).unwrap();
+        let (live, snap) = (fs::read(&s.live).unwrap(), fs::read(&s.snap).unwrap());
+        let e = scrub(&s.live, &s.snap, NOW).unwrap_err();
+        assert!(e.contains("lodestar.db"), "{e}");
+        assert_eq!(fs::read(&s.live).unwrap(), live);
+        assert_eq!(fs::read(&s.snap).unwrap(), snap);
+    }
+
+    #[test]
+    fn only_a_version_without_the_interface_setting_is_said_to_lack_it() {
+        for version in ["0.5.0", "0.5.1", "0.5.2-rc.1"] {
+            let want = format!(
+                " Version {version} can't limit crawling to a VPN interface: it uses any route. \
+                 If you use a VPN, turn on its kill switch first."
+            );
+            assert_eq!(no_interface(version), want);
+        }
+        for version in ["0.6.0-rc.1", "0.6.0", "0.10.0", "1.0.0", "image", ""] {
+            assert_eq!(no_interface(version), "", "{version}");
+        }
     }
 
     #[test]

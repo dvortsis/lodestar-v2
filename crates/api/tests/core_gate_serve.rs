@@ -15,8 +15,9 @@ use axum::http::{Request, StatusCode, header};
 use axum::{Extension, Router};
 use lodestar_api::export::{ExportAdult, ExportConfig};
 use lodestar_api::keys::{self, scope};
+use lodestar_api::testing::router;
 use lodestar_api::torznab::TorznabAdult;
-use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use lodestar_api::{AdultVisibility, ApiState, Auth};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_classify::Correction;
 use lodestar_metainfo::Info;
@@ -315,8 +316,12 @@ fn assert_served(s: &Served, want: [bool; 2], when: &str) {
     assert_eq!(s.export, want, "export, {when}");
 }
 
-/// The core re-judge in its second phase, finished up to `after`.
+/// The core re-judge in its second phase, finished up to `after`, with
+/// every claim judged.
 fn pass_reached(store: &mut Store, after: i64) {
+    store
+        .set_core_gate_claims(lodestar_store::GATE_DONE, i64::MAX)
+        .unwrap();
     let pass = store
         .core_rejudge_due(lodestar_filter::CORE_VERSION)
         .unwrap()
@@ -387,6 +392,26 @@ async fn a_core_rule_switched_on_serves_what_the_re_judge_has_judged() {
         assert!(std::time::Instant::now() < deadline, "search lost them");
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
+}
+
+/// As above, with the re-judge over first: the claims move the same gate.
+#[tokio::test]
+async fn a_core_rule_switched_on_serves_what_the_claims_have_reached() {
+    let mut f = fixture();
+    let cookie = session(&f).await;
+    let key = torznab_key(&f);
+    f.store.set_core_switch("CS-3a", false).unwrap();
+    f.store.set_core_switch("CS-3a", true).unwrap();
+    f.store
+        .finish_core_rejudge(lodestar_filter::CORE_VERSION)
+        .unwrap();
+    assert_served(&served(&f, &cookie, &key).await, [false, false], "none");
+    f.store.set_core_gate_claims(f.ids[0], i64::MAX).unwrap();
+    assert_served(&served(&f, &cookie, &key).await, [true, false], "one");
+    f.store
+        .set_core_gate_claims(lodestar_store::GATE_DONE, i64::MAX)
+        .unwrap();
+    assert_served(&served(&f, &cookie, &key).await, [true, true], "both");
 }
 
 #[tokio::test]

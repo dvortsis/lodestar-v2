@@ -75,6 +75,44 @@ describe('blocklist subscriptions', () => {
 		expect(applyBody().password).toBeUndefined();
 	});
 
+	it('says when a list is cut or has skipped lines, and nothing when it reads whole', async () => {
+		setup(
+			subscriptions({
+				connected: [
+					connected(4, { cut_entries: 1200, skipped_lines: 3 }),
+					connected(5, { cut_entries: 0, skipped_lines: 0 }),
+					connected(6)
+				]
+			})
+		);
+		expect((await screen.findByTestId('list-4-cut')).textContent).toContain('1,200');
+		expect((await screen.findByTestId('list-4-skipped')).textContent).toContain('3');
+		for (const id of [5, 6]) {
+			expect(screen.queryByTestId(`list-${id}-cut`)).toBeNull();
+			expect(screen.queryByTestId(`list-${id}-skipped`)).toBeNull();
+		}
+	});
+
+	it('says why a version was held and how it read, not that the update failed', async () => {
+		const held = connected(4, { error: 'it drops 60% of its entries' }, true);
+		setup(
+			subscriptions({ connected: [{ ...held, held_cut_entries: 1200, held_skipped_lines: 3 }] })
+		);
+		expect((await screen.findByTestId('list-4-held-why')).textContent).toContain('it drops 60%');
+		expect(screen.queryByTestId('list-4-error')).toBeNull();
+		expect(screen.getByTestId('list-4-held-cut').textContent).toContain('1,200');
+		expect(screen.getByTestId('list-4-held-skipped').textContent).toContain('3');
+		expect(screen.queryByTestId('list-4-cut')).toBeNull();
+	});
+
+	it('says nothing of a held version once none waits', async () => {
+		const c = connected(4, { skipped_lines: 2 });
+		setup(subscriptions({ connected: [{ ...c, held_cut_entries: 1200, held_skipped_lines: 3 }] }));
+		await screen.findByTestId('list-4-skipped');
+		expect(screen.queryByTestId('list-4-held-cut')).toBeNull();
+		expect(screen.queryByTestId('list-4-held-skipped')).toBeNull();
+	});
+
 	it('removing asks for the password and shows the exact counts from the preview', async () => {
 		setup(subscriptions({ connected: [connected(4)] }));
 		const a = weakening({

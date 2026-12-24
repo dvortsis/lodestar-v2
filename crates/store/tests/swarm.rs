@@ -449,6 +449,7 @@ fn migrates_a_v4_database_with_data() {
                  DROP TABLE filter_rules; DROP TABLE pack_switches; DROP TABLE override_list;
                  DROP TABLE filter_exceptions; DROP TABLE filter_allow; DROP TABLE filter_fixtures;
                  DROP TABLE rule_set_prev; DROP TABLE class_corrections; DROP TABLE class_rules;
+                 DROP TABLE subscription_reads;
                  DROP TABLE subscription_data; DROP TABLE subscriptions;
                  DROP TABLE swarm_history; DROP TABLE swarm_trackers; DROP TABLE swarm;
                  DROP TABLE trackers; DELETE FROM schema_migrations WHERE version >= 5;",
@@ -636,8 +637,8 @@ fn marking_past_the_index_covers_every_later_torrent() {
     let batch: Vec<_> = ids.iter().map(|id| (*id, e.clone())).collect();
     s.set_enrichments(&batch).unwrap();
     // The index reached the third: the rest are marked, the rest only.
-    assert_eq!(s.mark_unenriched_after(ids[2]).unwrap(), 3);
+    assert_eq!(s.mark_unenriched_range(ids[2], i64::MAX).unwrap(), 3);
     assert_eq!(s.unenriched(0, 99, 10).unwrap(), ids[3..].to_vec());
     // Past the last, nothing.
-    assert_eq!(s.mark_unenriched_after(ids[5]).unwrap(), 0);
+    assert_eq!(s.mark_unenriched_range(ids[5], i64::MAX).unwrap(), 0);
 }

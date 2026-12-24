@@ -429,21 +429,25 @@ fn a_chunk_from_before_a_restart_is_never_committed() {
     let mut fx = fixture(200, 0..0, false);
     let (f, s) = (filter(), Arc::new(Sealer::new(&[9; 32])));
     let gate = Arc::new(Gate::default());
+    // Held at its chunk's last torrent: with more to read once released, it
+    // would find the restart and post nothing.
     let mut pool = Prefetch::start(Setup {
-        judge: gated(&gate, fx.ids[2]),
-        chunk: 10,
-        lost: Duration::from_millis(200),
+        judge: gated(&gate, fx.ids[8]),
+        chunk: 9,
         ..setup(&fx, &f, &s, 2)
     });
     pooled_batch(&mut fx, &f, &s, &mut pool, Duration::ZERO);
     until("a first-phase chunk is held", || gate.reached());
-    // The first phase ends without it (the writer judges what it lost).
+    // The first phase ends without it: the writer judges it all itself. Not
+    // by losing chunks to a short `lost`: on a slow machine the other reader
+    // would lose some too, and three in a row turn the pool off.
+    let phase = |fx: &mut Fixture| {
+        let pass = fx.store.core_rejudge_due(CORE_VERSION).unwrap();
+        pass.expect("a pass under way").phase
+    };
     let started = Instant::now();
-    while pooled_batch(&mut fx, &f, &s, &mut pool, Duration::from_millis(20))
-        .after
-        .phase
-        < 2
-    {
+    while phase(&mut fx) < 2 {
+        serial_by(&mut fx, &f, &s, &judge, 1);
         assert!(started.elapsed() < DEADLINE, "the first phase ends");
     }
     // The second phase's readers fill their window, from the same first id.
@@ -681,8 +685,8 @@ fn an_engine_reloaded_mid_pass_leaves_no_old_judgment() {
 /// The WAL scrub after a delete (owner decision: deleted data is
 /// overwritten) isn't held off by the readers: they keep each read
 /// transaction short and judge between them. A held torrent's name is gone
-/// from the WAL once its batch commits, though the readers judge slowly
-/// and read on meanwhile.
+/// from the WAL once its batch commits, though a reader is part way through
+/// judging the next chunk.
 #[test]
 fn the_readers_leave_the_wal_scrub_room_to_run() {
     const MARK: &str = "zqxwalmark";
@@ -702,29 +706,37 @@ fn the_readers_leave_the_wal_scrub_room_to_run() {
     let has = |bytes: &[u8]| bytes.windows(MARK.len()).any(|w| w == MARK.as_bytes());
     assert!(has(&wal()), "the name is in the WAL to begin with");
     let (f, s) = (filter(), Arc::new(Sealer::new(&[9; 32])));
-    // Each torrent takes the readers 15 ms to judge: a chunk keeps a reader
-    // busy for 150 ms, longer than the scrub waits (100 ms), back to back.
-    // Judged inside its read transaction, it would hold the scrub off.
-    let slow: crate::core_rejudge::SharedJudge = Arc::new(|row, files, other, stored, e, now| {
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(15) {
-            std::hint::spin_loop();
-        }
-        judge(row, files, other, stored, e, now)
-    });
+    // One reader, held judging the second chunk while the first commits.
+    // Judged inside its read transaction, it would hold the scrub off. The
+    // first chunk is held too, until the batch that starts the pass is
+    // over, so that batch can't commit it.
+    let (first, second) = (Arc::new(Gate::default()), Arc::new(Gate::default()));
+    let (at_first, at_second) = (fx.ids[0], fx.ids[10]);
+    let gates = (first.clone(), second.clone());
+    let held: crate::core_rejudge::SharedJudge =
+        Arc::new(move |row, files, other, stored, e, now| {
+            if row.id == at_first {
+                gates.0.hold();
+            } else if row.id == at_second {
+                gates.1.hold();
+            }
+            judge(row, files, other, stored, e, now)
+        });
     let mut pool = Prefetch::start(Setup {
-        judge: slow,
+        judge: held,
         chunk: 10,
-        ..setup(&fx, &f, &s, 3)
+        ..setup(&fx, &f, &s, 1)
     });
-    // Checked as soon as the batch that holds it commits, while the
-    // readers read the chunks after it.
-    let started = Instant::now();
-    while fx.store.torrent_any(fx.ids[5]).unwrap().is_some() {
-        assert!(started.elapsed() < DEADLINE, "held");
-        pooled_batch(&mut fx, &f, &s, &mut pool, DEADLINE);
-    }
+    let b = pooled_batch(&mut fx, &f, &s, &mut pool, Duration::ZERO);
+    assert_eq!(b.judged, 0);
+    first.release();
+    until("the second chunk is being judged", || second.reached());
+    // Checked as soon as the batch that holds it commits.
+    let b = pooled_batch(&mut fx, &f, &s, &mut pool, DEADLINE);
+    assert_eq!((b.judged, pool.handed()), (10, 10), "the reader's chunk");
+    assert!(fx.store.torrent_any(fx.ids[5]).unwrap().is_none(), "held");
     assert!(!has(&wal()), "scrubbed from the WAL");
+    second.release();
     pool.stop(&mut fx.store).unwrap();
 }
 
@@ -808,13 +820,6 @@ const WRITES: &[(&str, &str, Reaches)] = &[
     ("store/snapshots.rs", "purge_one", COPY),
     ("store/snapshots/purges.rs", "release", COPY),
     ("store/snapshots/purges.rs", "torrents", COPY),
-    ("store/unverified.rs", "hold_claims", Reaches::Logs),
-    (
-        "store/unverified.rs",
-        "refile_unverified_keeping",
-        Reaches::Logs,
-    ),
-    ("store/unverified.rs", "refile_claims", Reaches::Logs),
     ("store/unverified.rs", "purge_source", Reaches::Logs),
     ("store/workers.rs", "clear_remote_unverified", Reaches::Logs),
     ("store/workers.rs", "delete_ids", Reaches::Logs),

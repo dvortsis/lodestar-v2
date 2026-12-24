@@ -99,6 +99,12 @@ fn the_re_judge_serves_in_id_order_and_lifts_the_gate() {
     let epoch = store.filter_state().unwrap().core_epoch;
     filter.update_engine(|e| e.core_epoch = epoch);
     assert_eq!(served(&store, &good), [false; 3], "at the change");
+    // No torrent here has a claim: the re-judge alone moves the gate.
+    assert!(
+        store
+            .set_core_gate_claims(lodestar_store::GATE_DONE, epoch)
+            .unwrap()
+    );
 
     let mut seen_phase_two = false;
     for _ in 0..64 {

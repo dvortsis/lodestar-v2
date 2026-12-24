@@ -34,6 +34,9 @@
 	const actionText = (a: string | null) =>
 		a && label[a] ? label[a]!() : m.filters_action_unknown();
 
+	// Loaded only when an entry waits or doesn't apply, so the first view's size holds.
+	const inactive = () => import('./InactiveExceptions.svelte');
+
 	let query = $state('');
 	let action = $state<string>('hide');
 	let allow = $state('');
@@ -153,11 +156,19 @@
 		{m.filters_exceptions_heading()}
 	</h2>
 	<p class="text-muted-text">{m.filters_exceptions_help()}</p>
+	{#if o.entries_wait_for_files || o.exceptions.some((x) => x.never_applies)}
+		{#await inactive() then C}<C.default {o} />{:catch}{m.filters_part_failed()}{/await}
+	{/if}
 	<ul class="flex flex-col gap-2" data-testid="filters-exceptions">
 		{#each o.exceptions as x (x.id)}
 			<li class="flex flex-wrap items-center gap-3" data-testid="exception-{x.id}">
 				<Mono wrap>{entry(x)}</Mono>
 				<Badge>{x.rule}</Badge>
+				{#if x.never_applies}
+					{#await inactive() then C}<C.default
+							rule={x.rule}
+						/>{:catch}{m.filters_part_failed()}{/await}
+				{/if}
 				<Button
 					dense
 					onclick={() =>

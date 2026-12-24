@@ -255,7 +255,9 @@ if ($Msi) {
   Assert ($null -ne $tokenLine) 'no setup token in the service log'
   $notice = (Invoke-RestMethod -UseBasicParsing "$api/legal/notice").version
   $claim = @{ token = $tokenLine.Matches[0].Groups[1].Value; password = 'smoke test password'; notice_version = $notice } | ConvertTo-Json -Compress
-  Invoke-RestMethod -UseBasicParsing -Method Post -Uri "$api/setup" -ContentType 'application/json' -Body $claim -SessionVariable session | Out-Null
+  $claimed = Invoke-RestMethod -UseBasicParsing -Method Post -Uri "$api/setup" -ContentType 'application/json' -Body $claim -SessionVariable session
+  # A session needs the cookie, which $session keeps, and the value setup answered with.
+  $session.Headers['X-Lodestar-Page'] = $claimed.page_value
   $restart = (Invoke-RestMethod -UseBasicParsing -Uri "$api/system" -WebSession $session).restart
   Assert ($restart.available -and $restart.method -eq 'service') "Restart now is not offered on the service: $($restart | ConvertTo-Json -Compress)"
   Assert ($restart.estimated_seconds -gt 60) "Restart now says $($restart.estimated_seconds) s; the SCM waits 60 s before starting it again"

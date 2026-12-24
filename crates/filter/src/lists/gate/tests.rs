@@ -79,7 +79,7 @@ fn gate_measures_dropped_entries() {
             .hold
             .unwrap()
             .to_string(),
-        "it grew 10-fold (100 to 1001 entries)"
+        "it grew 10-fold (100 to 1,001 entries)"
     );
     // An empty first version waits; any other first version applies.
     assert_eq!(
@@ -787,4 +787,69 @@ proptest! {
             }
         }
     }
+}
+
+/// How a version read, against how the applied one did.
+#[test]
+fn reading_is_judged_against_the_applied_version() {
+    let c = |lines, invalid, truncated| ListCounts {
+        lines,
+        invalid,
+        truncated,
+    };
+    let whole = c(100, 0, 0);
+    // The first version applies.
+    for next in [whole, c(100, 90, 0), c(100, 0, 7)] {
+        assert_eq!(judge_reading(None, next), None);
+    }
+    assert_eq!(
+        judge_reading(Some(whole), c(100, 0, 7)),
+        Some(Hold::Cut { n: 7 })
+    );
+    // Cut before too: it applies, as the applied one did.
+    assert_eq!(judge_reading(Some(c(100, 0, 3)), c(100, 0, 7)), None);
+    let held = |pct, from| {
+        Some(Hold::Unreadable {
+            pct,
+            from: Some(from),
+        })
+    };
+    for (from, to, want) in [
+        (0, 10, None),
+        (0, 11, held(11, 0)),
+        (5, 11, held(11, 5)),
+        (6, 12, None),
+        (40, 80, None),
+        (40, 81, held(81, 40)),
+        (50, 20, None),
+    ] {
+        assert_eq!(
+            judge_reading(Some(c(100, from, 0)), c(100, to, 0)),
+            want,
+            "{from} {to}"
+        );
+    }
+    assert_eq!(judge_reading(Some(c(0, 0, 0)), c(0, 0, 0)), None);
+    // Without the applied version's counts, no figure is made up for it.
+    let hold = judge_reading(Some(ListCounts::default()), c(100, 11, 0)).unwrap();
+    assert_eq!(hold.to_string(), "11% of its lines couldn't be read");
+    let hold = judge_reading(Some(whole), c(100, 11, 0)).unwrap();
+    assert!(hold.to_string().ends_with("read, up from 0%"), "{hold}");
+}
+
+/// The counts in a reason are grouped.
+#[test]
+fn reasons_group_their_digits() {
+    for (n, want) in [
+        (0, "0"),
+        (999, "999"),
+        (1000, "1,000"),
+        (1_234_567, "1,234,567"),
+    ] {
+        assert_eq!(thousands(n), want);
+    }
+    assert_eq!(
+        Hold::Cut { n: 12_345 }.to_string(),
+        "it's too long: 12,345 entries past the 4,000,000 a list can hold"
+    );
 }

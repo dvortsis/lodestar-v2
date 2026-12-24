@@ -98,6 +98,10 @@ pub const INSTALL_BLOCKED_OFF: &str = "install_blocked_off";
 /// why an MSI installs nothing automatically then (X-win-auto-install),
 /// and the helper's refusal of an automatic install it can't roll back.
 pub const ROLLBACK_UNAVAILABLE: &str = super::msi::NO_WAY_BACK;
+/// The notice that the key that signed the running version was rotated out
+/// later ([`super::signer`]; display only). Its own code, not Unix's
+/// `revoked_key`: the steps differ here.
+pub const REVOKED_KEY: &str = "revoked_key_windows";
 /// The update helper's refusal when it couldn't confirm which account owns
 /// some running processes, so it installed nothing (X-sec-S5-11-12): the
 /// code of a `refused` answer, or of a `copy_refused` one when its copy
@@ -272,6 +276,8 @@ pub fn select(
 struct InstallPins {
     pin: lodestar_update::Pin,
     running: Option<lodestar_update::Pin>,
+    /// The id of the key that signed the list `pin` is from.
+    signer: String,
 }
 
 /// The running version's MSI, set aside in `<data>\bin` between its
@@ -552,6 +558,7 @@ pub fn rollback_offline(
     db: &Path,
     running: &Version,
     channel: lodestar_update::Channel,
+    embedded: Option<&Embedded>,
     confirm: impl FnOnce(&str) -> Result<bool, String>,
     start: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<Option<String>, String> {
@@ -585,7 +592,8 @@ pub fn rollback_offline(
              update the update helper installed, which isn't {running}"
         ),
     })?;
-    let summary = match &copy.snapshot {
+    use crate::update::restore_scrub::{SETTINGS, no_interface};
+    let mut summary = match &copy.snapshot {
         Some(name) => {
             let lost = match count_lost(db, &db.with_file_name(name)) {
                 Some(1) => "1 torrent".to_string(),
@@ -594,17 +602,32 @@ pub fn rollback_offline(
             };
             format!(
                 "Roll back Lodestar {running} to {from}: your data goes back to the snapshot \
-                 {name}, taken before the update, and {lost} found since then are removed. The \
-                 service stops, and starts again on {from}.",
+                 {name}, taken before the update, and {lost} found since then are removed. \
+                 {SETTINGS}{} The service stops, and starts again on {from}.",
+                no_interface(&copy.from),
                 from = copy.from
             )
         }
         None => format!(
-            "Roll back Lodestar {running} to {from}: your data stays as it is. The service \
-             stops, and starts again on {from}.",
+            "Roll back Lodestar {running} to {from}: your data stays as it is.{} The \
+             service stops, and starts again on {from}.",
+            no_interface(&copy.from),
             from = copy.from
         ),
     };
+    let revoked = || {
+        let from = crate::update::layout::parse_version(&copy.from)?;
+        let record = super::signer::published(data_dir)?;
+        let trust = super::signer::Trust::load(&data_dir.join("bin"), embedded?)?;
+        Some(trust.revokes(&record.of(&from)?.key))
+    };
+    if revoked() == Some(true) {
+        summary.push_str(&format!(
+            " Warning: the key that signed {} has been replaced. Update again as soon as \
+             you can.",
+            copy.from
+        ));
+    }
     if !confirm(&summary)? {
         return Ok(None);
     }
@@ -792,9 +815,17 @@ struct Inner {
     /// Roll back's count of the torrents it would lose, for a snapshot (by
     /// name), when it was counted: reused for [`LOST_FOR`].
     lost: Mutex<Option<(String, Instant, Option<u64>)>>,
+    /// The trust state an installed version's signer is judged by, read at
+    /// first use and again after each check.
+    trust: Mutex<Option<super::signer::Trust>>,
     /// A pause failed to save: automatic installs are held in this
     /// process until a pause or resume is saved (DUR-26, as on Unix).
     held: std::sync::atomic::AtomicBool,
+    /// The trust state until it's saved. The portable build installs
+    /// nothing before that, nor while the file is damaged (`damaged`, as
+    /// the last check read it); the MSI's helper keeps a state of its own.
+    unsaved: Arc<trust_file::Unsaved>,
+    damaged: std::sync::atomic::AtomicBool,
     /// The service's stop, once `spawn` has it: an automatic install
     /// looks at it during its downloads and before the helper starts.
     stop: Mutex<Option<watch::Receiver<bool>>>,
@@ -803,6 +834,22 @@ struct Inner {
     /// build's install), for the tests.
     #[cfg(test)]
     before_start: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+/// Saves the trust state `next`, or keeps it in memory and logs why.
+fn save_trust(
+    kept: &trust_file::Unsaved,
+    bin: &Bin,
+    loaded: &trust_file::Loaded,
+    next: &lodestar_update::TrustState,
+) {
+    if let Err(e) = kept.save(bin.dir(), loaded, next) {
+        log_event!(
+            UPDATE_STATE_UNSAVED,
+            file = trust_file::FILE,
+            error = lodestar_log::Error::io(&e)
+        );
+    }
 }
 
 impl Notifier {
@@ -881,7 +928,10 @@ impl Notifier {
                 failed: Mutex::new(None),
                 handed: Mutex::new(None),
                 lost: Mutex::new(None),
+                trust: Mutex::new(None),
                 held: std::sync::atomic::AtomicBool::new(false),
+                unsaved: Default::default(),
+                damaged: std::sync::atomic::AtomicBool::new(false),
                 stop: Mutex::new(None),
                 #[cfg(test)]
                 before_start: Mutex::new(None),
@@ -1435,6 +1485,7 @@ impl Notifier {
         lock(&self.inner.found).state = Some(CheckState::Checking);
         self.publish(UpdatesState::Checking, None, None);
         let result = self.check_once(settings.channel.update()).await;
+        *lock(&self.inner.trust) = None;
         // A new check gives an automatic install that failed another try.
         *lock(&self.inner.failed) = None;
         let now = (self.inner.clock)();
@@ -1478,29 +1529,66 @@ impl Notifier {
             .await
             .map_err(CheckError::code)?
         else {
-            // Nothing published for this channel yet.
+            // Without keys no manifest was ever accepted.
+            let (had_one, damaged) = match (self.inner.keys)() {
+                Err(_) => (false, false),
+                Ok(embedded) => {
+                    let build = self.inner.ctx.build_channel.clone();
+                    let kept = self.inner.unsaved.clone();
+                    blocking(move || {
+                        let embedded = crate::update::floor_for_build(&build, embedded, channel);
+                        let loaded = kept.raise(trust_file::load(bin.dir(), &embedded, &[]));
+                        if kept.any() {
+                            save_trust(&kept, &bin, &loaded, loaded.state());
+                        }
+                        (loaded.had_manifest(channel), loaded.damaged())
+                    })
+                    .await
+                }
+            };
             let mut f = lock(&self.inner.found);
+            let here = f
+                .checked
+                .as_ref()
+                .is_some_and(|c| c.manifest.channel == channel);
+            if had_one || damaged || here {
+                // This channel has had a manifest, or that can't be told:
+                // a failed check, and what the last one found stays,
+                // unless it was another channel's.
+                if !here {
+                    f.checked = None;
+                    f.envelope = None;
+                    f.notices.clear();
+                }
+                f.trust_damaged = damaged;
+                self.set_damaged(damaged);
+                return Err(CheckError::Status(404).code());
+            }
+            // Nothing published for this channel yet.
             f.checked = None;
             f.envelope = None;
             f.notices.clear();
             f.trust_damaged = false;
+            self.set_damaged(false);
             return Ok(());
         };
         let embedded = (self.inner.keys)().map_err(lodestar_update::Error::code)?;
         let now = (self.inner.clock)().max(0) as u64;
         let envelope = body.clone();
         let build_channel = self.inner.ctx.build_channel.clone();
+        let kept = self.inner.unsaved.clone();
         let (checked, damaged) = blocking(move || {
             // No overlays on Windows: the floor is the embedded statements.
             let embedded = crate::update::floor_for_build(&build_channel, embedded, channel);
-            let loaded = trust_file::load(bin.dir(), &embedded, &[]);
+            let loaded = kept.raise(trust_file::load(bin.dir(), &embedded, &[]));
             let checked = lodestar_update::check(&body, channel, now, &embedded, loaded.state());
-            if let Ok(c) = &checked {
-                let _ = trust_file::save(bin.dir(), &loaded, c.next.clone());
-            }
+            // With no list accepted, the state itself is saved.
+            let next = checked.as_ref().map_or(loaded.state(), |c| &c.next);
+            save_trust(&kept, &bin, &loaded, next);
             (checked, loaded.damaged())
         })
         .await;
+        self.set_damaged(damaged);
         let mut f = lock(&self.inner.found);
         f.trust_damaged = damaged;
         match checked {
@@ -1519,6 +1607,11 @@ impl Notifier {
                 Err(e.code())
             }
         }
+    }
+
+    fn set_damaged(&self, damaged: bool) {
+        let flag = &self.inner.damaged;
+        flag.store(damaged, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Saves a check's times; kept in memory only when they can't be
@@ -1594,7 +1687,13 @@ impl Notifier {
                     return Some(Reason::Platform("bin_unavailable"));
                 };
                 return super::portable::cannot_install(&**sys, &ctx.data_dir, &bin)
-                    .map(Reason::Platform);
+                    .map(Reason::Platform)
+                    .or_else(|| {
+                        let flag = &self.inner.damaged;
+                        let damaged = flag.load(std::sync::atomic::Ordering::Relaxed);
+                        damaged.then_some(Reason::TrustDamaged)
+                    })
+                    .or_else(|| self.inner.unsaved.any().then_some(Reason::TrustNotSaved));
             }
         }
         if !ctx.checked_data {
@@ -1677,6 +1776,10 @@ impl Notifier {
         if let Some(n) = crate::settings::updates::moved_notice(ctx.channel_moved, settings.channel)
         {
             notices.push(n.into());
+        }
+        let revoked = self.signer_revoked(&found, &ctx.running);
+        if revoked {
+            notices.push(REVOKED_KEY.into());
         }
         if found.trust_damaged {
             notices.push(Notice::TrustDamaged.code().to_string());
@@ -1762,7 +1865,7 @@ impl Notifier {
                 channel: settings.channel.update().name().into(),
                 image_version: None,
                 overlay: false,
-                revoked_key: false,
+                revoked_key: revoked,
                 withdrawn,
             },
             capability: Capability {
@@ -1787,7 +1890,7 @@ impl Notifier {
                 version: v.to_string(),
                 when,
             }),
-            rollback: self.rollback_info(),
+            rollback: self.rollback_info(&found),
             notices,
             history,
         }
@@ -1835,7 +1938,14 @@ impl Notifier {
             return Err(UpdatesError::InstallUnavailable("busy"));
         }
         let (n, w) = (self.clone(), v.clone());
-        let (pins, envelope, channel) = blocking(move || n.may_install(&w, confirm_manual)).await?;
+        let (pins, envelope, channel) = blocking(move || {
+            // Again now that no check runs: the last one may have changed it.
+            match n.cannot_install(Notifier::skipped(n.bin().as_ref()).is_some()) {
+                Some(reason) => Err(UpdatesError::InstallUnavailable(reason)),
+                None => n.may_install(&w, confirm_manual),
+            }
+        })
+        .await?;
         *lock(&self.inner.installing) = Some((v.clone(), InstallWhen::Now));
         let n = self.clone();
         tokio::spawn(async move {
@@ -1917,7 +2027,11 @@ impl Notifier {
             _ => None,
         };
         Ok((
-            InstallPins { pin, running },
+            InstallPins {
+                pin,
+                running,
+                signer: c.manifest.signer.id(),
+            },
             envelope.clone(),
             c.manifest.channel,
         ))
@@ -2180,7 +2294,17 @@ impl Notifier {
             // (Restart now's relaunch), or the old one goes back.
             let (sys, data, pin) = (sys.clone(), self.inner.ctx.data_dir.clone(), pin.clone());
             let db = self.inner.ctx.db.clone();
+            let signed = super::signer::Signer {
+                version: pin.version.to_string(),
+                sha256: pin.sha256.to_hex(),
+                key: pins.signer.clone(),
+            };
+            let running = self.inner.ctx.running.clone();
             return blocking(move || {
+                use super::signer::{SIGNERS, read, with};
+                // Best effort, for a notice: no install waits on it.
+                let record = with(read(&bin.path(SIGNERS)), &running, signed);
+                let _ = bin.write(SIGNERS, &record);
                 super::portable::install(&*sys, &data, &db, &bin, &part, &pin)?;
                 sys.restart().map_err(|_| {
                     super::portable::abandon(&*sys, &data);
@@ -2276,7 +2400,7 @@ impl Notifier {
 
     /// `rollback` in `GET /updates`: whether Roll back is offered now, why
     /// not, where it goes, and what it would lose.
-    fn rollback_info(&self) -> RollbackInfo {
+    fn rollback_info(&self, found: &Found) -> RollbackInfo {
         let target = self.rollback_target();
         let reason = match &target {
             // A check or an install holds the lock: it waits for that.
@@ -2291,7 +2415,37 @@ impl Notifier {
             to_version: copy.as_ref().map(|c| c.from.clone()),
             lost_torrents: copy.as_ref().and_then(|c| self.lost_torrents(c)),
             restores_store: copy.as_ref().map(|c| c.snapshot.is_some()),
+            revoked_key: copy
+                .and_then(|c| crate::update::layout::parse_version(&c.from))
+                .is_some_and(|v| self.signer_revoked(found, &v)),
         }
+    }
+
+    /// Whether the key that signed `version`'s installed file was rotated
+    /// out later, by its record ([`super::signer`]). For a notice: nothing
+    /// decides an install or a rollback from it.
+    fn signer_revoked(&self, found: &Found, version: &Version) -> bool {
+        use super::signer::{SIGNERS, Trust, published, read};
+        let ctx = &self.inner.ctx;
+        let bin = ctx.data_dir.join("bin");
+        let (record, kind) = match ctx.kind {
+            InstallKind::Msi => (published(&ctx.data_dir), ArtifactKind::Msi),
+            InstallKind::Portable => (read(&bin.join(SIGNERS)), ArtifactKind::Portable),
+            InstallKind::Unknown => return false,
+        };
+        let Some(entry) = record.as_ref().and_then(|r| r.of(version)) else {
+            return false;
+        };
+        let mut trust = lock(&self.inner.trust);
+        if trust.is_none() {
+            *trust = (self.inner.keys)()
+                .ok()
+                .and_then(|embedded| Trust::load(&bin, &embedded));
+        }
+        let list = found.checked.as_ref().map(|c| &c.manifest);
+        trust
+            .as_ref()
+            .is_some_and(|t| t.distrusts(entry, list, ctx.target, kind))
     }
 
     /// The torrents a Roll back that restores the snapshot would lose:
@@ -3067,6 +3221,12 @@ mod tests {
             serde_json::to_value(self.n().check_now().await.unwrap()).unwrap()
         }
 
+        /// A check as the schedule runs it, with no once-a-minute limit.
+        async fn recheck(&self) {
+            let one = self.n().inner.checking.clone().lock_owned().await;
+            self.n().run_check(one).await;
+        }
+
         fn status(&self) -> Value {
             serde_json::to_value(self.n().status()).unwrap()
         }
@@ -3192,6 +3352,74 @@ mod tests {
         assert!(json["status"]["error"].is_string());
         assert_eq!(json["releases"], json!([]));
         assert_eq!(e.states().last().unwrap().0, UpdatesState::Failed);
+    }
+
+    /// Once a channel has had a manifest, a missing one is a failed check:
+    /// the last releases stay, and lapse at their manifest's expiry.
+    #[tokio::test]
+    async fn a_missing_manifest_is_a_failed_check_once_one_was_accepted() {
+        let mut e = Env::new(Mode::Notify, InstallKind::Msi);
+        e.serve(Channel::Stable, vec![release_with("0.5.4", &["msi"])]);
+        e.check().await;
+        e.fake.serve(STABLE, 404, None, b"");
+        e.recheck().await;
+        let json = e.status();
+        assert_eq!(json["status"]["state"], "failed");
+        assert_eq!(json["status"]["error"], "http_status");
+        assert_eq!(Env::versions(&json), ["0.5.4"]);
+        assert!(!Env::notices(&json).contains(&"manifest_lapsed"));
+        assert_eq!(e.states().last().unwrap().0, UpdatesState::Failed);
+        e.now
+            .store(NOW + 31 * 86_400, std::sync::atomic::Ordering::SeqCst);
+        e.recheck().await;
+        let json = e.status();
+        assert_eq!(json["status"]["state"], "failed");
+        assert_eq!(Env::versions(&json), ["0.5.4"]);
+        assert!(Env::notices(&json).contains(&"manifest_lapsed"));
+        // Without the saved trust state, what this process accepted says so.
+        let trust = e.bin_file(trust_file::FILE);
+        let saved = std::fs::read(&trust).unwrap();
+        std::fs::remove_file(&trust).unwrap();
+        e.recheck().await;
+        assert_eq!(e.status()["status"]["state"], "failed");
+        std::fs::write(&trust, saved).unwrap();
+        // After a restart the saved trust state still says so.
+        e.n = Some(e.open(InstallKind::Msi));
+        assert_eq!(e.check().await["status"]["state"], "failed");
+    }
+
+    /// A check that finds no manifest never keeps another channel's
+    /// releases.
+    #[tokio::test]
+    async fn a_missing_manifest_keeps_no_other_channels_releases() {
+        use crate::settings::updates::Channel as Setting;
+        let e = Env::new(Mode::Notify, InstallKind::Msi);
+        let mut m = manifest(Channel::Beta, NOW as u64, "0.0.1", b"x");
+        m["releases"] = json!([release_with("0.5.9", &["msi"])]);
+        let signed = e.trust.release.signed(&bytes(&m));
+        let beta = STABLE.replace("stable.json", "beta.json");
+        e.fake.serve(&beta, 200, None, &envelope(&signed, None));
+        e.serve(Channel::Stable, vec![release_with("0.5.4", &["msi"])]);
+        e.recheck().await;
+        e.settings.send_modify(|s| s.channel = Setting::Beta);
+        e.recheck().await;
+        assert_eq!(Env::versions(&e.status()), ["0.5.9"]);
+        e.settings.send_modify(|s| s.channel = Setting::Stable);
+        e.fake.serve(STABLE, 404, None, b"");
+        e.recheck().await;
+        let json = e.status();
+        assert_eq!(json["status"]["state"], "failed");
+        assert_eq!(json["releases"], json!([]));
+    }
+
+    /// A damaged trust state can't say that nothing was published.
+    #[tokio::test]
+    async fn a_missing_manifest_fails_the_check_when_trust_is_damaged() {
+        let e = Env::new(Mode::Notify, InstallKind::Msi);
+        std::fs::write(e.bin_file(trust_file::FILE), b"{ planted").unwrap();
+        let json = e.check().await;
+        assert_eq!(json["status"]["state"], "failed");
+        assert!(Env::notices(&json).contains(&"trust_damaged"), "{json}");
     }
 
     #[tokio::test]
@@ -3914,6 +4142,138 @@ mod tests {
         }
     }
 
+    /// A portable build's notifier, its app folder beside its data.
+    fn portable_env(mode: Mode) -> (Env, Arc<PortableSys>, PathBuf) {
+        let mut e = Env::new(mode, InstallKind::Portable);
+        let app = e.dir.path().join("app");
+        std::fs::create_dir_all(app.join("data")).unwrap();
+        std::fs::write(app.join("lodestar.exe"), b"old").unwrap();
+        let sys = Arc::new(PortableSys {
+            program: app.join("lodestar.exe"),
+            private: true.into(),
+            restarts: Default::default(),
+        });
+        e.installer = true;
+        e.portable = Some(sys.clone());
+        e.data = Some(app.join("data"));
+        e.n = None;
+        e.n = Some(e.open(InstallKind::Portable));
+        let bin = app.join("data").join("bin");
+        (e, sys, bin)
+    }
+
+    /// An unsaved trust state is kept until it's saved: each check until
+    /// then judges by it, one that finds no list too, and the portable
+    /// build installs nothing.
+    #[tokio::test]
+    async fn an_unsaved_trust_state_is_kept_until_its_saved() {
+        use lodestar_update::testing::statement;
+        for (start, no_list) in [
+            ("none", false),
+            ("none", true),
+            ("older", false),
+            ("older", true),
+            ("damaged", false),
+            ("damaged", true),
+        ] {
+            let damaged = start == "damaged";
+            let (e, _, bin) = portable_env(Mode::Notify);
+            let path = bin.join(trust_file::FILE);
+            let tmp = bin.join(".trust.json.tmp");
+            if start == "older" {
+                let mut older = lodestar_update::TrustState::default();
+                let mark = older.channels.entry(Channel::Stable).or_default();
+                mark.hwm_ts = NOW as u64 - 7_200;
+                std::fs::write(&path, older.to_bytes().unwrap()).unwrap();
+            }
+            if damaged {
+                std::fs::write(&path, b"{ damaged").unwrap();
+            } else {
+                std::fs::create_dir(&tmp).unwrap();
+            }
+            let blocked = json!(if damaged {
+                "trust_damaged"
+            } else {
+                "trust_not_saved"
+            });
+            let reason = || e.status()["capability"]["reason"].clone();
+            let error = || e.status()["status"]["error"].clone();
+            let role = lodestar_update::Role::Release;
+            let rot = statement(&e.trust.recovery, 1, role, &successor().public(), 1);
+            let mut m = manifest(Channel::Stable, NOW as u64 - 100, "0.0.1", b"x");
+            m["releases"] = json!([release_with("0.5.5", &["portable"])]);
+            m["statements"] = json!([rot]);
+            let list = successor().signed(&bytes(&m));
+            e.fake.serve(STABLE, 200, None, &envelope(&list, None));
+            e.recheck().await;
+            assert_eq!((error(), reason()), (Value::Null, blocked.clone()));
+            let last = if no_list {
+                e.fake.serve(STABLE, 404, None, b"");
+                "http_status"
+            } else {
+                let unknown = lodestar_update::testing::TestKey::new(9).signed(&bytes(&m));
+                e.fake.serve(STABLE, 200, None, &envelope(&unknown, None));
+                "unknown_key"
+            };
+            e.recheck().await;
+            assert_eq!((error(), reason()), (json!(last), blocked), "{start}");
+            assert!(e.n().inner.unsaved.any());
+            // It can be saved again.
+            if damaged {
+                std::fs::remove_file(&path).unwrap();
+            } else {
+                std::fs::remove_dir(&tmp).unwrap();
+            }
+            e.recheck().await;
+            assert_eq!((error(), reason()), (json!(last), Value::Null));
+            let saved = trust_file::load(&bin, &e.trust.embedded(vec![]), &[]);
+            assert_eq!(saved.state().seq, 1);
+            let mark = saved.state().marks(Channel::Stable).hwm_ts;
+            assert_eq!(mark, NOW as u64 - 100);
+        }
+    }
+
+    /// Install now asks again whether this installation can install once no
+    /// check runs.
+    #[tokio::test]
+    async fn install_now_asks_again_once_no_check_runs() {
+        /// A `bin` that's private for the first question only.
+        struct Once(Arc<PortableSys>, std::sync::atomic::AtomicBool);
+        impl super::super::portable::Sys for Once {
+            fn program(&self) -> PathBuf {
+                self.0.program()
+            }
+            fn version(&self) -> String {
+                self.0.version()
+            }
+            fn bin_private(&self, _: &Path) -> Result<(), String> {
+                let first = self.1.swap(false, std::sync::atomic::Ordering::SeqCst);
+                first.then_some(()).ok_or_else(|| "shared".into())
+            }
+            fn create_bin(&self, dir: &Path) -> std::io::Result<()> {
+                self.0.create_bin(dir)
+            }
+            fn restart(&self) -> std::io::Result<()> {
+                self.0.restart()
+            }
+        }
+        let (mut e, sys, _) = portable_env(Mode::Notify);
+        let once = Arc::new(Once(sys, true.into()));
+        e.portable = Some(once.clone());
+        e.n = None;
+        e.n = Some(e.open(InstallKind::Portable));
+        e.serve(Channel::Stable, vec![release_with("0.5.5", &["portable"])]);
+        e.recheck().await;
+        once.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        let n = e.n();
+        let refused = n.install_request("0.5.5".into(), InstallWhen::Now, false);
+        assert_eq!(
+            refused.await.unwrap_err(),
+            UpdatesError::InstallUnavailable("bin_not_private")
+        );
+        assert!(!once.1.load(std::sync::atomic::Ordering::SeqCst), "asked");
+    }
+
     /// The portable build: Install offered only with a private `bin`, the
     /// zip downloaded and handed to its own steps, which refuse a zip that
     /// isn't the release's; nothing restarts and the program stays.
@@ -3947,7 +4307,28 @@ mod tests {
         e.serve(Channel::Stable, vec![release_with("0.5.5", &["portable"])]);
         let url = "https://github.com/dvortsis/lodestar-v2/releases/download/v0.5.5/lodestar.zip";
         e.downloads.serve(url, 200, None, b"x");
-        let status = e.check().await;
+        // Not while the trust state is damaged, nor while it can't be
+        // saved (a folder in the temporary file's place).
+        let trust = app.join("data").join("bin").join(trust_file::FILE);
+        let tmp = trust.with_file_name(".trust.json.tmp");
+        std::fs::write(&trust, b"{ damaged").unwrap();
+        e.check().await;
+        for reason in ["trust_damaged", "trust_not_saved"] {
+            let status = e.status();
+            assert_eq!(status["capability"]["reason"], reason, "{status}");
+            let n = e.n();
+            let refused = n.install_request("0.5.5".into(), InstallWhen::Now, false);
+            let refused = refused.await.unwrap_err();
+            assert_eq!(refused, UpdatesError::InstallUnavailable(reason));
+            if trust.exists() {
+                std::fs::remove_file(&trust).unwrap();
+                std::fs::create_dir(&tmp).unwrap();
+                e.recheck().await;
+            }
+        }
+        std::fs::remove_dir(&tmp).unwrap();
+        e.recheck().await;
+        let status = e.status();
         assert_eq!(status["capability"]["reason"], Value::Null, "{status}");
         sys.private
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -3973,6 +4354,29 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(std::fs::read(app.join("lodestar.exe")).unwrap(), b"old");
+        // Who signed the list is recorded beside it, for a later notice.
+        let signers = app.join("data").join("bin");
+        let signers = signers.join(super::super::signer::SIGNERS);
+        let old = e.trust.release.public().id();
+        let read: Value = serde_json::from_slice(&std::fs::read(&signers).unwrap()).unwrap();
+        assert_eq!(read, record(&[("0.5.5", &old)]));
+        std::fs::write(&signers, record(&[("0.5.3", &old)]).to_string()).unwrap();
+        assert_eq!(e.status()["running"]["revoked_key"], false);
+        let state = lodestar_update::TrustState::rebuild(
+            &e.trust.embedded(vec![lodestar_update::testing::statement(
+                &e.trust.recovery,
+                1,
+                lodestar_update::Role::Release,
+                &successor().public(),
+                1,
+            )]),
+            &[],
+        )
+        .unwrap();
+        let trust = signers.with_file_name(trust_file::FILE);
+        std::fs::write(trust, state.to_bytes().unwrap()).unwrap();
+        *lock(&e.n().inner.trust) = None;
+        assert!(Env::notices(&e.status()).contains(&REVOKED_KEY));
         assert!(!app.join("data").join("bin").join("portable.json").exists());
         assert_eq!(sys.restarts.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(
@@ -5517,6 +5921,163 @@ mod tests {
         .unwrap();
     }
 
+    /// The helper's copy of who signed what, for files `release_with` lists.
+    fn signed(e: &Env, entries: &[(&str, &str)]) {
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        std::fs::create_dir_all(&updates).unwrap();
+        std::fs::write(
+            updates.join(super::super::signer::SIGNERS),
+            record(entries).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn record(entries: &[(&str, &str)]) -> Value {
+        let sha256 = lodestar_update::Sha256::of(b"x").to_hex();
+        let entries: Vec<Value> = entries
+            .iter()
+            .map(|(version, key)| json!({"version": version, "sha256": sha256, "key": key}))
+            .collect();
+        json!({"format": 1, "entries": entries})
+    }
+
+    /// The release key's successor.
+    fn successor() -> lodestar_update::testing::TestKey {
+        lodestar_update::testing::TestKey::new(5)
+    }
+
+    /// `trust.json` learns that the release key was rotated to
+    /// [`successor`].
+    fn rotate(e: &Env) {
+        use lodestar_update::testing::statement;
+        let role = lodestar_update::Role::Release;
+        let rot = statement(&e.trust.recovery, 1, role, &successor().public(), 1);
+        let state =
+            lodestar_update::TrustState::rebuild(&e.trust.embedded(vec![rot]), &[]).unwrap();
+        std::fs::create_dir_all(e.bin_file("")).unwrap();
+        std::fs::write(e.bin_file(trust_file::FILE), state.to_bytes().unwrap()).unwrap();
+        *lock(&e.n().inner.trust) = None;
+    }
+
+    /// The running version's signing key, rotated out later: the notice
+    /// and `running.revoked_key`, with updates off too and nothing checked.
+    /// Shown only for a recorded key that was rotated out.
+    #[test]
+    fn a_running_version_whose_key_was_rotated_out_has_a_notice() {
+        let e = Env::new(Mode::Off, InstallKind::Msi);
+        let old = e.trust.release.public().id();
+        let shows = || {
+            let s = e.status();
+            let notice = Env::notices(&s).contains(&REVOKED_KEY);
+            assert_eq!(s["running"]["revoked_key"], notice, "{s}");
+            notice
+        };
+        assert!(!shows(), "no record");
+        signed(&e, &[("0.5.3", &old)]);
+        assert!(!shows(), "still in force");
+        rotate(&e);
+        assert!(shows());
+        for other in [
+            vec![("0.5.3", successor().public().id())],
+            vec![("0.5.3", "0123456789ABCDEF".to_owned())],
+            vec![("0.5.2", old.clone())],
+        ] {
+            let other: Vec<_> = other.iter().map(|(v, k)| (*v, k.as_str())).collect();
+            signed(&e, &other);
+            assert!(!shows(), "{other:?}");
+        }
+        let path = e.dir.path().join(super::super::msi::UPDATES);
+        std::fs::write(path.join(super::super::signer::SIGNERS), b"{ damaged").unwrap();
+        assert!(!shows(), "damaged");
+    }
+
+    /// A list the successor signed that names exactly the installed file
+    /// ends the notice; one that names another file, or withdraws the
+    /// version, doesn't. A newer release can be installed from the notice.
+    #[tokio::test]
+    async fn a_current_list_with_the_same_file_ends_the_notice() {
+        let e = Env::installing();
+        signed(&e, &[("0.5.3", &e.trust.release.public().id())]);
+        rotate(&e);
+        let serve = |ts: i64, releases: Vec<Value>| {
+            let mut m = manifest(Channel::Stable, ts as u64, "0.0.1", b"x");
+            m["releases"] = Value::Array(releases);
+            let signed = successor().signed(&bytes(&m));
+            e.fake.serve(STABLE, 200, None, &envelope(&signed, None));
+        };
+        let same = || release_with("0.5.3", &["msi"]);
+        let mut other = same();
+        other["artifacts"][0]["sha256"] = json!(lodestar_update::Sha256::of(b"y").to_hex());
+        let mut withdrawn = same();
+        withdrawn["withdrawn"] = json!(true);
+        let newer = release_with("0.5.4", &["msi"]);
+        for (ts, releases, shown) in [
+            (NOW, vec![newer.clone(), other], true),
+            (NOW + 1, vec![newer.clone(), withdrawn], true),
+            (NOW + 2, vec![newer, same()], false),
+        ] {
+            serve(ts, releases);
+            e.recheck().await;
+            let s = e.status();
+            assert_eq!(s["status"]["state"], "ok", "{s}");
+            assert_eq!(s["running"]["revoked_key"], shown, "{s}");
+            assert_eq!(Env::notices(&s).contains(&REVOKED_KEY), shown);
+            assert_eq!(s["capability"]["can_install"], true, "{s}");
+            assert_eq!(Env::versions(&s)[0], "0.5.4");
+        }
+    }
+
+    /// A list counts only while its own key is in force: one the release key
+    /// signed, naming the installed file, no longer ends the notice once
+    /// that key is rotated out.
+    #[tokio::test]
+    async fn a_list_by_a_replaced_key_doesnt_end_the_notice() {
+        let e = Env::installing();
+        signed(&e, &[("0.5.3", &e.trust.release.public().id())]);
+        e.serve(Channel::Stable, vec![release_with("0.5.3", &["msi"])]);
+        assert_eq!(e.check().await["running"]["revoked_key"], false);
+        rotate(&e);
+        let s = e.status();
+        assert_eq!(s["running"]["revoked_key"], true, "{s}");
+        assert!(Env::notices(&s).contains(&REVOKED_KEY), "{s}");
+    }
+
+    /// A check whose list carries the rotation shows the notice at once.
+    #[tokio::test]
+    async fn a_check_that_learns_of_the_rotation_shows_the_notice() {
+        use lodestar_update::testing::statement;
+        let e = Env::installing();
+        signed(&e, &[("0.5.3", &e.trust.release.public().id())]);
+        assert_eq!(e.status()["running"]["revoked_key"], false);
+        let mut m = manifest(Channel::Stable, NOW as u64, "0.5.4", b"x");
+        let role = lodestar_update::Role::Release;
+        let rot = statement(&e.trust.recovery, 1, role, &successor().public(), 1);
+        m["statements"] = json!([rot]);
+        let list = successor().signed(&bytes(&m));
+        e.fake.serve(STABLE, 200, None, &envelope(&list, None));
+        e.recheck().await;
+        let s = e.status();
+        assert_eq!(s["status"]["state"], "ok", "{s}");
+        assert_eq!(s["running"]["revoked_key"], true, "{s}");
+        assert!(Env::notices(&s).contains(&REVOKED_KEY), "{s}");
+    }
+
+    /// Roll back stays offered, and says when the version it reinstalls
+    /// was signed with a key rotated out since.
+    #[test]
+    fn roll_back_says_when_its_versions_key_was_rotated_out() {
+        let e = Env::installing();
+        stores(&e);
+        plan(&e, "0.5.2", "0.5.3", Some(SNAP));
+        signed(&e, &[("0.5.2", &e.trust.release.public().id())]);
+        assert_eq!(e.status()["rollback"]["revoked_key"], Value::Null);
+        rotate(&e);
+        let s = e.status();
+        assert_eq!(s["rollback"]["revoked_key"], true, "{s}");
+        assert_eq!(s["rollback"]["available"], true, "{s}");
+        assert_eq!(s["running"]["revoked_key"], false, "{s}");
+    }
+
     /// The files beside the snapshot, and its bytes.
     fn around(snap: &Path) -> (Vec<String>, Vec<u8>) {
         let dir = snap.parent().unwrap();
@@ -5725,6 +6286,7 @@ mod tests {
                 &db,
                 &running,
                 Channel::Stable,
+                None,
                 |_| {
                     asked.set(true);
                     Ok(false)
@@ -5792,6 +6354,39 @@ mod tests {
         assert_eq!(waiting(data), Pending::Waiting, "an install's day");
     }
 
+    /// The command line says what a Roll back does to the settings when it
+    /// restores the snapshot, and what the version it goes to lacks.
+    #[test]
+    fn the_command_line_roll_back_says_what_stays_as_it_is_now() {
+        use crate::update::restore_scrub::SETTINGS;
+        let warning = "can't limit crawling to a VPN interface";
+        for (from, to, snapshot) in [
+            ("0.5.2", "0.5.3", Some(SNAP)),
+            ("0.5.2", "0.5.3", None),
+            ("0.6.0", "0.6.1", Some(SNAP)),
+        ] {
+            let e = Env::installing();
+            stores(&e);
+            plan(&e, from, to, snapshot);
+            let mut said = String::new();
+            let got = rollback_offline(
+                e.dir.path(),
+                &e.dir.path().join("lodestar.db"),
+                &to.parse().unwrap(),
+                Channel::Stable,
+                None,
+                |s| {
+                    said = s.to_string();
+                    Ok(false)
+                },
+                || Ok(()),
+            );
+            assert_eq!(got, Ok(None));
+            assert_eq!(said.contains(SETTINGS), snapshot.is_some(), "{said}");
+            assert_eq!(said.contains(warning), from == "0.5.2", "{said}");
+        }
+    }
+
     /// Review P2: the confirmation waits on the administrator, so the
     /// command line asks again before it writes: a request handed to the
     /// helper meanwhile isn't replaced.
@@ -5812,6 +6407,7 @@ mod tests {
             &db,
             &running,
             Channel::Stable,
+            None,
             |_| {
                 // The service hands an install over while the prompt is up.
                 std::fs::write(&request, install.to_string()).unwrap();
@@ -5855,6 +6451,7 @@ mod tests {
                 &db,
                 &running,
                 Channel::Stable,
+                Some(&e.trust.embedded(vec![])),
                 |summary| {
                     *shown.borrow_mut() = summary.to_string();
                     Ok(answer)
@@ -5867,8 +6464,14 @@ mod tests {
         assert!(got.unwrap_err().contains("no previous version"));
         stores(&e);
         plan(&e, "0.5.2", "0.5.3", Some(SNAP));
+        signed(&e, &[("0.5.2", &e.trust.release.public().id())]);
+        rotate(&e);
+        let (_, shown) = ask(false, &start);
+        assert!(shown.contains("the key that signed 0.5.2"), "{shown}");
+        signed(&e, &[]);
         let (got, shown) = ask(false, &start);
         assert_eq!(got, Ok(None));
+        assert!(!shown.contains("Warning"), "{shown}");
         assert!(
             shown.contains("to 0.5.2") && shown.contains("2 torrents"),
             "{shown}"

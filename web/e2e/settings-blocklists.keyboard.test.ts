@@ -60,9 +60,12 @@ const mine = (): Subscriptions => ({
 		{
 			figures: { ...figures, measured: false },
 			held: false,
+			held_cut_entries: null,
+			held_skipped_lines: null,
 			subscription: {
 				action: 'drop',
 				checked_at: 1,
+				cut_entries: null,
 				enabled: true,
 				entries: 100,
 				error: null,
@@ -71,6 +74,7 @@ const mine = (): Subscriptions => ({
 				id: 5,
 				kind: 'ip',
 				name: 'BT_BlockLists',
+				skipped_lines: null,
 				status: 'ok',
 				updated_at: 1_700_000_000,
 				url: 'https://lists.example.org/bt.p2p.gz'

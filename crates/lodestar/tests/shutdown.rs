@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 const ROTATED: &str = "lodestar-20261001T000000.000Z.jsonl";
 
 mod common;
+mod session;
 
 /// Whether the server's stderr shows it gave up before serving.
 fn child_exited(log: &Arc<Mutex<String>>) -> bool {
@@ -124,12 +125,7 @@ impl Server {
             )
             .unwrap();
         assert!(r.starts_with("HTTP/1.0 200"), "{r}");
-        s.cookie = r
-            .lines()
-            .find_map(|l| l.strip_prefix("set-cookie: "))
-            .and_then(|c| c.split(';').next())
-            .unwrap()
-            .to_string();
+        s.cookie = session::of(&r);
         if mib > 0 {
             let file = logs.join(ROTATED);
             seed(&file, mib);

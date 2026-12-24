@@ -70,6 +70,7 @@ use crate::{InfoHash, Store};
 
 pub mod backups;
 pub mod claims;
+mod follow;
 mod purges;
 
 pub(crate) use purges::{PURGED_NETWORK_KEY, PURGED_WORKER_KEY, record_purge};
@@ -407,7 +408,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 26;
+    pub(crate) const KNOWN_THROUGH: i64 = 27;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -530,6 +531,8 @@ impl Plan {
             // V26 (X-pair-keys) keeps the pairs in a keyed format
             // (`swarm_pair_keys`), read with the install's key: a snapshot
             // loses what's under a held hash's partner.
+            // V27 adds counts to each list version and
+            // a mark to each list, no hashes or names: nothing more to purge.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -1668,7 +1671,8 @@ struct Carry<'a> {
     /// has one.
     journal: &'a [([u8; 20], i64)],
     /// The store, whose holds are merged into the copy's when both have
-    /// hold tables (V4+): see [`carry_holds`].
+    /// hold tables (V4+): see [`carry_holds`]. Its settings that a restore
+    /// keeps as they are now go in too ([`follow`]).
     holds: &'a Connection,
 }
 
@@ -1905,6 +1909,12 @@ fn purge_one(
         }
         _ => None,
     };
+    // The settings a rollback's copy takes from the store as they are now
+    // ([`follow`]).
+    let follows = match carry {
+        Some(c) => !follow::changes(&conn, c.holds)?.is_empty(),
+        None => false,
+    };
     let plain_unused = match plain {
         Some(store) => {
             crate::pairs::any_plain_outside(&conn, &crate::pairs::plain_reach(&conn)?, store)?
@@ -1913,6 +1923,7 @@ fn purge_one(
     };
     if purges_due.is_empty()
         && !carry_records
+        && !follows
         && ids.is_empty()
         && !claims_due
         && !raise
@@ -2196,6 +2207,16 @@ fn purge_one(
         }
         n
     });
+    // Last, for a rollback's copy: the settings that follow the store it
+    // replaces, after the source purges above.
+    if let Some(c) = carry
+        && result.is_ok()
+        && failed.is_none()
+        && purge_failed.is_none()
+        && let Err(e) = follow::apply(&mut conn, c.holds)
+    {
+        purge_failed = Some(e);
+    }
     if wal {
         // Copies the new pages into the file and empties the WAL, then
         // goes back to a single file, as `VACUUM INTO` wrote it.
@@ -2373,22 +2394,15 @@ fn scrub_source(tx: &Connection, plugin: &str, at: i64) -> rusqlite::Result<()> 
     Ok(())
 }
 
-/// How strong a tombstone or quarantine hold under `rule` is, in SQL with
-/// the adult mark as `?4` (`?1`–`?3` are still bound but unused): the
-/// locked floor's own rules first, then a kept hold
-/// ([`KEPT_RULES`](crate::KEPT_RULES), which only its own release lifts, so
-/// no carry replaces it with a hold a release by rule could free), then an
-/// adult hold (the one filtering can't rebuild, see `Store::purge_filter`),
-/// then any other, then a worker's floor report last: it lasts only its
-/// hold time, so any hold that doesn't expire wins over it (a carry still
-/// never renames a local floor row to one).
-fn hold_rank(rule: &str) -> String {
+/// How strong a tombstone or quarantine hold under `rule` is, in SQL:
+/// [`hold_rank`](crate::hold_rank)'s order, but a worker's floor report
+/// last: it lasts only its hold time, so any hold that doesn't expire wins
+/// over it (a carry still never renames a local floor row to one).
+fn carry_rank(rule: &str) -> String {
     format!(
-        "CASE WHEN {} THEN 4 WHEN {} THEN 3 \
-         WHEN substr({rule}, -length(?4)) = ?4 THEN 2 WHEN {} THEN 0 ELSE 1 END",
-        crate::filter::local_floor_sql(rule),
-        crate::filter::kept_hold_sql(rule),
-        crate::filter::worker_floor_sql(rule)
+        "(CASE WHEN {} THEN -1 ELSE {} END)",
+        crate::filter::worker_floor_sql(rule),
+        crate::filter::hold_rank_sql(rule)
     )
 }
 
@@ -2400,13 +2414,12 @@ fn hold_rank(rule: &str) -> String {
 /// - a CS-1 entry is kept as `add_cs_hashes` keeps it: your own
 ///   confirmation or report outranks an import;
 /// - a tombstone or quarantine row keeps the stronger hold
-///   ([`hold_rank`]), then the later one, the store's on a tie.
+///   ([`carry_rank`]), then the later one, the store's on a tie.
 ///
 /// Rows are copied as they are: a sealed name stays sealed, and the
 /// quarantine purge that follows expires or unseals them as the store
 /// did.
 fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
-    let floor = crate::filter::FLOOR_RULES;
     let mut add = tx.prepare(
         "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, ?2, ?3)
          ON CONFLICT (hash) DO UPDATE SET origin = excluded.origin
@@ -2419,28 +2432,26 @@ fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         add.execute(params![hash, origin, at, IMPORTED])?;
     }
     let mut add = tx.prepare(&format!(
-        "INSERT INTO tombstones (hash, rule, at) VALUES (?5, ?6, ?7)
+        "INSERT INTO tombstones (hash, rule, at) VALUES (?1, ?2, ?3)
          ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, at = excluded.at
          WHERE ({}, excluded.at) >= ({}, tombstones.at)",
-        hold_rank("excluded.rule"),
-        hold_rank("tombstones.rule"),
+        carry_rank("excluded.rule"),
+        carry_rank("tombstones.rule"),
     ))?;
     let mut stmt = live.prepare("SELECT hash, rule, at FROM tombstones")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let (hash, rule, at): (Vec<u8>, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        add.execute(params![
-            floor[0], floor[1], floor[2], ADULT_HOLD, hash, rule, at
-        ])?;
+        add.execute(params![hash, rule, at])?;
     }
     let mut add = tx.prepare(&format!(
         "INSERT INTO quarantine (hash, rule, sealed, at, expires_at)
-         VALUES (?5, ?6, ?7, ?8, ?9)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, sealed = excluded.sealed,
              at = excluded.at, expires_at = excluded.expires_at
          WHERE ({}, excluded.at) >= ({}, quarantine.at)",
-        hold_rank("excluded.rule"),
-        hold_rank("quarantine.rule"),
+        carry_rank("excluded.rule"),
+        carry_rank("quarantine.rule"),
     ))?;
     // A hold's payload signature comes with it (V20, both stores): the
     // row the carry keeps takes the store's when it brings one.
@@ -2462,9 +2473,7 @@ fn carry_holds(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         let (hash, rule, sealed, at, expires_at): (Vec<u8>, String, Option<Vec<u8>>, i64, i64) =
             (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
         let sig: Option<i64> = r.get(5)?;
-        add.execute(params![
-            floor[0], floor[1], floor[2], ADULT_HOLD, hash, rule, sealed, at, expires_at
-        ])?;
+        add.execute(params![hash, rule, sealed, at, expires_at])?;
         if let (Some(put), Some(sig)) = (put_sig.as_mut(), sig) {
             put.execute(params![hash, sig, at, rule])?;
         }
@@ -2641,6 +2650,7 @@ fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
         }
         return Ok(());
     }
+    let reads = has_table(live, "subscription_reads")? && has_table(tx, "subscription_reads")?;
     let mut stmt = live.prepare(
         "SELECT id, url, name, kind, format, action, floor, enabled, interval_secs, etag,
              last_modified, checked_at, updated_at, entries, status, error
@@ -2704,6 +2714,33 @@ fn carry_lists(tx: &Connection, live: &Connection) -> rusqlite::Result<()> {
                     rusqlite::params_from_iter(cols),
                 )?;
                 let id = tx.last_insert_rowid();
+                // Both stores have V27: the counts, and the mark of a
+                // refresh that was cut off.
+                if reads {
+                    let unfinished: i64 = live.query_row(
+                        "SELECT unfinished FROM subscriptions WHERE id = ?1",
+                        [live_id],
+                        |r| r.get(0),
+                    )?;
+                    tx.execute(
+                        "UPDATE subscriptions SET unfinished = ?2 WHERE id = ?1",
+                        params![id, unfinished],
+                    )?;
+                    let mut stmt = live.prepare(
+                        "SELECT pending, lines, invalid, truncated FROM subscription_reads
+                         WHERE sub_id = ?1",
+                    )?;
+                    let mut rows = stmt.query([live_id])?;
+                    while let Some(c) = rows.next()? {
+                        let n = |i| c.get::<_, Option<i64>>(i);
+                        tx.execute(
+                            "INSERT INTO subscription_reads
+                                 (sub_id, pending, lines, invalid, truncated)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![id, n(0)?, n(1)?, n(2)?, n(3)?],
+                        )?;
+                    }
+                }
                 let mut parts = data.query([live_id])?;
                 while let Some(d) = parts.next()? {
                     let (pending, entries, blob): (i64, i64, Vec<u8>) =
@@ -2770,6 +2807,8 @@ fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
 /// ([`carry_holds`], [`carry_lists`]), so it goes on refusing what they
 /// hold. The copy ends as one file, with no WAL beside
 /// it.
+///
+/// The settings listed in [`follow`] become what they are in `store` now.
 ///
 /// Identify claims past their retention leave the copy, every one, and
 /// its retention marks are raised to the clock that purge used, so the
@@ -2965,6 +3004,16 @@ mod tests {
             .connection()
             .execute("UPDATE snapshot_deletions SET at = ?1", [at])
             .unwrap();
+    }
+
+    /// Now, from the clock the trigger and the V12 repair write with. On
+    /// Windows SQLite reads a coarser clock than `SystemTime::now`, which
+    /// can still be in the previous second.
+    fn db_clock() -> i64 {
+        Connection::open_in_memory()
+            .unwrap()
+            .query_row("SELECT unixepoch()", [], |r| r.get(0))
+            .unwrap()
     }
 
     fn journal_row(store: &Store, hash: [u8; 20], at: i64) {
@@ -3814,7 +3863,7 @@ mod tests {
         // re-judge under way by a build with no gate.
         let second = dir.path().join("second");
         std::fs::create_dir_all(&second).unwrap();
-        let (mut store, _second_db) = live(&second);
+        let (store, _second_db) = live(&second);
         assert!(!gated(&restored(&store, "fresh.tmp")), "the same core");
         let copy = dir.path().join("passing.tmp");
         drop(fixture(&copy, Plan::KNOWN_THROUGH));
@@ -3827,8 +3876,18 @@ mod tests {
             .unwrap();
         purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
         assert!(gated(&copy), "a re-judge under way");
-        store.add_cs_sig(77, T).unwrap();
-        assert!(gated(&restored(&store, "sig.tmp")), "a signature differs");
+        // With no gate on the live store, as a report leaves it.
+        store
+            .connection()
+            .execute("INSERT INTO cs_sigs (sig, added_at) VALUES (77, ?1)", [T])
+            .unwrap();
+        assert!(store.core_gate_progress().unwrap().is_none());
+        let copy = restored(&store, "sig.tmp");
+        assert!(gated(&copy), "a signature differs");
+        for key in [crate::CORE_GATE_AFTER_KEY, crate::CORE_GATE_CLAIMS_KEY] {
+            let place = format!("SELECT value FROM settings WHERE key = '{key}'");
+            assert_eq!(rows(&copy, &place), ["0"], "{key}");
+        }
     }
 
     /// A rollback's copy takes the live store's lists. What's stored in
@@ -4352,7 +4411,7 @@ mod tests {
         const STORED: u32 = 1_000_000;
         let dir = tempfile::tempdir().unwrap();
         let (mut store, db) = live(dir.path());
-        let snap = crate::schema::snapshot_path(&db, 26);
+        let snap = crate::schema::snapshot_path(&db, 27);
         let h = |tag: u8, i: u32| {
             let mut out = [tag; 20];
             out[..4].copy_from_slice(&i.to_be_bytes());
@@ -4983,16 +5042,15 @@ mod tests {
     }
 
     /// A rollback's merge ranks holds: the local floor, then a kept hold,
-    /// then an adult hold, then any other, then a worker's floor report.
+    /// then an adult hold, then any other of the core's, then any other,
+    /// then a worker's floor report.
     #[test]
-    fn hold_rank_puts_a_workers_report_below_every_other_hold() {
+    fn carry_rank_puts_a_workers_report_below_every_other_hold() {
         let conn = Connection::open_in_memory().unwrap();
         let rank = |rule: &str| -> i64 {
-            conn.query_row(
-                &format!("SELECT {}", hold_rank("?1")),
-                params![rule, "", "", ADULT_HOLD],
-                |r| r.get(0),
-            )
+            conn.query_row(&format!("SELECT {}", carry_rank("?1")), [rule], |r| {
+                r.get(0)
+            })
             .unwrap()
         };
         let order = [
@@ -5000,10 +5058,11 @@ mod tests {
             rank("CS-0a"),
             rank("CS-4+adult"),
             rank("CS-3"),
+            rank("U-1"),
             rank("worker-floor:7"),
         ];
-        assert_eq!(order, [4, 3, 2, 1, 0]);
-        assert_eq!(rank("WORKER-FLOOR:7"), 1, "the prefix is exact");
+        assert_eq!(order, [4, 3, 2, 1, 0, -1]);
+        assert_eq!(rank("WORKER-FLOOR:7"), 0, "the prefix is exact");
     }
 
     /// A rollback's copy gains the holds recorded since the snapshot
@@ -5356,6 +5415,17 @@ mod tests {
             params![format!("floor.pending:list:{new}"), &[21u8; 20][..]],
         )
         .unwrap();
+        c.execute(
+            "INSERT INTO subscription_reads (sub_id, pending, lines, invalid, truncated)
+             VALUES (?1, 0, 5, 3, 1)",
+            [new],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE subscriptions SET unfinished = 1 WHERE id = ?1",
+            [new],
+        )
+        .unwrap();
         assert_eq!((both, new), (1, 2));
         // Refreshed since the snapshot: [23] is new.
         c.execute(
@@ -5407,6 +5477,13 @@ mod tests {
                 ["1 0 h22", "3 0 h20"],
                 "v{version}"
             );
+            if version >= 27 {
+                let sql = "SELECT sub_id, pending, lines, invalid, truncated
+                           FROM subscription_reads";
+                assert_eq!(rows(&copy, sql), ["3 0 5 3 1"], "v{version}");
+                let sql = "SELECT id FROM subscriptions WHERE unfinished = 1";
+                assert_eq!(rows(&copy, sql), ["3"], "v{version}");
+            }
             // What the store's version of the shared floor list holds and
             // the copy's doesn't waits as a pending removal: blocked.
             assert_eq!(
@@ -5600,14 +5677,10 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let clock = || {
-            let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
-            i64::try_from(t.unwrap().as_secs()).unwrap()
-        };
 
-        let before = clock();
+        let before = db_clock();
         let mut store = Store::open(&db, StoreConfig::default()).unwrap();
-        let after = clock();
+        let after = db_clock();
         let rows = journal(&store);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].0, [82; 20]);
@@ -5625,7 +5698,9 @@ mod tests {
         store.delete_torrents(&[[81; 20]]).unwrap();
         let rows = journal(&store);
         assert_eq!(rows[0].0, [81; 20]);
-        assert!(rows[0].1 >= before, "{rows:?}");
+        // Read back, not taken from `after`: the second can tick in between.
+        let deleted = rows[0].1;
+        assert!((before..=db_clock()).contains(&deleted), "{rows:?}");
 
         // The purge reads the column; a snapshot from before the deletion
         // loses the torrent. So does V13's pre-migration snapshot, taken
@@ -5636,7 +5711,7 @@ mod tests {
         drop(conn);
         set_modified(&snap, before - DAY).unwrap();
         // Past the margin rows recorded during a pass wait out.
-        let r = store.purge_snapshots(after + RECHECK_MARGIN + 1, 0);
+        let r = store.purge_snapshots(deleted + RECHECK_MARGIN + 1, 0);
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         assert_eq!(r.torrents, 2);
         assert!(!contains(&snap, b"deleted-marker-0c5f"));
@@ -5657,13 +5732,9 @@ mod tests {
         v2[20..].fill(23);
         insert_torrent(store.connection(), 1, v1, "hybrid");
         set_v2(store.connection(), 1, v2);
-        let clock = || {
-            let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
-            i64::try_from(t.unwrap().as_secs()).unwrap()
-        };
-        let before = clock();
+        let before = db_clock();
         store.delete_torrents(&[v1]).unwrap();
-        let after = clock();
+        let after = db_clock();
         let rows = journal(&store);
         assert_eq!(
             rows.iter().map(|(h, _)| *h).collect::<Vec<_>>(),

@@ -33,12 +33,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use lodestar_classify::{Correction, file_infos};
 use lodestar_filter::reclassify::{self, adult_hold, enrich_corrected};
-use lodestar_filter::{Action, Engine, Facts, Item, Sealer, Verdict};
+use lodestar_filter::{Action, CoreRule, Engine, Facts, Item, Sealer, Verdict};
 use lodestar_store::import::{
     BatchCommitted, Control, Decision, ImportBatch, ImportCandidate, ImportCounters, ImportJob,
     ImportRecord, ImportTorrent, Phase, Reason,
 };
-use lodestar_store::{Error, Filtered, Held, Prepared, Preparer, SHADOW, SourceId, Store, flags};
+use lodestar_store::{
+    ClassCorrection, Error, Filtered, Held, Prepared, Preparer, SHADOW, SourceId, Store, flags,
+};
 
 use crate::{bitmagnet, magnetico};
 
@@ -407,6 +409,31 @@ struct Judged {
     marks: i64,
     /// The hash a hash rule's decision matched.
     matched: Option<[u8; 20]>,
+    /// As [`Decision::core_beneath`], looked for where a torrent is stored
+    /// that the hold reaches ([`cores_beneath`]).
+    core_beneath: bool,
+}
+
+impl Judged {
+    fn hold(&self) -> Option<&Hit> {
+        self.hits.iter().find(|h| h.held.is_some())
+    }
+
+    /// How firm the child-safety core's hold on it is, as the filter ranks
+    /// them (`lodestar_filter::stricter`): the floor, too large to judge
+    /// (CS-0a), the action, an Adult-only rule. Of equals, an adult hold.
+    /// `None` without one.
+    fn core_hold(&self) -> Option<(bool, bool, u8, bool, bool)> {
+        let held = self.hold()?;
+        let rule = CoreRule::from_id(&held.rule)?;
+        Some((
+            rule.floor(),
+            rule == CoreRule::Cs0a,
+            held.action,
+            rule.adult_only(),
+            held.adult_hold,
+        ))
+    }
 }
 
 /// Runs the job until its source is exhausted, it's stopped, or a refusal
@@ -464,6 +491,9 @@ pub async fn run(
     // after the batch before it commits, as before.
     let read_ahead = reads_ahead(store);
     let mut ahead: Option<Ahead> = None;
+    // A batch judged with your corrections as they were before one moved:
+    // judged again, before the one read ahead.
+    let mut again: Option<(i64, SourceBatch, Staged)> = None;
     let mut seq = job.seq;
     let mut position = job.position.clone();
     loop {
@@ -488,8 +518,12 @@ pub async fn run(
         }
         // A batch read ahead was read from this position, and is judged
         // already when the source gave one.
-        let (now, read, staged) = match ahead.take() {
-            Some(a) => (a.now, a.read, a.staged),
+        let next = match again.take() {
+            Some((now, batch, staged)) => Some((now, Ok(Some(batch)), Some(staged))),
+            None => ahead.take().map(|a| (a.now, a.read, a.staged)),
+        };
+        let (now, read, staged) = match next {
+            Some(next) => next,
             None => {
                 let read = adapter
                     .read(&position, now)
@@ -544,11 +578,7 @@ pub async fn run(
         };
         let n = report.batches + 1;
         crash(Fault::AfterRead, n)?;
-        let Staged {
-            prepared,
-            judged,
-            prepare_rejected,
-        } = match staged {
+        let mut staged = match staged {
             Some(staged) => {
                 crash(Fault::MidBatch, n)?;
                 staged
@@ -566,6 +596,14 @@ pub async fn run(
                 || crash(Fault::MidBatch, n),
             )?,
         };
+        let holds_gen = follow_corrections(store, &opts.filter, &batch.records, &mut staged, now)?;
+        let Staged {
+            prepared,
+            judged,
+            prepare_rejected,
+            ..
+        } = &staged;
+        let prepare_rejected = *prepare_rejected;
         let quarantine_until = now.saturating_add(opts.filter.quarantine_secs);
         let filtered: Vec<Vec<Filtered<'_>>> = judged
             .iter()
@@ -589,13 +627,14 @@ pub async fn run(
         let records: Vec<ImportRecord<'_>> = batch
             .records
             .iter()
-            .zip(&prepared)
+            .zip(prepared)
             .zip(judged.iter().zip(&filtered))
             .map(|((rec, p), (j, hits))| {
                 let d = Decision {
                     hits,
                     marks: j.marks,
                     matched: j.matched,
+                    core_beneath: j.core_beneath,
                 };
                 match p {
                     Some(p) => rec.torrent(p, d).map(ImportRecord::Torrent),
@@ -618,6 +657,7 @@ pub async fn run(
         };
         // Not ahead of a stop, or of the batch that reaches the limit.
         let committed = if read_ahead
+            && ahead.is_none()
             && !opts.stop.load(Ordering::Relaxed)
             && !opts
                 .limit
@@ -645,7 +685,7 @@ pub async fn run(
                                 || Ok(()),
                             )
                         });
-                        let committed = store.commit_import_batch(&commit);
+                        let committed = store.commit_import_batch_at(&commit, holds_gen);
                         let staged = staging
                             .join()
                             .unwrap_or_else(|e| std::panic::resume_unwind(e));
@@ -668,11 +708,11 @@ pub async fn run(
                         read: next,
                         staged: None,
                     });
-                    store.commit_import_batch(&commit)
+                    store.commit_import_batch_at(&commit, holds_gen)
                 }
             }
         } else {
-            store.commit_import_batch(&commit)
+            store.commit_import_batch_at(&commit, holds_gen)
         };
         match committed {
             Ok(BatchCommitted::Committed { counters, .. }) => {
@@ -698,6 +738,12 @@ pub async fn run(
                 ahead = None;
                 let j = load(store, job.id)?;
                 (seq, position) = (j.seq, j.position);
+            }
+            // Nothing was written: judged again with your corrections as
+            // they are now.
+            Err(Error::CorrectionsMoved) => {
+                again = Some((now, batch, staged));
+                continue;
             }
             Err(Error::ImportNotRunning) => {
                 let j = load(store, job.id)?;
@@ -732,8 +778,97 @@ struct Ahead {
 struct Staged {
     prepared: Vec<Option<Prepared>>,
     judged: Vec<Judged>,
+    /// Your correction each was judged with ([`follow_corrections`]).
+    corrected: Vec<ClassCorrection>,
     /// Torrents the store couldn't prepare: committed as invalid.
     prepare_rejected: u64,
+}
+
+/// Judges again each torrent in `staged` that's over a stored one you
+/// corrected, with your correction of it (§20.9), as the writer judges a
+/// fetched one. Runs on the writer's thread, once the batch before it is
+/// committed. Returns the classification generation the corrections were
+/// read at when a record is held, for the commit to check.
+fn follow_corrections(
+    store: &Store,
+    filter: &Filter<'_>,
+    records: &[Rec],
+    staged: &mut Staged,
+    now: i64,
+) -> Result<Option<i64>, DriverError> {
+    let generation = store.class_gen()?;
+    let any = !store.corrections(1)?.is_empty();
+    let rows = records.iter().zip(&mut staged.prepared);
+    for ((rec, p), (j, with)) in rows.zip(staged.judged.iter_mut().zip(&mut staged.corrected)) {
+        let Some(p) = p else { continue };
+        let own = if any {
+            store.correction_over(&j.hashes)?
+        } else {
+            ClassCorrection::default()
+        };
+        if own == *with {
+            continue;
+        }
+        let Some(info) = rec.info() else { continue };
+        let hashes: Vec<_> = p.swarm_hashes().collect();
+        // A read error counts as adult, as when it was first judged.
+        let adult = store.adult_finders(&hashes).map_or(true, |b| b != 0);
+        *j = judge_corrected(filter, p, &info, rec, adult, own, now);
+        *with = own;
+    }
+    cores_beneath(store, filter, records, staged, now)?;
+    // A record without files reads corrections in the batch's transaction.
+    let mut torrents = staged.judged.iter().zip(&staged.prepared);
+    let held = torrents.any(|(j, p)| p.is_some() && j.hits.iter().any(|h| h.held.is_some()));
+    Ok(held.then_some(generation))
+}
+
+/// `engine` with nothing that can name a hold in the core's place: none of
+/// your rules, the packs or the lists.
+fn core_only(engine: &Engine) -> Engine {
+    let mut core = engine.clone();
+    core.rules = Default::default();
+    core.packs = Default::default();
+    core.lists = Vec::new();
+    core
+}
+
+/// Looks beneath each hold in `staged` that a rule of yours, a pack or a
+/// list names, where it reaches a stored torrent: whether the child-safety
+/// core holds the record too, with your correction or without it.
+fn cores_beneath(
+    store: &Store,
+    filter: &Filter<'_>,
+    records: &[Rec],
+    staged: &mut Staged,
+    now: i64,
+) -> Result<(), DriverError> {
+    let core = std::cell::OnceCell::new();
+    let rows = records.iter().zip(&mut staged.prepared);
+    for ((rec, p), (j, own)) in rows.zip(staged.judged.iter_mut().zip(&staged.corrected)) {
+        j.core_beneath = false;
+        if j.hold().is_none() || j.core_hold().is_some() || !store.stored_under(&j.hashes)? {
+            continue;
+        }
+        let core = Filter {
+            engine: core.get_or_init(|| core_only(filter.engine)),
+            ..*filter
+        };
+        j.core_beneath = match (p, rec.info()) {
+            (Some(p), Some(info)) => {
+                let hashes: Vec<_> = p.swarm_hashes().collect();
+                let adult = store.adult_finders(&hashes).map_or(true, |b| b != 0);
+                let none = ClassCorrection::default();
+                let mut holds = |own| {
+                    let j = judge_torrent(&core, p, &info, rec, adult, own, now);
+                    j.core_hold().is_some()
+                };
+                holds(none) || (*own != none && holds(*own))
+            }
+            _ => judge_candidate(&core, rec, now).core_hold().is_some(),
+        };
+    }
+    Ok(())
 }
 
 /// Prepares and judges a batch's records. Preparing (the file tree's
@@ -778,7 +913,8 @@ fn stage(
     let (prepared, judged) = par_map(work, preparers.len(), |(rec, job)| match job {
         Judge::Torrent(t) => {
             let (mut p, info, adult) = *t;
-            let j = judge_torrent(filter, &mut p, &info, rec, adult, now);
+            let own = ClassCorrection::default();
+            let j = judge_torrent(filter, &mut p, &info, rec, adult, own, now);
             (Some(p), j)
         }
         Judge::Invalid => (None, Judged::default()),
@@ -787,6 +923,7 @@ fn stage(
     .into_iter()
     .unzip();
     Ok(Staged {
+        corrected: vec![ClassCorrection::default(); records.len()],
         prepared,
         judged,
         prepare_rejected,
@@ -948,21 +1085,31 @@ fn not_running(
 /// and judged as adult too, the stricter verdict standing
 /// ([`reclassify::judge_source_adult`]). The store gives the row that
 /// source's bit in the commit, so it stays adult.
+///
+/// `own`: your correction of the stored torrent it's over. Is adult is
+/// judged as adult too, Not junk with no junk score, and Not adult changes
+/// the type only.
 fn judge_torrent(
     filter: &Filter<'_>,
     p: &mut Prepared,
     info: &lodestar_metainfo::Info,
     rec: &Rec,
     adult: bool,
+    own: ClassCorrection,
     now: i64,
 ) -> Judged {
+    let adult = adult || own.adult == Some(true);
     let hashes: Vec<[u8; 20]> = p.swarm_hashes().map(|h| h.0).collect();
     let files = file_infos(
         &info.files,
         info.path_encoding,
         lodestar_classify::payload::Layout::of(info),
     );
-    let (enriched, class) = enrich_corrected(&p.name, &files, Correction::default());
+    let read = Correction {
+        adult: None,
+        not_junk: own.not_junk,
+    };
+    let (enriched, class) = enrich_corrected(&p.name, &files, read);
     p.enrichment = Some(enriched);
     let import = rec.torrent(
         p,
@@ -970,6 +1117,7 @@ fn judge_torrent(
             hits: &[],
             marks: 0,
             matched: None,
+            core_beneath: false,
         },
     );
     let source_at = import.as_ref().and_then(|t| t.source_at);
@@ -1010,16 +1158,55 @@ fn judge_torrent(
     let (verdict, fix) = judge(&item);
     let other = lodestar_filter::readings::Other::of(&p.name, &files, p.legacy_encoding());
     let verdict = other.heaviest(filter.engine, &item, verdict, |alt| judge(alt).0);
-    // Your classification rule, or the source, changes what's stored
-    // (§20.9).
+    let fix = match own.adult {
+        Some(_) => reclassify::rule_fix(own.adult, &class),
+        None => fix,
+    };
+    // Your correction, your classification rule or the source changes
+    // what's stored (§20.9).
     if fix.is_some() {
-        let c = Correction {
-            adult: fix,
-            not_junk: false,
-        };
+        let c = Correction { adult: fix, ..read };
         p.enrichment = Some(enrich_corrected(&p.name, &files, c).0);
     }
     judged(filter, hashes, &p.name, verdict, fix)
+}
+
+/// [`judge_torrent`] with your correction `own`, which never lifts a hold
+/// by the child-safety core, as the writer's commit judges one: the record
+/// is judged without it too, and a hold the core makes then stands.
+fn judge_corrected(
+    filter: &Filter<'_>,
+    p: &mut Prepared,
+    info: &lodestar_metainfo::Info,
+    rec: &Rec,
+    adult: bool,
+    own: ClassCorrection,
+    now: i64,
+) -> Judged {
+    let none = ClassCorrection::default();
+    if own == none {
+        return judge_torrent(filter, p, info, rec, adult, none, now);
+    }
+    let mut plain = judge_torrent(filter, p, info, rec, adult, none, now);
+    let beneath = plain.hold().is_some() && plain.core_hold().is_none();
+    if beneath {
+        // A rule of yours, a pack or a list is named: the core's own beneath.
+        let engine = core_only(filter.engine);
+        let core = Filter {
+            engine: &engine,
+            ..*filter
+        };
+        plain = judge_torrent(&core, p, info, rec, adult, none, now);
+    }
+    let with = judge_torrent(filter, p, info, rec, adult, own, now);
+    // One beneath gives way to a drop, as it did without your correction.
+    let drops = |j: &Judged| j.hold().is_some_and(|h| h.held == Some(Held::Tombstone));
+    let stands = beneath && drops(&with);
+    if plain.core_hold() > with.core_hold() && !stands {
+        plain
+    } else {
+        with
+    }
 }
 
 /// A candidate through the filter, as the writer's refile sweep judges it
@@ -1029,6 +1216,7 @@ fn judge_candidate(filter: &Filter<'_>, rec: &Rec, now: i64) -> Judged {
         hits: &[],
         marks: 0,
         matched: None,
+        core_beneath: false,
     }) else {
         return Judged::default();
     };
@@ -1120,6 +1308,7 @@ fn judged(
         hits,
         marks,
         matched,
+        core_beneath: false,
     }
 }
 

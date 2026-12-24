@@ -336,13 +336,14 @@ fn another_versions_pass_starts_again() {
 }
 
 /// A store judged by core 5 is judged again by today's core, its
-/// exceptions included (X-filter12-fix part 1).
+/// exceptions included (X-filter12-fix part 1): neither applies to a
+/// child-safety rule.
 #[test]
 fn a_store_judged_by_core_5_is_judged_again_with_its_exceptions() {
     use lodestar_filter::{CoreRule, Exception, Match, RuleRef};
     let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
     let (small, small_hash) = add_pack(&mut store, "rolea lexa", &["a.mkv".to_owned()]);
-    let (big, _) = add(&mut store, "rolea lexa.mkv");
+    let (big, big_hash) = add(&mut store, "rolea lexa.mkv");
     store.finish_core_rejudge(5).unwrap();
     let mut sig = |id: i64| {
         let tree = store.files(id).unwrap().unwrap();
@@ -366,11 +367,15 @@ fn a_store_judged_by_core_5_is_judged_again_with_its_exceptions() {
     let filter = Handle::new(engine);
     assert_eq!(pass(&mut store), Some(CorePass::starting(0)), "due");
     run(&mut store, &filter, &Sealer::new(&[9; 32]), 10);
-    assert!(!stored(&store, small) && stored(&store, big));
-    assert_eq!(
-        store.quarantine_rule(&small_hash).unwrap().as_deref(),
-        Some("CS-4a")
-    );
+    // Neither exception applies to a child-safety rule: both are held, in
+    // the review queue.
+    for (id, hash) in [(small, small_hash), (big, big_hash)] {
+        assert!(!stored(&store, id));
+        assert_eq!(
+            store.quarantine_rule(&hash).unwrap().as_deref(),
+            Some("CS-4a")
+        );
+    }
     assert_eq!(pass(&mut store), None);
 }
 
@@ -1340,6 +1345,10 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     assert_eq!(pass(&mut store), Some(due));
     assert!(kept(&store, specific));
     engine.core_epoch = store.filter_state().unwrap().core_epoch;
+    // No torrent here has a claim: the re-judge alone moves the gate.
+    store
+        .set_core_gate_claims(lodestar_store::GATE_DONE, engine.core_epoch)
+        .unwrap();
     let filter = Handle::new(engine);
     run(&mut store, &filter, &sealer, 2);
     assert!(!stored(&store, specific));
@@ -1353,6 +1362,9 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     assert!(pass(&mut store).is_some());
     let epoch = store.filter_state().unwrap().core_epoch;
     filter.update_engine(|e| e.core_epoch = epoch);
+    store
+        .set_core_gate_claims(lodestar_store::GATE_DONE, epoch)
+        .unwrap();
     run(&mut store, &filter, &sealer, 2);
     assert!(stored(&store, vague) && stored(&store, plain));
     assert_eq!(pass(&mut store), None);

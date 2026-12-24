@@ -66,10 +66,10 @@ pub fn routes() -> Router<ApiState> {
             .route("/jobs/{id}/pause", post(pause_job))
             .route("/jobs/{id}/resume", post(resume_job))
             .route("/jobs/{id}/cancel", post(cancel_job))
-            .merge(export::routes())
             .merge(crate::ops::purge_routes())
             .merge(crate::workers::purge_routes()),
     )
+    .merge(auth::downloads(export::routes()))
     .layer(middleware::from_fn(move |mut req: Request, next: Next| {
         // The server's registry if it gave one, else this router's own.
         if req.extensions().get::<Arc<Jobs>>().is_none() {
@@ -757,7 +757,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    /// On tokio's paused clock: it reaches the 100 ms only once the job's
+    /// task waits, however slow the machine.
+    #[tokio::test(start_paused = true)]
     async fn checkpoints_wait_while_paused_and_stop_when_cancelled() {
         let jobs = Jobs::default();
         let job = jobs.start(BackgroundJobKind::Export).unwrap();
@@ -819,8 +821,19 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    /// On tokio's paused clock, which moves only when every task waits, and
+    /// then to the next timer: a machine that stalls the test adds no time.
+    #[tokio::test(start_paused = true)]
     async fn the_pacer_shares_one_rate_and_never_bursts() {
+        use tokio::time::Instant;
+        // A timer fires at most its resolution, 1 ms, after it's due.
+        let paced = |what: &str, since: Instant, ms: u64| {
+            let (took, due) = (since.elapsed(), Duration::from_millis(ms));
+            assert!(
+                took >= due && took <= due + Duration::from_millis(1),
+                "{what}: {took:?}, not {due:?}"
+            );
+        };
         let jobs = Arc::new(Jobs::default());
         let start = Instant::now();
         // Two jobs, 200 items each, at 1,000 a second between them.
@@ -837,29 +850,18 @@ mod tests {
         for t in tasks {
             t.await.unwrap();
         }
-        let took = start.elapsed();
-        assert!(took >= Duration::from_millis(390), "{took:?}");
-        assert!(took < Duration::from_secs(3), "{took:?}");
+        paced("two jobs share one rate", start, 400);
         // Idle time, short or long, is never banked: after it the pacer
-        // paces from now, with no burst to catch up.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let resumed = Instant::now();
-        jobs.pacer().wait(100, 1000).await;
-        let took = resumed.elapsed();
-        assert!(
-            took >= Duration::from_millis(95),
-            "a short idle stretch was banked: {took:?}"
-        );
-        // After a long idle stretch it paces from now, not from where it was.
-        tokio::time::sleep(Duration::from_millis(1100)).await;
-        let resumed = Instant::now();
-        jobs.pacer().wait(100, 1000).await;
-        let took = resumed.elapsed();
-        assert!(took >= Duration::from_millis(95), "{took:?}");
-        assert!(took < Duration::from_millis(600), "{took:?}");
+        // paces from now, with no burst to catch up, not from where it was.
+        for idle in [300, 1100] {
+            tokio::time::sleep(Duration::from_millis(idle)).await;
+            let resumed = Instant::now();
+            jobs.pacer().wait(100, 1000).await;
+            paced("after an idle stretch", resumed, 100);
+        }
         let free = Instant::now();
         jobs.pacer().wait(1_000_000, 0).await;
-        assert!(free.elapsed() < Duration::from_millis(50));
+        paced("unpaced", free, 0);
     }
 
     #[test]

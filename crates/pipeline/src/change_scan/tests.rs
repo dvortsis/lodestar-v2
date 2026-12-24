@@ -1018,6 +1018,88 @@ fn run(scan: &mut ChangeScan, store: &mut Store, filter: &Arc<Handle>, setup: &S
     }
 }
 
+/// Turns the writer's side until the scan under way has read past `from`,
+/// with a deadline. Its readers must be held short of the scan's end.
+fn until_through(
+    scan: &mut ChangeScan,
+    store: &mut Store,
+    filter: &Arc<Handle>,
+    setup: &Setup,
+    from: i64,
+) -> PackScan {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        scan.turn(store, &filter.current(), false, Some(setup))
+            .unwrap();
+        let s = store.pack_scan().unwrap().expect("a scan under way");
+        if s.through > from {
+            return s;
+        }
+        assert!(Instant::now() < deadline, "no progress past {from}: {s:?}");
+        std::thread::yield_now();
+    }
+}
+
+/// Holds readers at a chunk they claimed, before any of it is read
+/// ([`Setup::fail_chunk`]), until released.
+struct Hold {
+    /// Chunks let through before it holds.
+    after: usize,
+    /// Chunks claimed, and whether it's released.
+    state: Mutex<(usize, bool)>,
+    changed: Condvar,
+}
+
+impl Hold {
+    fn after(after: usize) -> Arc<Hold> {
+        Arc::new(Hold {
+            after,
+            state: Mutex::new((0, false)),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn hook(self: &Arc<Self>) -> TestHook {
+        let hold = self.clone();
+        Arc::new(move || {
+            let mut st = hold.state.lock().unwrap();
+            st.0 += 1;
+            hold.changed.notify_all();
+            if st.0 > hold.after {
+                // Past any test's own deadline, so a test fails before a
+                // held reader goes on by itself.
+                let deadline = Duration::from_secs(90);
+                drop(
+                    hold.changed
+                        .wait_timeout_while(st, deadline, |st| !st.1)
+                        .unwrap(),
+                );
+            }
+            false
+        })
+    }
+
+    fn claimed(&self) -> usize {
+        self.state.lock().unwrap().0
+    }
+
+    /// Waits until `n` chunks are claimed, with a deadline.
+    fn until_claimed(&self, n: usize) {
+        let deadline = Duration::from_secs(30);
+        let st = self.state.lock().unwrap();
+        let (st, _) = self
+            .changed
+            .wait_timeout_while(st, deadline, |st| st.0 < n)
+            .unwrap();
+        assert!(st.0 >= n, "{} of {n} chunks claimed", st.0);
+    }
+
+    fn release(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+
 fn setup(dir: &tempfile::TempDir, filter: &Arc<Handle>) -> Setup {
     Setup {
         readers: 2,
@@ -1150,8 +1232,8 @@ fn readers_that_wont_open_stop_the_scan() {
 }
 
 /// Readers that won't open and are gone before they're counted stop the
-/// scan at once, not at [`OPEN_DEADLINE`]: one that ended is never
-/// counted back in.
+/// scan in its first turn, not at [`OPEN_DEADLINE`]: one that ended is
+/// never counted back in.
 #[test]
 fn readers_gone_before_the_count_stop_the_scan_at_once() {
     let (dir, mut store) = on_disk();
@@ -1166,13 +1248,10 @@ fn readers_gone_before_the_count_stop_the_scan_at_once() {
         ..setup(&dir, &filter)
     };
     let mut scan = ChangeScan::new();
-    let started = Instant::now();
-    let turn = run(&mut scan, &mut store, &filter, &setup);
-    assert!(turn.stopped);
-    assert!(
-        started.elapsed() < OPEN_DEADLINE,
-        "stopped by the open deadline, not by the readers being gone"
-    );
+    let turn = scan
+        .turn(&mut store, &filter.current(), false, Some(&setup))
+        .unwrap();
+    assert!(turn.stopped, "the first turn finds the readers gone");
     assert!(
         store
             .core_rejudge_due(lodestar_filter::CORE_VERSION)
@@ -1201,40 +1280,52 @@ fn a_check_that_panics_counts_as_a_match() {
 fn a_scan_goes_on_after_a_stop_and_starts_again_for_a_change_made_while_down() {
     let (dir, mut store) = on_disk();
     store.set_pack_switch("malware", false).unwrap();
-    let (held, _) = malware_library(&mut store);
+    let (held, plain) = malware_library(&mut store);
     judged_and_covered(&mut store);
     store.set_pack_switch("malware", true).unwrap();
     let filter = loaded(&store);
-    let setup = Setup {
-        readers: 1,
-        chunk: 8,
-        ..setup(&dir, &filter)
+    let ids = {
+        let mut ids: Vec<i64> = held.iter().chain(&plain).copied().collect();
+        ids.sort_unstable();
+        ids
     };
-    // Read part way, then stop.
+    // The reader is held at a chunk each time, so the scan can't end within
+    // a turn, however long the writer's thread is kept waiting in it.
+    let held_after = |filter: &Arc<Handle>, chunks: usize| {
+        let hold = Hold::after(chunks);
+        let setup = Setup {
+            readers: 1,
+            chunk: 8,
+            fail_chunk: Some(hold.hook()),
+            ..setup(&dir, filter)
+        };
+        (hold, setup)
+    };
+    // Read one chunk, then stop.
+    let (hold, one_chunk) = held_after(&filter, 1);
     let mut scan = ChangeScan::new();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let generation = loop {
-        scan.turn(&mut store, &filter.current(), false, Some(&setup))
-            .unwrap();
-        let s = store.pack_scan().unwrap().unwrap();
-        if s.through > 0 {
-            break s.generation;
-        }
-        assert!(Instant::now() < deadline, "no progress");
-        std::thread::yield_now();
-    };
+    let first = until_through(&mut scan, &mut store, &filter, &one_chunk, 0);
+    assert_eq!(first.through, ids[7], "the first chunk");
+    // What the reader posts from here on is never written: no turn follows.
+    hold.release();
     scan.stop();
     drop(scan);
     let stopped_at = store.pack_scan().unwrap().unwrap();
+    assert_eq!(stopped_at, first);
     assert!(stopped_at.through < stopped_at.top);
     // Started again: on from where it stood, the same generation.
+    let (hold, one_chunk) = held_after(&filter, 1);
     let mut again = ChangeScan::new();
-    again
-        .turn(&mut store, &filter.current(), false, Some(&setup))
-        .unwrap();
-    let resumed = store.pack_scan().unwrap().unwrap();
-    assert_eq!(resumed.generation, generation);
-    assert!(resumed.through >= stopped_at.through);
+    let resumed = until_through(
+        &mut again,
+        &mut store,
+        &filter,
+        &one_chunk,
+        stopped_at.through,
+    );
+    assert_eq!(resumed.generation, first.generation);
+    assert_eq!(resumed.through, ids[15], "the chunk after the first");
+    hold.release();
     again.stop();
     // A change while down: the next start finds the state differs from the
     // scan's and starts again from the first torrent.
@@ -1243,18 +1334,16 @@ fn a_scan_goes_on_after_a_stop_and_starts_again_for_a_change_made_while_down() {
         .set_pack_override_strengthening("MW-1", Some(&format!("1\n{base}\ndrop")))
         .unwrap();
     let filter = loaded(&store);
+    let (hold, no_chunk) = held_after(&filter, 0);
     let mut third = ChangeScan::new();
     third
-        .turn(&mut store, &filter.current(), false, Some(&setup))
+        .turn(&mut store, &filter.current(), false, Some(&no_chunk))
         .unwrap();
     let restarted = store.pack_scan().unwrap().unwrap();
-    assert_eq!(restarted.generation, generation + 1);
-    assert!(
-        restarted.through < stopped_at.through
-            || restarted.through == 0
-            || restarted.top == restarted.through
-    );
-    let turn = run(&mut third, &mut store, &filter, &setup);
+    assert_eq!(restarted.generation, first.generation + 1);
+    assert_eq!(restarted.through, 0);
+    hold.release();
+    let turn = run(&mut third, &mut store, &filter, &no_chunk);
     assert!(turn.finished);
     third.stop();
     assert!(held.iter().all(|id| waiting(&store, *id)));
@@ -1268,15 +1357,18 @@ fn the_core_goes_first_and_the_scan_holds_no_read_while_it_waits() {
     judged_and_covered(&mut store);
     store.set_pack_switch("malware", true).unwrap();
     let filter = loaded(&store);
+    let hold = Hold::after(0);
     let setup = Setup {
         readers: 2,
         chunk: 4,
+        fail_chunk: Some(hold.hook()),
         ..setup(&dir, &filter)
     };
     let mut scan = ChangeScan::new();
     scan.turn(&mut store, &filter.current(), false, Some(&setup))
         .unwrap();
-    // A pass put due while chunks are in flight.
+    // A pass put due while each reader has a chunk in flight.
+    hold.until_claimed(2);
     scan.permit.set_core(true);
     store.set_pack_override("MW-1", Some("1\n1\nflag")).unwrap();
     assert!(
@@ -1285,7 +1377,13 @@ fn the_core_goes_first_and_the_scan_holds_no_read_while_it_waits() {
             .unwrap()
             .is_some()
     );
-    // The readers finish what they hold and wait with no read open: a
+    hold.release();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while scan.readers.as_ref().unwrap().shared.lock().posted.len() < 2 {
+        assert!(Instant::now() < deadline, "the readers finish their chunks");
+        std::thread::yield_now();
+    }
+    // The readers finished what they held and wait with no read open: a
     // checkpoint that needs every reader out of the WAL completes.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -1308,6 +1406,7 @@ fn the_core_goes_first_and_the_scan_holds_no_read_while_it_waits() {
             .unwrap()
             .is_none()
     );
+    assert_eq!(hold.claimed(), 2, "nothing claimed while the core runs");
     // The pass took the scan away: its next turn records nothing and stops
     // following it.
     scan.permit.set_core(false);

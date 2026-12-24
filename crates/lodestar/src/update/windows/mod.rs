@@ -9,6 +9,7 @@
 //! - [`msi`] and [`helper`] (PK-win-upd-2, PK-win-upd-3): the MSI install
 //!   through the update helper, its probation, rollback ([`rollback`]) and
 //!   resume; [`history`] records the helper's outcomes.
+//! - [`signer`]: which key signed an installed version, for a notice.
 //! - [`portable`] (PK-win-portable-upd): the portable build's own install
 //!   and rollback.
 //!
@@ -27,3 +28,4 @@ pub mod history;
 pub mod msi;
 pub mod portable;
 pub mod rollback;
+pub mod signer;

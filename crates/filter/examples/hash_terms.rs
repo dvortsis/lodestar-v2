@@ -19,7 +19,7 @@ fn main() {
     for line in input.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let mut tokens = Vec::new();
         normalize::tokens(line, &mut tokens);
-        for t in tokens.iter().filter(|t| t.num.is_none()) {
+        for t in tokens.iter().filter(|t| t.num().is_none()) {
             set.insert(t.hash);
         }
     }

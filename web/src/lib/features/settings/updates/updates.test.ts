@@ -399,6 +399,14 @@ describe('the Updates screen', () => {
 			await fireEvent.click(await screen.findByTestId('updates-install-revoked'));
 			await until(() => expect(posts()).toHaveLength(1));
 			document.body.innerHTML = '';
+			// Windows' own code: the same button, and what to do by hand.
+			status.notices = ['revoked_key_windows'];
+			render(UpdatesScreen);
+			expect(
+				(await screen.findByTestId('updates-notice-revoked_key_windows')).textContent
+			).toContain('run the installer (.msi)');
+			expect(screen.getByTestId('updates-install-revoked')).toBeTruthy();
+			document.body.innerHTML = '';
 			status.notices = [];
 			render(UpdatesScreen);
 			await screen.findByTestId('updates-install');
@@ -445,6 +453,7 @@ describe('the Updates screen', () => {
 			[409, 'version_skipped', 'skipped that version'],
 			[409, 'install_unavailable', 'Another update is already running', 'busy'],
 			[409, 'install_unavailable', 'trust data is damaged', 'trust_damaged'],
+			[409, 'install_unavailable', "couldn't save its update trust data", 'trust_not_saved'],
 			[422, 'manual_confirmation_required', 'manual steps'],
 			[500, 'updates_not_saved', "wasn't saved"]
 		])('shows the %i %s answer and stays usable', async (code, name, text, reason?: string) => {
@@ -893,11 +902,112 @@ describe('the Updates screen', () => {
 			expect(screen.getByTestId('password-dialog-confirm').textContent).toContain(
 				'Roll back to 0.5.0'
 			);
+			expect(screen.getByTestId('password-dialog-body-1').textContent).toBe(
+				"Version 0.5.0 can't limit crawling to a VPN interface: it uses any route. If you use a VPN, turn on its kill switch first."
+			);
 			expect(mutations()).toEqual([]);
 			await fireEvent.input(input, { target: { value: PW } });
 			await fireEvent.click(screen.getByTestId('password-dialog-confirm'));
 			await until(() =>
 				expect(mutations()).toEqual([`POST /updates/rollback {"confirm":true,"password":"${PW}"}`])
+			);
+		});
+
+		it('says the key was replaced first, then what the version lacks', async () => {
+			offer();
+			status.rollback = { ...status.rollback, revoked_key: true, restores_store: true };
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			await screen.findByTestId('password-dialog-body-0');
+			const body = screen.getAllByTestId(/^password-dialog-body-/).map((p) => p.textContent);
+			expect(body).toHaveLength(4);
+			expect(body[1]).toContain('The key that signed 0.5.0 has been replaced.');
+			expect(body[2]).toContain("Version 0.5.0 can't limit crawling to a VPN interface");
+			expect(body[3]).toBe('This removes 3 torrents added since then.');
+			await fireEvent.click(screen.getByTestId('password-dialog-cancel'));
+			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
+		});
+
+		it.each([
+			['0.6.0', null],
+			['0.10.2', null],
+			['image', null],
+			[
+				'0.5.1',
+				"Version 0.5.1 can't limit crawling to a VPN interface: it uses any route. If you use a VPN, turn on its kill switch first."
+			]
+		])('to %s, the dialog says what stays and what that version lacks', async (to, lacks) => {
+			offer();
+			status.rollback = { ...status.rollback, restores_store: true, to_version: to };
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			const first = await screen.findByTestId('password-dialog-body-0');
+			expect(first.textContent).toContain(
+				"Your VPN interface, each source's and companion's own network setting and your webhook tokens stay as they are now"
+			);
+			const body = screen.getAllByTestId(/^password-dialog-body-/).map((p) => p.textContent);
+			expect(body.slice(1)).toEqual([
+				...(lacks ? [lacks] : []),
+				'This removes 3 torrents added since then.'
+			]);
+			await fireEvent.click(screen.getByTestId('password-dialog-cancel'));
+			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
+			expect(mutations()).toEqual([]);
+		});
+
+		// The container image's version does the restore; from 0.6.1 on it keeps the settings.
+		it.each<[image: string | null, to: string, restores: boolean | undefined, says: string[]]>([
+			['0.6.0', '0.6.1', true, ['all', 'check']],
+			['0.6.0', '0.6.1', undefined, ['all', 'check']],
+			['0.6.0', '0.6.1', false, []],
+			['0.6.0', 'image', true, ['all', 'check']],
+			['0.5.1', 'image', true, ['all', 'lacks']],
+			['0.5.1', '0.6.1', true, ['all', 'check']],
+			['0.6.1', '0.6.2', true, ['most']],
+			['0.6.1', 'image', undefined, ['most']],
+			['0.6.10', '0.6.11', true, ['most']],
+			['0.10.0', '0.10.1', true, ['most']],
+			[null, '0.6.1', true, ['most']],
+			[null, '0.6.1', undefined, ['most']]
+		])('image %s, back to %s, restoring %s: it says %j', async (image, to, restores, says) => {
+			offer();
+			status.running = { ...status.running, image_version: image };
+			status.rollback = {
+				...status.rollback,
+				to_version: to,
+				...(restores === undefined ? {} : { restores_store: restores })
+			};
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			await screen.findByTestId('password-dialog-body-0');
+			const body = screen
+				.getAllByTestId(/^password-dialog-body-/)
+				.map((p) => p.textContent)
+				.join('\n');
+			const texts = {
+				all: 'settings and data changed since then are lost',
+				most: 'most settings go back to what they were',
+				check: 'Check VPN interface in Settings afterwards.',
+				lacks: `Version ${image} can't limit crawling to a VPN interface`
+			};
+			const said = Object.entries(texts).filter(([, text]) => body.includes(text));
+			expect(said.map(([name]) => name)).toEqual(says);
+			await fireEvent.click(screen.getByTestId('password-dialog-cancel'));
+			await until(() => expect(screen.queryByTestId('password-dialog-input')).toBeNull());
+		});
+
+		it("says when the previous version's signing key was replaced since", async () => {
+			offer();
+			(status.rollback as Record<string, unknown>).revoked_key = true;
+			pw.real = true;
+			render(UpdatesScreen);
+			await fireEvent.click(await screen.findByTestId('updates-rollback'));
+			await screen.findByTestId('password-dialog-input', undefined, { timeout: 10_000 });
+			expect(screen.getByTestId('password-dialog-body-1').textContent).toContain(
+				'The key that signed 0.5.0 has been replaced.'
 			);
 		});
 
@@ -1003,7 +1113,7 @@ describe('the Updates screen', () => {
 			await until(() => expect(pw.realCount).toBe(2));
 			await until(() =>
 				expect(screen.getByTestId('password-dialog-body-0').textContent).toContain(
-					'stay as they are'
+					'Your data and settings stay as they are'
 				)
 			);
 			expect(screen.queryByTestId('updates-error')).toBeNull();
@@ -1102,7 +1212,7 @@ describe('the Updates screen', () => {
 
 			it('false: data and settings stay, nothing is lost', async () => {
 				const body = await ask1(false);
-				expect(body).toContain('stay as they are');
+				expect(body).toContain('Your data and settings stay as they are');
 				expect(body).not.toContain('lost');
 				expect(body).not.toContain('torrents');
 			});
@@ -1112,7 +1222,7 @@ describe('the Updates screen', () => {
 					const body = await ask1(v);
 					expect(body).toContain('If the last update changed how your data is stored');
 					expect(body).not.toContain('torrents');
-					expect(body).not.toContain('stay as they are');
+					expect(body).not.toContain('Your data and settings stay as they are');
 				}
 			});
 
@@ -1123,7 +1233,9 @@ describe('the Updates screen', () => {
 				status.rollback = { ...status.rollback, restores_store: false };
 				const handler = events.on.mock.calls.findLast((c) => c[0] === 'updates')![1];
 				handler({ state: 'idle', version: null, bytes_done: null, bytes_total: null, error: null });
-				await until(() => expect(pw.last!.body.join(' ')).toContain('stay as they are'));
+				await until(() =>
+					expect(pw.last!.body.join(' ')).toContain('Your data and settings stay as they are')
+				);
 				expect(pw.count).toBe(before + 1);
 				expect(mutations()).toEqual([]);
 				pw.answer = null;
@@ -1136,7 +1248,9 @@ describe('the Updates screen', () => {
 				status.rollback = { ...status.rollback, restores_store: false };
 				const handler = events.on.mock.calls.findLast((c) => c[0] === 'updates')![1];
 				handler({ state: 'idle', version: null, bytes_done: null, bytes_total: null, error: null });
-				await until(() => expect(pw.last!.body.join(' ')).toContain('stay as they are'));
+				await until(() =>
+					expect(pw.last!.body.join(' ')).toContain('Your data and settings stay as they are')
+				);
 				pw.release?.(PW);
 				await until(() =>
 					expect(mutations()).toEqual([

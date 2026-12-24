@@ -516,3 +516,40 @@ describe('too large to judge', () => {
 		expect(net.to('/filters/apply')).toHaveLength(0);
 	});
 });
+
+describe('exceptions that never apply', () => {
+	const payload = { payload: '0'.repeat(16), never_applies: true };
+	it('marks each, and says how to allow a torrent a child-safety rule holds', async () => {
+		setup(false, {
+			exceptions: [
+				{ id: 3, rule: 'CS-4a', hashes: [H] },
+				{ id: 4, rule: 'CS-4a', ...payload }
+			]
+		});
+		const banner = await screen.findByTestId('exceptions-inactive');
+		expect(banner.textContent).toContain('False positive');
+		const row = screen.getByTestId('exception-4');
+		await waitFor(() => expect(row.textContent).toContain("Doesn't apply"));
+		expect(screen.getByTestId('exception-3').textContent).not.toContain("Doesn't apply");
+	});
+
+	it('has no banner for a pack rule’s', async () => {
+		setup(false, { exceptions: [{ id: 4, rule: 'SP-2', ...payload }] });
+		const row = await screen.findByTestId('exception-4');
+		await waitFor(() => expect(row.textContent).toContain('too common'));
+		expect(row.textContent).toContain("Doesn't apply");
+		expect(screen.queryByTestId('exceptions-inactive')).toBeNull();
+	});
+});
+
+describe('entries that wait for the whole file list', () => {
+	it('says so once, and only when the server reports one', async () => {
+		setup(false, { entries_wait_for_files: true });
+		expect((await screen.findAllByTestId('entries-wait')).length).toBe(1);
+	});
+	it('says nothing otherwise', async () => {
+		setup();
+		await screen.findByTestId('filters-exceptions');
+		expect(screen.queryByTestId('entries-wait')).toBeNull();
+	});
+});

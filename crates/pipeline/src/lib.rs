@@ -30,6 +30,7 @@ pub mod gate;
 mod have;
 pub mod health;
 pub mod identify;
+mod key_scan;
 pub mod local_torrent;
 pub mod log_events;
 pub mod marginal;
@@ -1516,6 +1517,8 @@ impl Pipeline {
             ingest_backoff: Default::default(),
             stopping: false,
             sweep: Default::default(),
+            gate_claims: Default::default(),
+            key_scan: Default::default(),
             verify: unverified::Verify {
                 on: config.verify_unverified,
                 ..Default::default()

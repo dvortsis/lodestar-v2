@@ -72,6 +72,9 @@ pub struct Parsed<T> {
     pub invalid: usize,
     /// Entries past [`MAX_ENTRIES`].
     pub truncated: usize,
+    /// Lines read, repeats included. Comments, blank lines and entries
+    /// the format marks as allowed are left out.
+    pub lines: usize,
 }
 
 impl<T> Default for Parsed<T> {
@@ -80,12 +83,24 @@ impl<T> Default for Parsed<T> {
             entries: Vec::new(),
             invalid: 0,
             truncated: 0,
+            lines: 0,
         }
     }
 }
 
 impl<T> Parsed<T> {
+    /// What the store keeps of the read.
+    pub fn counts(&self) -> lodestar_store::ListCounts {
+        let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
+        lodestar_store::ListCounts {
+            lines: n(self.lines),
+            invalid: n(self.invalid),
+            truncated: n(self.truncated),
+        }
+    }
+
     fn keep(&mut self, entry: Option<T>) {
+        self.lines += 1;
         match entry {
             Some(_) if self.entries.len() >= MAX_ENTRIES => self.truncated += 1,
             Some(e) => self.entries.push(e),
@@ -920,6 +935,58 @@ fn check_text_within(bytes: &[u8], cap: usize) -> Result<(), DecodeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every line read is counted: kept, invalid or past the cap.
+    #[test]
+    fn a_parse_counts_its_lines() {
+        let text = format!(
+            "# c\n\n{0}\nnot one\n{0}\n{1}\n",
+            "ab".repeat(20),
+            "cd".repeat(20)
+        );
+        let p = parse_hashes(&text);
+        assert_eq!(
+            (p.entries.len(), p.lines, p.invalid, p.truncated),
+            (2, 4, 1, 0)
+        );
+        let mut full: Parsed<()> = Parsed {
+            entries: vec![(); MAX_ENTRIES - 1],
+            ..Parsed::default()
+        };
+        for entry in [Some(()), Some(()), None, Some(())] {
+            full.keep(entry);
+        }
+        assert_eq!(full.entries.len(), MAX_ENTRIES);
+        let c = full.counts();
+        assert_eq!((c.lines, c.invalid, c.truncated), (4, 1, 2));
+    }
+
+    /// An ordinary list in the format of each one the app suggests reads
+    /// whole: its header, comments and blank lines aren't lines that fail.
+    #[test]
+    fn suggested_lists_formats_read_whole() {
+        for e in crate::strictness::CATALOG {
+            let text = match e.format {
+                Format::P2p => {
+                    "# A list\n\nExample, Inc:192.0.2.0-192.0.2.255\n\
+                     A: b (c) - d:198.51.100.7-198.51.100.7\r\n\
+                     :203.0.113.0-203.0.113.255\n\n"
+                }
+                Format::Cidr => {
+                    "#\n# a_list\n#\n# Entries: 3 subnets\n#\n\
+                     192.0.2.0/24\n198.51.100.7\r\n203.0.113.0/25\n\n"
+                }
+                f => panic!("{}: add a sample of {f:?}", e.key),
+            };
+            let p = parse_ips(text, e.format);
+            assert_eq!(
+                (p.lines, p.invalid, p.entries.len()),
+                (3, 0, 3),
+                "{}",
+                e.key
+            );
+        }
+    }
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()

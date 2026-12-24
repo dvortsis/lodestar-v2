@@ -88,7 +88,9 @@ Templates are in `packaging/unraid/`:
   a worker for an existing Lodestar. It asks for the main instance's address and
   a one-time join token. The main instance must have `[cluster] enabled = true`.
   A Settings screen for tokens is **(planned)**; today a token comes from the
-  API: `POST /api/v1/workers/tokens` from a signed-in admin browser session (API keys are refused), with a JSON body holding the worker's `name` and your admin `password`.
+  API: `POST /api/v1/workers/tokens`, with a JSON body holding the worker's `name` and your admin `password`.
+  API keys are refused, so sign in first with `POST /api/v1/login`: send its cookie, and the
+  `page_value` from its answer as the header `X-Lodestar-Page`.
   See `lodestar worker` in §10.
 
 The templates default to `latest`. Set **Repository** to a version tag such as
