@@ -613,3 +613,51 @@ Answering the runner's four questions from the audit, each with its recommendati
 - X-sec-SD-26 approved at 90d358d758f592ae77609425a399aa99f1cce3f3; one small commit, main after #1703 and #1704, then its PR; connection screens' limit up to 19,200 B (name to the owner); the runner reads the difference.
 - X-sec-SD-26: PR text approved; its small commit is local (74e05b40c).
 - X-va-table-end pushed at 1291acd04967ddc86314018fdc13fbc52595affe (slice/X-va-results-list, no PR), in review; main again before its PR.
+- X-update-notice-linux re-run in its own target folder: 11,061 passed; local at 538c91ed. X-flake-ingest-bench-folder: one small method on Serving (crates/search/src/rebuild.rs) allowed; it checks whether recorded bench figures are affected.
+- X-filter19-fix-c: round pushed at bab3dbc630d1786b17ef52d4094a416dae3b1cd3, its reviewer reads the difference.
+- X-filter19-fix-c APPROVED at bab3dbc630d1786b17ef52d4094a416dae3b1cd3; the count over data50m asked of testerbox (2026-12-24T04:13Z). Then main in after #1699 and #1700, PR, merge.
+- X-filter-budget-rederive waits for at least 5 CI jobs on the reference CPU with #1699 and X-filter19-fix-c merged; ratios ready from 177 jobs. If the gate fails for thin room before, the ratios go first.
+- X-cmp-pins pushed at 94c7af02488732a8edb7273444a072cacc2edfe0 (no PR), in review by a fresh reviewer; login and failure panels limit 3.52 KB (name to the owner); a layout-only commit follows.
+- X-cmp-home-guard built locally (slot 6), full checks next.
+- X-sec-SD-04-r2 pushed at c7edbbe4b12f1ca732d4843cb7935f1f97e9a884 (no PR; one commit on main b2f1671b), its reviewer reads it.
+- X-sec-SD-21: round pushed at 1a8769f9c9f7581d3d15bc53f3addcb4a6306611; reviewer a764bea41a6c87480 is next when a review ends.
+- X-worker-large-result: step 0 approved (Loss::Oversize, the main node fetches it).
+- X-sec-SD-28 (slot 6) built locally; pushed without a PR after X-sec-SD-26's PR, reviewer ac768fdceef713adf.
+- 04:31Z: the owner approved the 0.6.0 draft. The runner cancelled main's CI and Web at 275212de and #1702's release build check so that it runs sooner; the next merge starts main's again.
+- 04:41Z: #1702's CI (51494484869) stopped by the runner for the release; re-run its failed jobs once the draft exists.
+- 04:42Z: 0.6.0's draft release exists (22 files); #1644 merged (3d80eeeb): guide, README and notes are online. Next: the owner puts the text in and publishes, then approves update manifest.
+- X-sec-SD-04-r2 at c7edbbe4: web build, sizes, Windows clippy and a security review pass; its reviewer is reading.
+- The count for X-filter19-fix-c: the first run (1 in 100, 467,568 judged) adds 0 newly held and 0 no longer held for the slice; the full run started 04:37Z.
+- #1699's and #1700's image builds (stopped for the release) run again; then both merge.
+- X-va-table-end: reviewed at 1291acd0, one round; reviewer abf32307e799ff6a8 reads the difference. X-sec-SD-21 in its second review.
+- r66: new slice X-worker-memory-return (1.0, slot 2, after X-sec-SD-21): a worker gives memory back soon after a large torrent (mimalloc's purge delay 10 ms, set by `lodestar worker` starting itself again once on Linux); one whole worker measured against 256 MB.
+- Slot 2 looks first into `worker_rss.rs` (ignored test): the worker gives granted keys back as evicted; since when, why, what follows. A slice if it's a real fault (X-worker-evicted-keys).
+- #1700 X-filter19-fix-b merged; delete slice/X-filter19-fix-b (command not given yet, with slice/X-sec-SD-24).
+- #1699 X-filter-perf-1223 merged; delete slice/X-filter-perf-1223 (command not given yet).
+- 2026-12-24 about 05:00Z: the owner approved the narrow change to the guard ("Change the release rule", owner-decisions 2.130): X-release-publish-grant, branch runner/release-publish-grant at 7301e794. r66 adds its entry.
+- X-cmp-pins reviewed MERGE at 94c7af02; small round with its PR.
+- X-release-publish-grant = #1706; review running. The runner stopped main's CI and Web runs for 3d80eeeb and 67c046e1 (outdated; 4926eb97 has its own).
+- X-filter19-fix-c adds its own plan entries (slices, placement, R-v1-cut, G-v1-security) with its PR; not r66.
+- 05:03Z: 0.6.0's `update manifest` job was approved while the release was still a draft, so it stopped as designed. After publishing: the owner presses "Re-run failed jobs" on run page and approves once more.
+- #1705 X-sec-SD-12: green, but a doubled entry in slices.yaml with main; slot 5 brings main in after #1703 merges, one push. Sizes measured with #1703 and #1705 on main: all hold.
+- r66: `release.yml:1404,1559` comments still say the owner publishes; change with that file's next edit. build-plan's 0.6.0 line becomes history.
+- #1703: 'test (ubuntu-latest, bins)' ran into its 60 min limit on a slow machine (15 min elsewhere), no test failed; the runner started its one re-run at 05:22Z.
+- `worker_rss.rs`: the test outruns the queue into the pool (since X-sec-S6-15), no fault in real use; fixed in X-worker-memory-return, with a weekly run. No slice X-worker-evicted-keys.
+- X-flake-ingest-bench-folder = #1707 at 6a09fbd1, in review.
+- X-sec-SD-21: second review at 1a8769f9, one more round (slot 2 sends its plan first); reviewer a764bea41a6c87480.
+- testerbox: the count for X-filter19-fix-c is done (05:21Z), good; the slice may push and open its PR. testerbox idle.
+- X-cmp-pins: round built (Prowlarr restarts when the setting needs it; `login_restart_failed`); push without PR when green, reviewer a2441c54b33d9ffe9 reads item 1.
+- #1706 X-release-publish-grant merged (9b5dc121). 05:29Z: the first use was refused by GitHub's access for cloud sessions ("Creating, editing, or deleting releases is not permitted for this session type", 403); nothing changed. No other route tried. So the owner publishes by hand. Idea for the next release, needs the owner's yes: the release workflow puts the text in and publishes by itself after the owner's approval.
+- X-sec-SD-04 = #1708, approved at f5e207bf (the runner read the difference); merge when green; delete slice/X-sec-SD-04-r2.
+- X-sec-SD-21: the plan for its next round is approved; slot 2 builds it.
+- X-cmp-home-guard built locally on X-cmp-pins; wizard steps limit up to 64.1 KB granted (owner list: raised limits).
+- #1670 X-data-folder-owner approved at c527adc2 (merge read); merge when green; delete slice/X-data-folder-owner.
+- X-va-table-end: round at 43feacf6, its reviewer reads the difference. Sizes: Search results 48,595 B, Table mode 6,859, Search collapse rows 3,129 (for the owner's list).
+- 2026-12-24 about 05:33Z, the owner: "Do everything you can for me now and in the future". New slice X-release-publish-job (slot 3): the release run puts the text into the draft and publishes it on the owner's third approval; no approval is added or dropped; the runner's exception in the guard goes away again, because GitHub refuses release edits from cloud sessions. r66: entry, and 2.130 gets a note.
+- The owner got one PowerShell script for 0.6.0 (tested against a pretend GitHub): it uses their own saved git login on their PC, publishes, restarts `update manifest` and approves it.
+- X-release-publish-job: plan approved (step 0); job renamed to 'publish release and update manifest'; slot 3 drafts the refinement of 2.130; release candidates stay drafts.
+- **0.6.0 is published: 2026-12-24T05:34:25Z,** `update manifest` green (attempt 3), stable and beta lists out, text as on main. The owner ran the last steps with one script.
+- X-va-legal-summary-guide (slot 8) started. X-release-download-retry may go up (slot 3).
+- **OWNER DECISION 2026-12-24 (runner session): asked "May I run one more crawl of about 27 hours on the test machine, through your VPN?", the owner said "Run the long crawl".** It's the recovery-rate run (sheet of 2026-12-19). r66: owner-decisions entry. The login: the runner says when.
+- X-recovery-sheet-2 (slot 1, 1.0, deps X-import-recovery-sheet): the sheet as written would crawl nothing (setup hold, LEGAL-2) and measure the core re-judge. New order: a preparation with no network (migration, re-judge, setup), then login, leak test, 24 h. Before the entry: main's pin must be before #1633, green.
+- #1707 X-flake-ingest-bench-folder: FIX FIRST at 6a09fbd1 (its new test is unsteady), one small round; reviewer ab74a6a5b5b55e93c reads the difference.

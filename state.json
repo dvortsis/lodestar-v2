@@ -9909,7 +9909,8 @@
       "published": "2026-11-07 ~03:24Z (release id 437294794)",
       "image_index": "sha256:2ffce5cb9988b3173a46aeafb2a62e24cf66962da39d3286da0adbbd5d864c17 (0.5.1, 0.5, latest)",
       "minisig": "verified against lodestar-release.pub"
-    }
+    },
+    "v0.6.0": "published 2026-12-24T05:34:25Z; image 0.6.0 = 0.6 = latest; update lists out"
   },
   "owner_standing": [
     {
@@ -11939,15 +11940,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-24T03:40:16Z",
+    "updated": "2026-12-24T05:39:52Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-filter19-fix-b",
+        "slice": "X-filter19-fix-c",
         "role": "build",
         "agent": "claude",
-        "doing": "Two speed-ups for the content filter are in GitHub's tests. A third filter change is in its corrections after the review",
-        "since": "2026-12-23T18:40:46Z",
+        "doing": "A private content-filter fix is approved and goes into GitHub's tests. The instructions for the long crawl on the test machine are being corrected",
+        "since": "2026-12-24T05:39:52Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
@@ -11957,7 +11958,7 @@
         "slice": "X-worker-cutoff-pause",
         "role": "build",
         "agent": "claude",
-        "doing": "The pause when a worker is cut off is in GitHub's tests. The smaller search index comes next",
+        "doing": "The pause when a worker is cut off is in GitHub's tests. A private fix and the smaller search index come next",
         "since": "2026-12-24T03:40:16Z",
         "status": "active",
         "owner": "runner",
@@ -11965,11 +11966,11 @@
       },
       {
         "slot": 3,
-        "slice": "R-sec-cut",
+        "slice": "X-release-publish-job",
         "role": "build",
         "agent": "claude",
-        "doing": "Security release 0.6.0: the Docker image is out and all packages are built. The release page comes next",
-        "since": "2026-12-22T04:15:32Z",
+        "doing": "Security release 0.6.0 is published. Next: version 0.6.1, and releases that publish themselves after the last approval",
+        "since": "2026-12-24T05:39:52Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
@@ -11979,7 +11980,7 @@
         "slice": "X-sec-SD-04",
         "role": "build",
         "agent": "claude",
-        "doing": "Private content-filter fixes: two are merged, the third is in its last checks",
+        "doing": "Private content-filter fixes: the third is approved and in GitHub's tests",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11987,11 +11988,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-sec-SD-12",
+        "slice": "X-flake-ingest-bench-folder",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for torrent sources is approved and in GitHub's tests. A fix for an unsteady benchmark test is next",
-        "since": "2026-12-23T21:39:40Z",
+        "doing": "An unsteady benchmark test is being corrected. A private fix for torrent sources is approved",
+        "since": "2026-12-24T05:39:52Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
@@ -12001,7 +12002,7 @@
         "slice": "X-sec-SD-14",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for helper apps and for e-mail: both approved, the first in GitHub's tests. Newer versions of the helper apps are in their checks",
+        "doing": "Private fixes for helper apps and for e-mail: both approved, the first in GitHub's tests. Newer versions of the helper apps are nearly ready",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12009,24 +12010,24 @@
       },
       {
         "slot": 7,
-        "slice": "X-va-results-list",
+        "slice": "X-va-table-end",
         "role": "build",
         "agent": "claude",
-        "doing": "Search rows are clearer (merged). The end of the table view is in review, Insights on phones is built",
+        "doing": "The end of the table view is in its second review. Insights on phones is built",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-22T23:06:19Z",
+        "since": "2026-12-24T05:39:52Z",
         "status": "active"
       },
       {
         "slot": 8,
-        "slice": "X-va-dialogs",
+        "slice": "X-va-legal-summary-guide",
         "role": "build",
         "agent": "claude",
-        "doing": "Dialogs that fit every screen: approved, waits for one merge",
+        "doing": "The guide gets the Legal Notice's summary. Dialogs that fit every screen are approved and wait for one merge",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-23T21:39:40Z",
+        "since": "2026-12-24T05:39:52Z",
         "status": "active"
       }
     ]
@@ -12160,10 +12161,11 @@
       "text": "I gave you the claude api balance. The AWS balance is $130.56",
       "meaning": "remaining AWS credit balance $130.56",
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
-    }
+    },
+    "2026-12-24T05:45Z: \"Run the long crawl\": one 24 h recovery-rate crawl on testerbox through the VPN; the owner logs in when the runner says so"
   ],
   "heartbeat": "2026-12-24T03:40:16Z",
-  "updated": "2026-12-23T00:40:10Z",
+  "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
     "partial": true,

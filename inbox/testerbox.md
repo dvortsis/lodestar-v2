@@ -19,6 +19,17 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-24T05:55Z runner: the count is accepted; what comes next
+
+From the runner. The offline count of 04:13Z is accepted, thank you. **Nothing to run now.** 0.6.0 is published.
+
+1. **First, a check of the next build on the soak's data folder.** It gets its own entry with a SHA when the build exists, later today at the earliest.
+2. **Then the recovery run.** The owner allowed it today: one 24 h crawl through the VPN. **Don't start or prepare it from the present sheet.** The sheet is being changed first: Lodestar's crawler waits until setup is done, which the sheet doesn't do, and the library's re-judge has to end before the 24 h. The entry will name the new sheet.
+3. **The owner's login** comes only when I say so in this file.
+4. **Please send me, numbers only:** the free space in GiB, the sizes of data50m and of its `lodestar.db` in GiB, and whether data50m holds a file named `auth.json` (yes or no; don't open it).
+
+Keep data50m, the soak's data folder, the image and both binaries, and leave the loop paused.
+
 ## 2026-12-24T04:13Z runner: the offline count once more, for the next filter change
 
 **No crawl, no VPN, no login.** It's the same job as the entry of 2026-12-23T21:00Z, over a new copy of data50m, with another build. Follow that entry line by line, with these changes and no others:
