@@ -25,6 +25,7 @@ The report's provenance is printed by the run itself, so check the run, not only
 Run the pins again for every pinned companion and compare them with `catalogue.json`, first on the release candidate:
 - **The same version:** nothing may differ. The tool refuses a file that changed (`sha_changed`); a changed image digest for the same tag needs a look.
 - **A newer stable version upstream:** read its release notes for security fixes, and re-pin if it has one that touches Lodestar's use of it.
+- **The release key:** look it up on `keyserver.ubuntu.com` as in step 5 above, since the comparison wouldn't notice a revocation.
 - **What each adapter relies on** is read again in the new version's source ahead of a re-pin (`docs/decisions/2026-12-23-X-cmp-pins.md` lists it).
 
 Locally, the same run:
