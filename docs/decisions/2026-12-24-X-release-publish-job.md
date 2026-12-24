@@ -23,6 +23,8 @@
 
 **Permissions:** none added. Both jobs had `contents: write` and the owner's `release` environment already. The publishing step doesn't get the signing key, only whether it's set.
 
+**minisign** comes from its pinned upstream release, checked against its SHA-256 and tried again after any error (`.github/scripts/install_minisign.sh`, shared with CI's round trip). A failed `apt-get` could cost the owner another approval.
+
 **The guards**
 - `merge-guard.sh` refuses publishing for every session, the runner's too. The marker and the one exact command are gone.
 - `runner_guard.py` pins the two new steps, the job's `needs`, condition, environment and permissions, and refuses `publish_release.py` anywhere else, but for printing the text in the first and the draft job. Like the rest of that guard it's a tripwire, not a wall.

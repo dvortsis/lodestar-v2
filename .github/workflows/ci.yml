@@ -1363,21 +1363,11 @@ jobs:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: python3 .github/scripts/test_update_manifest.py
-      # The pinned upstream minisign release, checked against its sha256: the
-      # Ubuntu package lives only in the security pocket, which a DNS outage
-      # took down for hours on 2026-11-11 (#694). A mismatch fails the job.
+      # The same pinned, checked download as the release jobs.
       - name: install minisign 0.12
-        env:
-          URL: https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
-          SHA256: 9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73
         run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/minisign"
-          mkdir -p "$dir"
-          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o "$dir/minisign.tar.gz" "$URL"
-          echo "$SHA256  $dir/minisign.tar.gz" | sha256sum -c -
-          tar -xzf "$dir/minisign.tar.gz" -C "$dir" --warning=no-unknown-keyword minisign-linux/x86_64/minisign
-          echo "$dir/minisign-linux/x86_64" >>"$GITHUB_PATH"
+          minisign_dir=$(bash .github/scripts/install_minisign.sh)
+          echo "$minisign_dir" >>"$GITHUB_PATH"
       - name: round trip
         run: |
           set -euo pipefail

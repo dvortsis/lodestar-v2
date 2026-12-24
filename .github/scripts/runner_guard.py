@@ -229,7 +229,8 @@ if [ "$HAS_RELEASE_KEY" != true ]; then
   exit 1
 fi
 python3 -I .github/scripts/update_manifest.py check-metadata --dir docs/releases -- "$TAG"
-sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+minisign_dir=$(bash .github/scripts/install_minisign.sh)
+PATH=$minisign_dir:$PATH
 python3 -I .github/scripts/publish_release.py publish --dir docs/releases --files artifacts \\
   --pub packaging/keys/lodestar-release.pub -- "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
 """
