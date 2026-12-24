@@ -3769,6 +3769,21 @@ fn budget_worst_case() {
             }),
         ),
         (
+            "short rows of letters",
+            Box::new(|n| each(n, |i| vec![format!("{i} {}", "a b c d word ".repeat(300))])),
+        ),
+        (
+            "rows of letters",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!(
+                        "{i} {}",
+                        "a b c d e f g h i j k l m n o p q r s t word ".repeat(45)
+                    )]
+                })
+            }),
+        ),
+        (
             "rows of characters, not ASCII",
             Box::new(|n| {
                 each(n, |i| {

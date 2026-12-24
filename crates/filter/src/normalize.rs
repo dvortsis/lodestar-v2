@@ -1885,7 +1885,7 @@ impl Tokenizer {
         }
         // And in more ways, unless it spells a number.
         let (from, to) = (before, n - after);
-        if extras_on(Extras::All) && d.other && d.letters >= 2 && !d.numbered(from..to) {
+        if extras_on(Extras::All) && d.letters >= 2 && !d.numbered(from..to) {
             for (from, to) in [(from + 1, to), (from, to - 1), (from + 1, to - 1)] {
                 if to >= from + MIN_SPELLED {
                     self.row_word(&d, from..to, MIN_TRIMMED_AGE, out);
@@ -1907,7 +1907,9 @@ impl Tokenizer {
     ) {
         self.work += cost::DRAWN;
         let places = &d.places[range.clone()];
-        let spells = places.len() >= MIN_SPELLED && d.letters >= 2 && d.other;
+        let spells = places.len() >= MIN_SPELLED
+            && d.letters >= 2
+            && (d.other || range.len() < d.text.len());
         let mut tokens = std::mem::take(&mut self.row_tokens);
         for text in [&d.text, &d.read]
             .into_iter()
@@ -2224,8 +2226,8 @@ fn is_episode(run: &str) -> bool {
 }
 
 /// Whether a row spells a number: a season, episode, date, version or
-/// resolution. It has digits, and its letters are words that stand beside a
-/// number, or a single one where such a number has it.
+/// resolution, or the word beside one. Its letters are words that stand
+/// beside a number, or a single one where a number has it.
 fn numbered(row: &str) -> bool {
     const BESIDE: [&str; 59] = [
         "season",
@@ -2310,7 +2312,7 @@ fn numbered(row: &str) -> bool {
             shape.push('0');
         }
     }
-    SHAPES.contains(&shape.as_str())
+    shape.is_empty() && !row.is_empty() || SHAPES.contains(&shape.as_str())
 }
 
 #[cfg(test)]
@@ -3027,7 +3029,7 @@ pub(crate) mod tests {
         };
         // As version 11 of the core was charged, and with what's read since.
         assert_eq!(pinned(Extras::Spelled), 14_910_903_126_563_065_138);
-        assert_eq!(pinned(Extras::All), 18_401_184_210_692_862_778);
+        assert_eq!(pinned(Extras::All), 1_359_358_105_275_937_097);
     }
 
     /// What a read is charged decides what's too large to judge, so how the
@@ -3791,10 +3793,6 @@ pub(crate) mod tests {
         {
             let letters: Vec<String> = spelled.chars().map(String::from).collect();
             let word = letters.join(" ");
-            if !reads(&word, "garden", 0) {
-                // The first reading has it.
-                continue;
-            }
             for c in ["x", "4", "2"] {
                 for (text, pos) in [
                     (format!("{c} {word}"), 1),
@@ -3816,6 +3814,7 @@ pub(crate) mod tests {
         }
         // However many of its characters are digits.
         for (word, spelled) in [
+            ("garden", "g a r d e n"),
             ("lexa", "l 3 x 4"),
             ("golden", "g 0 l d 3 n"),
             ("rolea", "r 0 l 3 4"),
@@ -3873,6 +3872,10 @@ pub(crate) mod tests {
             "60fps",
             "s01e01e02",
             "1stjan",
+            "season2",
+            "episode28",
+            "march8",
+            "version26",
             "15thmay",
             "5thjan1",
             "eps01",
