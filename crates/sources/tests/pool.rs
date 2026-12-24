@@ -16,8 +16,8 @@ use lodestar_sources::pool::{
     address_caps, spawn, wait_caps, wanted_ceiling, wanted_floor,
 };
 use lodestar_sources::{
-    BoxFuture, Discovery, FetchedKey, Fetcher, Found, Funnel, FunnelCounts, Loss, PeerIpCap,
-    PoolConfig, PoolHandle, PoolIo, Shutdown, Stage,
+    BoxFuture, Discovery, FetchedKey, Fetcher, Found, Funnel, FunnelCounts, Loss, Outside,
+    PeerIpCap, PoolConfig, PoolHandle, PoolIo, Shutdown, Stage,
 };
 use lodestar_store::{QueuedKey, SourceId};
 use tokio::sync::{mpsc, watch};
@@ -81,6 +81,8 @@ struct FakeState {
     /// first request as peer-wire does ([`first_reservation`]), then send
     /// nothing until peer-wire's 8 s deadline ends them.
     silent: Mutex<HashMap<SocketAddr, usize>>,
+    /// Peers whose fetch panics once its delay is over.
+    panics: Mutex<Vec<SocketAddr>>,
 }
 
 /// Peer-wire's first window (`FIRST_WINDOW`, 4 pieces), and its deadline.
@@ -205,6 +207,7 @@ async fn serve(
     s.reserved.fetch_sub(reserved, Ordering::SeqCst);
     s.active.fetch_sub(1, Ordering::SeqCst);
     *s.per_ip.lock().unwrap().get_mut(&peer.ip()).unwrap() -= 1;
+    assert!(!s.panics.lock().unwrap().contains(&peer), "a fetch's bug");
     let mut info = vec![0u8; len];
     info[..20].copy_from_slice(&key.0);
     script.result.map(|()| Fetched {
@@ -921,6 +924,305 @@ async fn caps_sockets_and_connections_per_ip() {
     // Two IPs at two connections each: the IP cap binds before the socket cap.
     assert_eq!(h.fake.max_active.load(Ordering::SeqCst), 4);
     assert_eq!(h.fake.max_per_ip.load(Ordering::SeqCst), 2);
+    h.stop().await;
+}
+
+/// Longer than anything in a test takes.
+const PATIENT: Duration = Duration::from_secs(600);
+
+/// `n`'s dict as [`serve`] gives it.
+fn dict_of(n: u32) -> Outside {
+    Outside::Fetched(key(n).0.to_vec())
+}
+
+/// Starts [`PoolHandle::fetch_outside`] in a task of its own.
+fn outside(h: &Harness, n: u32, peer: SocketAddr, wait: Duration) -> JoinHandle<Outside> {
+    let handle = h.handle.clone();
+    tokio::spawn(async move { handle.fetch_outside(peer, key(n), wait).await })
+}
+
+fn keys_started(h: &Harness) -> Vec<InfoHash> {
+    let started = h.fake.started.lock().unwrap();
+    started.iter().map(|(k, _)| *k).collect()
+}
+
+/// With one socket and a full queue, a fetch from outside gets the next
+/// one freed, and the crawl goes on after it: never two at once.
+#[tokio::test(start_paused = true)]
+async fn an_outside_fetch_gets_the_next_freed_socket() {
+    let cfg = PoolConfig {
+        max_sockets: 1,
+        ..config()
+    };
+    let mut h = Harness::start(cfg, &[], vec![]);
+    for n in 0..20u8 {
+        h.send(found(0, u32::from(n), vec![peer(n + 1, 1)]));
+    }
+    until("the first fetch", || keys_started(&h).len() == 1).await;
+    for n in [100, 101] {
+        let got = outside(&h, n, peer(200, 1), PATIENT);
+        assert_eq!(got.await.unwrap(), dict_of(n));
+    }
+    for _ in 0..20 {
+        h.out.recv().await.unwrap();
+    }
+    let order = keys_started(&h);
+    assert_eq!(order[1], key(100), "{order:?}");
+    // One of the crawl's own between the two: the second asked after the
+    // first was done.
+    assert!(order[2] == key(101) || order[3] == key(101), "{order:?}");
+    assert_eq!(h.fake.max_active.load(Ordering::SeqCst), 1);
+    h.stop().await;
+}
+
+/// With one socket, however many fetches from outside wait, the crawl's
+/// keys go between them; with no key of the crawl's ready, they don't wait.
+#[tokio::test(start_paused = true)]
+async fn one_socket_is_shared_in_turns() {
+    let cfg = PoolConfig {
+        max_sockets: 1,
+        ..config()
+    };
+    let mut h = Harness::start(cfg, &[], vec![]);
+    for n in 0..4u8 {
+        h.send(found(0, u32::from(n), vec![peer(n + 1, 1)]));
+    }
+    until("the first fetch", || keys_started(&h).len() == 1).await;
+    let mut waiting = Vec::new();
+    for n in 100..106u32 {
+        waiting.push(outside(&h, n, peer(n as u8, 1), PATIENT));
+        h.handle.queued().await;
+    }
+    for (n, got) in (100..).zip(waiting) {
+        assert_eq!(got.await.unwrap(), dict_of(n));
+    }
+    for _ in 0..4 {
+        h.out.recv().await.unwrap();
+    }
+    let crawls: Vec<bool> = keys_started(&h)
+        .iter()
+        .map(|k| (0..4).any(|n| *k == key(n)))
+        .collect();
+    let turns = [
+        true, false, true, false, true, false, true, false, false, false,
+    ];
+    assert_eq!(crawls, turns);
+    assert_eq!(h.fake.max_active.load(Ordering::SeqCst), 1);
+    h.stop().await;
+}
+
+/// The one socket goes to a fetch from outside while the crawl can't use
+/// its turn: its results aren't read, so it starts nothing.
+#[tokio::test(start_paused = true)]
+async fn an_outside_fetch_has_the_socket_a_waiting_crawl_leaves() {
+    let cfg = PoolConfig {
+        max_sockets: 1,
+        ..config()
+    };
+    // Room for one result: the crawl waits with the second.
+    let mut h = Harness::with_parts(cfg, &[], vec![], Arc::default(), 1, true);
+    for n in 0..4u8 {
+        h.send(found(0, u32::from(n), vec![peer(n + 1, 1)]));
+    }
+    until("the crawl's last start", || keys_started(&h).len() == 2).await;
+    sleep(Duration::from_secs(60)).await;
+    assert_eq!(keys_started(&h).len(), 2, "the crawl waits");
+    let waiting: Vec<_> = (100..104u32)
+        .map(|n| outside(&h, n, peer(n as u8, 1), Duration::from_secs(30)))
+        .collect();
+    for (n, got) in (100..).zip(waiting) {
+        assert_eq!(got.await.unwrap(), dict_of(n));
+    }
+    for _ in 0..4 {
+        h.out.recv().await.unwrap();
+    }
+    h.stop().await;
+}
+
+/// With more sockets there are no turns: whoever waits gets the next one
+/// freed, however many of the crawl's keys are ready.
+#[tokio::test(start_paused = true)]
+async fn more_sockets_arent_shared_in_turns() {
+    for max_sockets in [2, 4] {
+        let cfg = PoolConfig {
+            max_sockets,
+            ..config()
+        };
+        let mut h = Harness::start(cfg, &[], vec![]);
+        // Every one that may be lent is.
+        let waiting: Vec<_> = (100..108u32)
+            .map(|n| outside(&h, n, peer(n as u8, 1), PATIENT))
+            .collect();
+        let lent = || h.handle.stats().outside.load(Ordering::Relaxed);
+        until("half are lent", || lent() == max_sockets as u64 / 2).await;
+        // The crawl's would each hold a socket long past the test's wait.
+        for n in 0..8u8 {
+            h.script(peer(n + 1, 1), 600_000, Ok(()));
+            h.send(found(0, u32::from(n), vec![peer(n + 1, 1)]));
+        }
+        let start = Instant::now();
+        for (n, got) in (100..).zip(waiting) {
+            assert_eq!(got.await.unwrap(), dict_of(n));
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{max_sockets}");
+        for _ in 0..8 {
+            h.out.recv().await.unwrap();
+        }
+        h.stop().await;
+    }
+}
+
+/// However a fetch from outside ends, its connection goes back: the one
+/// socket then fetches the crawl's next key.
+#[tokio::test(start_paused = true)]
+async fn an_outside_fetch_always_gives_its_socket_back() {
+    let cfg = PoolConfig {
+        max_sockets: 1,
+        per_ip: 1,
+        ..config()
+    };
+    let mut h = Harness::start(cfg, &[], vec![]);
+    h.script(peer(3, 1), 1_000, Err(FailureKind::TimedOut));
+    h.fake.panics.lock().unwrap().push(peer(4, 1));
+    let out = |h: &Harness| h.handle.stats().outside.load(Ordering::Relaxed);
+    for (way, at) in [
+        ("fetched", 2),
+        ("failed", 3),
+        ("panicked", 4),
+        ("cancelled", 5),
+        ("cancelled while waiting", 6),
+    ] {
+        let n = 100 + u32::from(at);
+        if way == "cancelled while waiting" {
+            h.script(peer(7, 1), 60_000, Ok(()));
+            h.send(found(0, 50, vec![peer(7, 1)]));
+            until("the socket taken", || keys_started(&h).contains(&key(50))).await;
+        }
+        let task = outside(&h, n, peer(at, 1), PATIENT);
+        match way {
+            "fetched" => assert_eq!(task.await.unwrap(), dict_of(n)),
+            "failed" => {
+                assert_eq!(task.await.unwrap(), Outside::Failed(FailureKind::TimedOut));
+            }
+            "panicked" => assert!(task.await.unwrap_err().is_panic()),
+            "cancelled" => {
+                until("its dial", || keys_started(&h).contains(&key(n))).await;
+                assert_eq!(out(&h), 1);
+                task.abort();
+                assert!(task.await.unwrap_err().is_cancelled());
+            }
+            _ => {
+                h.handle.queued().await;
+                task.abort();
+                assert!(task.await.unwrap_err().is_cancelled());
+                assert_eq!(h.out.recv().await.unwrap().key, key(50));
+                assert!(!keys_started(&h).contains(&key(n)), "never dialled");
+            }
+        }
+        let own = u32::from(at);
+        h.send(found(0, own, vec![peer(at, 2)]));
+        assert_eq!(h.out.recv().await.unwrap().key, key(own), "after {way}");
+        until("none lent", || out(&h) == 0).await;
+    }
+    // One under way at the stop doesn't hold it up.
+    h.script(peer(8, 1), 3_600_000, Ok(()));
+    let task = outside(&h, 200, peer(8, 1), PATIENT);
+    until("its dial", || keys_started(&h).contains(&key(200))).await;
+    let handle = h.handle.clone();
+    h.stop().await;
+    task.abort();
+    let after = handle.fetch_outside(peer(9, 1), key(201), PATIENT).await;
+    assert_eq!(after, Outside::NotNow, "a stopped pool lends none");
+}
+
+/// A fetch from outside counts at its address like the crawl's own, waits
+/// there without holding up another address, and never dials one that
+/// isn't this install's.
+#[tokio::test(start_paused = true)]
+async fn an_outside_fetch_keeps_to_the_address_caps() {
+    let mut h = Harness::start(config(), &[], vec![]);
+    set_cap(&h, Some(ByIp::new(&[(1, 1), (3, 0)]))).await;
+    h.script(peer(1, 1), 30_000, Ok(()));
+    h.send(found(0, 1, vec![peer(1, 1)]));
+    until("the address taken", || keys_started(&h) == [key(1)]).await;
+    let waits = outside(&h, 100, peer(1, 2), PATIENT);
+    let passes = outside(&h, 101, peer(2, 1), PATIENT);
+    assert_eq!(passes.await.unwrap(), dict_of(101));
+    let never = outside(&h, 102, peer(3, 1), PATIENT);
+    assert_eq!(never.await.unwrap(), Outside::NotAllowed);
+    let short = outside(&h, 103, peer(1, 4), Duration::from_secs(1));
+    assert_eq!(short.await.unwrap(), Outside::AtCap);
+    assert!(!keys_started(&h).contains(&key(100)));
+    // The crawl's own next key at that address comes after it.
+    h.send(found(0, 2, vec![peer(1, 3)]));
+    assert_eq!(waits.await.unwrap(), dict_of(100));
+    for n in [1, 2] {
+        assert_eq!(h.out.recv().await.unwrap().key, key(n));
+    }
+    let order = keys_started(&h);
+    assert_eq!(order, [key(1), key(101), key(100), key(2)]);
+    assert_eq!(h.fake.max_per_ip.load(Ordering::SeqCst), 1);
+    h.stop().await;
+}
+
+/// At most half of the sockets are lent at once, and the crawl has the
+/// rest; one that waited for that is no address's doing.
+#[tokio::test(start_paused = true)]
+async fn at_most_half_the_sockets_are_lent() {
+    let cfg = PoolConfig {
+        max_sockets: 4,
+        ..config()
+    };
+    let mut h = Harness::start(cfg, &[], vec![]);
+    let lent: Vec<_> = (0..2u8)
+        .map(|n| {
+            h.script(peer(100 + n, 1), 60_000, Ok(()));
+            outside(&h, 100 + u32::from(n), peer(100 + n, 1), PATIENT)
+        })
+        .collect();
+    until("both dialled", || keys_started(&h).len() == 2).await;
+    let third = outside(&h, 102, peer(102, 1), Duration::from_secs(5));
+    assert_eq!(third.await.unwrap(), Outside::NotNow);
+    h.send(found(0, 1, vec![peer(1, 1)]));
+    assert_eq!(h.out.recv().await.unwrap().key, key(1));
+    for (n, task) in lent.into_iter().enumerate() {
+        assert_eq!(task.await.unwrap(), dict_of(100 + n as u32));
+    }
+    let next = outside(&h, 103, peer(103, 1), Duration::from_secs(5));
+    assert_eq!(next.await.unwrap(), dict_of(103));
+    h.stop().await;
+}
+
+/// Paused, the pool dials nobody for anyone, whoever waited since before
+/// it included, and says it was; no socket in time is no socket.
+#[tokio::test(start_paused = true)]
+async fn a_paused_pool_dials_nothing_for_an_outside_fetch() {
+    let cfg = PoolConfig {
+        max_sockets: 1,
+        ..config()
+    };
+    let mut h = Harness::start(cfg, &[], vec![]);
+    h.script(peer(1, 1), 30_000, Ok(()));
+    h.send(found(0, 1, vec![peer(1, 1)]));
+    until("the socket taken", || keys_started(&h) == [key(1)]).await;
+    let late = outside(&h, 100, peer(2, 1), Duration::from_secs(5));
+    assert_eq!(late.await.unwrap(), Outside::NotNow);
+    let waiting = outside(&h, 101, peer(2, 1), PATIENT);
+    h.handle.queued().await;
+    assert_eq!(h.handle.pauses(), (false, 0));
+    let paused_at = tokio::time::Instant::now();
+    h.handle.set_paused(true).await;
+    assert_eq!(waiting.await.unwrap(), Outside::NotNow);
+    assert!(paused_at.elapsed() < PATIENT / 2, "told at the pause");
+    assert_eq!(h.handle.pauses(), (true, 1));
+    assert_eq!(h.out.recv().await.unwrap().key, key(1));
+    let paused = outside(&h, 102, peer(2, 1), PATIENT);
+    assert_eq!(paused.await.unwrap(), Outside::NotNow);
+    assert_eq!(keys_started(&h), [key(1)], "nothing else dialled");
+    h.handle.set_paused(false).await;
+    let again = outside(&h, 103, peer(2, 1), PATIENT);
+    assert_eq!(again.await.unwrap(), dict_of(103));
+    assert_eq!(h.handle.pauses(), (false, 2));
     h.stop().await;
 }
 

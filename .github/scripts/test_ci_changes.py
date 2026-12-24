@@ -4,11 +4,17 @@
 Run: python3 .github/scripts/test_ci_changes.py
 """
 
+import base64
+import hashlib
+import io
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 import unittest.mock
@@ -813,12 +819,41 @@ class FuzzJob(unittest.TestCase):
         self.assertNotEqual(run('["success", "failure"]'), 0)
         self.assertNotEqual(run('["success", "cancelled"]'), 0)
 
+    # What a stand-in crash prints and keeps: none of it may be readable in public.
+    PANIC = "thread '<unnamed>' panicked at fuzz_targets/x.rs:1:1: PLANTED-PANIC"
+    INPUT = b"PLANTED-INPUT"
+
+    @classmethod
+    def setUpClass(cls):
+        # A key pair of the test's own, not the one in fuzz/findings.pem.
+        cls.keys = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.keys.cleanup)
+        cls.key, cls.cert = Path(cls.keys.name, "key"), Path(cls.keys.name, "cert")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "365", "-subj", "/CN=test",
+                        "-keyout", str(cls.key), "-out", str(cls.cert)], check=True, capture_output=True)
+
+    def opened(self, sealed):
+        """The files of a finding, by name; None when it doesn't open."""
+        r = subprocess.run(["openssl", "cms", "-decrypt", "-binary", "-inform", "PEM", "-recip", str(self.cert),
+                            "-inkey", str(self.key)], input=sealed.encode(), capture_output=True)
+        if r.returncode != 0:
+            return None
+        with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tar:
+            return {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
+
+    def printed(self, stdout):
+        """The findings printed in the log, by target."""
+        return dict(re.findall(r"^=== fuzz finding (\w+): begin ===\n(.*?)^=== fuzz finding \1: end ===$",
+                               stdout, re.M | re.S))
+
     def shard(self, targets, failing, seeds=(), no_folder=(), options=None, seconds="60", args=(), files=(),
-              extra_bins=0):
-        """Run fuzz/run-shard.sh with a stand-in cargo that fails for `failing`,
-        writing a crash file for each failing target not in `no_folder`, and a
-        slow-unit file for every target. Returns (exit code, cargo calls,
-        outputs, summary, files staged for upload, stdout)."""
+              extra_bins=0, kept="crash-x", content=INPUT, cert=None, tools=None):
+        """Run fuzz/run-shard.sh with a stand-in cargo that prints PANIC for
+        every target and fails for `failing`, keeping `content` as `kept` for
+        each failing target not in `no_folder`, and a slow-unit file for every
+        target. Returns (exit code, cargo calls, outputs, summary, files staged
+        for upload with their text, everything the script printed). `tools`
+        stands in for programs the script calls, by name."""
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             bin_dir = tmp / "bin"
@@ -827,11 +862,16 @@ class FuzzJob(unittest.TestCase):
             cargo = bin_dir / "cargo"
             cargo.write_text("#!/bin/bash\n"
                              f"echo \"$*\" >> {str(log)!r}\n"
+                             f"echo {shlex.quote(self.PANIC)}; echo {shlex.quote(self.PANIC)} >&2\n"
                              "mkdir -p fuzz/artifacts/$6 && touch fuzz/artifacts/$6/slow-unit-x\n"
                              f"case \" {' '.join(no_folder)} \" in *\" $6 \"*) rm -r fuzz/artifacts/$6;; esac\n"
                              f"case \" {' '.join(failing)} \" in *\" $6 \"*)"
-                             " test -d fuzz/artifacts/$6 && touch fuzz/artifacts/$6/crash-x; exit 1;; esac\n")
+                             f" test -d fuzz/artifacts/$6 && cp {str(tmp / 'content')!r} fuzz/artifacts/$6/{kept}; exit 1;; esac\n")
+            (tmp / "content").write_bytes(content)
             cargo.chmod(0o755)
+            for name, text in (tools or {}).items():
+                (bin_dir / name).write_text("#!/bin/bash\n" + text)
+                (bin_dir / name).chmod(0o755)
             work = tmp / "work"
             (work / "fuzz/fuzz_targets").mkdir(parents=True)
             for s in seeds:
@@ -839,6 +879,7 @@ class FuzzJob(unittest.TestCase):
             for f in files:
                 (work / "fuzz/fuzz_targets" / f"{f}.rs").write_text("")
             (work / "fuzz/options.tsv").write_text(self.OPTIONS if options is None else options)
+            (work / "fuzz/findings.pem").write_text(self.cert.read_text() if cert is None else cert)
             (work / "fuzz/Cargo.toml").write_text(
                 "[package]\nname = \"x\"\n\n" + "".join(
                     f"[[bin]]\nname = \"{b}\"\npath = \"fuzz_targets/{b}.rs\"\n\n"
@@ -852,10 +893,15 @@ class FuzzJob(unittest.TestCase):
             r = subprocess.run(["bash", "--noprofile", "--norc", str(self.SCRIPT), *args],
                                env=env, cwd=work, capture_output=True, text=True)
             calls = log.read_text().splitlines() if log.exists() else []
-            stage = runner_temp / "fuzz-artifacts"
-            staged = sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file())
-            return (r.returncode, calls, out.read_text() if out.exists() else "",
-                    summary.read_text() if summary.exists() else "", staged, r.stdout)
+            stage = runner_temp / "fuzz-findings"
+            staged = {p.relative_to(stage).as_posix(): p.read_text() for p in stage.rglob("*") if p.is_file()}
+            result = (r.returncode, calls, out.read_text() if out.exists() else "",
+                      summary.read_text() if summary.exists() else "", staged, r.stdout + r.stderr)
+            # Whatever a test is about: nothing the tool printed or kept is public.
+            for text in (*result[2:4], *staged.values(), result[5]):
+                self.assertNotIn("PLANTED", text)
+                self.assertNotIn(base64.b64encode(self.INPUT).decode(), text)
+            return result
 
     def test_every_target_runs_with_its_options_row_and_passing_shard_reports_no_failure(self):
         code, calls, out, summary, staged, _ = self.shard(["alpha", "beta"], failing=[], seeds=["beta"])
@@ -866,8 +912,8 @@ class FuzzJob(unittest.TestCase):
             "+nightly fuzz run --target x86_64-unknown-linux-gnu beta fuzz/corpus/beta fuzz/seeds/beta -- "
             "-max_len=65536 -timeout=10 -malloc_limit_mb=64 -rss_limit_mb=2560 -max_total_time=60",
         ])
-        self.assertEqual(out, "any_failed=false\n")
-        self.assertEqual(staged, [])
+        self.assertEqual(out, "passed=alpha beta\nany_failed=false\n")
+        self.assertEqual(staged, {})
         self.assertIn("| `alpha` | passed |", summary)
         self.assertIn("| `beta` | passed |", summary)
 
@@ -890,26 +936,199 @@ class FuzzJob(unittest.TestCase):
         self.assertIn("failed=omega epsilon zeta\n", out)
         self.assertIn("| `omega` | failed |", summary)
 
-    def test_a_single_failure_keeps_its_folder_name_in_the_upload(self):
-        _, _, out, _, staged, _ = self.shard(["alpha", "beta"], failing=["beta"])
-        self.assertIn("any_failed=true\n", out)
-        self.assertEqual(staged, ["beta/crash-x", "beta/slow-unit-x"])
+    def test_a_finding_is_printed_encrypted_and_opens_with_the_key(self):
+        code, _, out, summary, staged, log = self.shard(["alpha", "beta"], failing=["beta"])
+        # The step itself succeeds so the later steps run; the job's last step fails it.
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "any_failed=true\nfailed=beta\npassed=alpha\n")
+        self.assertEqual(staged, {})
+        self.assertRegex(log, r"(?m)^::error::fuzz target beta failed \(crash\) after \d+ s$")
+        self.assertIn("| `beta` | failed | crash |", summary)
+        findings = self.printed(log)
+        self.assertEqual(list(findings), ["beta"])
+        files = self.opened(findings["beta"])
+        self.assertEqual(files["beta/inputs/crash-x"], self.INPUT)
+        self.assertIn("beta/inputs/slow-unit-x", files)
+        self.assertEqual(files["beta/output.txt"].decode().splitlines(), [self.PANIC] * 2)
+        # A changed finding doesn't open.
+        lines = findings["beta"].splitlines(keepends=True)
+        last = lines[-3]
+        lines[-3] = ("B" if last[0] == "A" else "A") + last[1:]
+        self.assertIsNone(self.opened("".join(lines)))
 
-    def test_a_failure_doesnt_stop_the_others_and_stages_only_the_failed_folders(self):
-        code, calls, out, summary, staged, _ = self.shard(["alpha", "beta", "gamma", "delta"],
-                                                          failing=["alpha", "gamma", "delta"], no_folder=["delta"])
-        # The step itself succeeds so the upload runs; the job's last step fails it.
+    def test_the_log_says_how_a_target_failed(self):
+        for kept, kind in [("crash-x", "crash"), ("oom-x", "memory"), ("timeout-x", "timeout"), ("leak-x", "leak"),
+                           ("odd", "no input kept")]:
+            _, _, _, summary, _, log = self.shard(["alpha"], failing=["alpha"], kept=kept)
+            self.assertIn(f"::error::fuzz target alpha failed ({kind}) after ", log)
+            self.assertIn(f"| `alpha` | failed | {kind} |", summary)
+        with unittest.mock.patch.object(self, "PANIC", "Fuzz target exited with signal: 9 (SIGKILL) PLANTED"):
+            self.assertIn("alpha failed (killed)", self.shard(["alpha"], failing=["alpha"], no_folder=["alpha"])[5])
+
+    def test_a_failure_is_named_even_if_the_script_stops_later(self):
+        # An odd name stops it: the target before it had failed.
+        code, _, out, _, _, _ = self.shard(["alpha", "beta", "kappa"], failing=["alpha"])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, "any_failed=true\nfailed=alpha\n")
+
+    def test_the_key_is_wrapped_with_oaep_and_sha256_and_the_text_with_gcm(self):
+        sealed = self.printed(self.shard(["alpha"], failing=["alpha"])[5])["alpha"]
+        shown = subprocess.run(["openssl", "cms", "-cmsout", "-print", "-noout", "-inform", "PEM"], input=sealed,
+                               capture_output=True, text=True, check=True).stdout
+        self.assertRegex(shown, r"algorithm: aes-256-gcm")
+        wrap = shown[shown.index("keyEncryptionAlgorithm"):shown.index("encryptedKey:")]
+        self.assertIn("rsaesOaep", wrap)
+        # The digest, and the one inside MGF1.
+        self.assertEqual(wrap.count("sha256"), 2, wrap)
+
+    def test_the_readmes_commands_open_a_finding_and_refuse_a_strangers_link(self):
+        readme = (ci_changes.ROOT / "fuzz/README.md").read_text()
+        block = readme[readme.index("**To open a finding,**"):].split("```sh\n")[1].split("```")[0]
+        first, rest = block.split("\n", 1)
+        self.assertTrue(first.startswith("log="))
+
+        def opened(log):
+            with tempfile.TemporaryDirectory() as tmp:
+                # As GitHub's raw log has it.
+                Path(tmp, "job.log").write_text("".join(f"2026-12-23T17:30:02.1234567Z {line}\n"
+                                                        for line in log.splitlines()))
+                r = subprocess.run(["bash", "-c", f"log=job.log target=beta key={self.key}\n{rest}"], cwd=tmp,
+                                   env={"PATH": "/usr/bin:/bin", "TMPDIR": tmp}, capture_output=True, text=True)
+                return r.stdout, {p.name: p.read_bytes() for p in Path(tmp).rglob("finding/**/*") if p.is_file()}
+
+        said, files = opened(self.shard(["alpha", "beta"], failing=["alpha", "beta"])[5])
+        self.assertIn("opened in", said)
+        self.assertEqual(files["crash-x"], self.INPUT)
+        # Anyone can encrypt to the certificate.
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE):
+            packed = io.BytesIO()
+            with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+                m = tarfile.TarInfo("beta/output.txt")
+                m.type, m.linkname = kind, str(self.key)
+                tar.addfile(m)
+            sealed = subprocess.run(["openssl", "cms", "-encrypt", "-binary", "-aes-256-gcm", "-recip", str(self.cert),
+                                     "-outform", "PEM"], input=packed.getvalue(), capture_output=True, check=True).stdout
+            said, files = opened(f"=== fuzz finding beta: begin ===\n{sealed.decode()}=== fuzz finding beta: end ===")
+            self.assertIn("refused", said)
+            self.assertEqual(files, {})
+
+    def test_a_failure_doesnt_stop_the_others_and_each_is_handed_over(self):
+        code, calls, out, summary, staged, log = self.shard(["alpha", "beta", "gamma", "delta"],
+                                                            failing=["alpha", "gamma", "delta"], no_folder=["delta"])
         self.assertEqual(code, 0)
         self.assertEqual([c.split()[5] for c in calls], ["alpha", "beta", "gamma", "delta"])
-        self.assertIn("any_failed=true\n", out)
         self.assertIn("failed=alpha gamma delta\n", out)
-        # A passing target's files (beta's slow unit) are never staged; a failed target
-        # with no folder (delta) stages nothing.
-        self.assertEqual(staged, ["alpha/crash-x", "alpha/slow-unit-x", "gamma/crash-x", "gamma/slow-unit-x"])
+        self.assertEqual(staged, {})
+        # A passing target's files (beta's slow unit) are never handed over; one
+        # with no folder (delta) hands over its output.
+        findings = {t: sorted(self.opened(f)) for t, f in self.printed(log).items()}
+        self.assertEqual(findings, {t: [f"{t}/inputs/crash-x", f"{t}/inputs/slow-unit-x", f"{t}/output.txt"]
+                                    for t in ("alpha", "gamma")} | {"delta": ["delta/output.txt"]})
         self.assertIn("| `beta` | passed |", summary)
-        self.assertIn("| `gamma` | failed |", summary)
-        self.assertIn("Failed: alpha gamma delta. Their crash folders, where libFuzzer wrote one, "
-                      "are in the fuzz-artifacts-shard-3 artifact.", summary)
+        self.assertIn("Failed: alpha gamma delta. What each kept is in the job's log or the "
+                      "fuzz-findings-shard-3 artifact, encrypted", summary)
+
+    def test_a_finding_too_long_for_the_log_is_uploaded_encrypted(self):
+        # Random, so it doesn't compress; the marker shows it isn't staged as it is.
+        content = self.INPUT + os.urandom(80_000)
+        _, _, out, _, staged, log = self.shard(["alpha", "beta"], failing=["alpha", "beta"], no_folder=["beta"],
+                                               content=content)
+        self.assertIn("has_upload=true\n", out)
+        self.assertEqual(list(self.printed(log)), ["beta"])
+        self.assertEqual(list(staged), ["alpha.pem"])
+        self.assertEqual(self.opened(staged["alpha.pem"])["alpha/inputs/crash-x"], content)
+
+    def test_a_finding_that_cant_be_encrypted_is_neither_printed_nor_uploaded(self):
+        for cert in ["", "not a certificate"]:
+            code, _, out, _, staged, log = self.shard(["alpha", "beta"], failing=["alpha"], cert=cert)
+            self.assertEqual(code, 0)
+            self.assertEqual(out, "any_failed=true\nfailed=alpha\npassed=beta\n")
+            self.assertEqual((staged, self.printed(log)), ({}, {}))
+            self.assertIn("::error::The finding of fuzz target alpha couldn't be encrypted", log)
+            self.assertIn("fuzz target beta: passed", log)
+
+    def test_a_step_of_the_hand_over_that_fails_says_nothing_of_the_input(self):
+        # `cp`'s own error names the file, and an input's name is its hash. A
+        # full disk can also end openssl early with a good exit status.
+        for tools in [{"cp": 'echo "cp: PLANTED-INPUT: $*" >&2; exit 1\n'},
+                      {"tail": 'echo "tail: PLANTED-INPUT" >&2; exit 1\n'},
+                      {"tar": 'echo "tar: PLANTED-INPUT" >&2; exit 1\n'},
+                      {"openssl": '/usr/bin/openssl "$@" | head -n 9\n'},
+                      {"openssl": "exit 0\n"}]:
+            code, _, out, _, staged, log = self.shard(["alpha", "beta"], failing=["alpha"], tools=tools)
+            self.assertEqual((code, out), (0, "any_failed=true\nfailed=alpha\npassed=beta\n"), tools)
+            self.assertEqual(staged, {})
+            self.assertNotIn("BEGIN CMS", log)
+            self.assertNotIn("crash-x", log)
+            self.assertIn("::error::The finding of fuzz target alpha couldn't be encrypted", log)
+
+    def step(self, job, name):
+        """The script of a named step of fuzz-nightly.yml."""
+        nightly = (ci_changes.ROOT / ".github/workflows/fuzz-nightly.yml").read_text()
+        text = self.job(job, nightly).split(f"      - name: {name}\n")[1]
+        script = re.search(r"        run: \|\n((?:          .*\n|\n)+)", text).group(1)
+        return "\n".join(line[10:] for line in script.splitlines())
+
+    def test_the_nightly_publishes_no_failed_targets_corpus(self):
+        def bash(script, cwd, **env):
+            return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=cwd,
+                                  env={"PATH": "/usr/bin:/bin", **env}, capture_output=True, text=True).returncode
+
+        def files(root):
+            return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+
+        stage, drop = self.step("fuzz", "stage corpora"), self.step("corpus", "drop the failed targets' corpora")
+        for passed, failed, staged, kept in [
+            ("alpha", "beta", ["alpha/new", "failed-3.txt"], ["alpha/new", "gamma/old"]),
+            ("alpha beta", "", ["alpha/new", "beta/new"], ["alpha/new", "beta/new", "beta/old", "gamma/old"]),
+            ("", "alpha beta", ["failed-3.txt"], ["gamma/old"]),
+            # The run step didn't finish: no outputs.
+            ("", "", [], ["beta/old", "gamma/old"]),
+        ]:
+            with tempfile.TemporaryDirectory() as tmp:
+                work, temp, cache = Path(tmp, "work"), Path(tmp, "temp"), Path(tmp, "cache/fuzz/corpus")
+                for f in [work / "fuzz/corpus/alpha/new", work / "fuzz/corpus/beta/new", cache / "beta/old",
+                          cache / "gamma/old"]:
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_bytes(b"x")
+                self.assertEqual(bash(stage, work, RUNNER_TEMP=str(temp), PASSED=passed, FAILED=failed, SHARD="3"), 0)
+                self.assertEqual(files(temp / "corpus"), staged)
+                # What download-artifact does with merge-multiple.
+                shutil.copytree(temp / "corpus", cache, dirs_exist_ok=True)
+                self.assertEqual(bash(drop, Path(tmp, "cache")), 0)
+                self.assertEqual(files(cache), kept)
+                for odd in ("../x", "-r"):
+                    self.assertNotEqual(bash(stage, work, RUNNER_TEMP=str(temp), PASSED=odd, FAILED="", SHARD="3"), 0)
+                (cache / "failed-1.txt").write_text("../../keep\n")
+                self.assertNotEqual(bash(drop, Path(tmp, "cache")), 0)
+
+    def test_the_committed_certificate_is_the_runners(self):
+        cert = (ci_changes.ROOT / "fuzz/findings.pem").read_text()
+        self.assertNotIn("PRIVATE KEY", cert)
+        # Whoever holds this one's key can read every finding (fuzz/README.md).
+        pem = cert.replace("-----BEGIN CERTIFICATE-----", "").replace("-----END CERTIFICATE-----", "")
+        self.assertEqual(hashlib.sha256(base64.b64decode(pem)).hexdigest(),
+                         "949ccf415ae70e5df33fa5e03481a2320a3666c3761ef8ec5abd52df8d789471")
+        _, _, _, _, _, log = self.shard(["alpha"], failing=["alpha"], cert=cert)
+        sealed = self.printed(log)["alpha"]
+        self.assertTrue(sealed.startswith("-----BEGIN CMS-----\n"))
+        # The test's key doesn't open it.
+        self.assertIsNone(self.opened(sealed))
+
+    def test_check_refuses_a_certificate_that_cant_be_encrypted_to(self):
+        names = ["alpha", "beta", "gamma", "delta"]
+        code, _, _, _, _, log = self.shard([], failing=[], args=["--check"], files=names, cert="broken")
+        self.assertNotEqual(code, 0)
+        self.assertIn("::error::fuzz/findings.pem can't be encrypted to", log)
+
+    def test_check_warns_before_the_certificate_expires(self):
+        names = ["alpha", "beta", "gamma", "delta"]
+        for days, warns in [("30", True), ("120", False)]:
+            cert = subprocess.run(["openssl", "req", "-x509", "-key", str(self.key), "-days", days, "-subj", "/CN=test"],
+                                  capture_output=True, text=True, check=True).stdout
+            code, _, _, _, _, log = self.shard([], failing=[], args=["--check"], files=names, cert=cert)
+            self.assertEqual(code, 0)
+            self.assertEqual("::warning::fuzz/findings.pem expires within 90 days" in log, warns, days)
 
     def test_an_empty_or_odd_target_list_fails_the_step(self):
         self.assertNotEqual(self.shard([], failing=[])[0], 0)
@@ -927,7 +1146,7 @@ class FuzzJob(unittest.TestCase):
         code, calls, out, _, _, _ = self.shard(["alpha"] * 40, failing=[], extra_bins=3000)
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 40)
-        self.assertEqual(out, "any_failed=false\n")
+        self.assertTrue(out.endswith("\nany_failed=false\n"), out)
 
     def test_options_with_a_leading_zero_are_no_row(self):
         # --check and the run agree: the awk refuses what the run's own check would.
@@ -964,6 +1183,7 @@ class FuzzJob(unittest.TestCase):
             (work / "fuzz/fuzz_targets").mkdir(parents=True)
             (work / "fuzz/fuzz_targets/alpha.rs").write_text("")
             (work / "fuzz/options.tsv").write_text("alpha\t4096\t10\t512\t2560\n")
+            (work / "fuzz/findings.pem").write_text(self.cert.read_text())
             seeds = work / "fuzz/seeds/alpha"
             seeds.mkdir(parents=True)
             (seeds / "empty").write_bytes(b"")
@@ -983,17 +1203,21 @@ class FuzzJob(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_the_upload_and_the_last_step_follow_the_run_steps_outputs(self):
-        body = self.job("fuzz")
-        upload = ("      - if: always() && steps.run.outputs.any_failed == 'true'\n"
+        upload = ("      - if: always() && steps.run.outputs.has_upload == 'true'\n"
                   "        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n"
                   "        with:\n"
-                  "          name: fuzz-artifacts-shard-${{ matrix.shard }}\n"
-                  "          path: ${{ runner.temp }}/fuzz-artifacts\n")
-        self.assertIn(upload, body)
-        self.assertEqual(body.count("actions/upload-artifact"), 1)
-        last = body.rstrip("\n").split("\n      - ")[-1]
-        self.assertTrue(last.startswith("if: always() && steps.run.outputs.any_failed == 'true'\n"), last)
-        self.assertIn("exit 1", last)
+                  "          name: fuzz-findings-shard-${{ matrix.shard }}\n"
+                  "          path: ${{ runner.temp }}/fuzz-findings\n")
+        nightly = (ci_changes.ROOT / ".github/workflows/fuzz-nightly.yml").read_text()
+        # The nightly also uploads the corpora its corpus job merges.
+        for text, uploads in ((self.text, 1), (nightly, 2)):
+            body = self.job("fuzz", text)
+            self.assertIn(upload, body)
+            self.assertEqual(body.count("actions/upload-artifact@"), uploads)
+            self.assertNotIn("fuzz/artifacts", body)
+            last = body.rstrip("\n").split("\n      - ")[-1]
+            self.assertTrue(last.startswith("if: always() && steps.run.outputs.any_failed == 'true'\n"), last)
+            self.assertIn("exit 1", last)
         # The script reads its inputs from env, never from an expression.
         script = self.SCRIPT.read_text()
         self.assertNotIn("${{", script)

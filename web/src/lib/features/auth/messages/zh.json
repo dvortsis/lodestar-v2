@@ -44,6 +44,7 @@
 	"auth_error_too_short": "请使用至少 {min} 个字符。",
 	"auth_error_too_long": "密码太长。请最多使用 {max} 字节。",
 	"auth_error_mismatch": "两次输入的密码不一致。请在两个输入框中输入相同的密码。",
+	"auth_error_reload_page": "此页面是在 Lodestar 更新之前打开的。请重新加载页面，然后登录。",
 	"auth_error_required": "请输入密码。",
 	"auth_error_bad_password": "密码错误。请检查后重试。",
 	"auth_error_rate_limited": "尝试次数过多。请稍候再试。",
@@ -56,7 +57,9 @@
 	"auth_notice_failed": "无法加载法律声明。请确认 Lodestar 正在运行，然后重试。",
 	"auth_notice_retry": "重试",
 	"auth_notice_title": "法律声明",
-	"auth_notice_lead": "请阅读法律声明，然后接受以继续。",
-	"auth_notice_accept": "我已阅读，继续",
-	"auth_notice_gate_changed": "法律声明再次更新。请阅读新版本，然后接受。"
+	"auth_notice_lead": "请阅读法律声明，然后确认以继续。",
+	"auth_notice_summary_label": "法律声明摘要",
+	"auth_notice_summary_intro": "这是一份简短的摘要。以完整的法律声明为准，你确认已阅读的也是完整的法律声明。",
+	"auth_notice_full_show": "阅读完整的法律声明",
+	"auth_notice_full_hide": "收起完整的法律声明"
 }

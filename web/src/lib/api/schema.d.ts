@@ -473,6 +473,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/companions/{id}/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sets whom its web login is asked of, at once and without a restart in
+         *     one that runs. Asking fewer people (`not_local`) needs the admin
+         *     `password` (`428 confirm_required`); going back to `always` doesn't.
+         *     `200` once saved: `applied` says whether the companion does so now; when
+         *     it doesn't, it does from its next start.
+         */
+        put: operations["setCompanionLogin"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/companions/{id}/login/lodestar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Puts Lodestar's own web login, with a new random password, in place of
+         *     one you made in the companion, whose password you've lost, say. That
+         *     one stops working. The password is the credential `webui_password`,
+         *     shown by its reveal.
+         */
+        post: operations["useLodestarLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/companions/{id}/logs": {
         parameters: {
             query?: never;
@@ -740,6 +785,26 @@ export interface paths {
         get: operations["getDiscover"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/download-ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The address to open for a download: with a ticket good for one minute,
+         *     for this address and this session only, as its last parameter.
+         */
+        post: operations["createDownloadTicket"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3746,7 +3811,9 @@ export interface components {
             can_install: boolean;
             /**
              * @description Why not: `not_supervised`, `dev_build`, `noexec`, `not_writable`,
-             *     `package_managed`, `image_mode`, `trust_damaged`,
+             *     `package_managed`, `image_mode`, `trust_damaged`, `trust_not_saved`
+             *     (the last check's trust state couldn't be saved; the next check tries
+             *     again),
              *     `skipped_unreadable`, `noexec_unknown`, `channel_unavailable` or
              *     `not_built_yet` (Windows: this install path isn't built yet, e.g.
              *     the portable build, or no installer wired in); on Windows also
@@ -4072,10 +4139,7 @@ export interface components {
              *     search index (only torrents arriving later are affected).
              */
             queued: number | null;
-            /**
-             * @description More stored torrents matched than are queued at once (1,000,000):
-             *     the rest are classified again when next re-enriched.
-             */
+            /** @description Always false: every stored torrent that matches is queued. */
             truncated: boolean;
         };
         /** @description `POST /classify/rules`. */
@@ -4321,10 +4385,13 @@ export interface components {
             available: string | null;
             /**
              * @description The stored credentials, by field (`webui_password`, `api_key`):
-             *     names only, never values. What `…/reveal` can show.
+             *     names only, never values. What `…/reveal` can show. Also the one
+             *     Lodestar signs in with, for a companion it installed, when it's gone:
+             *     `…/regenerate` makes a new one.
              */
             credentials: string[];
             egress: null | components["schemas"]["CompanionEgress"];
+            failure: null | components["schemas"]["CompanionFailure"];
             /** @description Null when Lodestar didn't install it. */
             health: null | ("unknown" | "healthy" | "unhealthy");
             /**
@@ -4347,6 +4414,7 @@ export interface components {
             interface: null | ("follows" | "cant_follow" | "not_run_by_lodestar");
             /** @description The SPDX licence id, e.g. `GPL-2.0-or-later`. */
             licence: string;
+            login: null | components["schemas"]["CompanionLogin"];
             /** @description Its display name, e.g. `qBittorrent`. */
             name: string;
             /** @description Off and never installed unless you switch it on (FlareSolverr). */
@@ -4422,6 +4490,32 @@ export interface components {
         CompanionEgressRequest: {
             egress: components["schemas"]["EgressSetting"];
             password?: string | null;
+        };
+        /**
+         * @description Why the last start of a companion Lodestar installed failed, where
+         *     there's something you can do about it. It's stopped.
+         */
+        CompanionFailure: {
+            /**
+             * @description `host_settings_refused` (it refused its own settings),
+             *     `login_not_asked` (its web page opened without a login),
+             *     `login_not_saved` (Lodestar couldn't save something about its
+             *     login, as on a full disk),
+             *     `api_key_missing` (Lodestar has no key for it: make a new one) or
+             *     `settings_damaged` (its settings file can't be read).
+             */
+            code: string;
+            /**
+             * @description The settings file that holds `setting`, or that's damaged, on this
+             *     computer; null when neither is so.
+             */
+            file: string | null;
+            /**
+             * @description The element to delete from `file`, which puts that setting back to
+             *     its default: a name, never its value. Null when the companion named
+             *     none that can be fixed there.
+             */
+            setting: string | null;
         };
         /** @description `POST /companions/{id}/guided/forget`: `confirm` is the companion's id. */
         CompanionForgetRequest: {
@@ -4509,6 +4603,51 @@ export interface components {
              * @example 2026-12-16T09:45:38Z
              */
             started?: string;
+        };
+        /**
+         * @description The web login of a companion Lodestar installed and looks after
+         *     (Prowlarr).
+         */
+        CompanionLogin: {
+            /** @description Whom it's asked of, as you chose: `always` unless you changed it. */
+            ask: "always" | "not_local";
+            /**
+             * @description The setting Lodestar replaced so that everyone is asked, until
+             *     you've shown the password or, for a login of your own, for 30 days;
+             *     null when it replaced none, or when `ask` isn't `always`.
+             */
+            changed: null | ("none" | "external" | "local");
+            /**
+             * @description The user name of the login Lodestar made; its password is the
+             *     credential `webui_password`. Null when you made the login yourself.
+             */
+            user: string | null;
+        };
+        /** @description The choice was saved. */
+        CompanionLoginChanged: {
+            /**
+             * @description The companion does so now. False: it isn't running or didn't confirm
+             *     it, and it does from its next start.
+             */
+            applied: boolean;
+            /**
+             * @description Whom a companion's web login is asked of.
+             * @enum {string}
+             */
+            ask: "always" | "not_local";
+            id: string;
+        };
+        /**
+         * @description `PUT /companions/{id}/login`: whom to ask for its web login. `password`,
+         *     the admin password entered again, is needed for `not_local`.
+         */
+        CompanionLoginRequest: {
+            /**
+             * @description Whom a companion's web login is asked of.
+             * @enum {string}
+             */
+            ask: "always" | "not_local";
+            password?: string | null;
         };
         /** @description A companion's recent output, redacted again on the way out. */
         CompanionLogs: {
@@ -5510,6 +5649,21 @@ export interface components {
          * @enum {string}
          */
         DownloadClientKind: "qbittorrent" | "transmission" | "deluge" | "rtorrent" | "aria2";
+        /** @description `Debug` redacts the address: it may hold a ticket. */
+        DownloadTicket: {
+            /** @description The address to open within a minute, by GET, in the same browser. */
+            url: string;
+        };
+        /** @description `POST /download-ticket`. */
+        DownloadTicketRequest: {
+            /**
+             * @description The download's address on this server: its path and query, exactly
+             *     as it will be opened. A log file, the log archive, an Insights CSV
+             *     or `GET /export`.
+             * @example /api/v1/logs/archive.zip?format=text
+             */
+            path: string;
+        };
         /**
          * @description A source's egress setting.
          * @example {
@@ -7317,11 +7471,17 @@ export interface components {
         /**
          * @description `GET /legal/notice`: the Legal Notice this build shows.
          * @example {
+         *       "summary": "- **An example point.** What the notice says, in short.",
          *       "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 6 · 2026-11-27**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
          *       "version": 6
          *     }
          */
         LegalNotice: {
+            /**
+             * @description A short summary of the notice, as a Markdown list, in English only.
+             *     The notice is what's confirmed; this is shown before it.
+             */
+            summary: string;
             /**
              * @description The notice as Markdown (headings, paragraphs, lists, bold, italics,
              *     code and links), in English only.
@@ -8993,6 +9153,12 @@ export interface components {
              *     the rollback begins.
              */
             restores_store?: boolean | null;
+            /**
+             * @description The version a rollback reinstalls was signed with a key that has
+             *     been rotated out since: the dialog warns, and Roll back stays
+             *     offered. Windows only; absent when false.
+             */
+            revoked_key?: boolean;
             /** @description `image` or a version. */
             to_version: string | null;
         };
@@ -10353,6 +10519,19 @@ export interface components {
              *     torrents may be missing from `similar_payload`.
              */
             similar_payload_partial: boolean;
+        };
+        /**
+         * @description A new session: `/login`, `/setup`, `/password` and
+         *     `/sessions/revoke-others`. `Debug` redacts the value.
+         */
+        SignedInResponse: {
+            /** @description Always `true`. */
+            ok: boolean;
+            /**
+             * @description This session's own value for the page: keep it, and send it as
+             *     `X-Lodestar-Page` with every request that sends the cookie.
+             */
+            page_value: string;
         };
         /** @description `POST /updates/skip`. */
         SkipRequest: {
@@ -12007,7 +12186,9 @@ export interface components {
              *     only) and `rollback_unavailable` (an
              *     update is offered, but a failed one couldn't be rolled back: the
              *     signed list has no installer for the running version and the update
-             *     helper isn't known to keep one; display only), …
+             *     helper isn't known to keep one; display only) and
+             *     `revoked_key_windows` (Windows' `revoked_key`, with its own steps:
+             *     `running.revoked_key` is true; display only), …
              */
             notices: string[];
             pending: null | components["schemas"]["PendingInstall"];
@@ -13478,7 +13659,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `not_installed`, `not_wired`, `busy`, `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first). */
+            /** @description `not_installed`, `not_wired`, `busy`, `login_yours` (the web login is one you made in the companion: change it there), `login_not_set` (the companion didn't confirm the new password), `sandbox_level_dropped` (held below the sandbox level its install was confirmed at: accept it through `POST /companions/{id}/restart` first). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13928,6 +14109,182 @@ export interface operations {
             };
             /** @description `bad_body`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `companions_unavailable`: companions are off in this process. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    setCompanionLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The catalogue id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionLoginRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionLoginChanged"];
+                };
+            };
+            /** @description `bad_password`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_companion`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `takes_no_login`, `not_installed`, `busy`, `not_wired`. Nothing was saved. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `bad_body`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `confirm_required`: no password. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `rate_limited`: too many password attempts. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `companions_unavailable`: companions are off in this process. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    useLodestarLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The catalogue id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionAccepted"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_companion`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `takes_no_login`, `not_installed`, `busy`, `login_not_set` (the companion didn't confirm it), `sandbox_level_dropped`, `not_wired`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14767,6 +15124,48 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    createDownloadTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadTicketRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadTicket"];
+                };
+            };
+            /** @description Not a download's address (`bad_download_path`, `field: "path"`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No session (`login_required`). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getEvents: {
         parameters: {
             query?: {
@@ -14880,6 +15279,15 @@ export interface operations {
             };
             /** @description `repeated_parameter` (a parameter sent more than once), `bad_parameter` (a value of the wrong type), `ast_needs_post` (any `ast`; POST it), `hashes_need_post` (any `hashes`; POST them), `query_syntax`, `unknown_sort`, `one_source`, `unknown_field`, `fields_unused`, `sort_unused` or `hidden_unused` (`hidden=true` with `bitmagnet`). Each names the parameter at fault in `field` where there is one; `query_syntax` also gives `start` and `end`, except with reason `regex_off` (a `/…/` term while the server's trigram index is off). */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`). */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15609,6 +16017,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`). */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             default: components["responses"]["Error"];
         };
     };
@@ -16238,7 +16655,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OkResponse"];
+                    "application/json": components["schemas"]["SignedInResponse"];
+                };
+            };
+            /** @description The request has an `Origin` and no `X-Lodestar-Page` (`reload_page`): a page from before an update. Send the header, `none` without a value. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];
@@ -16376,7 +16802,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description No session (`login_required`). */
+            /** @description No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`). */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -16573,7 +16999,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description No session (`login_required`). */
+            /** @description No session (`login_required`), or a download ticket that doesn't open this address (`download_expired`). */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -16810,7 +17236,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OkResponse"];
+                    "application/json": components["schemas"]["SignedInResponse"];
                 };
             };
             default: components["responses"]["Error"];
@@ -17477,7 +17903,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OkResponse"];
+                    "application/json": components["schemas"]["SignedInResponse"];
                 };
             };
             default: components["responses"]["Error"];
@@ -18123,7 +18549,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OkResponse"];
+                    "application/json": components["schemas"]["SignedInResponse"];
                 };
             };
             default: components["responses"]["Error"];

@@ -18,6 +18,12 @@ import { group, hit, hash, newest, response, unavailable, type DiscoverResponse 
 import { TYPES, type ContentType } from './tabs';
 
 beforeAll(() => stubLayout(720));
+/** The page scrolls the list: jsdom has the event but not the scrolling. */
+async function scrollPage(y: number) {
+	vi.stubGlobal('scrollY', y);
+	await fireEvent.scroll(window);
+}
+afterEach(() => vi.unstubAllGlobals());
 
 type Query = { type?: string; cursor?: string };
 let handler: (query: Query) => DiscoverResponse | Promise<DiscoverResponse>;
@@ -359,11 +365,9 @@ describe('Newest', () => {
 				: response({ newest: newest({ hits: first, total: 52, next_cursor: 'c1' }) });
 		mount('type=movie');
 		await screen.findByTestId('discover-newest-total');
-		const list = screen.getByRole('listbox');
-		list.scrollTop = 100000;
-		await fireEvent.scroll(list);
+		await scrollPage(100_000);
 		await waitFor(() => expect(discoverCalls()).toContainEqual({ type: 'movie', cursor: 'c1' }));
-		await waitFor(() => expect(list.getAttribute('aria-busy')).toBeNull());
+		await waitFor(() => expect(screen.getByRole('listbox').getAttribute('aria-busy')).toBeNull());
 		expect(discoverCalls().filter((q) => q.cursor)).toHaveLength(1);
 	});
 
@@ -387,9 +391,7 @@ describe('Newest', () => {
 		};
 		mount();
 		await screen.findByTestId('discover-newest-total');
-		const list = screen.getByRole('listbox');
-		list.scrollTop = 100000;
-		await fireEvent.scroll(list);
+		await scrollPage(100_000);
 		await screen.findByText(/started again from the top/);
 		await waitFor(() => expect(calls).toBe(2));
 		// The restart lands once; it is not aborted by a re-armed load-more (no request loop).
@@ -418,9 +420,7 @@ describe('Newest', () => {
 		};
 		mount();
 		await screen.findByTestId('discover-newest-total');
-		const list = screen.getByRole('listbox');
-		list.scrollTop = 100000;
-		await fireEvent.scroll(list);
+		await scrollPage(100_000);
 		await screen.findByText(/Couldn't load more torrents/);
 		expect(screen.getByTestId(`discover-row-${hash(1)}`)).toBeTruthy();
 		const before = discoverCalls().length;
@@ -462,9 +462,7 @@ describe('Newest', () => {
 					});
 		const view = mount();
 		await screen.findByTestId('discover-newest-total');
-		const list = screen.getByRole('listbox');
-		list.scrollTop = 100000;
-		await fireEvent.scroll(list);
+		await scrollPage(100_000);
 		await waitFor(() => expect(discoverCalls()).toContainEqual({ cursor: 'c1' }));
 		await view.rerender({ search: new URLSearchParams('type=tv') });
 		await screen.findByTestId(`discover-row-${hash(70)}`);

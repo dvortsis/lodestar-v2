@@ -17,8 +17,8 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
+	import { createPageScroll, onScreen, pads } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
-	import { defaultRowHeight, tokenPx } from '$lib/ui/overlays/motion';
 	import { setCommandTarget } from '$lib/features/detail/target';
 	import {
 		chipClauses,
@@ -32,7 +32,7 @@
 	import { forget, recall, remember } from './index-memory';
 	import { bannerFor, type Banner as Kind, type IndexState } from './recover';
 	import { results, type ResultsQuery } from './results.svelte';
-	import ResultRow, { type Density, type SearchHit } from './ResultRow.svelte';
+	import ResultRow, { rowHeightOf, type Density, type SearchHit } from './ResultRow.svelte';
 	import { selection } from '../bulk/selection.svelte';
 	import { groupedIn, grouping } from '../collapse/grouping.svelte';
 	import Others from '../collapse/Others.svelte';
@@ -159,11 +159,7 @@
 	// "Matched in N files": the server sends `matched_files` only for a query with a file clause, so
 	// the whole list takes the taller row (one fixed height per list, §10.1).
 	const matched = $derived(results.hits.some((h) => h.matched_files !== undefined));
-	const rowHeight = $derived(
-		density === 'compact'
-			? defaultRowHeight()
-			: tokenPx('--row-height-comfortable', 64) + (matched ? tokenPx('--spacing', 4) * 5 : 0)
-	);
+	const rowHeight = $derived(rowHeightOf(density, matched));
 
 	let slow = $state(false);
 	$effect(() => {
@@ -325,6 +321,37 @@
 		});
 	});
 	let listEl = $state<HTMLElement>();
+	let section: HTMLElement;
+	let pins: ReturnType<typeof import('./commands').pinBars> | undefined;
+	// Closing the drawer gives focus to its row, and Back puts the page where it was when the drawer
+	// opened. That is the row's own place, unless j/k moved on since: then the row is brought in.
+	let openedOn: { active: number; width: number; cols?: number } | undefined;
+	$effect(() => {
+		if (!('detail' in page.state)) return;
+		// Opened again before the columns came back: the last closing's place is not this one's.
+		untrack(() => list?.returnTo?.());
+		untrack(() => (openedOn ??= { active, width: innerWidth, cols: list?.columns?.() }));
+		return () => {
+			const y = scrollY;
+			// After the drawer's own focus call, a tick away too, which may scroll.
+			void tick()
+				.then(tick)
+				.then(() => {
+					if ('detail' in page.state) return; // j/k: the drawer is still open
+					const was = openedOn;
+					openedOn = undefined;
+					const el = document.activeElement;
+					if (!listEl?.contains(el)) return;
+					// The row with focus: not the active one after a plain focus().
+					const row = el?.closest<HTMLElement>('[data-index]')?.dataset.index;
+					nav()?.moveTo(cards ? active : Number(row ?? active));
+					// Another width (a phone turned round) is another layout: `y` means nothing in it.
+					if (was?.active !== active || was.width !== innerWidth) return;
+					scrollTo(0, y); // last: the list has taken in the layout without the drawer
+					if (list?.columns?.() !== was.cols) list?.returnTo?.(y); // Cards: once its columns are back
+				});
+		};
+	});
 	type Detail = typeof import('$lib/features/detail/open');
 	let detail: Detail | undefined;
 	let gone = false;
@@ -351,6 +378,7 @@
 		let offKeys: (() => void) | undefined;
 		void Promise.all([import('$lib/keys'), import('./commands')]).then(([{ keys }, cmd]) => {
 			if (gone) return;
+			pins = cmd.pinBars(section);
 			offKeys = cmd.registerResultsCommands(keys, {
 				next: () => move(1),
 				previous: () => move(-1),
@@ -371,30 +399,57 @@
 			cancelAnimationFrame(saying);
 			detail?.cancelDetailPrefetch();
 			offKeys?.();
+			pins?.stop();
 			setCommandTarget(null);
 		};
 	});
 
 	/** j/k: the next or previous row becomes active (and takes focus unless the drawer is open). */
-	let list = $state<{ move: (delta: number) => void; moveTo: (index: number) => void }>();
+	let list = $state<{
+		move: (delta: number) => void;
+		moveTo: (index: number) => void;
+		reveal?: (index: number) => void;
+		columns?: () => number;
+		returnTo?: (y?: number) => void;
+	}>();
 	let grid = $state<{ move: (delta: number) => void; moveTo: (index: number) => void }>();
 	const nav = () => (tableView ? grid : list);
 
 	// The sentinel's fallback for the keyboard and AT: a visible "Load more". Focus stays on it while
-	// a page loads (`loading` keeps it focusable). When it goes (the last page, an error) or comes
-	// back (Retry), focus moves to what replaced it: checked before the DOM changes, while the old
-	// control still has it.
+	// a page loads (`loading` keeps it focusable), then goes to the page's first row, so none is passed
+	// over; when an error or Retry takes its place, to that. A list that starts over (an expired page)
+	// hands it to row 1: on "Load more" it would ask for page 2. A reader who scrolled away meanwhile
+	// isn't pulled back. Checked before the DOM changes, while the old control still has it.
 	let foot = $state<HTMLElement>();
+	let had = 0;
 	$effect.pre(() => {
-		void results.hasMore;
+		const from = had;
+		had = rows.length;
+		void [results.hasMore, results.moreError];
 		if (!foot?.contains(document.activeElement)) return;
+		const more = had > from;
+		const over = results.expired && results.refining;
+		const here = onScreen(foot);
 		void tick().then(() =>
-			foot
-				?.querySelector<HTMLElement>(
-					'[data-results-more], [data-results-end], [data-results-retry]'
-				)
-				?.focus()
+			over || (more && here)
+				? nav()?.moveTo(over ? 0 : from)
+				: foot
+						?.querySelector<HTMLElement>(
+							'[data-results-more], [data-results-end], [data-results-retry]'
+						)
+						?.focus({ preventScroll: !here })
 		);
+	});
+	// A failed search or a list that started over says so above the rows. A reader further down goes
+	// to it, as to a new query's rows: the filter shows as applied, but the rows are the old ones.
+	$effect(() => {
+		if (!(results.error || results.expired) || !rowsUp) return;
+		void tick().then(() => {
+			// On screen is clear of the pinned bars, not only inside the window.
+			if (section.getBoundingClientRect().top >= pads(section)[0]) return;
+			list?.reveal?.(0); // first, so the list has taken in the message above it
+			section.scrollIntoView?.();
+		});
 	});
 	function move(by: 1 | -1) {
 		const n = rows.length;
@@ -448,11 +503,14 @@
 		const mod = await detailMod();
 		if (gone) return;
 		detail = mod;
-		const el = listEl?.querySelector<HTMLElement>(`[data-hash="${CSS.escape(hit.hash)}"]`);
-		const rowEl = cards ? el : el?.closest<HTMLElement>('[role="row"], tr');
+		// Found when it's needed: Cards draws its tiles anew when the drawer changes its columns.
+		const rowEl = () => {
+			const el = listEl?.querySelector<HTMLElement>(`[data-hash="${CSS.escape(hit.hash)}"]`);
+			return cards ? el : el?.closest<HTMLElement>('[role="row"], tr');
+		};
 		mod.openDetail(hit.hash, {
 			hit,
-			returnFocus: () => rowEl ?? null,
+			returnFocus: rowEl,
 			replace: 'detail' in page.state,
 			section
 		});
@@ -624,6 +682,7 @@
 
 <section
 	class="rp"
+	bind:this={section}
 	aria-labelledby="rp-label"
 	aria-busy={results.status === 'loading' || results.refining}
 >
@@ -761,6 +820,7 @@
 						bind:activeIndex={active}
 						onActivate={(_i, r) => activate(r)}
 						onKey={groupKey}
+						pageScroll={createPageScroll()}
 						hasMore={results.hasMore}
 						loadingMore={results.loadingMore}
 						onLoadMore={() => void results.loadMore()}
@@ -769,7 +829,7 @@
 						{#snippet row(r)}
 							{#if G && G.isGroupRow(r)}
 								<div role="gridcell" class="rp-cell" data-hash={G.hitOf(r).hash}>
-									<G.VersionRow row={r} testid="result-{r.key}" />
+									<G.VersionRow row={r} {density} testid="result-{r.key}" />
 								</div>
 							{:else}
 								{@const hit = r as SearchHit}
@@ -790,7 +850,7 @@
 										{density}
 										{matched}
 										testid="result-{hit.hash}"
-										extra={hit.others && results.grouped.collapsed ? others : undefined}
+										versions={hit.others && results.grouped.collapsed ? others : undefined}
 									>
 										{#snippet actions(h)}
 											{#if Actions}<Actions hit={h} {density} testid="result-{h.hash}" />{/if}

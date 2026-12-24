@@ -497,11 +497,13 @@ impl Services {
             dht: dht_node.clone(),
         });
         let dht_ops_node = dht_node.clone();
+        let port = before_pipeline!(listener.local_addr()).port();
         let auth = Arc::new(before_pipeline!(
             lodestar_api::Auth::load(
                 &config.data_dir.join("auth.json"),
                 config.http.secure_cookies,
             )
+            .map(|a| a.on_port(port))
             .map_err(ReadAuth)
         ));
         // The way back in after a proxy change locks you out (§12).

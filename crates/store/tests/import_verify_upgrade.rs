@@ -111,6 +111,7 @@ fn import(
             hits: &[],
             marks,
             matched: None,
+            core_beneath: false,
         },
     })];
     let out = store

@@ -4,7 +4,7 @@
 // directly: no OpenAPI mock, every answer is the server's. One wrong password in all, well under
 // the login bucket's burst of 5.
 import { expect, test, type Page } from '@playwright/test';
-import { fixtureCookies } from './support/fixture-session';
+import { fixtureSignIn } from './support/fixture-session';
 
 const URL = process.env.E2E_FIXTURE_URL;
 const PASSWORD = process.env.E2E_FIXTURE_PASSWORD;
@@ -22,7 +22,11 @@ const call = (page: Page, method: string, path: string, body: unknown) =>
 		async ([method, path, body]) => {
 			const r = await fetch(`/api/v1${path}`, {
 				method,
-				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				headers: {
+					'Content-Type': 'application/json',
+					Accept: 'application/json',
+					'X-Lodestar-Page': localStorage.getItem('lodestar.page') ?? 'none'
+				},
 				body: JSON.stringify(body),
 				credentials: 'same-origin'
 			});
@@ -40,7 +44,7 @@ async function signIn(page: Page, viaUi = false) {
 		await page.getByRole('button', { name: 'Sign in' }).click();
 		await page.waitForURL((u) => !u.pathname.startsWith('/login'));
 	} else {
-		await page.context().addCookies(fixtureCookies());
+		await fixtureSignIn(page.context());
 	}
 	await page.goto('/dev/filters-flows');
 	await expect(page.getByRole('heading', { name: 'Filter change flows' })).toBeVisible();

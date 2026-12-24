@@ -14,7 +14,7 @@
 	"restart_confirm_title": "重启 Lodestar？",
 	"restart_confirm_body": "重启期间，爬取将暂停约 {seconds} 秒。",
 	"restart_confirm_address": "Lodestar 将位于",
-	"restart_confirm_address_help": "重启后会带你前往该地址并请你确认。如果不确认，5 分钟后会恢复旧地址。",
+	"restart_confirm_address_help": "重启后会带你前往该地址。请在 5 分钟内先登录，再确认该地址，否则会恢复旧地址。",
 	"restart_keep_title": "保留此地址？",
 	"restart_keep_body": "Lodestar 现在位于 {url}。如果不确认，它会回到旧地址。",
 	"restart_keep_countdown": "{time} 后返回",

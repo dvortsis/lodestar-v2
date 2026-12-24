@@ -94,7 +94,9 @@ pub struct Running {
 pub struct Capability {
     pub can_install: bool,
     /// Why not: `not_supervised`, `dev_build`, `noexec`, `not_writable`,
-    /// `package_managed`, `image_mode`, `trust_damaged`,
+    /// `package_managed`, `image_mode`, `trust_damaged`, `trust_not_saved`
+    /// (the last check's trust state couldn't be saved; the next check tries
+    /// again),
     /// `skipped_unreadable`, `noexec_unknown`, `channel_unavailable` or
     /// `not_built_yet` (Windows: this install path isn't built yet, e.g.
     /// the portable build, or no installer wired in); on Windows also
@@ -217,6 +219,11 @@ pub struct RollbackInfo {
     /// the rollback begins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restores_store: Option<bool>,
+    /// The version a rollback reinstalls was signed with a key that has
+    /// been rotated out since: the dialog warns, and Roll back stays
+    /// offered. Windows only; absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revoked_key: bool,
 }
 
 /// One update in `history.json`, newest last.
@@ -285,7 +292,9 @@ pub struct UpdatesStatus {
     /// only) and `rollback_unavailable` (an
     /// update is offered, but a failed one couldn't be rolled back: the
     /// signed list has no installer for the running version and the update
-    /// helper isn't known to keep one; display only), …
+    /// helper isn't known to keep one; display only) and
+    /// `revoked_key_windows` (Windows' `revoked_key`, with its own steps:
+    /// `running.revoked_key` is true; display only), …
     pub notices: Vec<String>,
     pub history: Vec<HistoryEntry>,
 }

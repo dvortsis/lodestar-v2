@@ -20,6 +20,8 @@ export type FailKind =
 	| 'setup_done'
 	| 'not_set_up'
 	| 'rate_limited'
+	/** This page is older than the server: only reloading it helps. */
+	| 'reload_page'
 	/** The Legal Notice changed since this page loaded it: show the new one. */
 	| 'notice_required'
 	| 'network'
@@ -112,6 +114,8 @@ export function classify(e: unknown, now: number): Failure {
 			return { kind: 'not_set_up' };
 		case 'notice_required':
 			return { kind: 'notice_required', field: 'notice' };
+		case 'reload_page':
+			return { kind: 'reload_page' };
 		case 'network':
 			return { kind: 'network' };
 	}
@@ -120,4 +124,10 @@ export function classify(e: unknown, now: number): Failure {
 		return { kind: 'rate_limited', until: now + Math.max(1, wait) * 1000 };
 	}
 	return { kind: 'server' };
+}
+
+/** What the Legal Notice step says when a form was refused over it: not ticked, or a new version. */
+export function noticeError(state: State): 'unchecked' | 'changed' | undefined {
+	if (state.name !== 'error' || state.failure.field !== 'notice') return undefined;
+	return state.failure.kind === 'invalid' ? 'unchecked' : 'changed';
 }

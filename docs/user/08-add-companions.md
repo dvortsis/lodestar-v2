@@ -1,6 +1,6 @@
 # Chapter 8: Add companions
 
-This chapter sets up the helper programs Lodestar can run beside itself, such as a download client, on Docker, Unraid, Windows and Linux. Everything in it is **(newer than v0.5.1)**.
+This chapter sets up the helper programs Lodestar can run beside itself, such as a download client, on Docker, Unraid, Windows and Linux. **Companions come with Lodestar 1.0.** v0.6.0 leaves them out, so nothing in this chapter works there.
 
 > [!NOTE]
 > **What you will learn**
@@ -14,7 +14,7 @@ This chapter sets up the helper programs Lodestar can run beside itself, such as
 <!-- index: companion; qBittorrent; Prowlarr; gluetun; download client; catalogue; Settings, Companions -->
 
 > [!IMPORTANT]
-> **(Newer than v0.5.1)** v0.5.1 has no **Settings → Companions** screen and no `lodestar companion` command. Everything in this chapter needs a newer version.
+> **Comes with 1.0.** v0.6.0 has no **Settings → Companions** screen, and `lodestar companion` refuses to run.
 
 A companion is a separate program that Lodestar works with. Lodestar finds it, configures it and checks that it still answers. It never bundles one inside its own download.
 
@@ -355,10 +355,10 @@ It never scans a range or a subnet. A probe never sends a password.
 | Companion | Lodestar sets |
 |---|---|
 | **qBittorrent** | A random password, replacing the one it came with. The default save path, which is the **Downloads folder** you chose when Lodestar installed it, and categories. Local sign-in is required, so a program on the same computer must sign in too. The web page's listening address. The [network interface](glossary.md#network-interface) or address, when Lodestar runs it and you route it through a VPN on Windows or Linux. |
-| **Prowlarr** | Its proxy: on to follow a SOCKS5 VPN route, off for a direct route. Nothing else. |
+| **Prowlarr** | A login for its web page, asked of everyone, on this computer too **(newer than v0.5.1)**. Its proxy: on to follow a SOCKS5 VPN route, off for a direct route. |
 | **gluetun** | Nothing. Lodestar only checks that it answers. |
 
-Lodestar also makes the qBittorrent it installed your managed download client, in **Settings → Integrations**. It hands the Prowlarr it installed to the Prowlarr source **(newer than v0.5.1)**. The source's address and API key, under **Settings → Sources → Prowlarr**, become the companion's.
+Lodestar also makes the qBittorrent it installed your managed download client, in **Settings → Integrations**. It hands the Prowlarr it installed to the Prowlarr source. The source's address and API key, under **Settings → Sources → Prowlarr**, become the companion's.
 
 - The source doesn't turn on by itself, and this version can't turn it on yet **(planned)**. It's an account source, and its consent step isn't in the app yet.
 - Lodestar never replaces your own Prowlarr. If the source is set to your own Prowlarr, Lodestar's Prowlarr can't be installed, updated or restarted into it. The app says **The Prowlarr source uses your own Prowlarr**. Keep using your own Prowlarr.
@@ -382,7 +382,7 @@ A companion's route (direct or through a VPN) is copied from the source that nee
 
 The screen says the same under **If this companion's route uses a SOCKS5 proxy**.
 
-**Companions and the VPN interface (newer than v0.5.1).** **Settings → Crawler → VPN interface** limits crawling to one network interface, such as your VPN's (`wg0`). With it set, a companion follows it only where Lodestar runs it on its direct route. Each companion's row says which applies:
+**Companions and the VPN interface.** **Settings → Crawler → VPN interface** limits crawling to one network interface, such as your VPN's (`wg0`). With it set, a companion follows it only where Lodestar runs it on its direct route. Each companion's row says which applies:
 
 | The row says | What it means | What to do |
 |---|---|---|
@@ -398,7 +398,7 @@ Even when qBittorrent follows the interface, some of its traffic doesn't:
 
 If you need all of qBittorrent's traffic inside the VPN, run it in Docker behind gluetun ([section 8.3](#83-add-a-companion-with-docker-compose)). There it has no other route out.
 
-**Certificates on a VPN or proxy route (newer than v0.5.1).** Such a route goes through a SOCKS5 proxy, a VPN address or a VPN interface. On such a route, Lodestar checks each server's certificate itself. A certificate is what proves a site is the one you meant to reach.
+**Certificates on a VPN or proxy route.** Such a route goes through a SOCKS5 proxy, a VPN address or a VPN interface. On such a route, Lodestar checks each server's certificate itself. A certificate is what proves a site is the one you meant to reach.
 
 - It trusts the certificate authorities (the companies that issue certificates) installed on your computer or in the container.
 - It doesn't check whether a certificate was revoked (cancelled early by its issuer). A direct route uses your operating system's own check, which can.
@@ -406,7 +406,7 @@ If you need all of qBittorrent's traffic inside the VPN, run it in Docker behind
 
 On Windows, a source on such a route can fail to verify a site whose root certificate isn't in Windows' store yet. It then reports **the server's certificate isn't trusted**.
 
-If every source on such a route reports it, search Lodestar's log for `integrations.tls_roots_`. The line counts the root certificates Lodestar found and kept; `integrations.tls_roots_degraded` means some couldn't be read or used, or none is usable (newer than v0.5.1).
+If every source on such a route reports it, search Lodestar's log for `integrations.tls_roots_`. The line counts the root certificates Lodestar found and kept; `integrations.tls_roots_degraded` means some couldn't be read or used, or none is usable.
 
 > [!WARNING]
 > Don't open the site in a browser on this computer outside the VPN to fix it. That visit leaves your normal network, which is what the route is there to prevent. Add the root certificate with the steps below instead.
@@ -441,6 +441,32 @@ To undo step 5, run `certutil -delstore Root "<name>"` with the certificate's na
 **Passwords and keys.** A companion Lodestar installed has a generated password or key. To see it, select **Passwords and keys** on the row, then **Show**, enter **Your Lodestar password** and select **Show it**. Lodestar asks every time and never remembers it. The value stays until you select **Hide**.
 
 **Make a new one** replaces it at once, so anything using the old one needs the new one. Treat it like a password. A password you pasted yourself is never shown back.
+
+**Prowlarr's login (newer than v0.5.1).** The Prowlarr Lodestar installed asks everyone for a login, unless you choose otherwise below. A Prowlarr you run yourself isn't covered: Lodestar never changes its login. The row in **Settings → Companions** says who to sign in as:
+
+- `lodestar`, with the password under **Passwords and keys**; or
+- the login you made in Prowlarr yourself.
+
+If Lodestar had to turn the login on, the row says what changed and why. If you change this setting in Prowlarr, or the password of `lodestar`, it goes back within a few minutes. To use a login of your own, change both its user name and its password in Prowlarr. If you change only the user name, the password stays the one under **Passwords and keys**. Apps that use Prowlarr's API key keep working.
+
+If you've lost the password of your own login, select **Login setting** on the row, then **Use Lodestar's login instead**, and confirm. Your login stops working, and you sign in as `lodestar` from then on.
+
+**Choose who has to sign in (newer than v0.5.1).** Select **Login setting** on Prowlarr's row, choose one under **Ask for a login**, and select **Save**:
+
+- **Always (recommended).** Everyone signs in, on this computer too. This is how it starts, after an update too.
+- **Not for local addresses.** Nobody has to sign in on this computer. Lodestar asks for **Your Lodestar password** before it saves this.
+
+**Result:** The row says **Saved. It's in effect now.** Prowlarr isn't restarted. Going back to **Always** needs no password. If someone else may have used Prowlarr in the meantime, also make a new API key under **Passwords and keys**.
+
+> [!WARNING]
+> With **Not for local addresses**, anything on this computer can control Prowlarr without a login: every program, every person who uses it, and any Docker container on this computer.
+>
+> - **Keep Always if a program on this computer opens Prowlarr to others,** such as a [reverse proxy](glossary.md#tls-reverse-proxy) or a tunnel. Visitors who come through it may get in without a login, from your home network and possibly from the internet.
+> - Lodestar keeps Prowlarr's web page on this computer. It can't tell whether another program passes visitors on.
+
+If Prowlarr doesn't start because it refuses one of its own settings, its row says so. For a setting kept in Prowlarr's file, the row gives the file and the line to delete. Deleting it puts that setting back to normal and changes nothing else.
+
+If the file itself is damaged, the row says how to rename it, and Prowlarr then starts with a new one. If you had connected Prowlarr to Postgres, copy those lines from the old file into the new one. On Windows, open both files with Notepad, started with **Run as administrator**, and never open their folder in File Explorer.
 
 ## 8.7 Add a companion you already run
 <!-- index: Companions you already run; Look for companions; hand-over; guided; temporary password -->

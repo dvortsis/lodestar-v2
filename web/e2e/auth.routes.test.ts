@@ -11,7 +11,7 @@ const envelope = (code: string) => ({ error: { code, message: `server text for $
 const signedOut = { logged_in: false, notice_required: false, setup_required: false };
 const fresh = { logged_in: false, notice_required: false, setup_required: true };
 
-/** Setup's first step, the Legal Notice: tick the box, then on to the token. */
+/** The Legal Notice step, in setup and at sign-in: tick the box, then on. */
 async function readNotice(page: import('@playwright/test').Page) {
 	await page.getByLabel('I have read the Legal Notice').check();
 	await page.getByRole('button', { name: 'Continue' }).click();
@@ -40,7 +40,10 @@ for (const [themeId, colorMode] of [
 			mock.on('setup', { status: 401, body: envelope('bad_token') });
 			await go('/setup');
 			// The Legal Notice is the first step; Continue refuses until its box is ticked.
-			await expect(page.getByRole('region', { name: 'Legal Notice' })).toBeVisible();
+			await expect(page.getByRole('region', { name: 'Summary of the Legal Notice' })).toBeVisible();
+			await expectNoA11yViolations(page);
+			await page.getByRole('button', { name: 'Read the full Legal Notice' }).click();
+			await expect(page.getByRole('region', { name: 'Legal Notice', exact: true })).toBeVisible();
 			await expectNoA11yViolations(page);
 			await page.getByRole('button', { name: 'Continue' }).click();
 			await expect(page.getByText(/Confirm that you have read the Legal Notice/)).toBeVisible();
@@ -83,7 +86,7 @@ test('first-run setup: the Legal Notice, a token from a pasted log line, passwor
 	mock.on('getAuthStatus', fresh);
 	mock.on('setup', () => {
 		mock.on('getAuthStatus', { logged_in: true, notice_required: false, setup_required: false });
-		return { ok: true };
+		return { ok: true, page_value: 'v' };
 	});
 	await go('/setup');
 	await readNotice(page);
@@ -278,7 +281,7 @@ test('setup_required on a 401 goes to /setup instead', async ({ page, mock }) =>
 	await expect(page.getByRole('heading', { name: 'Set up Lodestar' })).toBeVisible();
 });
 
-test('a session with the Legal Notice pending sees it at /login?next=…, accepts, and goes back', async ({
+test('a session with the Legal Notice pending sees it at /login?next=…, confirms, and goes back', async ({
 	page,
 	mock
 }) => {
@@ -297,10 +300,10 @@ test('a session with the Legal Notice pending sees it at /login?next=…, accept
 	await page.goto('/dev/auth?q=ubuntu');
 	await expect(page).toHaveURL(/\/login\?next=/);
 	await expect(page.getByRole('heading', { name: 'Legal Notice', level: 1 })).toBeVisible();
-	await expect(page.getByRole('region', { name: 'Legal Notice' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Summary of the Legal Notice' })).toBeVisible();
 	await expect(page.getByLabel('Password')).toHaveCount(0);
 	await expectNoA11yViolations(page);
-	await page.getByRole('button', { name: 'I have read it, continue' }).click();
+	await readNotice(page);
 	await expect(page).toHaveURL(/\/dev\/auth\?q=ubuntu$/);
 	await expect(page.getByText('Loaded with a session')).toBeVisible();
 	expect(mock.calls('acceptLegalNotice')[0]!.postDataJSON()).toEqual({ version: NOTICE_VERSION });

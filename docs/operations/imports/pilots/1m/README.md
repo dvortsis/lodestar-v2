@@ -196,7 +196,7 @@ sha256sum "$BASE/bin/lodestar" | cut -c1-64 > "$BASE/report/binary-sha256"
 
 - **Expected:** the image is tagged, `--version` prints a version, and the driver's tests end `OK`. CI doesn't run them, so this is where they run before the driver does.
 - **Stop if** the build fails, or takes more than 60 minutes.
-- **Relevance isn't re-run here.** §0.6's relevance check is the synthetic `relevance --gate` fixture, which builds its own corpus and doesn't depend on this data. CI runs it on every commit to main (`ci.yml`, job `relevance`). The results PR cites that job's result for `SHA`.
+- **Relevance isn't re-run here.** §0.6's relevance check is the synthetic `relevance --gate` fixture, which builds its own corpus and doesn't depend on this data. CI runs it on every pull request and push to main whose changes can affect it (`ci.yml`, job `relevance`). The results PR cites that job's result for `SHA`.
 
 ## Step 4: arm 1, Bitmagnet input B at 1M
 

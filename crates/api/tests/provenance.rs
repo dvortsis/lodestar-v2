@@ -17,7 +17,8 @@ use lodestar_api::ops::{
     BoxFuture, CrawlerRuntime, ExternalAddress, FetchStatus, NetworkCheck, OpsApi, OpsError,
     PortMapping, ReachReason, Source, SourcePatch, StatsResponse,
 };
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
 use lodestar_search::SearchIndex;
@@ -472,6 +473,7 @@ fn import_magnetico(store: &mut Store, name: &str) -> String {
             hits: &[],
             marks: 0,
             matched: None,
+            core_beneath: false,
         },
     })];
     let r = store

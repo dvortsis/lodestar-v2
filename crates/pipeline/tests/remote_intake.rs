@@ -2358,6 +2358,54 @@ async fn each_start_takes_a_later_epoch_than_the_last() {
     pipeline.shutdown().await.unwrap();
 }
 
+/// A start writes its epoch's floor synced to the disk, whether or not
+/// there was one before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_saves_its_epoch_durably() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+    let key = lodestar_pipeline::EPOCH_FLOOR_SETTING;
+    store
+        .connection()
+        .execute_batch(&format!(
+            "CREATE TEMP TABLE seen (sync INTEGER);
+             CREATE TEMP TRIGGER t1 AFTER INSERT ON main.settings WHEN new.key = '{key}'
+                 BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;
+             CREATE TEMP TRIGGER t2 AFTER UPDATE ON main.settings WHEN new.key = '{key}'
+                 BEGIN INSERT INTO seen SELECT synchronous FROM pragma_synchronous; END;"
+        ))
+        .unwrap();
+    for _ in 0..2 {
+        let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
+        store = pipeline.shutdown().await.unwrap();
+    }
+    let seen: String = store
+        .connection()
+        .query_row("SELECT group_concat(sync) FROM seen", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(seen, "2,2", "FULL at each start");
+}
+
+/// A start that can't write its epoch's floor fails, before any token is
+/// issued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_cant_save_its_epoch_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+    let key = lodestar_pipeline::EPOCH_FLOOR_SETTING;
+    store
+        .connection()
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER refuse BEFORE INSERT ON main.settings WHEN new.key = '{key}'
+                 BEGIN SELECT RAISE(ABORT, 'no floor'); END;"
+        ))
+        .unwrap();
+    let Err(e) = Pipeline::start(config(), store, vec![]).await else {
+        panic!("it started without its floor saved");
+    };
+    assert!(e.to_string().contains("no floor"), "{e}");
+}
+
 /// No lease is granted to a remote worker while the coordinator's
 /// have-filter is still filling at start (X-healthz-cold-start): a worker
 /// with no filter yet would claim and fetch keys already stored. Once the
@@ -3513,6 +3561,43 @@ async fn an_honest_result_from_the_intake_passes_its_check() {
     assert!(verdicts.0.lock().unwrap().is_empty());
     let row = reader(&rig.db).torrent(id).unwrap().unwrap();
     assert_eq!(row.flags & flags::REMOTE_UNVERIFIED, 0, "{:#x}", row.flags);
+    remote.stop_reverify();
+    rig.pipeline.shutdown().await.unwrap();
+}
+
+/// A result is offered under its own lease: a key leased to the same worker
+/// again is another pick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_leased_again_is_picked_again() {
+    let rig = Rig::new(&[], 0).await;
+    let remote = rig.remote();
+    let stats = remote.reverify_stats.clone();
+    let checker = Store::open(&rig.db, StoreConfig::default()).unwrap();
+    // Nothing is checked before the test ends.
+    let later = Duration::from_secs(3600);
+    let verdicts = Arc::new(Failed::default());
+    assert!(remote.start_reverify(checker, Sampler::new([5; 16], 1), verdicts, later));
+    let p = prepared(&rig.worker_store, &info("Caminandes.2013.mkv", GIB));
+    let mut tokens = Vec::new();
+    for seq in 1..=2 {
+        let token = rig.lease(W, p.info_hash, 1);
+        tokens.push(token);
+        assert!(
+            rig.sink
+                .results(W, payload(seq, vec![record(p.clone(), token)]))
+        );
+        tokio::time::timeout(WAIT, async {
+            while stats.worker(W).results < seq {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the result is offered");
+        rig.wait_stored(&p.info_hash).await;
+    }
+    assert_ne!(tokens[0], tokens[1]);
+    let n = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
+    assert_eq!((n(&stats.sampled), n(&stats.repeated)), (2, 0));
     remote.stop_reverify();
     rig.pipeline.shutdown().await.unwrap();
 }

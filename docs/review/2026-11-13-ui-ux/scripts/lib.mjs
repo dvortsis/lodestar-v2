@@ -14,20 +14,38 @@ export async function launch() {
 	return chromium.launch({ executablePath: process.env.PW_CHROMIUM_PATH ?? '/opt/pw-browsers/chromium', args: ['--no-sandbox'] });
 }
 
-let cookies;
+/** The header a page sends its own value in, and where the page keeps it (web/src/lib/api/client.ts). */
+export const PAGE_HEADER = 'X-Lodestar-Page';
+const PAGE_KEY = 'lodestar.page';
+
+let session;
+/**
+ * Signs in once. Returns a `storageState` for `browser.newContext`: the cookie and, from a server
+ * that gives one, the page's own value. As a starting state, not an init script, a script that signs
+ * out or in again keeps what the page stored since.
+ */
 export async function signIn(browser) {
-	if (cookies) return cookies;
+	if (session) return session;
 	const ctx = await browser.newContext({ baseURL: BASE });
 	const res = await ctx.request.post('/api/v1/login', { data: { password: PASSWORD } });
 	if (!res.ok()) throw new Error('login failed ' + res.status() + ' ' + (await res.text()));
-	cookies = (await ctx.storageState()).cookies;
+	const { page_value: value } = await res.json();
+	const { cookies } = await ctx.storageState();
+	const origins = value ? [{ origin: new URL(BASE).origin, localStorage: [{ name: PAGE_KEY, value }] }] : [];
 	await ctx.close();
-	return cookies;
+	return (session = { cookies, origins });
+}
+
+/** The header for a script's own requests (`ctx.request`), which don't come from a page. */
+export async function pageHeader(browser) {
+	const { origins } = await signIn(browser);
+	return origins.length ? { [PAGE_HEADER]: origins[0].localStorage[0].value } : {};
 }
 
 export async function context(browser, { width, height = 900, mode = 'light', coarse = false, signedIn = true, reducedMotion, locale, theme } = {}) {
 	const ctx = await browser.newContext({
 		baseURL: BASE,
+		storageState: signedIn ? await signIn(browser) : undefined,
 		viewport: { width, height },
 		deviceScaleFactor: 1,
 		hasTouch: coarse,
@@ -36,7 +54,6 @@ export async function context(browser, { width, height = 900, mode = 'light', co
 		reducedMotion: reducedMotion ?? 'no-preference',
 		locale: locale ?? 'en-US'
 	});
-	if (signedIn) await ctx.addCookies(await signIn(browser));
 	const stored = theme ?? { mode };
 	await ctx.addInitScript((s) => {
 		try {

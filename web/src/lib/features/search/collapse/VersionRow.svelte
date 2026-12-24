@@ -1,21 +1,20 @@
 <script lang="ts">
-	// One row under an open group (UI review 02 §5.1), at the list's own height: another version as a
-	// compact line, or the group's state (loading, failed, none) or its "Show all". The list opens
+	// One row under an open group (UI review 02 §5.1), at the list's own height: another version as the
+	// shared row, titled by its own release name (the work's title is the row's above), or the group's state (loading, failed, none) or its "Show all". The list opens
 	// the row (Enter, a click): a version's drawer, the best version's at Related for "Show all", a
 	// retry for a failed load.
-	import ArrowUp from '~icons/ph/arrow-up-bold';
 	import Elbow from '~icons/ph/arrow-elbow-down-right-bold';
-	import { formatBytes, formatCount, showBidi } from '../results/ResultRow.svelte';
+	import ResultRow, { formatCount, showBidi, type Density } from '../results/ResultRow.svelte';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
 	import type { GroupRow } from './expand.svelte';
 
 	interface Props {
 		row: GroupRow;
+		density: Density;
 		testid: string;
 	}
-	let { row, testid }: Props = $props();
+	let { row, density, testid }: Props = $props();
 	const locale = $derived(currentLocale());
 	const parentTitle = $derived(showBidi(row.parent.title ?? row.parent.name));
 </script>
@@ -23,21 +22,17 @@
 <div class="cl-row" data-testid={testid} data-row={row.row}>
 	<Elbow class="cl-elbow" aria-hidden="true" />
 	{#if row.row === 'version'}
-		{@const v = row.hit}
 		<span class="sr-only">{m.search_collapse_version_of({ title: parentTitle })}: </span>
-		<span class="cl-title" data-testid="{testid}-title">{showBidi(v.title ?? v.name)}</span>
-		{#if v.resolution}<span class="cl-fact">{v.resolution}</span>{/if}
-		<span class="cl-fact" data-testid="{testid}-size">{formatBytes(v.size, locale)}</span>
-		<span class="cl-fact">
-			<span class="sr-only">{m.seeders()}: </span><ArrowUp aria-hidden="true" />
-			{#if v.seeders === null}<span role="img" aria-label={m.never_scraped()}>—</span>{:else}<span
-					data-testid="{testid}-seeders"
-					>{formatCount({ value: v.seeders, approx: v.seeders_approx }, locale)}</span
-				>{/if}
-		</span>
-		<span class="cl-fact">
-			<span class="sr-only">{m.discovered()}: </span><RelativeTime seconds={v.discovered_at} />
-		</span>
+		{@const v = row.hit}
+		<!-- Where the badges give way (Compact, a phone): long names can differ only past their cut. -->
+		{#snippet resolution()}<span data-testid="{testid}-resolution">{v.resolution}</span>{/snippet}
+		<ResultRow
+			hit={{ ...v, title: null }}
+			{density}
+			{testid}
+			root={false}
+			extra={v.resolution ? resolution : undefined}
+		/>
 	{:else if row.row === 'more'}
 		<span class="cl-more" data-testid="{testid}-more"
 			>{row.total == null

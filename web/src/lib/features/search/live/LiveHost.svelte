@@ -2,6 +2,7 @@
 	// "12 new results · Show" (§10.4 "Live"): the poller and its banner, loaded by the results panel
 	// once there are rows. The announcement goes through the panel's own polite region.
 	import { tick } from 'svelte';
+	import { page } from '$app/state';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { search } from '$lib/state/search.svelte';
@@ -48,7 +49,11 @@
 		// Scrolled deep, or a selection held (S-search-5): nothing should change under the user.
 		paused: () => {
 			const g = grid();
-			return selection.mode || selection.count > 0 || (!!g && g.scrollTop > g.clientHeight * 2);
+			return (
+				selection.mode ||
+				selection.count > 0 ||
+				(!!g && -g.getBoundingClientRect().top > innerHeight * 2)
+			);
 		},
 		announce: (n) =>
 			announce(
@@ -58,11 +63,16 @@
 			)
 	});
 	$effect(() => live.start());
-	// A new query (or sort) replaces the rows: whatever was counted new is moot.
+	// A new query (or sort) replaces the rows: whatever was counted new is moot, from the moment it's
+	// asked. By the address's text: closing the drawer makes a new `page.url`, and loses no news.
+	const asked = $derived(page.url.search);
+	$effect(() => {
+		void asked;
+		live.reset();
+	});
 	// The query now shown is the one registered for live counts (the old registration is released).
 	$effect(() => {
 		void results.shown;
-		live.reset();
 		const s = results.status === 'ready' ? queryShown() : null;
 		if (s?.ast && results.showing(s)) void live.follow(s);
 		else if (results.shown === null) void live.follow(null); // nothing shown: release the id
@@ -72,8 +82,6 @@
 		await results.reload();
 		live.reset();
 		void live.follow(queryShown(), true); // the count starts again from 0
-		const g = grid();
-		if (g) g.scrollTop = 0;
 		await tick();
 		list()?.moveTo(0);
 	}

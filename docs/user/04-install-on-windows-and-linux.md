@@ -1,6 +1,6 @@
 # Chapter 4: Install on Windows and Linux
 
-Install v0.5.1 from the published Windows or Linux downloads. Check the download first, then choose a service or a portable run. The last two sections explain two warnings Lodestar can show about your PC.
+Install v0.6.0 from the published Windows or Linux downloads. Check the download first, then choose a service or a portable run. The last two sections explain two warnings Lodestar can show about your PC.
 
 > [!NOTE]
 > **What you will learn**
@@ -9,7 +9,7 @@ Install v0.5.1 from the published Windows or Linux downloads. Check the download
 > - Decide when to run the file and when to stop.
 > - Install the Windows service, portable ZIP or Linux service, and say what each leaves on your PC.
 > - Move a data folder off a slow or unsafe filesystem, and fix the Windows port warning with the `netsh` command Insights gives you.
-> - Choose an update setting, install an update and read an [update rollback](glossary.md#update-rollback) on Windows **(newer than v0.5.1)**.
+> - Choose an update setting, install an update and read an [update rollback](glossary.md#update-rollback) on Windows.
 
 ## 4.1 Understand the SmartScreen warning
 <!-- index: SmartScreen; unsigned; code signing -->
@@ -21,7 +21,7 @@ That is why you verify the file yourself before you run it.
 ## 4.2 Check the download before you run it
 <!-- index: checksum; Get-FileHash; SHA-256 -->
 
-A [checksum](glossary.md#checksum) is a short fingerprint of a file. If the file changes by one byte, the fingerprint changes. Download Lodestar only from the project's official release page: [v0.5.1 downloads](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1).
+A [checksum](glossary.md#checksum) is a short fingerprint of a file. If the file changes by one byte, the fingerprint changes. Download Lodestar only from the project's official release page: [v0.6.0 downloads](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.0).
 
 > [!WARNING]
 > Don't run an installer from a mirror, forum post or re-upload. Get it from the official release page instead.
@@ -54,13 +54,13 @@ To check a download on Linux:
 
    **Result:** The line for your file ends in `OK`.
 
-The checksum checks file integrity. The signature checks that the checksum list was signed with the project's release key. v0.5.1 includes `SHA256SUMS.minisig`. The public key has ID `02910813433E81E0`. With [minisign](https://jedisct1.github.io/minisign/) installed, check the signature before relying on the checksums:
+The checksum checks file integrity. The signature checks that the checksum list was signed with the project's release key. v0.6.0 includes `SHA256SUMS.minisig`. The public key has ID `02910813433E81E0`. With [minisign](https://jedisct1.github.io/minisign/) installed, check the signature before relying on the checksums:
 
 1. Open a terminal in a folder that holds `SHA256SUMS` and `SHA256SUMS.minisig`.
 2. Download the public key. In Windows PowerShell, use `curl.exe` in place of `curl`:
 
     ```bash
-    curl --fail --silent --show-error --location --remote-name https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.5.1/packaging/keys/lodestar-release.pub
+    curl --fail --silent --show-error --location --remote-name https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.0/packaging/keys/lodestar-release.pub
     ```
 
 3. Run:
@@ -85,12 +85,12 @@ If the hashes differ, stop. Delete the file and download it again from the offic
 ## 4.4 Install on Windows
 <!-- index: Windows; MSI; portable ZIP; Windows service; Defender; uninstall; REMOVE_DATA -->
 
-Choose a download from the [v0.5.1 release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1). Both Windows packages require `x86_64`.
+Choose a download from the [v0.6.0 release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.0). Both Windows packages require `x86_64`.
 
 | Option | When to use it |
 |---|---|
-| **MSI installer (recommended)** | Run Lodestar as a service that starts with Windows, with firewall rules and a Start-menu shortcut. Download `lodestar-0.5.1-x86_64.msi`. |
-| Portable ZIP | Try Lodestar without installing anything. Download `lodestar-0.5.1-x86_64-windows-portable.zip`. |
+| **MSI installer (recommended)** | Run Lodestar as a service that starts with Windows, with firewall rules and a Start-menu shortcut. Download `lodestar-0.6.0-x86_64.msi`. |
+| Portable ZIP | Try Lodestar without installing anything. Download `lodestar-0.6.0-x86_64-windows-portable.zip`. |
 
 ### Install the MSI
 
@@ -116,7 +116,7 @@ The installer shows a welcome page, the licence, one **Options** page, then **Re
 ![Windows installer options showing both optional checkboxes left unchecked](images/windows-options-illustration.svg)
 *Figure 4.1: Recommended Windows installer options. Illustration, not a live screenshot.*
 
-You can also set the options from the command line, for an unattended install. The two properties are `DEFENDER_EXCLUSION=1` and `WEB_FIREWALL=1`, for example `msiexec /i lodestar-0.5.1-x86_64.msi DEFENDER_EXCLUSION=1`. You can add or remove the Defender exclusion later in **Windows Security → Virus & threat protection → Manage settings → Exclusions**.
+You can also set the options from the command line, for an unattended install. The two properties are `DEFENDER_EXCLUSION=1` and `WEB_FIREWALL=1`, for example `msiexec /i lodestar-0.6.0-x86_64.msi DEFENDER_EXCLUSION=1`. You can add or remove the Defender exclusion later in **Windows Security → Virus & threat protection → Manage settings → Exclusions**.
 
 ### What the installer sets up
 
@@ -126,7 +126,7 @@ You can also set the options from the command line, for an unattended install. T
 | After a crash | Windows restarts it up to twice, 60 seconds apart. After that it stays stopped, and the count starts again after a day, so check a service that stays stopped ([section 6.1](06-troubleshooting.md#61-common-problems)). |
 | Program | `C:\Program Files\Lodestar` |
 | Data | `C:\ProgramData\Lodestar`. Only SYSTEM, Administrators and the service can read it. Logs are in its `logs` folder. |
-| [Restart record](glossary.md#restart-record) | **(Newer than v0.5.1)** `C:\ProgramData\Lodestar-witness`, a folder outside the data folder for [safe restart](glossary.md#safe-restart) ([how it works](03-keep-lodestar-safe.md#38-keep-the-safe-restart-check-on-newer-than-v051)). Keep it out of data-folder backups. If Lodestar can't make it private, or you set the data folder to `C:\ProgramData` itself or to this folder, Lodestar logs a warning at each start, keeps no record for that run and samples at once. |
+| [Restart record](glossary.md#restart-record) | `C:\ProgramData\Lodestar-witness`, a folder outside the data folder for [safe restart](glossary.md#safe-restart) ([how it works](03-keep-lodestar-safe.md#38-keep-the-safe-restart-check-on)). Keep it out of data-folder backups. If Lodestar can't make it private, or you set the data folder to `C:\ProgramData` itself or to this folder, Lodestar logs a warning at each start, keeps no record for that run and samples at once. |
 | Firewall | `6881/udp` ([UDP](glossary.md#udp), for the [DHT](glossary.md#dht)) for the Lodestar program on private networks only. `8090/tcp` only if you ticked the web-page option. |
 | Start menu | A **Lodestar** folder with a **Lodestar** shortcut that opens `http://localhost:8090/` in your browser. |
 
@@ -150,13 +150,13 @@ Open **Settings → Apps → Installed apps** (**Apps & features** on Windows 10
 
 **Result:** The service, program, firewall rules, Start-menu shortcut and any Defender exclusion on the data folder are removed. **Your data stays** in `C:\ProgramData\Lodestar`: your library, password and keys. Reinstalling picks it up again. Small installer log folders named `C:\Windows\Temp\lodestar-secure-*` also stay. Only administrators can read them, and you can delete them.
 
-**(Newer than v0.5.1)** The restart record folder `C:\ProgramData\Lodestar-witness` stays too, even with `REMOVE_DATA=1`. Delete it by hand if you want it gone.
+The restart record folder `C:\ProgramData\Lodestar-witness` stays too, even with `REMOVE_DATA=1`. Delete it by hand if you want it gone.
 
 To delete the data as well, uninstall from an elevated PowerShell with `REMOVE_DATA=1`. Use the same MSI file you installed: Windows ties an uninstall to that exact build, so after an update use the newer file. First go to the folder that holds it:
 
 ```powershell
 cd "$HOME\Downloads"
-msiexec /x lodestar-0.5.1-x86_64.msi REMOVE_DATA=1
+msiexec /x lodestar-0.6.0-x86_64.msi REMOVE_DATA=1
 ```
 
 If you already uninstalled and want the data gone now, install the same MSI again, then run this command.
@@ -169,12 +169,12 @@ If you already uninstalled and want the data gone now, install the same MSI agai
 The portable ZIP installs nothing: no service, no firewall rules, no changes to Windows. Delete the folder to remove it.
 
 1. Verify the ZIP, then extract it into a private folder inside your own user folder, such as **Documents**. Use a local SSD. Don't use the top of a drive, a shared drive, or a synced folder such as OneDrive.
-2. Open **Start Lodestar.cmd**. A console window opens and then your browser opens `http://localhost:8090/`. **(Newer than v0.5.1)** It opens `http://127.0.0.1:8090/`. If Windows asks about the firewall, tick **Private networks** only and clear **Public networks**.
+2. Open **Start Lodestar.cmd**. A console window opens and then your browser opens `http://127.0.0.1:8090/`. If Windows asks about the firewall, tick **Private networks** only and clear **Public networks**.
 3. Copy the setup token from the console and complete setup in the browser.
    **Result:** Lodestar keeps its database and settings in the `data` folder beside `lodestar.exe`.
 4. To stop, press **Ctrl+C** in the console and wait for shutdown to finish. Windows may ask "Terminate batch job (Y/N)?"; answer **N**. The window then prints "Lodestar stopped." and waits for a key; press any key to close it.
    **Result:** Lodestar saves its database and index before exiting.
-   **(Newer than v0.5.1)** Closing the window also stops Lodestar. Windows gives it only a few seconds, so it saves its crawl state first. If time runs out, the next start repairs what wasn't saved, which makes that start slower. **Ctrl+C** is still the safer way, because it waits for every save.
+   Closing the window also stops Lodestar. Windows gives it only a few seconds, so it saves its crawl state first. If time runs out, the next start repairs what wasn't saved, which makes that start slower. **Ctrl+C** is still the safer way, because it waits for every save.
 
 How it differs from the service:
 
@@ -182,14 +182,14 @@ How it differs from the service:
 |---|---|---|
 | Starts with Windows | Yes | No: run **Start Lodestar.cmd** each time |
 | Runs as | Its own account, `NT SERVICE\Lodestar` | You |
-| Data | `C:\ProgramData\Lodestar`, readable by Administrators only | `data` folder beside `lodestar.exe`. **(Newer than v0.5.1)** Readable by you, SYSTEM and Administrators only, as Lodestar sets at each start |
-| Web page | This PC, and other PCs on private networks if you ticked that option | **(Newer than v0.5.1)** This PC only, unless you change **Web address** |
+| Data | `C:\ProgramData\Lodestar`, readable by Administrators only | `data` folder beside `lodestar.exe`. Readable by you, SYSTEM and Administrators only, as Lodestar sets at each start |
+| Web page | This PC, and other PCs on private networks if you ticked that option | This PC only, unless you change **Web address** |
 | Firewall rules | Added for you | Windows asks the first time: allow private networks only |
 | Remove | Uninstall, as above | Delete the folder |
 
 **Recommended:** use the MSI for a PC that stays on. Use the ZIP to try Lodestar.
 
-#### The portable data folder and web page (newer than v0.5.1)
+#### The portable data folder and web page
 
 At each start, the portable copy sets the `data` folder so that only you, SYSTEM and Administrators can open it. Everything inside inherits that. If the folder belongs to another account, holds other files or is the top of a drive, Lodestar logs the warning `system.data_dir_not_private` and leaves it. Keep the folder inside your own user folder, as step 1 says.
 
@@ -207,7 +207,7 @@ The web page answers on this PC only. To open it from another trusted computer o
 ## 4.5 Install on Linux
 <!-- index: Linux; systemd; service; tarball; journalctl -->
 
-Download `lodestar-0.5.1-x86_64-linux-musl.tar.gz` for Intel or AMD Linux, or `lodestar-0.5.1-aarch64-linux-musl.tar.gz` for ARM64 Linux. Each holds one program, `lodestar`, with the web page built in, plus `lodestar.service`, `README.txt` and `LICENSE`. It needs no other packages.
+Download `lodestar-0.6.0-x86_64-linux-musl.tar.gz` for Intel or AMD Linux, or `lodestar-0.6.0-aarch64-linux-musl.tar.gz` for ARM64 Linux. Each holds one program, `lodestar`, with the web page built in, plus `lodestar.service`, `README.txt` and `LICENSE`. It needs no other packages.
 
 **Recommended:** use the included systemd service for an installation that starts at boot. The unit is hardened: it runs as an unprivileged dynamic user (`DynamicUser=yes`), with no extra privileges and a read-only system.
 
@@ -217,8 +217,8 @@ To install the Linux service:
 2. Open a terminal in that folder and extract the archive:
 
     ```bash
-    tar -xzf lodestar-0.5.1-<arch>-linux-musl.tar.gz
-    cd lodestar-0.5.1-<arch>-linux-musl
+    tar -xzf lodestar-0.6.0-<arch>-linux-musl.tar.gz
+    cd lodestar-0.6.0-<arch>-linux-musl
     ```
 
    Replace `<arch>` in both commands with `x86_64` or `aarch64`, matching your download.
@@ -252,7 +252,7 @@ Day to day:
 | Follow the log as it grows | `sudo journalctl -u lodestar -f` |
 | Restart or stop it | `sudo systemctl restart lodestar` or `sudo systemctl stop lodestar` |
 
-**(Newer than v0.5.1)** The service has a second private folder, `/var/lib/lodestar-witness`, for the restart record. [Safe restart](glossary.md#safe-restart) is on by default, so Lodestar fills it. The Windows service has the same kind of folder, `C:\ProgramData\Lodestar-witness`. Don't back either up together with the data folder ([section 3.8](03-keep-lodestar-safe.md#38-keep-the-safe-restart-check-on-newer-than-v051)). If Lodestar can't create the folder, or it's inside the data folder, that run keeps no record and samples at once.
+The service has a second private folder, `/var/lib/lodestar-witness`, for the restart record. [Safe restart](glossary.md#safe-restart) is on by default, so Lodestar fills it. The Windows service has the same kind of folder, `C:\ProgramData\Lodestar-witness`. Don't back either up together with the data folder ([section 3.8](03-keep-lodestar-safe.md#38-keep-the-safe-restart-check-on)). If Lodestar can't create the folder, or it's inside the data folder, that run keeps no record and samples at once.
 
 To try Linux without a service, open a terminal in the extracted folder and run `./lodestar serve` as your normal user. It stores data in `./data`. Stop with **Ctrl+C** and wait for shutdown.
 
@@ -264,7 +264,7 @@ sudo rm /etc/systemd/system/lodestar.service /usr/local/bin/lodestar
 sudo systemctl daemon-reload
 ```
 
-The service is gone. Your data stays in systemd's state folder, `/var/lib/lodestar`, so a reinstall picks it up. To delete it too, run `sudo rm -r /var/lib/private/lodestar` and `sudo rm /var/lib/lodestar` after a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore). This can't be undone. Newer than v0.5.1 also leaves `/var/lib/private/lodestar-witness` and a link `/var/lib/lodestar-witness`: remove those the same way.
+The service is gone. Your data stays in systemd's state folder, `/var/lib/lodestar`, so a reinstall picks it up. To delete it too, run `sudo rm -r /var/lib/private/lodestar` and `sudo rm /var/lib/lodestar` after a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore). This can't be undone. It also leaves `/var/lib/private/lodestar-witness` and a link `/var/lib/lodestar-witness`: remove those the same way.
 
 | Mistake | What to do instead |
 |---|---|
@@ -277,11 +277,11 @@ The service is gone. Your data stays in systemd's state folder, `/var/lib/lodest
 
 Lodestar's database and search index do many small reads and writes, and the database relies on file locking. Some filesystems are slow at this or can't lock files reliably. At start, Lodestar checks which filesystem holds its data folder. It warns you in three places:
 
-- the **Storage & retention** step of the setup wizard **(newer than v0.5.1)**;
-- **Settings**, on the Overview and About screens **(newer than v0.5.1)**;
-- the Insights page, under **Needs attention** **(newer than v0.5.1)**.
+- the **Storage & retention** step of the setup wizard;
+- **Settings**, on the Overview and About screens;
+- the Insights page, under **Needs attention**.
 
-On v0.5.1, the same advice appears only in the start-up log and in `lodestar stats`. A warning never stops you. It tells you what to move and where.
+The same advice is in the start-up log and in `lodestar stats`. A warning never stops you. It tells you what to move and where.
 
 | What the warning says | Why it matters | What to do |
 |---|---|---|
@@ -312,9 +312,8 @@ The Linux service keeps its data under `/var/lib`, so it warns only if you mount
 
 Every connection Lodestar opens to a peer uses a temporary local port, taken from the [dynamic port range](glossary.md#dynamic-port-range) Windows sets aside. Hyper-V, WSL and Docker Desktop can reserve blocks inside that range.
 
-When too few ports are left, fetches fail and other programs on the PC can lose their network access. The Insights page lists this under **Needs attention** **(newer than v0.5.1)**. Lodestar also logs it at start.
+When too few ports are left, fetches fail and other programs on the PC can lose their network access. The Insights page lists this under **Needs attention**. Lodestar also logs it at start.
 
-On v0.5.1 the log is the only place, and it gives a template, not a finished command.
 
 In an elevated PowerShell, find the line (the portable ZIP prints it in its console):
 
@@ -324,7 +323,7 @@ Get-Content -LiteralPath 'C:\ProgramData\Lodestar\logs\lodestar.log' | Select-St
 
 It shows `family`, `fix_start` and `fix_count`. Put them into `netsh int <family> set dynamicport tcp start=<fix_start> num=<fix_count>`. If `fix_count` is 0, no range is large enough: lower the intensity instead, as at the end of this section.
 
-**(Newer than v0.5.1)** Lodestar checks again about once an hour. On v0.5.1 the warning goes away only after a restart.
+Lodestar checks again about once an hour.
 
 The sentence tells you how many ports are left and how many Lodestar and the rest of this PC need. It then gives one of two fixes.
 
@@ -367,7 +366,7 @@ Then restart Lodestar, because the change applies at the next start:
 <!-- index: updates; Windows update; Install now; install window; rollback; probation; Restart now; Event Viewer; update helper; previous.exe; signed list; event ID 901; event ID 900; An update can't be rolled back; Lodestar didn't install the update -->
 
 > [!NOTE]
-> **(Newer than v0.5.1)** v0.5.1 has no in-app update engine. To update it, install the newer MSI over the old one by hand. For the portable ZIP, replace everything in its folder except `data`. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first. Everything in this section needs a newer version.
+> v0.5.1 can't update itself. To update it to v0.6.0, install the newer MSI over the old one by hand. For the portable ZIP, replace everything in its folder except `data`. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first. From v0.6.0 on, the steps in this section work.
 
 A newer Lodestar can check for updates and install one, either when you press **Install now** or by itself inside the [install window](glossary.md#install-window). It goes back by itself if the new version doesn't start properly. This works for the MSI service and the portable ZIP. For the Docker and Linux ways of updating, and the command line, see [Upgrades and Backups](../operations.md#7-upgrades-and-backups).
 
@@ -411,7 +410,7 @@ On Windows, a variable set on the Lodestar service **is lost on every install or
 
 A *service variable* is a setting Windows keeps with the service in the registry, its settings database. Windows hands it to Lodestar when the service starts.
 
-If you still need a variable, set it again after each install or update. The names and allowed values are in [Appendix B](appendix-b-settings-reference.md#updates-settings-on-windows-newer-than-v051). A wrong value stops Lodestar from starting. The command below replaces any variables already set on the service.
+If you still need a variable, set it again after each install or update. The names and allowed values are in [Appendix B](appendix-b-settings-reference.md#updates-settings-on-windows). A wrong value stops Lodestar from starting. The command below replaces any variables already set on the service.
 
 1. Open **Start**, type **Command Prompt**, right-click it and select **Run as administrator**.
 2. In that Command Prompt, paste this command, with your own variable between the quotes, and press Enter. For two or more, separate them with `\0`, as in `"LODESTAR_UPDATES=notify\0LODESTAR_UPDATES_CHANNEL=stable"`:
@@ -460,7 +459,7 @@ With **Install automatically**, these steps run without you inside the install w
 4. Wait for the page to come back. It can take a few minutes. The service must stay running for 60 seconds before the new version counts as good.
    **Result:** The card says Lodestar is up to date on the new version.
 
-The previous installer is kept in `C:\Program Files\Lodestar\updates`, a folder only administrators can change, so a failed update can put it back. **(Newer than v0.5.1)** After you installed the MSI by hand, Lodestar also downloads the installer of the version you run now. It checks it against the signed list, then keeps it there before the install starts. The version you installed by hand must itself be newer than v0.5.1.
+The previous installer is kept in `C:\Program Files\Lodestar\updates`, a folder only administrators can change, so a failed update can put it back. After you installed the MSI by hand, Lodestar also downloads the installer of the version you run now. It checks it against the signed list, then keeps it there before the install starts. The version you installed by hand must itself be newer than v0.5.1.
 
 **Install now** works only with the default data folder, `C:\ProgramData\Lodestar`. With any other data folder, download the new installer and run it.
 
@@ -469,7 +468,7 @@ Sometimes Windows needs a restart to put the new files in place. Nothing asks yo
 ![The Updates screen with the status card showing 0.5.3 available and an Install now button](images/windows-update-status-illustration.svg)
 *Figure 4.3: The Updates status card. Illustration, not a live screenshot.*
 
-#### If the page says "Lodestar didn't install the update" (newer than v0.5.1)
+#### If the page says "Lodestar didn't install the update"
 
 **Settings → Updates** shows this notice when the update helper stopped before it changed anything. Nothing was installed or changed, and Lodestar is still on the old version.
 
@@ -514,21 +513,23 @@ What you see:
 - Portable: the screen shows nothing. The old version runs again. The console window and `data\logs\lodestar.jsonl` record it.
 - In **Event Viewer**, under **Windows Logs → Application**, the service writes a **Warning** from the source **Lodestar**, event ID 4, while the rollback runs. It says the service is waiting because an update is being undone in its data folder. The service carries on by itself afterwards. Until then it stays idle, so nothing opens a half-restored library. Older versions don't write this Warning.
 
-**Roll back by hand (newer than v0.5.1).** On the MSI service, an update that passed its health check can be undone. **Settings → Updates** then offers **Roll back to** the version you ran before, in the **Danger zone**.
+**Roll back by hand.** On the MSI service, an update that passed its health check can be undone. **Settings → Updates** then offers **Roll back to** the version you ran before, in the **Danger zone**.
 
 1. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first.
 2. Select **Roll back to** *version* and confirm with your password. The dialog says whether your library goes back to its state from before the update, and how many torrents found since then that removes.
-   **Result:** the page stops answering while the update helper stops the service. It restores your library from the snapshot the update took, if it took one, reinstalls the previous version and starts the service again. This takes a few minutes. The update history then says the update was rolled back by hand, if the version you went back to also has Roll back (newer than v0.5.1); an older one's history leaves the rollback out. The version you left isn't offered again until a newer release.
+   **Result:** the page stops answering while the update helper stops the service. It restores your library from the snapshot the update took, if it took one, reinstalls the previous version and starts the service again. This takes a few minutes. The update history then says the update was rolled back by hand, if the version you went back to also has Roll back; an older one's history leaves the rollback out. The version you left isn't offered again until a newer release.
 
 Roll back is offered only for the last update the update helper installed, while the previous version's installer is kept. If that update changed your library's format, its snapshot (kept for 90 days) must still be there too. Otherwise the screen says why not. Before a snapshot is restored, Lodestar removes from it what you deleted, held back or purged since the update, so nothing you removed comes back.
 
 The portable ZIP has no **Roll back** yet. To go back to an older version on purpose, install that version's ZIP or MSI by hand. If the newer version changed your library's format, the older one can't open it. Restore the backup you took before the update ([section 3.7](03-keep-lodestar-safe.md#37-back-up-and-restore)).
 
+**After any rollback, check your settings.** If you use **VPN interface**, open **Settings → Crawler** and check that it still names your VPN. If it's empty, set it again, then restart Lodestar.
+
 An administrator can ask for the same rollback from a command prompt opened with **Run as administrator**: `"C:\Program Files\Lodestar\lodestar.exe" rollback --update`. It says what it would do and asks before it goes ahead.
 
 **If the update helper won't roll back,** **Settings → Updates** says why. The helper also writes a **Warning**, event ID 901, to the Application log, with a short code. Its source is **Lodestar update helper**. The full reason is in `updates\result.json` in Lodestar's data folder. Nothing was changed, and the service keeps running.
 
-**If an update goes ahead without a way back,** the **Lodestar update helper** writes a **Warning**, event ID 901 **(newer than v0.5.1)**. Only **Install now** goes ahead like that. An automatic install with no way back installs nothing. It goes to the Application log. Its source is **Lodestar update helper**. The text says why no installer for your version could be kept.
+**If an update goes ahead without a way back,** the **Lodestar update helper** writes a **Warning**, event ID 901. Only **Install now** goes ahead like that. An automatic install with no way back installs nothing. It goes to the Application log. Its source is **Lodestar update helper**. The text says why no installer for your version could be kept.
 
 - If it says a file in Lodestar's updates folder was thrown away and you didn't put it there, check who can change `C:\ProgramData\Lodestar`.
 - If the update then fails its health check, restore your backup or install your old version's MSI by hand.
@@ -561,7 +562,7 @@ What to expect once a restart is offered:
 | Problem | What to do |
 |---|---|
 | **Install now** is missing or does nothing | The button shows only while a newer release is offered, it hasn't been skipped, and this install can update itself. If the last check is out of date, it refuses. Select **Check now**. For a service, the data folder must be `C:\ProgramData\Lodestar`. The portable folder must hold `lodestar.exe` with `data` beside it. The reason shows beside **Install automatically** under **How to update**. |
-| The page says "Lodestar didn't install the update" | The update helper couldn't confirm which account owns some running programs, so it installed nothing. Select **Install now** to try again. If it keeps happening, follow [the steps for this notice](#if-the-page-says-lodestar-didnt-install-the-update-newer-than-v051). |
+| The page says "Lodestar didn't install the update" | The update helper couldn't confirm which account owns some running programs, so it installed nothing. Select **Install now** to try again. If it keeps happening, follow [the steps for this notice](#if-the-page-says-lodestar-didnt-install-the-update). |
 | The page says the update is waiting | Windows wouldn't start the service at the end of the install, so nothing changed. Lodestar tries again at the next Windows start unless you switch updates **Off** or pause them first. |
 | An update didn't install by itself | Open **Settings → Updates** and read the release's line. It shows when it installs, if it will. A release that needs manual steps, a level above **Which releases**, a pause, or **An update can't be rolled back** keeps it waiting for **Install now**. Check that the PC is on during the install window. |
 | The update rolled back | The failed version is skipped, so **Install now** refuses it. Keep running the old version and wait for the next release. Report the failure ([section 6.3](06-troubleshooting.md#63-get-help)), and don't install the failed build by hand. |
@@ -582,7 +583,7 @@ Answers are in [Appendix A](appendix-a-answers.md#chapter-4-install-on-windows-a
 > - Windows builds are unsigned, so SmartScreen warns. Compare the `Get-FileHash` value with the checksum, and if they differ, don't run the file.
 > - The MSI is the recommended Windows install; uninstalling keeps your data unless you ask otherwise.
 > - A data folder on a share or FUSE filesystem belongs on a local disk.
-> - On Windows, **Install automatically** with **Fixes only** and **Always install security fixes** on is the recommended update setting **(newer than v0.5.1)**. Updates install inside the install window, a failed update rolls back on its own, and one that couldn't be rolled back waits for you.
+> - On Windows, **Install automatically** with **Fixes only** and **Always install security fixes** on is the recommended update setting. Updates install inside the install window, a failed update rolls back on its own, and one that couldn't be rolled back waits for you.
 
 <!-- nav:start -->
 ---

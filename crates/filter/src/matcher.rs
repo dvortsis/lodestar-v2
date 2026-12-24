@@ -24,9 +24,9 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use lodestar_classify::{Category, Classification, FileInfo, Record};
-use lodestar_search::DocEnrichment;
 use lodestar_search::query::{DateField, NumField, ShareBy, TextField, When};
 use lodestar_search::tokenizer::{Tok, TokKind, tokenize};
+use lodestar_search::{DocEnrichment, RuleEnrichment};
 use lodestar_search::{Node, flag_names};
 
 use crate::core::Item;
@@ -738,7 +738,7 @@ pub struct Doc<'a> {
     /// as found's ([`Doc::as_adult`]).
     texts: Texts<'a>,
     titles: OnceCell<Vec<Text>>,
-    enrichment: OnceCell<Option<DocEnrichment>>,
+    enrichment: OnceCell<Option<RuleEnrichment>>,
     /// The Adult reading's: the reading as found's enrichment, with its
     /// own tags ([`Doc::as_adult`]).
     adult: Option<AdultTags<'a>>,
@@ -813,7 +813,7 @@ enum Texts<'a> {
 }
 
 /// A torrent's tags read as Adult, from its tags as found (`rest`):
-/// [`DocEnrichment::new`] writes the content type first and then the
+/// [`RuleEnrichment::new`] writes the content type first and then the
 /// adult kind, and nothing else in it reads the classification
 /// differently as Adult ([`Classification::as_adult`]).
 struct AdultTags<'a> {
@@ -926,7 +926,7 @@ impl<'a> Doc<'a> {
             }
             None => {
                 let _ = enrichment.set(facts.map(|f| {
-                    DocEnrichment::new(&Record::new(f.class), Some(&f.class.composition))
+                    RuleEnrichment::new(&Record::new(f.class), Some(&f.class.composition))
                 }));
                 None
             }
@@ -985,8 +985,10 @@ impl<'a> Doc<'a> {
     }
 
     pub(crate) fn tag_keys(&self) -> &IdSet {
-        self.tag_keys
-            .get_or_init(|| prefilter::tag_keys(self.enrichment()))
+        self.tag_keys.get_or_init(|| match self.facts {
+            Some(f) => prefilter::class_tag_keys(f.class),
+            None => IdSet::default(),
+        })
     }
 
     /// Whether the torrent has the tag `t` (`res:1080p`).
@@ -1013,6 +1015,9 @@ impl<'a> Doc<'a> {
     /// The positions of your rules that could match, in order.
     /// `neutral` words never count (CSX-5 *Neutralize term*).
     pub(crate) fn candidates(&self, rules: &RuleList, neutral: &[String]) -> Vec<u32> {
+        if rules.is_empty() {
+            return Vec::new();
+        }
         rules.candidates(self.keys(), &|| self.tag_keys(), |g, clauses| {
             self.passes(g, clauses, neutral)
         })
@@ -1238,9 +1243,9 @@ impl<'a> Doc<'a> {
             })
     }
 
-    /// The enrichment: every field but `tags`, which only
-    /// [`Doc::tag_keys`] and [`Doc::has_tag`] read, since the Adult
-    /// reading's are its own.
+    /// The enrichment, for the fields read from it: not `tags`, which only
+    /// [`Doc::has_tag`] reads, since the Adult reading's are its own, nor
+    /// `titles` ([`Doc::titles`]) or the title identity, which it lacks.
     fn enrichment(&self) -> Option<&DocEnrichment> {
         if let Some(a) = &self.adult {
             return Some(a.found);
@@ -1248,18 +1253,20 @@ impl<'a> Doc<'a> {
         self.enrichment
             .get_or_init(|| {
                 let f = self.facts?;
-                Some(DocEnrichment::new(
+                Some(RuleEnrichment::new(
                     &Record::new(f.class),
                     Some(&f.class.composition),
                 ))
             })
-            .as_ref()
+            .as_deref()
     }
 
     fn titles(&self) -> &[Text] {
         self.titles.get_or_init(|| {
-            self.enrichment()
-                .map(|e| e.titles.iter().map(|t| fasttok::tokens(t)).collect())
+            // The same whether the torrent is read as Adult or not.
+            self.facts
+                .map(|f| lodestar_search::class_titles(f.class))
+                .map(|titles| titles.map(fasttok::tokens).collect())
                 .unwrap_or_default()
         })
     }
@@ -1760,7 +1767,7 @@ impl<'a> Doc<'a> {
 }
 
 /// The tags of a torrent read as Adult, and their keys, from its
-/// enrichment as found (`e`, with keys `keys`): [`DocEnrichment::new`]
+/// enrichment as found (`e`, with keys `keys`): [`RuleEnrichment::new`]
 /// reads the classification only for its first tags, the content type and
 /// then the adult kind, and [`Classification::as_adult`] changes nothing
 /// else it reads (`adult` is `found.as_adult()`). `None` where the tags
@@ -1804,7 +1811,7 @@ fn adult_tags<'a>(
     );
     #[cfg(debug_assertions)]
     {
-        let fresh = DocEnrichment::new(&Record::new(adult), Some(&adult.composition));
+        let fresh = RuleEnrichment::new(&Record::new(adult), Some(&adult.composition));
         let derived: Vec<&String> = tags.iter().collect();
         assert_eq!(
             derived,
@@ -1814,7 +1821,7 @@ fn adult_tags<'a>(
         assert_eq!(
             DocEnrichment {
                 tags: Vec::new(),
-                ..fresh.clone()
+                ..(*fresh).clone()
             },
             DocEnrichment {
                 tags: Vec::new(),
@@ -2128,7 +2135,114 @@ mod tests {
             prop_assert!(apart.capacity() <= RESERVE_FILES.max(2 * apart.len()));
             // Nothing is reserved that the text doesn't account for.
             let bytes: usize = name.len() + f.iter().map(|f| f.path.iter().map(String::len).sum::<usize>() + 1).sum::<usize>();
-            prop_assert!(tokens.len() <= 2 * bytes + 1);
+            let extra = tokens.iter().filter(|t| t.extra()).count();
+            prop_assert!(tokens.len() - extra <= 2 * bytes + 1);
+            // Each text here is one word.
+            prop_assert!(extra <= crate::normalize::MAX_FORMS * (n + 1));
+        }
+    }
+
+    /// A classification with any of what the enrichment is made of: a
+    /// release's, with some fields as no name gives them.
+    fn any_class() -> impl Strategy<Value = Classification> {
+        use lodestar_release_parser::{AudioCodec, Hdr};
+        let name = prop::sample::select(vec![
+            MOVIE,
+            "Show.S01E02-E04.German.DL.2160p.HDR.HEVC.TrueHD.Atmos-GRP",
+            "Some Artist - An Album (2004) [FLAC]",
+            "plain words",
+            "xxx.Title.2011.1080p",
+            "",
+        ]);
+        let text = || {
+            prop::sample::select(vec![
+                "",
+                "GRP",
+                "Grp",
+                "GR\u{DC}PPE",
+                "\u{39F}\u{394}\u{39F}\u{3A3}",
+                "a, B",
+                "\u{130}x",
+            ])
+        };
+        let ways = (
+            prop::collection::vec(prop::sample::select(Hdr::ALL), 0..4),
+            prop::collection::vec(prop::sample::select(AudioCodec::ALL), 0..4),
+            prop::collection::vec(prop::sample::select(vec!["de", "en", "fr"]), 0..4),
+            prop::option::of(text()),
+            prop::collection::vec(text(), 0..4),
+            prop::option::of(text()),
+            any::<bool>(),
+        );
+        (name, ways).prop_map(
+            |(name, (hdr, audio, languages, group, alts, title, adult))| {
+                let mut c = classify(name, &files(FILES));
+                let r = &mut c.title.release;
+                (r.hdr, r.audio, r.languages) = (hdr, audio, languages);
+                r.group = group.map(str::to_owned);
+                r.alt_titles = alts.into_iter().map(str::to_owned).collect();
+                r.title = title.map_or(std::mem::take(&mut r.title), str::to_owned);
+                if adult { c.as_adult() } else { c }
+            },
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(3000))]
+
+        /// The tags' keys and the titles read from a classification are
+        /// those of the enrichment made from its record.
+        #[test]
+        fn a_classification_reads_as_its_enrichment(class in any_class()) {
+            let e = RuleEnrichment::new(&Record::new(&class), Some(&class.composition));
+            prop_assert_eq!(prefilter::class_tag_keys(&class), prefilter::tag_keys(Some(&e)));
+            prop_assert_eq!(lodestar_search::class_titles(&class).collect::<Vec<_>>(), &e.titles[..]);
+        }
+
+        /// Every rule matches as the reference has it, which makes the whole
+        /// enrichment for each, whatever the classification holds, as found
+        /// and as Adult. One judgment answers them all, so a field is read
+        /// before and after the enrichment is made.
+        #[test]
+        fn any_classification_agrees_with_the_reference(
+            class in any_class(),
+            queries in prop::collection::vec(prop::sample::select(vec![
+                "matrix", "title:matrix", "title:grp", "year:1999", "year:>2000", "season:1",
+                "episode:3", "junk:>0", "res:1080p", "group:grp", "lang:de", "hdr:hdr10",
+                "audio:flac", "type:movie", "type:adult", "has:sample", "video:>50%",
+                "-res:1080p", "title:matrix -group:grp", "size:>1kb", "codec:x264", "codec:x265",
+                "group:gr\u{FC}ppe",
+            ]), 1..8),
+        ) {
+            let f = files(FILES);
+            let facts = |class| Facts {
+                class,
+                size: 1 << 30,
+                piece_len: 1 << 20,
+                flags: 0,
+                discovered_at: 1_000_000,
+                now: 1_000_000 + 3600,
+            };
+            let item = |c: &Classification| Item {
+                hashes: &[[0xab; 20]],
+                name: MOVIE,
+                files: &f,
+                content_type: c.content_type,
+            };
+            let adult = class.as_adult();
+            let (found, as_adult) = (item(&class), item(&adult));
+            let (found_facts, adult_facts) = (facts(&class), facts(&adult));
+            let doc = Doc::new(&found, Some(&found_facts));
+            let second = doc.as_adult(&as_adult, Some(&adult_facts));
+            for q in &queries {
+                let node = parse(q).expect("parses");
+                for (d, item, facts) in
+                    [(&doc, &found, &found_facts), (&second, &as_adult, &adult_facts)]
+                {
+                    let expected = reference::matches(item, Some(facts), &node, &[]);
+                    prop_assert_eq!(d.matches(&node, &[]), expected, "{} as {:?}", q, item.content_type);
+                }
+            }
         }
     }
 

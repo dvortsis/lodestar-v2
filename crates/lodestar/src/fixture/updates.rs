@@ -215,6 +215,7 @@ impl Sample {
                 to_version: None,
                 lost_torrents: None,
                 restores_store: None,
+                revoked_key: false,
             },
             notices: vec![],
             history: vec![],
