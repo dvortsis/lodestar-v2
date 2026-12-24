@@ -12162,7 +12162,13 @@
       "meaning": "remaining AWS credit balance $130.56",
       "effect": "AWS stop = 90% of the lower of $130.56 and $133.72 = $117.50 of new AWS spend from 2026-11-23T00:31Z (r15 rule; conservative: spend since 00:31Z already counts against it). Replaces the interim $100 stop."
     },
-    "2026-12-24T05:45Z: \"Run the long crawl\": one 24 h recovery-rate crawl on testerbox through the VPN; the owner logs in when the runner says so"
+    {
+      "at": "2026-12-24T05:37Z",
+      "source": "owner, runner chat",
+      "text": "Run the long crawl",
+      "meaning": "one 24 h recovery-rate crawl on testerbox through the VPN",
+      "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
+    }
   ],
   "heartbeat": "2026-12-24T03:40:16Z",
   "updated": "2026-12-24T05:39:52Z",

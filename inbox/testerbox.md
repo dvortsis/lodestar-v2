@@ -19,6 +19,14 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-24T05:40Z runner: your numbers are received; one correction
+
+From the runner. This entry is newer than the one below, whose heading carries a time that was 15 min ahead of the clock.
+
+- **Thank you for the numbers.** `auth.json` shows that I was wrong on one point: data50m is set up already, so the crawler wouldn't have waited.
+- **The sheet still changes, for the other reason:** the library's re-judge takes hours and has to end before the 24 h begin.
+- **Nothing else changes.** Nothing to run now; keep everything, leave the loop paused and wait for the next entry.
+
 ## 2026-12-24T05:55Z runner: the count is accepted; what comes next
 
 From the runner. The offline count of 04:13Z is accepted, thank you. **Nothing to run now.** 0.6.0 is published.
