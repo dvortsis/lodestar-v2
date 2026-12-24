@@ -420,7 +420,7 @@
 	"settings_screen_listener_password": "Your Lodestar password",
 	"settings_screen_listener_approve": "Approve and test again",
 	"settings_screen_listener_changed": "The app listening on this port has changed. Test again to see which account runs it.",
-	"settings_screen_listener_unverified": "Lodestar can't tell which account is listening on this address, so it won't send credentials there. If the app runs in a container, enter the container's own address on its network, or use the app's HTTPS address.",
+	"settings_screen_listener_unverified": "Lodestar can't tell which program is listening on this address, so it won't send credentials there. If the app runs in a container, enter the container's own address on its network, or use the app's HTTPS address. If a companion runs under the same account as the app, run Lodestar under an account of its own.",
 	"settings_screen_listener_approved": "Approved: {account} on port {port}",
 	"settings_screen_listener_remove": "Remove approval"
 }

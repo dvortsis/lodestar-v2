@@ -28,6 +28,7 @@ const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
     matched: None,
+    core_beneath: false,
 };
 
 fn prepared(store: &Store, name: &str) -> Prepared {

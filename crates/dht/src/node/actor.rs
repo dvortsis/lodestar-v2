@@ -1307,6 +1307,7 @@ impl Actor {
                         .iter()
                         .flat_map(|f| f.table.entries().map(|e| e.info))
                         .collect(),
+                    sample_interval_scale: self.cfg.sample_interval_scale,
                     lookups: self.lookups.len(),
                     sample_frontier: self.sampler.frontier_len(),
                     sample_known: self.sampler.known(),
@@ -2464,11 +2465,17 @@ impl Actor {
         }
     }
 
+    /// Not paused, and nothing else holds the node back
+    /// ([`super::Config::may_start`]).
+    fn may_start(&self) -> bool {
+        !self.paused && (self.cfg.may_start.as_ref()).is_none_or(|may| (may.0)())
+    }
+
     /// Starts queued requests while there's a free slot, unless paused or
     /// parked for the bootstrap.
     fn start_queued(&mut self, sockets: &[SendSocket], now: Instant) {
         let running = self.running_slots();
-        while !self.paused && self.active_get_peers < running && !self.parks_lookups(now) {
+        while self.may_start() && self.active_get_peers < running && !self.parks_lookups(now) {
             let Some((hash, reply, permit)) = self.get_peers_queue.pop_front() else {
                 break;
             };
@@ -3756,7 +3763,7 @@ impl Actor {
         self.join_refresh_tick(sockets);
         self.drop_cancelled_queued();
         self.scrape_tick(sockets, now_i);
-        if self.cfg.harvest.sample && !self.paused {
+        if self.cfg.harvest.sample && self.may_start() {
             self.sample_tick(sockets, now_i);
         }
 
@@ -3832,7 +3839,7 @@ impl Actor {
         for lid in std::mem::take(&mut self.stalled) {
             self.drive_lookup(sockets, lid);
         }
-        while !self.paused && self.active_scrapes < MAX_SCRAPES {
+        while self.may_start() && self.active_scrapes < MAX_SCRAPES {
             // A caller that stopped waiting doesn't cost a lookup.
             while self
                 .scrape_queue
@@ -4543,6 +4550,45 @@ mod tests {
         assert_eq!(s.peer_cancelled, 1);
         assert_eq!(s.lookups_completed, 0);
         assert_eq!(s.peer_permit_returns, [0; PermitReturn::ALL.len()]);
+    }
+
+    /// While [`Config::may_start`] says no, a queued request or scrape waits
+    /// and isn't dropped, and no node is sampled; they start at the next
+    /// turn after.
+    #[test]
+    fn a_node_held_back_starts_nothing_and_drops_nothing() {
+        use std::sync::atomic::AtomicBool;
+        let (mut a, sockets) = fixture();
+        let remote: SocketAddr = unbound(false, UNBOUND);
+        a.families[0]
+            .table
+            .insert(candidate(remote), Contact::Response, 0);
+        let may = Arc::new(AtomicBool::new(false));
+        let asked = may.clone();
+        a.cfg.may_start = Some(crate::node::MayStart(Arc::new(move || {
+            asked.load(Ordering::Relaxed)
+        })));
+        let (tx, mut rx) = oneshot::channel();
+        a.on_command(Command::RequestPeers(InfoHash([7; 20]), tx, None));
+        let _reply = rx.try_recv().unwrap().unwrap();
+        let (scrape, _scraped) = oneshot::channel();
+        a.on_command(Command::Scrape(InfoHash([8; 20]), scrape));
+        a.cfg.harvest.sample = true;
+        let scrapes = |a: &Actor| (a.active_scrapes, a.scrape_queue.len());
+        let sampled = |a: &Actor| a.sampler.frontier_len() + a.sampler.known();
+        for _ in 0..3 {
+            a.maintain(&sockets);
+        }
+        assert_eq!((a.active_get_peers, a.get_peers_queue.len()), (0, 1));
+        assert_eq!((scrapes(&a), sampled(&a)), ((0, 1), 0));
+        assert!(!a.may_start());
+        may.store(true, Ordering::Relaxed);
+        a.maintain(&sockets);
+        assert_eq!((a.active_get_peers, a.get_peers_queue.len()), (1, 0));
+        assert_eq!(scrapes(&a), (1, 0));
+        assert_ne!(sampled(&a), 0);
+        a.paused = true;
+        assert!(!a.may_start(), "a pause holds it back all the same");
     }
 
     #[test]

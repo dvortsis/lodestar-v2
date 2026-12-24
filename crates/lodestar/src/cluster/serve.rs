@@ -121,10 +121,11 @@ pub trait ApplyShare: Send + Sync + 'static {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
 }
 
-/// The coordinator's pool, and its DHT node while it runs.
+/// The coordinator's pool, and its DHT's source, which hands the share to
+/// every node it makes.
 pub struct CoordinatorShare {
     pub pool: lodestar_sources::PoolHandle,
-    pub dht: Option<CoordinatorDht>,
+    pub dht: Option<Arc<lodestar_pipeline::DhtSource>>,
 }
 
 impl ApplyShare for CoordinatorShare {
@@ -133,16 +134,12 @@ impl ApplyShare for CoordinatorShare {
         share: Politeness,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
         let pool = self.pool.clone();
-        let dht = self
-            .dht
-            .as_ref()
-            .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).clone());
+        if let Some(dht) = &self.dht {
+            dht.set_sample_scale(share.bep51_interval_scale);
+        }
         Box::pin(async move {
             let cap = crate::worker::runtime::ShareCap(share);
             pool.set_ip_cap(Some(Arc::new(cap))).await;
-            if let Some(node) = dht {
-                node.set_sample_scale(share.bep51_interval_scale).await;
-            }
         })
     }
 }
@@ -1585,11 +1582,11 @@ async fn coordinator_address(tick: &Tick, wiring: &Wiring, seen: &mut Seen) {
 /// meanwhile (a settings change restarts it) gets it within a minute. An
 /// invalid share is refused and the last one stands; the coordinator's
 /// DHT shard stays its own (`[dht]` settings), as before.
-async fn coordinator_share(tick: &Tick, wiring: &Wiring, seen: &mut Seen) {
+async fn coordinator_share(placement: &Placement, wiring: &Wiring, seen: &mut Seen) {
     let Some(apply) = &wiring.coordinator_share else {
         return;
     };
-    let Ok(share) = checked_share(tick.placement.coordinator().politeness) else {
+    let Ok(share) = checked_share(placement.coordinator().politeness) else {
         return;
     };
     let fresh = seen
@@ -1598,9 +1595,10 @@ async fn coordinator_share(tick: &Tick, wiring: &Wiring, seen: &mut Seen) {
     if fresh {
         return;
     }
-    seen.share = Some((share, Instant::now()));
-    // Bounded: a stuck pool or node never holds the tick.
-    let _ = tokio::time::timeout(Duration::from_secs(2), apply.apply(share)).await;
+    // Bounded: a stuck pool never holds the tick, and is asked again at the
+    // next one.
+    let applied = tokio::time::timeout(Duration::from_secs(2), apply.apply(share)).await;
+    seen.share = applied.is_ok().then(|| (share, Instant::now()));
 }
 
 /// Only a public address enters the planner's set: never a loopback,
@@ -1681,7 +1679,7 @@ async fn step(tick: &Arc<Tick>, server: &Arc<ClusterServer>, wiring: &Wiring, se
     new_sessions(tick, &fleet_snapshot, seen);
     // Members whose queue was full are retried by the next tick's sync.
     let _ = tick.placement.sync(&fleet_snapshot, server);
-    coordinator_share(tick, wiring, seen).await;
+    coordinator_share(&tick.placement, wiring, seen).await;
     coordinator_address(tick, wiring, seen).await;
     let Some(fleet) = &tick.fleet else { return };
     let now = wiring.clock.now_secs();
@@ -2285,8 +2283,12 @@ impl Inner {
         let mut gone = running.tick_gone;
         let _ =
             tokio::time::timeout(CLOSE_TICK, async { while gone.changed().await.is_ok() {} }).await;
+        let after = lodestar_cluster::cutoff::hand_over(running.server.heartbeat_interval());
         running.server.shutdown();
         let _ = running.task.await;
+        // From here [`run`] looks after the shares of the workers that were
+        // connected.
+        self.wiring.placement.closed(Instant::now(), after);
         {
             let mut state = self.state();
             state.base = state.base.plus(Totals::of(&running.server.snapshot()));
@@ -2967,10 +2969,25 @@ async fn run(
 ) {
     // Set only while workers are allowed and the port isn't open.
     let mut retry: Option<StartRetry> = None;
+    // What the coordinator was given while no tick does it: with the port
+    // closed, the workers' shares still end in time.
+    let mut seen = Seen::default();
+    let mut owed = false;
     loop {
         let due = retry.map(|r| r.at);
+        let placement = &inner.wiring.placement;
+        if running.is_some() {
+            // Once after a close too: its last tick may not have got through.
+            (seen, owed) = (Seen::default(), true);
+        }
+        let holding = running.is_none() && (placement.holding() || owed);
         tokio::select! {
             _ = stopped.changed() => break,
+            () = tokio::time::sleep(TICK), if holding => {
+                placement.expire(Instant::now());
+                coordinator_share(placement, &inner.wiring, &mut seen).await;
+                owed = seen.share.is_none();
+            }
             changed = allowed.changed() => {
                 if changed.is_err() {
                     break;
@@ -3365,6 +3382,69 @@ mod tests {
         })
         .await;
         assert_eq!(h.start_failure(), None);
+        cluster.shutdown().await;
+    }
+
+    /// With the port closed, or never open, no tick looks after the plan:
+    /// the coordinator gets its whole share back all the same once the
+    /// workers that may still dial must have stopped.
+    #[tokio::test]
+    async fn a_closed_port_gives_the_coordinator_its_share_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let shares = Arc::new(Shares::default());
+        let mut w = wiring(dir.path(), false, any_port());
+        w.coordinator_share = Some(shares.clone());
+        let placement = w.placement.clone();
+        let soon = Duration::from_millis(1);
+        placement.expect([WorkerId(1)], Instant::now(), soon);
+        assert_ne!(placement.coordinator().politeness, Politeness::ALONE);
+        let cluster = Cluster::start(w).await.unwrap();
+        until("alone again", || {
+            let applied = shares.0.lock().unwrap().clone();
+            (applied.last() == Some(&Politeness::ALONE), applied)
+        })
+        .await;
+        assert!(!placement.holding());
+        cluster.shutdown().await;
+    }
+
+    /// A pool that doesn't take the share in time is asked again, also when
+    /// no worker's share is held any more.
+    #[tokio::test]
+    async fn a_closed_port_gives_a_stuck_pool_its_share_again() {
+        #[derive(Default)]
+        struct StuckOnce {
+            asked: AtomicBool,
+            taken: Arc<Mutex<Vec<Politeness>>>,
+        }
+        impl ApplyShare for StuckOnce {
+            fn apply(
+                &self,
+                share: Politeness,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>
+            {
+                let stuck = !self.asked.swap(true, Ordering::SeqCst);
+                let taken = self.taken.clone();
+                Box::pin(async move {
+                    if stuck {
+                        std::future::pending::<()>().await;
+                    }
+                    taken.lock().unwrap().push(share);
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pool = Arc::new(StuckOnce::default());
+        let mut w = wiring(dir.path(), false, any_port());
+        w.coordinator_share = Some(pool.clone());
+        w.placement
+            .expect([WorkerId(1)], Instant::now(), Duration::from_millis(1));
+        let cluster = Cluster::start(w).await.unwrap();
+        until("the share taken", || {
+            let taken = pool.taken.lock().unwrap().clone();
+            (taken == [Politeness::ALONE], taken)
+        })
+        .await;
         cluster.shutdown().await;
     }
 
@@ -5247,34 +5327,43 @@ mod tests {
         }
     }
 
-    /// WK-10e: the tick applies the coordinator's own share of the plan,
-    /// at once when it changes and not again while it holds; a worker that
-    /// may share its public address splits it.
+    /// WK-10e: the tick applies the coordinator's own share of the plan, at
+    /// once when it changes and not again while it holds. Just started, an
+    /// enrolled worker may still be dialling, so its connections are split
+    /// (X-worker-cutoff-pause); once that one reports in from an address of
+    /// its own, they aren't.
     #[tokio::test]
     async fn the_coordinator_applies_its_own_share() {
+        use lodestar_cluster::proto::{Capabilities, Hello, ToCoordinator};
         let mut r = rig(None).await;
         let shares = Arc::new(Shares::default());
         r.wiring.coordinator_share = Some(shares.clone());
+        let ip = |n| std::net::IpAddr::from([81, 2, 69, n]);
+        r.tick.placement.set_coordinator_ips(vec![ip(1)]);
+        let after = Duration::from_secs(3600);
+        let enrolled = [r.creds.worker()];
+        r.tick.placement.expect(enrolled, Instant::now(), after);
         r.step().await;
         r.step().await;
-        assert_eq!(
-            *shares.0.lock().unwrap(),
-            vec![Politeness::ALONE],
-            "alone, applied once"
-        );
-        // A worker whose address is unknown might be behind the
-        // coordinator's: the planner splits the coordinator's share.
-        let _link = session_at(&r.addr, &r.creds).await;
+        let split = r.tick.placement.coordinator().politeness;
+        assert_eq!(split.per_peer_ip, 1);
+        assert_eq!(*shares.0.lock().unwrap(), [split], "applied once");
+        let mut link = lodestar_cluster::connect(&r.addr, &r.creds, Arc::new(SystemClock), WAIT)
+            .await
+            .expect("a link");
+        let there = Capabilities {
+            external_ips: vec![ip(2)],
+            ..Capabilities::default()
+        };
+        let hello = Hello::new(r.creds.worker().0, there);
+        link.send(ToCoordinator::Hello(hello)).await.unwrap();
         until("connected", || {
             let s = r.sessions();
             (s.1, s)
         })
         .await;
         r.step().await;
-        let applied = shares.0.lock().unwrap().clone();
-        let now = r.tick.placement.coordinator().politeness;
-        assert_ne!(now, Politeness::ALONE, "the plan split it");
-        assert_eq!(applied, vec![Politeness::ALONE, now]);
+        assert_eq!(*shares.0.lock().unwrap(), [split, Politeness::ALONE]);
     }
 
     /// WK-10e: a share the protocol wouldn't accept is refused, so the
@@ -5651,6 +5740,7 @@ mod tests {
             session: Some(1),
             draining: false,
             paused: false,
+            stopped: false,
             offset_ms: 0,
             skewed: false,
             leases: 0,

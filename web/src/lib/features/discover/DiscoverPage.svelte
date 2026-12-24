@@ -613,8 +613,6 @@
 	.dsc-cell {
 		position: relative;
 		height: 100%;
-		/* The rule between rows takes no height: the shared row fills the cell's 64 px exactly. */
-		box-shadow: inset 0 var(--border) 0 var(--color-base-300);
 	}
 	.dsc-skeletons {
 		display: flex;
@@ -636,7 +634,7 @@
 		list-style: none;
 	}
 	.dsc-plain li {
-		box-shadow: inset 0 var(--border) 0 var(--color-base-300); /* no height: see .dsc-cell */
+		box-shadow: inset 0 var(--border) 0 var(--color-base-300); /* no height, as in row.css */
 	}
 	.dsc-row-link {
 		display: block;
@@ -645,7 +643,7 @@
 		text-decoration: none;
 	}
 	.dsc-row-link:hover {
-		background: var(--color-selected);
+		background: var(--color-hover);
 	}
 	.dsc-unavailable {
 		display: flex;

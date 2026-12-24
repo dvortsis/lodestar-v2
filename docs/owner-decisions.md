@@ -1146,6 +1146,11 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **The runner's reading:** it decides performance, cost, order and wording questions itself, and tells the owner. Its first call: no paid GitHub plan for now, because the free CI fixes (X-ci-trim) come first.
     - **Not covered:** loosening a security or content-safety rule, accepting a security finding as a risk, the Legal Notice's wording (§2.126), and the approvals in GitHub's `release` environment. Those stay the owner's.
 
+130. **The runner fills in and publishes releases** (owner, 2026-12-24, in the runner session: "I want you to do as much of this as you are able to, both now and in the future." Asked "May I change the repository's safety rule so that I can fill in and publish Lodestar's draft releases, starting with 0.6.0?": "Change the release rule").
+    - **What it may do:** put the text of `docs/releases/<tag>.md` into the draft that the release run made, and publish it. Only for a final version whose tag the owner pushed, only through `.github/scripts/publish_release.py`, which checks the draft first, and only in the runner's session.
+    - **What stays the owner's:** pushing the tag, and every approval in GitHub's `release` environment (§2.129), the update manifest's included.
+    - **What stays refused for every session:** creating, deleting or replacing a release or its files, pushing tags, and running the release workflow. It refines X-sec-S5-05-07.
+
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.
 - **First-load budget.** The approved plan said JS < 200 KB gzipped; the later UI plan (§10.1) uses ≤ 100 KB total first load (JS ≤ 45 KB). The stricter §10.1 figures apply until the owner says otherwise.

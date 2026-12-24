@@ -12,7 +12,7 @@ How to install, run and look after Lodestar. It follows `docs/architecture.md`
 not built yet; don't rely on it. Unmarked statements describe the code on
 `main` today.
 
-**Published release: v0.5.1.** The [release setup guide](user/README.md) covers it step by step. This page also describes what's on `main`, which is ahead of that release. Where a feature needs a newer version than v0.5.1, the text says **(newer than v0.5.1)**. On `:latest` or a v0.5.1 install, a command marked that way is "unrecognized".
+**Published release: v0.6.0.** The [release setup guide](user/README.md) covers it step by step. This page also describes what's on `main`, which is ahead of that release. Workers and companions come with 1.0: v0.6.0 leaves them out, and `lodestar worker` and `lodestar companion` refuse to run there.
 
 ## 1. What Exists Today
 
@@ -24,8 +24,8 @@ Everything below is built on `main`. Anything still missing is marked **(planned
 | Docker | An image for `amd64` and `arm64`, a Compose file and three Unraid templates (§2). |
 | Linux | Tarballs for `x86_64` and `aarch64`, with a systemd unit (§2). |
 | Windows | An `x86_64` MSI that installs a service, and a portable ZIP (§2). |
-| Settings | The app's **Settings** pages, `config.toml`, the `LODESTAR_*` variables below, and `lodestar settings` for when the app can't be reached **(newer than v0.5.1)** (§8, §10). |
-| Workers **(newer than v0.5.1)** | `lodestar worker` and the Unraid worker template (it says it requires Lodestar v0.6 or later). The main Lodestar accepts workers only when `[cluster] enabled = true` is set in `config.toml`; it is off by default, and then nothing listens on `8091/tcp`. |
+| Settings | The app's **Settings** pages, `config.toml`, the `LODESTAR_*` variables below, and `lodestar settings` for when the app can't be reached (§8, §10). |
+| Workers | `lodestar worker` and the Unraid worker template (it says it requires Lodestar v0.6 or later). The main Lodestar accepts workers only when `[cluster] enabled = true` is set in `config.toml`; it is off by default, and then nothing listens on `8091/tcp`. |
 | Not built yet | **(planned)**: a Community Applications listing; incoming peer connections on `6881/tcp`; a Settings screen for the web address; a Settings screen for worker join tokens; and updates that install by themselves on Windows (§7). |
 
 Common environment variables (the update settings have their own `LODESTAR_UPDATES*` family; `lodestar --help` lists the main ones):
@@ -38,14 +38,14 @@ Common environment variables (the update settings have their own `LODESTAR_UPDAT
 | `LODESTAR_DHT_ENABLED` | `true` or `false` | `true` |
 | `LODESTAR_INTENSITY` | `low`, `balanced` or `aggressive` | `balanced` |
 | `LODESTAR_SCRAPE_ENABLED` | Tracker and DHT scrapes (§9): `true` or `false` | `true` |
-| `LODESTAR_HTTP_ALLOWED_HOSTS` | Extra names the web UI and API answer to, comma-separated (same as `http.allowed_hosts`); replaces the file's list; read at start. Others get 421. See the [guide](user/03-keep-lodestar-safe.md#open-lodestar-by-a-name-newer-than-v051) | empty |
+| `LODESTAR_HTTP_ALLOWED_HOSTS` | Extra names the web UI and API answer to, comma-separated (same as `http.allowed_hosts`); replaces the file's list; read at start. Others get 421. See the [guide](user/03-keep-lodestar-safe.md#open-lodestar-by-a-name) | empty |
 | `LODESTAR_SECURE_COOKIES` | `true` when Lodestar sits behind a TLS reverse proxy (same as `http.secure_cookies`) | `false` |
 | `LODESTAR_LOG` | `error`, `warn`, `info`, `debug` or a `tracing` filter. While it's set, **Settings → Logging** is read-only; leave it unset to change logging in the app | `info` |
-| `LODESTAR_WATCH_DIR` | Newer than v0.5.1. The watch folder for `.torrent` files, as a full path (inside the container in Docker), the same as `[watch] folder` in `config.toml`. Use a folder of its own outside the data directory; one that is the data directory, inside it or holds it is never read. While it's set, the watch folder setting in the app is read-only; empty counts as unset. A relative path stops Lodestar at start; a missing folder pauses the watch until it's there. Setup: user guide [section 2.4](user/02-install-lodestar-on-unraid-and-docker.md#add-a-watch-folder-optional-newer-than-v051) | Unset (off) |
-| `LODESTAR_EXIT_ON_NETWORK_LOSS` | Newer than v0.5.1; Linux only, ignored elsewhere with one log line. `true` makes Lodestar stop and exit with status 75 when only the loopback interface and no default route have been left for 30 seconds, so a restart policy starts it again inside the network of the container it shares, such as gluetun after gluetun restarts. Lodestar's gluetun templates set it; never set it on a native install | `false` |
-| `LODESTAR_DHT_SAFE_RESTART` | Newer than v0.5.1, which has no switch and waits six hours after every start. `true` lets a clean restart restore per-node restrictions so it doesn't re-ask nodes it already has samples from (`[dht] safe_restart`, CR-0d). No start waits for sampling either way: a failed proof just restores nothing. `false` turns the restore off | `true` |
-| `LODESTAR_DHT_WITNESS_DIR` | Newer than v0.5.1, which has no restart record. The restart record folder, outside the data directory and never backed up with it. In Docker it lives inside the container, so an image update loses one run's restored restrictions. The Docker image and the systemd unit set `/var/lib/lodestar-witness`; the Windows service uses `%ProgramData%\Lodestar-witness` | Native: `$XDG_STATE_HOME/lodestar` (or `~/.local/state/lodestar`) on Linux, `%LOCALAPPDATA%\Lodestar\witness` on Windows |
-| `LODESTAR_DHT_INTERFACE` | Newer than v0.5.1. For `lodestar worker` only: limits a remote worker's crawl to one network interface, such as a VPN's `wg0` (the same as `[dht] interface` in the worker's `config.toml`). The main Lodestar refuses to start while it's set, even empty, because it doesn't read it. Limit the main Lodestar's crawl with **Settings → Crawler → VPN interface** instead: set it with `lodestar settings set crawler.interface wg0` while Lodestar is stopped, or as `interface` under `[dht]` in `config.toml`, so the crawl never starts by any route | Unset (any route) |
+| `LODESTAR_WATCH_DIR` | The watch folder for `.torrent` files, as a full path (inside the container in Docker), the same as `[watch] folder` in `config.toml`. Use a folder of its own outside the data directory; one that is the data directory, inside it or holds it is never read. While it's set, the watch folder setting in the app is read-only; empty counts as unset. A relative path stops Lodestar at start; a missing folder pauses the watch until it's there. Setup: user guide [section 2.4](user/02-install-lodestar-on-unraid-and-docker.md#add-a-watch-folder-optional) | Unset (off) |
+| `LODESTAR_EXIT_ON_NETWORK_LOSS` | Linux only, ignored elsewhere with one log line. `true` makes Lodestar stop and exit with status 75 when only the loopback interface and no default route have been left for 30 seconds, so a restart policy starts it again inside the network of the container it shares, such as gluetun after gluetun restarts. Lodestar's gluetun templates set it; never set it on a native install | `false` |
+| `LODESTAR_DHT_SAFE_RESTART` | `true` lets a clean restart restore per-node restrictions so it doesn't re-ask nodes it already has samples from (`[dht] safe_restart`, CR-0d). No start waits for sampling either way: a failed proof just restores nothing. `false` turns the restore off | `true` |
+| `LODESTAR_DHT_WITNESS_DIR` | The restart record folder, outside the data directory and never backed up with it. In Docker it lives inside the container, so an image update loses one run's restored restrictions. The Docker image and the systemd unit set `/var/lib/lodestar-witness`; the Windows service uses `%ProgramData%\Lodestar-witness` | Native: `$XDG_STATE_HOME/lodestar` (or `~/.local/state/lodestar`) on Linux, `%LOCALAPPDATA%\Lodestar\witness` on Windows |
+| `LODESTAR_DHT_INTERFACE` | Comes with 1.0. For `lodestar worker` only: limits a remote worker's crawl to one network interface, such as a VPN's `wg0` (the same as `[dht] interface` in the worker's `config.toml`). The main Lodestar refuses to start while it's set, even empty, because it doesn't read it. Limit the main Lodestar's crawl with **Settings → Crawler → VPN interface** instead: set it with `lodestar settings set crawler.interface wg0` while Lodestar is stopped, or as `interface` under `[dht]` in `config.toml`, so the crawl never starts by any route | Unset (any route) |
 
 Everything else is in `config.toml` (`--config <path>`, or
 `$LODESTAR_DATA_DIR/config.toml`). Unknown keys are rejected. The variables
@@ -62,7 +62,7 @@ timestamps are UTC today. Details: `packaging/docker/README.md`.
 ### Docker
 
 The image is `ghcr.io/dvortsis/lodestar-v2`, for `amd64` and `arm64`. Pin a
-version tag such as `:0.5.1` so an update happens when you choose; `:latest`
+version tag such as `:0.6.0` so an update happens when you choose; `:latest`
 follows each stable release and `:nightly` is built daily from `main` and isn't
 tested between releases.
 
@@ -84,7 +84,7 @@ Templates are in `packaging/unraid/`:
 
 - `lodestar.xml`: the standard container.
 - `lodestar-gluetun.xml`: runs through a gluetun VPN container (§4.3).
-- `lodestar-worker.xml` **(newer than v0.5.1; requires Lodestar v0.6 or later)**:
+- `lodestar-worker.xml` **(comes with 1.0)**:
   a worker for an existing Lodestar. It asks for the main instance's address and
   a one-time join token. The main instance must have `[cluster] enabled = true`.
   A Settings screen for tokens is **(planned)**; today a token comes from the
@@ -94,7 +94,7 @@ Templates are in `packaging/unraid/`:
   See `lodestar worker` in §10.
 
 The templates default to `latest`. Set **Repository** to a version tag such as
-`ghcr.io/dvortsis/lodestar-v2:0.5.1` to stay on that version.
+`ghcr.io/dvortsis/lodestar-v2:0.6.0` to stay on that version.
 Until Community Applications lists Lodestar **(planned)**, copy the XML file to
 `/boot/config/plugins/dockerMan/templates-user/` on the server, then add the
 container from **Docker → Add Container → Template**.
@@ -208,7 +208,7 @@ steps, and `packaging/windows/README.md` for every option.
 4. The token is generated fresh at each start while no admin exists, and is
    not stored. Once the admin password is set, no token is printed or needed.
 
-In v0.5.1, do not assume setup keeps the crawler offline. Sampling waits six hours after each start, and the index grows over days. Newer builds have no start wait: sampling begins once the DHT has found its first nodes, and the index still grows over days and weeks.
+The crawler starts once setup is done. There is no wait after a start: sampling begins once the DHT has found its first nodes, and the index still grows over days and weeks.
 Search remains available. The development behavior that waits for setup before starting the crawler is not in this release.
 
 ## 4. Networking
@@ -336,10 +336,10 @@ the `hot/` folder is a subfolder of it, not a separate place.
   Lodestar can also install updates itself. That is off until you turn it on in
   the app's update settings, and **Fixes only** is the recommended choice. A
   self-installed update that fails its health check rolls back on its own.
-  **Windows** **(newer than v0.5.1)**: Lodestar checks and tells you. It installs only when you press
+  **Windows:** Lodestar checks and tells you. It installs only when you press
   **Install now** (MSI or portable); updates that install by themselves, and the
   app's **Roll back** button, are **(planned)**. A failed update (MSI or portable) rolls
-  back by itself. On v0.5.1, Windows has no update engine: install the new MSI or ZIP by hand. Docker and Unraid don't self-install: you pull the new image
+  back by itself. v0.5.1 on Windows has no update engine: install the new MSI or ZIP by hand. Docker and Unraid don't self-install: you pull the new image
   tag.
 - **Snapshots before store upgrades.** When a new version has to change the
   database's layout (a schema migration), it first saves a copy beside it:
@@ -372,11 +372,9 @@ the `hot/` folder is a subfolder of it, not a separate place.
   The search index isn't copied: Lodestar rebuilds it from the store.
   Backups in `backups/` follow the hourly snapshot purge, and each is deleted
   90 days after it's made; a `--to` copy is yours to keep or delete.
-- **Update checks** are off until you turn them on (see above). When on, Lodestar checks the project's signed release page every 6 hours, and when you ask (on Windows, **(newer than v0.5.1)**). Lodestar sends no telemetry.
+- **Update checks** are off until you turn them on (see above). When on, Lodestar checks the project's signed release page every 6 hours, and when you ask, on Windows. Lodestar sends no telemetry.
 
 ### Importing from Magnetico or Bitmagnet
-
-**Development builds only:** these job commands and Magnetico imports are unavailable in v0.5.1. For the released Bitmagnet importer, run `lodestar import-bitmagnet --help` in a terminal beside the binary.
 
 An import copies the torrents another crawler already found into Lodestar, so a new install doesn't start empty. Lodestar only reads the other database; it never changes it. Each import is a **job** with a number, which you can pause, resume, cancel or take back.
 
@@ -447,7 +445,7 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 - **A database that's still being written is refused.** The check watches the whole PostgreSQL server, so run `VACUUM ANALYZE` on a restored copy before importing, as the restore guide does, and don't import from a server other apps write to.
 - **In a one-off container, `--host localhost` is that container,** not your server. If Bitmagnet's PostgreSQL port is published on the same server, add `--network host` to `docker run` and use `--host 127.0.0.1 --allow-plaintext-loopback`. For a database on another machine, use its address; TLS is then required.
 - **Put the password file in a mounted folder,** for example `-v /mnt/user/appdata/lodestar-import:/secrets:ro` with `--password-file /secrets/pg-password`.
-- **A database that isn't on this machine or your local network goes through the importer's route:** a SOCKS5 proxy you save, or the crawl's network interface (`dht.interface`), or else directly. A database on your network is always reached directly. **(newer than v0.5.1)** To send the import through a SOCKS5 proxy that asks for a user name and password:
+- **A database that isn't on this machine or your local network goes through the importer's route:** a SOCKS5 proxy you save, or the crawl's network interface (`dht.interface`), or else directly. A database on your network is always reached directly. To send the import through a SOCKS5 proxy that asks for a user name and password:
   1. Put the user name on the first line of a file, and the password on the second, with a text editor. Make the file readable only by you: `chmod 600 proxy-login`. In a one-off container, put it in the mounted folder that holds the password file (`/secrets/proxy-login`).
   2. With Lodestar stopped, save the route and the login:
      ```bash
@@ -508,7 +506,7 @@ If you can't run magneticod again, write the changes in on a copy with the `sqli
 **Check health.** `lodestar healthcheck` exits 0 when the local instance
 answers `/healthz`, and 1 with the reason otherwise:
 - `stopped: dht`: a source that should be running isn't.
-- `store_writes_failing` **(newer than v0.5.1)**: saving to the database has
+- `store_writes_failing`: saving to the database has
   kept failing for a minute, most often because the disk is full. See below.
 
 Several reasons share one line, separated by `; `. While any holds, Docker
@@ -561,7 +559,7 @@ Try these in order. Each is safe, and nothing changes until a step says so.
 
 **The web address is wrong, so Lodestar won't start.**
 
-The `lodestar settings` steps need a version newer than v0.5.1 **(newer than v0.5.1)**. On v0.5.1 (and `:latest` before the next release), `LODESTAR_HTTP_BIND` always works; `bind` under `[http]` in `config.toml` works only when no address is saved in the app.
+`LODESTAR_HTTP_BIND` always works; `bind` under `[http]` in `config.toml` works only when no address is saved in the app.
 
 If `serve` can't bind the address, it fails at start. There is no automatic revert for an address set from the command line, and the app has no screen for changing the address **(planned)**. Reset it:
 
@@ -576,7 +574,7 @@ If `serve` can't bind the address, it fails at start. There is no automatic reve
 4. Start Lodestar and open the web UI.
    **Result:** the sign-in page loads.
 
-**I changed several settings and now nothing works.** This needs `lodestar settings` **(newer than v0.5.1)**.
+**I changed several settings and now nothing works.** This needs `lodestar settings`.
 
 `reset --all` also removes the passwords, the Torznab API key and the notification addresses and tokens saved in the app. Lodestar's own API keys aren't touched. Enter them again afterwards. To undo it, restore the backup from step 1 ([Chapter 3, §3.7](user/03-keep-lodestar-safe.md#37-back-up-and-restore); outside Unraid, the backup folder's `README.txt` repeats the steps).
 
@@ -754,15 +752,15 @@ Some trackers inflate their counts. Lodestar checks swarms against each other:
 | `vacuum` | Compacts the store and prints its size before and after. | Server stopped. Back up first. |
 | `reindex` | Rebuilds the search index from the store at the next start. | Server stopped. Search is slow while it rebuilds. |
 | `rollup --repair` | Recounts the Insights totals from the stored torrents. `--since <N>d` sets how far back (default 30 days). | Server stopped. It only raises totals. |
-| `reset-pair-records` **(newer than v0.5.1)** | Use it only when `seal.key` was lost or replaced and the store then refuses to open, naming `seal.key`. It drops the hybrid-torrent pair records the current key can't read, from the store and from its snapshots, so they open. After it, a hold under one hash of a hybrid torrent covers its other hash once that torrent is fetched. Asks first; `--yes` skips the question. | Server stopped. Back up first. Restoring the original `seal.key` is better, if you still have it. |
+| `reset-pair-records` | Use it only when `seal.key` was lost or replaced and the store then refuses to open, naming `seal.key`. It drops the hybrid-torrent pair records the current key can't read, from the store and from its snapshots, so they open. After it, a hold under one hash of a hybrid torrent covers its other hash once that torrent is fetched. Asks first; `--yes` skips the question. | Server stopped. Back up first. Restoring the original `seal.key` is better, if you still have it. |
 | `lists` | Shows the blocklist catalog. | Safe any time. |
-| `import …` **(newer than v0.5.1)** | Imports a Magnetico or Bitmagnet database: `inspect`, `start`, `status`, `pause`, `resume`, `cancel`, `remove`. | Back up first. See §7. |
+| `import …` | Imports a Magnetico or Bitmagnet database: `inspect`, `start`, `status`, `pause`, `resume`, `cancel`, `remove`. | Back up first. See §7. |
 | `import-bitmagnet` | The old name for `import start --source bitmagnet`. | Prefer `import`. |
-| `companion …` **(newer than v0.5.1)** | Lists, installs or removes a companion, or prints a compose service for it (`list`, `install`, `remove`, `compose`). Without `--sha256`, `install` only shows what it would install; without `--yes`, `remove` only shows what it would delete. | `install` and `remove` need the server stopped. Install only what you recognise, and confirm with the SHA-256 `install` showed. |
-| `worker` **(newer than v0.5.1)** | Runs this install as a worker for a main Lodestar: `--join <https://host:port>` with `--token-file <file>` (or `-` for stdin) joins once; afterwards it runs from the saved credentials. `--rotate-key` re-seals them under a new key. | Give the worker a data folder of its own. The token is never taken from the command line, because other users can see command lines. |
-| `settings …` **(newer than v0.5.1)** | Reads and changes the settings saved in the app, with the server stopped. See below. | Use it to recover; change everyday settings in the app. |
+| `companion …` | Lists, installs or removes a companion, or prints a compose service for it (`list`, `install`, `remove`, `compose`). Without `--sha256`, `install` only shows what it would install; without `--yes`, `remove` only shows what it would delete. | `install` and `remove` need the server stopped. Install only what you recognise, and confirm with the SHA-256 `install` showed. |
+| `worker` | Runs this install as a worker for a main Lodestar: `--join <https://host:port>` with `--token-file <file>` (or `-` for stdin) joins once; afterwards it runs from the saved credentials. `--rotate-key` re-seals them under a new key. | Give the worker a data folder of its own. The token is never taken from the command line, because other users can see command lines. |
+| `settings …` | Reads and changes the settings saved in the app, with the server stopped. See below. | Use it to recover; change everyday settings in the app. |
 
-### Settings from the command line **(newer than v0.5.1)**
+### Settings from the command line
 
 Use these when the app can't be reached. They check each value exactly as the app does.
 
@@ -782,6 +780,6 @@ A `LODESTAR_*` variable always wins over a saved value, so `set` and `reset` ref
 
 `set` and `reset` also refuse while an update rollback is in progress. After changing `network.http_bind`, a web-address change still waiting to be confirmed is cleared, because you are at the machine and have confirmed the address by running the command.
 
-### The Windows update helper **(newer than v0.5.1)**
+### The Windows update helper
 
 `lodestar update-helper` belongs to the MSI. Windows runs it, as SYSTEM, from a scheduled task called **Lodestar update helper**, which the installer adds and the uninstaller removes. You never run it yourself. When you press **Install now**, the helper installs the update; if it fails its health check, the helper puts the old version back by itself. To go back by hand, reinstall the previous MSI.

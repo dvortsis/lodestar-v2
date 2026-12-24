@@ -2314,8 +2314,11 @@ impl FiltersApi {
     /// An error after the release committed returns 500 and leaves the
     /// rest refused until the next start: over-strict, never loose.
     fn unhold(&self, store: &Store, hashes: &[[u8; 20]]) -> ApiResult<()> {
+        // A hold counts for the hashes paired with its own too.
+        let mut all = hashes.to_vec();
+        all.extend(store.swarm_partners(hashes).map_err(internal)?);
         self.held
-            .remove_released(hashes, |hs| store.held_among(hs))
+            .remove_released(&all, |hs| store.held_among(hs))
             .map_err(internal)
     }
 
@@ -7490,6 +7493,33 @@ mod tests {
             not_junk: false,
         });
         assert_eq!(r.unwrap().held_by.as_deref(), Some("U-1"));
+    }
+
+    /// A hold counts for the hash paired with its own, and a release lets
+    /// intake fetch both again.
+    #[test]
+    fn a_release_lets_both_hashes_be_fetched() {
+        let (_dir, api, _) = sig_library(&["Plain"]);
+        let (a, b) = ([0x5a; 20], [0x5b; 20]);
+        {
+            let store = api.store();
+            let c = store.connection();
+            c.execute(
+                "INSERT INTO swarm_pair_keys (k, sealed)
+                 VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
+                [&a[..], &b[..]],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO tombstones (hash, rule, at) VALUES (?1, 'CS-4a', 0)",
+                [&a[..]],
+            )
+            .unwrap();
+        }
+        api.held.insert(a);
+        api.held.insert(b);
+        assert!(api.release(&mut api.store(), a).unwrap());
+        assert!(!api.held.contains(&a) && !api.held.contains(&b));
     }
 
     /// `correct` marks a new hold before its store write: at the mark the

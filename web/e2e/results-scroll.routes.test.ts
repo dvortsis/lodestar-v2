@@ -977,6 +977,34 @@ for (const [width, height] of [
 	});
 }
 
+for (const [width, view] of [
+	[390, 'list'],
+	[1366, 'list'],
+	[1366, 'table']
+] as const) {
+	test(`news that comes while the drawer is open is still there after it, over no row, ${view}, ${width} px`, async ({
+		page,
+		mock
+	}) => {
+		// As in Chrome 141: a row on screen stays where it is, whatever its scroll margin.
+		await page.addInitScript(() => (Element.prototype.scrollIntoView = () => {}));
+		await page.setViewportSize({ width, height: 800 });
+		const { banner, arrive } = await liveRows(page, mock, `&view=${view}`);
+		await rowAt(page, 0).focus();
+		await page.keyboard.press('End');
+		await expect(rowAt(page, 49)).toBeFocused();
+		await pressTo(page, 'ArrowUp', 15);
+		await page.keyboard.press('Enter');
+		await expect(drawer(page)).toBeVisible();
+		await arrive();
+		await page.keyboard.press('Escape');
+		await expect(drawer(page)).toHaveCount(0);
+		await expect(rowAt(page, 15)).toBeFocused();
+		await expect(banner).toBeVisible();
+		await clearOf(page);
+	});
+}
+
 // A notice above the list that comes or goes with a new answer moves the list in the same moment.
 for (const width of [390, 1366]) {
 	for (const goes of [true, false]) {
@@ -998,6 +1026,32 @@ for (const width of [390, 1366]) {
 				el.dispatchEvent(new Event('change', { bubbles: true }));
 			});
 			await expect(page.getByTestId('results-adult-hidden')).toHaveCount(goes ? 0 : 1);
+			await settledScroll(page);
+			await expect(rowAt(page, 0)).toBeInViewport({ ratio: 1 });
+			expect(await topOf(page, 0)).toBeGreaterThanOrEqual(Math.round(await pinned(page)) - 1);
+		});
+	}
+	for (const change of ['sort', 'query']) {
+		test(`a new ${change} with the banner up starts at its first row, ${width} px`, async ({
+			page,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 800 });
+			const { banner, arrive } = await liveRows(page, mock);
+			await bring(page, 20);
+			await arrive();
+			if (change === 'sort')
+				await page.locator('.tb select[id$="-sort"]').evaluate((el: HTMLSelectElement) => {
+					el.value = [...el.options].find((o) => o.label === 'Largest')!.value;
+					el.dispatchEvent(new Event('change', { bubbles: true }));
+				});
+			else {
+				await page.getByRole('combobox', { name: 'Search torrents' }).focus();
+				await page.keyboard.press('End');
+				await page.keyboard.type(' keeper');
+				await page.keyboard.press('Enter');
+			}
+			await expect(banner).toHaveCount(0);
 			await settledScroll(page);
 			await expect(rowAt(page, 0)).toBeInViewport({ ratio: 1 });
 			expect(await topOf(page, 0)).toBeGreaterThanOrEqual(Math.round(await pinned(page)) - 1);

@@ -172,7 +172,7 @@ impl Default for ServerConfig {
     fn default() -> ServerConfig {
         ServerConfig {
             heartbeat: Duration::from_secs(5),
-            heartbeat_timeout_beats: 3,
+            heartbeat_timeout_beats: crate::cutoff::SILENT_BEATS,
             lease_ttl_secs: 600,
             handshake_timeout: Duration::from_secs(10),
             client_hello_timeout: Duration::from_secs(3),
@@ -435,6 +435,8 @@ struct WorkerState {
     /// worker. It outlives sessions, like `draining`, and is never turned
     /// into a drain.
     paused: bool,
+    /// Its last session ended with `Drained`.
+    stopped: bool,
     stats: Stats,
     capabilities: Capabilities,
     /// The last acknowledgement sent: its sequence number and when.
@@ -690,6 +692,9 @@ pub struct WorkerStatus {
     pub draining: bool,
     /// Paused by the admin: connected or not, it gets no new leases.
     pub paused: bool,
+    /// It isn't connected, and said before it went that it had stopped
+    /// (`Drained`): none of its dials is still open.
+    pub stopped: bool,
     pub offset_ms: i64,
     pub skewed: bool,
     pub leases: usize,
@@ -1244,6 +1249,7 @@ impl ClusterServer {
             skewed: false,
             draining: false,
             paused: false,
+            stopped: false,
             stats: Stats::default(),
             capabilities: Capabilities::default(),
             last_ack: None,
@@ -1287,6 +1293,7 @@ impl ClusterServer {
                     session: s.session.as_ref().map(|slot| slot.id),
                     draining: s.draining,
                     paused: s.paused,
+                    stopped: s.session.is_none() && s.stopped,
                     offset_ms: s.offset_ms,
                     skewed: s.skewed,
                     leases,
@@ -1809,6 +1816,7 @@ impl ClusterServer {
                     skewed: false,
                     draining: false,
                     paused: false,
+                    stopped: false,
                     stats: Stats::default(),
                     capabilities: Capabilities::default(),
                     last_ack: None,
@@ -1829,6 +1837,7 @@ impl ClusterServer {
                 crawl_down: false,
             });
             state.identity = peer.identity.clone();
+            state.stopped = false;
             state.last_seen_ms = now_ms;
             state.connected_ms = now_ms;
             // A worker that reports no version this session (an older
@@ -2076,6 +2085,7 @@ impl ClusterServer {
                     if let Some(state) = fleet.workers.get_mut(&w) {
                         state.session = None;
                         state.holding = None;
+                        state.stopped = true;
                     }
                     // And it rests before it gets keys again.
                     let now = self.clock.now_secs();

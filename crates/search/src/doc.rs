@@ -1,8 +1,8 @@
 //! A torrent as the index sees it, built from the store's row, file tree
 //! and enrichment record.
 
-use lodestar_classify::{Category, Composition, Record};
-use lodestar_metainfo::Text;
+use lodestar_classify::{Category, Classification, Composition, Record};
+use lodestar_metainfo::{InfoHash, Text};
 use lodestar_store::identify_sweep::Identified;
 use lodestar_store::{FileTree, TorrentRow, flags};
 use tantivy::TantivyDocument;
@@ -228,7 +228,16 @@ pub struct DocEnrichment {
 }
 
 impl DocEnrichment {
+    /// Every field, as the index stores them.
     pub fn new(record: &Record, comp: Option<&Composition>) -> DocEnrichment {
+        DocEnrichment {
+            title_identity: title_identity(record),
+            ..DocEnrichment::without_identity(record, comp)
+        }
+    }
+
+    /// Every field but [`DocEnrichment::title_identity`].
+    fn without_identity(record: &Record, comp: Option<&Composition>) -> DocEnrichment {
         let mut e = DocEnrichment {
             junk: u64::from(record.junk.score),
             ambiguous: record.ambiguous,
@@ -276,7 +285,6 @@ impl DocEnrichment {
                 .chain(record.release_all("absolute")),
             MAX_EPISODES,
         );
-        e.title_identity = title_identity(record);
         if let Some(c) = comp {
             for cat in Category::ALL {
                 let (count, bytes) = (c.pct_count(cat), c.pct_bytes(cat));
@@ -286,6 +294,66 @@ impl DocEnrichment {
             }
         }
         e
+    }
+}
+
+/// The enrichment a filter rule reads: every field of [`DocEnrichment`] but
+/// the title identity, which no rule reads and which takes the title through
+/// the tokenizer. A type of its own, so it's never indexed as a document's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleEnrichment(DocEnrichment);
+
+impl RuleEnrichment {
+    pub fn new(record: &Record, comp: Option<&Composition>) -> RuleEnrichment {
+        RuleEnrichment(DocEnrichment::without_identity(record, comp))
+    }
+}
+
+impl std::ops::Deref for RuleEnrichment {
+    type Target = DocEnrichment;
+
+    fn deref(&self) -> &DocEnrichment {
+        &self.0
+    }
+}
+
+/// [`DocEnrichment::titles`] of `c`'s record, without making it. A test
+/// compares the two.
+pub fn class_titles(c: &Classification) -> impl Iterator<Item = &str> {
+    let r = &c.title.release;
+    let title = Some(r.title.as_str()).filter(|t| !t.is_empty());
+    title
+        .into_iter()
+        .chain(r.alt_titles.iter().map(String::as_str))
+}
+
+/// What [`DocEnrichment::tags`] of `c`'s record are made of, each key with
+/// its value as it is there before it's lowercased, repeats included, and
+/// no text made for them. A test compares the two.
+pub fn class_tags(c: &Classification, mut tag: impl FnMut(TagKey, &str)) {
+    let r = &c.title.release;
+    tag(TagKey::Type, c.content_type.as_str());
+    if let Some(k) = c.adult_kind {
+        tag(TagKey::Adult, k.as_str());
+    }
+    let mut list = |key: TagKey, value: &str| value.split(", ").for_each(|v| tag(key, v));
+    if let Some(v) = r.resolution {
+        list(TagKey::Res, v.as_str());
+    }
+    r.hdr.iter().for_each(|v| list(TagKey::Hdr, v.as_str()));
+    if let Some(v) = r.video_codec {
+        list(TagKey::Codec, v.as_str());
+    }
+    r.audio.iter().for_each(|v| list(TagKey::Audio, v.as_str()));
+    r.languages.iter().for_each(|v| list(TagKey::Lang, v));
+    if let Some(g) = &r.group {
+        tag(TagKey::Group, g);
+    }
+    for name in c.structure.names() {
+        tag(TagKey::Has, name);
+    }
+    if let Some(v) = c.title.resolved {
+        tag(TagKey::Resolved, v.as_str());
     }
 }
 
@@ -911,6 +979,37 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         r
+    }
+
+    /// The enrichment for rules differs from the index's in the title
+    /// identity alone.
+    #[test]
+    fn the_enrichment_for_rules_has_all_but_the_title_identity() {
+        let r = record(&[
+            ("title", "Spider-Man"),
+            ("alt", "Another Title"),
+            ("year", "2002"),
+            ("season", "1-2"),
+            ("episode", "3"),
+            ("res", "1080p"),
+            ("lang", "de, en"),
+            ("group", "GRP"),
+        ]);
+        let (index, rules) = (
+            DocEnrichment::new(&r, None),
+            RuleEnrichment::new(&r, None).0,
+        );
+        assert_eq!(index.title_identity, title_identity(&r));
+        assert!(index.title_identity.is_some());
+        assert_eq!(rules.title_identity, None);
+        let title_identity = index.title_identity;
+        assert_eq!(
+            index,
+            DocEnrichment {
+                title_identity,
+                ..rules
+            }
+        );
     }
 
     /// One term per title identity, as B13 compares them: spelling
