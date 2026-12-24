@@ -34,7 +34,7 @@ Four more facts hold today:
 - Lodestar sends no telemetry.
 - Updates are off until you choose them, because checking for updates contacts GitHub.
 - The child-safety core of the content filters is always on.
-- The five optional rule packs are off by default in v0.5.1. Default-on packs and the unauthorised-copy pack belong to later releases.
+- The rule packs, the unauthorised-copy pack included, are on by default in a new install. An install updated from v0.5.1 keeps its packs as they were.
 
 > [!IMPORTANT]
 > **Lodestar is made for lawful use.** You run your own copy. You decide what it connects to, and anything you do with what it finds is your sole responsibility. The laws on peer-to-peer networks differ by country and by state. Read the [Legal Notice and Network Risks](../legal/legal-notice.md) before you install. It explains what Lodestar does on your network and what it finds. Setup shows it after the [setup token](glossary.md#setup-token) and asks you to confirm that you've read it.

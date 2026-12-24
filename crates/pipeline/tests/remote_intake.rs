@@ -3618,6 +3618,43 @@ async fn an_honest_result_from_the_intake_passes_its_check() {
     rig.pipeline.shutdown().await.unwrap();
 }
 
+/// A result is offered under its own lease: a key leased to the same worker
+/// again is another pick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_leased_again_is_picked_again() {
+    let rig = Rig::new(&[], 0).await;
+    let remote = rig.remote();
+    let stats = remote.reverify_stats.clone();
+    let checker = Store::open(&rig.db, StoreConfig::default()).unwrap();
+    // Nothing is checked before the test ends.
+    let later = Duration::from_secs(3600);
+    let verdicts = Arc::new(Failed::default());
+    assert!(remote.start_reverify(checker, Sampler::new([5; 16], 1), verdicts, later));
+    let p = prepared(&rig.worker_store, &info("Caminandes.2013.mkv", GIB));
+    let mut tokens = Vec::new();
+    for seq in 1..=2 {
+        let token = rig.lease(W, p.info_hash, 1);
+        tokens.push(token);
+        assert!(
+            rig.sink
+                .results(W, payload(seq, vec![record(p.clone(), token)]))
+        );
+        tokio::time::timeout(WAIT, async {
+            while stats.worker(W).results < seq {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the result is offered");
+        rig.wait_stored(&p.info_hash).await;
+    }
+    assert_ne!(tokens[0], tokens[1]);
+    let n = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
+    assert_eq!((n(&stats.sampled), n(&stats.repeated)), (2, 0));
+    remote.stop_reverify();
+    rig.pipeline.shutdown().await.unwrap();
+}
+
 /// A single-file hybrid info dict (v1 and v2), named `name`.
 fn hybrid_info(name: &str) -> Vec<u8> {
     format!(

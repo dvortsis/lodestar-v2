@@ -37,11 +37,11 @@ fn a_worker_keeps_to_its_room() {
     }
     let (mut most, mut sent, mut left) = (0, 0, 0);
     for case in Case::all() {
-        let [live, s, l] = case.measured("measure_one_case")[..] else {
-            panic!("three numbers");
+        let [live, s, l, hidden] = case.measured("measure_one_case")[..] else {
+            panic!("four numbers");
         };
         // Nothing was left: the folders' list was made whole.
-        let live = if l == 0 { live + case.hidden() } else { live };
+        let live = if l == 0 { live + hidden } else { live };
         assert!(
             live <= WORKER_ROOM,
             "{case}: {live} bytes, of {}",

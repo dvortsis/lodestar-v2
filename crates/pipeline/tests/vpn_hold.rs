@@ -21,7 +21,7 @@ use lodestar_network_policy::iface::Down;
 use lodestar_network_policy::iface::{Guard, Interface, Link};
 use lodestar_peer_wire::{FailureKind, Fetched};
 use lodestar_pipeline::{Control, DhtSource, Pipeline, PipelineConfig};
-use lodestar_sources::{BoxFuture, Fetcher};
+use lodestar_sources::{BoxFuture, Fetcher, Outside};
 use lodestar_store::{Store, StoreConfig};
 
 /// The longest any condition here is waited for.
@@ -84,6 +84,7 @@ async fn start(guard: Arc<Guard>, paused: bool) -> Started {
         bootstrap: vec![],
         allow_private: true,
         guard: Some(guard.clone()),
+        sample_interval_scale: 4,
         ..DhtConfig::default()
     }));
     let mut config = PipelineConfig {
@@ -128,6 +129,24 @@ async fn until(what: &str, mut ok: impl FnMut() -> bool) {
     }
 }
 
+/// Waits until the node runs at BEP 51 scale `scale`.
+#[cfg(any(target_os = "linux", windows))]
+async fn until_scale(dht: &DhtSource, scale: u8) {
+    let start = tokio::time::Instant::now();
+    loop {
+        let node = dht.node_handle().lock().unwrap().clone();
+        let now = match node {
+            Some(node) => node.snapshot().await.map(|s| s.sample_interval_scale),
+            None => None,
+        };
+        if now == Some(scale) {
+            return;
+        }
+        assert!(start.elapsed() < DEADLINE, "the scale is {now:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 fn running(dht: &DhtSource) -> bool {
     dht.node_handle().lock().unwrap().is_some()
 }
@@ -144,23 +163,40 @@ async fn a_down_interface_holds_the_crawl_and_its_return_rebinds_the_dht() {
     s.control.sync(|| (false, Intensity::Balanced)).await;
     assert!(s.control.status().paused);
     assert!(!running(&s.dht), "no node, so no packet, while it's down");
+    // Nor a connection for anyone who borrows one (re-verification).
+    let pool = s.pipeline.monitor().pool().clone();
+    let borrowed = || {
+        let peer = SocketAddr::from(([192, 0, 2, 1], 6881));
+        pool.fetch_outside(peer, lodestar_metainfo::InfoHash([7; 20]), DEADLINE)
+    };
+    assert_eq!(borrowed().await, Outside::NotNow);
 
     up.store(true, Ordering::SeqCst);
     guard.poll();
     until("the crawl to resume", || !s.control.status().paused).await;
     assert_eq!(s.control.status().vpn.unwrap().down, None);
-    until("the node to start", || running(&s.dht)).await;
+    // It starts with the scale it was given, and takes another as it runs.
+    until_scale(&s.dht, 4).await;
+    s.dht.set_sample_scale(2);
+    until_scale(&s.dht, 2).await;
+
+    until("the pool to run", || !pool.pauses().0).await;
+    assert!(matches!(borrowed().await, Outside::Failed(_)));
 
     // It goes: paused, and the node stops.
     up.store(false, Ordering::SeqCst);
     guard.poll();
     until("the hold", || s.control.status().paused).await;
     until("the node to stop", || !running(&s.dht)).await;
+    until("the pool to stop", || pool.pauses().0).await;
+    assert_eq!(borrowed().await, Outside::NotNow);
+    // A scale set while no node runs is the next one's.
+    s.dht.set_sample_scale(1);
 
     // Back: a new node, on new sockets.
     up.store(true, Ordering::SeqCst);
     guard.poll();
-    until("the node to start again", || running(&s.dht)).await;
+    until_scale(&s.dht, 1).await;
     until("the crawl to resume again", || !s.control.status().paused).await;
     s.pipeline.shutdown().await.unwrap();
 }

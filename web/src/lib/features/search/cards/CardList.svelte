@@ -7,8 +7,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { createPageScroll, pads } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
-	import { tokenPx } from '$lib/ui/overlays/motion';
-	import type { SearchHit } from '../results/ResultRow.svelte';
+	import { rowHeightOf, type SearchHit } from '../results/ResultRow.svelte';
 	import { results } from '../results/results.svelte';
 	import Card from './Card.svelte';
 	import { chunk, observeColumns } from './cards';
@@ -34,7 +33,8 @@
 	const rows = $derived(chunk(results.hits, cols));
 	// Four comfortable rows tall: the title (two lines), the raw name (when it differs), the badges,
 	// the facts (they wrap on a narrow tile) and the actions, which are 44 px under a coarse pointer.
-	const height = tokenPx('--row-height-comfortable', 64) * 4;
+	// Taller with the reader's text, as the rows are.
+	const height = rowHeightOf('comfortable') * 4;
 
 	// One tab stop: the list gives its active row tabindex 0, but the roving item here is the tile.
 	$effect(() => {

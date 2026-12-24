@@ -348,10 +348,7 @@
 					// Another width (a phone turned round) is another layout: `y` means nothing in it.
 					if (was?.active !== active || was.width !== innerWidth) return;
 					scrollTo(0, y); // last: the list has taken in the layout without the drawer
-					if (list?.columns?.() !== was.cols)
-						list?.returnTo?.(y); // Cards: once its columns are back
-					// "N new results" may have come meanwhile, over the row's old place.
-					else pins?.clear();
+					if (list?.columns?.() !== was.cols) list?.returnTo?.(y); // Cards: once its columns are back
 				});
 		};
 	});
@@ -832,7 +829,7 @@
 						{#snippet row(r)}
 							{#if G && G.isGroupRow(r)}
 								<div role="gridcell" class="rp-cell" data-hash={G.hitOf(r).hash}>
-									<G.VersionRow row={r} testid="result-{r.key}" />
+									<G.VersionRow row={r} {density} testid="result-{r.key}" />
 								</div>
 							{:else}
 								{@const hit = r as SearchHit}

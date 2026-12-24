@@ -493,6 +493,7 @@ placement:
   - X-flake-dht-restored-sample
   - X-flake-web-waits
   - X-va-results-list
+  - X-va-results-list-b
   - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-plugin-panic-status
@@ -696,6 +697,7 @@ placement:
   - X-release-publish-needs
   - X-range-docset-overflow
   - X-bench-vocab-baseline
+  - X-filter-perf-1223
   - X-filter-budget-rederive
   - X-win-slow-tests
   - X-sandbox-level-log
