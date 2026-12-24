@@ -697,6 +697,7 @@ placement:
   - X-release-publish-needs
   - X-range-docset-overflow
   - X-bench-vocab-baseline
+  - X-filter-perf-1223
   - X-filter-budget-rederive
   - X-win-slow-tests
   - X-sandbox-level-log
