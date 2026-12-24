@@ -222,7 +222,9 @@ To install the Linux service:
     ```
 
    Replace `<arch>` in both commands with `x86_64` or `aarch64`, matching your download.
-3. In the same terminal, install the program and service:
+3. **On a rented server,** follow [section 3.1](03-keep-lodestar-safe.md#on-a-rented-server) for this step: started as below, the web page answers on the internet.
+
+   In the same terminal, install the program and service:
 
     ```bash
     sudo install -m 0755 lodestar /usr/local/bin/lodestar
