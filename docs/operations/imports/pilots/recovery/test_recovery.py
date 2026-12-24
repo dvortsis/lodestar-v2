@@ -865,21 +865,33 @@ class OneMoreStart(unittest.TestCase):
         self.assertIn("used already: stop", out)
         self.assertEqual(calls, ["hold 29", "back "])
 
-    def test_a_failure_ahead_of_lodestar_may_start_again(self):
-        for log in ("ok copy_sealed\nfail endpoint_valid\n", "ok copy_sealed\nok guard_held\nfail gluetun_healthy\nok guard_released\n"):
-            self.assertIn("copy", self.block(self.bench(log))[1], log)
+    RAN = ("lodestar_running", "lodestar_healthy", "lodestar_crawling")
+    AHEAD = ("endpoint_valid", "gluetun_present", "gluetun_healthy", "data_dirs")
+
+    def test_every_fail_line_of_run_sh_is_a_stop_but_seven(self):
+        names = set(re.findall(r"fail (\w+)", r.read(os.path.join(HERE, "run.sh"))))
+        self.assertLessEqual({*self.RAN, *self.AHEAD, "network_parent", "gluetun_kept", "lodestar_started", "guard_held", "watch"}, names)
+        for name in sorted(names):
+            log = self.FAILED.replace("lodestar_healthy", name)
+            if name in self.AHEAD:
+                log = "ok copy_sealed\nok guard_held\nfail %s\nok guard_released\n" % name
+            with self.subTest(name):
+                self.assertEqual("copy" in self.block(self.bench(log))[1], name in self.RAN + self.AHEAD)
 
     def test_what_may_not_start_again(self):
-        for log in ("fail backstop_set\n", "", "ok copy_sealed\nok guard_held\nfail gluetun_healthy\n",
-                    "ok copy_sealed\nok guard_held\nfail guard_held\nok guard_released\n",
-                    self.FAILED.replace("ok lodestar_stopped", "fail lodestar_stopped"), self.FAILED.replace("ok guard_released", "fail guard_released"),
-                    self.FAILED.replace("ok lodestar_stopped\n", ""), self.FAILED.replace("fail lodestar_healthy", "ok lodestar_crawling\nfail watch")):
+        for log in ("", "ok copy_sealed\nok guard_held\nfail gluetun_healthy\n", self.FAILED + "fail guard_released\n",
+                    self.FAILED.replace("ok lodestar_stopped\n", ""), self.FAILED.replace("fail lodestar_healthy\n", "")):
             d = self.bench(log)
             out, calls = self.block(d)
             self.assertIn("no new start: stop", out, log)
             self.assertEqual(calls, ["hold 29", "back "], log)
             self.assertFalse(os.path.exists(os.path.join(d, "RR", "first-start")))
         self.assertIn("no new start: stop", self.block(self.bench(age=9001))[0])
+        for name in ("backstop-fired", "disk.log"):
+            d = self.bench()
+            with open(os.path.join(d, "RR", name), "w") as f:
+                f.write("x")
+            self.assertIn("no new start: stop", self.block(d)[0], name)
 
     def test_it_waits_for_the_updates_and_is_not_spent(self):
         d = self.bench(busy="apt-daily.service")

@@ -86,7 +86,7 @@ testerbox's standing limits, as at 50M (`../50m/README.md`, "Rules for this run"
 
 - **The migration's snapshot fits in the same floor.** A store older than the build takes a full snapshot of `lodestar.db` (`VACUUM INTO lodestar.pre-v<N>.db`, 31 GiB) in its data folder on the first start, then migrates. `prepare.sh` deletes it once its checks have passed, ahead of the crawl's copy.
 - **Step 0 asks for 25 GiB more,** about 336 GiB: the clones, the image and its build cache come out of the same disk. Step 2 measures after they're there, and prints what Docker holds.
-- **What the preparation adds to its copy comes out of the 50 GiB of growth.** So the check ahead of the crawl's copy is step 2's floor again, less the copy that's there by then.
+- **What the preparation adds to its copy counts twice against the 50 GiB of growth,** because the crawl's copy holds it too. The preparation's own part is spent by then, so the check ahead of the crawl's copy is step 2's floor again, less the copy that's there by then.
 - **testerbox had 344 GiB free on 2026-12-24.** Under a floor, report it: the runner decides. Nothing is deleted or pruned to make room.
 
 ## Stop rules
@@ -135,15 +135,20 @@ Any of these is a stop. Do what "After a stop" says, report it and wait for the 
 **The prepared copy is never started,** so a run that ends before it crawls costs minutes, not a day, and no second login. testerbox's session may do this **once, without asking.** The block pauses testerbox again, because "After a stop" ended the pause, and then checks all of this itself:
 - the new start isn't used yet;
 - it's less than 2 h 30 since the login, by the age of `wg0.conf`. Its content isn't read;
-- `run.log` shows that the run started from the sealed copy, never crawled, and left nothing behind: Lodestar was never started, or it stopped, and a guard that was held is released.
+- neither the backstop nor the disk watch has fired;
+- every `fail` line in `run.log` is one of these seven, and there is one: `endpoint_valid`, `gluetun_present`, `gluetun_healthy`, `data_dirs` (Lodestar was never started), `lodestar_running`, `lodestar_healthy`, `lodestar_crawling` (it ran in the tunnel and didn't get to crawl);
+- nothing is left behind: Lodestar was never started, or it stopped, and a guard that was held is released.
+
+**Every other end is a stop.** `network_parent` and `gluetun_kept` always end the run, because Lodestar may have run outside the tunnel. So does `lodestar_started`, which comes before that's checked.
 
 ```sh
 sh "$RR/hold.sh" 29
 systemctl list-timers 'recovery-*' --no-pager                # two timers; recovery-stop left ≈ 29h
 n="$RR/first-start"; log="$RR/run.log"; said() { grep -q "$1" "$log"; }
 may_start() {
-  [ $(($(date +%s) - $(stat -c %Y "$S/secrets/wg0.conf"))) -lt 9000 ] && said '^ok copy_sealed$' && ! said '^ok lodestar_crawling$' &&
-    ! said '^fail guard_' && { said '^ok lodestar_stopped$' || ! said 'lodestar_'; } && { ! said '^ok guard_held$' || said '^ok guard_released$'; }
+  [ ! -e "$RR/backstop-fired" ] && [ ! -s "$RR/disk.log" ] && [ $(($(date +%s) - $(stat -c %Y "$S/secrets/wg0.conf"))) -lt 9000 ] &&
+    said '^fail ' && ! grep '^fail ' "$log" | grep -Evqx 'fail (endpoint_valid|gluetun_present|gluetun_healthy|data_dirs|lodestar_running|lodestar_healthy|lodestar_crawling)' &&
+    { said '^ok lodestar_stopped$' || ! said 'lodestar_'; } && { ! said '^ok guard_held$' || said '^ok guard_released$'; }
 }
 if [ -e "$n" ]; then echo "used already: stop"; sh "$RR/back.sh"
 elif ! may_start; then echo "no new start: stop"; sh "$RR/back.sh"
@@ -388,6 +393,7 @@ ls "$S/prepared" | grep -c 'pre-v'                           # 0
 F=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9); K=$(du -s --block-size=1G "$S/prepared" | cut -f1)
 test $((F + K + 2)) -ge "$(cat "$RR/floor-gib")" && echo "over the floor"   # over the floor (2 GiB for rounding)
 bash "$S/src/$P/crawl-copy.sh" "$S" "$RR" "$(cat "$RR/image-id")"    # ok crawl_copy
+df -BG --output=avail /opt | tail -1                         # the free space, for the report
 du -s --block-size=1G "$S/data" | cut -f1 | tee "$RR/copy-gib-start"
 sh "$RR/back.sh"
 ```
@@ -600,7 +606,7 @@ Index version:                         <SCHEMA_VERSION> / <TOKENIZER_VERSION>
 Core version, before / after:          <n> / <n>
 Preparation:                           start-up <s>, in all <s>; re-judge batches failed <n>, skipped <n>; every line of prepare.log that isn't ok: <names or none>
 Verify feeder's place, before / after: the same: yes|no
-Free space at step 2 / after step 3:   <GiB> / <GiB>   (floor <GiB>)
+Free space at step 2 / after ok crawl_copy: <GiB> / <GiB>   (floor <GiB>)
 Counts start:                          torrents <n>, partial <n>, imports unverified <n>, wanted ≤ <n>
 -- the run --
 Bench loop paused throughout:          yes|no
