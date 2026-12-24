@@ -47,17 +47,62 @@ pub const POLL: Duration = Duration::from_millis(50);
 /// A worker's parse pool: what its budget leaves beside the rest of the
 /// process and its fetch pool (`lodestar` worker budget).
 pub const WORKER_ROOM: usize = 32 << 20;
+/// The most of its results a worker holds until they're sent. A larger one
+/// goes alone, before the next torrent is read.
+pub const WORKER_RESULTS: usize = 4 << 20;
 /// The most a torrent with another reading may weigh to be judged on a
 /// worker, that reading included; a heavier one is the main node's.
-pub const WORKER_JUDGED: usize = 20 << 20;
-/// The most of its results a worker holds until they're sent, but for one
-/// larger than that, which goes alone.
-pub const WORKER_RESULTS: usize = 4 << 20;
-/// What a judgment uses beside the torrent and its readings, whatever their
-/// size.
-const WORKER_JUDGING: usize = 8 << 20;
-// Together they're the room: none changes alone.
-const _: () = assert!(WORKER_JUDGED + WORKER_RESULTS + WORKER_JUDGING == WORKER_ROOM);
+pub const WORKER_JUDGED: usize = 16 << 20;
+/// What a judgment under the filter's own budget uses beside the torrent.
+/// Measured 2026-12-24: 10.6 MiB at most.
+const WORKER_JUDGING: usize = 12 << 20;
+/// The most such a torrent may weigh for its other reading to be judged
+/// under twice the filter's budget.
+pub const WORKER_JUDGED_TWICE: usize = 4 << 20;
+/// What a judgment under twice the budget uses beside the torrent.
+/// Measured 2026-12-24: 21.1 MiB at most.
+const WORKER_JUDGING_TWICE: usize = 24 << 20;
+// Under either budget the parts are the room: none changes alone.
+const _: () = {
+    assert!(WORKER_RESULTS + WORKER_JUDGED + WORKER_JUDGING == WORKER_ROOM);
+    assert!(WORKER_RESULTS + WORKER_JUDGED_TWICE + WORKER_JUDGING_TWICE == WORKER_ROOM);
+};
+
+/// How much a torrent with another reading may weigh, that reading
+/// included, for a node to judge it under a budget: what judging uses
+/// beside the torrent grows with the budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JudgedCap {
+    /// Under the filter's own budget. A heavier one isn't judged here.
+    pub most: usize,
+    /// Under twice that budget.
+    pub twice: usize,
+}
+
+impl JudgedCap {
+    /// A worker's first judgment.
+    pub const WORKER: JudgedCap = JudgedCap {
+        most: WORKER_JUDGED,
+        twice: WORKER_JUDGED_TWICE,
+    };
+    /// A worker's second judgment, under a newer filter. Another torrent
+    /// may wait for its results to be sent, so it never takes more than the
+    /// filter's own budget.
+    pub const WORKER_AGAIN: JudgedCap = JudgedCap {
+        most: WORKER_JUDGED,
+        twice: 0,
+    };
+
+    /// How many times the filter's budget a torrent that weighs `weighs` is
+    /// judged under in its other reading, or `None` for one too heavy.
+    pub fn budget_scale(self, weighs: usize) -> Option<u64> {
+        match weighs {
+            w if w > self.most => None,
+            w if w > self.twice => Some(1),
+            _ => Some(2),
+        }
+    }
+}
 
 /// The largest info dict any node admits (`fetch.max_metadata_mib`'s
 /// ceiling): every later parse of a stored dict uses these limits, so it
@@ -309,7 +354,7 @@ pub struct Parses {
     limits: Limits,
     wait: Duration,
     /// [`Parses::judged_cap`].
-    judged: Option<usize>,
+    judged: Option<JudgedCap>,
 }
 
 impl Parses {
@@ -334,7 +379,7 @@ impl Parses {
     /// one before it.
     pub fn worker(max_info_bytes: usize) -> Parses {
         Parses {
-            judged: Some(WORKER_JUDGED),
+            judged: Some(JudgedCap::WORKER),
             ..Parses::within(max_info_bytes, WORKER_ROOM)
         }
     }
@@ -360,9 +405,9 @@ impl Parses {
         self
     }
 
-    /// The same pool and limits, judging a torrent with another reading up
-    /// to a weight of `cap` ([`Parses::judged_cap`]).
-    pub fn judging_up_to(mut self, cap: usize) -> Parses {
+    /// The same pool and limits, judging a torrent with another reading
+    /// within `cap` ([`Parses::judged_cap`]).
+    pub fn judging_within(mut self, cap: JudgedCap) -> Parses {
         self.judged = Some(cap);
         self
     }
@@ -372,9 +417,9 @@ impl Parses {
     }
 
     /// The most a torrent with another reading may weigh to be judged here,
-    /// that reading included: [`WORKER_JUDGED`] on a worker, no cap (`None`)
-    /// on the main node.
-    pub fn judged_cap(&self) -> Option<usize> {
+    /// that reading included: [`JudgedCap::WORKER`] on a worker, no cap
+    /// (`None`) on the main node.
+    pub fn judged_cap(&self) -> Option<JudgedCap> {
         self.judged
     }
 

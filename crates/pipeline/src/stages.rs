@@ -379,6 +379,11 @@ impl ByteBudget {
         permit.ok().map(Charge::of)
     }
 
+    /// Whether any of it is left.
+    pub fn has_room(&self) -> bool {
+        self.budget.available_permits() > 0
+    }
+
     /// Waits for `bytes` of it.
     pub async fn charge(&self, bytes: usize) -> Charge {
         let permit = self.budget.clone().acquire_many_owned(self.permits(bytes));
@@ -577,6 +582,12 @@ pub trait Outbox<T>: Send + Sync + 'static {
     /// outbox with no byte budget always has room.
     fn try_charge(&self, _bytes: usize) -> Result<Option<Charge>, Closed> {
         Ok(Some(Charge::none()))
+    }
+    /// Whether another item may be made while those charged wait to be sent.
+    /// No, once they take the whole of a budget that bounds what's held
+    /// beside the next one's making ([`ByteBudget::has_room`]).
+    fn has_room(&self) -> bool {
+        true
     }
     /// Waits for `bytes` of the budget.
     fn charge(&self, _bytes: usize) -> impl Future<Output = Result<Charge, Closed>> + Send {

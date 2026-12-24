@@ -3905,13 +3905,13 @@ pub(crate) fn rejudge(engine: &Engine, r: &mut Results, discovered_at: i64, now:
 }
 
 /// [`rejudge`] on a worker, which judges a torrent with another reading
-/// only up to `cap` ([`crate::source_adult::judge_within`]).
+/// only within `cap` ([`crate::source_adult::judge_within`]).
 pub(crate) fn rejudge_within(
     engine: &Engine,
     r: &mut Results,
     discovered_at: i64,
     now: i64,
-    cap: usize,
+    cap: lodestar_sources::parse::JudgedCap,
 ) -> Result<Verdict, crate::source_adult::TooHeavy> {
     let mut trail = lodestar_filter::Trail::default();
     let weighs = crate::stages::prepared_weight(&r.torrent, &r.files, &r.class, &r.verdict);

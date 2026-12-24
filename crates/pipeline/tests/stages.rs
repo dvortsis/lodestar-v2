@@ -313,6 +313,8 @@ struct Budgeted {
     budget: ByteBudget,
     /// Charged now, and the most so far.
     charged: Arc<Mutex<(usize, usize)>>,
+    /// Results prepared while others took all of the budget.
+    beside: Arc<AtomicUsize>,
     sent: mpsc::UnboundedSender<InfoHash>,
 }
 
@@ -330,11 +332,18 @@ impl Outbox<Results> for Budgeted {
     }
 
     fn try_charge(&self, bytes: usize) -> Result<Option<Charge>, Closed> {
+        if !self.budget.has_room() {
+            self.beside.fetch_add(1, Ordering::SeqCst);
+        }
         let charge = self.budget.try_charge(bytes);
         if charge.is_some() {
             self.count(bytes);
         }
         Ok(charge)
+    }
+
+    fn has_room(&self) -> bool {
+        self.budget.has_room()
     }
 
     async fn charge(&self, bytes: usize) -> Result<Charge, Closed> {
@@ -353,7 +362,7 @@ impl Outbox<Results> for Budgeted {
 
 /// Results wait for their turn within the budget: six in a row at its edge
 /// go one by one, small ones share it, and one larger than all of it goes
-/// alone. None waits for ever.
+/// alone, before the next torrent is prepared. None waits for ever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn results_go_out_within_their_budget() {
     const BUDGET: usize = 1 << 20;
@@ -375,10 +384,12 @@ async fn results_go_out_within_their_budget() {
             })
             .collect();
         let charged = Arc::new(Mutex::new((0, 0)));
+        let beside = Arc::new(AtomicUsize::new(0));
         let (sent, mut got) = mpsc::unbounded_channel();
         let out = Budgeted {
             budget: ByteBudget::new(BUDGET),
             charged: charged.clone(),
+            beside: beside.clone(),
             sent,
         };
         let told = Arc::new(Told::default());
@@ -419,6 +430,11 @@ async fn results_go_out_within_their_budget() {
         let peak = charged.lock().unwrap().1;
         let bounds = least..=most;
         assert!(bounds.contains(&peak), "{peak} charged at once: {bounds:?}");
+        assert_eq!(
+            beside.load(Ordering::SeqCst),
+            0,
+            "prepared beside a full budget"
+        );
     }
 }
 

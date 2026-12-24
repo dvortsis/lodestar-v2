@@ -50,6 +50,7 @@ use lodestar_cluster::{Token, WorkerId};
 use lodestar_filter::{Action, Engine, Handle, ListLayer, RuleRef, Sealer};
 use lodestar_metainfo::InfoHash;
 use lodestar_sources::Loss;
+use lodestar_sources::parse::JudgedCap;
 use lodestar_store::{
     ExceptionRow, FilterState, OverrideRow, PackVersionRows, RawSetting, RuleRow, RuleSet,
     StoredText,
@@ -941,8 +942,8 @@ pub struct Judge {
     worker: WorkerId,
     filter: Arc<Handle>,
     installed: RwLock<Option<Installed>>,
-    /// [`lodestar_sources::parse::Parses::judged_cap`] on a worker.
-    judged_cap: usize,
+    /// What a judgment under a newer snapshot keeps to.
+    judged_cap: JudgedCap,
     pub counts: JudgeCounts,
 }
 
@@ -965,7 +966,7 @@ impl Judge {
             worker,
             filter: Arc::new(crate::default_filter()),
             installed: RwLock::new(None),
-            judged_cap: lodestar_sources::parse::WORKER_JUDGED,
+            judged_cap: JudgedCap::WORKER_AGAIN,
             counts: JudgeCounts::default(),
         }
     }
@@ -1727,9 +1728,11 @@ mod tests {
     #[test]
     fn a_second_judgment_keeps_to_the_cap() {
         let (raw, _, word) = crate::readings::legacy_torrent();
-        let after = |query: &str, cap| {
+        let after = |query: &str, cap: Option<JudgedCap>| {
             let mut j = judge_with(&snapshot(Vec::new()));
-            j.judged_cap = cap;
+            // A new judge's own, unless a smaller one is asked for.
+            assert_eq!(j.judged_cap, JudgedCap::WORKER_AGAIN);
+            j.judged_cap = cap.unwrap_or(j.judged_cap);
             let r = prepared_from(&j.filter().current(), &raw);
             assert_eq!(r.verdict.decision, None);
             let key = r.key;
@@ -1745,14 +1748,15 @@ mod tests {
                 j.counts.held.load(Ordering::Relaxed),
             )
         };
+        let none = Some(JudgedCap { most: 1, twice: 1 });
         for query in [&*word, "caf\u{e9}"] {
-            let (_, judged, held) = after(query, usize::MAX);
+            let (_, judged, held) = after(query, None);
             assert!(matches!(judged, Judged::Send(_)) && held == 1, "{judged:?}");
         }
-        let (_, judged, held) = after("caf\u{e9}", 1);
+        let (_, judged, held) = after("caf\u{e9}", none);
         assert!(matches!(judged, Judged::Send(_)) && held == 1, "{judged:?}");
         for query in [&*word, "elsewhere"] {
-            let (key, judged, held) = after(query, 1);
+            let (key, judged, held) = after(query, none);
             match judged {
                 Judged::TooHeavy { key: k, token } => {
                     assert_eq!((k, token, held), (key, Token(42), 0));
@@ -1760,6 +1764,36 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    /// One too heavy to judge again is reported oversize, for the main
+    /// node, and nothing goes out for it.
+    #[tokio::test]
+    async fn one_too_heavy_to_judge_again_is_lost_as_oversize() {
+        #[derive(Default)]
+        struct Told(std::sync::Mutex<Vec<(InfoHash, Token, Loss)>>);
+        impl Reports for Told {
+            fn lost(&self, key: &InfoHash, token: Token, loss: Loss) -> bool {
+                self.0.lock().unwrap().push((*key, token, loss));
+                true
+            }
+        }
+        let (raw, _, _) = crate::readings::legacy_torrent();
+        let mut judge = judge_with(&snapshot(Vec::new()));
+        judge.judged_cap = JudgedCap { most: 1, twice: 1 };
+        let r = prepared_from(&judge.filter().current(), &raw);
+        let key = r.key;
+        assert!(judge.install(&snapshot(Vec::new()), 6).is_empty());
+        let told = Arc::new(Told::default());
+        let (out, mut sent) = tokio::sync::mpsc::channel(1);
+        let judging = Judging {
+            judge: Arc::new(judge),
+            reports: told.clone(),
+            out,
+        };
+        judging.send(r).await.unwrap();
+        assert_eq!(*told.0.lock().unwrap(), [(key, Token(42), Loss::Oversize)]);
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]

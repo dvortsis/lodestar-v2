@@ -1591,6 +1591,10 @@ impl<O: Outbox<SealedRecord>> Outbox<Results> for Sealing<O> {
         Ok(self.budget.try_charge(bytes))
     }
 
+    fn has_room(&self) -> bool {
+        self.budget.has_room()
+    }
+
     async fn charge(&self, bytes: usize) -> Result<Charge, Closed> {
         Ok(self.budget.charge(bytes).await)
     }
@@ -3329,6 +3333,39 @@ pub(crate) mod tests {
             let judgments = &rt.counts().oversize.judgment;
             assert_eq!(judgments.load(Ordering::Relaxed), heavy, "{loss:?}");
         }
+        rt.shutdown().await;
+    }
+
+    /// A dict too large for a worker's stages shows in the runtime's own
+    /// count, and ends its lease.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dict_too_large_here_is_counted() {
+        let fetch = Arc::new(MapFetch::default());
+        let pieces = MAX_METADATA + 1;
+        let mut raw = b"d6:lengthi1048576e4:name5:large12:piece lengthi262144e6:pieces".to_vec();
+        raw.extend(format!("{}:", pieces.next_multiple_of(20)).bytes());
+        raw.resize(raw.len() + pieces.next_multiple_of(20), 0);
+        raw.push(b'e');
+        let key = key_of(&raw);
+        lock(&fetch.0).insert(key, raw);
+        let mut rt = Runtime::start(config(fetch));
+        let (_coord, session) = session_pair().await;
+        rt.connected(session.handle());
+        rt.event(WorkerEvent::Assign(assignment(1, 0, 1)));
+        let (_, chunks) = filter_chunks().await;
+        for c in chunks {
+            rt.event(WorkerEvent::Snapshot(c));
+        }
+        until("started", || (rt.is_started(), ())).await;
+        let peers = vec!["203.0.113.9:6881".parse().unwrap()];
+        granted(&rt.shared, key, Token(3), peers, unix_now());
+        until("counted", || {
+            let o = &rt.counts().oversize;
+            let of = |n: &AtomicU64| n.load(Ordering::Relaxed);
+            let seen = [of(&o.fetch), of(&o.parse), of(&o.judgment)];
+            (seen == [0, 1, 0], seen)
+        })
+        .await;
         rt.shutdown().await;
     }
 

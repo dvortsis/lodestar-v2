@@ -608,7 +608,14 @@ impl PrepareStage {
                             Ok(d) => {
                                 let n = d.weigh();
                                 match budget.try_charge(n) {
-                                    Ok(Some(charge)) => done.push((item, Ok((d, charge, n)))),
+                                    Ok(Some(charge)) => {
+                                        done.push((item, Ok((d, charge, n))));
+                                        // Full: these go before the next
+                                        // torrent is read.
+                                        if !budget.has_room() {
+                                            break;
+                                        }
+                                    }
                                     // No room: send what's charged first.
                                     Ok(None) => {
                                         waiting = Some((item, d, n));
@@ -733,6 +740,16 @@ impl PrepareStage {
     }
 }
 
+/// The dict's file list, and the dict let go: it isn't held beside the
+/// list while the torrent is judged.
+fn file_list(info: lodestar_metainfo::Info) -> Vec<FileInfo> {
+    crate::enrich::file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(&info),
+    )
+}
+
 /// Torrents too large for this worker, by where that showed. No keys, no
 /// names.
 #[derive(Debug, Default)]
@@ -812,13 +829,7 @@ fn prepare_one(
             Loss::Invalid
         })?;
     // Enrichment runs here, on the worker side (§19.4).
-    let files = crate::enrich::file_infos(
-        &info.files,
-        info.path_encoding,
-        lodestar_classify::payload::Layout::of(&info),
-    );
-    // Copied: not held beside the copy while it's judged.
-    drop(info);
+    let files = file_list(info);
     let (enriched, class) = crate::enrich::enrich_infos(&prepared.name, &files);
     prepared.enrichment = Some(enriched);
     let hashes: Vec<[u8; 20]> = prepared.swarm_hashes().map(|h| h.0).collect();
@@ -1757,7 +1768,8 @@ mod tests {
         );
         // Too heavy for this node to judge in both: it's no result, unless
         // the name it's kept under is held.
-        let capped = Parses::main(16 << 20).judging_up_to(1);
+        let capped =
+            Parses::main(16 << 20).judging_within(crate::parse::JudgedCap { most: 1, twice: 1 });
         let counts = OversizeCounts::default();
         let past = |preparer: &mut Preparer, engine: &Engine| {
             prepare_one(preparer, engine, &capped, &counts, &fk, false)
