@@ -1372,6 +1372,23 @@ jobs:
       - run: python3 -I .github/scripts/test_publish_release.py
         env:
           REQUIRE_MINISIGN: "1"
+      # The release key has a password, which release.yml pipes in.
+      - name: a key with a password signs as the release signs
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/password.XXXXXX")
+          umask 077
+          trap 'rm -rf "$work"' EXIT
+          password='a throwaway password'
+          printf '%s\n%s\n' "$password" "$password" | minisign -G -f -p "$work/test.pub" -s "$work/test.key" >/dev/null
+          echo hello >"$work/SHA256SUMS"
+          printf '%s\n' "$password" |
+            minisign -S -s "$work/test.key" -t "Lodestar v1.2.3 SHA256SUMS" -m "$work/SHA256SUMS" -x "$work/SHA256SUMS.minisig"
+          minisign -V -p "$work/test.pub" -m "$work/SHA256SUMS" -x "$work/SHA256SUMS.minisig"
+          if printf 'another\n' | minisign -S -s "$work/test.key" -m "$work/SHA256SUMS" -x "$work/no.minisig"; then
+            echo "::error::minisign signed with the wrong password: the key above had none"
+            exit 1
+          fi
       - name: round trip
         run: |
           set -euo pipefail

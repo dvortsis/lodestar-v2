@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PATH = Path(__file__).resolve().parent / "publish_release.py"
 SPEC = importlib.util.spec_from_file_location("publish_release", PATH)
@@ -439,6 +440,23 @@ class Text(Case):
             with self.subTest(argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 pr.main(argv, self.hub, self.verify, self.env)
         self.assertEqual(self.hub.calls, [])
+
+
+class Gh(unittest.TestCase):
+    """The call to `gh` itself."""
+
+    def test_its_answer_its_refusal_and_its_silence(self):
+        with mock.patch.object(pr.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b"yes", b"")
+            self.assertEqual(pr.gh("x", "-X", "PATCH", data=b"d"), b"yes")
+            self.assertEqual((run.call_args.args[0], run.call_args.kwargs["input"], run.call_args.kwargs["timeout"]),
+                             (["gh", "api", "x", "-X", "PATCH"], b"d", 120))
+            run.return_value = subprocess.CompletedProcess([], 1, b"", b"no\n")
+            with self.assertRaisesRegex(pr.Refused, "^GitHub refused x: no$"):
+                pr.gh("x")
+            run.side_effect = subprocess.TimeoutExpired([], 120)
+            with self.assertRaisesRegex(pr.Refused, "didn't answer x within 2 minutes"):
+                pr.gh("x")
 
 
 # ci.yml sets REQUIRE_MINISIGN where it installs minisign: there these must run.

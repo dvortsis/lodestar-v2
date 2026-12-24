@@ -1487,7 +1487,8 @@ jobs:
             echo "::notice::SHA256SUMS is NOT signed: RELEASE_SIGNING_KEY is not set (owner action)."
             exit 0
           fi
-          minisign_dir=$(bash .github/scripts/install_minisign.sh)
+          # Without the key in its environment.
+          minisign_dir=$(env -u RELEASE_SIGNING_KEY -u RELEASE_SIGNING_KEY_PASSWORD bash .github/scripts/install_minisign.sh)
           PATH=$minisign_dir:$PATH
           umask 077
           trap 'rm -f "$RUNNER_TEMP/release.key"' EXIT
@@ -1686,7 +1687,8 @@ jobs:
             echo "::error::$TAG is still a draft (or missing): publish the release, then re-run this job."
             exit 1
           fi
-          minisign_dir=$(bash .github/scripts/install_minisign.sh)
+          # Without the key in its environment.
+          minisign_dir=$(env -u RELEASE_SIGNING_KEY -u RELEASE_SIGNING_KEY_PASSWORD bash .github/scripts/install_minisign.sh)
           PATH=$minisign_dir:$PATH
 
           work=$(mktemp -d "$RUNNER_TEMP/manifest.XXXXXX")

@@ -59,7 +59,10 @@ def need(ok, why):
 
 def gh(path, *args, data=None):
     """`gh api`'s answer, as bytes."""
-    done = subprocess.run(["gh", "api", path, *args], input=data, capture_output=True, check=False)
+    try:
+        done = subprocess.run(["gh", "api", path, *args], input=data, capture_output=True, check=False, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise Refused(f"GitHub didn't answer {path} within 2 minutes.") from None
     if done.returncode != 0:
         raise Refused(f"GitHub refused {path}: {done.stderr.decode(errors='replace').strip()}")
     return done.stdout

@@ -263,7 +263,7 @@ MANIFEST_STEP = {"name": "Sign and publish the manifest", "env": {
                   "MSI_VERSION": '${{ needs.package-gate.outputs.msi_version }}',
                   "REPO": '${{ github.repository }}',
 }}
-MANIFEST_RUN_SHA256 = "035a551d8ea93a0d3a0ee3e0cbbdf9cbd80218e04dc244e3fc5372277778ed41"
+MANIFEST_RUN_SHA256 = "84df4295661efb04e7be43fa555773e259f6baacdc85a0b72b9b8dfefa3efa2b"
 MANIFEST_ENV = "${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightly' }}"
 # The publishing program, in a step's text (its tests' name aside, and the
 # pattern for both in package-gate's list of paths), and the one form of it
