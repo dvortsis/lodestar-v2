@@ -2,6 +2,7 @@
 	// Test-only showcase of the list primitives (W7cd). Not linked anywhere.
 	import { Table, Tree, VirtualList } from '$lib/ui/lists';
 	import type { Column, FlatNode, SortState } from '$lib/ui/lists';
+	import { typeahead } from '$lib/ui/lists/typeahead';
 
 	// --- VirtualList with cursor paging ----------------------------------------------------
 	let results = $state(
@@ -90,6 +91,7 @@
 	}
 	let expanded = $state(new Set<string>());
 	let checked = $state(new Set<string>());
+	const find = typeahead((r: { name: string }) => r.name);
 </script>
 
 <main class="flex flex-col gap-8 bg-base-200 p-6 text-base-content">
@@ -107,7 +109,7 @@
 				items={results}
 				getKey={(r) => r.id}
 				label="Results"
-				getText={(r) => r.name}
+				{find}
 				hasMore={pages < 3}
 				{loadingMore}
 				onLoadMore={loadMore}

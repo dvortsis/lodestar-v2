@@ -1653,7 +1653,9 @@ export default [
 		}),
 		// X-va-results-list (runner grant, 2026-12-23): 35,712 → 37,028 B, measured 37,028 B (+1,316 B): the page
 		// scrolls the list, the shared row's fixes, and "Load more" in one column, which hands its focus on.
-		'37028 B'
+		// X-va-results-list-b (runner grant, 2026-12-23): 37,028 → 37,059 B, measured 37,059 B (+31 B): the shared row's hover
+		// tint, and hover actions clear of its facts.
+		'37059 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -1687,7 +1689,9 @@ export default [
 	// shown now that alerts send.
 	// X-va-results-list (runner grant, 2026-12-23): 36,416 → 37,444 B, measured 37,444 B (+1,028 B): the page scrolls the
 	// list and keeps the reader's place when alerts arrive, and the shared row's fixes.
-	routeEntry('Alert route (own JS + CSS)', alertView, '37444 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 37,444 → 37,506 B, measured 37,506 B (+62 B): the shared row's
+	// rule and hover tint, less type to find, which moved out of the list.
+	routeEntry('Alert route (own JS + CSS)', alertView, '37506 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -2169,7 +2173,9 @@ export default [
 	// X-va-results-list (runner grant, 2026-12-23): 45,842 → 48,270 B, measured 48,270 B (+2,428 B): the page scrolls
 	// the rows, still virtualised, and keeps the reader's place; the toolbar and filter rail stay on screen;
 	// rows that cut no fact, two lines in a narrow Compact row, and rows that grow with the text.
-	entry('Search results (lazy)', resultsFirst, '48270 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 48,270 → 48,330 B, measured 48,330 B (+60 B): the same, and
+	// grouped rows that keep their facts beside the drawer.
+	entry('Search results (lazy)', resultsFirst, '48330 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2265,7 +2271,9 @@ export default [
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.
 	// RX-2 (runner §2.26): 2,589 → 2,596 B measured (+7 B): the "N new results" probe says nothing
 	// for a search whose pattern ran out of time (its count can be too high). Limit at measured + 32 B.
-	entry('Search live banner (lazy)', liveLazy, '2628 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 2,628 → 2,644 B, measured 2,644 B (+16 B): the banner stays when
+	// the details drawer closes.
+	entry('Search live banner (lazy)', liveLazy, '2644 B'),
 	// Raised by the runner (§2.26): +21 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, SRC-17: the Unverified badge on a card (8,300 B → 8,364 B; measured 5 B over).
 	// X-ui-guards (runner §2.26): 8,303 → 7,965 B with Bold icons, as the live banner; rounded up at 0.01 kB.
@@ -2328,7 +2336,8 @@ export default [
 	// runner's records PR restates it to 28.5 KB (§2.26, X-crfix-ci-tests TEST-05). This gate is the figure.
 	// X-va-results-list (runner grant, 2026-12-23): 28,864 → 28,879 B, measured 28,879 B (+15 B): the drawer stays in the
 	// window beside a page that scrolls.
-	entry('Detail drawer (own JS + CSS)', drawerView, '28879 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 28,879 → 28,880 B, measured 28,880 B (+1 B): chunk names.
+	entry('Detail drawer (own JS + CSS)', drawerView, '28880 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)

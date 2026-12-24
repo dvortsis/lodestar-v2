@@ -493,6 +493,7 @@ placement:
   - X-flake-dht-restored-sample
   - X-flake-web-waits
   - X-va-results-list
+  - X-va-results-list-b
   - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-plugin-panic-status
