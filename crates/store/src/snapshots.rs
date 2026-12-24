@@ -71,6 +71,7 @@ use crate::{InfoHash, Store};
 pub mod backups;
 pub mod claims;
 mod follow;
+pub use follow::losing_credentials;
 mod purges;
 
 pub(crate) use purges::{PURGED_NETWORK_KEY, PURGED_WORKER_KEY, record_purge};

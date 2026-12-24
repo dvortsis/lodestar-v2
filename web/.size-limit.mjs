@@ -561,7 +561,8 @@ const eventNamesComponents = componentIds(
 const eventNamesLimits = {
 	// runner §2.26, X-gluetun-restart-recover: measured 6460 B with the two network-watch events, + 10%.
 	// runner §2.26, X-nightly-off-v1: measured 7.14 kB (size:ci) with the update-channel-moved event.
-	system: '7150 B',
+	// runner §2.26, X-sec-SD-12: measured 7.28 kB with the rollback's credentials event.
+	system: '7300 B',
 	// runner §2.26, X-sec-SD-01: measured 1715 B with the old-page sign-in event, rounded up to 64 B.
 	auth: '1728 B',
 	// runner §2.26, X-vpn-bind: measured 1174 B with the bootstrap-name event, rounded up to 64 B.
