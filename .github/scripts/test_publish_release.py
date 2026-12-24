@@ -6,8 +6,11 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PATH = Path(__file__).resolve().parent / "publish_release.py"
 SPEC = importlib.util.spec_from_file_location("publish_release", PATH)
@@ -36,12 +39,13 @@ class FakeGitHub:
             "lodestar-1.2.3-x86_64.msi", "lodestar-1.2.3-x86_64.msi.sha256", "SHA256SUMS", "SHA256SUMS.minisig")]
         self.text = TEXT
         self.writes = []
+        self.answer = {}
 
     def __call__(self, path, *args, data=None):
         if "-X" in args:
             self.writes.append((path, args, json.loads(data)))
             self.draft.update(json.loads(data))
-            return json.dumps(self.draft)
+            return json.dumps(self.draft | self.answer)
         path = path.removeprefix(pr.REPO)
         if path == "/releases/latest":
             return json.dumps(self.draft)
@@ -63,6 +67,13 @@ class FakeGitHub:
 class PublishRelease(unittest.TestCase):
     def setUp(self):
         self.hub = FakeGitHub()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.marker = Path(tmp.name) / ".lodestar-runner"
+        self.marker.touch()
+        home = mock.patch.dict(os.environ, {"HOME": tmp.name})
+        home.start()
+        self.addCleanup(home.stop)
 
     def run_it(self, *argv):
         out = io.StringIO()
@@ -89,6 +100,23 @@ class PublishRelease(unittest.TestCase):
         code, out = self.run_it("v1.2.3")
         self.assertEqual((code, self.hub.writes), (0, []))
         self.assertIn("ready to publish as the latest release", out)
+
+    def test_only_the_runner_publishes(self):
+        self.marker.unlink()
+        self.refused("only the build runner")
+        self.assertEqual(self.run_it("v1.2.3")[0], 0)
+        del os.environ["HOME"]
+        self.refused("only the build runner")
+
+    def test_what_github_answers_is_checked(self):
+        for answer, why in (({"tag_name": "v1.2.4"}, "isn't published"), ({"draft": True}, "isn't published"),
+                            ({"body": "Draft."}, "its text differs")):
+            with self.subTest(answer):
+                self.hub = FakeGitHub()
+                self.hub.answer = answer
+                code, out = self.run_it("v1.2.3", "--publish")
+                self.assertEqual(code, 1, out)
+                self.assertIn(why, out)
 
     def test_an_older_line_doesnt_become_the_latest(self):
         self.hub.others.append({"tag_name": "v1.10.0", "draft": False, "prerelease": False})
@@ -121,7 +149,9 @@ class PublishRelease(unittest.TestCase):
         self.refused("the owner didn't start")
         self.hub.runs[0] = {"id": 5, "head_branch": "v1.2.3", "head_sha": "b" * 40, "actor": {"login": "dvortsis"}}
         self.refused("isn't the tag's")
-        self.hub.runs = self.hub.runs[1:]
+        self.hub.runs.append(dict(self.hub.runs[0]))
+        self.refused("2 release runs")
+        self.hub.runs = [self.hub.runs[1]]
         self.refused("0 release runs")
 
     def test_the_jobs(self):

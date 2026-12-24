@@ -4,8 +4,9 @@
 The owner pushes the version's tag and approves the release run in GitHub's
 `release` environment. This puts the text of docs/releases/<tag>.md (from
 main) into the draft that run made, and publishes it. The build runner alone
-may pass --publish (.claude/hooks/merge-guard.sh); without it, this only
-checks and prints the text.
+may pass --publish: this looks for its marker, and .claude/hooks/merge-guard.sh
+lets only the runner run it that way. Without it, this only checks and prints
+the text.
 
 It refuses unless all of these hold:
 - the tag is a final version (vX.Y.Z), and exactly one release has it: a draft;
@@ -21,6 +22,7 @@ Usage: python3 -I .github/scripts/publish_release.py vX.Y.Z [--publish]
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -137,12 +139,18 @@ def publish(api, tag, release, body, latest):
     return got["html_url"]
 
 
+def is_runner():
+    home = os.environ.get("HOME", "")
+    return bool(home) and os.path.isfile(os.path.join(home, ".lodestar-runner"))
+
+
 def main(argv, api=gh):
     if len(argv) not in (1, 2) or argv[1:] not in ([], ["--publish"]):
         print(__doc__, file=sys.stderr)
         return 2
     tag = argv[0]
     try:
+        need(len(argv) == 1 or is_runner(), "only the build runner publishes a release.")
         release, body, latest, count = check(api, tag)
         if len(argv) == 1:
             print(f"{body}\n\n{tag}: {count} files, ready to publish{' as the latest release' if latest else ''}.")
