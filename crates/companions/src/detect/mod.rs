@@ -389,7 +389,8 @@ fn is_localhost(host: &str) -> bool {
 ///   the loopback address an entered `http` URL names (`localhost` or an
 ///   address). Another name carries nothing to a loopback address
 ///   ([`KeepLocal`]). Over TLS, the certificate tells who answers.
-///   - Another account: refused with [`LISTENER_UNTRUSTED`].
+///   - Another account, or a companion Lodestar runs on another port:
+///     refused with [`LISTENER_UNTRUSTED`].
 ///   - An account that can't be read, or listeners that can't be: refused
 ///     with [`LISTENER_UNVERIFIED`].
 ///   - Nothing listening there: [`AdapterError::Unreachable`], with no
@@ -628,10 +629,10 @@ impl CompanionHttp {
     /// Who listens on `port`, read on a blocking thread.
     async fn listening(&self, port: u16) -> Option<Listening> {
         let seen = Arc::clone(&self.seen);
-        tokio::task::spawn_blocking(move || seen(port))
+        let run = self.bindings.as_ref().and_then(|b| b.process(port));
+        loopback::look(move || seen(port))
             .await
-            .ok()
-            .flatten()
+            .map(|s| s.with_run(run))
     }
 
     /// How a request that carries something to `target` would be received
@@ -744,6 +745,7 @@ impl CompanionHttp {
     /// companions Lodestar runs (see the type's notes). One such client is
     /// shared by every path, so a probe by any of them serves the rest.
     pub fn with_bindings(mut self, bindings: Arc<Bindings>) -> CompanionHttp {
+        self.guard.update(|g| g.with_bindings(bindings.clone()));
         self.bindings = Some(bindings);
         self
     }
