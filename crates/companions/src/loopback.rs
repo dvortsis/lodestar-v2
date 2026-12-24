@@ -60,6 +60,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -444,6 +445,40 @@ pub fn peer(local: SocketAddr, remote: SocketAddr, since: SystemTime) -> Option<
     imp::peer(local, remote, since)
 }
 
+/// [`listening`] for a program that runs beside the server (a `lodestar`
+/// command): on Linux, a companion's isn't the user's own there.
+/// `companions` is the folder companions run from. It blocks.
+pub fn listening_beside(port: u16, companions: &Path) -> Option<Listening> {
+    #[cfg(target_os = "linux")]
+    {
+        imp::listening_beside(port, companions)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = companions;
+        listening(port)
+    }
+}
+
+/// [`peer`], as [`listening_beside`] tells a companion. It blocks.
+pub fn peer_beside(
+    local: SocketAddr,
+    remote: SocketAddr,
+    since: SystemTime,
+    companions: &Path,
+) -> Option<Listening> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = since;
+        imp::peer_beside(local, remote, companions)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = companions;
+        peer(local, remote, since)
+    }
+}
+
 /// Every address on this machine's interfaces, loopback included, or
 /// `None` where they can't be read. It blocks briefly (one system call).
 pub fn host_addresses() -> Option<Vec<IpAddr>> {
@@ -511,6 +546,17 @@ impl PeerGuard {
             host: Arc::new(host_addresses),
             runs: None,
         }
+    }
+
+    /// For a program that runs beside the server, with companions running
+    /// from the folder `companions` ([`listening_beside`]).
+    pub fn beside(approved: Arc<Approved>, companions: &Path) -> PeerGuard {
+        let (a, b) = (companions.to_owned(), companions.to_owned());
+        PeerGuard::new(approved)
+            .with_listening(move |port| listening_beside(port, &a))
+            .with_read(Arc::new(move |local, remote, since| {
+                peer_beside(local, remote, since, &b)
+            }))
     }
 
     /// The same, with the companions Lodestar runs in `runs`: each is
@@ -799,12 +845,19 @@ mod imp {
         listening_in(Path::new("/proc"), port, own)
     }
 
+    pub(super) fn listening_beside(port: u16, companions: &Path) -> Option<Listening> {
+        let own = Account::Uid(rustix::process::geteuid().as_raw());
+        read_listening(Path::new("/proc"), port, own, Some(companions))
+    }
+
     /// Each socket as `(address, uid, inode)`, as its holder. Only one
-    /// under Lodestar's own account may be a companion's.
+    /// under Lodestar's own account may be a companion's; `beside` is the
+    /// companions' folder, for a program that runs beside the server.
     fn holders(
         proc: &Path,
         own: &Account,
         sockets: Vec<(IpAddr, u32, u64)>,
+        beside: Option<&Path>,
         late: Late<'_>,
     ) -> Vec<Holder> {
         let ours = |uid: u32| Account::Uid(uid) == *own;
@@ -812,9 +865,13 @@ mod imp {
             .filter(|(_, uid, _)| ours(*uid))
             .map(|(_, _, inode)| *inode)
             .collect();
-        let kin = match inodes.is_empty() {
-            true => Default::default(),
-            false => listener::kin(proc, std::process::id(), &inodes, late),
+        let me = std::process::id();
+        let kin = match (own, beside) {
+            _ if inodes.is_empty() => Default::default(),
+            (Account::Uid(uid), Some(companions)) => {
+                listener::kin_beside(proc, me, *uid, companions, &inodes, late)
+            }
+            _ => listener::kin(proc, me, &inodes, late),
         };
         (sockets.into_iter())
             .map(|(bound, uid, inode)| Holder {
@@ -831,13 +888,22 @@ mod imp {
 
     /// The same against another `/proc` (tests).
     pub(super) fn listening_in(proc: &Path, port: u16, own: Account) -> Option<Listening> {
+        read_listening(proc, port, own, None)
+    }
+
+    pub(super) fn read_listening(
+        proc: &Path,
+        port: u16,
+        own: Account,
+        beside: Option<&Path>,
+    ) -> Option<Listening> {
         let late = listener::limit();
         let mut sockets = Vec::new();
         for (text, v6) in listener::tables(proc, &late)? {
             sockets.extend(listener::bound_in_table(&text, v6, port)?);
         }
         Some(Listening {
-            holders: holders(proc, &own, sockets, &late),
+            holders: holders(proc, &own, sockets, beside, &late),
             own,
             console: None,
         })
@@ -854,12 +920,31 @@ mod imp {
         peer_in(Path::new("/proc"), local, remote, own)
     }
 
+    pub(super) fn peer_beside(
+        local: SocketAddr,
+        remote: SocketAddr,
+        companions: &Path,
+    ) -> Option<Listening> {
+        let own = Account::Uid(rustix::process::geteuid().as_raw());
+        read_peer(Path::new("/proc"), local, remote, own, Some(companions))
+    }
+
     /// The same against another `/proc` (tests).
     pub(super) fn peer_in(
         proc: &Path,
         local: SocketAddr,
         remote: SocketAddr,
         own: Account,
+    ) -> Option<Listening> {
+        read_peer(proc, local, remote, own, None)
+    }
+
+    pub(super) fn read_peer(
+        proc: &Path,
+        local: SocketAddr,
+        remote: SocketAddr,
+        own: Account,
+        beside: Option<&Path>,
     ) -> Option<Listening> {
         let late = listener::limit();
         let mut rows = Vec::new();
@@ -887,7 +972,7 @@ mod imp {
         }
         let held = rows.into_iter().filter(|(_, inode)| *inode != 0);
         sockets.extend(held.map(|(uid, inode)| (remote.ip(), uid, inode)));
-        let mut holders = holders(proc, &own, sockets, &late);
+        let mut holders = holders(proc, &own, sockets, beside, &late);
         holders.sort_unstable_by_key(|h| (h.account.as_ref().map(Account::id), h.kin));
         holders.dedup();
         Some(Listening {
@@ -945,6 +1030,48 @@ mod imp {
             // A tcp6 that can't be read for another reason can't be told.
             fs::create_dir(net.join("tcp6")).unwrap();
             assert_eq!(listening_in(dir.path(), 8080, Account::Uid(7)), None);
+        }
+
+        /// For a command beside the server: whose program holds the port
+        /// decides under its own account, and an approval under another.
+        #[test]
+        fn beside_the_server_companions_and_other_accounts_are_refused() {
+            use super::super::{Listener, Verdict, judge};
+            let dir = tempfile::tempdir().unwrap();
+            fs::create_dir(dir.path().join("net")).unwrap();
+            let row = "  0: 0100007F:0438 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 4242 1 0 100 0 0 10 0\n";
+            fs::write(dir.path().join("net/tcp"), format!("header\n{row}")).unwrap();
+            let at = "127.0.0.1".parse().unwrap();
+            let folder = dir.path().join("companions");
+            fs::create_dir(&folder).unwrap();
+            let seen = |own| read_listening(dir.path(), 1080, own, Some(&folder)).unwrap();
+            // Another account's: only with its own approval.
+            let who = Listener::Account(Account::Uid(1001));
+            let another = Listener::Account(Account::Uid(8));
+            let other = seen(Account::Uid(7));
+            assert_eq!(judge(Some(&other), at, Some(&who)), Verdict::Trusted);
+            for approved in [None, Some(&another)] {
+                let got = judge(Some(&other), at, approved);
+                assert_eq!(got, Verdict::Untrusted(Some(who.clone())));
+            }
+            // This account's: one that can't be told, then the user's own,
+            // then a companion's.
+            let own = || judge(Some(&seen(Account::Uid(1001))), at, Some(&who));
+            assert_eq!(own(), Verdict::Unverified);
+            let pid = dir.path().join("30");
+            fs::create_dir_all(pid.join("fd")).unwrap();
+            let zeros = "0 ".repeat(17);
+            fs::write(pid.join("stat"), format!("30 (a) S 0 {zeros}5 0 0\n")).unwrap();
+            let link = |to: &Path, at: &str| {
+                let _ = fs::remove_file(pid.join(at));
+                std::os::unix::fs::symlink(to, pid.join(at)).unwrap();
+            };
+            link(Path::new("socket:[4242]"), "fd/3");
+            link(Path::new("/usr/bin/proxy"), "exe");
+            assert_eq!(own(), Verdict::Trusted);
+            let real = fs::canonicalize(&folder).unwrap();
+            link(&real.join("prowlarr/Prowlarr"), "exe");
+            assert_eq!(own(), Verdict::Untrusted(None));
         }
 
         #[test]

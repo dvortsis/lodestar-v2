@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use lodestar_integrations::net::ListenerRefusal;
 use lodestar_metainfo::{
     File, FileAttrs, FileHashes, Info, InfoHash, MetaVersion, Text, TextEncoding,
 };
@@ -31,9 +32,12 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, IsolationLevel, Statement};
 
 mod conn;
+mod signin;
 pub use conn::{
-    Dial, DialFuture, PASSWORD_ENV, Password, Route, Routed, Settings, Tls, password_file_warning,
+    Dial, DialFuture, PASSWORD_ENV, Password, Route, Routed, Settings, Tls, connect_plain,
+    password_file_warning,
 };
+pub use signin::SignInRefusal;
 
 /// The adapter name in the source identity, and the legacy plugin id.
 pub const ADAPTER: &str = "bitmagnet";
@@ -93,6 +97,9 @@ pub enum Refusal {
     /// (none is set, or it's down). Nothing was sent. The `&str` is a
     /// fixed label.
     RouteUnavailable(&'static str),
+    /// The program listening on the proxy's address isn't one its login
+    /// goes to. Nothing was sent.
+    ProxyListener(ListenerRefusal),
     /// The database couldn't be reached or read. The `&str` is a fixed
     /// label.
     Unavailable(&'static str),
@@ -112,6 +119,8 @@ pub enum Refusal {
     StatementTimeout,
     /// The caller cancelled.
     Cancelled,
+    /// Without TLS, the server didn't sign Lodestar in with SCRAM.
+    SignIn(SignInRefusal),
     /// The source changed since it was opened.
     SourceChanged,
     /// A resume position this adapter didn't write.
@@ -135,11 +144,13 @@ impl Refusal {
             Refusal::TlsRequired => "tls_required",
             Refusal::AddressRefused => "address_refused",
             Refusal::RouteUnavailable(_) => "route_unavailable",
+            Refusal::ProxyListener(why) => why.code(),
             Refusal::Unavailable(_) => "source_unavailable",
             Refusal::NotQuiescent => "source_not_quiescent",
             Refusal::UnsupportedSchema(_) | Refusal::UnsupportedObjects(_) => "unsupported_schema",
             Refusal::StatementTimeout => "statement_timeout",
             Refusal::Cancelled => "cancelled",
+            Refusal::SignIn(_) => "sign_in_refused",
             Refusal::SourceChanged => "source_changed",
             Refusal::BadPosition => "bad_position",
             Refusal::BadKey => "bad_key",
@@ -157,6 +168,9 @@ impl Refusal {
             Refusal::Unavailable("auth_failed") => Some(Reason::NeedsCredentials),
             Refusal::Unavailable(_)
             | Refusal::RouteUnavailable(_)
+            | Refusal::ProxyListener(_)
+            // Put right on the server, or with TLS: the job can carry on.
+            | Refusal::SignIn(_)
             | Refusal::NotQuiescent
             | Refusal::StatementTimeout => Some(Reason::SourceUnavailable),
             Refusal::BadSettings
@@ -172,6 +186,17 @@ impl Refusal {
         }
     }
 }
+
+/// [`Refusal::ProxyListener`] when it can't be told who listens.
+#[cfg(any(target_os = "linux", windows))]
+const PROXY_UNVERIFIED: &str = "Lodestar can't tell which program is listening on the proxy's \
+     address, so the proxy's login wasn't sent. Run the proxy as a system service that opens its \
+     port as root, or run this command as root or an administrator";
+/// The same where the system never tells (macOS), whoever runs the command.
+#[cfg(not(any(target_os = "linux", windows)))]
+const PROXY_UNVERIFIED: &str = "Lodestar can't tell on this system which program is listening on \
+     the proxy's address, so the proxy's login wasn't sent. Use a proxy on another computer, or \
+     one that takes no login, or import without a proxy";
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -191,6 +216,13 @@ impl fmt::Display for Refusal {
                  check the egress setting (the Bitmagnet source's network route, or the \
                  crawl's network interface, dht.interface)"
             ),
+            Refusal::ProxyListener(ListenerRefusal::Untrusted) => f.write_str(
+                "another account on this computer, or a companion Lodestar runs, is listening on \
+                 the proxy's address, so the proxy's login wasn't sent. Make sure your proxy is \
+                 running and is the only program on that port. Run it under the account you run \
+                 this command with, or as a system service that opens its port as root",
+            ),
+            Refusal::ProxyListener(ListenerRefusal::Unverified) => f.write_str(PROXY_UNVERIFIED),
             Refusal::Unavailable(why) => {
                 write!(f, "the database can't be reached or read ({why})")
             }
@@ -212,6 +244,7 @@ impl fmt::Display for Refusal {
             ),
             Refusal::StatementTimeout => f.write_str("a read took too long"),
             Refusal::Cancelled => f.write_str("cancelled"),
+            Refusal::SignIn(why) => why.fmt(f),
             Refusal::SourceChanged => f.write_str("the database changed since the import began"),
             Refusal::BadPosition => f.write_str("the resume position isn't this adapter's"),
             Refusal::BadKey => f.write_str("an info_hash is too long to page past"),

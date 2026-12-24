@@ -1672,6 +1672,33 @@ pub fn with_saved_crawler(config: &Config, store: &Store) -> Result<Config, lode
     Ok(out)
 }
 
+/// The integrations section as saved in `store`, without its secrets: for a
+/// command that isn't the server, which needs the addresses only. No secret
+/// is opened, so nothing is written, the key file included.
+pub(crate) fn saved_integrations(
+    config: &Config,
+    store: &Store,
+) -> Result<integrations::Integrations, lodestar_store::Error> {
+    let section = integrations::Integrations::SECTION;
+    let mut rows = store.settings_with_prefix(&key(section, ""))?;
+    for field in integrations::Integrations::FIELDS {
+        let name = key(section, field.name);
+        if field.secret {
+            rows.retain(|(k, _)| *k != name);
+        } else if !field.secret_keys.is_empty()
+            && let Some((_, text)) = rows.iter_mut().find(|(k, _)| *k == name)
+            && let Ok(Value::Array(mut items)) = serde_json::from_str(text)
+        {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                item.retain(|k, _| !field.secret_keys.contains(&k.as_str()));
+            }
+            *text = Value::Array(items).to_string();
+        }
+    }
+    let entry = Entry::<integrations::Integrations>::new(config, rows, 0, &Sealer::default());
+    Ok(entry.tx.borrow().clone())
+}
+
 /// A checked batch: each patched section (by its index in display order)
 /// and its plan.
 type Plans = Vec<(usize, Planned)>;

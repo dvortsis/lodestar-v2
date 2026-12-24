@@ -21,6 +21,10 @@ use ports::test_port;
 const USER: &str = "canary-importer-user-5d2e";
 const PASS: &str = "canary-importer-pass-8a4f";
 
+/// Whether the system tells who listens on a port. Where it doesn't
+/// (macOS), a proxy on this computer never gets the login.
+const TOLD: bool = cfg!(target_os = "linux");
+
 /// What the fake proxy saw: whether each client's login was right, and the
 /// names it was asked to connect to.
 #[derive(Default)]
@@ -211,11 +215,16 @@ fn an_import_signs_in_with_the_saved_login_and_nothing_shows_it() {
     ];
     let o = data.run(&inspect, "");
     assert!(!o.status.success());
+    let said = text(&o);
     outputs.push(o);
-    {
+    if TOLD {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.logins, [true]);
         assert_eq!(seen.connected, ["db.example"]);
+    } else {
+        assert!(said.contains("listener_unverified"), "{said}");
+        assert!(said.contains("a proxy on another computer"), "{said}");
+        assert!(seen.lock().unwrap().logins.is_empty());
     }
 
     // A login saved for one proxy isn't kept for another.
@@ -233,9 +242,14 @@ fn an_import_signs_in_with_the_saved_login_and_nothing_shows_it() {
     assert!(o.status.success(), "{}", text(&o));
     outputs.push(o);
     let o = data.run(&inspect, "");
-    assert!(text(&o).contains("proxy_login_refused"), "{}", text(&o));
+    let want = if TOLD {
+        "proxy_login_refused"
+    } else {
+        "listener_unverified"
+    };
+    assert!(text(&o).contains(want), "{}", text(&o));
     outputs.push(o);
-    assert_eq!(refused.lock().unwrap().logins, [false]);
+    assert_eq!(refused.lock().unwrap().logins, vec![false; TOLD.into()]);
     assert!(refused.lock().unwrap().connected.is_empty());
 
     for o in &outputs {
