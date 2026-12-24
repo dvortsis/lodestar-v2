@@ -1402,6 +1402,7 @@ dependencies = [
  "lodestar-store",
  "postcard",
  "ring",
+ "rustix",
  "rustls",
  "serde",
  "subtle",
