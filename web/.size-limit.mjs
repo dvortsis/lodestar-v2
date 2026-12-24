@@ -75,7 +75,7 @@ if (preloaded.length)
 	);
 
 // uPlot, and the per-worker breakdown (WK-17), which loads only when the server sends `by_worker`.
-const stageLazy = [/uplot/i, /WorkerBreakdown/];
+const stageLazy = [/uplot/i, /charts\/lineOptions/, /WorkerBreakdown/];
 const entry = (name, path, limit) => ({ name, path, limit, gzip: true, running: false });
 
 // A route's own JS and CSS is its first view (runner decision, §2.19): static imports, plus dynamic
@@ -2417,7 +2417,9 @@ export default [
 	// UX-start: 48.3 -> 48.512 KB, measured 48,507 B: the first-hour pipeline replaces the charts, plus its strings.
 	routeEntry(
 		'Insights overview (own JS + CSS)',
-		own('/insights', { onDemand: [/uplot/i, /insights\/print\/PrintReport/, /privacy\/door/] }),
+		own('/insights', {
+			onDemand: [/uplot/i, /charts\/lineOptions/, /insights\/print\/PrintReport/, /privacy\/door/]
+		}),
 		// X-vpn-bind-ui (runner §2.26): 48.512 → 49.11 KB, measured 49,103 B: the VPN-down line and its
 		// six plain reasons (en and zh) and `vpn.ts`. Then 49.11 → 49.25 KB (flagged), measured 49,244 B:
 		// the VPN-down health sentence and stale banner (en and zh) and the hold-aware refetch.

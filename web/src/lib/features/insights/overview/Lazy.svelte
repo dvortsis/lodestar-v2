@@ -47,7 +47,7 @@
 	});
 </script>
 
-<div bind:this={host}>
+<div bind:this={host} class="ins-col">
 	{#if Loaded}
 		<Loaded {...props} />
 	{:else if failed}

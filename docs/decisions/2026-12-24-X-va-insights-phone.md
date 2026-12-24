@@ -1,0 +1,22 @@
+# X-va-insights-phone: Insights on narrow screens, and its line charts
+
+The visual audit's package VP-5 (2026-12-22): VA-017 to VA-021, VA-023, VA-053 and VA-054. The one status row (VO-09) isn't here: §10.9 names both rows, so it waits for the owner as `X-va-insights-phone-b`.
+
+## What stays on screen below 1024 px (VA-017; the runner's call, 2026-12-24)
+- **The time range and one Pause button, on one row.** The whole bar used to stay, up to 48% of a phone's window, and a tap meant for a chart changed the crawl to "Aggressive".
+- **Pause stays because §10.9 wants it always visible.** It's 44 px, apart from the range, and shows its words from 640 px; below that an icon, with the same name for screen readers.
+- **Compare, the intensity, the updated time and the time zone scroll away** with the page. From 1024 px the bar is as it was.
+- **It fits down to 320 px** in English and Chinese, with a mouse or by touch. Under 384 px the range buttons share the room Pause leaves, in the small type step.
+- Something that takes focus behind the row moves clear of it.
+
+## Line charts
+- **The previous period is the shaded band §10.9.2 asks for,** with a thin dashed edge, because the band alone is faint. Where a chart compares several series, bands would lie over each other: each has a thin dashed line in its own colour instead (VA-019). In forced colours a canvas keeps its own, so the band shows there too, and the legend now keeps the matching keys.
+- **The hour or day still running isn't part of the line (VA-054).** The line ends at the last whole one, and the open one is a ring marked "so far". The summary, the table and the legend's value say it too. A snapshot chart (searchable torrents) is a reading, whole at any time, so nothing changes there.
+- **A chart up to 720 px wide has short dates,** on two lines when the time or year is needed, and its unit over the plot. At 390 px the plot was half the chart; now it's over 70%, with four dates instead of one (VA-018).
+- A change in yield says "points", as it's a difference between two percentages.
+
+## Tiles, cards and stage pages
+- **Stage tiles** are two to a row under 480 px, with small sub-labels (VA-023).
+- **Cards in a stack are 12 px apart, and a pair is equally high** (VA-053). The second reverses I26, which left each at its own height.
+- **Stage pages** use the overview's range bar and number size, and a chart no longer repeats its section's title (VA-020). They have no crawler controls, as before.
+- **"More measurements" is at most 480 px wide,** and what the server can't give yet is one line of names (VA-021).

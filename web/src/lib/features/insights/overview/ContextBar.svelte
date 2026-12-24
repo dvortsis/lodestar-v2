@@ -17,6 +17,7 @@
 	import { compareAllowed, dayOf, lastDay, type InsightsQuery, type RangeId } from './query';
 	import type { CrawlerAction, CrawlerStatus, Intensity } from './state.svelte';
 	import { vpnDownText } from './vpn';
+	import { wideScreen } from './wide.svelte';
 
 	interface Props {
 		height?: number;
@@ -62,6 +63,15 @@
 	}: Props = $props();
 
 	const vpnDown = $derived(vpnDownText(crawler));
+
+	const screen = wideScreen();
+	const wide = $derived(screen.current);
+	let barHeight = $state(0);
+	let topHeight = $state(0);
+	// What stays over the page: headings scroll to under it.
+	$effect(() => {
+		height = wide ? barHeight : topHeight;
+	});
 
 	const locale = $derived(currentLocale());
 	let shown = $state<RangeId>('7d');
@@ -172,44 +182,82 @@
 	};
 </script>
 
-<div bind:this={bar} bind:clientHeight={height} class="ins-bar" data-testid="insights-bar">
-	<div class="ins-row">
+<!-- Below x-large only the range and Pause stay on screen; the rest scrolls away with the page, so a
+     tap meant for a chart can't land on the intensity (VA-017). -->
+{#snippet pause(paused: boolean)}
+	{#if paused}
+		<Button
+			variant="primary"
+			dense
+			loading={busy === 'resume'}
+			onclick={onresume}
+			data-testid="insights-resume"
+		>
+			<IconPlay class="ins-icon-s" aria-hidden="true" /><span class="ins-pause-text"
+				>{m.insights_overview_resume()}</span
+			>
+		</Button>
+	{:else}
+		<Button
+			variant="secondary"
+			dense
+			loading={busy === 'pause'}
+			onclick={onpause}
+			data-testid="insights-pause"
+		>
+			<IconPause class="ins-icon-s" aria-hidden="true" /><span class="ins-pause-text"
+				>{m.insights_overview_pause()}</span
+			>
+		</Button>
+	{/if}
+{/snippet}
+{#snippet compare()}
+	<Button
+		variant={query.compare && canCompare ? 'primary' : 'secondary'}
+		dense
+		aria-pressed={query.compare && canCompare}
+		disabled={!canCompare}
+		aria-describedby={canCompare ? undefined : 'ins-compare-why'}
+		onclick={() => oncompare(!query.compare)}
+		data-testid="insights-compare"
+	>
+		{m.insights_overview_compare()}
+	</Button>
+	{#if !canCompare}
+		<span id="ins-compare-why" class="ins-muted" data-testid="insights-compare-why"
+			>{m.insights_overview_compare_unavailable()}</span
+		>
+	{/if}
+	{#if chip}
+		<Chip
+			removeLabel={m.insights_overview_chip_remove({ range: chip })}
+			onremove={() => onrange('7d')}
+		>
+			<span data-testid="insights-range-chip">{chip}</span>
+		</Chip>
+	{/if}
+	<span class="ins-grow ins-muted ins-updated" data-testid="insights-updated">
+		{m.insights_overview_updated()}
+		<RelativeTime seconds={updatedAt} timeZone={tz} />
+	</span>
+	<span class="ins-muted" data-testid="insights-tz">{m.insights_overview_tz({ tz })}</span>
+{/snippet}
+
+<div bind:this={bar} bind:clientHeight={barHeight} class="ins-bar" data-testid="insights-bar">
+	<div bind:clientHeight={topHeight} class="ins-row ins-bar-top" data-testid="insights-bar-top">
 		<SegmentedControl
 			options={ranges}
 			bind:value={shown}
 			label={m.insights_overview_range_label()}
 			onchange={pick}
 		/>
-		<Button
-			variant={query.compare && canCompare ? 'primary' : 'secondary'}
-			dense
-			aria-pressed={query.compare && canCompare}
-			disabled={!canCompare}
-			aria-describedby={canCompare ? undefined : 'ins-compare-why'}
-			onclick={() => oncompare(!query.compare)}
-			data-testid="insights-compare"
-		>
-			{m.insights_overview_compare()}
-		</Button>
-		{#if !canCompare}
-			<span id="ins-compare-why" class="ins-muted" data-testid="insights-compare-why"
-				>{m.insights_overview_compare_unavailable()}</span
-			>
+		{#if wide}
+			{@render compare()}
+		{:else if crawler}
+			{@render pause(crawler.paused)}
 		{/if}
-		{#if chip}
-			<Chip
-				removeLabel={m.insights_overview_chip_remove({ range: chip })}
-				onremove={() => onrange('7d')}
-			>
-				<span data-testid="insights-range-chip">{chip}</span>
-			</Chip>
-		{/if}
-		<span class="ins-grow ins-muted ins-updated" data-testid="insights-updated">
-			{m.insights_overview_updated()}
-			<RelativeTime seconds={updatedAt} timeZone={tz} />
-		</span>
-		<span class="ins-muted" data-testid="insights-tz">{m.insights_overview_tz({ tz })}</span>
 	</div>
+	{#if !wide}<div class="ins-row">{@render compare()}</div>{/if}
 
 	{#if editing}
 		<Lazy
@@ -221,27 +269,7 @@
 
 	<div class="ins-row ins-crawler" data-testid="insights-crawler">
 		{#if crawler}
-			{#if crawler.paused}
-				<Button
-					variant="primary"
-					dense
-					loading={busy === 'resume'}
-					onclick={onresume}
-					data-testid="insights-resume"
-				>
-					<IconPlay class="ins-icon-s" aria-hidden="true" />{m.insights_overview_resume()}
-				</Button>
-			{:else}
-				<Button
-					variant="secondary"
-					dense
-					loading={busy === 'pause'}
-					onclick={onpause}
-					data-testid="insights-pause"
-				>
-					<IconPause class="ins-icon-s" aria-hidden="true" />{m.insights_overview_pause()}
-				</Button>
-			{/if}
+			{#if wide}{@render pause(crawler.paused)}{/if}
 			{#if crawler.intensity_env}
 				<span data-testid="insights-intensity-locked">
 					{m.insights_overview_intensity_locked({

@@ -54,7 +54,13 @@ describe('text-driven spacing', () => {
 		width: 1,
 		height: 1,
 		series: [{ label: 'a', values: [1] }],
-		palette: { series: ['red'], text: 'gray', grid: 'silver' },
+		palette: {
+			series: ['red'],
+			text: 'gray',
+			grid: 'silver',
+			band: 'whitesmoke',
+			surface: 'white'
+		},
 		format: {
 			axis: (v: number) => `${v}`,
 			y: (v: number) => `${v}`,
@@ -121,7 +127,13 @@ describe('line options', () => {
 		width: 300,
 		height: 200,
 		series,
-		palette: { series: ['red'], text: 'gray', grid: 'silver' },
+		palette: {
+			series: ['red'],
+			text: 'gray',
+			grid: 'silver',
+			band: 'whitesmoke',
+			surface: 'white'
+		},
 		format,
 		unit: 'seeders',
 		font: '12px sans-serif'
@@ -146,7 +158,13 @@ describe('line options', () => {
 			width: 1,
 			height: 1,
 			series,
-			palette: { series: ['red'], text: 'gray', grid: 'silver' },
+			palette: {
+				series: ['red'],
+				text: 'gray',
+				grid: 'silver',
+				band: 'whitesmoke',
+				surface: 'white'
+			},
 			format,
 			unit: 'ratio',
 			font: '12px sans-serif',
@@ -161,7 +179,13 @@ describe('line options', () => {
 			width: 1,
 			height: 1,
 			series,
-			palette: { series: ['red'], text: 'gray', grid: 'silver' },
+			palette: {
+				series: ['red'],
+				text: 'gray',
+				grid: 'silver',
+				band: 'whitesmoke',
+				surface: 'white'
+			},
 			format,
 			unit: 'u',
 			font: '12px sans-serif',
@@ -172,7 +196,13 @@ describe('line options', () => {
 			width: 1,
 			height: 1,
 			series,
-			palette: { series: ['red'], text: 'gray', grid: 'silver' },
+			palette: {
+				series: ['red'],
+				text: 'gray',
+				grid: 'silver',
+				band: 'whitesmoke',
+				surface: 'white'
+			},
 			format,
 			unit: 'u',
 			font: '12px sans-serif',
@@ -295,7 +325,13 @@ describe('time axis edges (P1)', () => {
 		width: 1,
 		height: 1,
 		series: [{ label: 'a', values: [1] }],
-		palette: { series: ['red'], text: 'gray', grid: 'silver' },
+		palette: {
+			series: ['red'],
+			text: 'gray',
+			grid: 'silver',
+			band: 'whitesmoke',
+			surface: 'white'
+		},
 		format: {
 			axis: (v: number) => `${v}`,
 			y: (v: number) => `${v}`,
@@ -327,5 +363,78 @@ describe('time axis edges (P1)', () => {
 		const y = opts.axes![1] as { size: (u: unknown, v: string[]) => number; labelSize: number };
 		const half = Math.ceil(measureText(long.font, long.format.tick()) / 2) + 4;
 		expect(y.size(null, ['1']) + y.labelSize).toBe(half);
+	});
+});
+
+describe('a narrow chart, the previous period and the open one (X-va-insights-phone)', () => {
+	const args = {
+		width: 324,
+		height: 240,
+		series: [
+			{ label: 'Previous', values: [4, 5, 6], previous: 'band' as const },
+			{ label: 'Now', values: [1, 2, 0] }
+		],
+		palette: {
+			series: ['gray', 'red'],
+			text: 'gray',
+			grid: 'silver',
+			band: 'whitesmoke',
+			surface: 'white'
+		},
+		format: {
+			axis: (v: number) => `${v}`,
+			y: (v: number) => `${v}`,
+			tick: () => 'Oct 20\n14:00',
+			full: () => ''
+		},
+		unit: 'per hour',
+		font: '16px sans-serif',
+		sample: 1
+	};
+	it('gives the unit label’s room to the plot, and has room for both lines of a time label', () => {
+		const [x, y] = buildOptions({ ...args, narrow: true }).axes!;
+		expect(y!.label).toBeUndefined();
+		expect(y!.labelSize).toBe(0);
+		expect(x!.size).toBeGreaterThanOrEqual(2 * 16 * 1.5);
+		// The longer line sets the spacing, not both together.
+		expect(x!.space).toBe(measureText(args.font, 'Oct 20') + 16);
+		expect(buildOptions(args).axes![1]!.label).toBe('per hour');
+	});
+	it('draws the previous period as a dashed band, or a dashed line where several overlap', () => {
+		const [, band, now] = buildOptions(args).series;
+		expect(band).toMatchObject({ fill: 'whitesmoke', dash: [4, 4], width: 1 });
+		expect(now!.dash).toBeUndefined();
+		const line = buildOptions({
+			...args,
+			series: [{ ...args.series[0]!, previous: 'line' }, args.series[1]!]
+		}).series[1]!;
+		expect(line.dash).toEqual([4, 4]);
+		expect(line.fill).toBeUndefined();
+	});
+	it('ends the line before the open period and says "so far" beside its value', () => {
+		const u = { data: [[10, 20, 30]], valToPos: (v: number) => v };
+		type Gaps = (u: unknown, s: number, a: number, b: number, g: number[][]) => number[][];
+		type Value = (u: unknown, v: number | null, s: number, i: number) => string;
+		const parts = (soFar?: string) => {
+			const [, before, now] = buildOptions({ ...args, soFar }).series;
+			return {
+				gaps: (now!.gaps as unknown as Gaps)(u, 2, 0, 2, []),
+				now: (i: number) => (now!.value as unknown as Value)(u, 7, 2, i),
+				before: (before!.value as unknown as Value)(u, 7, 1, 2),
+				ring: now!.points!.show
+			};
+		};
+		const open = parts('so far');
+		expect(open.gaps).toHaveLength(1);
+		expect(open.gaps[0]![0]).toBeLessThan(20);
+		expect(open.gaps[0]![1]).toBe(30);
+		expect([open.now(1), open.now(2), open.before, open.ring]).toEqual([
+			'7',
+			'7 (so far)',
+			'7',
+			true
+		]);
+		const whole = parts();
+		expect([whole.gaps, whole.now(2), whole.ring]).toEqual([[], '7', false]);
 	});
 });

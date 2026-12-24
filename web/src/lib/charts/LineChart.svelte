@@ -10,16 +10,13 @@
 		type MetricValue
 	} from '$lib/format';
 	import { currentLocale, displayTimeZone } from '$lib/i18n/locale.svelte';
-	import {
-		buildData,
-		buildOptions,
-		readPalette,
-		type LineFormat,
-		type LineSeries
-	} from './lineOptions';
+	import type { LineFormat, LineSeries } from './lineOptions';
+	import { dateFormat, formatSeconds } from '$lib/format/shared';
 	import type { ValueFormatter } from './shared';
 
 	const DAY = 86400;
+	/** Up to this width of its own, the chart takes short dates and gives its margins to the plot. */
+	const NARROW = 720;
 
 	interface Props {
 		/** Sample times, Unix seconds, ascending. */
@@ -41,6 +38,8 @@
 		timeZone?: string;
 		/** Heading of the legend's date row, e.g. "Date". Empty by default. */
 		timeLabel?: string;
+		/** The last sample's period is still running: the words for it ("so far"). */
+		soFar?: string;
 		/** uPlot failed to load (offline, blocked chunk). The container stays empty. */
 		onerror?: (error: unknown) => void;
 		height?: number;
@@ -57,6 +56,7 @@
 		integers = true,
 		timeZone,
 		timeLabel,
+		soFar,
 		onerror,
 		height = 240,
 		testid = 'line-chart'
@@ -64,8 +64,10 @@
 
 	let host: HTMLElement;
 	let plot: uPlot | undefined;
+	let build: typeof import('./lineOptions') | undefined;
 	let ready = $state(false);
 	let failed = $state(false);
+	let narrow = $state(false);
 	let create: (() => void) | undefined;
 
 	const locale = $derived(currentLocale());
@@ -76,19 +78,31 @@
 		y: (v) => format(v as MetricValue, locale),
 		// Hour ticks drop the time once ticks are a day apart. uPlot puts those ticks at the
 		// browser's midnight, so the time stays when the display zone is another zone.
-		tick: (s, step) =>
-			bucket === 'hour' &&
-			(step === undefined ||
-				step < DAY ||
-				zone !== Intl.DateTimeFormat().resolvedOptions().timeZone)
-				? formatDateTime(s, locale, { timeZone: zone })
-				: formatDate(s, locale, { timeZone: zone }),
+		tick: (s, step) => {
+			const timed =
+				bucket === 'hour' &&
+				(step === undefined ||
+					step < DAY ||
+					zone !== Intl.DateTimeFormat().resolvedOptions().timeZone);
+			if (!narrow) return (timed ? formatDateTime : formatDate)(s, locale, { timeZone: zone });
+			// Two short lines: the day, then its time, or its year when the days alone could repeat.
+			const part = (key: string, o: Intl.DateTimeFormatOptions) =>
+				formatSeconds(s, dateFormat(locale, key, zone, o));
+			const day = part('tick-day', { month: 'short', day: 'numeric' });
+			return timed
+				? `${day}\n${part('tick-time', { timeStyle: 'short', hourCycle: 'h23' })}`
+				: (times.at(-1) ?? 0) - (times[0] ?? 0) > 300 * DAY
+					? `${day}\n${part('tick-year', { year: 'numeric' })}`
+					: day;
+		},
 		full: (s) => formatDateFull(s, locale, { timeZone: zone, bucket })
 	});
 	// Anything that changes how the chart is built (not just what it plots) forces a rebuild.
 	const shape = $derived(
 		JSON.stringify([
-			series.map((s) => [s.label, s.token]),
+			series.map((s) => [s.label, s.token, s.previous]),
+			soFar,
+			narrow,
 			unit,
 			height,
 			integers,
@@ -111,17 +125,19 @@
 		untrack(() => create?.());
 	});
 	$effect(() => {
-		const data = buildData(times, series);
-		if (plot) plot.setData(data);
+		void [times, series];
+		if (plot) plot.setData(build!.buildData(times, series));
 	});
 
 	onMount(() => {
 		let disposed = false;
 		let width = host.clientWidth;
+		narrow = width > 0 && width < NARROW;
 		// Waits for the font once per mount: a face that fails to load must not rebuild in a loop.
 		let waited = false;
 
 		const mount = (UPlot: typeof uPlot) => {
+			const { buildData, buildOptions, readPalette } = build!;
 			destroy();
 			if (disposed) return;
 			const css = getComputedStyle(host);
@@ -139,6 +155,8 @@
 					bucket,
 					sample: times.at(-1),
 					timeLabel,
+					narrow,
+					soFar,
 					font
 				}),
 				buildData(times, series),
@@ -158,10 +176,15 @@
 			}
 		};
 
-		// uPlot and its stylesheet load on first mount only: they stay out of the first-load chunk.
-		const loaded = Promise.all([import('uplot'), import('uplot/dist/uPlot.min.css')]).then(
-			([m]) => m.default
-		);
+		// uPlot, its stylesheet and the options load on first mount only: they stay out of the first-load chunk.
+		const loaded = Promise.all([
+			import('uplot'),
+			import('uplot/dist/uPlot.min.css'),
+			import('./lineOptions')
+		]).then(([m, , options]) => {
+			build = options;
+			return m.default;
+		});
 		loaded.then(
 			(UPlot) => {
 				create = () => mount(UPlot);
@@ -175,6 +198,7 @@
 
 		const sizeWatch = new ResizeObserver(() => {
 			width = host.clientWidth;
+			narrow = width > 0 && width < NARROW;
 			plot?.setSize({ width: Math.max(width, 1), height });
 		});
 		sizeWatch.observe(host);
@@ -214,6 +238,22 @@
 		width: calc(var(--spacing) * 4);
 		height: calc(var(--spacing) * 0.5);
 		vertical-align: middle;
+		/* The key to a canvas, which keeps its own colours when a system forces the page's. */
+		forced-color-adjust: none;
+	}
+	/* The series being compared comes first, though the previous period is drawn under it. */
+	.line-chart :global(.u-legend tbody) {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+	}
+	.line-chart :global(.u-legend .line-previous) {
+		order: 1;
+	}
+	.line-chart :global(.u-legend .line-previous .u-marker) {
+		box-sizing: border-box;
+		height: calc(var(--spacing) * 2);
+		border-width: 1px 0 0 !important;
 	}
 	.line-chart:not(:hover):not(:focus-within) :global(.u-legend .u-value) {
 		visibility: hidden;

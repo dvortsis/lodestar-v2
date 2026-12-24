@@ -2,7 +2,7 @@
 // here: this file is part of the eager chunk and uPlot itself stays lazy.
 import type uPlot from 'uplot';
 import { DASH } from '$lib/format';
-import { fontPx, measureText, widest } from './text';
+import { fontPx, widest } from './text';
 
 export interface LineSeries {
 	label: string;
@@ -10,12 +10,21 @@ export interface LineSeries {
 	values: (number | null)[];
 	/** CSS custom property holding the colour, e.g. `--data-1`. Defaults by position. */
 	token?: string;
+	/**
+	 * The previous period: a shaded band with a dashed edge, or, where several would lie over each
+	 * other, a thin dashed line. Give it before the series it's compared with: later ones lie on top.
+	 */
+	previous?: 'band' | 'line';
 }
 
 export interface LinePalette {
 	series: string[];
 	text: string;
 	grid: string;
+	/** The previous period's shade. */
+	band: string;
+	/** The page behind the chart: the inside of the open period's ring. */
+	surface: string;
 }
 
 export interface LineFormat {
@@ -53,7 +62,9 @@ export function readPalette(el: Element, series: readonly LineSeries[]): LinePal
 	return {
 		series: series.map((s, i) => get(s.token ?? DEFAULT_TOKENS[i % DEFAULT_TOKENS.length]!)),
 		text: get('--color-muted-text'),
-		grid: get('--color-base-300')
+		grid: get('--color-base-300'),
+		band: get('--color-selected'),
+		surface: get('--color-base-100')
 	};
 }
 
@@ -61,14 +72,16 @@ const HOUR = 3600;
 const DAY = 86400;
 /** Allowed tick steps in seconds per bucket: never finer than the bucket, so a label can't repeat. */
 export const TIME_STEPS = {
-	hour: [HOUR, 2 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY, 30 * DAY, 365 * DAY],
-	day: [DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 91 * DAY, 365 * DAY],
+	hour: [HOUR, 2 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 3 * DAY, 7 * DAY, 30 * DAY, 365 * DAY],
+	day: [DAY, 2 * DAY, 3 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 91 * DAY, 365 * DAY],
 	week: [7 * DAY, 14 * DAY, 28 * DAY, 91 * DAY, 365 * DAY]
 } as const;
 /** Gap between neighbouring time labels, in px. */
 const LABEL_GAP = 16;
 /** uPlot's default tick length and tick-to-label gap on the value axis. */
 const TICK_AND_GAP = 15;
+/** Dashes of the previous period's edge, in px. */
+const DASHES = [4, 4];
 /** Room kept beyond a time label centred on the plot's first or last edge, in px. */
 const EDGE_GAP = 4;
 
@@ -97,12 +110,21 @@ export function buildOptions(args: {
 	sample?: number;
 	/** Heading of the legend's date row (a prop, like every string). Default empty. */
 	timeLabel?: string;
+	/** A narrow chart: the unit stands over the plot instead of beside the axis. */
+	narrow?: boolean;
+	/** The last sample's period is still running: the words that say so. Its value is a ring, never a fall. */
+	soFar?: string;
 }): uPlot.Options {
-	const { palette, format } = args;
+	const { palette, format, narrow, soFar } = args;
+	const px = fontPx(args.font);
+	const sample = format.tick(args.sample ?? 0).split('\n');
+	const tickWidth = widest(args.font, sample);
+	const isOpen = (u: uPlot, i: number | null | undefined) => !!soFar && i === u.data[0].length - 1;
 	// A time label is centred on its tick, so one on the plot's left or right edge reaches half its
 	// width past the plot: that much room is kept on both sides, or the first label is clipped.
-	const half = Math.ceil(measureText(args.font, format.tick(args.sample ?? 0)) / 2) + EDGE_GAP;
-	const labelSize = Math.ceil(fontPx(args.font) * 1.5) + 8;
+	const half = Math.ceil(tickWidth / 2) + EDGE_GAP;
+	const line = Math.ceil(px * 1.5);
+	const labelSize = narrow ? 0 : line + 8;
 	const axis = (extra: uPlot.Axis): uPlot.Axis => ({
 		stroke: palette.text,
 		font: args.font,
@@ -115,21 +137,66 @@ export function buildOptions(args: {
 		height: args.height,
 		legend: {
 			live: true,
-			markers: { width: 0, fill: (_u, i) => palette.series[i - 1] ?? 'transparent' }
+			markers: {
+				width: (_u, i) => (args.series[i - 1]?.previous ? 1 : 0),
+				dash: 'dashed',
+				stroke: (_u, i) => palette.series[i - 1] ?? 'transparent',
+				fill: (_u, i) => {
+					const s = args.series[i - 1];
+					return s?.previous
+						? s.previous === 'band'
+							? palette.band
+							: 'transparent'
+						: (palette.series[i - 1] ?? 'transparent');
+				}
+			}
 		},
 		cursor: { drag: { x: false, y: false } },
 		// Top and bottom keep uPlot's own; the right is the last time label's half.
-		padding: [null, half, null, null],
+		padding: [narrow ? line + 8 : null, half, null, null],
+		hooks: {
+			draw: [
+				(u) => {
+					const { ctx, bbox } = u;
+					const r = devicePixelRatio;
+					const text = (s: string, x: number, y: number, align: CanvasTextAlign) => {
+						ctx.save();
+						ctx.font = args.font.replace(/[\d.]+px/, `${px * r}px`);
+						ctx.fillStyle = palette.text;
+						ctx.textAlign = align;
+						ctx.textBaseline = 'bottom';
+						ctx.fillText(s, x, y);
+						ctx.restore();
+					};
+					if (narrow) text(args.unit, 0, bbox.top - 8 * r, 'left');
+					const last = u.data[0].length - 1;
+					const top = Math.max(
+						...args.series.map((s, i) => (s.previous ? -1 : (u.data[i + 1]![last] ?? -1)))
+					);
+					if (soFar && top >= 0)
+						text(
+							soFar,
+							Math.min(
+								u.valToPos(u.data[0][last]!, 'x', true) + 6 * r,
+								bbox.left + bbox.width + half * r
+							),
+							u.valToPos(top, 'y', true) - 6 * r,
+							'right'
+						);
+				}
+			]
+		},
 		scales: { x: { time: true }, y: { range: (_u, _min, max) => [0, max > 0 ? max * 1.1 : 1] } },
 		axes: [
 			axis({
 				incrs: [...TIME_STEPS[args.bucket ?? 'day']],
 				// Room for the longest label plus a gap, so neighbours never touch.
-				space: measureText(args.font, format.tick(args.sample ?? 0)) + LABEL_GAP,
+				space: tickWidth + LABEL_GAP,
+				...(sample.length > 1 ? { size: TICK_AND_GAP + sample.length * line } : {}),
 				values: (_u, splits, _axis, _space, step) => splits.map((s) => format.tick(s, step))
 			}),
 			axis({
-				label: args.unit,
+				...(narrow ? {} : { label: args.unit }),
 				labelFont: args.font,
 				labelSize,
 				// Wide enough for the widest tick label at this font size, so values never run
@@ -151,13 +218,44 @@ export function buildOptions(args: {
 				}),
 				value: (_u, v) => (v === null ? DASH : format.full(v))
 			},
-			...args.series.map((s, i) => ({
+			...args.series.map((s, i): uPlot.Series => ({
 				label: s.label,
 				stroke: palette.series[i],
-				width: 2,
+				width: s.previous ? 1 : 2,
 				spanGaps: false,
-				points: { show: false },
-				value: (_u: uPlot, v: number | null) => (v === null ? DASH : format.y(v))
+				...(s.previous
+					? {
+							class: 'line-previous',
+							dash: DASHES,
+							points: { show: false },
+							...(s.previous === 'band' ? { fill: palette.band } : {})
+						}
+					: {
+							// The line stops at the last whole period; the open one is a ring of its own.
+							gaps: (u, _s, _from, to, gaps) => {
+								if (isOpen(u, to) && to > 0) {
+									const at = (n: number) => u.valToPos(u.data[0][n]!, 'x', true);
+									// Two pixels early: a steep fall is as wide as the line.
+									gaps.push([at(to - 1) - 2 * devicePixelRatio, at(to)]);
+								}
+								return gaps;
+							},
+							points: soFar
+								? {
+										show: true,
+										size: 8,
+										width: 2,
+										fill: palette.surface,
+										filter: (u) => [u.data[0].length - 1]
+									}
+								: { show: false }
+						}),
+				value: (u, v, _s, idx) =>
+					v === null
+						? DASH
+						: isOpen(u, idx) && !s.previous
+							? `${format.y(v)} (${soFar})`
+							: format.y(v)
 			}))
 		]
 	};
