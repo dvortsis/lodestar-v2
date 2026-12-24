@@ -203,8 +203,9 @@ steps, and `packaging/windows/README.md` for every option.
      Unraid).
    - systemd: `journalctl -u lodestar | grep "setup token"`.
    - Terminal: the console.
-3. Read the Legal Notice and confirm that you've read it, enter the token, then choose the admin password. Anyone who can read the log
-   can claim a fresh instance, so do this before exposing the port.
+3. Read the Legal Notice and confirm that you've read it, enter the token, then
+   choose the admin password. Anyone who can read the log can claim a fresh
+   instance, so do this before exposing the port.
 4. The token is generated fresh at each start while no admin exists, and is
    not stored. Once the admin password is set, no token is printed or needed.
 
