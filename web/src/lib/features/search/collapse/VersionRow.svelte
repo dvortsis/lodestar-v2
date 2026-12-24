@@ -18,6 +18,7 @@
 	const locale = $derived(currentLocale());
 	/** In Compact a name has one line, and names differ at their end: the cut goes before these. */
 	const END = 12;
+	/** Rounded, so a pixel more is kept: an end half a pixel over would lose its place to an ellipsis. */
 	let endWidth = $state(0);
 	const parentTitle = $derived(showBidi(row.parent.title ?? row.parent.name));
 </script>
@@ -33,7 +34,7 @@
 		{#snippet name()}<span class="cl-whole sr-only">{v.name}</span><span
 				class="cl-part"
 				aria-hidden="true"
-				style:max-width="calc(100% - {endWidth}px)">{v.name.slice(0, -END)}</span
+				style:max-width="calc(100% - {endWidth + 1}px)">{v.name.slice(0, -END)}</span
 			><span class="cl-part" aria-hidden="true" bind:offsetWidth={endWidth}
 				>{v.name.slice(-END)}</span
 			>{/snippet}

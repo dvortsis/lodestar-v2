@@ -378,7 +378,8 @@ for (const width of [320, 390, 768]) {
 				return {
 					cut: start!.scrollWidth > start!.clientWidth,
 					end: end!.textContent,
-					whole: at.right <= box.right + 1 && at.left >= start!.getBoundingClientRect().right - 1
+					// Not half a pixel over: the title's own ellipsis would take the end's place.
+					whole: at.right <= box.right + 0.01 && at.left >= start!.getBoundingClientRect().right - 1
 				};
 			});
 			expect(seen).toEqual({ cut: true, end: names[i]!.slice(-12), whole: true });
