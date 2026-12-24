@@ -258,21 +258,27 @@ test.describe('a lazy chunk fails to load', () => {
 		expect(errors).toEqual([]);
 	});
 
-	// The page tries again by itself on the first interaction. A failed stylesheet fails the set once:
-	// Vite doesn't ask for it again, so the next try succeeds without it, in every browser. A failed
-	// script may be kept (see `failSearch`).
-	async function failOnce(page: Page, go: (path: string) => Promise<unknown>, mock: OpenApiMock) {
+	// The page tries again by itself on the first interaction. Failing a stylesheet fails the set,
+	// and the next try asks for it again, in every browser. A failed script may be kept (see
+	// `failSearch`). `times`: how often the stylesheet fails.
+	async function failStyle(
+		page: Page,
+		go: (path: string) => Promise<unknown>,
+		mock: OpenApiMock,
+		times = 1
+	) {
 		server(mock, () => body(hits(2)));
 		mock.on('searchIndexState', indexState(5_000_000));
-		let blocked = 0;
+		const style = { asked: 0, url: '' };
 		await page.route('**/_app/immutable/**/*.css', async (route) => {
 			try {
 				const response = await fetchChunk(route);
 				if (!response) return await route.abort('connectionreset');
 				const text = await response.text();
-				if (blocked || !text.includes('.rp-hairline'))
-					return await route.fulfill({ response, body: text });
-				blocked++;
+				if (!text.includes('.rp-hairline')) return await route.fulfill({ response, body: text });
+				style.asked++;
+				style.url = route.request().url();
+				if (style.asked > times) return await route.fulfill({ response, body: text });
 				await route.abort('connectionrefused');
 			} catch (error) {
 				// The page closed with the request in flight, as in `blockChunk`.
@@ -282,16 +288,110 @@ test.describe('a lazy chunk fails to load', () => {
 		await go('/search?q=lantern');
 		const failed = page.locator('#results [role="alert"]');
 		await expect(failed).toHaveText("Results couldn't load.Retry");
-		expect(blocked).toBe(1);
-		return failed;
+		expect(style.asked).toBe(1);
+		return { failed, style };
 	}
+
+	/** How many links to `url` the page has, and how many rules they apply. */
+	const applied = (page: Page, url: string) =>
+		page.evaluate((url) => {
+			const links = [...document.querySelectorAll('link')].filter((l) => l.href === url);
+			const rules = (l: HTMLLinkElement) => {
+				try {
+					return l.sheet?.cssRules.length ?? 0;
+				} catch {
+					return 0; // A sheet that failed to load can't be read.
+				}
+			};
+			return { links: links.length, rules: links.reduce((n, l) => n + rules(l), 0) };
+		}, url);
+	/** An interaction that starts the page's own try and moves no focus. */
+	const interact = (page: Page) =>
+		page.evaluate(() => {
+			document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+		});
+
+	test('Search results: a stylesheet that failed is asked for again, and the results are styled', async ({
+		page,
+		go,
+		mock
+	}) => {
+		const { failed, style } = await failStyle(page, go, mock as OpenApiMock);
+		await interact(page);
+		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toBeVisible();
+		await expect(failed).toHaveCount(0);
+		expect(style.asked).toBe(2);
+		const { links, rules } = await applied(page, style.url);
+		expect(links).toBe(1);
+		expect(rules).toBeGreaterThan(0);
+	});
+
+	test('Search results: a stylesheet that fails twice keeps the alert, never bare results', async ({
+		page,
+		go,
+		mock
+	}) => {
+		const { failed, style } = await failStyle(page, go, mock as OpenApiMock, 2);
+		const again = page.waitForEvent('requestfailed', {
+			predicate: (request) => request.url() === style.url,
+			timeout: 10_000
+		});
+		await interact(page);
+		await again;
+		await page.evaluate(() => new Promise((resolve) => setTimeout(resolve))); // the failure is handled
+		await expect(failed).toBeVisible();
+		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toHaveCount(0);
+	});
+
+	// Vite's loader itself, as the build ships it: two parts that need one stylesheet, the second
+	// asking while the first still waits.
+	test('two parts that share a stylesheet: both fail with it, and both work on the next try', async ({
+		page,
+		go
+	}) => {
+		let loader = '';
+		page.on('response', async (response) => {
+			if (!response.url().endsWith('.js')) return;
+			const text = await response.text().catch(() => '');
+			if (text.includes('vite:preloadError')) loader = response.url();
+		});
+		let asked = 0;
+		let fail = () => {};
+		const held = new Promise<void>((resolve) => (fail = resolve));
+		await page.route('**/shared-part.css', async (route) => {
+			if (++asked > 1)
+				return route.fulfill({ contentType: 'text/css', body: '.shared-part{top:0}' });
+			await held;
+			await route.abort('connectionrefused');
+		});
+		await go('/search');
+		await expect.poll(() => loader).not.toBe('');
+		const both = () =>
+			page.evaluate(async (url) => {
+				type Load = (part: () => Promise<string>, needs: string[], from: string) => Promise<string>;
+				const [load] = Object.values((await import(url)) as Record<string, Load>);
+				const part = (name: string) =>
+					load!(() => Promise.resolve(name), ['/shared-part.css'], location.origin).catch(
+						() => 'failed'
+					);
+				return Promise.all([part('one'), part('two')]);
+			}, loader);
+		const first = both();
+		await expect.poll(() => asked).toBe(1);
+		fail();
+		expect(await first).toEqual(['failed', 'failed']);
+		expect(await both()).toEqual(['one', 'two']);
+		expect(asked).toBe(2);
+		const url = new URL('/shared-part.css', page.url()).href;
+		expect(await applied(page, url)).toEqual({ links: 1, rules: 1 });
+	});
 
 	test('Search results: when they load by themselves while Retry has focus, focus goes to them', async ({
 		page,
 		go,
 		mock
 	}) => {
-		const failed = await failOnce(page, go, mock as OpenApiMock);
+		const { failed } = await failStyle(page, go, mock as OpenApiMock);
 		// Reaching Retry is the interaction that starts the load.
 		await failed.getByRole('button', { name: 'Retry' }).focus();
 		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toBeVisible();
@@ -304,11 +404,8 @@ test.describe('a lazy chunk fails to load', () => {
 		go,
 		mock
 	}) => {
-		const failed = await failOnce(page, go, mock as OpenApiMock);
-		// An interaction that starts the load and moves no focus.
-		await page.evaluate(() => {
-			document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-		});
+		const { failed } = await failStyle(page, go, mock as OpenApiMock);
+		await interact(page);
 		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toBeVisible();
 		await expect(failed).toHaveCount(0);
 		await page.evaluate(() => new Promise((resolve) => setTimeout(resolve))); // the page's own timer ran
@@ -320,7 +417,7 @@ test.describe('a lazy chunk fails to load', () => {
 		go,
 		mock
 	}) => {
-		const failed = await failOnce(page, go, mock as OpenApiMock);
+		const { failed } = await failStyle(page, go, mock as OpenApiMock);
 		const box = page.getByRole('combobox', { name: 'Search torrents' });
 		await box.focus();
 		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toBeVisible();

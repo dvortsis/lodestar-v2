@@ -1100,6 +1100,7 @@ placement:
   - X-va-table-end
   - X-discover-restart-note
   - X-search-retry-focus
+  - X-search-style-retry
   - X-files-tab-matched
   - X-upload-answer
   - X-restart-page-load
