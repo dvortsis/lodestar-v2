@@ -379,3 +379,40 @@ async fn index_state_reads_size_growth_and_cold_start() {
     assert_eq!(body["growth_hours"], 1.5);
     assert_eq!(body["growth_per_hour"], 30.0);
 }
+
+/// While the core re-judge runs, `/search/state` says its phase and share,
+/// as Insights does, and nothing else about it: no ids, counts or rules.
+/// Once it finishes, null.
+#[tokio::test]
+async fn index_state_says_how_far_a_recheck_is_and_nothing_more() {
+    let mut f = fixture();
+    let c = session(&f).await;
+    let gate = async |f: &Fixture| get(f, &c, "/api/v1/search/state").await["core_gate"].clone();
+    assert_eq!(gate(&f).await, Value::Null);
+    f.store.set_core_switch("CS-3a", false).unwrap();
+    f.store.set_core_switch("CS-3a", true).unwrap();
+    assert_eq!(gate(&f).await, json!({ "phase": 1 }));
+    let set = |store: &Store, key: &str, value: i64| {
+        store
+            .connection()
+            .execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                lodestar_store::rusqlite::params![key, value],
+            )
+            .unwrap();
+    };
+    let last = f.store.max_id().unwrap();
+    set(&f.store, lodestar_store::CORE_PHASE_KEY, 2);
+    set(&f.store, lodestar_store::CORE_GATE_AFTER_KEY, last - 1);
+    let share = ((last - 1) as f64 * 100.0 / last as f64).floor() / 100.0;
+    assert_eq!(gate(&f).await, json!({ "phase": 2, "progress": share }));
+    // Stuck: Insights says so and what to do; here nothing changes.
+    let tries = lodestar_store::CORE_GATE_STALL_AFTER;
+    set(&f.store, lodestar_store::CORE_GATE_FAILED_KEY, tries);
+    set(&f.store, lodestar_store::CORE_GATE_FAILED_SINCE_KEY, 1);
+    assert_eq!(gate(&f).await, json!({ "phase": 2, "progress": share }));
+    f.store
+        .finish_core_rejudge(lodestar_filter::CORE_VERSION)
+        .unwrap();
+    assert_eq!(gate(&f).await, Value::Null);
+}

@@ -284,3 +284,70 @@ test('a shorter live line never shrinks a two-line banner over the rows (320 px,
 	await expect(line).toContainText('84,215');
 	await expect(line).not.toContainText('/h');
 });
+
+// X-search-recheck-line: stored torrents are being checked again after a rules change.
+const recheck = (progress: number) => indexState(5_000_000, { core_gate: { phase: 2, progress } });
+
+for (const width of [390, 1440]) {
+	test(`the recheck line is there before the rows, follows each search and goes at ${width} px`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await setUp(page, width, 1);
+		rowsUnlessNothing(mock);
+		mock.on('searchIndexState', recheck(0.42));
+		await go('/search?q=lantern');
+		await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+		const line = page.getByTestId('results-recheck');
+		await expect(line).toContainText('42% done');
+		expect((await shift(page)).mine).toBe(0);
+		// Over an empty answer too, with where the check is by then.
+		mock.on('searchIndexState', recheck(0.6));
+		await query(page, 'nothing');
+		await expect(page.getByTestId('results-none')).toBeVisible({ timeout: 30_000 });
+		await expect(line).toContainText('60% done');
+		// The check is over: the next search says nothing, and later ones don't ask.
+		mock.on('searchIndexState', indexState(5_000_000));
+		await query(page, 'lantern');
+		await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+		await query(page, 'nothing');
+		await expect(page.getByTestId('results-none')).toBeVisible({ timeout: 30_000 });
+		await expect(line).toHaveCount(0);
+		const asked = mock.calls('searchIndexState').length;
+		await query(page, 'lantern');
+		await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+		expect(mock.calls('searchIndexState')).toHaveLength(asked);
+	});
+
+	test(`a late recheck line never moves the rows at ${width} px`, async ({ page, go, mock }) => {
+		await setUp(page, width, 1);
+		rowsUnlessNothing(mock);
+		const release = lateState(mock, 0, recheck(0.42));
+		await go('/search?q=lantern');
+		await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+		const before = (await row(page, 1).boundingBox())!.y;
+		await resetShift(page);
+		release();
+		// The answer has landed (the browser keeps it), but the rows are on screen: no line yet.
+		await expect.poll(() => kept(page), { timeout: 30_000 }).not.toBeNull();
+		await frames(page);
+		await expect(page.getByTestId('results-recheck')).toHaveCount(0);
+		expect((await row(page, 1).boundingBox())!.y).toBe(before);
+		expect((await shift(page)).mine).toBe(0);
+		await query(page, 'nothing');
+		await expect(page.getByTestId('results-none')).toBeVisible({ timeout: 30_000 });
+		await expect(page.getByTestId('results-recheck')).toContainText('42% done');
+	});
+}
+
+test("the search home doesn't show the recheck line", async ({ page, go, mock }) => {
+	server(mock, () => body(hits(3)));
+	mock.on('searchIndexState', recheck(0.42));
+	await go('/search');
+	await page.getByRole('combobox', { name: 'Search torrents' }).click();
+	await expect(page.getByTestId('results-empty-title')).toContainText('5,000,000', {
+		timeout: 30_000
+	});
+	await expect(page.getByTestId('results-recheck')).toHaveCount(0);
+});

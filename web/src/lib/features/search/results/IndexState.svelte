@@ -4,7 +4,7 @@
 	// It renders only what applies, so the panel keeps it mounted once loaded. `full` is the
 	// full-page "still growing" state (< 1,000 torrents).
 	import { untrack } from 'svelte';
-	import { formatCount, formatRate } from '$lib/format';
+	import { formatCount, formatPercent, formatRate } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import StateScene from '$lib/shell/StateScene.svelte';
@@ -104,6 +104,19 @@
 					locale
 				)
 			})}</span
+		>
+	</Banner>
+{/if}
+<!-- X-search-recheck-line: Insights' own sentences, from its keys. Phase 2 with no share reads as
+     phase 1, as there. A stuck check reads the same; Insights has what to do about it. -->
+{#if banner?.kind === 'recheck' && results.status !== 'empty'}
+	<Banner kind="info" class="rp-banner">
+		<span data-testid="results-recheck"
+			>{banner.gate.phase === 2 && banner.gate.progress != null
+				? m.insights_overview_exc_filter_core_gate_2({
+						percent: formatPercent(banner.gate.progress, locale, 0)
+					})
+				: m.insights_overview_exc_filter_core_gate_1()}</span
 		>
 	</Banner>
 {/if}

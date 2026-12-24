@@ -146,6 +146,8 @@
 			untrack(() => grouping.pin(key))
 		);
 		if (search.q && !search.queryReady) return;
+		// While that line is up, each search asks again: no polling, and it goes once the check is over.
+		if (untrack(() => recheck)) void untrack(loadState);
 		void results.load(q);
 	});
 
@@ -168,7 +170,8 @@
 		return () => clearTimeout(t);
 	});
 
-	// `/search/state`: fetched once per visit and again on a rebuild event (no polling).
+	// `/search/state`: fetched once per visit, again on a rebuild event, and with each search while
+	// the recheck line is up (no polling).
 	let figures = $state.raw<IndexState | null>(null);
 	let saved = $state.raw<components['schemas']['SavedSearchView'][]>([]);
 	// The shell's stream already subscribes to `rebuild` (a second subscriber could reconnect the
@@ -189,14 +192,14 @@
 		figures ? figures.growing : figuresKnown && !stateFailed && (memory?.growing ?? false)
 	);
 	let growingShown = $state(false);
+	// X-search-recheck-line: torrents being checked again after a rules change, by the same rule.
+	let recheck = $state.raw<Kind>(null);
 	// The index still loading (X-index-ready-partial) is live like a rebuild: it shows with the first
 	// answer, which the rows wait for, and its figures follow the index as it fills.
 	const banner = $derived<Kind>(
 		live?.kind === 'rebuild' || live?.kind === 'loading'
 			? live
-			: growingShown
-				? { kind: 'growing' }
-				: null
+			: (recheck ?? (growingShown ? { kind: 'growing' } : null))
 	);
 	const fullCold = $derived(figures?.cold_start && results.status === 'empty');
 	const suggested = $derived(results.recovery?.clauses.some((c) => c.total));
@@ -248,8 +251,9 @@
 	$effect.pre(() => {
 		// A failed chunk keeps the banner off until a moment without rows: a retry that lands later
 		// would otherwise add it over painted rows.
-		const next = want && (!!Index || !indexFailed);
-		if (!rowsUp || !painted) growingShown = next;
+		const able = !!Index || !indexFailed;
+		const next = [want && able, able && live?.kind === 'recheck' ? live : null] as const;
+		if (!rowsUp || !painted) [growingShown, recheck] = next;
 	});
 	$effect(() => {
 		painted = rowsUp;

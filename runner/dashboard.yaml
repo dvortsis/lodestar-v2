@@ -1095,6 +1095,7 @@ placement:
   - X-va-table-end
   - X-discover-restart-note
   - X-search-retry-focus
+  - X-search-recheck-line
   - X-files-tab-matched
   - X-upload-answer
   - X-restart-page-load
