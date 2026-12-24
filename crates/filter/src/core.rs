@@ -625,8 +625,8 @@ pub fn with_budget_scale<T>(scale: u64, f: impl FnOnce() -> T) -> T {
 /// which judges each torrent's other readings as well (the pipeline's
 /// `readings`). 9: X-sec-S4-05-06-14 (detail held, docs/security/v1 §5).
 /// 10: X-filter04-08-fix, with the X-filter fixes before it since 9. 11:
-/// X-filter19-fix (detail held likewise).
-pub const CORE_VERSION: i64 = 11;
+/// X-filter19-fix (detail held likewise). 12: X-filter19-fix-c.
+pub const CORE_VERSION: i64 = 12;
 
 /// Version 1 of the core's limits (detail held, docs/security/v1 §5).
 const V1_TOKENS: usize = 128;
@@ -3045,8 +3045,51 @@ mod tests {
                 .join()
                 .unwrap()
             };
-            let (words, all) = (ages(Extras::Words), ages(Extras::All));
-            proptest::prop_assert!(words.iter().all(|p| all.contains(p)), "{words:?} {all:?}");
+            let read = [Extras::Words, Extras::Spelled, Extras::All].map(ages);
+            for by in read.windows(2) {
+                proptest::prop_assert!(by[0].iter().all(|p| by[1].contains(p)), "{read:?}");
+            }
+        }
+
+        /// What's held with fewer extra tokens is held with more, whichever
+        /// texts they're in and as any content type.
+        #[test]
+        fn more_extra_tokens_release_nothing(
+            texts in proptest::collection::vec(proptest::collection::vec((
+                proptest::sample::select(vec![
+                    "lexa", "rolea", "l e x 4", "r 0 l e a", "x l e x 4", "r 0 l e a x", "codex",
+                    "12", "1 2", "yo", "y e 4 r s", "documentary", "medical", "plain", "a", "4",
+                    "l\u{D7}3x\u{1D00}2", "s 0 1 e 0 2",
+                ]),
+                proptest::sample::select(vec![" ", ".", "-", "", "\u{605}"]),
+            ), 0..8), 1..4),
+            adult in proptest::bool::ANY,
+        ) {
+            let texts: Vec<String> = texts
+                .iter()
+                .map(|t| t.iter().map(|(w, gap)| format!("{w}{gap}")).collect())
+                .collect();
+            let held = |extras: Extras| {
+                let (c, texts) = (core(), texts.clone());
+                std::thread::spawn(move || {
+                    EXTRAS.set(extras);
+                    let files: Vec<FileInfo> = texts[1..]
+                        .iter()
+                        .map(|t| FileInfo::new(vec![t.clone()], 1))
+                        .collect();
+                    let item = Item {
+                        hashes: &[],
+                        name: &texts[0],
+                        files: &files,
+                        content_type: if adult { ContentType::Adult } else { ContentType::Video },
+                    };
+                    c.verdict(&item).is_some()
+                })
+                .join()
+                .unwrap()
+            };
+            let read = [Extras::None, Extras::Words, Extras::Spelled, Extras::All].map(held);
+            proptest::prop_assert!(read.is_sorted(), "{read:?} {texts:?}");
         }
     }
 
