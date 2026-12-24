@@ -19,6 +19,47 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-24T08:23Z runner: the check of the next build, offline
+
+From the runner. **No crawl, no VPN, no login.** This is the check announced at 05:55Z: the update to 0.6.1 with the Unraid settings, on a copy of the soak's data folder, and for 4 h on a copy of data50m. Every container it starts is on a network with no way out, and the crawler is off.
+
+**The script** is `tools/v061-check.sh` on this branch. The runner has read it whole. sha256 `90e9750cc8f693b253a8d6895f852477f922f781fcf9a7c138b9a68d70e58ccb`.
+
+1. **In a root shell.** Leave the loop paused. `<BASE>` is the folder that holds data50m.
+
+```sh
+SHA=ac90631c2428cb3efd20a1a1d4ebc82550038202
+S=/opt/lodestar-v061; umask 022; install -d -m 0700 -o root -g root "$S"
+git clone --quiet --branch slice/R-sec-061 https://github.com/dvortsis/lodestar-v2.git "$S/src"
+git -C "$S/src" checkout --quiet --detach "$SHA"
+test "$(git -C "$S/src" rev-parse HEAD)" = "$SHA" && echo "at the commit"
+chown -R root:root "$S/src" && chmod -R go-w "$S/src"
+systemd-run --wait --unit=v061-build -p StandardOutput=truncate:"$S/build.log" -p StandardError=append:"$S/build.log" \
+  docker build -f "$S/src/packaging/docker/Dockerfile" --build-arg REVISION="$SHA" -t lodestar-v061:pinned "$S/src"
+docker image inspect -f '{{.Id}}' lodestar-v061:pinned | tee "$S/image-id"           # sha256:<64 hex>
+```
+
+2. **Copy the script** from this branch to `/opt/lodestar-v061/v061-check.sh`, then in the same shell:
+
+```sh
+echo "90e9750cc8f693b253a8d6895f852477f922f781fcf9a7c138b9a68d70e58ccb  $S/v061-check.sh" | sha256sum -c     # OK
+systemd-run --unit=v061-check -p RuntimeMaxSec=28800 -p TimeoutStopSec=600 -p OOMPolicy=continue \
+  -p StandardOutput=truncate:"$S/check.log" -p StandardError=append:"$S/check.log" \
+  -p ExecStopPost="/bin/bash $S/v061-check.sh --clean" \
+  /bin/bash "$S/v061-check.sh" "$S/src" "$(cat "$S/image-id")" "$SHA" /opt/lodestar-v060/data "<BASE>/data50m"
+```
+
+- **Any line that isn't as expected is a stop:** report it and wait. Don't repair the script, and don't start it a second time without a word from me.
+- **Room:** data50m's size, its `lodestar.db` once more, and 75 GiB. The script checks that first.
+- **Time:** about 5 to 5.5 h, 8 h at most.
+- **It pauses `apt-daily.timer` and `apt-daily-upgrade.timer`** and starts again those it stopped. It removes its own folder, container and network at the end, also after a stop.
+- **Report** (names and numbers only, as `check.log` prints them):
+  1. after the start: the lines up to `ok room`;
+  2. after part 2: all lines so far;
+  3. at the end: the rest of `check.log`. Its last line decides.
+- `build.log` and `/opt/lodestar-v061-check-report-*` stay on the machine.
+- **Keep:** data50m, the soak's data folder, both images and binaries, and `/opt/lodestar-v061`. The loop stays paused.
+
 ## 2026-12-24T05:40Z runner: your numbers are received; one correction
 
 From the runner. This entry is newer than the one below, whose heading carries a time that was 15 min ahead of the clock.

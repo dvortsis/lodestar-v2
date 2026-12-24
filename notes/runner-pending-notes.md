@@ -686,3 +686,32 @@ Answering the runner's four questions from the audit, each with its recommendati
 - #1707 at 320f71d7 (round read by the runner; its reviewer confirms); merge when green; delete slice/X-flake-ingest-bench-folder.
 - X-search-style-retry: no plugin; Vite 8.3.5 -> 8.4.5 repairs it. Limits up to +64 B: Detail drawer, Insights stage pages, Help route, Search live banner, Search Block settle (owner's list); Search route JS and total first load go down by about 333 B.
 - #1707 approved at 320f71d7 (review MERGE). Two wording nits for the doc comment of shutdown_and_finish ("or by a writer replaced after an error"; a title build of an index swapped out isn't waited for): with the next change there.
+- X-recovery-sheet-2: reviewed FIX FIRST at 21ae6ae3 (no way out found; 4 blocking: false stops, update timers, tests of the scripts' gates); round sent, plus: keep the prepared copy and crawl on a copy of it. Reviewer a659213146cb6ce8c reads the difference.
+- X-cmp-pins' round pushed at 884222bf (no PR); reviewer a2441c54b33d9ffe9 reads it; login setting limit 7.5 -> 7.6 KB (owner's list). PR after X-sec-SD-26's.
+- X-recovery-sheet-2: round pushed at 9bf994ee; reviewer a659213146cb6ce8c reads the difference (worktree rv-sheet). Finding from its trial: Lodestar can stop cleanly and leave a small write-ahead log (SQLite folds it in at the next start; no data lost): look once whether the stop should checkpoint (1.0, small).
+- MERGED #1670 X-data-folder-owner. Delete slice/X-data-folder-owner.
+- #1710 approved at 3848d090 (merge read; revision 4.2, so 0.6.1's guide change takes 4.3). X-search-recheck-line built locally at 292c7843 (Search results 48,452 B, banners 5,441 B on main 254c1970), waits for X-va-table-end.
+- Deleted by the owner: slice/M8-PERF-2's group and slice/X-worker-cutoff-pause.
+- #1705: one browser test red (ctl-geometry.routes.test.ts:219, measures the row's actions before they load; not its own); re-run once. Fix: slice/X-flake-row-actions-size (slot 5), the runner reads it, lands first.
+- M8-DOC-3a (slot 8): step 0 approved, cut in three: -1 (what's wrong for 0.6.x today; pushed after 0.6.1's guide change), -2 (settled parts of 1.0), -3 (just before the cut; after X-va-insights-phone and CR-COMB). 3b gains chapters 7 to 9. Still from the owner: real Unraid screenshots.
+- #1714 X-flake-row-actions-size approved at 2ce2ee2e (read by the runner, browser tests only); merge when green; delete slice/X-flake-row-actions-size.
+- M8-DOC-3a-1 written (local 42729fba, pushed without PR next): fresh reviewer (user-docs), lands after the 0.6.1 guide change. Includes: take the newest saved copy when going back; a Linux service on a rented server; the watch folder deletes refused files.
+- X-setup-texts (slot 8, new, 1.0): Unraid templates' descriptions, the companions README, the wizard's number of packs; own entry.
+- New for 1.0 (slot 3, after 0.6.1): X-upgrade-smoke-main: the packaged update tests from v0.5.1 and from 0.6.1 on main. For the 1.0 gate: an update test on a large library, Unraid's template, the portable ZIP and the Linux service.
+- M8-DOC-3a-1 at 42729fba, in review (worktree rv-doc3a).
+- X-cmp-pins: second round, new branch slice/X-cmp-pins-r2 (one commit on main); reviewer a2441c54b33d9ffe9 reads the difference to 884222bf. slice/X-cmp-pins can be deleted once that is merged.
+- X-recovery-sheet-2: second look at 9bf994ee: one blocking point (the new start without its pause and backstop) and nine small ones; one more round, then its PR. Reviewer a659213146cb6ce8c reads points 1, 2, 5, 6.
+- M8-DOC-3a-1: FIX FIRST at 42729fba (4 blocking, wording); the runner reads the round; PR after the 0.6.1 guide change.
+- Question for the owner, 1.0, not urgent: the crawler starts the moment the admin password is created, before the "Finish setting up" wizard. Should the wizard first ask "Do you use a VPN?" and start the crawl only after that answer (recommended: yes, one question, "No, start now" is one click)? A home address is in the DHT otherwise before the reader reaches the VPN setting.
+- X-cmp-home-guard pushed at e5bfd611 on X-cmp-pins' head (no PR), in review.
+- X-setup-texts: also lets an empty LODESTAR_INTENSITY mean "not set" (config.rs, tests); the template check's minimum for the worker template becomes v1.0 (the next release from main is 1.0). Opens its own PR; the runner reads it.
+- X-recovery-sheet-2: round two pushed at 433ce696 (all ten points, 93 tests); last read by the same reviewer running, then its PR.
+- M8-DOC-3a-1 approved at 68ec5670 (round read by the runner); waits for the 0.6.1 guide change, then a merge and its PR. X-setup-texts also lets an empty LODESTAR_DHT_PORT mean "not set".
+- X-cmp-home-guard: one round (tests on both entry points, the reason shown on the row, wording), new branch slice/X-cmp-home-guard-r2 on slice/X-cmp-pins-r2; reviewer a191572f9d08d6798 reads the difference. Must ship in the same release as X-cmp-pins. Wizard steps up to 64.2 KB granted. The old branches slice/X-cmp-pins and slice/X-cmp-home-guard can go once the -r2 ones are merged.
+- X-recovery-sheet-2: one condition left at 433ce696 (what may start again); then its PR opens, the runner reads the difference.
+- #1715 X-recovery-sheet-2 approved at 76297a22 (reviewer's last condition in, difference read by the runner); merge when green; SHEET_SHA is main's commit after that; delete slice/X-recovery-sheet-2.
+- #1704 merged as 537528ac.
+- X-stop-checkpoint (slot 1, 1.0, R-v1-cut dep): a clean stop leaves an empty write-ahead log; cause: the stop's checkpoint runs before the last writes, and connections closing together don't tidy up (3 of 160 stops); no data loss. PR opens by itself; fresh reviewer.
+- #1708 merged as 75c1415b.
+- #1713 at ac90631c: testerbox's offline check has its entry (tools/v061-check.sh).
+- X-claims-index (slot 4): being finished; push without PR, fresh reviewer.
