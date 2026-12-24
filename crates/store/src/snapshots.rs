@@ -3863,7 +3863,7 @@ mod tests {
         // re-judge under way by a build with no gate.
         let second = dir.path().join("second");
         std::fs::create_dir_all(&second).unwrap();
-        let (mut store, _second_db) = live(&second);
+        let (store, _second_db) = live(&second);
         assert!(!gated(&restored(&store, "fresh.tmp")), "the same core");
         let copy = dir.path().join("passing.tmp");
         drop(fixture(&copy, Plan::KNOWN_THROUGH));
@@ -3876,8 +3876,18 @@ mod tests {
             .unwrap();
         purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
         assert!(gated(&copy), "a re-judge under way");
-        store.add_cs_sig(77, T).unwrap();
-        assert!(gated(&restored(&store, "sig.tmp")), "a signature differs");
+        // Only the signature differs: the live store isn't gated.
+        store
+            .connection()
+            .execute("INSERT INTO cs_sigs (sig, added_at) VALUES (77, ?1)", [T])
+            .unwrap();
+        assert!(store.core_gate_progress().unwrap().is_none());
+        let copy = restored(&store, "sig.tmp");
+        assert!(gated(&copy), "a signature differs");
+        for key in [crate::CORE_GATE_AFTER_KEY, crate::CORE_GATE_CLAIMS_KEY] {
+            let place = format!("SELECT value FROM settings WHERE key = '{key}'");
+            assert_eq!(rows(&copy, &place), ["0"], "{key}");
+        }
     }
 
     /// A rollback's copy takes the live store's lists. What's stored in

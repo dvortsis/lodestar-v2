@@ -77,10 +77,11 @@ pub use compress::{BlobCodec, Codec, Compressed};
 pub use filetree::{CodecError, FileTree};
 pub use filter::{
     ASIDE_PIN_PREFIX, CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_GATE_AFTER_KEY,
+    CORE_GATE_CLAIMS_FAILED_KEY, CORE_GATE_CLAIMS_FAILED_SINCE_KEY, CORE_GATE_CLAIMS_KEY,
     CORE_GATE_FAILED_KEY, CORE_GATE_FAILED_SINCE_KEY, CORE_GATE_KEY, CORE_GATE_SQL,
     CORE_GATE_STALL_AFTER, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY,
     CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CoreGate, CorePass, FLOOR_RULES,
-    FilesBound, FilterHit, FilterState, Filtered, Floored, Held, HoldRow, KEPT_RULES,
+    FilesBound, FilterHit, FilterState, Filtered, Floored, GATE_DONE, Held, HoldRow, KEPT_RULES,
     LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, SigAside, Tombstone, WORKER_FLOOR_PREFIX,
     held_rule, hold_rank, is_floor_hold, is_kept_hold,
 };

@@ -1775,7 +1775,8 @@ mod tests {
     /// core rule switched on, an override list entry taken out, and a
     /// rule set that doesn't keep an entry as it is. Switching a rule off,
     /// adding an entry and a set that keeps every one leave it unset, and
-    /// the re-judge finishing clears it.
+    /// the re-judge finishing with the claims judged clears it, in either
+    /// order.
     #[test]
     fn changes_that_make_the_core_hold_more_set_the_core_gate() {
         // The core version the re-judge finishes at.
@@ -1791,18 +1792,29 @@ mod tests {
         s.set_core_switch("CS-3a", true).unwrap();
         assert!(gated(&s), "a core rule switched on");
         s.finish_core_rejudge(version).unwrap();
+        assert!(gated(&s), "the claims aren't judged");
+        assert!(
+            s.core_rejudge_due(version).unwrap().is_none(),
+            "no pass more"
+        );
+        s.set_core_gate_claims(crate::GATE_DONE, i64::MAX).unwrap();
         assert!(!gated(&s));
         let mut dropped = kept.clone();
         dropped.overrides.clear();
         s.replace_rule_set(&dropped).unwrap();
         assert!(gated(&s), "a set without an entry");
+        s.set_core_gate_claims(crate::GATE_DONE, i64::MAX).unwrap();
+        assert!(gated(&s), "the re-judge isn't over");
         s.finish_core_rejudge(version).unwrap();
+        assert!(!gated(&s));
         s.replace_rule_set(&kept).unwrap();
         let mut shortened = s.rule_set().unwrap();
         shortened.overrides[0].expires_at = Some(5);
         s.replace_rule_set(&shortened).unwrap();
         assert!(gated(&s), "an entry that expires sooner");
         s.finish_core_rejudge(version).unwrap();
+        s.set_core_gate_claims(crate::GATE_DONE, i64::MAX).unwrap();
+        assert!(!gated(&s));
         let id = s.rule_set().unwrap().overrides[0].id;
         assert!(s.remove_override(id).unwrap());
         assert!(gated(&s), "an entry taken out");
@@ -1829,6 +1841,8 @@ mod tests {
         s.set_core_switch("CS-3a", false).unwrap();
         s.set_core_switch("CS-3a", true).unwrap();
         assert_eq!(served(&s), 0);
+        // The claims are judged: the re-judge alone moves it.
+        s.set_core_gate_claims(crate::GATE_DONE, i64::MAX).unwrap();
         let reach = |s: &mut Store, phase: i64, after: i64| {
             let pass = s.core_rejudge_due(version).unwrap().unwrap();
             let next = crate::CorePass {
@@ -1899,7 +1913,11 @@ mod tests {
     /// The SQL the store serves with reads the gate's own keys.
     #[test]
     fn the_core_gate_sql_reads_the_gate_keys() {
-        for key in [crate::CORE_GATE_KEY, crate::CORE_GATE_AFTER_KEY] {
+        for key in [
+            crate::CORE_GATE_KEY,
+            crate::CORE_GATE_AFTER_KEY,
+            crate::CORE_GATE_CLAIMS_KEY,
+        ] {
             assert!(crate::CORE_GATE_SQL.contains(&format!("'{key}'")), "{key}");
         }
     }
