@@ -486,12 +486,13 @@ class RunScript(unittest.TestCase):
     def test_it_refuses_once_a_backstop_has_fired(self):
         i = self.src.index
         self.assertLess(i("backstop-fired"), i("host_guard_hold"))
-        self.assertIn('-e /etc/lodestar-bench/paused', self.src)
+        self.assertIn('-e $PAUSED', self.src)
+        self.assertIn(':-/etc/lodestar-bench/paused}', self.src)
         self.assertIn('! -s $REPORT/disk.log', self.src)
 
     def test_the_clock_starts_from_healthy(self):
         i = self.src.index
-        self.assertIn("HEALTHY_WITHIN=$((6 * 3600))", self.src)
+        self.assertIn("HEALTHY_WITHIN=1800", self.src)
         self.assertLess(i('healthy=$(date +%s)'), i("start=$((healthy + WARM_UP))"))
 
     def test_an_iptables_error_is_never_read_as_released(self):
@@ -502,6 +503,300 @@ class RunScript(unittest.TestCase):
     def test_lodestar_never_pulls_and_never_touches_gluetun(self):
         self.assertIn("--pull never --no-deps lodestar", self.src)
         self.assertIn('== "$g0" ]] || { echo "fail gluetun_kept"', self.src)
+
+
+    def test_only_the_sealed_copy_starts_and_only_a_crawl_is_timed(self):
+        i = self.src.index
+        self.assertLess(i('" seal '), i("host_guard_hold"))
+        self.assertLess(i('" crawling '), i("start=$((healthy + WARM_UP))"))
+        self.assertLess(i('unset "$name"'), i("export LODESTAR_IMAGE"))
+
+
+def run_in(folder, script, *args, **env):
+    """A script of this folder on stand-ins: Docker's answers come from files
+    in `folder`, and every call is written down."""
+    import subprocess
+    return subprocess.run(["bash", os.path.join(HERE, script), *args], capture_output=True, text=True, timeout=60,
+                          env={"PATH": folder + ":" + os.environ["PATH"], "RECOVERY_PAUSED": os.path.join(folder, "paused"), **env})
+
+
+class NothingResumesTheLoop(unittest.TestCase):
+    def test_no_script_and_no_step_removes_the_flag(self):
+        for name in ("README.md", "prepare.sh", "run.sh"):
+            with open(os.path.join(HERE, name)) as f:
+                for line in f:
+                    if "rm " in line:
+                        self.assertNotIn("lodestar-bench", line, name)
+
+
+class PrepareScript(unittest.TestCase):
+    def setUp(self):
+        with open(os.path.join(HERE, "prepare.sh")) as f:
+            self.src = f.read()
+        self.code = "\n".join(x for x in self.src.splitlines() if not x.lstrip().startswith("#"))
+
+    def test_parses(self):
+        import subprocess
+        self.assertEqual(subprocess.run(["bash", "-n", os.path.join(HERE, "prepare.sh")]).returncode, 0)
+
+    def test_the_order(self):
+        steps = ['state-before.json" ||', "auth.json", "network create --internal", "{{.Internal}}", "docker run", "/healthz",
+                 "/api/v1/setup", " settle ", 'docker stop -t 600 "$NAME" >/dev/null &&', 'state-after.json" ||', " prepared ",
+                 "lodestar.pre-v*.db", " count ", " seal "]
+        at = [self.code.index(x) if x != 'docker stop -t 600 "$NAME" >/dev/null &&' else self.code.rindex(x) for x in steps]
+        self.assertEqual(at, sorted(at), list(zip(steps, at)))
+
+    def test_it_runs_with_no_network_no_dht_and_no_scrape(self):
+        self.assertEqual(self.code.count("docker run"), 1)
+        self.assertEqual(self.code.count("network create"), 1)
+        run = self.code[self.code.index("docker run"):self.code.index("prepare_started")]
+        for part in ('--network "$NAME"', "--pull never", "--cap-drop ALL", "-e LODESTAR_DHT_ENABLED=false", "-e LODESTAR_SCRAPE_ENABLED=false"):
+            self.assertIn(part, run)
+        for part in ("-p ", "--publish", "witness"):
+            self.assertNotIn(part, run)
+
+    def test_it_refuses_a_fired_backstop_and_a_second_run(self):
+        for file, said in (("backstop-fired", "fail not_fired"), ("disk.log", "fail not_fired"),
+                           ("seal.json", "fail prepare_fresh"), ("state-before.json", "fail prepare_fresh")):
+            d = tempfile.mkdtemp()
+            for name in ("paused", file):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write("x")
+            got = run_in(d, "prepare.sh", d, d, "sha256:" + "a" * 64, "b" * 40, d, "6")
+            self.assertEqual((got.returncode, got.stdout.strip()), (1, said), file)
+        d = tempfile.mkdtemp()  # the loop isn't paused
+        self.assertEqual(run_in(d, "prepare.sh", d, d, "sha256:" + "a" * 64, "b" * 40, d, "6").stdout.strip(), "fail not_fired")
+
+    def test_run_refuses_a_copy_that_changed_and_another_image(self):
+        image, d = "sha256:" + "a" * 64, tempfile.mkdtemp()
+        data = os.path.join(d, "data")
+        os.mkdir(data)
+        for name in (os.path.join(data, "lodestar.db"), os.path.join(d, "paused")):
+            with open(name, "w") as f:
+                f.write("x")
+        self.assertEqual(run_in(d, "run.sh", d, d, image).stdout.strip(), "fail copy_sealed")  # none yet
+        with open(os.path.join(d, "seal.json"), "w") as f:
+            f.write(json.dumps({"seal": r.seal(data, image)}) + "\n")
+        self.assertTrue(run_in(d, "run.sh", d, d, image).stdout.startswith("ok copy_sealed"))
+        self.assertEqual(run_in(d, "run.sh", d, d, "sha256:" + "b" * 64).stdout.strip(), "fail copy_sealed")
+        os.utime(os.path.join(data, "lodestar.db"), (1, 1))
+        self.assertEqual(run_in(d, "run.sh", d, d, image).stdout.strip(), "fail copy_sealed")
+
+
+class Prepared(unittest.TestCase):
+    def store(self, schema=27, **settings):
+        db = os.path.join(tempfile.mkdtemp(), "lodestar.db")
+        c = sqlite3.connect(db)
+        c.execute("CREATE TABLE schema_migrations (version INTEGER)")
+        c.execute("INSERT INTO schema_migrations VALUES (?)", (schema,))
+        c.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value ANY)")
+        c.executemany("INSERT INTO settings VALUES (?, ?)", [(k.replace("__", "."), v) for k, v in settings.items()])
+        c.commit()
+        c.close()
+        return db
+
+    BEFORE = {"schema": 26, "core": 9, "rejudging": False, "feed": {}}
+    AFTER = {"schema": 27, "core": 12, "rejudging": False, "feed": {}}
+
+    def test_state_reads_the_settings(self):
+        db = self.store(filter__core__judged=9, verify_feed__cursor="70", verify_feed__rest_until=0, other=1)
+        self.assertEqual(r.state(db), {"schema": 27, "core": 9, "rejudging": False, "feed": {"cursor": 70, "rest_until": 0}})
+        self.assertTrue(r.state(self.store(filter__core__judged=9, filter__core__pass=12))["rejudging"])
+
+    def test_nothing_is_left_beside_a_wal_store_and_a_log_is_a_stop(self):
+        db = self.store(filter__core__judged=12)
+        c = sqlite3.connect(db)
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("CREATE TABLE torrents (id INTEGER PRIMARY KEY, flags INTEGER, info_size INTEGER)")
+        c.execute("CREATE TABLE import_quality (torrent_id INTEGER PRIMARY KEY, verification INTEGER)")
+        c.commit()
+        c.close()
+        listed = sorted(os.listdir(os.path.dirname(db)))
+        r.state(db)
+        r.counts(db)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(db))), listed)
+        c = sqlite3.connect(db)
+        c.execute("INSERT INTO torrents VALUES (1, 0, 0)")
+        c.commit()  # still open: its log is there
+        for read in (r.state, r.counts):
+            with self.assertRaises(r.Stop):
+                read(db)
+        self.assertEqual(r.counts(db, log_too=True)["torrents"], 1)
+        c.close()
+
+    def test_a_copy_that_is_not_ready_is_a_stop(self):
+        r.check_prepared(self.BEFORE, self.AFTER, 27, 12)
+        for change in ({"schema": 26}, {"core": 9}, {"core": None}, {"rejudging": True}, {"feed": {"cursor": 5}}):
+            with self.assertRaises(r.Stop, msg=change):
+                r.check_prepared(self.BEFORE, {**self.AFTER, **change}, 27, 12)
+
+    def test_reads_this_repository_s_core_version(self):
+        with open(os.path.join(HERE, "..", "..", "..", "..", "..", "crates", "filter", "src", "core.rs")) as f:
+            self.assertGreaterEqual(r.core_version(f.read()), 11)
+        with self.assertRaises(r.Stop):
+            r.core_version("nothing")
+
+    def test_the_log_gives_counts_only(self):
+        log = ("2026 INFO pipeline.core_rejudge_started: x judged=0\n2026 INFO pipeline.core_rejudge_done: x\n"
+               "2026 WARN pipeline.core_rejudge_stall_cleared: x\n")
+        got = r.log_events("c", 5, run=lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout="", stderr=log))
+        self.assertEqual(got, {"started": 1, "done": 1, "failed": 0, "stalled": 0})
+        with self.assertRaises(r.Stop):
+            r.log_events("c", 5, run=lambda cmd, **kw: types.SimpleNamespace(returncode=1, stdout="", stderr=""))
+
+    def settle(self, looks, rejudge="yes", until=1e9):
+        """`looks`: (events, index lag, running) a minute; the last one stays."""
+        now = [0.0]
+
+        def look():
+            return looks[min(int(now[0] // 60), len(looks) - 1)]
+        none = dict(started=0, done=0, failed=0, stalled=0)
+        a = types.SimpleNamespace(until=until, rejudge=rejudge)
+        return r.settle(a, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s),
+                        seen=lambda: {**none, **look()[0]}, up=lambda: look()[2], lag=lambda: look()[1])
+
+    def test_settles_once_judged_and_indexed_for_two_looks(self):
+        run, done = {"started": 1}, {"started": 1, "done": 1}
+        self.assertEqual(self.settle([(run, 0, True), (done, None, True), (done, 9, True), (done, 0, True)]), {"settled_s": 240})
+        self.assertEqual(self.settle([(done, 0, True), (done, 3, True), (done, 0, True)]), {"settled_s": 180})
+        self.assertEqual(self.settle([({}, 0, True)], rejudge="no"), {"settled_s": 60})
+
+    def test_a_preparation_that_cannot_end_well_is_a_stop(self):
+        run = {"started": 1}
+        for looks, rejudge in (([(run, 0, True)], "yes"),                            # never done
+                               ([({}, 0, True)], "yes"),                             # never started
+                               ([({**run, "failed": 1}, 0, True)], "yes"),
+                               ([({**run, "done": 1, "stalled": 1}, 0, True)], "yes"),
+                               ([(run, 0, True)], "no"),                             # not due
+                               ([({}, 0, False)], "no")):
+            with self.assertRaises(r.Stop, msg=(looks, rejudge)):
+                self.settle(looks, rejudge, until=600)
+
+    def test_an_answer_that_does_not_come_is_waited_for_a_while(self):
+        for failing, ends in ((3, True), (10 ** 6, False)):
+            left, now = [failing], [0.0]
+
+            def lag():
+                left[0] -= 1
+                if left[0] >= 0:
+                    raise TimeoutError
+                return 0
+            a = types.SimpleNamespace(until=1e9, rejudge="yes")
+            go = lambda: r.settle(a, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s),
+                                  seen=lambda: dict(started=1, done=1, failed=0, stalled=0), up=lambda: True, lag=lag)
+            if ends:
+                self.assertEqual(go(), {"settled_s": 240})
+            else:
+                with self.assertRaises(r.Stop):
+                    go()
+
+    def test_signs_in_with_the_page_value_and_again_after_a_refusal(self):
+        import http.server
+        import threading
+        calls, sessions = [], []
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def answer(self, code, body, **headers):
+                self.send_response(code)
+                for k, v in headers.items():
+                    self.send_header(k.replace("_", "-"), v)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append((self.path, self.headers["X-Lodestar-Page"], body))
+                sessions.append("s%d" % len(sessions))
+                self.answer(200, {"page_value": "p-" + sessions[-1]}, Set_Cookie="lodestar_session=%s; HttpOnly" % sessions[-1])
+
+            def do_GET(self):
+                calls.append((self.path, self.headers["X-Lodestar-Page"], self.headers["Cookie"]))
+                ended = len([c for c in calls if c[0].endswith("stats")]) == 2
+                self.answer(401, {}) if ended else self.answer(200, {"index_lag_s": 7})
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            api = r.Api("http://127.0.0.1:%d" % srv.server_port, "pw")
+            self.assertEqual(api.lag(), 7)
+            with self.assertRaises(OSError):
+                api.lag()
+            self.assertEqual(api.lag(), 7)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        login = ("/api/v1/login", "none", {"password": "pw"})
+        self.assertEqual(calls, [login, ("/api/v1/stats", "p-s0", "lodestar_session=s0"), ("/api/v1/stats", "p-s0", "lodestar_session=s0"),
+                                 login, ("/api/v1/stats", "p-s1", "lodestar_session=s1")])
+
+    def test_the_seal_sees_every_change(self):
+        image = "sha256:" + "a" * 64
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "index", "sub"))
+        a, b = os.path.join(d, "lodestar.db"), os.path.join(d, "index", "sub", "x")
+        for path in (a, b):
+            with open(path, "w") as f:
+                f.write("abc")
+            os.utime(path, (100, 100))
+        first = r.seal(d, image)
+        with open(a) as f:
+            f.read()
+        self.assertEqual(r.seal(d, image), first)  # reading changes nothing
+        self.assertNotEqual(r.seal(d, "sha256:" + "b" * 64), first)
+
+        def undo(change, back):
+            change()
+            self.assertNotEqual(r.seal(d, image), first)
+            back()
+        undo(lambda: os.utime(b, (100, 101)), lambda: os.utime(b, (100, 100)))
+        undo(lambda: os.chmod(b, 0o600), lambda: os.chmod(b, 0o644))
+        self.assertEqual(r.seal(d, image), first)
+        for change in (lambda: open(os.path.join(d, "lodestar.db-shm"), "w").close(), lambda: os.rename(b, b + "2"),
+                       lambda: os.symlink("/", os.path.join(d, "index", "link")), lambda: os.remove(a)):
+            before = r.seal(d, image)
+            change()
+            self.assertNotEqual(r.seal(d, image), before)
+        with self.assertRaises(r.Stop):
+            r.seal(os.path.join(d, "none"), image)
+
+
+class Crawling(unittest.TestCase):
+    @staticmethod
+    def page(nodes=50, max_id=9, tcp=0, utp=0):
+        out = ["# TYPE lodestar_dht_routing_nodes gauge"]
+        if nodes is not None:
+            out.append("lodestar_dht_routing_nodes %d" % nodes)
+        out += ["lodestar_verify_feed_max_id %d" % max_id, 'lodestar_fetch_attempts_total{transport="tcp"} %d' % tcp,
+                'lodestar_fetch_attempts_total{transport="utp"} %d' % utp]
+        return "\n".join(out)
+
+    def run_it(self, pages, env=("TZ=Etc/UTC",), events=None, up=True):
+        now = [0.0]
+        a = types.SimpleNamespace(until=600, container="lodestar", since=0)
+        r.crawling(a, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s),
+                   seen=lambda: events or {"started": 0}, up=lambda: up, env=lambda: list(env),
+                   get=lambda: pages[min(int(now[0] // 30), len(pages) - 1)])
+        return now[0]
+
+    def test_a_crawl_is_nodes_a_walk_and_rising_fetches(self):
+        self.assertEqual(self.run_it([self.page(nodes=0, tcp=3), self.page(tcp=3), self.page(tcp=3), self.page(tcp=3, utp=1)]), 90)
+
+    def test_what_does_not_crawl_is_a_stop(self):
+        rising = [self.page(tcp=n) for n in range(30)]
+        self.run_it(rising)
+        for kw in (dict(pages=[self.page()]),                                    # held or paused
+                   dict(pages=[self.page(tcp=5)]),                               # nothing new
+                   dict(pages=[self.page(nodes=0, tcp=n) for n in range(30)]),
+                   dict(pages=[self.page(nodes=None, tcp=n) for n in range(30)]),
+                   dict(pages=[self.page(max_id=0, tcp=n) for n in range(30)]),
+                   dict(pages=rising, events={"started": 1}),
+                   dict(pages=rising, up=False),
+                   dict(pages=rising, env=["LODESTAR_DHT_ENABLED=false"]),
+                   dict(pages=rising, env=["LODESTAR_SCRAPE_ENABLED=false"])):
+            with self.assertRaises(r.Stop, msg=kw):
+                self.run_it(**kw)
 
 
 class Args(unittest.TestCase):

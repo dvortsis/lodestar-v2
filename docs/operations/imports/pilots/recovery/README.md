@@ -5,13 +5,15 @@
 - The owner wants the real recovery rate to decide whether name-only search is acceptable for most of the library, or whether CR-3 and IMP-07 move earlier.
 
 **Who runs it:** testerbox's session, at testerbox's console, one step at a time, under a run entry from the runner in testerbox's inbox.
-- **The run waits for G-import-50M entry 2's report** and for that run entry. Nothing here starts without both.
-- **The owner's decision (2026-12-19):** testerbox may run this one DHT run, through a VPN the owner sets up on testerbox, with the leak test first. No other crawl runs there without a further owner decision.
+- **The run waits for that run entry.** Nothing here starts without it. The entry names two commits of `main`, one for the image and one for this sheet, and the Legal Notice version to accept.
+- **The owner's decision (2026-12-19, and again on 2026-12-24):** testerbox may run this one DHT run, through a VPN the owner sets up on testerbox, with the leak test first. No other crawl runs there without a further owner decision.
+- **It has two parts.** Steps 0 to 3 prepare the copy without a network and take most of a day. Steps 4 to 7 are the run, and start when the owner has time for the VPN login, right after or some days later.
 - The owner does one step themselves: the VPN login (step 4).
 
 **Files in this folder:**
-- `recovery.py`: the collector (count, watch, report);
-- `run.sh`: the guarded part of the run (step 7);
+- `recovery.py`: the collector (counts, checks, watch, report);
+- `prepare.sh`: the preparation without a network (step 3);
+- `run.sh`: the guarded part of the run (step 6);
 - `test_recovery.py`: their tests.
 
 ## Rules for this run
@@ -29,11 +31,13 @@ testerbox's standing limits, as at 50M (`../50m/README.md`, "Rules for this run"
   - **One crawler per public IP:** testerbox's DHT traffic leaves only by its own VPN exit.
   - **The bench runner's job network and its drop rules to private ranges (§2.118) aren't touched.** The stack has its own Compose bridge.
 - **The host guard is held for the whole run** (runner, step 0): `block-lib.sh`'s two rules for the VPN endpoint, from just after the first leak test to just ahead of the second. `run.sh` holds them, and releases them on any exit.
-- **`data50m` isn't touched.** G-rebuild-50M rebuilds it later.
+- **`data50m` isn't touched.** Later measurements need it as it is.
   - The run uses a copy, deleted at the end.
   - Root reads `data50m` once, for the copy. Its size and file count are compared at the start and at the end.
-- **The image is built on testerbox** from the pinned commit with the repository's own Dockerfile (runner, step 0), and never pulled. The verify feeder isn't in any release.
-- **Default config and filter packs.** The crawl and the verify feeder run as shipped: no switch or setting is changed.
+- **The image is built on testerbox** from the entry's image commit with the repository's own Dockerfile (runner), and never pulled.
+- **Default config and filter packs.** The crawl and the verify feeder run as shipped: no switch or setting is changed. Only the preparation's own container has the DHT and the scrape off. `run.sh` checks that the run's doesn't.
+- **The bench loop stays paused, before, during and after.** Nothing in this sheet resumes it: that takes an entry of its own.
+- **No backup runs by itself.** This build makes one only when `lodestar backup` is run, so nothing copies the store during the 24 h.
 - **A gap is a stop. Never stitch runs.** These are all gaps:
   - gluetun or Lodestar stopping, restarting or being replaced;
   - gluetun turning unhealthy, even for a moment between two checks;
@@ -48,106 +52,101 @@ testerbox's standing limits, as at 50M (`../50m/README.md`, "Rules for this run"
 
 | Part | Limit | Expected |
 |---|---|---|
-| 1. The root-only clone and the image build | 3 h | 30 to 90 min (a release build on 4 cores) |
-| 2. The store's copy and the start counts | 1 h | about 5 min (39 to 102 GiB at 436 MB/s, then the counts) |
+| 1. The two clones and the image build | 3 h | 30 to 90 min (a release build on 4 cores) |
+| 2. The store's copy | 1 h | about 5 min (93 GiB at 436 MB/s) |
+| 3. The preparation, to healthy | 6 h | about 20 min: a full snapshot of `lodestar.db`, then the migration |
+| 3. The preparation, to the re-judge's end | **16 h** from its start | about 8 h: 46.8 million torrents at the 1,590 a second entry 3 measured beside a drain |
+| **The wait for the owner** | none | the copy stays as it is |
 | 4 and 5. The owner's login, then the first leak test | 30 min from the login | about 10 min |
-| 7. Lodestar healthy | 6 h | minutes with no migration pending; up to a few hours for a full snapshot of `lodestar.db` and a migration |
-| 7. Warm-up, from healthy | 30 min | the crawl ramping up |
-| 7. The measured run | **24 h, hard** | scrapes every 10 min, 144 in all |
-| 8. The second leak test, the end counts and the clean-up | 1 h | about 20 min |
+| 6. Lodestar healthy | 30 min | under a minute |
+| 6. Lodestar crawling | 10 min from healthy | a few minutes |
+| 6. Warm-up, from healthy | 30 min | the crawl ramping up |
+| 6. The measured run | **24 h, hard** | scrapes every 10 min, 144 in all |
+| 7. The second leak test, the end counts and the clean-up | 1 h | about 20 min |
 
-- **Two backstops resume the bench loop if the run hangs:**
-  - **step 1's, at 8 h:** the build, the copy, the owner's login and the first leak test have to fit in it;
-  - **step 6's, at 32 h, which takes its place:** up to 6 h to healthy, the warm-up, the 24 h and 90 min for step 8.
+- **Two backstops stop what hangs.** They never resume the bench loop:
+  - **step 1's, at 26 h:** the build, the copy and the preparation at their limits take 20 h;
+  - **step 4's, at 27 h from the login:** the first leak test within 30 min (its own limit is 30 more), 30 min to healthy, 30 min of warm-up, the 24 h, and the second leak test. At every limit that's 26.5 h.
 - **The warm-up and the measured 24 h count from Lodestar's first healthy `/healthz`** (runner), and the watch's `--until` enforces the 24 h.
 
 ## Disk
 
 **The copy needs at least `size(data50m) + 125 GiB` free at step 2** (runner, step 0), **and the run stops below 75 GiB at any later check.** A disk watch checks every 5 minutes (step 1).
 
-**With a migration pending, the floor adds `size(lodestar.db)`** (runner, step 0). A store older than the build takes a full snapshot of `lodestar.db` (`VACUUM INTO pre-v<N>.db`) in its data folder on the first start, then migrates. Step 2 reads both versions. The snapshot is deleted with the copy at the end.
+**With a migration pending, the floor adds `size(lodestar.db)`** (runner). A store older than the build takes a full snapshot of `lodestar.db` (`VACUUM INTO lodestar.pre-v<N>.db`) in its data folder on the first start, then migrates. Step 2 reads both versions. `prepare.sh` deletes the snapshot once its checks have passed.
 
 | Part | Size |
 |---|---|
-| The copy of `data50m` | 39 GiB at 10M's mix, 102 GiB at the budgets' ceiling (`../50m/README.md`, "Disk") |
+| The copy of `data50m` | 93 GiB |
 | 24 h of growth: new crawled torrents, upgraded file lists, index merges and the write-ahead log | up to 50 GiB planned |
 | The stop | 75 GiB |
-| The pre-migration snapshot, only with a migration pending | `size(lodestar.db)` |
-| **Floor at step 2** | **`size(data50m) + 125 GiB`: 164 to 227 GiB, plus `size(lodestar.db)` with a migration pending** |
+| The pre-migration snapshot, only with a migration pending, until step 3 ends | 31 GiB |
+| **Floor at step 2** | **`size(data50m) + 125 GiB`, plus `size(lodestar.db)` with a migration pending: about 249 GiB** |
 
-**About 328 to 391 GiB is expected free after G-import-50M entry 2,** which keeps `data50m`: about 430 GiB after entry 1, less the kept store. Nothing is dropped for this run.
+**The clones, the image and its build cache come out of the same disk.** Step 2 measures after they're there.
 
 ## Stop rules
 
 Any of these is a stop. Report it and wait for the runner. Nothing is retried, and no permission is loosened to get past a check.
 - a preflight check that doesn't give the expected result (step 0);
-- the clone not at the pinned commit, or any part of its path not root's and root-only (step 1);
+- a clone not at its pinned commit, or any part of its path not root's and root-only (step 1);
 - an image build that fails;
 - free space under the floor at step 2, or under 75 GiB at any later check;
 - `data50m`'s size, file count, owner or mode differing between the start and the end;
 - `wg0.conf` not root's, not mode 600, or empty (step 4);
 - a leak test that doesn't exit 0 with `ok leak_test` as its last line;
-- any `fail` line from `run.sh`;
-- the watch ending with a `stopped` reason, or the backstop or disk watch firing (checked ahead of steps 5, 6 and 7, and by `run.sh`);
-- Lodestar not healthy within 6 h;
+- any `fail` line from `prepare.sh` or `run.sh`. Among them: a Legal Notice of another version than the entry's, a re-judge that fails or skips torrents, a verify feeder that moved during the preparation, a copy that isn't the prepared one, and a crawler that fetches nothing;
+- the watch ending with a `stopped` reason, or the backstop or disk watch firing (checked ahead of steps 3 to 6, and by both scripts);
 - a store schema newer than the build.
 
 ## Step 0: preflight
 
 Everything below runs in a root shell (`sudo -i`) at testerbox's console.
 
-1. **Set the names, and check the ground:**
+1. **Set the names, and check the ground.** Set them again in every new shell; the checks run once, now:
 
    ```sh
    REPO=<testerbox's clone>
    BASE=<the 50M sheet's BASE>
-   SHA=<the pinned commit of main, from the run entry>      # 40 hex digits
+   IMAGE_SHA=<the image's commit of main, from the run entry>    # 40 hex digits
+   SHEET_SHA=<the sheet's commit of main, from the run entry>    # 40 hex digits
+   NOTICE=<the Legal Notice version, from the run entry>
    S=/opt/lodestar-recovery            # the stack: the run folder the owner's login writes to
    RR=/opt/lodestar-recovery-report    # the reports
    LT=/opt/lodestar-recovery-leaktest  # the leak test's own work folder
    P=docs/operations/imports/pilots/recovery
+   ```
+
+   ```sh
    test ! -e "$S" && test ! -e "$RR" && test ! -e "$LT" && echo "fresh"    # fresh
    stat -c '%U %a' / /opt                                         # root 755, twice
    stat -c '%U %a' "$BASE/data50m"                                # lodestar-pilot 700
-   test -d "$BASE/report50m" && test ! -e "$BASE/work" && echo "entry 2 cleaned up"   # entry 2 cleaned up
    test "$(df --output=target "$BASE/data50m" | tail -1)" = "$(df --output=target /opt | tail -1)" && echo "one filesystem"
-   docker ps -a --format '{{.Names}}' | grep -Ex 'gluetun|lodestar|lodestar-docker-proxy' || echo "no stack containers"
+   test -e /etc/lodestar-bench/paused && test -z "$(docker ps -q --filter ancestor=lodestar-bench-runner)" && echo "loop paused"   # loop paused
+   docker ps -a --format '{{.Names}}' | grep -Ex 'gluetun|lodestar|lodestar-docker-proxy|recovery-prepare' || echo "no stack containers"
    pgrep -x lodestar || echo none                                 # none
-   command -v curl iptables python3 jq tcpdump                   # six paths
+   command -v curl iptables python3 jq tcpdump git                # six paths
    v=$(docker compose version --short); printf '%s\n' 2.23.1 "$v" | sort -V -C && echo "compose $v"   # compose 2.23.1 or later
    install -d -m 0700 -o root -g root "$RR"
    ```
 
-   - **Stop if** any line differs, including when a `gluetun`, `lodestar` or `lodestar-docker-proxy` container exists, running or not. Report its name. Don't remove it.
+   - **Stop if** any line differs, including when one of those containers exists, running or not. Report its name. Don't remove it.
    - `one filesystem` matters because the floor is measured on `/opt`. If it doesn't print, report it: the runner rules on the floor.
+   - **The bench loop is paused already,** and this sheet doesn't pause or resume it.
 
-## Step 1: pause the bench loop, and the timers
+## Step 1: the timers, the two clones and the image
 
-As at 50M (entry 1, R1's pause loop):
-
-```sh
-install -m 600 /dev/null /etc/lodestar-bench/paused  # the loop starts no runner while it exists
-for id in $(docker ps -q --filter ancestor=lodestar-bench-runner); do
-  docker top "$id" | grep -q Runner.Worker && echo "BUSY $id" || docker stop "$id"
-done
-docker ps -q --filter ancestor=lodestar-bench-runner  # prints nothing
-```
-
-**`BUSY <id>` means a bench job is running.** Re-run the loop every few minutes, for up to 60 minutes in all. If it's busy after that, it's a stop: remove the flag and report.
-
-**Once nothing is left, set two timers.**
-- **The backstop:** stops the run and resumes the loop at 8 h. Step 6 sets it again for the run itself.
-- **The disk watch:** stops the run if free space falls under 75 GiB.
+**Set two timers.**
+- **The backstop:** stops the preparation at 26 h. Step 4 sets the run's own.
+- **The disk watch:** stops whichever part runs if free space falls under 75 GiB.
 
 ```sh
-date -u +%FT%TZ > "$RR/paused"
 install -m 700 /dev/null "$RR/backstop.sh"
 cat > "$RR/backstop.sh" <<EOF
 #!/bin/sh
-systemctl stop recovery-run.service 2>/dev/null
+systemctl stop recovery-prepare.service recovery-run.service 2>/dev/null
 docker stop -t 60 lodestar 2>/dev/null
 date -u +%FT%TZ > "$RR/backstop-fired"
-rm -f /etc/lodestar-bench/paused
 EOF
 install -m 700 /dev/null "$RR/disk.sh"
 cat > "$RR/disk.sh" <<EOF
@@ -155,37 +154,35 @@ cat > "$RR/disk.sh" <<EOF
 free=\$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9)
 case "\$free" in ''|*[!0-9]*) free=0 ;; esac            # an unreadable df is a stop
 if [ "\$free" -lt 75 ]; then
-  systemctl stop recovery-run.service 2>/dev/null
+  systemctl stop recovery-prepare.service recovery-run.service 2>/dev/null
   docker stop -t 60 lodestar 2>/dev/null
   echo "\$(date -u +%FT%TZ) free \${free} GiB: stopped" >> "$RR/disk.log"
 fi
 EOF
 systemctl reset-failed recovery-stop.timer recovery-disk.timer 2>/dev/null || true
-systemd-run --on-active=8h --unit=recovery-stop /bin/sh "$RR/backstop.sh"
+systemd-run --on-active=26h --unit=recovery-stop /bin/sh "$RR/backstop.sh"
 systemd-run --on-active=5min --on-unit-active=5min --unit=recovery-disk /bin/sh "$RR/disk.sh"
 systemctl list-timers 'recovery-*' --no-pager             # two timers
 ```
 
-## Step 1, continued: the root-only clone and the image
-
-`pia-login.sh` runs its WireGuard step as root from its own checkout, and `run.sh` and the stack's scripts run as root. So everything root runs comes from a clone only root can write, at the pinned commit.
+**Two clones, only root can write to them.** `pia-login.sh` runs its WireGuard step as root from its own checkout, and the scripts here and the stack's run as root. So everything root runs comes from `$S/src`, at the sheet's commit. `$S/image-src` is the image's commit: it's built from, and read for its versions, and nothing in it is run.
 
 ```sh
 git -C "$REPO" fetch --quiet origin main                     # the one network use outside the run: this repository
 install -d -m 0755 -o root -g root "$S"
-git clone --quiet --no-hardlinks "$REPO" "$S/src"
-git -C "$S/src" checkout --quiet --detach "$SHA"
-test "$(git -C "$S/src" rev-parse HEAD)" = "$SHA" && echo "at the pin"     # at the pin
-chown -R root:root "$S/src" && chmod -R go-w "$S/src"
-stat -c '%U %a' / /opt "$S" "$S/src"                         # root 755, four times
-find "$S/src" \( ! -user root -o -perm /022 \) | wc -l       # 0
+clone() { git clone --quiet --no-hardlinks "$REPO" "$1" && git -C "$1" checkout --quiet --detach "$2" &&
+  test "$(git -C "$1" rev-parse HEAD)" = "$2" && chown -R root:root "$1" && chmod -R go-w "$1" && echo "at the pin"; }
+clone "$S/src" "$SHEET_SHA"                                  # at the pin
+clone "$S/image-src" "$IMAGE_SHA"                            # at the pin
+stat -c '%U %a' / /opt "$S" "$S/src" "$S/image-src"          # root 755, five times
+find "$S/src" "$S/image-src" \( ! -user root -o -perm /022 \) ! -type l | wc -l    # 0
 ```
 
 **The image,** from the repository's own Dockerfile. Its build fetches the pinned base images and packages the Dockerfile names (runner). Nothing else is fetched.
 
 ```sh
-cd "$S/src"
-docker build -f packaging/docker/Dockerfile --build-arg REVISION="$SHA" -t lodestar-recovery:pinned . \
+cd "$S/image-src"
+docker build -f packaging/docker/Dockerfile --build-arg REVISION="$IMAGE_SHA" -t lodestar-recovery:pinned . \
   > "$RR/build.log" 2>&1; echo "build $?"                    # build 0
 docker image inspect -f '{{.Id}}' lodestar-recovery:pinned | tee "$RR/image-id"   # sha256:<64 hex>
 cd /
@@ -193,36 +190,7 @@ cd /
 
 - `build.log` stays on testerbox. Report the exit code, the build's time and the image id.
 
-## Step 2: the copy, and the start counts
-
-The copy is made with no server running. `data50m` is only read.
-
-```sh
-python3 -I "$S/src/$P/recovery.py" versions "$BASE/data50m/lodestar.db" "$S/src/crates/store/src/schema.rs" | tee "$RR/versions.json"
-grep -E 'pub const (SCHEMA|TOKENIZER)_VERSION' "$S/src/crates/search/src/schema.rs" > "$RR/index-version"
-K=$(du -s --block-size=1G "$BASE/data50m" | cut -f1)
-D=0; [ "$(jq -r .pending "$RR/versions.json")" = true ] && D=$(du -s --block-size=1G "$BASE/data50m/lodestar.db" | cut -f1)
-F=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9)
-echo "data50m ${K} GiB, snapshot ${D} GiB, free ${F} GiB, floor $((K + D + 125)) GiB"
-test "$F" -ge $((K + D + 125)) && echo "over the floor"       # over the floor
-du -sb "$BASE/data50m" | cut -f1 > "$RR/d50-bytes-start"; find "$BASE/data50m" | wc -l > "$RR/d50-files-start"
-cp -a "$BASE/data50m" "$S/data"
-du -sb "$BASE/data50m" | cut -f1 | cmp -s - "$RR/d50-bytes-start" && echo "same size"     # same size
-find "$BASE/data50m" | wc -l | cmp -s - "$RR/d50-files-start" && echo "same files"       # same files
-stat -c '%U %a' "$BASE/data50m"                               # lodestar-pilot 700
-du -s --block-size=1G "$S/data" | cut -f1 | tee "$RR/copy-gib-start"
-python3 -I "$S/src/$P/recovery.py" count "$S/data/lodestar.db" | tee "$RR/counts-start.json"
-chown -R -h 65532:65532 "$S/data"                             # Lodestar's account in the image
-find "$S/data" ! -user 65532 | wc -l                          # 0
-```
-
-- **The copy is handed to Lodestar's account (65532) as a whole.** Lodestar hands its data folder over only when the folder itself has another owner, and `run.sh` makes the folder its own. So the files inside have to be 65532's first.
-- **`versions.json`** holds the store's schema version, read from `data50m` with SQLite's read-only, immutable mode (it leaves no file beside the store), and the build's newest, from the clone's `crates/store/src/schema.rs`. `pending: true` means the first start takes a snapshot and migrates. `index-version` is the search index's, as at 50M.
-- **`counts-start.json`** holds four counts: stored torrents, partial file lists, imports not yet verified, and an upper bound on what the feeder can queue ("What the report holds", below). It's read with SQLite's read-only mode.
-
-## Step 3: the stack's files
-
-The fleet's reviewed files, copied as root from the clone, unchanged:
+**The stack's files,** the fleet's reviewed ones, copied as root from the sheet's clone, unchanged:
 
 ```sh
 install -o root -g root -m 0644 "$S/src/infra/fleet/steps/vm/compose.yaml" "$S/src/infra/fleet/steps/vm/block-lib.sh" "$S/"
@@ -234,9 +202,78 @@ for f in compose.yaml block-lib.sh leak-test.sh; do cmp -s "$S/$f" "$S/src/infra
 
 - **The leak test has its own work folder** (`$LT`), never the stack. It installs its work folder's `compose.yaml` into the stack, and the copy fails when both are one folder (`infra/dev-vm/linux-aws.md`).
 
+## Step 2: the copy
+
+The copy is made with no server running. `data50m` is only read.
+
+```sh
+python3 -I "$S/src/$P/recovery.py" versions "$BASE/data50m/lodestar.db" "$S/image-src/crates/store/src/schema.rs" | tee "$RR/versions.json"
+grep -hE 'pub const (SCHEMA|TOKENIZER)_VERSION' "$S/image-src/crates/search/src/schema.rs" | tee "$RR/index-version"   # the version the run entry names
+K=$(du -s --block-size=1G "$BASE/data50m" | cut -f1)
+D=0; [ "$(jq -r .pending "$RR/versions.json")" = true ] && D=$(du -s --block-size=1G "$BASE/data50m/lodestar.db" | cut -f1)
+F=$(df -BG --output=avail /opt | tail -1 | tr -dc 0-9)
+echo "data50m ${K} GiB, snapshot ${D} GiB, free ${F} GiB, floor $((K + D + 125)) GiB"
+test "$F" -ge $((K + D + 125)) && echo "over the floor"       # over the floor
+du -sb "$BASE/data50m" | cut -f1 > "$RR/d50-bytes-start"; find "$BASE/data50m" | wc -l > "$RR/d50-files-start"
+cp -a "$BASE/data50m" "$S/data"
+du -sb "$BASE/data50m" | cut -f1 | cmp -s - "$RR/d50-bytes-start" && echo "same size"     # same size
+find "$BASE/data50m" | wc -l | cmp -s - "$RR/d50-files-start" && echo "same files"       # same files
+stat -c '%U %a' "$BASE/data50m"                               # lodestar-pilot 700
+du -s --block-size=1G "$S/data" | cut -f1 | tee "$RR/copy-gib-start"
+chown -R -h 65532:65532 "$S/data"                             # Lodestar's account in the image
+find "$S/data" ! -user 65532 | wc -l                          # 0
+```
+
+- **The copy is handed to Lodestar's account (65532) as a whole.** Lodestar hands its data folder over only when the folder itself has another owner, and `prepare.sh` makes the folder its own. So the files inside have to be 65532's first.
+- **`versions.json`** holds the store's schema version, read from `data50m` with SQLite's read-only, immutable mode (it leaves no file beside the store), and the build's newest, from the image's `crates/store/src/schema.rs`. `pending: true` means the first start takes a snapshot and migrates.
+- **`index-version` has to be the one the entry names.** A newer one would rebuild the search index during the run.
+
+## Step 3: the preparation, without a network
+
+**Why:** the image's filter core is newer than the one `data50m` was judged by, so the first start judges every stored torrent again, for hours. During the 24 h, that would be measured instead of the crawl. So it happens here, ahead of the owner's login.
+
+First, nothing has fired (a stop if this doesn't print):
+
+```sh
+fired() { test ! -e "$RR/backstop-fired" && test -e /etc/lodestar-bench/paused && test ! -s "$RR/disk.log" && echo "nothing fired"; }
+fired                                                        # nothing fired
+```
+
+```sh
+systemd-run --unit=recovery-prepare -p TimeoutStopSec=720 -p StandardOutput=truncate:"$RR/prepare.log" -p StandardError=append:"$RR/prepare.log" \
+  bash "$S/src/$P/prepare.sh" "$S" "$RR" "$(cat "$RR/image-id")" "$IMAGE_SHA" "$S/image-src" "$NOTICE"
+sleep 60; cat "$RR/prepare.log"                              # ok prepare_healthy after the snapshot; then ok setup_done
+```
+
+`prepare.sh` (in this folder):
+1. reads the copy's schema, its core version and the verify feeder's place;
+2. deletes the copy's `auth.json`. The import driver's password stands in this repository, and the copy goes online later. `data50m`'s own file isn't read or touched;
+3. starts the image on the copy, on a Docker network with no way out, **with the DHT and the scrape off**. With the DHT on and nobody to reach, the verify feeder would try the first imports in vain and save its place behind them, and the crawl would start there;
+4. waits for healthy, then does the first-run setup: the Legal Notice version the entry names and no other, and a random password in a root-only file that's deleted at the end;
+5. waits until the re-judge has finished and the index holds every stored torrent;
+6. stops Lodestar cleanly, and checks that the store is at the image's schema and core version, that no re-judge is left, and that the verify feeder hasn't moved;
+7. deletes the migration's snapshot, reads the start counts, and seals the copy: one digest over every file's path, size, time, owner and inode, and the image.
+
+**When it has ended** (`systemctl is-active recovery-prepare` reads `inactive`):
+
+```sh
+cat "$RR/prepare.log"                                        # … ok settled, ok prepared, ok sealed
+cat "$RR/state-before.json" "$RR/state-after.json" "$RR/counts-start.json"
+docker ps -a --format '{{.Names}}' | grep -x recovery-prepare || echo "preparation gone"   # preparation gone
+ls "$S/data" | grep -c 'pre-v'                               # 0
+systemctl stop recovery-stop.timer recovery-disk.timer
+```
+
+- **`ok sealed` is the only success.** Anything else is a stop. The preparation isn't run again on the same copy: a new one starts at step 2.
+- **`prepare-errors.log` and `prepare-server.log` can hold paths and addresses.** They stay on testerbox and never go in a report.
+- **From here on nothing touches the copy,** for as long as the owner needs: no start, no count, no change of a file or its owner. `run.sh` starts nothing on a copy that isn't exactly the sealed one, with the image that prepared it. A reboot meanwhile does no harm.
+- **`counts-start.json`** holds four counts: stored torrents, partial file lists, imports not yet verified, and an upper bound on what the feeder can queue ("What the report holds", below). They're read after the re-judge, which can hold torrents back.
+
+**Report the preparation** (the template's first part), and message the runner that step 4 is ready.
+
 ## Step 4: the owner's VPN login (once, the owner)
 
-**Message the runner that step 4 is ready, and wait.** The owner runs one command at testerbox, as soon as they can. The login has to come shortly ahead of the leak test: a key registered 17 min ahead of gluetun's first use got no handshake reply (`infra/dev-vm/linux-aws.md`).
+**Wait for the runner's word that the owner is ready.** Set the names of step 0 again if the shell is new. Then the owner runs one command at testerbox, as soon as they can. The login has to come shortly ahead of the leak test: a key registered 17 min ahead of gluetun's first use got no handshake reply (`infra/dev-vm/linux-aws.md`).
 
 **At testerbox's console:**
 
@@ -261,6 +298,15 @@ ssh -t <you>@<testerbox> "sudo /opt/lodestar-recovery/src/infra/dev-vm/pia-login
 stat -c '%U %a %s' "$S/secrets/wg0.conf"                     # root 600 <a size over 0>
 ```
 
+**And sets the run's two timers, straight away:** the backstop at 27 h from the login, and the disk watch again.
+
+```sh
+systemctl reset-failed recovery-stop.timer recovery-stop.service recovery-disk.timer recovery-disk.service 2>/dev/null || true
+systemd-run --on-active=27h --unit=recovery-stop /bin/sh "$RR/backstop.sh"
+systemd-run --on-active=5min --on-unit-active=5min --unit=recovery-disk /bin/sh "$RR/disk.sh"
+systemctl list-timers 'recovery-*' --no-pager             # two timers; recovery-stop left ≈ 27h
+```
+
 ## Step 5: the first leak test
 
 Within 30 minutes of the owner's login. First, nothing has fired (a stop if this doesn't print):
@@ -281,34 +327,23 @@ systemctl show -p ExecMainStatus --value recovery-leak1      # 0
 docker inspect -f '{{.State.Health.Status}}' gluetun         # healthy
 ```
 
-- **`LODESTAR_GLUETUN_RESTART=no`** (the fleet's setting for its arms): no gluetun comes back after a reboot without a fresh leak test. The test recreates gluetun with it, and step 7 starts Lodestar beside that same gluetun.
+- **`LODESTAR_GLUETUN_RESTART=no`** (the fleet's setting for its arms): no gluetun comes back after a reboot without a fresh leak test. The test recreates gluetun with it, and step 6 starts Lodestar beside that same gluetun.
 - **The log holds fixed names and counts only** (`ok|fail|skip <name>`, `count <name> <n>`). Report the number of `ok` lines, every `fail` and `skip` line, and the `count` lines.
 - **Stop if** the last line isn't `ok leak_test`, the exit status isn't 0, or gluetun isn't healthy. Nothing starts.
 
-## Step 6: the run's backstop
-
-The backstop is set again for the run: 32 h, room for up to 6 h to healthy, the 30 min warm-up, the 24 h and 90 min for step 8. `run.sh` starts the clock itself once Lodestar is healthy.
-
-```sh
-test ! -e "$RR/backstop-fired" && test -e /etc/lodestar-bench/paused && test ! -s "$RR/disk.log" && echo "nothing fired"   # nothing fired
-```
-
-```sh
-systemctl stop recovery-stop.timer; systemctl reset-failed recovery-stop.timer recovery-stop.service 2>/dev/null || true
-systemd-run --on-active=32h --unit=recovery-stop /bin/sh "$RR/backstop.sh"
-systemctl list-timers 'recovery-*' --no-pager             # two timers; recovery-stop left ≈ 32h
-```
-
-## Step 7: the run
+## Step 6: the run
 
 `run.sh` (in this folder) runs as root under its own unit. It:
-1. refuses if the backstop or the disk watch has fired, or the bench loop isn't paused;
+1. refuses if the backstop or the disk watch has fired, the bench loop isn't paused, or the copy isn't the sealed one with its image;
 2. holds the host guard and checks both its rules are there;
 3. starts Lodestar in gluetun's network namespace from the local image (`--pull never --no-deps`), and checks gluetun's container is the one the leak test left;
-4. waits up to 6 h for `/healthz`, checking Lodestar runs and gluetun is the same all the while, and prints the start-up time (`count startup_s`);
-5. from healthy, writes `healthy`, `start` (30 min later) and `until` (24 h after that) to `$RR` as epoch seconds, and runs `recovery.py watch` to `until`.
+4. waits up to 30 min for `/healthz`, checking Lodestar runs and gluetun is the same all the while, and prints the start-up time (`count startup_s`);
+5. **within 10 min of healthy, checks that it crawls:** the DHT and the scrape aren't switched off, the DHT has nodes, the verify feeder walks, fetch attempts rise between two looks, and no re-judge has started. If not, the run ends here;
+6. from healthy, writes `healthy`, `start` (30 min later) and `until` (24 h after that) to `$RR` as epoch seconds, and runs `recovery.py watch` to `until`.
 
 Whatever ends it, its EXIT trap stops Lodestar, releases the guard and checks both rules are gone.
+
+**A copy serves one start.** Once `ok lodestar_started` stands in the log, the copy has changed, and `run.sh` refuses it from then on. Another try needs steps 2 and 3 again, under a new entry.
 
 First, nothing has fired (`run.sh` checks it too):
 
@@ -320,7 +355,7 @@ test ! -e "$RR/backstop-fired" && test -e /etc/lodestar-bench/paused && test ! -
 systemctl reset-failed recovery-run 2>/dev/null || true
 systemd-run --unit=recovery-run -p TimeoutStopSec=180 -p StandardOutput=truncate:"$RR/run.log" -p StandardError=append:"$RR/run.log" \
   bash "$S/src/$P/run.sh" "$S" "$RR" "$(cat "$RR/image-id")"
-sleep 60; cat "$RR/run.log"                                  # ok guard_held, ok lodestar_started; later ok lodestar_healthy
+sleep 60; cat "$RR/run.log"                                  # ok copy_sealed, ok guard_held, ok lodestar_started; later ok lodestar_healthy, ok lodestar_crawling
 date -u -d "@$(cat "$RR/start")" +%FT%TZ; date -u -d "@$(cat "$RR/until")" +%FT%TZ   # once healthy: the window
 ```
 
@@ -348,7 +383,7 @@ iptables -S INPUT | grep -c lodestar-leak-host; iptables -t mangle -S POSTROUTIN
 
 - **`fail guard_released`, or a count other than 0, is a finding:** report it, then run `bash -c '. "$1/block-lib.sh"; host_guard_release' _ "$S"` and check the counts again.
 
-## Step 8: the second leak test, the end counts, and the clean-up
+## Step 7: the second leak test, the end counts, and the clean-up
 
 **The second leak test,** with the guard released and Lodestar stopped, as in step 5:
 
@@ -366,7 +401,7 @@ systemctl is-active recovery-leak2; tail -n 1 "$RR/leak2.log"   # poll; then ok 
 ```sh
 LODESTAR_IMAGE=unused DOCKER_GID=unused docker compose -f "$S/compose.yaml" --project-directory "$S" --profile block down
 docker ps -a --format '{{.Names}}' | grep -Ex 'gluetun|lodestar|lodestar-docker-proxy' || echo "no stack containers"
-python3 -I "$S/src/$P/recovery.py" count "$S/data/lodestar.db" | tee "$RR/counts-end.json"
+python3 -I "$S/src/$P/recovery.py" count --end "$S/data/lodestar.db" | tee "$RR/counts-end.json"
 du -s --block-size=1G "$S/data" | cut -f1 | tee "$RR/copy-gib-end"
 python3 -I "$S/src/$P/recovery.py" report "$RR" > "$RR/recovery.json"; echo "report $?"   # report 0
 ```
@@ -381,13 +416,11 @@ find "$BASE/data50m" | wc -l | cmp -s - "$RR/d50-files-start" && echo "same file
 stat -c '%U %a' "$BASE/data50m"                               # lodestar-pilot 700
 rm -rf "${S:?}/data" "${S:?}/witness" "${S:?}/secrets" "${LT:?}"
 systemctl stop recovery-stop.timer recovery-disk.timer
-rm -f /etc/lodestar-bench/paused
-date -u +%FT%TZ > "$RR/resumed"
+test -e /etc/lodestar-bench/paused && echo "loop still paused"   # loop still paused
+date -u +%FT%TZ > "$RR/ended"
 ```
 
-**Within 6 minutes,** check that the loop is back, as at 50M (`docker ps -q --filter ancestor=lodestar-bench-runner` prints one id).
-
-**Keep** `$RR`, the clone `$S/src` and the image `lodestar-recovery:pinned`. A later entry names what to drop. The copy (with any `pre-v<N>.db` snapshot in it), its secrets and the leak test's folder are gone. `samples.jsonl` holds only the listed series' values and times.
+**Keep** `$RR`, the clones `$S/src` and `$S/image-src`, and the image `lodestar-recovery:pinned`. A later entry names what to drop. The copy, its secrets and the leak test's folder are gone. `samples.jsonl` holds only the listed series' values and times.
 
 ## What the report holds
 
@@ -420,21 +453,28 @@ Numbers only, as the 50M sheet's rules say: no path, address, name, hash or 12-d
 
 ```
 Recovery-rate run, testerbox
-Commit:                                <SHA>
+-- the preparation --
+Image commit / sheet commit:           <IMAGE_SHA> / <SHEET_SHA>
 Image:                                 <image id>, build <exit code>, <min>
-Bench loop paused / resumed:           <UTC> / <UTC>
 data50m:                               <GiB>; size, files, owner and mode the same at start and end: yes|no
+Store / build schema; snapshot:        <n> / <n>; pending yes|no (<GiB> snapshot)
+Index version:                         <SCHEMA_VERSION> / <TOKENIZER_VERSION>
+Core version, before / after:          <n> / <n>
+Preparation:                           start-up <s>, in all <s>; every line of prepare.log that isn't ok: <names or none>
+Verify feeder's place, before / after: the same: yes|no
+Free space at step 2 / after step 3:   <GiB> / <GiB>   (floor <GiB>)
+Counts start:                          torrents <n>, partial <n>, imports unverified <n>, wanted ≤ <n>
+-- the run --
+Bench loop paused throughout:          yes|no
 Copy:                                  <GiB> at start / <GiB> at end; copy <s>
-Free space at step 2 / low / end:      <GiB> / <GiB> / <GiB>   (floor <GiB>)
+Free space, low / end:                 <GiB> / <GiB>
 VPN login (owner):                     <UTC>; wg0.conf root 600, size over 0: yes|no
 Leak test, first:                      <exit>, <n> ok, fail lines: <names or none>, skip lines: <names or none>
 Guard held / released / rules after:   ok|fail / ok|fail / <INPUT count> <mangle count>
-Store / build schema; snapshot:        <n> / <n>; pending yes|no (<GiB> snapshot)
-Index version:                         <SCHEMA_VERSION> / <TOKENIZER_VERSION>
 Lodestar started / healthy:            <UTC> / <UTC>, start-up <s>
+Crawling within 10 min of healthy:     yes|no
 Measured window:                       <UTC> to <UTC>, <h>; scrapes <n>; skipped <n>; dropped lines <n>
 Stopped:                               none | <reason from watch.json, or backstop, or disk>
-Counts start:                          torrents <n>, partial <n>, imports unverified <n>, wanted ≤ <n>
 Counts end:                            torrents <n>, partial <n>, imports unverified <n>, wanted ≤ <n>
 Upgraded:                              <n>; <n>/h; <n>/day
 Lost, no metadata / queue full:        <n> (<n>/h) / <n> (<n>/h)
@@ -450,22 +490,27 @@ Leak test, second:                     <exit>, <n> ok, fail lines: <names or non
 ## Files
 
 - **`recovery.py`:** the collector.
-  - `count` reads the four counts with SQLite's read-only mode.
+  - `count` reads the four counts, `state` the schema and core versions and the verify feeder's place, both with the server stopped and SQLite's read-only, immutable mode. A plain read-only open would leave root's own files beside the store, which Lodestar's account can't open. A store with a write-ahead log is a stop; after the run, `count --end` reads that log too.
   - `versions` reads the store's schema version and the build's newest.
+  - `settle`, `prepared` and `seal` are step 3's wait, checks and seal; `crawling` is step 6's check. From Lodestar's log they take only how often a re-judge event stands in it.
   - `watch` checks the containers, their Docker events and `wg0`'s counters every minute, and scrapes every 10 minutes from `--start` to `--until`. A change, an event, a failed scrape or a signal (TERM, HUP, INT) ends it as a stop, and `watch.json` records why.
   - `report` derives the aggregates and checks its own output for hashes, addresses, host:port pairs, paths and 12-digit numbers.
 
   It uses Python's standard library only. Run it with `python3 -I`.
-- **`run.sh`:** step 7. It's built from `block-lib.sh`'s reviewed functions (`endpoint_read`, `host_guard_rule`, `host_guard_hold`, `host_guard_held`, `host_guard_release`, `data_dirs_ready`, `stop_lodestar`, `network_parent_ok`, `same_netns`) and Compose. Its output is fixed names only.
+- **`prepare.sh`:** step 3. The first-run setup is `docs/soak/tools/cr_qual/qual.sh`'s.
+- **`run.sh`:** step 6. It's built from `block-lib.sh`'s reviewed functions (`endpoint_read`, `host_guard_rule`, `host_guard_hold`, `host_guard_held`, `host_guard_release`, `data_dirs_ready`, `stop_lodestar`, `network_parent_ok`, `same_netns`) and Compose. Its output is fixed names only.
 - **`test_recovery.py`:** its tests. They cover:
   - the scrape parser: only the listed series and label values, a dropped line for any other label or value, `NaN`, the prefix, and a timestamp;
   - the watch: a scrape every 10 minutes from the warm-up's end, the scrapes a late one skips, each change a stop (gluetun or Lodestar replaced, a restart, a new main process, unhealthy, not running), an event between two checks with each window starting where the last ended, `wg0` missing or its counters going down, a failed scrape, a scrape with none of the series, and a signal, with `watch.json` written whole;
   - the Docker calls: the events asked for both containers and the listed kinds, unreadable events, and the pid read by inspect;
   - the versions: a migration pending, none pending, a store newer than the build, and this repository's own `schema.rs`;
+  - the preparation's checks: the state before and after, a feeder that moved, a re-judge that isn't due, fails, skips or never ends, the seal against each kind of change, and that no command leaves a file beside the store;
+  - the crawl's check: held, paused, switched off, or beside a re-judge;
   - the counts over a fixture store (partial, verified by quality, a legacy import, no quality row, a private row, a crawled one), and a missing store;
   - the derived numbers over 24 h of fixture scrapes, the walk across a new pass with the old pass's tail, a counter that goes down, too few scrapes, and no rate;
   - a cut last line of `samples.jsonl` skipped, and any other unreadable line a stop;
   - that a full report is clean, that each banned kind is found, and that an unclean report is withheld;
-  - `run.sh`'s syntax, and its order: the fired check ahead of the guard, the trap ahead of the guard, the guard ahead of Lodestar, the clock from healthy, Lodestar stopped ahead of the guard's release, and an iptables error never read as released.
+  - `prepare.sh`'s syntax and order: the state read ahead of the start, no network but the internal one, the DHT and the scrape off, the checks ahead of the snapshot's removal, and the seal last;
+  - `run.sh`'s syntax, and its order: the fired check and the seal ahead of the guard, the crawl's check ahead of the clock, the trap ahead of the guard, the guard ahead of Lodestar, the clock from healthy, Lodestar stopped ahead of the guard's release, and an iptables error never read as released.
 
   Run them with `python3 -I test_recovery.py` in this folder.

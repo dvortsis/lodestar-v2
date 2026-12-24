@@ -4,17 +4,20 @@
 #
 #   run.sh STACK REPORT IMAGE_ID
 #
-# 0. Refuses if a backstop or the disk watch has fired, or the bench loop
-#    isn't paused.
+# 0. Refuses if a backstop or the disk watch has fired, the bench loop
+#    isn't paused, or the copy isn't the one prepare.sh sealed, with the
+#    image it was prepared with.
 # 1. The host guard (block-lib.sh, the fleet's reviewed functions), held
 #    and checked. Whatever ends this script (the watch's end, a stop, a
 #    signal from the backstop or the disk watch), the EXIT trap stops
 #    Lodestar, releases the guard and checks both of its rules are gone.
 # 2. Lodestar started in gluetun's network namespace, from the local image
-#    (never pulled), with gluetun left as the leak test left it. Up to 6 h
-#    for /healthz: a store older than the build takes a full snapshot of
-#    lodestar.db and migrates on its first start.
-# 3. The clock from healthy: a 30 min warm-up, then the watch
+#    (never pulled), with gluetun left as the leak test left it. Up to
+#    30 min for /healthz: the migration and the re-judge are done already.
+# 3. Within 10 min of healthy, Lodestar must crawl (recovery.py crawling):
+#    a crawler that's held, paused or switched off, or a re-judge, ends the
+#    run here and not after a day.
+# 4. The clock from healthy: a 30 min warm-up, then the watch
 #    (recovery.py watch) for 24 h. REPORT/healthy, REPORT/start and
 #    REPORT/until hold the times (epoch seconds).
 #
@@ -24,13 +27,20 @@ set -uo pipefail
 STACK=${1:?stack} REPORT=${2:?report} IMAGE_ID=${3:?image id}
 [[ $IMAGE_ID =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "fail args_valid"; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
-HEALTHY_WITHIN=$((6 * 3600))
+PAUSED=${RECOVERY_PAUSED:-/etc/lodestar-bench/paused}  # the tests pass their own
+HEALTHY_WITHIN=1800
+CRAWLING_WITHIN=600
 WARM_UP=1800
 MEASURED=86400
 
 # 0. Nothing has fired.
-[[ ! -e $REPORT/backstop-fired && -e /etc/lodestar-bench/paused && ! -s $REPORT/disk.log ]] \
+[[ ! -e $REPORT/backstop-fired && -e $PAUSED && ! -s $REPORT/disk.log ]] \
   || { echo "fail not_fired"; exit 2; }
+# The copy is the prepared one, untouched since, and this is its image.
+[[ -s $REPORT/seal.json && ! -e $REPORT/healthy ]] \
+  && python3 -I "$HERE/recovery.py" seal "$STACK/data" "$IMAGE_ID" 2>/dev/null | cmp -s - "$REPORT/seal.json" \
+  || { echo "fail copy_sealed"; exit 2; }
+echo "ok copy_sealed"
 
 BLOCK=$REPORT/block  # block-lib.sh's folder; nothing called here uses it
 # shellcheck source=/dev/null
@@ -75,6 +85,8 @@ data_dirs_ready || { echo "fail data_dirs"; exit 1; }
 started=1
 t0=$(date +%s)
 (
+  # No setting of this shell reaches Lodestar: Compose passes some through.
+  while IFS= read -r name; do unset "$name"; done < <(compgen -e LODESTAR_)
   export LODESTAR_IMAGE=$IMAGE_ID DOCKER_GID=unused LODESTAR_GLUETUN_RESTART=no
   timeout 240 docker compose -f "$STACK/compose.yaml" --project-directory "$STACK" \
     --profile block up -d --pull never --no-deps lodestar >/dev/null 2>&1
@@ -95,7 +107,12 @@ done
 echo "ok lodestar_healthy"
 echo "count startup_s $((healthy - t0))"
 
-# 3. The clock, from healthy.
+# 3. It crawls.
+python3 -I "$HERE/recovery.py" crawling --container lodestar --since "$t0" --until "$((healthy + CRAWLING_WITHIN))" >"$REPORT/crawling.json" 2>/dev/null \
+  || { echo "fail lodestar_crawling"; jq -r '.stopped // empty' "$REPORT/crawling.json"; exit 1; }
+echo "ok lodestar_crawling"
+
+# 4. The clock, from healthy.
 start=$((healthy + WARM_UP)) until=$((healthy + WARM_UP + MEASURED))
 echo "$healthy" >"$REPORT/healthy"
 echo "$start" >"$REPORT/start"
