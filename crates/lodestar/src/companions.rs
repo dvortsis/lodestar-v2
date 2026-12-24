@@ -2345,6 +2345,7 @@ pub(crate) fn downloads_rule(
     let real = check_downloads(data, id, Path::new(folder)).map_err(|e| match e {
         LimitsError::DownloadsOverlapData => "downloads_overlap_data",
         LimitsError::DownloadsInsideCompanion => "downloads_inside_companion",
+        LimitsError::DownloadsHome => "bad_downloads",
         _ => "downloads_not_found",
     })?;
     // Saved as the start will grant it, through any link; still a path

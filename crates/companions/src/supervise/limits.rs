@@ -234,6 +234,9 @@ pub enum LimitsError {
     /// The downloads folder is the companion's own folder, or lies inside
     /// its home or install folder, where it could swap a granted folder.
     DownloadsInsideCompanion,
+    /// The downloads folder is the home folder of Lodestar's account, holds
+    /// it, or is one of its hidden folders or inside one.
+    DownloadsHome,
     /// The executable isn't a regular file inside the install folder.
     ExecutableOutsideInstall,
     /// The mount table couldn't be read, or couldn't place a folder, so a
@@ -253,6 +256,7 @@ impl LimitsError {
             LimitsError::DownloadsOverlapData => "downloads_overlap_data",
             LimitsError::InstallOutsideCompanion => "install_outside_companion",
             LimitsError::DownloadsInsideCompanion => "downloads_inside_companion",
+            LimitsError::DownloadsHome => "downloads_home",
             LimitsError::ExecutableOutsideInstall => "executable_outside_install",
             LimitsError::MountsUnreadable => "mounts_unreadable",
             LimitsError::NoLauncher => "no_launcher",
@@ -443,8 +447,16 @@ fn canonical_dir(p: &Path) -> Result<PathBuf, LimitsError> {
 /// (`<data>/companions/<id>`). Above or at the data folder grants it all,
 /// and inside it is Lodestar's. Inside the companion's own folder is
 /// refused too: a removal deletes that whole folder, so downloads there
-/// would go with it (X-crfix-companions CMP-02).
-fn downloads_folder(data: &Path, own: &Path, d: &Path) -> Result<PathBuf, LimitsError> {
+/// would go with it (X-crfix-companions CMP-02). Lodestar's account's home
+/// folders `homes` (canonical) aren't given to a companion either, nor what
+/// holds one or is hidden directly in one: they keep settings and keys that
+/// other programs use (X-cmp-home-guard).
+fn downloads_folder(
+    data: &Path,
+    own: &Path,
+    homes: &[PathBuf],
+    d: &Path,
+) -> Result<PathBuf, LimitsError> {
     let d = canonical_dir(d)?;
     if d.starts_with(own) {
         return Err(LimitsError::DownloadsInsideCompanion);
@@ -452,13 +464,54 @@ fn downloads_folder(data: &Path, own: &Path, d: &Path) -> Result<PathBuf, Limits
     if data.starts_with(&d) || d.starts_with(data) {
         return Err(LimitsError::DownloadsOverlapData);
     }
+    let hidden = |home: &PathBuf| {
+        let mut below = d.strip_prefix(home).ok()?.components();
+        Some(below.next()?.as_os_str().as_encoded_bytes()[0] == b'.')
+    };
+    if homes
+        .iter()
+        .any(|h| h.starts_with(&d) || hidden(h) == Some(true))
+    {
+        return Err(LimitsError::DownloadsHome);
+    }
     Ok(d)
+}
+
+/// The home folders of Lodestar's account, canonical: the one its record in
+/// `/etc/passwd` names, and `HOME`'s. One that doesn't exist is none. Empty
+/// off Unix, where no companion takes a downloads folder.
+fn homes() -> Vec<PathBuf> {
+    #[cfg(unix)]
+    {
+        let uid = rustix::process::geteuid().as_raw();
+        let passwd = std::fs::read("/etc/passwd").unwrap_or_default();
+        homes_of(&passwd, uid, std::env::var_os("HOME"))
+    }
+    #[cfg(not(unix))]
+    Vec::new()
+}
+
+/// The same from an `/etc/passwd` text, for `uid`, and `HOME`'s value. An
+/// account can have several records.
+#[cfg(unix)]
+fn homes_of(passwd: &[u8], uid: u32, home: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let recorded = passwd.split(|b| *b == b'\n').filter_map(|line| {
+        let f: Vec<&[u8]> = line.split(|b| *b == b':').collect();
+        let id: u32 = std::str::from_utf8(f.get(2)?).ok()?.parse().ok()?;
+        let home = f.get(5).filter(|_| id == uid)?;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(home)))
+    });
+    (recorded.into_iter().map(Some))
+        .chain([home.map(PathBuf::from)])
+        .filter_map(|p| canonical_dir(&p?).ok())
+        .collect()
 }
 
 /// Checks a downloads folder for companion `id` before it's saved (at
 /// install), by the rule every start applies ([`check`]): an existing
-/// folder, outside Lodestar's data folder and the companion's own.
-/// Returns it canonical. The mount-table check runs at each start, once
+/// folder, outside Lodestar's data folder and the companion's own, that
+/// isn't the account's home folder. Returns it canonical. The mount-table check runs at each start, once
 /// the companion's folders exist.
 pub fn check_downloads(
     data_dir: &Path,
@@ -467,7 +520,7 @@ pub fn check_downloads(
 ) -> Result<PathBuf, LimitsError> {
     let data = canonical_dir(data_dir)?;
     let own = data.join("companions").join(id.as_str());
-    downloads_folder(&data, &own, downloads)
+    downloads_folder(&data, &own, &homes(), downloads)
 }
 
 /// Checks the folders against Lodestar's data folder.
@@ -488,7 +541,7 @@ pub(crate) fn check(spec: &SpawnSpec, conf: &Confinement) -> Result<Folders, Lim
         .ok_or(LimitsError::ExecutableOutsideInstall)?;
     let downloads = match &conf.downloads {
         None => None,
-        Some(d) => Some(downloads_folder(&data, &own, d)?),
+        Some(d) => Some(downloads_folder(&data, &own, &homes(), d)?),
     };
     // The same checks on the filesystem itself, so a second mount can't
     // show a folder they refuse under another path.
@@ -587,6 +640,52 @@ mod tests {
                 "{}",
                 bad.display()
             );
+        }
+    }
+
+    /// X-cmp-home-guard: wherever the home folder is, through a link too.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_folder_is_never_the_downloads_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |p: &str| tmp.path().join(p);
+        for d in [
+            "data",
+            "people/me/.config/x",
+            "people/me/dl/.y",
+            "people/you/.z",
+        ] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        std::os::unix::fs::symlink(at("people/me"), at("link")).unwrap();
+        let data = std::fs::canonicalize(at("data")).unwrap();
+        let own = data.join("companions").join("qbittorrent");
+        let line =
+            |uid: u32, home: &str| format!("a:x:{uid}:9:Name, x:{}:/bin/sh\n", at(home).display());
+        let mine = format!("bad\n{}{}", line(8, "people/you"), line(7, "link"));
+        let env = |home: &str| Some(at(home).into_os_string());
+        let me = [std::fs::canonicalize(at("people/me")).unwrap()];
+        // From the account's record, `HOME`, or both; not another account's.
+        assert_eq!(homes_of(mine.as_bytes(), 7, None), me);
+        assert_eq!(homes_of(b"", 7, env("link")), me);
+        assert_eq!(homes_of(mine.as_bytes(), 7, env("missing")), me);
+        assert_eq!(
+            homes_of(b"", 7, Some("relative".into())),
+            [""; 0].map(PathBuf::from)
+        );
+        assert_eq!(homes_of(mine.as_bytes(), 7, env("people/you")).len(), 2);
+        let check = |d: &str| downloads_folder(&data, &own, &me, &at(d)).map(drop);
+        for bad in [
+            "people/me",
+            "link",
+            "people",
+            "people/me/.config",
+            "link/.config/x",
+        ] {
+            assert_eq!(check(bad), Err(LimitsError::DownloadsHome), "{bad}");
+        }
+        for good in ["people/me/dl", "link/dl", "people/me/dl/.y", "people/you"] {
+            assert_eq!(check(good), Ok(()), "{good}");
         }
     }
 

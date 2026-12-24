@@ -2482,7 +2482,9 @@ export default [
 	// + the listener steps on the client cards (X-sec-S6-18b, runner §2.26): 62.24 → 63.96 KB,
 	// measured 63.71 kB.
 	// + the listener refusal's longer sentence (X-sec-SD-14): 63.96 → 63.98 KB, measured 63.97 kB.
-	entry('Wizard steps (on demand)', wizardLazy, '63.98 KB'),
+	// + hidden folders in the refusal of a downloads folder (X-cmp-home-guard): 63.98 → 64 KB,
+	// measured 63.99 kB.
+	entry('Wizard steps (on demand)', wizardLazy, '64 KB'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:
