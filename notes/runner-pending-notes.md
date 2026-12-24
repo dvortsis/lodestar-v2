@@ -661,3 +661,28 @@ Answering the runner's four questions from the audit, each with its recommendati
 - **OWNER DECISION 2026-12-24 (runner session): asked "May I run one more crawl of about 27 hours on the test machine, through your VPN?", the owner said "Run the long crawl".** It's the recovery-rate run (sheet of 2026-12-19). r66: owner-decisions entry. The login: the runner says when.
 - X-recovery-sheet-2 (slot 1, 1.0, deps X-import-recovery-sheet): the core re-judge (about 8 h at 46.8 M) would fall into the measured 24 h, so a preparation with no network (migration, re-judge) comes before the login; run.sh checks that the crawl runs before the clock starts; the loop stays paused. The runner's first reading, that the crawler would wait for setup, was wrong: the pilots set the library up. The image's commit must be before #1633, green on main. testerbox: 343.8 GiB free, data50m 92.6 GiB, lodestar.db 31.4 GiB.
 - #1707 X-flake-ingest-bench-folder: FIX FIRST at 6a09fbd1 (its new test is unsteady), one small round; reviewer ab74a6a5b5b55e93c reads the difference.
+- X-recovery-sheet-2: plan approved. Merge order for it: X-filter19-fix-c and #1708 first, then the image's commit is picked (green CI on main), and only then #1633 merges.
+- #1703 X-sec-SD-14 merged (254c1970). #1705 and #1704 bring main in, one push each. After #1704: X-sec-SD-26's PR. Delete slice/X-sec-SD-14 (command given 2026-12-24).
+- #1709 X-release-download-retry (slot 3) open at 0f1c6a65; the runner read it; small reviewer next.
+- X-recovery-sheet-2: final plan: preparation with DHT and scrape switched off by environment and no network, fresh setup on the copy, core version 12 (after X-filter19-fix-c and #1708, before #1633).
+- X-va-table-end: second review at 43feacf6, one fix (the kept end of a name, VersionRow.svelte:36); then main in after #1704 and #1705, PR; the runner reads the fix.
+- #1709 X-release-download-retry approved at 0f1c6a65; merge when green; delete slice/X-release-download-retry.
+- X-release-publish-job pushed at f3bccb83 (no PR), in review by a2f368cfb34f11c11.
+- X-release-publish-job reviewed MERGE at f3bccb83; a round of eight points on top of 0a50d25b; reviewer a2f368cfb34f11c11 reads the difference.
+- X-release-publish-job: round at 8ea3a236, reviewer a2f368cfb34f11c11 reads the difference; the guide's pull request text for 0.6.1 approved (slot 3 holds it).
+- X-release-publish-job reviewed MERGE at 8ea3a236; one small round (a password key on minisign 0.12 tested before the tag), then its PR; the runner reads the round.
+- X-claims-index: plan approved (its own table; migration number given at landing, V28 meant for X-filter17-fix only if that lands first). Slot 4 builds it locally; no push until the runner says so.
+- #1711 X-release-publish-job approved at 21eef0bb; merge after #1709, when green; delete slice/X-release-publish-job.
+- #1712 X-filter19-fix-c approved at afca25f5 (merge read); merge when green; delete slice/X-filter19-fix-c. Then: pick the recovery run's image commit once main is green (with #1708 in), and only then #1633.
+- #1704 X-va-dialogs approved at 6deca76d (merge read); merge when green; delete slice/X-va-dialogs; then X-sec-SD-26's PR and X-va-table-end's merge with main.
+- #1710 X-va-legal-summary-guide (own entries) in review. Slot 8 next: X-search-recheck-line, step 0.
+- #1710: FIX FIRST at e3f1059f (order in step 4), one small round; the runner reads it.
+- #1705 X-sec-SD-12 approved at 19eb218d (both merges read); merge when green; delete slice/X-sec-SD-12-r2. Slot 5 next: X-search-style-retry, step 0.
+- X-search-recheck-line (slot 8): step 0 approved with `core_gate` on /search/state (additive); limits: Search results +117 B and Search index-state banners 4,639 to about 5,486 B, on top of X-va-table-end's (owner's list of raised limits). Built after X-va-table-end merges.
+- #1710 X-va-legal-summary-guide approved at e3de1067; merge when green; delete slice/X-va-legal-summary-guide; tell slot 3.
+- X-search-style-retry (slot 5): option A approved: a build plugin repairs the preload helper, so every lazily loaded part asks for its styles again after a failure; Search route JS limit up to +64 B (owner's list); first checks whether a newer Vite has it. After X-va-table-end. r66 entry: title "A lazily loaded part's styles are asked for again after a failure".
+- X-recovery-sheet-2 pushed at 21ae6ae3 (no PR), tried with real containers without a network; fresh reviewer next. Entry needs IMAGE_SHA (main after #1712 and #1708), SHEET_SHA, notice version 6, index 9/2.
+- MERGED #1702 X-worker-cutoff-pause. Delete slice/X-worker-cutoff-pause.
+- #1707 at 320f71d7 (round read by the runner; its reviewer confirms); merge when green; delete slice/X-flake-ingest-bench-folder.
+- X-search-style-retry: no plugin; Vite 8.3.5 -> 8.4.5 repairs it. Limits up to +64 B: Detail drawer, Insights stage pages, Help route, Search live banner, Search Block settle (owner's list); Search route JS and total first load go down by about 333 B.
+- #1707 approved at 320f71d7 (review MERGE). Two wording nits for the doc comment of shutdown_and_finish ("or by a writer replaced after an error"; a title build of an index swapped out isn't waited for): with the next change there.

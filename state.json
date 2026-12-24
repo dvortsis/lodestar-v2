@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-24T03:40:16Z",
+  "updated_at": "2026-12-24T06:40:11Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-24T03:40:16Z",
+  "last_heartbeat": "2026-12-24T06:40:11Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,26 +11940,26 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-24T05:39:52Z",
+    "updated": "2026-12-24T06:40:11Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-filter19-fix-c",
+        "slice": "X-recovery-sheet-2",
         "role": "build",
         "agent": "claude",
-        "doing": "A private content-filter fix is approved and goes into GitHub's tests. The instructions for the long crawl on the test machine are being corrected",
-        "since": "2026-12-24T05:39:52Z",
+        "doing": "The instructions for the long crawl on the test machine are in review. A private content-filter fix is approved and in GitHub's tests",
+        "since": "2026-12-24T06:40:11Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
       },
       {
         "slot": 2,
-        "slice": "X-worker-cutoff-pause",
+        "slice": "X-data-folder-owner",
         "role": "build",
         "agent": "claude",
-        "doing": "The pause when a worker is cut off is in GitHub's tests. A private fix and the smaller search index come next",
-        "since": "2026-12-24T03:40:16Z",
+        "doing": "A clearer message about whose the data folder is, in the last part of GitHub's tests. A private fix and the smaller search index come next",
+        "since": "2026-12-24T06:40:11Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn8rS1ftrSjA1hGU236"
@@ -11969,7 +11969,7 @@
         "slice": "X-release-publish-job",
         "role": "build",
         "agent": "claude",
-        "doing": "Security release 0.6.0 is published. Next: version 0.6.1, and releases that publish themselves after the last approval",
+        "doing": "Version 0.6.1 is in its last tests before it goes to GitHub. Releases that publish themselves after the last approval are approved",
         "since": "2026-12-24T05:39:52Z",
         "status": "active",
         "owner": "runner",
@@ -11980,7 +11980,7 @@
         "slice": "X-sec-SD-04",
         "role": "build",
         "agent": "claude",
-        "doing": "Private content-filter fixes: the third is approved and in GitHub's tests",
+        "doing": "A private content-filter fix is approved and in GitHub's tests. A database index comes next",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11991,7 +11991,7 @@
         "slice": "X-flake-ingest-bench-folder",
         "role": "build",
         "agent": "claude",
-        "doing": "An unsteady benchmark test is being corrected. A private fix for torrent sources is approved",
+        "doing": "A private fix for torrent sources and an unsteady benchmark test are approved. Styles that load again after a failure come next",
         "since": "2026-12-24T05:39:52Z",
         "status": "active",
         "owner": "runner",
@@ -11999,21 +11999,21 @@
       },
       {
         "slot": 6,
-        "slice": "X-sec-SD-14",
+        "slice": "X-cmp-pins",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for helper apps and for e-mail: both approved, the first in GitHub's tests. Newer versions of the helper apps are nearly ready",
+        "doing": "Private fixes for e-mail and helper apps. Newer versions of the helper apps are in their last round",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-23T21:39:40Z"
+        "since": "2026-12-24T06:40:11Z"
       },
       {
         "slot": 7,
         "slice": "X-va-table-end",
         "role": "build",
         "agent": "claude",
-        "doing": "The end of the table view is in its second review. Insights on phones is built",
+        "doing": "The end of the table view and Insights on phones are ready and wait for two merges",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-24T05:39:52Z",
@@ -12021,13 +12021,13 @@
       },
       {
         "slot": 8,
-        "slice": "X-va-legal-summary-guide",
+        "slice": "X-search-recheck-line",
         "role": "build",
         "agent": "claude",
-        "doing": "The guide gets the Legal Notice's summary. Dialogs that fit every screen are approved and wait for one merge",
+        "doing": "Search says when the library is being checked again. Dialogs that fit every screen and the guide's Legal Notice steps are approved",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-24T05:39:52Z",
+        "since": "2026-12-24T06:40:11Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-24T03:40:16Z",
+  "heartbeat": "2026-12-24T06:40:11Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
