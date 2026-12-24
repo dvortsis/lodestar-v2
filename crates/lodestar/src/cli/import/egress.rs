@@ -18,7 +18,9 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use lodestar_integrations::secret::Secret;
@@ -86,8 +88,18 @@ pub(super) const LOGIN_FILE_UNREADABLE: &str = "the login file can't be read";
 pub(super) const LOGIN_FILE_KIND: &str =
     "the login file must be a regular file or a pipe, readable only by you";
 
-/// What standard input that's a terminal says (Unix).
-#[cfg_attr(not(unix), allow(dead_code))]
+/// What standard input that can't be read says.
+const LOGIN_STDIN_UNREADABLE: &str = "the login can't be read from standard input";
+
+/// How long standard input may stay silent before the command says it's
+/// waiting for a login.
+const SAY_WAITING_AFTER: Duration = Duration::from_secs(2);
+
+/// What a wait for standard input says.
+const LOGIN_STDIN_WAITING: &str = "Waiting for the login on standard input. If you didn't pipe \
+     it in, press Ctrl-C, or Ctrl-D in Docker: a password typed here would show on your screen.";
+
+/// What standard input that's a terminal says.
 pub(super) const LOGIN_STDIN_TERMINAL: &str = "standard input is a terminal, where the \
      password would show as you type it: pipe the login in, or give a file readable only by you";
 
@@ -271,27 +283,40 @@ pub(super) fn login_from_file(path: &Path) -> Outcome<Login> {
     read_login(file)
 }
 
-/// The login from standard input. On Unix it's read through
-/// `/dev/stdin`, a file of its own, so no buffer it passes through goes
-/// unzeroed; a terminal is refused, so nothing typed is echoed. Elsewhere
-/// it's read through `std::io::stdin`.
+/// The login from standard input, read from the descriptor (on Windows,
+/// the handle) the command was given, so whichever user made the pipe:
+/// opening it again by name (`/dev/stdin`) checks this user's right to the
+/// other's pipe, and fails once root is dropped. A copy of it is a file of
+/// its own, so no buffer it passes through goes unzeroed.
+///
+/// A terminal is refused, so nothing typed is echoed. One this can't see
+/// looks like a pipe nobody has written to (`docker run -i` with nothing
+/// piped in), so a wait says what it's waiting for.
 fn login_from_stdin() -> Outcome<Login> {
-    #[cfg(unix)]
-    {
-        let file = std::fs::File::open("/dev/stdin")
-            .map_err(|_| Failure::Refused("the login can't be read from standard input".into()))?;
-        let meta = file
-            .metadata()
-            .map_err(|_| Failure::Refused("the login can't be read from standard input".into()))?;
-        if !(meta.is_file() || is_pipe(&meta)) {
-            return Err(Failure::Refused(LOGIN_STDIN_TERMINAL.into()));
+    use std::io::IsTerminal;
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err(Failure::Refused(LOGIN_STDIN_TERMINAL.into()));
+    }
+    let file = same_file(&stdin).map_err(|_| Failure::Refused(LOGIN_STDIN_UNREADABLE.into()))?;
+    // Dropped once the login is read, which ends the thread's wait.
+    let (_reading, waited) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if waited.recv_timeout(SAY_WAITING_AFTER) == Err(RecvTimeoutError::Timeout) {
+            eprintln!("{LOGIN_STDIN_WAITING}");
         }
-        read_login(file)
-    }
-    #[cfg(not(unix))]
-    {
-        read_login(std::io::stdin().lock())
-    }
+    });
+    read_login(file)
+}
+
+#[cfg(unix)]
+fn same_file(of: &impl std::os::fd::AsFd) -> std::io::Result<std::fs::File> {
+    of.as_fd().try_clone_to_owned().map(Into::into)
+}
+
+#[cfg(windows)]
+fn same_file(of: &impl std::os::windows::io::AsHandle) -> std::io::Result<std::fs::File> {
+    of.as_handle().try_clone_to_owned().map(Into::into)
 }
 
 #[cfg(unix)]
