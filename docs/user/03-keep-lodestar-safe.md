@@ -62,12 +62,14 @@ A VPS has no home router in front of it. With Docker Compose, keep `LODESTAR_WEB
 **Without Docker,** Lodestar's Linux service answers on every network the server has. On a VPS that includes the internet. Limit it to the server itself before you start it for the first time:
 
 1. Do steps 1 to 3 of [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux), but leave out the last command, `sudo systemctl enable --now lodestar`: it starts the service.
-2. Run `sudo systemctl edit lodestar`, and add these lines where the file says to:
+2. Run `sudo systemctl edit lodestar`. It opens a text editor. Add these lines between the two comments at the top. If the file is empty, type them in:
 
     ```ini
     [Service]
     Environment=LODESTAR_HTTP_BIND=127.0.0.1:8090
     ```
+
+   Save and close the editor. In nano, press **Ctrl+O**, **Enter**, then **Ctrl+X**.
 
 3. Start the service, then check the address:
 
@@ -76,10 +78,12 @@ A VPS has no home router in front of it. With Docker Compose, keep `LODESTAR_WEB
     sudo ss -ltnp | grep 8090
     ```
 
-   **Result:** The line shows `127.0.0.1:8090`. If it shows `0.0.0.0:8090` or `*:8090`, the web UI is open on every network: check step 2, then run `sudo systemctl restart lodestar`.
-4. Reach it through an SSH tunnel, as above.
+   **Result:** The line shows `127.0.0.1:8090`. If nothing is printed, wait a few seconds and run the second command again. If it shows `0.0.0.0:8090` or `*:8090`, run `sudo systemctl stop lodestar` first. Then check step 2 and start it again.
+4. Read the setup token with step 4 of [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux). Then open an SSH tunnel as above, open `http://localhost:8090` on your own computer, and create the password.
 
-On Windows, Windows Firewall decides who can open the web UI ([section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows)).
+Already running it? Do step 2, run `sudo systemctl restart lodestar`, then check the address as in step 3.
+
+On Windows, leave **Let other PCs on my private network open the Lodestar web page** off in the installer. Keep Windows Firewall on ([section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows)). The portable ZIP answers on that PC only, unless you change it.
 
 > [!WARNING]
 > Behind a [TLS reverse proxy](glossary.md#tls-reverse-proxy), set the environment variable `LODESTAR_SECURE_COOKIES=true`. The proxy must still be reachable only over your VPN or your LAN.
@@ -212,7 +216,9 @@ To use it:
 4. Install the **Lodestar-gluetun** template. If your VPN container has another name, replace `gluetun` in `--network=container:gluetun` in **Extra Parameters**.
    **Result:** Lodestar starts on gluetun's network.
 5. Open the web UI at your server address and the port you published on gluetun.
-6. Restart Lodestar whenever gluetun restarts. A container that shares a network stays attached to the old one. Lodestar notices it has lost gluetun's network within about half a minute and restarts itself. The web UI comes back as soon as Lodestar has started again. If Lodestar shows as stopped after gluetun was down for a while, start it again.
+6. If Lodestar shows as stopped after gluetun was down for a while, start it again.
+
+When gluetun restarts, Lodestar stays attached to the old network. It notices that within about half a minute and restarts itself. The web UI comes back as soon as Lodestar has started again.
 
 #### Run Lodestar through gluetun with Docker Compose
 <!-- index: gluetun Compose; network_mode service; WireGuard -->
@@ -572,8 +578,8 @@ This check uses `tcpdump`, a packet capture tool, and needs root. Skip it if you
 - **Name lookups:** with **VPN interface** set, crawling never asks your computer's [DNS server](glossary.md#dns-server) for a name, because that server may answer from outside the VPN. So trackers named by a host name are skipped, and tracker health is mostly gone. Swarm counts still come from the DHT.
 - **Starting the DHT:** with the default bootstrap list, Lodestar joins the DHT through built-in addresses of the usual routers. With a list of your own, it uses only its entries written as an address. If it never connects, add bootstrap nodes written as an IP address and port to `dht.bootstrap` in `config.toml`.
 - **Windows:** trackers reached over HTTP are off while **VPN interface** is set.
-- **Sources and the torrent cache:** each has its own network setting in **Sources**. It's the computer's usual route, or a SOCKS5 proxy, such as one your VPN provider runs.
-- **Update checks and lists you subscribe to:** on Linux they go through the VPN interface too. On Windows they stop working while **VPN interface** is set, so update by hand ([section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows)).
+- **Sources and the torrent cache:** they use the computer's usual route. The app has no screen to change that yet. Use route A if they must stay on the VPN.
+- **Update checks and lists you subscribe to:** on Linux they go through the VPN interface too. Their name lookups still use your computer's DNS server. On Windows they stop working while **VPN interface** is set, so update by hand ([section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows)).
 - **Remote workers (from 1.0):** this setting doesn't reach a [worker](glossary.md#worker) on another computer. A worker uses that computer's normal connection unless you limit it there.
 - **Companions (from 1.0):** on Linux, a qBittorrent that Lodestar runs on its direct route follows it, and a SOCKS5 route you chose is kept. Its name lookups and its own requests ([GeoIP](glossary.md#geoip), RSS, search plugins) don't follow it. Prowlarr and FlareSolverr that Lodestar runs aren't started; give Prowlarr its own SOCKS5 route through the VPN to run it. Companions you run yourself, or in their own container, don't follow it. See [section 8.6](08-add-companions.md#86-see-what-lodestar-finds-and-sets-up).
 
@@ -604,7 +610,7 @@ The crawler opens hundreds of short outbound connections at once: about 400 at `
 By default Lodestar's logs contain no torrent details. They record what Lodestar did, not what it found.
 
 - **Leave torrent details off (recommended).** You can turn them on in **Settings → Logging**, under **Data preset**, to look into a problem. Choose **For 1 hour** or **For 24 hours** rather than **Until I turn it off**. They then go to the log file and the live log, not to `docker logs`, unless you change that under **Console** too.
-- **After you logged torrent details,** delete the files that hold them: **Settings → Logging**, then **Delete files with torrent details…** under **Danger zone**. This can't be undone.
+- **After you logged torrent details,** delete the files that hold them: **Settings → Logging**, then **Delete files with torrent details…** under **Danger zone**. This can't be undone. Lodestar can't delete what `docker logs` or the system journal kept. If you turned details on under **Console**, don't share those logs.
 - When you report a problem, open **Settings → About** and select **Show diagnostics**. Read the text, then select **Copy diagnostics**. It holds facts such as versions, the platform, memory, uptime, the number of recent errors and the names of settings you changed. It holds no setting values, paths, torrent details or logs.
 - Read any log before you post it, in every version. Remove IP addresses, tokens and names.
 
@@ -660,7 +666,9 @@ This update is one-way: v0.5.1 can't open your library afterwards. It also rebui
      sudo cp -a /var/lib/private/lodestar /mnt/backup/lodestar-v0.5.1
      ```
 
-2. Check the free space where Lodestar keeps its data. Allow twice the figure for your library, and at least 1 GB. If there isn't enough, v0.6.0 doesn't start. It changes nothing, and the log says how much it needs.
+2. Check the free space where Lodestar keeps its data. Allow twice the figure for your library, and at least 2 GB.
+   - Without room for a copy of your database, v0.6.0 doesn't start. It changes nothing, and the log says how much it needs.
+   - With room for the copy but not for the new index, it starts, but new torrents may not show up in search. Free some space, then restart Lodestar.
 
    | Torrents | Time | Extra space at the peak |
    |---|---|---|
@@ -1014,7 +1022,13 @@ Before it changed your library, v0.6.0 saved a copy in the data folder, as `lode
 > [!WARNING]
 > **Did you go back before, or restore a v0.5.1 backup after the update?** Then the folder can hold more than one copy. `lodestar.pre-v13.db` can be the older one.
 >
-> After step 1, run the command in step 2 without `lodestar.pre-v13.db --yes`. It changes nothing, and lists the copies with the date each was taken. In step 2, use the newest one whose name starts with `lodestar.pre-v13`.
+> After step 1, list the copies. The command changes nothing, and shows the date each was taken:
+>
+> - **Unraid:** `docker run --rm -v /mnt/cache/appdata/lodestar:/data -e PUID=99 -e PGID=100 ghcr.io/dvortsis/lodestar-v2:0.6.0 rollback`, with your own numbers if you changed them.
+> - **Docker Compose:** `docker compose run --rm lodestar rollback`
+> - **Windows:** `& 'C:\Program Files\Lodestar\lodestar.exe' rollback`
+>
+> In step 2, use the newest one whose name starts with `lodestar.pre-v13`.
 
 1. Stop Lodestar. On Unraid, select its icon on the **Docker** tab, then **Stop**. With Compose, run `docker compose stop lodestar`. On Windows, run `Stop-Service Lodestar` in PowerShell opened with **Run as administrator**.
 2. Put the old library back. `--yes` answers the question it would ask, so it works in any terminal.
@@ -1085,7 +1099,7 @@ The data folder holds the store, the search index and your settings. Only Lodest
 - **A folder Lodestar creates** is owner-only from the start.
 - **A folder Lodestar's user owns** is made owner-only at the next start, if it's plainly Lodestar's: empty, or holding Lodestar's files. In Docker and on Unraid with `PUID`/`PGID`, Lodestar hands the folder to that user first.
 - **A folder that belongs to another user, or that other users can write in,** stops the start. The log names the folder and says what to change. If the owner is the problem, see [section 2.3](02-install-lodestar-on-unraid-and-docker.md#if-the-data-folder-belongs-to-another-user).
-- **Any other folder** is never changed. That's a folder root owns, a link, or a folder holding other files, such as a whole share. If other users can read it, Lodestar logs one warning at start. The warning gives the folder's path and says "the data folder can be read by other users".
+- **Any other folder that isn't plainly Lodestar's own** is never changed. That's a folder root owns, a link, or a folder holding other files, such as a whole share. If other users can read it, Lodestar logs one warning at start. The warning gives the folder's path and says "the data folder can be read by other users".
 
 If you see that warning, give the folder to Lodestar's user. Don't run `chmod 700` as the folder's owner instead. Lodestar reaches a folder root owns through the group or other permissions, so that would lock it out.
 
@@ -1133,7 +1147,9 @@ An image update, or editing the template and selecting **Apply**, replaces the c
 
 **Keep that folder out of backups taken with the data folder.** The check works because the record and the data folder must agree.
 
-If you restore an old data folder together with its old record, the two agree again. Lodestar can't tell the data went back in time. A home-folder backup of a portable copy can catch the record too, so leave that folder out. Back up only the data folder ([section 3.7](#37-back-up-and-restore)). An old copy of the whole folder then fails the check, and Lodestar samples at once. A backup made with `lodestar backup` doesn't hold these waiting times, so restoring one doesn't bring old ones back.
+If you restore an old data folder together with its old record, the two agree again. Lodestar can't tell the data went back in time. A home-folder backup of a portable copy can catch the record too, so leave that folder out.
+
+Back up only the data folder ([section 3.7](#37-back-up-and-restore)). An old copy of the whole folder then fails the check, and Lodestar samples at once. A backup made with `lodestar backup` doesn't hold these waiting times, so restoring one doesn't bring old ones back.
 
 > [!NOTE]
 > Safe restart saves effort. It doesn't make the index fill faster. The index grows over days and weeks.

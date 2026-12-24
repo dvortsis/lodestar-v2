@@ -142,12 +142,12 @@ How hard the crawler works: `low`, `balanced` or `aggressive`. Balanced opens ab
 
 **Unsafe:** `aggressive` can fill a home router's connection table, which slows the whole household. Use `balanced` or `low` instead.
 
-**Safe to change later:** Yes, in the template. Apply the change and the container restarts. While the field has a value, the app shows the setting but can't change it. Don't leave the field empty: Lodestar won't start.
+**Safe to change later:** Yes, in the template. Apply the change and the container restarts. While the field has a value, the app shows the setting but can't change it. Don't leave the field empty: up to v0.6.1, Lodestar won't start. **(Newer than v0.6.1)** An empty field means that you choose the intensity in the app, in **Settings → Crawler**.
 
 ### Allowed host names (advanced)
 <!-- index: Allowed host names (template) -->
 
-Names you open Lodestar by, such as `lodestar.example.com`. You need it only for a name with a dot from a reverse proxy, dynamic DNS or Tailscale. The server's IP address, a one-word name such as `tower`, and names ending in `.local` or `.lan` always work.
+Names you open Lodestar by, such as `lodestar.example.com`. You need it only for a name with a dot: from a reverse proxy, dynamic DNS or Tailscale, or your router's own, such as `nas.fritz.box`. The server's IP address, a one-word name such as `tower`, and names ending in `.local` or `.lan` always work.
 
 **Recommended:** leave it empty, unless you use such a name. [Open Lodestar by a name](03-keep-lodestar-safe.md#open-lodestar-by-a-name) says how to fill it in.
 
@@ -311,7 +311,7 @@ Docker Compose runs Lodestar from one file, `docker-compose.yml`. The file maps 
 | Bind mount | You want the data in a folder you pick, such as `./data`. |
 
 > [!IMPORTANT]
-> **Using a VPN? Do [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) first.** Lodestar starts crawling as soon as you finish setup, and at every start after that. The steps below give it your normal network. To keep your home IP away from DHT peers, use the [gluetun Compose file](03-keep-lodestar-safe.md#run-lodestar-through-gluetun-with-docker-compose) in place of these steps.
+> **Using a VPN? Do [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) first.** Lodestar starts crawling as soon as you create the admin password, before the short **Finish setting up** wizard. After that, it crawls at every start. The steps below give it your normal network. To keep your home IP away from DHT peers, use the [gluetun Compose file](03-keep-lodestar-safe.md#run-lodestar-through-gluetun-with-docker-compose) in place of these steps.
 
 To install with the named volume:
 
@@ -466,7 +466,9 @@ To add one with Docker Compose:
 
 On Unraid, edit the container, select **Add another Path, Port, Variable, Label or Device**, and add a **Path** with container path `/watch` and your host folder. Then add a **Variable** with key `LODESTAR_WATCH_DIR` and value `/watch`, and apply.
 
-Lodestar's user or group must be able to write in the host folder. That's the **PUID** and **PGID** you set, or `99` and `100` if you left them. A folder you create inside an Unraid share already allows it. For any other folder, run **Tools → New Permissions** on the share that holds it.
+Lodestar's user or group must be able to write in that folder. That's the **PUID** and **PGID** you set, or `99` and `100` if you left them. A folder you create inside an Unraid share already allows it.
+
+For any other folder, run **Tools → New Permissions** on the share that holds it. Never run it on `appdata`: it can break other containers. Use a folder in another share instead.
 
 While the variable is set, the watch folder setting in the app is read-only and shows the variable. To change the folder, edit the variable and restart. To turn the watch off, remove the variable. An empty value counts as not set.
 
@@ -477,7 +479,7 @@ If something is wrong with the folder, the log says why:
   - `missing`: the folder isn't mapped, or Lodestar can't open it.
   - `inside_data_dir` or `holds_data_dir`: the folder overlaps the data folder.
   - `not_directory` or `link`: the path is a file or a link, not a folder.
-  - `unreadable`: Lodestar's user (the `PUID` and `PGID` you set) can't read the folder.
+  - `unreadable`: Lodestar's user (the `PUID` and `PGID` you set; if you set none, 65532 with Compose, or 99 and 100 on Unraid) can't read the folder.
   - `subfolder_create_failed`: Lodestar's user can't write in the folder, or it's mapped read-only.
   - `subfolder_not_directory`: something named `added` or `failed` in the folder is a file. Move it away.
   - `subfolder_link`: `added/` or `failed/` inside the folder is a link. Replace it with a plain folder.
@@ -516,7 +518,7 @@ To create the admin password:
 ![The setup page's second step, Setup token, with the field for the token and Continue below it.](images/setup-screen.png)
 *Figure 2.4: The setup token comes after the Legal Notice.*
 
-The crawler starts only once setup is done. Finish setup promptly all the same, so nobody else on your network can claim the instance. The library fills slowly while the DHT routing table warms up.
+The crawler starts as soon as you've created the admin password. Create it promptly, so nobody else on your network can claim the instance. The library fills slowly while the DHT routing table warms up.
 
 > [!NOTE]
 > **What to expect in the first hours**
