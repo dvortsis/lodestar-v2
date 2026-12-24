@@ -3,7 +3,7 @@
   "info": {
     "title": "Lodestar API",
     "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs a session (its cookie, and the `X-Lodestar-Page` header with the `page_value` signing in answered with), and the search reads also take an API key (`api_key`).",
-    "version": "0.6.0"
+    "version": "0.6.1"
   },
   "servers": [
     {
