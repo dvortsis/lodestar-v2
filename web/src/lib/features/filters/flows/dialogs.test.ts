@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRawSnippet } from 'svelte';
 import { configure, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { addRule, coreSwitch } from './changes';
 import ChangeDialog from './ChangeDialog.svelte';
@@ -78,11 +79,20 @@ describe('EffectWarning', () => {
 	});
 });
 
-async function openWith(assessment = weakening()) {
+/** Cancel first and outlined, any other choice outlined, one filled main action last. */
+function expectFooter(...ids: string[]) {
+	const buttons = [...document.querySelectorAll<HTMLElement>('.ls-footer button')];
+	expect(buttons.map((b) => b.dataset.testid)).toEqual(ids);
+	const filled = buttons.map((b) => /btn-(primary|error)/.test(b.className));
+	expect(filled).toEqual(ids.map((_, i) => i === ids.length - 1));
+	for (const b of buttons.slice(0, -1)) expect(b.className).toContain('btn-outline');
+}
+
+async function openWith(assessment = weakening(), more = {}) {
 	net.on('GET /filters/preview/jobs/7', { body: finished(assessment) });
 	const flow = createChangeFlow();
 	const onapplied = vi.fn();
-	render(ChangeDialog, { props: { flow, title: 'Turn off CS-4a', onapplied } });
+	render(ChangeDialog, { props: { flow, title: 'Turn off CS-4a', onapplied, ...more } });
 	flow.start(off);
 	await screen.findByRole('dialog', { name: 'Turn off CS-4a' });
 	await waitFor(() =>
@@ -113,6 +123,18 @@ describe('ChangeDialog', () => {
 		expect(screen.getByTestId('changed-released').textContent?.trim()).toBe('3');
 		expect(onapplied).toHaveBeenCalledTimes(1);
 		expect(password()).toBeNull();
+	});
+
+	it('has Cancel first and the main action last', async () => {
+		await openWith();
+		expectFooter('change-cancel', 'change-apply');
+	});
+
+	it('puts Back between them when a form came first', async () => {
+		await openWith(weakening(), {
+			form: createRawSnippet(() => ({ render: () => '<p>Form</p>' }))
+		});
+		expectFooter('change-cancel', 'change-back', 'change-apply');
 	});
 
 	it('a strengthening change shows no warning and no password field', async () => {
@@ -316,6 +338,7 @@ describe('the 18+ confirmation', () => {
 
 		const cancelled = setShowAdult(true, adult);
 		await screen.findByRole('dialog', { name: 'Show adult content?' });
+		expectFooter('adult-cancel', 'adult-show');
 		await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('adult-cancel')));
 		await fireEvent.click(screen.getByTestId('adult-cancel'));
 		expect(await cancelled).toEqual({ ok: false });
