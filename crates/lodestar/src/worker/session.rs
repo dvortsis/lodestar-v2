@@ -110,6 +110,13 @@ pub trait Work: Send {
     fn holding(&mut self) -> Option<Vec<HeldLease>> {
         None
     }
+    /// Whether the session should list once more: this session's first
+    /// list named leases the work is done with, and the time a coordinator
+    /// may need to write their results is over. [`holding`](Self::holding)
+    /// leaves them out from then on.
+    fn relist(&mut self) -> bool {
+        false
+    }
     /// The coordinator's answer to the list.
     fn listed(&mut self, _answer: ReconcileAnswer) {}
     /// A local stop with no session to hand work back on (CLUSTER-05):
@@ -118,6 +125,21 @@ pub trait Work: Send {
     fn stop(&mut self) -> impl Future<Output = ()> + Send {
         std::future::ready(())
     }
+}
+
+/// Which of a session's lists have been sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Listed {
+    first: bool,
+    /// The second one ([`Work::relist`]), or none is to be sent.
+    again: bool,
+}
+
+impl Listed {
+    const NO_MORE: Listed = Listed {
+        first: true,
+        again: true,
+    };
 }
 
 /// The idle runtime: connected, doing no work. The binary runs WK-10's
@@ -432,7 +454,7 @@ impl<C: Connect> Worker<C> {
         let mut renew_now = session.welcome().renew_now;
         let mut draining = false;
         // Every new session lists what the work holds once (CLUSTER-01).
-        let mut listed = false;
+        let mut listed = Listed::default();
         let mut upkeep = tokio::time::interval(self.settings.upkeep_every);
         upkeep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Asks made before this session don't end it.
@@ -495,7 +517,7 @@ impl<C: Connect> Worker<C> {
         work: &mut W,
         renewing: &mut Renewing,
         renew_now: &mut bool,
-        listed: &mut bool,
+        listed: &mut Listed,
     ) -> Option<Ended> {
         let now = self.clock.now_secs();
         if self.expired() {
@@ -551,15 +573,21 @@ impl<C: Connect> Worker<C> {
     ///   being renewed by heartbeats until the worker leaves. The work may
     ///   hold the list back ([`Work::holding`] `None`, a spool not yet
     ///   replayed); it's asked again at each upkeep until it gives one.
+    /// - **Once more, when the first list named finished leases**
+    ///   ([`Work::relist`]): a coordinator that crashed or stopped between
+    ///   accepting a result and writing it has the lease back on record,
+    ///   and would keep it with this worker, which is done with it. The
+    ///   second list leaves it out, so it goes back for re-grant.
     /// - **After a spool replay drains** (WK-11): the counts are compared,
     ///   and a difference sends the list too.
     ///
     /// A list the coordinator refused, an older coordinator that takes
     /// none, or a list too long to send counts as sent; one that got no
     /// answer is sent again at the next upkeep.
-    async fn reconcile<W: Work>(&self, session: &WorkerSession, work: &mut W, listed: &mut bool) {
+    async fn reconcile<W: Work>(&self, session: &WorkerSession, work: &mut W, listed: &mut Listed) {
         let compare = work.reconcile();
-        let mut differs = !*listed;
+        let again = listed.first && !listed.again && work.relist();
+        let mut differs = !listed.first || again;
         if let Some(mine) = compare
             && let Ok(ack) = session.heartbeat().await
         {
@@ -574,14 +602,18 @@ impl<C: Connect> Worker<C> {
         };
         match session.holding(list).await {
             Ok(Some(answer)) => {
+                // A second list refused (too soon after another) is sent
+                // again; a first one counts as sent.
+                let done = matches!(answer, ReconcileAnswer::Done { .. });
                 work.listed(answer);
-                *listed = true;
+                listed.first = true;
+                listed.again |= again && done;
             }
             // An older coordinator: no list, as before WK-11b.
-            Ok(None) => *listed = true,
+            Ok(None) => *listed = Listed::NO_MORE,
             // Over `MAX_HOLDING`: a worker holding that many sends no list
             // (WK-11b), so it isn't built again at every upkeep.
-            Err(ClientError::Invalid) => *listed = true,
+            Err(ClientError::Invalid) => *listed = Listed::NO_MORE,
             Err(_) => {}
         }
     }
@@ -1155,6 +1187,94 @@ pub(crate) mod tests {
         assert_eq!(s.coord.server.snapshot().reconcile_refused, 0);
         assert_eq!(s.coord.server.snapshot().reconcile_returned, 5);
         assert_eq!(second.shutdown().await, Exit::Shutdown);
+    }
+
+    /// Names one lease in its first list and leaves it out of its second,
+    /// which it asks for as soon as the first is answered.
+    #[derive(Clone, Default)]
+    struct Twice {
+        lease: Option<HeldLease>,
+        answers: Arc<Mutex<Vec<ReconcileAnswer>>>,
+        asked: Arc<Mutex<u32>>,
+    }
+
+    impl Work for Twice {
+        fn event(&mut self, _: WorkerEvent) {}
+
+        async fn drain(&mut self) -> Vec<OutcomeItem> {
+            Vec::new()
+        }
+
+        fn holding(&mut self) -> Option<Vec<HeldLease>> {
+            let first = self.answers.lock().unwrap().is_empty();
+            Some(self.lease.filter(|_| first).into_iter().collect())
+        }
+
+        fn relist(&mut self) -> bool {
+            *self.asked.lock().unwrap() += 1;
+            true
+        }
+
+        fn listed(&mut self, answer: ReconcileAnswer) {
+            self.answers.lock().unwrap().push(answer);
+        }
+    }
+
+    /// A worker done with a lease the coordinator has back on record lists
+    /// it at first, and keeps it; its second list gives the lease back. A
+    /// second list refused as too soon is sent again, and one that's
+    /// answered is the session's last.
+    #[tokio::test]
+    async fn a_second_list_gives_back_a_lease_the_worker_is_done_with() {
+        let s = joined().await;
+        lost_leases(&s, 1, 1);
+        let authority = s.coord.server.authority();
+        let key = InfoHash([1; 20]);
+        let old = authority.get(&key).unwrap().token;
+        let work = Twice {
+            lease: Some(HeldLease {
+                key: key.0,
+                token: old.0,
+            }),
+            ..Twice::default()
+        };
+        let running = s.run(work.clone());
+        // Too soon after the first while the clock stands still.
+        let answers = until("a refusal", || {
+            let a = work.answers.lock().unwrap().clone();
+            (a.len() >= 2, a)
+        })
+        .await;
+        assert!(
+            matches!(
+                answers[..2],
+                [
+                    ReconcileAnswer::Done { returned: 0, .. },
+                    ReconcileAnswer::Refused
+                ]
+            ),
+            "{answers:?}"
+        );
+        assert_eq!(authority.get(&key).unwrap().token, old, "kept until then");
+        s.clock.advance(s.coord.server.heartbeat_interval());
+        let answers = until("the second list's answer", || {
+            let a = work.answers.lock().unwrap().clone();
+            let done = |x: &&ReconcileAnswer| matches!(x, ReconcileAnswer::Done { .. });
+            (a.iter().filter(done).count() == 2, a)
+        })
+        .await;
+        assert!(
+            matches!(
+                answers.last(),
+                Some(ReconcileAnswer::Done { returned: 1, .. })
+            ),
+            "{answers:?}"
+        );
+        assert_ne!(authority.get(&key).map(|l| l.token), Some(old));
+        assert_eq!(running.shutdown().await, Exit::Shutdown);
+        // Never asked, nor sent, again after it.
+        assert_eq!(work.answers.lock().unwrap().len(), answers.len());
+        assert_eq!(*work.asked.lock().unwrap() as usize, answers.len() - 1);
     }
 
     /// Keeps its session's handle, to claim from the test.

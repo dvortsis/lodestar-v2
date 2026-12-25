@@ -486,6 +486,61 @@ pub struct Runtime {
     reporter: Option<(watch::Sender<bool>, JoinHandle<Vec<OutcomeItem>>)>,
     /// The running DHT node's shard.
     dht_running: Option<super::dht::Running>,
+    /// This session's first list, once sent, if it named finished leases.
+    relist: Relist,
+}
+
+/// The finished leases a session's first list named, and when to list
+/// again without them (X-funnel-crash-reconcile).
+#[derive(Debug, Default)]
+enum Relist {
+    /// This session hasn't listed yet.
+    #[default]
+    Unlisted,
+    /// Listed: these tokens were finished then. From `due` on, a list
+    /// leaves them out: a coordinator still running has written their
+    /// results by now or has them marked as fetched, and one that lost
+    /// them needs their keys back.
+    Listed {
+        finished: std::collections::HashSet<Token>,
+        due: std::time::Instant,
+    },
+}
+
+impl Relist {
+    fn due(&self, now: std::time::Instant) -> bool {
+        matches!(self, Relist::Listed { finished, due } if !finished.is_empty() && now >= *due)
+    }
+
+    /// Takes the leases to list, `finished` those the worker is done with,
+    /// and returns what this list names.
+    fn list(
+        &mut self,
+        mut leases: Vec<(InfoHash, Token)>,
+        now: std::time::Instant,
+        finished: impl FnOnce() -> std::collections::HashSet<Token>,
+    ) -> Vec<(InfoHash, Token)> {
+        let due = self.due(now);
+        match self {
+            Relist::Unlisted => {
+                let mut finished = finished();
+                // Only what this list names: one finished since it was
+                // read is listed again as any other.
+                let named: std::collections::HashSet<Token> =
+                    leases.iter().map(|&(_, t)| t).collect();
+                finished.retain(|t| named.contains(t));
+                *self = Relist::Listed {
+                    finished,
+                    due: now + lodestar_pipeline::stages::FINISHED_GRACE,
+                };
+            }
+            Relist::Listed { finished, .. } if due => {
+                leases.retain(|(_, t)| !finished.contains(t));
+            }
+            Relist::Listed { .. } => {}
+        }
+        leases
+    }
 }
 
 impl std::fmt::Debug for Runtime {
@@ -634,6 +689,7 @@ impl Runtime {
         Runtime {
             tasks,
             dht_running,
+            relist: Relist::default(),
             results: Some(tokio::spawn(send_results(
                 shared.clone(),
                 outbound,
@@ -862,6 +918,7 @@ impl Work for Runtime {
         // have-filter snapshot (WK-3). The coordinator starts the filter
         // and dictionary snapshots over by itself (WK-10a).
         let _ = self.shared.acks.try_send(self.shared.have.reconnected());
+        self.relist = Relist::default();
         self.shared.fresh_session.store(true, Ordering::Release);
         // Before the session itself: the session task reads the session,
         // then the generation, so once it sees this session it sees this
@@ -924,14 +981,24 @@ impl Work for Runtime {
         {
             return None;
         }
-        let list = self.shared.leases.tokens().into_iter();
+        let leases = &self.shared.leases;
+        let list = self
+            .relist
+            .list(leases.tokens(), std::time::Instant::now(), || {
+                leases.finished_tokens()
+            });
         Some(
-            list.map(|(key, token)| lodestar_cluster::proto::HeldLease {
-                key: key.0,
-                token: token.0,
-            })
-            .collect(),
+            list.into_iter()
+                .map(|(key, token)| lodestar_cluster::proto::HeldLease {
+                    key: key.0,
+                    token: token.0,
+                })
+                .collect(),
         )
+    }
+
+    fn relist(&mut self) -> bool {
+        self.relist.due(std::time::Instant::now())
     }
 
     fn listed(&mut self, answer: lodestar_cluster::proto::ReconcileAnswer) {
@@ -6154,6 +6221,39 @@ pub(crate) mod tests {
             token,
             ttl_secs: 600,
         }
+    }
+
+    /// The first list names every lease; once the grace is over, a list
+    /// leaves out those that were finished in the first one, and only
+    /// those: one finished since is still listed.
+    #[test]
+    fn a_list_after_the_grace_leaves_out_what_was_finished_in_the_first() {
+        let grace = lodestar_pipeline::stages::FINISHED_GRACE;
+        let start = std::time::Instant::now();
+        let lease = |n: u8| (InfoHash([n; 20]), Token(u64::from(n)));
+        let all = vec![lease(1), lease(2), lease(3)];
+        let mut r = Relist::default();
+        assert!(!r.due(start + grace), "nothing listed yet");
+        // 9 finished, but isn't in the list.
+        let first = r.list(all.clone(), start, || [Token(2), Token(9)].into());
+        assert_eq!(first, all);
+        let before = start + grace - Duration::from_millis(1);
+        assert!(!r.due(before));
+        let unread = || panic!("what's finished is read for the first list only");
+        assert_eq!(r.list(all.clone(), before, unread), all);
+        assert!(r.due(start + grace));
+        let more = vec![lease(1), lease(2), lease(3), lease(9)];
+        assert_eq!(
+            r.list(more, start + grace, unread),
+            [lease(1), lease(3), lease(9)]
+        );
+        // Nothing finished in the first list: no second one.
+        let mut r = Relist::default();
+        assert_eq!(
+            r.list(all.clone(), start, std::collections::HashSet::new),
+            all
+        );
+        assert!(!r.due(start + 2 * grace));
     }
 
     /// The key's tokens the runtime holds or has a result out under.
