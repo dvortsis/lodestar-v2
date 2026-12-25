@@ -9,13 +9,13 @@ export interface LiveApi {
 	/** Sets the query and submits it (the Syntax popover's "Try"). */
 	tryQuery(query: string): void;
 	focusEnd(): void;
-	/** Opens Builder or Natural phrasing under the bar, or closes the one that is open. Rejects when
-	 *  a chunk doesn't load; opens nothing if `still` says the user has left the button by then. */
-	openPanel(which: 'natural' | 'builder', still: () => boolean): Promise<void>;
+	/** Opens Builder or Natural phrasing under the bar, or closes the one that is open. Nothing opens
+	 *  if its chunk doesn't load, or if focus has left the button by the time it has. */
+	openPanel(which: 'natural' | 'builder', button: HTMLElement): Promise<void>;
 	/** Writes typed text the debounce hasn't yet into the URL (bounded; W5's `flush`). */
 	flush(): Promise<void>;
-	/** The Syntax popover (its own chunk, loaded on first open). */
-	loadSyntax(): Promise<SyntaxComponent>;
+	/** The Syntax popover (its own chunk, loaded on first open); nothing if it doesn't load. */
+	loadSyntax(): Promise<SyntaxComponent | undefined>;
 }
 
 export type SyntaxComponent = Component<

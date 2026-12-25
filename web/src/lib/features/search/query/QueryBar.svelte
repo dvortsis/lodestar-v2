@@ -46,13 +46,11 @@
 	let composing = false;
 	let loading: Promise<unknown> | undefined;
 
+	/** Never rejects: a part that doesn't load leaves the bar as it is, and the next press tries again. */
 	function engage() {
 		return (loading ??= import('./Live.svelte').then(
 			(mod) => (Live = mod.default),
-			(e) => {
-				loading = undefined; // the next press or key tries again
-				throw e;
-			}
+			() => (loading = undefined)
 		));
 	}
 
@@ -91,32 +89,19 @@
 			.then(tick)
 			.then(() => live);
 
-	/** The user is still at the button they pressed: a slow load mustn't pull focus from typing. */
-	const at = (button: EventTarget | null) => () =>
-		[button, document.body].includes(document.activeElement);
-
 	const openSyntax = async (event: MouseEvent) => {
-		const still = at(event.currentTarget);
-		let loaded: SyntaxComponent | undefined;
-		try {
-			loaded = await (await ready())?.loadSyntax();
-		} catch {
-			return; // the chunk didn't load: the button stays, and a press tries again
-		}
-		const open = still(); // before the popover's own button replaces this one
+		const button = event.currentTarget as HTMLElement;
+		const loaded = await (await ready())?.loadSyntax();
+		if (!loaded) return; // the chunk didn't load: the button stays, and a press tries again
+		// Open only if the user is still at the button: a slow load mustn't pull focus from typing.
+		const still = document.activeElement === button || document.activeElement === document.body;
 		Syntax = loaded;
-		if (open) syntaxOpen = true;
+		if (still) syntaxOpen = true;
 	};
 
 	/** Builder and Natural phrasing are there from the first paint (§10.4): a press loads the rest. */
-	const openPanel = async (which: 'natural' | 'builder', event: MouseEvent) => {
-		const still = at(event.currentTarget);
-		try {
-			await (await ready())?.openPanel(which, still);
-		} catch {
-			// as Syntax: a press tries again
-		}
-	};
+	const openPanel = async (which: 'natural' | 'builder', button: HTMLElement) =>
+		(await ready())?.openPanel(which, button);
 
 	const tryQuery = async (query: string) => (await ready())?.tryQuery(query);
 
@@ -186,13 +171,13 @@
 	<button
 		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
 		aria-expanded={panel === 'builder'}
-		onclick={(e) => openPanel('builder', e)}>{m.search_assist_builder()}</button
+		onclick={(e) => openPanel('builder', e.currentTarget)}>{m.search_assist_builder()}</button
 	>
 	<button
 		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
 		aria-expanded={panel === 'natural'}
 		disabled={!text.trim()}
-		onclick={(e) => openPanel('natural', e)}>{m.search_assist_natural()}</button
+		onclick={(e) => openPanel('natural', e.currentTarget)}>{m.search_assist_natural()}</button
 	>
 	{#if Live}
 		<Live

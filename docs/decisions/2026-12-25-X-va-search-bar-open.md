@@ -22,4 +22,8 @@ VA-004 and VA-012 of the visual audit (`docs/reviews/2026-12-22-comprehensive-au
 
 - **A floor list that waits for a decision says "Entries: 1",** not "1 entries". `2026-12-25-X-va-small-marks.md` left it for want of a few bytes; the runner granted them (2026-12-25).
 
-- **Owns:** `web/src/lib/features/search/query/**`, `web/src/lib/features/search/assist/**`, `web/src/lib/features/search/toolbar/{toolbar.css,ResultsToolbar.svelte}`, `web/src/lib/features/search/collapse/GroupToggle.svelte`, `web/src/lib/features/search/results/commands.ts`, their tests, `web/e2e/{search-bar-open,search-toolbar-rail,results-scroll}.routes.test.ts`, the Search pictures, two entries of `web/.size-limit.mjs`, its plan entry and placement, this file.
+## Size
+
+- **Two limits rise** (runner, 2026-12-25), for the two buttons and what keeps a press safe: the Search route's JS from 44,800 to 45,000 B (measured 44,998 B; §10.1's cap, so nothing is left there), and the total first load from 81,857 to 82,095 B (measured 82,078 B, of 100 KB).
+
+- **Owns:** `web/src/lib/features/search/query/**`, `web/src/lib/features/search/assist/**`, `web/src/lib/features/search/toolbar/{toolbar.css,ResultsToolbar.svelte}`, `web/src/lib/features/search/collapse/GroupToggle.svelte`, `web/src/lib/features/search/results/commands.ts`, their tests, `web/e2e/{search-bar-open,search-toolbar-rail,results-scroll}.routes.test.ts`, one text in `web/src/lib/features/filters/messages/en.json`, the Search pictures, two entries of `web/.size-limit.mjs`, its plan entry and placement, this file.

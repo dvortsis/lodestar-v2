@@ -94,17 +94,22 @@
 		if (run) submit();
 	}
 
-	export async function openPanel(which: 'natural' | 'builder', still: () => boolean) {
+	export async function openPanel(which: 'natural' | 'builder', button: HTMLElement) {
 		if (panel === which) return closePanel();
-		const loaded =
-			which === 'natural'
-				? (await import('../assist/Natural.svelte')).default
-				: (await import('../assist/Builder.svelte')).default;
-		await loadAssist();
-		if (!still()) return; // typing again, or at the other button
-		if (which === 'natural') Natural = loaded as typeof Natural;
-		else Builder = loaded as typeof Builder;
-		panel = which;
+		try {
+			const loaded =
+				which === 'natural'
+					? (await import('../assist/Natural.svelte')).default
+					: (await import('../assist/Builder.svelte')).default;
+			await loadAssist();
+			// Typing again, or at the other button: a slow load mustn't pull focus from there.
+			if (document.activeElement !== button && document.activeElement !== document.body) return;
+			if (which === 'natural') Natural = loaded as typeof Natural;
+			else Builder = loaded as typeof Builder;
+			panel = which;
+		} catch {
+			// a chunk didn't load: the button stays, and a press tries again
+		}
 	}
 	function closePanel() {
 		panel = null;
@@ -286,9 +291,11 @@
 		return s.flush();
 	}
 
-	export async function loadSyntax(): Promise<SyntaxComponent> {
-		return (await import('./SyntaxPopover.svelte')).default;
-	}
+	export const loadSyntax = (): Promise<SyntaxComponent | undefined> =>
+		import('./SyntaxPopover.svelte').then(
+			(mod) => mod.default,
+			() => undefined
+		);
 </script>
 
 <!-- Beside Builder and Natural phrasing, and on a line of its own below `large` (bar.css). An error's
