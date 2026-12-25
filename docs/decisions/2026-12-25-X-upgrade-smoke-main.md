@@ -1,0 +1,9 @@
+# X-upgrade-smoke-main decisions
+
+- **`main` now makes the update every released version's user makes,** in the release checks: the published image or MSI, this build over it, back with `lodestar rollback`, and forward again, all on one library. The 0.6.1 release line had this from v0.5.1 only, and `main` had none.
+- **One row per released version** in `packaging/smoke/released.json`: the image's digest, the MSI's SHA-256 and the library's folder. The three so far each have another store format: 0.5.1 has 12, 0.6.0 has 26, 0.6.1 has 27.
+- **Each library was written by that version's own published binary,** never by hand or by a newer one. `crates/lodestar/tests/fixtures/make-library.sh` makes them all. It grew out of v0.5.1's script, and still makes v0.5.1's library; the committed one is unchanged.
+- **After each release:** one line in `make-library.sh`, one run of it, a README, and one row. Without it, the update from that release isn't tested.
+- **The saved copy's name is read from the folder,** so a new store format needs no edit. Where the format didn't change there's no saved copy: the old version then starts on the updated library as it is.
+- **An older version must refuse a newer library** rather than open it. The image test checks that for each row whose format changed.
+- **It costs little:** the one row in v0.6.1's run took 23 seconds on Windows.

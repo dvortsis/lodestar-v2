@@ -35,7 +35,7 @@ function Stop-Lodestar {
 }
 function Test-Library([string]$what) {
   if ((Get-Service Lodestar).Status -ne 'Running') { Start-Service Lodestar }
-  & $py.Source -I (Join-Path $PSScriptRoot 'flow.py') library --url $url
+  & $py.Source -I (Join-Path $PSScriptRoot 'flow.py') library --library $r.library --url $url
   Assert ($LASTEXITCODE -eq 0) "$what did not serve the library"
   Stop-Lodestar
 }

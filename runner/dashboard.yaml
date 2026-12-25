@@ -695,6 +695,7 @@ placement:
   - X-worker-cutoff-pause
   - X-workers-checks-label
   - X-rollback-guide
+  - X-upgrade-smoke-main
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job

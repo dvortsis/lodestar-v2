@@ -5,7 +5,8 @@
 #
 #   packaging/smoke/upgrade.sh IMAGE
 #
-# Each library is crates/lodestar/tests/fixtures/<name>, which that released version wrote. The
+# Each library is crates/lodestar/tests/fixtures/<name>, which that released version wrote
+# (make-library.sh there makes one for the next release). The
 # containers crawl nothing and scrape nothing. Every wait is a condition with a deadline (flow.py).
 set -euo pipefail
 new=${1:?usage: upgrade.sh IMAGE}
@@ -28,7 +29,7 @@ trap cleanup EXIT
 serve() { # IMAGE: start it on the folder, sign in and find the library, stop it cleanly
   docker run -d --name "$name" -p "127.0.0.1:$port:8090" -v "$data:/data" \
     -e LODESTAR_DHT_ENABLED=false -e LODESTAR_SCRAPE_ENABLED=false "$1" >/dev/null
-  if ! python3 -I "$root/packaging/smoke/flow.py" library --url "http://127.0.0.1:$port"; then
+  if ! python3 -I "$root/packaging/smoke/flow.py" library --library "$library" --url "http://127.0.0.1:$port"; then
     docker logs "$name" 2>&1 | tail -n 60
     return 1
   fi
@@ -43,6 +44,7 @@ while read -r version digest library <&3; do
   old=$repo@$digest
   data=$(mktemp -d)
   cp -r "$root/crates/lodestar/tests/fixtures/$library/data/." "$data/"
+  (cd "$data" && sha256sum --check --quiet "$root/crates/lodestar/tests/fixtures/$library/SHA256SUMS")
   gunzip "$data/lodestar.db.gz"
   # As that version left it: every file belongs to the image's own user. Lodestar takes over a
   # folder someone else owns, but not files inside a folder that is already its own.

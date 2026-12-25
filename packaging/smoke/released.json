@@ -4,5 +4,17 @@
     "library": "v051",
     "image": "sha256:2ffce5cb9988b3173a46aeafb2a62e24cf66962da39d3286da0adbbd5d864c17",
     "msi": "a942f6344c0ad8a4189bcbf514ebfd905d4bdf8c51b03750a0ba9bfd8c8c4072"
+  },
+  {
+    "version": "0.6.0",
+    "library": "v060",
+    "image": "sha256:b2b9bc72c6c15516fc6b3e42a804d42dd803a53eaa9cb32855ea5288ed22b4f0",
+    "msi": "de6767bc747b31c77ffc26c85946cd258435a12b8da5f10f311f4264069d419e"
+  },
+  {
+    "version": "0.6.1",
+    "library": "v061",
+    "image": "sha256:8f1f901a9421db10942fa1f5ac5d90e70e32c396ec04c0f7671382e76e8d5a9d",
+    "msi": "6be02d5ef4ad32206122ce4b400239a9c7a26a46a76ac22264dd004210907784"
   }
 ]

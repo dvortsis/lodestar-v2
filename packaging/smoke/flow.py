@@ -8,7 +8,7 @@ subcommand talks to a Lodestar on `--url` (default http://127.0.0.1:8090).
   flow.py setup    --log FILE --state DIR    complete first-run setup with the logged token
   flow.py crawler  --state DIR [--dht]       wait until the crawler has left the setup hold
   flow.py search   --state DIR               wait until the fixture is searchable
-  flow.py library                            sign in to a released version's library and find it all
+  flow.py library  --library NAME            sign in to a released version's library and find it all
   flow.py zone     --state DIR --expect ZONE wait until the update window's zone reads ZONE
 
 Nothing here fetches anything outside the Lodestar under test (the Lodestar itself may reach the public DHT when DHT is on). The setup token is
@@ -273,7 +273,7 @@ def cmd_library(args):
 
     def signed_in():
         # The server may still be starting: a refused connection is tried again.
-        with request(args.url, API + "/login", body={"password": "v051 fixture password"}) as r:
+        with request(args.url, API + "/login", body={"password": f"{args.library} fixture password"}) as r:
             m = re.match(r"([^=;\s]+=[^;\s]+)", r.headers.get("Set-Cookie", ""))
             # The page value is absent from a version without one.
             text = r.read()
@@ -319,6 +319,7 @@ def main():
     s.set_defaults(fn=cmd_search)
     s = sub.add_parser("library")
     s.add_argument("--url", default="http://127.0.0.1:8090")
+    s.add_argument("--library", required=True, help="the fixture's folder, v051 for instance")
     s.set_defaults(fn=cmd_library)
     s = sub.add_parser("zone")
     common(s)
