@@ -803,3 +803,52 @@ Answering the runner's four questions from the audit, each with its recommendati
 - X-cmp-home-guard-r2 restacked locally on d232eafe; login and failure panel granted at 3,729 B (up to +32 B), companions event names 1,164 B; three earlier grants (companions parts, Sources chip, wizard steps) no longer needed.
 - #1726 at 136eccc6 (swipe-first fixed, main a85379b8 in); reviewer reads the difference; Toaster limit 6,100 B.
 - 2026-12-25T07:22Z: testerbox has the recovery run's preparation entry (part one, no login).
+- #1726 at 136eccc6: review MERGE, no findings; merges when green.
+- The owner tagged v0.6.1 on ac90631c (2026-12-25, about 07:28Z); #1718 merged right after (d55e6600). The release run waits for the owner's approvals.
+- #1728 and #1726 are green and approved; merged together once the release run has its builds done.
+- #1729 X-auth-ended-session-b open at b2f36793 (slot 5); reviewer aad3c7b46e26b72d4 reads it.
+- #1730 M8-DOC-3a-1 approved at 6375c695 (merge and commit read); merges when green; it has guide revision 4.4, X-update-notice-guide takes 4.5.
+- 2026-12-25T07:44Z: #1633 (8595dc40), #1728 (827d5fef) and #1726 (c6ab6584) merged; main's runs for the first two and d55e6600 cancelled, c6ab6584 covers them.
+- #1729: review MERGE, no findings; merges when green.
+- 0.6.1's release run: every build and test passed; waits for the owner at the Windows job and `publish (amd64 + arm64)`.
+- M8-DOC-3a-2 pushed without PR at d10f22d4 (slice/M8-DOC-3a-2, on #1730's head); fresh reader running (worktree rv-doc). It has guide revision 4.5.
+- Testerbox, recovery run part one: steps 0 to 2 as expected; the first start moves the store from 26 to 27; preparation began 2026-12-25T07:39:57Z.
+- M8-DOC-3a-2: MERGE AFTER FIXES (two sentences, sent to slot 8); its PR opens directly. compose.worker.yml's LODESTAR_INTENSITY goes out with X-files-tab-matched.
+- 2026-12-25T07:53Z: #1729 (1a9f13b2) and #1730 (982e07d4) merged; 1a9f13b2's runs cancelled, 982e07d4 covers them.
+- M8-DOC-3a-2 is #1731 at 7dd42c1e, its last commit read and approved; merges when green.
+- X-va-insights-phone's fixes at a7a62b61 (slice/X-va-results-list, no PR): reviewer aa8c012bc3d4e6406 reads the difference. Sizes: overview 51,539 B, stage pages 32,678, stage charts 25,528 (measured again at the PR).
+- Testerbox, recovery preparation healthy 2026-12-25T07:50Z; re-judge started; memory 1,556 MiB; 222 GiB free.
+- X-claims-index is #1732 at 28d9ee8e (last difference read).
+- To name to the owner with 1.0: X-claims-index's fill on a hard disk with nothing kept in memory takes days at tens of millions (I had said hours); the app works meanwhile. SSD about 35 to 50 min at 50M.
+- Slot 7: guide pictures: three Insights ones and the clock fix in shots.docs.ts go with X-va-insights-phone; eleven others out of date go into X-guide-shots-refresh after it (needs a plan entry, its own PR adds it).
+- #1733 X-files-tab-matched open at 976132df (slot 8); fresh review next.
+- #1733: fresh reviewer running (worktree rv-files).
+- #1733: review MERGE; one sentence (at most 20 matched positions) to push, then merge when green. Slot 8 prepares M8-DR next (starts after X-va-insights-phone).
+- 2026-12-25T08:02Z, order before 1.0's design review: X-va-theme-gates (slot 4, step 0 asked), X-va-page-frame (slot 7 after X-va-insights-phone), X-va-settings (slot 8, package VP-6 without VA-083; new entry), then M8-DR on a named commit (its plan approved; simulated data allowed and marked), then X-guide-shots-refresh last. All five on R-v1-cut or G-v1-design in r66.
+- M8-DR: slot 8's table approved 2026-12-25T08:03Z; Workers with a real loopback worker, crawler off; Companions simulated.
+- 2026-12-25T08:03Z: X-filter-budget-rederive's table (22 jobs) approved; reference 10.665 µs; 8573C and 8370C carried over; PR coming, fresh reviewer then. Slot 1 needs a next piece.
+- 2026-12-25T08:04Z: given out: X-funnel-crash-reconcile to slot 1 (step 0 first, starts from main with #1732 in), X-release-publish-needs to slot 3 (step 0 first, no push before the running release has finished).
+- Open entries on R-v1-cut that are done under another id and need closing or a note in r66 (check each against its decisions file): X-cluster06-fix, X-filter13-fix, X-filter14-fix, X-logscrub-fix-4 (done as -r2), X-store02-pipe02-fix, X-sec-PURGE-H4, X-sec-cr-cmp06 (done elsewhere, r36), X-sec-cr-sources (done as -b).
+- #1734 X-filter-budget-rederive open at 2170bfd2; fresh reviewer (worktree rv-fbud).
+- X-va-settings (slot 8): step 0 approved 2026-12-25T08:04Z, two PRs; adds a server-side is_default to SettingValue; its shell change goes before X-va-page-frame.
+- 2026-12-25T08:05Z, X-va-theme-gates step 0 approved (slot 4): neutral field borders where a theme's slate has chroma over 0.045 (23 themes), 3:1 on page and surface, info apart from warning (7 themes), disabled controls at 0.6. Runner refinement of §10.18: Riverstone light's field border #8796A2 to #82909C (3.01 on the page), its supplied colours unchanged; told the owner. The entry's folder is web/src/lib/theme/**. VA-039 moves to X-va-settings. A switch's filled track stays open for M8-DR. Merges after X-va-insights-phone.
+- 2026-12-25T08:05Z, X-release-publish-needs step 0 approved (slot 3): on a tag one line, Windows package, draft, images, publish; no two jobs wait for an approval at once; nightly images about 20 min later; pushes after 0.6.1. Question for the owner after 0.6.1: drop the first of the four approvals (an environment of its own for the Windows build, tags only, no reviewer; there's no signing certificate yet).
+- 2026-12-25T08:09Z, X-funnel-crash-reconcile step 0 approved with conditions (slot 1): no double count on the first start after an update; built on main with #1732 and rebased after the cluster change; owns gain crates/lodestar/src/worker/{session,runtime}.rs and crates/crawler-sim/tests/chaos/worker.rs.
+- 2026-12-25T08:10Z: #1731 M8-DOC-3a-2 merged (5b805b5b). main 982e07d4 green (CI, Web).
+- 2026-12-25T08:10Z, X-va-insights-phone at a7a62b61: review MERGE AFTER FIXES (two), sent; its PR opens directly, I read the difference and look at the 20 pictures. Next for slot 7: X-va-page-frame, step 0, after X-va-settings' first PR.
+- 2026-12-25T08:11Z: X-funnel-crash-reconcile splits in two: the counts, then X-funnel-crash-reconcile-b (the worker's second lease list); both on R-v1-cut in r66.
+- 2026-12-25T08:12Z: the owner approved the first stage of the release run (Windows package and images); both queued. main c6ab6584's CI run cancelled by the runner (replaced by newer green main) to free machines.
+- 2026-12-25T08:17Z, X-release-publish-needs ready locally (slot 3), web UI build kept 14 days; pushed after 0.6.1 is published, then a fresh reviewer. owns gain docs/operations/release.md and packaging/keys/README.md.
+- 2026-12-25T08:20Z, #1734 at 2170bfd2: review MERGE AFTER FIXES, sent: 8573C and 8370C take the converted December figures (about 1.093 and 1.012); I check the last difference myself.
+- To name to the owner with 1.0: judging one torrent from a source marked always adult takes up to about 55 µs, over the 50 µs budget for a judgment (it's reported, not held to it).
+- 2026-12-25T08:32Z: #1733 X-files-tab-matched merged (6708a6a9). Release run: Windows package (18 min) and attest green, images still building, the draft waits for the owner's approval since 08:31Z.
+- 2026-12-25T08:32Z: #1734's corrections at 0e2d66ed (8573C 1.092, 8370C 1.010).
+- 2026-12-25T08:38Z, sizes granted to X-va-settings PR 1 (up to 64 B more each): Settings find on demand 9,314 B; first views: Jobs 28,708, Blocklists 30,783, Companions 35,085, Upload 28,366. To name to the owner with 1.0.
+- 2026-12-25T08:43Z: #1732 X-claims-index merged; the store is at V28 on main. runner-guard had hung in its checkout once and passed on the one re-run.
+- #1735 X-cmp-pins open at 094ce5ef; I read d232eafe..094ce5ef.
+- X-release-publish-needs: measured on 0.6.1's run: about 10 min more per tag; nightly images 6 to 27 min later.
+- 2026-12-25T09:10Z: #1734 X-filter-budget-rederive merged.
+- 2026-12-25T09:10Z: #1736 X-va-insights-phone open at 06500df5 with the picture marker (not ready); #1737 X-va-settings PR 1 open at 9d90bbca, fresh reviewer (worktree rv-set); PR 2 is X-va-settings-b.
+- 2026-12-25T09:25Z: a worker's send queue is 4 MiB (runner, §2.26): seven alternating pairs, no measurable difference to 8 MiB. Next for slot 2: X-worker-peak-room, first one whole measurement.
+- 2026-12-25T09:29Z: slot 5's next slice is X-sec-SD-18-20.
+- 2026-12-25T09:38Z: #1735 X-cmp-pins red on windows bins: the guided tests' fake qBittorrent answers 5.0.3, below the new pin (5.3.1); slot 6 changes the tests only, one push. Sizes merged with main pass. #1737: 14 wanted picture changes (smoke settings), regenerated with the review's fixes.

@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-25T07:20:25Z",
+  "updated_at": "2026-12-25T09:38:21Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-25T07:20:25Z",
+  "last_heartbeat": "2026-12-25T09:38:21Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,15 +11940,15 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-25T07:20:25Z",
+    "updated": "2026-12-25T09:38:21Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-toast-over-dialog",
+        "slice": "X-funnel-crash-reconcile",
         "role": "build",
         "agent": "claude",
-        "doing": "Touching a message no longer closes the window under it: one more case on touch screens to fix. New filter speed figures follow",
-        "since": "2026-12-25T06:24:57Z",
+        "doing": "Counts that stay right after a crash: being built",
+        "since": "2026-12-25T09:38:21Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
@@ -11958,7 +11958,7 @@
         "slice": "X-sec-SD-21",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for workers passed its fourth review but for two tests. Two worker memory improvements are built and wait for it",
+        "doing": "A private fix for workers: one more correction after its review. Two worker memory improvements are built and wait for it",
         "since": "2026-12-25T00:11:25Z",
         "status": "active",
         "owner": "runner",
@@ -11969,7 +11969,7 @@
         "slice": "R-sec-cut",
         "role": "build",
         "agent": "claude",
-        "doing": "Version 0.6.1: every check passed; waits for the owner's tag",
+        "doing": "Version 0.6.1: packages and images are built; the release run waits for the owner's approvals",
         "since": "2026-12-25T06:40:49Z",
         "status": "active",
         "owner": "runner",
@@ -11977,21 +11977,21 @@
       },
       {
         "slot": 4,
-        "slice": "X-claims-index",
+        "slice": "X-va-theme-gates",
         "role": "build",
         "agent": "claude",
-        "doing": "A database index for the content-filter area: approved; its pull request opens after a last full test run",
+        "doing": "Clearer field borders and notices in every theme: built, waits for the Insights change",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
-        "since": "2026-12-25T00:11:25Z"
+        "since": "2026-12-25T09:38:21Z"
       },
       {
         "slot": 5,
         "slice": "X-sec-SD-22",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix is being built, and two small follow-ups to the sign-in fix",
+        "doing": "A private fix is with its reviewer. Next: the guards of the repository's own tools",
         "since": "2026-12-25T07:20:25Z",
         "status": "active",
         "owner": "runner",
@@ -12002,7 +12002,7 @@
         "slice": "X-cmp-pins",
         "role": "build",
         "agent": "claude",
-        "doing": "Newer versions of the helper apps: last corrections built, full checks running",
+        "doing": "Newer versions of the helper apps: approved, one correction to its Windows tests",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12013,7 +12013,7 @@
         "slice": "X-va-insights-phone",
         "role": "build",
         "agent": "claude",
-        "doing": "Insights on phones: reviewed, corrections being built",
+        "doing": "Insights on phones: approved, new comparison pictures being made",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-25T03:38:42Z",
@@ -12021,13 +12021,13 @@
       },
       {
         "slot": 8,
-        "slice": "X-search-recheck-line",
+        "slice": "X-va-settings",
         "role": "build",
         "agent": "claude",
-        "doing": "A line in search about a running re-check: approved and in GitHub's tests",
+        "doing": "Settings easier to find your way in: in review",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-25T06:24:57Z",
+        "since": "2026-12-25T09:38:21Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-25T07:20:25Z",
+  "heartbeat": "2026-12-25T09:38:21Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
