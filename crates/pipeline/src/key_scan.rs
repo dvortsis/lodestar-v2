@@ -31,8 +31,9 @@ const THREADS: usize = 4;
 /// Torrents the table of signatures may answer with: past it, every claim
 /// is read.
 const MAX_FOUND: usize = 1_000_000;
-/// Keys looked up in the table between two looks at the time.
-const KEYS: usize = 1024;
+/// Keys looked up in the table between two looks at the time: few, as each
+/// can take a hard disk a read or two.
+const KEYS: usize = 8;
 
 #[derive(Debug, Default)]
 pub(crate) struct KeyScan {
