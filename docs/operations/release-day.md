@@ -104,6 +104,6 @@ These tests need the candidate and run on testerbox, one after another. A sessio
 | Reserve, for one run that has to be repeated | 1 day |
 
 - **Together:** about 3 days, or 4 with the reserve.
-- **At the same time, on other machines:** the Windows test (about 32 hours, [its page](../soak/v1-windows.md)), a first-time installation by someone who follows only the guide, and the installation on Unraid. They add no days.
+- **At the same time, on other machines:** the Windows test (about 26 hours, [its page](../soak/v1-windows.md)), a first-time installation by someone who follows only the guide, and the installation on Unraid. They add no days.
 - **Yours:** on Windows, installing the candidate from its MSI by hand, and saying which PC the Windows test runs on. On testerbox, only a new VPN login, if the connection was lost for long. A session does the installation on Unraid.
 - **If a test finds something that must be fixed,** there's a second candidate, `v1.0.0-rc.2`, and the tests it affects run again.
