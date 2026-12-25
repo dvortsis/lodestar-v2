@@ -30,7 +30,7 @@ function serve(mock: OpenApiMock, over = {}) {
 	);
 	mock.on('getCrawler', crawlerFixture());
 }
-const top = (page: Page) => page.getByTestId('insights-bar-top');
+const top = (page: Page) => page.locator('.ins-bar-top');
 const chart = (page: Page) => page.getByTestId('insights-line-new');
 const drawn = (page: Page) => expect(chart(page)).toHaveAttribute('data-ready', 'true');
 /** Brings the first chart to the middle of the window. */

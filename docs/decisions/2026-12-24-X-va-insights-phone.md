@@ -33,8 +33,8 @@ Measured with `size:ci`, with Vite 8.4.5.
 
 | Budget | Limit before | This change | |
 |---|---|---|---|
-| Insights overview | 51,136 B | 51,539 B | +403 B |
-| Insights stage pages | 31,884 B | 32,678 B | +794 B |
+| Insights overview | 51,136 B | 51,602 B | +466 B |
+| Insights stage pages | 31,884 B | 32,683 B | +799 B |
 | Insights stage charts, on demand | 24,200 B | 25,528 B | +1,328 B |
 
 **The line chart's setup now loads with the chart library,** after the page shows. It was part of both pages' first load, so most of the third rise is code that moved.

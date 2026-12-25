@@ -153,11 +153,7 @@
 			editing = true;
 			// The form is in the part that scrolls away. A tap goes into it; the arrow keys, which may
 			// only be passing "Custom", keep their place.
-			reveal = wide
-				? undefined
-				: document.activeElement?.matches(':focus-visible')
-					? 'see'
-					: 'focus';
+			if (!wide) reveal = document.activeElement?.matches(':focus-visible') ? 'see' : 'focus';
 			if (!fromDay) fromDay = toDay = dayOf(Date.now() / 1000);
 			return;
 		}
@@ -166,16 +162,10 @@
 	}
 
 	// "Custom" pressed again with its form open, maybe far up the page: the radio itself does nothing.
-	// This hears the press before the radio does, so a first press isn't "again" yet.
-	$effect(() => {
-		const again = (e: Event) => {
-			const checked = (e.target as Element).closest('.ins-bar-top [aria-checked="true"]');
-			if (checked && editing && !wide)
-				bar?.querySelector<HTMLElement>('.ins-custom input')?.focus();
-		};
-		bar?.addEventListener('click', again);
-		return () => bar?.removeEventListener('click', again);
-	});
+	// On a first press the form isn't there yet.
+	function again(e: Event) {
+		if (!wide && (e.target as Element).ariaChecked === 'true') bar?.querySelector('input')?.focus();
+	}
 
 	function cancel() {
 		shown = query.range;
@@ -267,7 +257,7 @@
 			<span data-testid="insights-range-chip">{chip}</span>
 		</Chip>
 	{/if}
-	<span class="ins-grow ins-muted ins-updated" data-testid="insights-updated">
+	<span class="ins-grow ins-muted ins-updated">
 		{m.insights_overview_updated()}
 		<RelativeTime seconds={updatedAt} timeZone={tz} />
 	</span>
@@ -275,7 +265,9 @@
 {/snippet}
 
 <div bind:this={bar} bind:clientHeight={barHeight} class="ins-bar" data-testid="insights-bar">
-	<div bind:clientHeight={topHeight} class="ins-row ins-bar-top" data-testid="insights-bar-top">
+	<!-- The radio inside is the control, by key too. -->
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div bind:clientHeight={topHeight} class="ins-row ins-bar-top" onclick={again}>
 		<SegmentedControl
 			options={ranges}
 			bind:value={shown}
@@ -299,7 +291,7 @@
 		/>
 	{/if}
 
-	<div class="ins-row ins-crawler" data-testid="insights-crawler">
+	<div class="ins-row ins-crawler">
 		{#if crawler}
 			{#if wide}{@render pause(crawler.paused)}{/if}
 			{#if crawler.intensity_env}

@@ -74,8 +74,8 @@ for (const width of [320, 390, 1366]) {
 			.poll(async () => {
 				const h = await heading.boundingBox();
 				// Below 1024 px only the bar's first row stays (X-va-insights-phone).
-				const stays = width < 1024 ? 'insights-bar-top' : 'insights-bar';
-				const bar = await page.getByTestId(stays).boundingBox();
+				const stays = width < 1024 ? '.ins-bar-top' : '.ins-bar';
+				const bar = await page.locator(stays).boundingBox();
 				return !!h && !!bar && h.y >= bar.y + bar.height;
 			})
 			.toBe(true);
