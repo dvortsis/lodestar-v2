@@ -2826,6 +2826,28 @@ mod tests {
         assert_eq!(none, Judgment::Whole(Vec::new()));
     }
 
+    /// A text's signals are kept only once their bytes and their place in
+    /// the list are asked for.
+    #[test]
+    fn signals_are_asked_for_before_theyre_kept() {
+        use crate::memory::{Judgment, within};
+        let keep = |share| {
+            let s = Signals {
+                ages: vec![1; 6_000],
+                sexual: vec![2; 4_000],
+                ..Signals::default()
+            };
+            within(share, || {
+                let mut texts = Vec::new();
+                keep_signals(&mut texts, (Field::Name, s)).then_some(texts.len())
+            })
+        };
+        assert_eq!(keep(48_000), Judgment::Whole(Some(1)));
+        // A byte too few for the signals, then enough for them alone.
+        assert_eq!(keep(39_999), Judgment::Stopped);
+        assert_eq!(keep(40_000), Judgment::Stopped);
+    }
+
     /// The earlier reading is held to the budget by itself, whatever the
     /// joined one costs, by the core and the engine alike.
     #[test]
