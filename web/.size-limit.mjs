@@ -1593,11 +1593,12 @@ export default [
 	...(vendor ? [entry('Search vendor chunk', [`build/${vendor.file}`], '31.1 KB')] : []),
 	// Total first load: html + search JS + CSS + the Latin font (fetched at first layout, not preloaded).
 	// X-search-style-retry (runner, 2026-12-24): §10.1's budget stays 100 KB; the gate is at the measured
-	// 81,672 B, rounded up to 64 B, so that what is saved isn't lost unseen.
+	// size, rounded up to 64 B, so that what is saved isn't lost unseen. X-va-theme-gates (runner,
+	// 2026-12-25): measured 81,744 B with the disabled controls' rules and a visible field border.
 	entry(
 		'Total first load',
 		['build/index.html', ...search.js, ...search.css, ...firstPaintFonts],
-		'81728 B'
+		'81792 B'
 	),
 	// Latin subset of Atkinson Hyperlegible Next, fetched at first layout; a preload costs LCP (§10.1).
 	entry('Fonts on first paint', firstPaintFonts, '35 KB'),
