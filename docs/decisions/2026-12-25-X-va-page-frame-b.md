@@ -14,7 +14,11 @@ Package VP-3 of the visual audit (2026-12-22), part 3 of 3: VA-013, and the labe
 
 ## One label width
 
-Every label-and-value list on the page gives its labels 144 px, or 40% on a narrow phone. The values started at up to four different places.
+Every label-and-value list on the page gives its labels 144 px, or 40% on a narrow phone. With much larger text, the column is as wide as its longest word. The values started at up to four different places.
+
+## Related
+
+The line that says what differs wraps inside a long name. It was cut off, more so in the narrower column.
 
 ## Header
 
@@ -28,4 +32,4 @@ The ways back above a title (to Search, Alerts, Help and Settings) share Setting
 | ------------- | ------------ | -------- | --------- |
 | Detail drawer | 29,048 B     | 29,056 B | 29,064 B  |
 
-The torrent page's route is 49 B larger (16,292 B), inside its limit of 16,344 B.
+The torrent page's route is 55 B larger (16,298 B), inside its limit of 16,344 B.

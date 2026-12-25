@@ -4,6 +4,7 @@ import type { Locator, Page } from '@playwright/test';
 import { expectNoA11yViolations } from './a11y';
 import { HASH, detail, group, hit, mockTorrent, siblings } from './detail.fixtures';
 import { expect, test } from './support/test';
+import { enlarge } from './support/text-size';
 
 const LONG =
 	'【高清剧集】星际探索之旅第一季全集中英双字幕收藏版.' +
@@ -37,6 +38,8 @@ for (const width of [1024, 1366, 1920]) {
 		mockTorrent(mock, detail({ dht_peers: 90, dht_seeds: 40 }), hit());
 		await go(`/t/${HASH}`);
 		await ready(page);
+		// Summary, Parsed, the DHT estimate and Technical details; two of them load as their own parts.
+		await expect(page.locator('.ls-detail-facts')).toHaveCount(4);
 		await page.getByTestId('detail-technical').locator('summary').click();
 		const [side, main] = [await box(summary(page)), await box(contents(page))];
 		expect(side.x).toBeGreaterThanOrEqual(main.x + main.width + 24);
@@ -53,7 +56,6 @@ for (const width of [1024, 1366, 1920]) {
 				return Math.round(dd.x - l.getBoundingClientRect().x);
 			})
 		);
-		expect(offsets.length).toBeGreaterThanOrEqual(4);
 		expect(new Set(offsets).size).toBe(1);
 		await noSideScroll(page);
 		await expectNoA11yViolations(page);
@@ -141,6 +143,11 @@ for (const width of [390, 1024, 1366]) {
 		await row.click();
 		await expect(page.getByRole('treeitem').nth(1)).toBeVisible();
 		await noSideScroll(page);
+		// The section clips what runs over (content-visibility), so the page's width doesn't tell.
+		const differs = page.getByTestId('detail-related-differs').first();
+		await differs.scrollIntoViewIfNeeded();
+		await expect(differs).toContainText('Interstellar');
+		expect(await differs.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
 		const column = await box(contents(page));
 		const tree = await box(page.getByRole('tree'));
 		expect(tree.x + tree.width).toBeLessThanOrEqual(column.x + column.width + 1);
@@ -158,8 +165,28 @@ test('the drawer stays one column', async ({ page, go, mock }) => {
 	const gap = await drawer.evaluate((d) => {
 		const of = (name: string) =>
 			d.querySelector(`[data-section="${name}"]`)!.getBoundingClientRect();
-		return { x: of('contents').x - of('summary').x, y: of('contents').y - of('summary').bottom };
+		return {
+			x: of('contents').x - of('summary').x,
+			y: of('contents').y - of('summary').bottom,
+			next: of('parsed').y - of('contents').bottom
+		};
 	});
 	expect(gap.x).toBe(0);
-	expect(gap.y).toBeGreaterThan(0);
+	expect(gap.y).toBeGreaterThanOrEqual(24);
+	expect(Math.round(gap.next)).toBe(24);
+});
+
+test('with text at 200%, no label runs into its value at 320 px', async ({ page, go, mock }) => {
+	await page.setViewportSize({ width: 320, height: 800 });
+	await enlarge(page, 2);
+	mockTorrent(mock, detail(), hit());
+	await go(`/t/${HASH}`);
+	await ready(page);
+	const over = await summary(page).evaluate((s) =>
+		[...s.querySelectorAll('dt')]
+			.filter((dt) => dt.scrollWidth > dt.clientWidth)
+			.map((dt) => dt.textContent)
+	);
+	expect(over).toEqual([]);
+	await noSideScroll(page);
 });
