@@ -1026,7 +1026,7 @@ class FuzzJob(unittest.TestCase):
                                     for t in ("alpha", "gamma")} | {"delta": ["delta/output.txt"]})
         self.assertIn("| `beta` | passed |", summary)
         self.assertIn("Failed: alpha gamma delta. What each kept is in the job's log or the "
-                      "fuzz-findings-shard-3 artifact, encrypted", summary)
+                      "artifact named fuzz-findings-shard-3, encrypted", summary)
 
     def test_a_finding_too_long_for_the_log_is_uploaded_encrypted(self):
         # Random, so it doesn't compress; the marker shows it isn't staged as it is.
@@ -1218,6 +1218,19 @@ class FuzzJob(unittest.TestCase):
             last = body.rstrip("\n").split("\n      - ")[-1]
             self.assertTrue(last.startswith("if: always() && steps.run.outputs.any_failed == 'true'\n"), last)
             self.assertIn("exit 1", last)
+        # Every workflow that uploads findings, whatever runs the script:
+        # only what it encrypted. fuzz/artifacts holds the inputs as they are.
+        uploading = []
+        for path in sorted((ci_changes.ROOT / ".github/workflows").glob("*.y*ml")):
+            text = path.read_text()
+            self.assertNotIn("fuzz/artifacts", text, path.name)
+            self.assertNotIn("fuzz-work", text, path.name)
+            named = re.findall(r"name: fuzz-findings-shard-\$\{\{ matrix\.shard \}\}.*\n *path: (.*)\n", text)
+            self.assertEqual(len(named), text.count("name: fuzz-findings"), path.name)
+            self.assertEqual(text.count("/fuzz-findings"), len(named), path.name)
+            self.assertLessEqual(set(named), {"${{ runner.temp }}/fuzz-findings"}, path.name)
+            uploading += [path.name] * len(named)
+        self.assertEqual(uploading, ["ci.yml", "fuzz-nightly.yml", "gates-v1.yml"])
         # The script reads its inputs from env, never from an expression.
         script = self.SCRIPT.read_text()
         self.assertNotIn("${{", script)

@@ -85,6 +85,7 @@ jobs:
       # checks them (X-workflow-tests-filter).
       - run: python3 .github/scripts/test_workflow_concurrency.py
       - run: python3 -I .github/scripts/test_macos_nightly.py
+      - run: python3 -I .github/scripts/test_gates_v1.py
       # One compiler for CI, the release packages and the image (INFRA-08):
       # rust-toolchain.toml names an exact version; the Dockerfile's build
       # image tag and every stable toolchain step in the workflows name the

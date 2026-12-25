@@ -7,6 +7,8 @@ on:
   # No path filter: a required check must report on every PR. The `changes` job below
   # decides whether the heavy job runs (applicability: .github/scripts/ci_changes.py WEB).
   pull_request:
+  # By hand on a release candidate (G-v1-ci).
+  workflow_dispatch:
 
 permissions:
   contents: read
