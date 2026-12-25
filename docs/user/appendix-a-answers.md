@@ -17,7 +17,7 @@ Answers to the questions at the end of each chapter, in the same order.
 ## Chapter 3: Keep Lodestar safe
 
 1. Set up a VPN such as WireGuard or Tailscale and connect through it. Don't forward port `8090` or use the router's DMZ.
-2. It shows your public IP address to DHT peers.
+2. It gives better reach, and it opens that port to the internet. It doesn't change who sees your IP address: without a VPN, DHT peers see it either way.
 3. The backup holds `seal.key` and `auth.json`, so a public share would expose secrets. A restore also brings back the sessions valid at backup time, which last up to 30 days. Changing the password ends them, once the app offers that **(planned)**.
 
 ## Chapter 4: Install on Windows and Linux

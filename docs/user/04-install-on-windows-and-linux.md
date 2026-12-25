@@ -222,7 +222,9 @@ To install the Linux service:
     ```
 
    Replace `<arch>` in both commands with `x86_64` or `aarch64`, matching your download.
-3. In the same terminal, install the program and service:
+3. **On a rented server,** follow [section 3.1](03-keep-lodestar-safe.md#on-a-rented-server) for this step: started as below, the web page answers on the internet.
+
+   In the same terminal, install the program and service:
 
     ```bash
     sudo install -m 0755 lodestar /usr/local/bin/lodestar
@@ -241,7 +243,7 @@ To install the Linux service:
 5. Open `http://localhost:8090/` on that machine, or `http://<server-ip>:8090/` on your trusted home network, and complete setup.
    **Result:** You sign in and can search the local index.
 
-Replace `<server-ip>` with your server's address. If a firewall on the server blocks the web page, allow `8090/tcp` only from your trusted home network. Never forward it on your router. `6881/udp` is the DHT port; forwarding it is optional and shows your IP address to DHT peers.
+Replace `<server-ip>` with your server's address. If a firewall on the server blocks the web page, allow `8090/tcp` only from your trusted home network. Never forward it on your router. `6881/udp` is the DHT port; forwarding it is optional and opens that port to the internet.
 
 Day to day:
 

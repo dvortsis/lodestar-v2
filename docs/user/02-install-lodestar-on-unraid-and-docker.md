@@ -67,7 +67,7 @@ The port your browser uses to open Lodestar. The template maps host port `8090` 
 
 The port Lodestar uses to talk to the [DHT](glossary.md#dht). It is [UDP](glossary.md#udp), not TCP.
 
-**Recommended:** `6881` on the Unraid side. The template says to forward this port on your router for the best reach. This guide recommends against forwarding by default, because it shows your IP address to DHT peers. Forwarding is optional ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)).
+**Recommended:** `6881` on the Unraid side. Don't forward this port on your router: Lodestar works without that. Forwarding gives better reach, but it opens the port to the internet. DHT peers see your IP address either way, unless you use a VPN ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)).
 
 **Safe to change later:** Yes.
 
@@ -76,6 +76,13 @@ The port Lodestar uses to talk to the [DHT](glossary.md#dht). It is [UDP](glossa
 Reserved for incoming peer connections **(planned)**. Lodestar only makes outbound fetches today, so nothing listens here.
 
 **Recommended:** leave it on `6881`. Don't forward it.
+
+### Cluster (TCP) (advanced)
+<!-- index: Cluster port -->
+
+The port [workers](glossary.md#worker) connect to. Workers come with 1.0, so nothing uses this field in v0.6.1.
+
+**Recommended:** leave it empty.
 
 ### Data
 
@@ -86,6 +93,17 @@ The folder where Lodestar keeps its index, database and settings. It is the one 
 **Unsafe:** A path on the array or under `/mnt/user`. Use your [cache pool](glossary.md#cache-pool) instead.
 
 **Safe to change later:** Only by moving the folder. Stop the container, copy the folder, change the field and start it.
+
+### Companion files
+<!-- index: Companion files -->
+
+A folder outside **Data** where Lodestar saves one small file on every start: firewall rules for gluetun, a VPN container. [Companions](glossary.md#companion) themselves come with 1.0.
+
+**Recommended:** leave it as it is. Without gluetun, the file does nothing. With gluetun, [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) uses it.
+
+**Unsafe:** a folder inside **Data**, or one that holds **Data**. Lodestar doesn't save the file there. Use a folder of its own instead.
+
+**Safe to change later:** Yes. If you empty the field, Lodestar still starts, and only skips the file.
 
 ### PUID and PGID (advanced)
 
@@ -124,7 +142,16 @@ How hard the crawler works: `low`, `balanced` or `aggressive`. Balanced opens ab
 
 **Unsafe:** `aggressive` can fill a home router's connection table, which slows the whole household. Use `balanced` or `low` instead.
 
-**Safe to change later:** Yes. Apply the change and the container restarts.
+**Safe to change later:** Yes, in the template. Apply the change and the container restarts. While the field has a value, the app shows the setting but can't change it. Don't leave the field empty: up to v0.6.1, Lodestar won't start. **(Newer than v0.6.1)** An empty field means that you choose the intensity in the app, in **Settings → Crawler**.
+
+### Allowed host names (advanced)
+<!-- index: Allowed host names (template) -->
+
+Names you open Lodestar by, such as `lodestar.example.com`. You need it only for a name with a dot: from a reverse proxy, dynamic DNS or Tailscale, or your router's own, such as `nas.fritz.box`. The server's IP address, a one-word name such as `tower`, and names ending in `.local` or `.lan` always work.
+
+**Recommended:** leave it empty, unless you use such a name. [Open Lodestar by a name](03-keep-lodestar-safe.md#open-lodestar-by-a-name) says how to fill it in.
+
+**Safe to change later:** Yes. Apply the change and the container restarts. Type bare names only: with an entry such as `https://example.com`, Lodestar won't start.
 
 ### Log level (advanced)
 
@@ -132,6 +159,7 @@ The templates have no Log level field. The optional custom container variable
 `LODESTAR_LOG` sets how much Lodestar logs on every output: `error`, `warn`, `info` or `debug`.
 Change this variable in the container configuration and restart to apply it.
 If you add this variable to the container configuration, use `LODESTAR_LOG` as its key.
+While it's set, the log levels in **Settings → Logging** are read-only.
 
 **Recommended:** leave it unset; the default is `info`. Logs hold no torrent details by default.
 
@@ -211,7 +239,7 @@ Lodestar normally makes **Data** belong to its own user on start. It can't alway
 - The container was started without the CHOWN permission, for example with `cap_drop: ALL`.
 - A database file was copied or restored by another user, into a folder that already belongs to Lodestar.
 
-Lodestar then stops. **(Newer than v0.6.1)** The log names the folder or the files, the user that owns them and the user Lodestar runs as. For an empty folder that Docker made, it also prints the command that fixes it. v0.6.1 often says only "Permission denied" or "unable to open database file".
+Lodestar then stops. **(Newer than v0.6.1)** The log names the folder or the files, the user that owns them and the user Lodestar runs as. For an empty folder that Docker made, it also prints the command that fixes it. v0.6.1 names the owner of the folder in some cases. In others it says only "Permission denied" or "unable to open database file".
 
 **Recommended:** set **PUID** and **PGID**, and remove `--user` or `user:`. Lodestar then takes the folder over itself on the next start. With a [named volume](glossary.md#named-volume-and-bind-mount), Compose's default, that's all you need: there is no folder of your own to change.
 
@@ -283,7 +311,7 @@ Docker Compose runs Lodestar from one file, `docker-compose.yml`. The file maps 
 | Bind mount | You want the data in a folder you pick, such as `./data`. |
 
 > [!IMPORTANT]
-> **Using a VPN? Do [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) first.** Lodestar starts crawling as soon as the container starts, and the steps below give it your normal network. To keep your home IP away from DHT peers, use the [gluetun Compose file](03-keep-lodestar-safe.md#run-lodestar-through-gluetun-with-docker-compose) in place of these steps.
+> **Using a VPN? Do [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) first.** Lodestar starts crawling as soon as you create the admin password, before the short **Finish setting up** wizard. After that, it crawls at every start. The steps below give it your normal network. To keep your home IP away from DHT peers, use the [gluetun Compose file](03-keep-lodestar-safe.md#run-lodestar-through-gluetun-with-docker-compose) in place of these steps.
 
 To install with the named volume:
 
@@ -335,14 +363,14 @@ To install with the named volume:
     docker compose port lodestar 8090
     ```
 
-   **Result:** The command prints `127.0.0.1:8090` by default, or your server's address, such as `192.168.1.20:8090`. If it prints `0.0.0.0:8090`, the web UI is open on every network the host has: fix the `ports:` line as in step 2, then run `docker compose up -d` again.
+   **Result:** The command prints `127.0.0.1:8090` by default, or your server's address, such as `192.168.1.20:8090`. If it prints `0.0.0.0:8090`, the web UI is open on every network the host has. Set that line under `ports:` in `docker-compose.yml` back to `"${LODESTAR_WEB_IP:-127.0.0.1}:8090:8090/tcp"`, and check that `.env` doesn't say `0.0.0.0`. Then run `docker compose up -d` again.
 9. Check that it is healthy:
 
     ```bash
     docker inspect --format '{{.State.Health.Status}}' lodestar
     ```
 
-   **Result:** The command prints `healthy` after about 30 seconds. `healthy` means only that the Lodestar process is alive. It doesn't mean Lodestar is finding torrents. The status pill on the **Search** screen and **Insights** show that ([section 5.3](05-use-lodestar.md#53-browse-discover-and-insights)).
+   **Result:** The command prints `healthy` after about 30 seconds. `healthy` means that Lodestar answers, its sources run and it can write to its database. It doesn't mean Lodestar is finding torrents. The status pill on the **Search** screen and **Insights** show that ([section 5.3](05-use-lodestar.md#53-browse-discover-and-insights)). If the command prints `unhealthy`, read the log with `docker compose logs lodestar`. A full disk is one cause.
 
 > [!WARNING]
 > Keep the data on local SSD or NVMe storage. Don't put the volume on a network share or a [FUSE](glossary.md#fuse) filesystem. The database is [SQLite](glossary.md#sqlite) and misbehaves there. Lodestar will refuse to start if its data folder is on a share where the database can't work properly **(planned)**.
@@ -387,7 +415,12 @@ docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/dvortsis/lodest
 
 ### Add a watch folder (optional)
 
-A watch folder is a folder where you drop `.torrent` files. Lodestar checks it every 10 seconds, adds each file the same way as an upload, then moves it into `added/` or `failed/` inside that folder. Past 100,000 kept files, new ones are deleted after import. The variable `LODESTAR_WATCH_DIR` tells Lodestar which folder to watch. It works in Docker Compose and on Unraid.
+A watch folder is a folder where you drop `.torrent` files. Lodestar checks it every 10 seconds, adds each file the same way as an upload, then moves it into `added/` or `failed/` inside that folder. Past 100,000 kept files, new ones are deleted after import.
+
+> [!WARNING]
+> **Drop copies, not your only files.** Lodestar deletes a file whose torrent the content filters refuse or hold. That includes a file already in `added/`, if the filters hold its torrent later.
+
+The variable `LODESTAR_WATCH_DIR` tells Lodestar which folder to watch. It works in Docker Compose and on Unraid.
 
 The path in the variable is the path *inside* the container. Docker only shows Lodestar the folders you map. So map the host folder to a container path first, then put that container path in the variable.
 
@@ -431,7 +464,11 @@ To add one with Docker Compose:
 
    **Result:** The container restarts and the log shows "Watching a folder for .torrent files".
 
-On Unraid, edit the container, select **Add another Path, Port, Variable, Label or Device**, and add a **Path** with container path `/watch` and your host folder. Then add a **Variable** with key `LODESTAR_WATCH_DIR` and value `/watch`, and apply. The host folder must be writable by user `99` and group `100`. A folder you create inside an Unraid share already is. For any other folder, run **Tools → New Permissions** on the share that holds it.
+On Unraid, edit the container, select **Add another Path, Port, Variable, Label or Device**, and add a **Path** with container path `/watch` and your host folder. Then add a **Variable** with key `LODESTAR_WATCH_DIR` and value `/watch`, and apply.
+
+Lodestar's user or group must be able to write in that folder. That's the **PUID** and **PGID** you set, or `99` and `100` if you left them. A folder you create inside an Unraid share already allows it.
+
+For any other folder, run **Tools → New Permissions** on the share that holds it. Never run it on `appdata`: it can break other containers. Use a folder in another share instead.
 
 While the variable is set, the watch folder setting in the app is read-only and shows the variable. To change the folder, edit the variable and restart. To turn the watch off, remove the variable. An empty value counts as not set.
 
@@ -442,8 +479,9 @@ If something is wrong with the folder, the log says why:
   - `missing`: the folder isn't mapped, or Lodestar can't open it.
   - `inside_data_dir` or `holds_data_dir`: the folder overlaps the data folder.
   - `not_directory` or `link`: the path is a file or a link, not a folder.
-  - `unreadable`: the folder isn't readable by Lodestar's user (`PUID`/`PGID`, or 99/100 on Unraid).
-  - `subfolder_create_failed`: the folder isn't writable by Lodestar's user (`PUID`/`PGID`, or 99/100 on Unraid), or it's mapped read-only.
+  - `unreadable`: Lodestar's user (the `PUID` and `PGID` you set; if you set none, 65532 with Compose, or 99 and 100 on Unraid) can't read the folder.
+  - `subfolder_create_failed`: Lodestar's user can't write in the folder, or it's mapped read-only.
+  - `subfolder_not_directory`: something named `added` or `failed` in the folder is a file. Move it away.
   - `subfolder_link`: `added/` or `failed/` inside the folder is a link. Replace it with a plain folder.
   - `too_many_stuck`: Lodestar couldn't move 1,024 files out of the folder, so it stopped reading it. Fix the folder's permissions, then restart the container.
 - Don't map the folder read-only (`:ro`). Lodestar moves or deletes each file it takes.
@@ -472,7 +510,7 @@ To create the admin password:
 5. Paste the token, then select **Continue**.
 6. Choose a password from your password manager, enter it twice, and select **Create password and sign in**.
    **Result:** Lodestar signs you in and opens **Finish setting up**, a short wizard of optional steps. It prints no token again.
-7. Go through the steps, or skip any of them. You can change everything later in **Settings**.
+7. Go through the steps, or skip any of them. You can change them later in **Settings**. The exception is a value set in the Unraid template or the Compose file, such as **Intensity** on Unraid: change it there.
 
 ![The setup page's first step, Legal Notice: a summary of six points, and at the bottom of the window the outlined checkbox I have read the Legal Notice above the Continue button.](images/setup-notice.png)
 *Figure 2.3: The Legal Notice step with its summary (newer than v0.6.1).*
@@ -480,7 +518,7 @@ To create the admin password:
 ![The setup page's second step, Setup token, with the field for the token and Continue below it.](images/setup-screen.png)
 *Figure 2.4: The setup token comes after the Legal Notice.*
 
-The crawler starts only once setup is done. Finish setup promptly all the same, so nobody else on your network can claim the instance. The library fills slowly while the DHT routing table warms up.
+The crawler starts as soon as you've created the admin password. Create it promptly, so nobody else on your network can claim the instance. The library fills slowly while the DHT routing table warms up.
 
 > [!NOTE]
 > **What to expect in the first hours**
@@ -489,7 +527,7 @@ The crawler starts only once setup is done. Finish setup promptly all the same, 
 
 To read the notice again later, open **More** → **About**. The **Legal** section shows it.
 
-If you set up Lodestar on release candidate rc.1, rc.2 or rc.3, it never showed you the notice. After the update, the next time you open Lodestar it shows the notice first. Read it and select **I have read it, continue**. It shows again only when a later version changes the notice in substance. Apps that use an API key or a feed link keep working meanwhile.
+After an update from v0.5.1, Lodestar shows the notice once more, because it has changed since. The same goes for v0.5.1's release candidates. Read it and select **I have read it, continue**. It shows again only when a later version changes the notice in substance. Apps that use an API key or a feed link keep working meanwhile.
 
 **Newer than v0.6.1:** when the notice shows again, it opens on the same summary as in setup. Select **Read the full Legal Notice** and read it. Then select **I have read the Legal Notice**, and **Continue**.
 
