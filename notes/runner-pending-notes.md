@@ -795,3 +795,11 @@ Answering the runner's four questions from the audit, each with its recommendati
 - #1728 X-search-recheck-line approved at 183b9851 (last difference and merge read); Search results 48,476 B, banners 5,449 B (Vite 8.4.5). Merges when green; #1633 and it both touch search.
 - 2026-12-25T06:42Z: X-claims-index approved at 4a70a3dc; two small edits, main merged in, then its PR opens directly. After 1.0: its fill could check a batch once in claim order (days at 50M on a hard disk with nothing cached).
 - Heartbeat 2026-12-25T06:38Z: unsafe guard "ok" on a85379b8; nothing new that blocks; no nightly of 12-25 had started yet.
+- #1727 at e612e84e: every check green; waits for its fresh reviewer.
+- #1727 X-auth-ended-session merged (c465c272), review MERGE; two small follow-ups as X-auth-ended-session-b (slot 5; needs a plan entry).
+- X-va-insights-phone at 284e454d: FIX FIRST (one blocking, five important, sent to slot 7); reviewer aa8c012bc3d4e6406 reads the difference (needs a new worktree).
+- #1633 X-index-bytes pushed at d2d13556 (main 724cf622 merged in without conflict); merges when green.
+- X-cmp-pins-r2 pushed at d232eafe (no PR); reviewer a2441c54b33d9ffe9 reads 5af8f3b8..d232eafe (worktree rv-pins).
+- X-cmp-home-guard-r2 restacked locally on d232eafe; login and failure panel granted at 3,729 B (up to +32 B), companions event names 1,164 B; three earlier grants (companions parts, Sources chip, wizard steps) no longer needed.
+- #1726 at 136eccc6 (swipe-first fixed, main a85379b8 in); reviewer reads the difference; Toaster limit 6,100 B.
+- 2026-12-25T07:22Z: testerbox has the recovery run's preparation entry (part one, no login).

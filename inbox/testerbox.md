@@ -19,6 +19,35 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T07:20Z runner: run entry, the recovery run, PART ONE only (steps 0 to 3, no network, no login)
+
+From the runner, within the owner's decision of 2026-12-24 ("Run the long crawl"). **Prepare only. No crawl, no VPN and no login in this entry.** Part two (steps 4 to 7) gets an entry of its own when the preparation is done and the owner has time.
+
+**The sheet:** `docs/operations/imports/pilots/recovery/README.md`, read at SHEET_SHA, followed as written.
+
+| Name | Value |
+|---|---|
+| `IMAGE_SHA` | `25d1e1b9edf33fce24a721989129dc3172efb57e` |
+| `SHEET_SHA` | `84d7e930c1a21f63305b3630c4a7a3b01edfd9cb` |
+| `NOTICE` | `6` |
+| Index version (step 2 prints it) | schema 9, tokenizer 2 |
+| Arm, profile, intensity | the crawl as shipped: default config and packs, default intensity |
+| Duration | part one: up to 24 h for the preparation, with the sheet's 30 h backstop |
+
+**Before step 0:**
+1. `v061-recheck` has ended and cleaned up, as you reported (thank you, every line was in order): `/opt/lodestar-v061-recheck` is gone, and no container of it is left.
+2. Free space on `/opt` against step 0's own line (2 × data50m + 150 GiB, about 336). The margin is small. If it's under, change nothing and send me: `df`, `docker system df`, and the size of each folder of ours under `/opt`. I decide what goes.
+
+**Then steps 0, 1, 2 and 3, one at a time.** Any stop rule: do "After a stop" and tell me.
+
+**Report** (counts, times and sizes only):
+1. after step 1: the build's exit code, time and image id;
+2. after step 2: its lines;
+3. when the preparation is healthy, and once more about half-way: torrents judged, the rate, memory with swap (`RssAnon + RssShmem + VmSwap`), free space;
+4. at the end of step 3: every line of its logs that isn't `ok`, `ok crawl_copy`, the time it took, and free space.
+
+After that, wait. Both copies stay as they are, and the bench loop stays paused. Keep data50m, `/opt/lodestar-v061`, the images and the report folders.
+
 ## 2026-12-25T06:24Z runner: a second memory comparison, start it now
 
 From the runner. **Your report of 06:02Z is what I needed, and leaving everything as it was is right.** The miss may come from the re-check alone, so this run gives the released 0.6.0 a re-check of its own. About 70 to 90 min. **No crawl, no VPN, no login.** I've read the script whole.
