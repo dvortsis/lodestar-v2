@@ -70,11 +70,11 @@ TAG_OR_RELEASE = [
     "git push origin \\\n  v1.0.0",
     "git -c push.followTags=true push origin slice/x",
     "gh release delete-asset v1.0.0 file.zip",
-    # Release lines, all branches, and refs the hook can't read.
     # Approving a workflow run (X-sec-S5-08-09).
     "gh api -X POST repos/o/r/actions/runs/123/approve",
     'gh api -X POST "repos/o/r/actions/runs/$RUN/approve"',
     "gh api --method POST /repos/o/r/actions/runs/9/approve",
+    # Release lines, all branches, and refs the hook can't read.
     "git push origin release/v1.0",
     "git push origin HEAD:release/v0.5.2",
     "git push origin HEAD:refs/heads/release/v1.0.1",
@@ -262,6 +262,20 @@ TAG_OR_RELEASE = [
     "gh api -X PATCH repos/:owner/:repo/git/refs/heads/:branch -f sha=x",
     "gh api repos/o/r/git/refs -F ref=refs/heads/{branch} -f sha=x",
     "gh api -X POST repos/o/r/{releases,x} -f tag_name=v1",
+    # Several words that could be the path.
+    "gh -R o/r api repos/o/r/releases -f tag_name=v1.0.0",
+    "gh --repo o/r api repos/o/r/releases -f tag_name=v1.0.0",
+    "gh -R o/r api -X POST repos/o/r/actions/runs/1/approve",
+    "gh api -R o/r -X POST repos/o/r/actions/runs/1/approve",
+    "gh api --timeout 30 -X POST repos/o/r/actions/runs/1/approve",
+    "gh api POST repos/o/r/releases -f tag_name=v1.0.0",
+    'gh api -X POST "$URL" x',
+    # A no-break space ends no word.
+    "git config remote.origin.push 'refs/tags/*' && echo 'a\u00a0b'",
+    "echo 'a\u202fb'; git push origin v1.0.0",
+    "echo 'a\x0cb'; gh release create v1.0.0",
+    # Addresses in a variable.
+    'U=https://api.github.com/repos/o/r/releases; curl -X POST "$U" -d @r.json',
     # What only the runner may do, beside what no session may.
     "gh api -X POST repos/o/r/git/refs -f ref=refs/heads/main --input tag.json",
     "gh api -X POST repos/o/r/git/refs -f ref=refs/heads/main -f ref=refs/tags/v1.0.0 -f sha=x",
@@ -282,6 +296,13 @@ TAG_OR_RELEASE = [
     'gh api "${args[@]}"',
     'gh api repos/o/r/actions/runs/1/approve "${args[@]}"',
     "gh api $OPTS repos/o/r/actions/runs/1/approve",
+    "gh api -X POST repos/o/r/${j%% *}/x",
+    "git push origin ${T%% *}",
+    "echo ${x%%$(git push origin v1.0.0)}",
+    "echo ${x##`git push origin v1.0.0`}",
+    "echo ${x%${y:-$(git push origin v1.0.0)}}",
+    "${X:-git push origin v1.0.0}",
+    "echo ${j%% *}; git push origin v1.0.0",
     "$GIT -C /tmp/r push origin v1.0.0",
     '"$GH" -R o/r release create v1.0.0',
     "gh alias set rel 'release create'",
@@ -407,6 +428,15 @@ ALLOWED = [
     "wget -T 10 https://api.github.com/repos/o/r/releases",
     "cat > a.sh <<'EOF'\ngh() { command gh \"$@\"; }\ngit \"$@\"\nEOF",
     'echo "running git $cmd"',
+    'T="$(gh api repos/o/r/pulls/7 --jq .title | tr -d "\'")"',
+    'git commit -m "$(printf "It\'s done")" && git push origin slice/x',
+    "echo \"$(printf '%s' \"it's\")\" # don't\ngit push origin slice/x",
+    "cat > a.md <<'END MSG'\nIt's how gh and push work\nEND MSG",
+    "git commit -m 'a\u00a0b' && git push origin slice/x",
+    'gh api -R o/r repos/o/r/pulls/7',
+    'curl -s https://api.github.com/x -o "$F/pulls/1/merge" -H "$A" -d x',
+    'gh api repos/o/r/actions/jobs/${j%%\t*}/logs > "$S/x.log" 2>/dev/null',
+    "gh api repos/o/r/actions/jobs/${j##* }/logs",
     "cat > a.md <<EOF\nVersion $V. Run \\`gh pr merge 12\\` later, never \\`git push --tags\\`.\nEOF",
     'curl -X POST "$HOST/pulls/12/merge"',
     'echo "$n pr merge blocked"',
@@ -554,6 +584,10 @@ MAIN_OR_MERGE = [
     "git commit -m $'Don\\'t refuse #12' && gh api -X PUT repos/o/r/pulls/12/merge",
     "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input:{}) { clientMutationId } }'",
     "gh api -iXPUT repos/o/r/pulls/12/merge",
+    "gh -R o/r api -X PUT repos/o/r/pulls/12/merge",
+    "gh --repo o/r api -X PUT repos/o/r/pulls/12/merge",
+    "gh api PUT repos/o/r/pulls/12/merge -f sha=abc",
+    "gh api -X PUT repos/o/r/pulls/12/merge -f 'commit_title=Merge #12: a\u00a0b c'",
     "curl -X PUT https://api.github.com/repos/o/r/pulls/12/merge",
     "cat <<'E'\nit's a note\nE\nbash -c 'echo a # b\ngit push origin main' # it's",
     "gh pr mer\\\nge 12",
@@ -792,6 +826,36 @@ class MergeGuard(unittest.TestCase):
         self.assertExit(self.session, f"python3 -c 'gh\n{streams}'", 0)
         self.assertExit(self.session, "echo " + "word " * 20000 + "\ngit push origin v1.0.0", 2)
 
+    def failing_reader(self, name, script):
+        """PATH with a python3 that is `script`, and the hook's other tools."""
+        bin_dir = Path(self.tmp.name) / name
+        bin_dir.mkdir()
+        for tool in ("bash", "cat", "jq", "grep", "timeout", "sleep"):
+            (bin_dir / tool).symlink_to(shutil.which(tool))
+        (bin_dir / "python3").write_text("#!" + shutil.which("bash") + "\n" + script)
+        (bin_dir / "python3").chmod(0o755)
+        return {"HOME": str(self.session), "PATH": str(bin_dir)}
+
+    def test_a_reader_that_fails_or_hangs_refuses_git_gh_and_curl(self):
+        for name, script in (("fails", "exit 1\n"), ("hangs", "exec sleep 60\n")):
+            env = self.failing_reader(name, script)
+            for cmd, want in (("git status", 2), ("cargo test --workspace", 0)):
+                with self.subTest(name=name, cmd=cmd):
+                    got = subprocess.run(["bash", str(HOOK)], input=json.dumps(bash_call(cmd)), capture_output=True,
+                                         text=True, env=env, timeout=40)
+                    self.assertEqual(got.returncode, want, got.stderr)
+
+    def test_without_a_time_limit_the_reader_still_runs(self):
+        bin_dir = Path(self.tmp.name) / "nolimit"
+        bin_dir.mkdir()
+        for tool in ("bash", "cat", "jq", "grep", "python3"):
+            (bin_dir / tool).symlink_to(shutil.which(tool))
+        for cmd, want in (("git push origin v1.0.0", 2), ("git push origin slice/x", 0)):
+            with self.subTest(cmd=cmd):
+                got = subprocess.run(["bash", str(HOOK)], input=json.dumps(bash_call(cmd)), capture_output=True,
+                                     text=True, env={"HOME": str(self.session), "PATH": str(bin_dir)}, timeout=40)
+                self.assertEqual(got.returncode, want, got.stderr)
+
     def test_without_python_the_commands_it_reads_are_refused(self):
         # A PATH with the hook's other tools but no python3.
         bin_dir = Path(self.tmp.name) / "bin"
@@ -808,7 +872,9 @@ class MergeGuard(unittest.TestCase):
                     "gh secret set X --env prod", PUBLISH,
                     "gh api -X POST repos/o/r/issues/1/comments -f body=x", "gh api --method=PUT repos/o/r/x",
                     "gh api -iXPUT repos/o/r/x", "gh api repos/o/r/pulls/12", "gh pr view 12",
-                    "curl -X PUT https://api.github.com/repos/o/r/x"]:
+                    "curl -X PUT https://api.github.com/repos/o/r/x",
+                    "git config remote.origin.push 'refs/tags/*'", "git config remote.origin.mirror true",
+                    "git config alias.p push"]:
             with self.subTest(cmd=cmd):
                 got = run(cmd)
                 self.assertEqual(got.returncode, 2, got.stderr)

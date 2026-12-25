@@ -36,6 +36,7 @@ TAG_CHECK=$(cat <<'PY'
 import json, os, re, shlex, sys, urllib.parse
 
 OPS = ";&|()<>"
+BLANK = re.compile(r"[ \t\r\n]")  # what ends a word here and in shlex: not a no-break space
 WORD_OR_OP = re.compile(r"[;&|()<>]+|[^\s;&|()<>]+")
 
 
@@ -75,7 +76,7 @@ def scan(text):
             i += 2
             prev = "x"
             continue
-        elif c == "#" and (prev.isspace() or prev in OPS):
+        elif c == "#" and (prev in " \t\r\n" or prev in OPS):
             end = text.find("\n", i)
             i = len(text) if end < 0 else end
             prev = "\n"
@@ -107,7 +108,7 @@ def words(text):
         return [t.strip("'\"") for t in WORD_OR_OP.findall(text)]
 
 
-DELIMITER = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(\\|['\"])?([\w.-]+)")
+DELIMITER = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(?:(['\"])([^'\"\n]+)\1|(\\)?([\w.-]+))")
 GUARDED = re.compile(r"(?<![\w.-])(gh|push)(?![\w-])|publish_release|api\.github\.com|graphql", re.I)
 
 
@@ -122,7 +123,7 @@ def heredocs(text):
         rest.append(line)
         i += 1
         for m in DELIMITER.finditer(line) if "<<" in line else ():
-            quoted, end = m.groups()
+            quoted, end = m.group(1) or m.group(3), (m.group(2) or m.group(4)).strip()
             if last.get(end, -1) < i:
                 continue  # nothing ends it: not a heredoc
             start = i
@@ -139,11 +140,39 @@ def unread(whole):
     leaves a quote open while the text names something the hook guards."""
     if not GUARDED.search(whole):
         return False
-    try:
-        split(scan(heredocs(whole)[0]))
-    except ValueError:
-        return True
-    return False
+    text, stack, prev, i = heredocs(whole)[0], [], "\n", 0
+    while i < len(text):
+        c, top = text[i], stack[-1] if stack else ""
+        if c == "\\" and top != "'":
+            prev, i = "x", i + 2
+            continue
+        if top in ("'", "$'"):
+            if c == "'":
+                stack.pop()
+        elif c == "`" and "`" in stack:
+            del stack[len(stack) - 1 - stack[::-1].index("`"):]
+        elif c == "`" or text.startswith("$(", i):
+            # What it holds is read on its own, inside "..." too.
+            stack.append("`" if c == "`" else "(")
+            i += c == "$"
+        elif top == '"':
+            if c == '"':
+                stack.pop()
+        elif c in "'\"" or text.startswith("$'", i):
+            stack.append(c if c != "$" else "$'")
+            i += c == "$"
+        elif c == "(":
+            stack.append(c)
+        elif c == ")" and top == "(":
+            stack.pop()
+        elif c == "#" and (prev in " \t\r\n" or prev in OPS):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            prev = "\n"
+            continue
+        prev = c
+        i += 1
+    return any(q in ("'", '"', "$'") for q in stack)
 
 
 def ticks(script):
@@ -217,7 +246,7 @@ def commands(text, depth=0, script=None):
     if cmd:
         out.append(Command(cmd, run))
     for k, t in enumerate(toks):
-        if re.search(r"\s", t):
+        if BLANK.search(t):
             # A word after `-c` is a script; any other is as likely prose.
             shell = k > 0 and re.fullmatch(r"-\w*c", toks[k - 1]) is not None
             out += commands(scan(t), depth + 1, t if shell and run else None)
@@ -226,7 +255,7 @@ def commands(text, depth=0, script=None):
     for c in list(out):
         for k, w in enumerate(c):
             if os.path.basename(w) == "eval" or (w in ("-S", "--split-string") and "env" in map(os.path.basename, c[:k])):
-                if any(re.search(r"\s", x) for x in c[k + 1:]):
+                if any(BLANK.search(x) for x in c[k + 1:]):
                     joined = " ".join(c[k + 1:])
                     out += commands(joined, depth + 1, joined if run else None)
     return out
@@ -366,7 +395,7 @@ def check_git(args, fed):
 # gh's flags that take a value, per command, as gh 2.89 has them: the short
 # ones as one string. BOOLS are the short ones that take none.
 GH_VALUES = {
-    "api": ("XfFHqtp", {"method", "field", "raw-field", "input", "header", "jq", "template", "hostname",
+    "api": ("XfFHqtpR", {"repo", "method", "field", "raw-field", "input", "header", "jq", "template", "hostname",
                         "cache", "preview"}),
     "comment": ("bFR", {"body", "body-file", "repo"}),
     "close": ("crR", {"comment", "reason", "duplicate-of", "repo"}),
@@ -619,10 +648,7 @@ def check_gh(args, whole, fed=False):
     """The refusal for a gh command, read both ways gh_split can; one that
     holds for every session comes first. `fed`: xargs or parallel supplies
     more words, so a write has to name what it writes to."""
-    found = [r for r in (check_gh_as(args, whole, True, fed), check_gh_as(args, whole, False, fed)) if r]
-    # Every session's first, then what the runner may do, then a command it can't name.
-    found.sort(key=lambda r: 2 if r in IF_RUN else isinstance(r, tuple))
-    return found[0] if found else None
+    return strictest(check_gh_as(args, whole, greedy, fed) for greedy in (True, False))
 
 
 def check_gh_as(args, whole, greedy, fed):
@@ -697,15 +723,24 @@ def check_api(rest, whole, fed):
             input_src = value
     if any(re.search(r"\$([@*]|\{([@*]|\w+\[[@*]))", p) for p in pos):
         return "this session may not call the API with words from a list; write them out."
-    endpoint = pos[0] if pos else None
     method = (method or ("POST" if fields or input_src is not None else "GET")).upper()
-    if endpoint is None:
+    if not pos:
         return FED if fed and method != "GET" else None
-    if len(pos) > 1 and any("$" in p for p in pos):
-        # gh takes one path: the other words are flags in a variable, which
-        # may make it a write, to whichever word is the path.
-        method = "?" if method == "GET" else method
-        endpoint = next((p for p in pos if "$" not in p), endpoint)
+    if len(pos) > 1 and method == "GET" and any("$" in p for p in pos):
+        method = "?"  # flags in a variable may make it a write
+    # gh takes one path. Of several words any may be it: the strictest counts.
+    return strictest(check_path(p, method, fields, input_src, whole) for p in pos)
+
+
+def strictest(reasons):
+    """The refusal that holds for every session, or else for all but the
+    runner, or else for a command that can't be named."""
+    found = sorted((r for r in reasons if r), key=lambda r: 2 if r in IF_RUN else isinstance(r, tuple))
+    return found[0] if found else None
+
+
+def check_path(endpoint, method, fields, input_src, whole):
+    """`gh api` with this path, method, fields and `--input`."""
     path = api_path(endpoint)
     if re.search(r"(^|/)graphql$", path):
         # A body from a file or stdin can't be read here; `-f query=` covers
@@ -799,47 +834,64 @@ def check_api(rest, whole, fed):
 
 
 GITHUB_URL = re.compile(r"(?:api|uploads)\.github\.com(/.*)|^\$\{?\w+\}?(/repos/.*|/graphql.*)", re.I | re.S)
-VARIABLE_URL = re.compile(r"^\$\{?\w+\}?(/.*)", re.S)
-CURL_VALUES = "AbcCdDeEFhHKmoPQrtTuUwxXyYz"  # curl's short flags that take a value
+VARIABLE_URL = re.compile(r"^\$\{?\w+\}?(/.*)?$", re.S)
+# The flags whose value is the next word, which is no address: short, long.
+CURL_VALUES = {"curl": "AbcCdDeEFhHKmoPQrtTuUwxXyYz", "wget": "aABDeiIloOPQRtTUwX"}
+CURL_LONG = re.compile(r"--(request|method|header|output|output-document|data|data-raw|data-binary|data-ascii|"
+                       r"data-urlencode|json|form|form-string|user|user-agent|referer|referrer|cookie|cookie-jar|"
+                       r"write-out|upload-file|max-time|connect-timeout|retry|retry-delay|retry-max-time|cacert|"
+                       r"cert|key|config|dump-header|timeout|tries|post-data|post-file|body-data|body-file)$")
 
 
 def check_curl(name, args, whole):
     """curl or wget writing to GitHub's API, by the same rules as `gh api`;
     its body isn't read."""
-    paths = [m.group(1) or m.group(2) for m in map(GITHUB_URL.search, args) if m]
-    if "api.github.com" in whole.lower():
-        # The variable may hold the address up to the repository.
-        paths += [m.group(1) for m in map(VARIABLE_URL.match, args) if m]
-    if not paths:
-        return None
-    method, data, get = None, False, False
-    for k, a in enumerate(args):
-        nxt = args[k + 1] if k + 1 < len(args) else ""
-        m = re.match(r"--(?:request|method)(?:=(.*))?$", a)
-        if m:
-            method = m.group(1) or nxt
-        elif re.match(r"--(data|json|form|upload-file|post-|body-)", a):
-            data = True
-        elif a == "--get":
-            get = True
-        elif name == "curl" and re.match(r"-[^-]", a):
+    urls, method, data, get, k = [], None, False, False, 0
+    while k < len(args):
+        a = args[k]
+        k += 1
+        nxt = args[k] if k < len(args) else ""
+        if a.startswith("--"):
+            m = re.match(r"--(?:request|method)(?:=(.*))?$", a)
+            if m:
+                method = m.group(1) or nxt
+            data = data or re.match(r"--(data|json|form|upload-file|post-|body-)", a) is not None
+            get = get or a == "--get"
+            if a.startswith("--url="):
+                urls.append(a[len("--url="):])
+            k += CURL_LONG.match(a) is not None
+        elif re.match(r"-[^-]", a):
             for j, c in enumerate(a[1:], 2):
-                get = get or c == "G"
-                if c == "X":
-                    method = a[j:] or nxt
-                data = data or c in "dFT"
-                if c in CURL_VALUES:
+                if name == "curl":
+                    get = get or c == "G"
+                    data = data or c in "dFT"
+                    if c == "X":
+                        method = a[j:] or nxt
+                if c in CURL_VALUES[name]:
+                    k += j == len(a)
                     break
+        else:
+            urls.append(a)
     if method is None and data and not get:
         method = "POST"
     if method is None:
         return None
-    found = [r for r in (check_api(["-X", method, "--input", "-", p], whole, False) for p in paths[:50]) if r]
-    return next((r for r in found if isinstance(r, str)), found[0] if found else None)
+    paths = [m.group(1) or m.group(2) for m in map(GITHUB_URL.search, urls) if m]
+    if "api.github.com" in whole.lower():
+        # The variable may hold the address up to the repository, or all of it.
+        named = [m.group(1) for m in map(VARIABLE_URL.match, urls) if m]
+        if None in named and method.upper() != "GET":
+            return "this session may not write to an address in a variable when the command names GitHub's API."
+        paths += [p for p in named if p]
+    return strictest(check_api(["-X", method, "--input", "-", p], whole, False) for p in paths[:50])
+
+
+# `${x%% *}`: one word, whose pattern only trims and never runs.
+TRIM = re.compile(r"\$\{\w+[%#][^{}()'\"`$\\\n;&|<>]*\}")
 
 
 def main():
-    raw = sys.stdin.read()
+    raw = TRIM.sub(lambda m: re.sub(r"\s", "_", m.group()), sys.stdin.read())
     # Continuation lines joined as the shell does; an escaped backslash at a
     # line's end joins nothing.
     whole = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", raw)
@@ -910,17 +962,23 @@ comment_reason=
 if [ "$tool" = Bash ]; then
   cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
   hook_cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)
-  reason=$(printf '%s' "$cmd" | HOOK_CWD="$hook_cwd" python3 -I -c "$TAG_CHECK" 2>/dev/null)
+  # Far less than the time a hook may take, so a slow reading ends in a refusal.
+  limit=()
+  command -v timeout >/dev/null && limit=(timeout 10)
+  reason=$(printf '%s' "$cmd" | HOOK_CWD="$hook_cwd" "${limit[@]}" python3 -I -c "$TAG_CHECK" 2>/dev/null)
   case $? in
     0) ;;
     2) refuse_tag "$reason" ;;
     3) merge_reason=$reason ;;
     4) comment_reason=$reason ;;
     *)
-      # The parser didn't run (no python3) or failed: refuse what names a
-      # push, gh or a guarded path, so reading and committing still work.
-      if printf '%s\n' "$cmd" | grep -Eiq -e '(^|[^[:alnum:]_.-])(gh|push)([^[:alnum:]_-]|$)' \
-           -e 'publish_release|api\.github\.com|graphql'; then
+      # The reader failed or took too long: refuse whatever names git, gh or
+      # curl. Without python3 it can't run at all: refuse what names a push,
+      # gh or a guarded setting or path, so reading and committing still work.
+      named='gh|push'
+      command -v python3 >/dev/null && named='git|gh|push|curl|wget'
+      if printf '%s\n' "$cmd" | grep -Eiq -e "(^|[^[:alnum:]_.-])($named)([^[:alnum:]_-]|\$)" \
+           -e 'publish_release|api\.github\.com|graphql|remote\..*(push|mirror)|--mirror|followtags|alias\.'; then
         refuse_tag "the guard couldn't read this command."
       fi ;;
   esac
