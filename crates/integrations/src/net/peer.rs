@@ -94,6 +94,18 @@ pub trait PeerCheck: Send + Sync {
     /// credentials and the destination. An address the check doesn't
     /// concern itself with, or one nothing listens on, is `Ok`.
     fn listener(&self, addr: SocketAddr) -> BoxFuture<'_, Result<(), ListenerRefusal>>;
+
+    /// [`listener`](Self::listener) again, ahead of the first byte on the
+    /// connection from `local` to `peer`, begun at `since`. Where nothing
+    /// listens at `peer` any more, whoever holds the connection's other end
+    /// is judged instead, as [`check`](Self::check) does: it's `Ok` only
+    /// when nothing on this machine has it (a container's published port).
+    fn connected(
+        &self,
+        local: SocketAddr,
+        peer: SocketAddr,
+        since: SystemTime,
+    ) -> BoxFuture<'_, Result<(), ListenerRefusal>>;
 }
 
 static PROCESS: OnceLock<Arc<dyn PeerCheck>> = OnceLock::new();
@@ -124,7 +136,7 @@ pub fn peer_check_is_set() -> bool {
 
 /// Which check a client's connections take.
 #[derive(Clone, Default)]
-pub(super) enum PeerSlot {
+pub(crate) enum PeerSlot {
     /// The process's, when one is set.
     #[default]
     Process,
@@ -146,7 +158,7 @@ impl fmt::Debug for PeerSlot {
 
 impl PeerSlot {
     /// The check that applies at this moment, if any.
-    pub(super) fn get(&self) -> Option<Arc<dyn PeerCheck>> {
+    pub(crate) fn get(&self) -> Option<Arc<dyn PeerCheck>> {
         match self {
             PeerSlot::Process => PROCESS.get().cloned(),
             PeerSlot::Own(c) => Some(Arc::clone(c)),

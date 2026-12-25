@@ -50,7 +50,7 @@ releases.
 | Port       | Use                                                              |
 | ---------- | ---------------------------------------------------------------- |
 | `8090/tcp` | Web UI, API, `/healthz`, `/metrics`.                             |
-| `6881/udp` | DHT. Forward it on your router for the best reach.               |
+| `6881/udp` | DHT. Recommended: don't forward it on your router; Lodestar works without that. Forwarding gives better reach, but it opens the port to the internet. |
 | `6881/tcp` | Reserved for incoming peer connections; nothing listens yet.     |
 
 ### Who can open the web UI

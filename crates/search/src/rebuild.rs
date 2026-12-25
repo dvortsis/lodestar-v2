@@ -1139,16 +1139,30 @@ impl Serving {
     /// Stops the rebuild (which commits what it has, to resume next
     /// time) and the live indexer (which commits what's pending).
     pub fn shutdown(self) -> Result<()> {
-        self.halt()
+        self.halt(false)
+    }
+
+    /// [`Serving::shutdown`], then waits for the live indexer's merges
+    /// and, up to `timeout`, for a title build under way, so nothing
+    /// writes in the index's folder after it returns `true`: for a tool
+    /// about to remove the folder (X-bench-scratch-race). `false` when the
+    /// title build is still going. Only the last writer's merges are waited
+    /// for: not those left by an earlier [`Serving::stop`], by a rebuild
+    /// that was stopped or swapped in, or by a writer reopened after an
+    /// error. The server doesn't call this.
+    pub fn shutdown_and_finish(self, timeout: Duration) -> Result<bool> {
+        self.halt(true)?;
+        Ok(self.index().titles().close(timeout))
     }
 
     /// [`Serving::shutdown`] through a shared handle; later calls do
     /// nothing.
     pub fn stop(&self) -> Result<()> {
-        self.halt()
+        self.halt(false)
     }
 
-    fn halt(&self) -> Result<()> {
+    /// `finish`: waits for the live indexer's merges too.
+    fn halt(&self, finish: bool) -> Result<()> {
         self.shared.stop.store(true, Ordering::Relaxed);
         if let Some(t) = lock(&self.sweeper).take() {
             t.thread().unpark();
@@ -1163,6 +1177,7 @@ impl Serving {
             let _ = t.join();
         }
         match lock(&self.shared.live).take() {
+            Some(live) if finish => live.stop_and_finish(),
             Some(live) => live.stop(),
             None => Ok(()),
         }
@@ -1171,7 +1186,7 @@ impl Serving {
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        if let Err(e) = self.halt() {
+        if let Err(e) = self.halt(false) {
             lodestar_log::log_event!(
                 crate::log_events::STOP_FAILED,
                 what = "index",
@@ -2914,6 +2929,31 @@ mod tests {
         assert!(handle.leases().is_empty());
         drop(handle);
         Arc::try_unwrap(serving).unwrap().shutdown().unwrap();
+    }
+
+    /// X-flake-ingest-bench-folder: after `shutdown_and_finish` the title
+    /// builds have ended for good, and the folder can go.
+    #[test]
+    fn shutdown_and_finish_ends_the_title_builds_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, db) = (dir.path().join("index"), dir.path().join("s.db"));
+        drop(Store::open(&db, StoreConfig::default()).unwrap());
+        let serving = Serving::open_or_rebuild(&root, &db, ServingConfig::default()).unwrap();
+        let titles = serving.index().titles().clone();
+        assert!(
+            serving
+                .shutdown_and_finish(Duration::from_secs(60))
+                .unwrap()
+        );
+        // A builder woken from its wait still counts until its thread ends.
+        let end = Instant::now() + Duration::from_secs(10);
+        while titles.is_running() {
+            assert!(Instant::now() < end, "the builder didn't end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        titles.follow(db);
+        assert!(!titles.is_running(), "a build started after the end");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

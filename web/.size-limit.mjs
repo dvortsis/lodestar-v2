@@ -1751,7 +1751,9 @@ export default [
 	// The listener refusal says what to do beside a companion (X-sec-SD-14): 18,578 → 18,670 B,
 	// measured 18,661 B.
 	// X-va-dialogs (runner grant, 2026-12-24): 18,670 → 18,672 B, measured 18,672 B: the shared modal's changes.
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '18672 B'),
+	// + what to do when a mail test is refused, in both languages (X-sec-SD-26, runner grant,
+	// 2026-12-24): 18,672 → 19,181 B, measured 19,181 B.
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19181 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(
