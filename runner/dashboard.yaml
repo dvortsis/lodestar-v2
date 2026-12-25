@@ -713,6 +713,7 @@ placement:
   - X-flake-row-actions-size
   - X-flake-ingest-bench-folder
   - X-flake-torrent-cache-promoted
+  - X-flake-peer-check-port
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
