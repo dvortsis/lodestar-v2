@@ -30075,7 +30075,7 @@
           },
           "drained": {
             "type": "boolean",
-            "description": "A drain stands and the worker isn't connected (`status` can only\nsay `offline`): it handed its work back and stopped, and would stop\nagain each time it starts, until it's resumed."
+            "description": "A drain stands and the worker isn't connected: it stops again each\ntime it starts, until it's resumed or the main Lodestar restarts (a\ndrain isn't saved; a pause is). `status` then says `offline`, or\n`quarantined` for one that is quarantined too."
           },
           "external_ips": {
             "type": "array",
@@ -30290,7 +30290,7 @@
           "offline": {
             "type": "integer",
             "format": "int64",
-            "description": "Of `workers`, how many are offline. Counted here, with `skewed`, so\nevery screen shows the server's number (`docs/metrics.md`).",
+            "description": "Of `workers`, how many are offline and not `drained`: one that was\ntold to stop is no problem to report. Counted here, with `skewed`, so\nevery screen shows the server's number (`docs/metrics.md`).",
             "minimum": 0
           },
           "skewed": {

@@ -208,6 +208,10 @@ impl Saved {
         if let Some(b) = p.budget {
             self.cpu_permille = b.cpu_permille;
             self.ram_mb = b.ram_mb;
+            // Not supported: one saved by an earlier build goes with the
+            // budget it was part of.
+            self.up_kbps = 0;
+            self.down_kbps = 0;
         }
         if let Some(cap) = p.pool_cap {
             self.pool_cap = cap;
@@ -2435,6 +2439,22 @@ mod tests {
         assert_eq!(s.pin(), DhtPin::Off);
         assert_eq!(s.settings().pool_cap, 7);
         assert_eq!(Saved::parse(r#"{"v":2}"#), None);
+        // Speed limits an earlier build saved stay until the budget is saved.
+        (s.up_kbps, s.down_kbps) = (1000, 4000);
+        s.apply(&WorkerPatch {
+            pool_cap: Some(8),
+            ..WorkerPatch::default()
+        });
+        assert_eq!((s.up_kbps, s.down_kbps), (1000, 4000));
+        s.apply(&WorkerPatch {
+            budget: Some(lodestar_api::dto::workers::WorkerBudgetPatch {
+                cpu_permille: 500,
+                ram_mb: 0,
+                ..Default::default()
+            }),
+            ..WorkerPatch::default()
+        });
+        assert_eq!((s.up_kbps, s.down_kbps, s.cpu_permille), (0, 0, 500));
     }
 
     fn denied(items: &[GrantItem]) -> bool {

@@ -899,6 +899,11 @@ fn the_list_counts_offline_and_skewed_workers() {
             with(4, WorkerStatus::Offline, false),
             with(5, WorkerStatus::Offline, true),
             with(6, WorkerStatus::Quarantined, false),
+            // Told to stop: no problem to count.
+            Worker {
+                drained: true,
+                ..with(7, WorkerStatus::Offline, false)
+            },
         ],
     );
     assert_eq!((list.offline, list.skewed), (2, 2));

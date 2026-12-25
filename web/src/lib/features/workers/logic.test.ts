@@ -9,6 +9,7 @@ import {
 	remember,
 	secondsLeft,
 	sorted,
+	tone,
 	type Sample
 } from './logic';
 import { worker } from './fixtures';
@@ -31,6 +32,13 @@ describe('sorted', () => {
 			worker(6, { name: 'f', status: 'quarantined' })
 		];
 		expect(sorted(ws).map((w) => w.id)).toEqual([6, 5, 4, 3, 2, 1]);
+	});
+
+	it('puts a worker drained on purpose with the draining ones, not the problems', () => {
+		const drained = worker(1, { name: 'a', status: 'offline', drained: true });
+		const ws = [worker(2, { name: 'b' }), drained, worker(3, { name: 'c', clock_skewed: true })];
+		expect(sorted(ws).map((w) => w.id)).toEqual([3, 1, 2]);
+		expect(tone(drained)).toBe('info');
 	});
 
 	it('orders by name within a rank, unnamed last, then by id', () => {
@@ -158,7 +166,7 @@ describe('patchOf', () => {
 			errors: {
 				cpu_permille: { min: 1, max: 1000 },
 				pool_cap: { min: 1, max: 1_000_000 },
-				ram_mb: { min: 0, max: 4_294_967_295 }
+				ram_mb: { min: 0, max: 1_048_576 }
 			}
 		});
 	});

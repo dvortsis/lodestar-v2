@@ -12563,9 +12563,10 @@ export interface components {
              */
             display_name: string | null;
             /**
-             * @description A drain stands and the worker isn't connected (`status` can only
-             *     say `offline`): it handed its work back and stopped, and would stop
-             *     again each time it starts, until it's resumed.
+             * @description A drain stands and the worker isn't connected: it stops again each
+             *     time it starts, until it's resumed or the main Lodestar restarts (a
+             *     drain isn't saved; a pause is). `status` then says `offline`, or
+             *     `quarantined` for one that is quarantined too.
              */
             drained: boolean;
             /**
@@ -12698,7 +12699,8 @@ export interface components {
             allowed: boolean;
             /**
              * Format: int64
-             * @description Of `workers`, how many are offline. Counted here, with `skewed`, so
+             * @description Of `workers`, how many are offline and not `drained`: one that was
+             *     told to stop is no problem to report. Counted here, with `skewed`, so
              *     every screen shows the server's number (`docs/metrics.md`).
              */
             offline: number;

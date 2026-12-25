@@ -160,7 +160,7 @@ describe('Workers screen: the drawer', () => {
 
 	it.each([
 		['admin', 'By an admin'],
-		['reverify_failed', "A spot check of its results didn't match"],
+		['reverify_failed', "A result it sent didn't match what this server found"],
 		['unreadable', "Its saved state couldn't be read"]
 	] as const)('says why a worker is quarantined: %s', async (reason, words) => {
 		const since = reason === 'unreadable' ? null : 1;
@@ -169,6 +169,8 @@ describe('Workers screen: the drawer', () => {
 		);
 		const drawer = await openDrawer('alpha');
 		expect(text(drawer.querySelector('[data-fact="quarantine"]')!)).toContain(words);
+		// Since when, unless its saved state couldn't be read.
+		expect(drawer.querySelectorAll('[data-fact="quarantine"] time')).toHaveLength(since ? 1 : 0);
 	});
 
 	it('says the worker stopped crawling on its own while its VPN is down', async () => {

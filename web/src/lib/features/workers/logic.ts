@@ -5,18 +5,17 @@ import type { components } from '$lib/api/schema';
 export type Worker = components['schemas']['Worker'];
 export type WorkerList = components['schemas']['WorkerList'];
 export type WorkerStatus = components['schemas']['WorkerStatus'];
-export type WorkerBudget = components['schemas']['WorkerBudget'];
 export type WorkerPatch = components['schemas']['WorkerPatch'];
 export type TokenCreated = components['schemas']['WorkerTokenCreated'];
 export type PurgePreview = components['schemas']['WorkerPurgePreview'];
 
 /**
  * Problems first (review 02 §5.7): quarantined, offline, then a connected worker whose clock is off,
- * then draining, paused and online. A worker's status is the server's; only the order is ours.
+ * then draining or drained, paused and online. A worker's status is the server's; only the order is ours.
  */
 export function rank(w: Worker): number {
 	if (w.status === 'quarantined') return 0;
-	if (w.status === 'offline') return 1;
+	if (w.status === 'offline') return w.drained ? 3 : 1;
 	if (w.clock_skewed) return 2;
 	if (w.status === 'draining') return 3;
 	if (w.status === 'paused') return 4;
@@ -37,6 +36,7 @@ export function sorted(workers: readonly Worker[]): Worker[] {
 /** The severity a status is shown with (icon + text): the icons and inks of `ui/status`. */
 export function tone(w: Worker): 'success' | 'warning' | 'error' | 'info' {
 	if (w.status === 'quarantined') return 'error';
+	if (w.status === 'offline' && w.drained) return 'info';
 	if (w.status === 'offline' || w.clock_skewed) return 'warning';
 	if (w.status === 'online') return 'success';
 	return 'info';
@@ -143,11 +143,11 @@ export function countdown(seconds: number): string {
 export const JOIN_KINDS = ['cli_read', 'docker_run', 'compose', 'unraid', 'windows'] as const;
 export type JoinKind = (typeof JOIN_KINDS)[number];
 
-/** The budget form's limits, the API's own (WorkerBudget, WorkerPatch). */
+/** The budget form's limits, the API's own (WorkerBudgetPatch, WorkerPatch). */
 export const LIMITS = {
 	cpu_permille: { min: 1, max: 1000 },
 	pool_cap: { min: 1, max: 1_000_000 },
-	ram_mb: { min: 0, max: 4_294_967_295 }
+	ram_mb: { min: 0, max: 1_048_576 }
 } as const;
 
 /** The budget fields as the form holds them: text, as typed. */

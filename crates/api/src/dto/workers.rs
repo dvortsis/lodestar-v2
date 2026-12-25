@@ -130,9 +130,10 @@ pub struct Worker {
     /// `name`; null when none is set. `name` and `id` don't change.
     #[schema(required = true)]
     pub display_name: Option<String>,
-    /// A drain stands and the worker isn't connected (`status` can only
-    /// say `offline`): it handed its work back and stopped, and would stop
-    /// again each time it starts, until it's resumed.
+    /// A drain stands and the worker isn't connected: it stops again each
+    /// time it starts, until it's resumed or the main Lodestar restarts (a
+    /// drain isn't saved; a pause is). `status` then says `offline`, or
+    /// `quarantined` for one that is quarantined too.
     pub drained: bool,
     /// The public addresses the worker reported for itself (its egress),
     /// at most 8. Never a peer's.
@@ -194,7 +195,8 @@ pub struct WorkerList {
     /// it's set, `allowed` is false: the port isn't serving.
     #[schema(required = true)]
     pub start_failure: Option<ClusterStartFailure>,
-    /// Of `workers`, how many are offline. Counted here, with `skewed`, so
+    /// Of `workers`, how many are offline and not `drained`: one that was
+    /// told to stop is no problem to report. Counted here, with `skewed`, so
     /// every screen shows the server's number (`docs/metrics.md`).
     pub offline: u64,
     /// Of `workers`, connected ones whose clock is off: `clock_skewed` and
@@ -213,7 +215,7 @@ impl WorkerList {
     ) -> Self {
         let offline = workers
             .iter()
-            .filter(|w| w.status == WorkerStatus::Offline)
+            .filter(|w| w.status == WorkerStatus::Offline && !w.drained)
             .count() as u64;
         let skewed = workers
             .iter()
