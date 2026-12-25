@@ -124,7 +124,10 @@ async function setup(q?: string) {
 	const editor = screen.getByRole('combobox', { name: 'Search torrents' });
 	await fireEvent.focusIn(editor);
 	editor.focus();
-	await waitFor(() => expect(screen.getByRole('button', { name: 'Builder' })).toBeTruthy(), LAZY);
+	await waitFor(
+		() => expect(document.querySelector('#search-query-message[data-live]')).not.toBeNull(),
+		LAZY
+	);
 	return { state, editor };
 }
 async function type(editor: HTMLElement, text: string) {

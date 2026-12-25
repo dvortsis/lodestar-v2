@@ -1,0 +1,21 @@
+# X-va-search-bar-open decisions
+
+VA-004 and VA-012 of the visual audit (`docs/reviews/2026-12-22-comprehensive-audit/VISUAL_AUDIT.md`). The runner approved the plan on 2026-12-25 (`docs/owner-decisions.md` §2.26).
+
+## Builder and Natural phrasing are always there (VA-004, §10.4)
+
+- **They're under the query field from the first paint.** This replaces the point of `2026-10-31-S-search-4.md` by which they appear only after the user has focused or typed in the bar. Everything behind them still loads on demand, and a press works before it has loaded, as with Syntax.
+- **The first click moves nothing.** The results used to drop by 36 px, or 48 px under touch, when the buttons arrived. They now start 14 px lower than they did before that click, and 22 px higher than after it.
+- **An error stands beside the buttons,** in the room of the message line that was kept empty before. On a phone it takes a line under them, so it moves the results by that line while it shows.
+- **On a phone the pinned bar is one row of buttons taller** than before the first tap, and lower than after it. In a window of 320 × 480, at 200% text too, a whole row still fits under it.
+- **The Filters button no longer hides under the pinned bar** when Shift+Tab reaches it, an older fault that a low window shows. What brings a covered row into view now does the same for the filters.
+- **Not solved:** at 200% text in a window that low, the bulk bar and the query bar together leave no room for a row.
+
+## The results toolbar (VA-012)
+
+- **Two text sizes, not four:** the count at 14 px, everything else at 12 px. The count is the line people read first. 12 px inside the controls stays as recorded in `app.css`, because wider labels would break the toolbar's steps.
+- "Group versions" is smaller, so its row is 32 px high, to keep the target from shrinking.
+- **8 px between the toolbar and the "Index still growing" banner,** which touched where the Filters button isn't beside the toolbar.
+- **On a phone the first result starts up to 22 px lower** than before the first click (14 for the buttons, 8 for the gap). `search-toolbar-rail.routes.test.ts` allows for it: 371 px at 320 and 360 px, 349 before.
+
+- **Owns:** `web/src/lib/features/search/query/**`, `web/src/lib/features/search/assist/**`, `web/src/lib/features/search/toolbar/toolbar.css`, `web/src/lib/features/search/collapse/GroupToggle.svelte`, `web/src/lib/features/search/results/commands.ts`, their tests, `web/e2e/search-bar-open.routes.test.ts`, the Search pictures, two entries of `web/.size-limit.mjs`, its plan entry and placement, this file.

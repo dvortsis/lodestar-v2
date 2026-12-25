@@ -30,8 +30,19 @@
 		takeSubmit: () => boolean;
 		/** An IME composition is open right now (the static bar tracks it from first paint). */
 		composing: () => boolean;
+		/** The panel open under the bar (its buttons are the static bar's). */
+		panel: 'natural' | 'builder' | null;
 	}
-	let { el, searchState, message, onescape, onempty, takeSubmit, composing }: Props = $props();
+	let {
+		el,
+		searchState,
+		message,
+		onescape,
+		onempty,
+		takeSubmit,
+		composing,
+		panel = $bindable()
+	}: Props = $props();
 	const s = $derived(searchState ?? search);
 
 	let editor: Editor | undefined;
@@ -60,7 +71,6 @@
 	let Natural = $state<typeof import('../assist/Natural.svelte').default>();
 	let Builder = $state<typeof import('../assist/Builder.svelte').default>();
 	let recordRecent: ((q: string) => void) | undefined;
-	let panel = $state<'natural' | 'builder' | null>(null);
 	let assisting: Promise<unknown> | undefined;
 	function loadAssist() {
 		assisting ??= Promise.all([
@@ -82,7 +92,7 @@
 		if (run) submit();
 	}
 
-	async function openPanel(which: 'natural' | 'builder') {
+	export async function openPanel(which: 'natural' | 'builder') {
 		if (panel === which) return closePanel();
 		const loaded =
 			which === 'natural'
@@ -278,19 +288,23 @@
 	}
 </script>
 
-<!-- One text-small line, always (nothing shifts on the bare page); an error's text wraps rather than
-     being cut, so its "what to do" part stays readable at 320 px (WCAG 1.4.10). -->
-<p id={message} data-live role="status" class="text-small" class:text-error={!!syntax}>
+<!-- Beside Builder and Natural phrasing, and on a line of its own below `large` (bar.css). An error's
+     text wraps rather than being cut, so its "what to do" part stays readable at 320 px (WCAG 1.4.10). -->
+<p
+	id={message}
+	data-live
+	role="status"
+	class="min-w-0 flex-1 text-small"
+	class:text-error={!!syntax}
+>
 	{#if syntax}
 		<IconError class="qt-icon inline size-4" aria-hidden="true" />
 		{m.search_query_error_lead()}
 		{syntax.message}
-	{:else}
-		&nbsp;
 	{/if}
 </p>
 {#if unchecked}
-	<Banner kind="error" title={m.search_query_check_failed()}>
+	<Banner kind="error" title={m.search_query_check_failed()} class="w-full">
 		{m.search_query_check_failed_body()}
 		{#snippet action()}
 			<Button dense onclick={submit}>{m.search_query_retry()}</Button>
@@ -311,26 +325,13 @@
 	     below don't move when it arrives (§10.1, no layout shift). An unseen, inert chip and "Clear
 	     all", so the height is the strip's own, a coarse pointer's 44 px targets included. -->
 	<div
-		class="flex flex-wrap items-center gap-2 opacity-0"
+		class="flex w-full flex-wrap items-center gap-2 opacity-0"
 		aria-hidden="true"
 		inert
 		data-testid="filter-strip-reserve"
 	>
 		<Chip onremove={() => {}} removeLabel=""><span>&nbsp;</span></Chip>
 		<Button variant="quiet" dense>{m.search_filters_clear_all()}</Button>
-	</div>
-{/if}
-{#if Assist}
-	<div class="assist-actions">
-		<Button
-			variant="quiet"
-			dense
-			aria-expanded={panel === 'builder'}
-			onclick={() => void openPanel('builder')}>{m.search_assist_builder()}</Button
-		>
-		<Button variant="quiet" dense disabled={blank} onclick={() => void openPanel('natural')}
-			>{m.search_assist_natural()}</Button
-		>
 	</div>
 {/if}
 {#if panel === 'natural' && Natural}

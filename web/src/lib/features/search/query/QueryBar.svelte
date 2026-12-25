@@ -37,6 +37,8 @@
 	let live: LiveApi | undefined;
 	let Syntax = $state<SyntaxComponent>();
 	let syntaxOpen = $state(false);
+	/** The panel open under the bar; the lazy part sets it. */
+	let panel = $state<'natural' | 'builder' | null>(null);
 	/** Enter pressed before the editor loaded: submitted once it has. */
 	let pendingSubmit = false;
 	/** An IME composition is open (tracked from first paint, for an editor that loads mid-way). */
@@ -96,6 +98,9 @@
 		if (still) syntaxOpen = true;
 	};
 
+	/** Builder and Natural phrasing are there from the first paint (§10.4): a press loads the rest. */
+	const openPanel = async (which: 'natural' | 'builder') => (await ready())?.openPanel(which);
+
 	const tryQuery = async (query: string) => (await ready())?.tryQuery(query);
 
 	/** The editor's Esc: an open popover closes first (S-search-4 adds its listbox here). */
@@ -104,11 +109,11 @@
 
 <search
 	data-search-bar
-	class="flex flex-col gap-1 xx-large:max-w-6xl"
+	class="flex flex-wrap items-center gap-x-2 gap-y-1 xx-large:max-w-6xl"
 	aria-labelledby="search-query-label"
 >
 	<span id="search-query-label" class="sr-only">{m.search_query_label()}</span>
-	<div class="flex items-center gap-2">
+	<div class="flex basis-full items-center gap-2">
 		<div class="relative min-w-0 flex-1">
 			<!-- The listbox (S-search-4) attaches here: aria-controls, and aria-expanded while open.
 			     ARIA 1.2 needs aria-controls only while the popup is shown, which it never is yet. -->
@@ -161,8 +166,20 @@
 			>
 		{/if}
 	</div>
+	<button
+		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
+		aria-expanded={panel === 'builder'}
+		onclick={() => openPanel('builder')}>{m.search_assist_builder()}</button
+	>
+	<button
+		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
+		aria-expanded={panel === 'natural'}
+		disabled={empty}
+		onclick={() => openPanel('natural')}>{m.search_assist_natural()}</button
+	>
 	{#if Live}
 		<Live
+			bind:panel
 			bind:this={live}
 			{el}
 			{searchState}
@@ -173,7 +190,7 @@
 			takeSubmit={() => pendingSubmit && !(pendingSubmit = false)}
 		/>
 	{:else}
-		<!-- The message line's place: one text-small line, always, so nothing shifts. -->
-		<p id="search-query-message" role="status" class="text-small">&nbsp;</p>
+		<!-- The message's place: beside the buttons, whose row is always there, so nothing shifts. -->
+		<p id="search-query-message" role="status" class="min-w-0 flex-1 text-small"></p>
 	{/if}
 </search>
