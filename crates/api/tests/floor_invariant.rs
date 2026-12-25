@@ -308,7 +308,8 @@ impl World {
         };
         let mut after = 0;
         for _ in 0..10_000 {
-            match core_rejudge::judge_pending(store, &filter, after, 64, &ctx, &|_, _| {}).unwrap()
+            match core_rejudge::judge_pending(store, &filter, after, 64, &ctx, None, &|_, _| {})
+                .unwrap()
             {
                 Some(b) if b.engine_behind => break,
                 Some(b) if b.wrapped => after = 0,

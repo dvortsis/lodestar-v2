@@ -1053,6 +1053,7 @@ mod tests {
         let path = dir.path().join("snap.db");
         let ids = many_pages(&path);
         let mut conn = Connection::open(&path).unwrap();
+        crate::claim_sigs::register(&conn).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
         let due = [Due::Source {
             plugin: "nyaa",
