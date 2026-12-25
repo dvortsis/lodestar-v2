@@ -2184,6 +2184,8 @@ async fn always_that_cant_be_saved_stops_it() {
     let (w, m) = looked_at(Duration::from_secs(300)).await;
     let id = prowlarr();
     m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    let file = w.folder().join(login_ask::LOGIN_FILE);
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o400)).unwrap();
     let mode = |mode| std::fs::set_permissions(w.folder(), PermissionsExt::from_mode(mode));
     mode(0o500).unwrap();
     // As `root`, a folder's mode stops nothing.
@@ -2201,6 +2203,104 @@ async fn always_that_cant_be_saved_stops_it() {
     let pending = m.restart(&id).await.unwrap();
     pending.finished().await.unwrap();
     assert_eq!((m.login_ask(&id), open_to(&w)), (LoginAsk::Always, None));
+}
+
+/// With its folder closed to Lodestar, it's stopped too, and says why.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn always_with_its_folder_unreadable_stops_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    let mode = |mode| std::fs::set_permissions(w.folder(), PermissionsExt::from_mode(mode));
+    mode(0o000).unwrap();
+    // As `root`, a folder's mode stops nothing.
+    if std::fs::read_dir(w.folder()).is_ok() {
+        return;
+    }
+    let failed = m.set_login_ask(&id, LoginAsk::Always).await;
+    mode(0o700).unwrap();
+    assert_eq!(failed.unwrap_err().code(), "store");
+    assert!(w.run.status.lock().unwrap().is_none(), "it's stopped");
+    assert_eq!(m.not_configured(&id), Some("store"));
+}
+
+/// A choice that can neither be written over nor removed is emptied: that
+/// asks everyone too, now and from its next start.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_that_cant_be_removed_is_emptied() {
+    use std::os::unix::fs::PermissionsExt;
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    let mode = |mode| std::fs::set_permissions(w.folder(), PermissionsExt::from_mode(mode));
+    mode(0o500).unwrap();
+    // As `root`, a folder's mode stops nothing.
+    if std::fs::write(w.folder().join("probe"), "").is_ok() {
+        return;
+    }
+    let set = m.set_login_ask(&id, LoginAsk::Always).await;
+    mode(0o700).unwrap();
+    assert_eq!(set, Ok(true));
+    let file = w.folder().join(login_ask::LOGIN_FILE);
+    assert_eq!(std::fs::read(file).unwrap(), b"");
+    let pending = m.restart(&id).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!((m.login_ask(&id), open_to(&w)), (LoginAsk::Always, None));
+}
+
+/// A choice that can't be read may be readable again later, so it's saved
+/// that everyone is asked, though they are already.
+#[tokio::test(flavor = "multi_thread")]
+async fn always_replaces_a_choice_that_cant_be_read() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    let file = w.folder().join(login_ask::LOGIN_FILE);
+    std::fs::write(&file, "damaged").unwrap();
+    assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(true));
+    assert!(!file.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |mode| std::fs::set_permissions(&file, PermissionsExt::from_mode(mode));
+        m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+        mode(0o000).unwrap();
+        assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(true));
+        if file.exists() {
+            mode(0o600).unwrap();
+        }
+        assert_eq!(m.login_ask(&id), LoginAsk::Always);
+    }
+}
+
+/// Asking fewer people, written but not seen to be safe on the disk, fails,
+/// and everyone is still asked from its next start.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_whose_saving_failed_never_holds() {
+    use std::os::unix::fs::PermissionsExt;
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    let starts = w.run.starts.load(Ordering::SeqCst);
+    // The folder can be written to, and can't be opened to be synced.
+    let mode = |mode| std::fs::set_permissions(w.folder(), PermissionsExt::from_mode(mode));
+    mode(0o300).unwrap();
+    // As `root`, a folder's mode stops nothing.
+    if std::fs::read_dir(w.folder()).is_ok() {
+        return;
+    }
+    let failed = m.set_login_ask(&id, LoginAsk::NotLocal).await;
+    mode(0o700).unwrap();
+    failed.unwrap_err();
+    assert_eq!(m.login_ask(&id), LoginAsk::Always);
+    assert_eq!(w.run.starts.load(Ordering::SeqCst), starts);
+    assert_eq!(open_to(&w), None);
 }
 
 /// One that was held as everyone was to be asked, and begins to start before

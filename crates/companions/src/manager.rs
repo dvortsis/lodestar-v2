@@ -2719,7 +2719,12 @@ impl Manager {
         let m = &self.0;
         let id = &entry.id;
         let _slot = m.claim_soon(id).await?;
-        let version = match self.off(move |m| m.record(id)).await? {
+        let record = self.off(move |m| m.record(id)).await;
+        if record.is_err() && ask == LoginAsk::Always {
+            // Its folder may not be readable: then it's stopped.
+            self.save_always(entry, None).await?;
+        }
+        let version = match record? {
             Some(Record { op: Some(_), .. }) => return Err(Refusal::Busy.into()),
             Some(Record {
                 installed: Some(v), ..
@@ -2735,25 +2740,33 @@ impl Manager {
             )
         };
         let (mut runs, mut starts) = running();
-        let restart = (runs || starts)
-            && ask == LoginAsk::NotLocal
+        let fewer = ask == LoginAsk::NotLocal
             && self.off(move |m| Ok(m.login_choice(id))).await?.ask != ask;
+        let restart = (runs || starts) && fewer;
         if restart {
             // Refused before anything is saved or stopped.
             self.off(move |m| m.sandbox_gate(id)).await?;
         }
         if ask == LoginAsk::Always {
-            // Nothing to save if everyone is asked already, with nothing on
-            // its way back.
-            let choice = self.off(move |m| Ok(login_ask::load(m.folder(id)?.root())));
-            if choice.await != Ok(Default::default()) {
-                self.save_always(entry, &version).await?;
+            // Nothing to save only when no choice is there: one that can't
+            // be read may be readable again later.
+            let absent = self.off(move |m| Ok(login_ask::absent(m.folder(id)?.root())));
+            if absent.await != Ok(true) {
+                self.save_always(entry, Some(&version)).await?;
             }
             // One that began to start meanwhile may have read the old choice.
             (runs, starts) = running();
         } else {
-            self.off(move |m| Ok(login_ask::save(m.folder(id)?.root(), ask)?))
-                .await?;
+            let saved = self
+                .off(move |m| Ok(login_ask::save(m.folder(id)?.root(), ask)?))
+                .await;
+            if let Err(e) = saved {
+                // It may be there all the same: everyone is still asked.
+                if fewer {
+                    self.save_always(entry, Some(&version)).await?;
+                }
+                return Err(e);
+            }
         }
         if restart {
             self.halt(id).await;
@@ -2794,21 +2807,18 @@ impl Manager {
         }
     }
 
-    /// Saves that everyone is asked, or removes the choice if it can't be
-    /// written over, as on a full disk: that asks everyone too. If neither
-    /// works, it's stopped, and fails as [`STORE_FAILED`]. The caller holds
-    /// the slot.
+    /// Saves that everyone is asked ([`login_ask::save_always`]). If that
+    /// can't be done, it's stopped, and fails as [`STORE_FAILED`]. The caller
+    /// holds the slot.
     async fn save_always(
         &self,
         entry: &'static Entry,
-        version: &Version,
+        version: Option<&Version>,
     ) -> Result<(), ManagerError> {
         let id = &entry.id;
         let saved = self
             .off(move |m| {
-                let folder = m.folder(id)?;
-                login_ask::save(folder.root(), LoginAsk::Always)
-                    .or_else(|_| login_ask::clear(folder.root()))
+                login_ask::save_always(m.folder(id)?.root())
                     .map_err(|_| failed("configure")(STORE_FAILED))
             })
             .await;
@@ -2817,7 +2827,7 @@ impl Manager {
         self.0.log_login(id, &e);
         self.0.set_unset(id, Some(&e));
         self.0
-            .publish(id, Some((Some(version.clone()), Health::Unhealthy)));
+            .publish(id, Some((version.cloned(), Health::Unhealthy)));
         Err(failed("login")(STORE_FAILED))
     }
 
@@ -2842,7 +2852,7 @@ impl Manager {
     /// and started again only once that's saved. The caller holds the slot.
     async fn ask_everyone_again(&self, entry: &'static Entry, version: &Version) -> ManagerError {
         self.halt(&entry.id).await;
-        if let Err(e) = self.save_always(entry, version).await {
+        if let Err(e) = self.save_always(entry, Some(version)).await {
             return e;
         }
         self.start_asking_everyone(entry, version).await;
