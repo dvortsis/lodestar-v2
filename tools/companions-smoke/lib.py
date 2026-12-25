@@ -79,6 +79,36 @@ def denied_lines(lines: list[str], limit: int = 20) -> list[str]:
     return out[:limit]
 
 
+def scrub(line: str) -> str:
+    """A line of a program's own output without network addresses, keys and
+    setup tokens. Paths and the program's words stay."""
+    line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+    line = re.sub(r"\b[0-9A-F]{4}(?:-[0-9A-F]{4}){3}\b", "[token]", line)
+    line = re.sub(r"\b[0-9A-Za-z+/_-]{32,}={0,2}(?![0-9A-Za-z])", lambda m: m[0] if "/" in m[0] else "[key]", line)
+    line = re.sub(r"\b(?!127\.|0\.0\.0\.0\b)\d{1,3}(?:\.\d{1,3}){3}\b(?!\.\d)", "[address]", line)
+    return re.sub(r"(?<![\w:.])(?=[0-9A-Fa-f]*[A-Fa-f0-9]:)(?:[0-9A-Fa-f]{0,4}:){3,7}[0-9A-Fa-f]{0,4}(?![\w:])", "[address]", line)
+
+
+def told(journal: str) -> list[str]:
+    """What Lodestar's own log says went wrong, or of a companion."""
+    return [x for x in journal.splitlines() if re.search(r" (?:WARN|ERROR) | companions\.\w+:|panicked", x) and "setup_token" not in x]
+
+
+def rejected(rules: str) -> int:
+    """The packets `iptables -nvxL OUTPUT` says its REJECT rules met."""
+    return sum(int(x.split()[0]) for x in rules.splitlines() if len(x.split()) > 3 and x.split()[2] == "REJECT")
+
+
+def culprit(names: list[str], fails) -> str | None:
+    """The one of `names` that makes something fail, by halves. `fails` says
+    whether it does with just those in force. None when it isn't one alone."""
+    suspects = list(names)
+    while len(suspects) > 1:
+        half = suspects[: len(suspects) // 2]
+        suspects = half if fails(half) else suspects[len(half):]
+    return suspects[0] if suspects and fails(suspects) else None
+
+
 def readable_by(headers: dict[str, str], origin: str) -> bool:
     """Whether a browser would let a page of `origin` read this answer."""
     return headers.get("access-control-allow-origin", "").strip() in ("*", origin)
@@ -250,9 +280,8 @@ class Lodestar(Web):
         self.password, self._page = password, None
 
     def call(self, method: str, path: str, body=None, timeout: float = 60) -> Answer:
-        headers = {"Origin": self.base}
-        if self._page:
-            headers["X-Lodestar-Page"] = self._page
+        # As the app's page does: `none` while it has no value of its own.
+        headers = {"Origin": self.base, "X-Lodestar-Page": self._page or "none"}
         if method != "GET":
             # Lodestar wants it on every write, one without a body too.
             headers["Content-Type"] = "application/json"
@@ -274,6 +303,12 @@ class Lodestar(Web):
         if r.status == 200:
             self._page = r.json()["page_value"]
         return r
+
+    def beside(self) -> "Lodestar":
+        """The same session for another thread."""
+        other = Lodestar(self.base, self.password)
+        other._opener, other._page = self._opener, self._page
+        return other
 
     def set_up(self, token: str, notice: int) -> Answer:
         return self._enter("/setup", {"token": token, "password": self.password, "notice_version": notice})

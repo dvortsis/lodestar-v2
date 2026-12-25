@@ -13,5 +13,7 @@ X-cmp-real-smoke's test of the real, pinned companions under `packaging/systemd/
 3. **qBittorrent:** the shipped unit lets it write to no downloads folder, so the install is refused, as the guide says. With one folder opened (`ReadWritePaths=`), it's installed, looked at, restarted and removed.
 4. **A qBittorrent of your own:** the program from stage 3, under another account, goes through the guided steps.
 
+**When an install fails,** the report gets Lodestar's own reason, what the program said and what the smoke's firewall refused meanwhile. The smoke then installs it again with the unit's hardening undone, and searches by halves for the one line it fails under. That's for the report only: the check stays failed, and the unit in the repository isn't touched.
+
 ## What the log says
 Job logs are public. When every check held, the log lists them, and only counts those about a website's requests. Otherwise it says only that the smoke didn't pass, or that it couldn't run to its end because a download was refused. The report (its first 40 KB, with what failed on top) follows between two marker lines, encrypted to `fuzz/findings.pem`. If it can't be encrypted, the log says so and it isn't printed. `fuzz/README.md` says who holds the key and how to open one.

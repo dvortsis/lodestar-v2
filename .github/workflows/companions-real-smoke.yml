@@ -41,7 +41,7 @@ jobs:
   installed:
     name: real companions under the systemd unit
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,8 +65,10 @@ jobs:
       # As a release is built, but for this machine's own target.
       - name: Build Lodestar
         run: cargo build --locked --release -p lodestar --bin lodestar --no-default-features --features web
+      # Longer than a run that passes: after a failed install it looks for
+      # the line of the unit that it fails under.
       - name: smoke
-        timeout-minutes: 60
+        timeout-minutes: 90
         run: |
           sudo env GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
             python3 -I tools/companions-smoke/smoke.py --lodestar target/release/lodestar

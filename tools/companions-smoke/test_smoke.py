@@ -55,6 +55,46 @@ class Parsers(unittest.TestCase):
         self.assertFalse(lib.fetch_refused(f"{line('fetch', 'timeout')}\n{line('start', 'timeout')}"))
         self.assertFalse(lib.fetch_refused("other"))
 
+    def test_what_goes_in_the_report_is_scrubbed(self):
+        said = lib.scrub("\x1b[31mat 192.0.2.7:80 and 2001:db8::1:2 with 2714-7A68-74D0-73EA key " + "a1" * 16)
+        self.assertEqual(said, "at [address]:80 and [address] with [token] key [key]")
+        for kept in ("2026-12-25T16:01:12.0016768Z  WARN x step=health", "on 127.0.0.1:9696 and 0.0.0.0, version 3.2.1.5871",
+                     "System.UnauthorizedAccessException: Access to the path '/var/lib/private/lodestar/companions/prowlarr/home/x' is denied."):
+            self.assertEqual(lib.scrub(kept), kept)
+
+    def test_lodestars_own_reason_is_picked_out(self):
+        reason = "2026-12-25T16:01:12Z  WARN companions.install_failed: Installing failed step=health reason=unhealthy"
+        journal = "\n".join(["2026-12-25T16:01:12Z  INFO app.start: x", "2026-12-25T16:01:12Z  WARN auth.setup_token: 2714", reason])
+        self.assertEqual(lib.told(journal), [reason])
+
+    def test_refused_packets_are_counted(self):
+        rules = """Chain OUTPUT (policy ACCEPT 9 packets, 900 bytes)
+    pkts      bytes target     prot opt in     out     source               destination
+       7      420 ACCEPT     6    --  *      !lo     0.0.0.0/0            0.0.0.0/0            tcp dpt:443
+      12      720 REJECT     0    --  *      !lo     0.0.0.0/0            0.0.0.0/0            reject-with icmp-port-unreachable
+"""
+        self.assertEqual(lib.rejected(rules), 12)
+
+    def test_the_line_at_fault_is_found(self):
+        names = list(smoke.OFF)
+        for bad in names:
+            tried = []
+            def fails(held, bad=bad):
+                tried.append(held)
+                return bad in held
+            self.assertEqual(lib.culprit(names, fails), bad)
+            self.assertLessEqual(len(tried), 6)
+        # Two that only fail together, or none, are no single line.
+        self.assertIsNone(lib.culprit(names, lambda held: {names[0], names[-1]} <= set(held)))
+        self.assertIsNone(lib.culprit(names, lambda held: False))
+
+    def test_the_search_knows_every_line_of_the_units_hardening(self):
+        plain = {"Type", "ExecStart", "Restart", "RestartSec", "StateDirectory", "StateDirectoryMode", "Environment", "Nice",
+                 "IOSchedulingClass", "IOSchedulingPriority", "AmbientCapabilities"}
+        service = smoke.UNIT.read_text().split("[Service]")[1].split("[Install]")[0]
+        keys = {x.split("=")[0] for x in service.splitlines() if "=" in x and not x.startswith("#")}
+        self.assertEqual(keys - plain, set(smoke.OFF))
+
     def test_lines_that_name_a_refusal(self):
         lines = ["started", "mkdir /srv: Read-only file system", "mkdir /srv: Read-only file system", "Permission denied"]
         self.assertEqual(lib.denied_lines(lines), [lines[1], lines[3]])
@@ -274,7 +314,7 @@ class Writes(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        code = "fine"
+        code = "fine" if self.headers.get("X-Lodestar-Page") else "reload_page"
         if self.headers.get("Content-Type") != "application/json":
             code = "unsupported_media_type"
         elif self.headers.get("Origin") != "http://" + self.headers["Host"]:
