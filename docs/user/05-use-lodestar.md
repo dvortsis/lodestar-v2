@@ -4,7 +4,7 @@ Once you create the admin password, Lodestar opens to **Search** while the [DHT]
 
 > [!NOTE]
 > **What you will learn**
-> - Filter results with the facet rail or query tokens on **Search**.
+> - Search with words and filters on **Search**, and know what it leaves out.
 > - Inspect a torrent's file tree and copy its magnet link in the detail drawer.
 > - Browse newest discoveries on **Discover** and check pipeline health on **Insights**.
 > - Choose whether to keep pattern searches, or save disk on a small server.
@@ -13,24 +13,72 @@ Once you create the admin password, Lodestar opens to **Search** while the [DHT]
 ## 5.1 Search and filter
 <!-- index: Search; facets; query syntax; composition bar -->
 
-The **Search** screen pairs a query bar with a left-hand facet rail for type, discovery window, size, file extension and language. Each row shows a parsed title, content-type badge, file-composition bar and total size.
+Type words in the search box: a torrent must contain all of them. Each result shows the title Lodestar read from the name, its type, a bar of what kinds of files are inside, and the total size.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/search-dark.png">
-  <img src="images/search-light.png" alt="Lodestar Search screen showing facet rail histograms and result composition bars"></picture>
-*Figure 5.1: The Search screen filtered by resolution, with facet histograms on the left and file composition bars on each row.*
+  <img src="images/search-light.png" alt="Lodestar Search screen with the filters on the left and a file composition bar on each result"></picture>
+*Figure 5.1: The Search screen filtered by resolution, with the filters on the left and file composition bars on each row.*
 
-Select any value in the facet rail to include it, or select the minus button beside a count to exclude it. Select **Syntax** beside the search box to view operators such as `res:1080p`, `type:movie` or `ext:mkv`.
+These cover most searches. **Syntax**, beside the search box, shows them too:
 
-`verified:imported` finds torrents that came from another [indexer](glossary.md#indexer)'s database, such as a Magnetico or [bitmagnet](glossary.md#bitmagnet) import. Lodestar shows them by default, but hasn't checked their file lists against the torrent's hash, so `verified:yes` leaves them out. An alert made with **Show unverified** before this version leaves imports out until you turn **Show unverified** off and on again.
+| Type | To find |
+|---|---|
+| `"big buck bunny"` | The words together, in this order |
+| `big buck bunny -cam` | Results without the word `cam` |
+| `bunny \| squirrel` | Either word |
+| `big buck bunny size:>4GB` | Only torrents over 4 GB |
+| `big buck bunny res:1080p` | One picture size. `type:movie` and `ext:mkv` work the same way |
+| `big buck bunny discovered:<7d` | What Lodestar found in the last 7 days |
+| `~bnuny` | Close spellings too |
+| An info hash or a magnet link | That one torrent |
+
+[Searching in Lodestar](../query-language.md) explains every filter.
+
+**Filter without typing.** The filters on the left are **Type**, **Resolution**, **Size**, **Seeders**, **Language**, **Release year** and **Discovered**. **More filters** holds the rest, such as **Extension**. On a narrow screen, select **Filters** to see them.
+
+- Tick a value to keep only those results.
+- Select the minus button beside a count to leave that value out. Some filters, such as the yes-or-no ones, don't have one.
+- For size, year and date, drag across the bars.
+
+**Sort** above the results changes the order: by **Relevance** (the default), date, size or number of files.
+
+In the seeders column, **—** means that Lodestar hasn't asked yet. **0** means that it asked, and nobody is sharing the whole torrent.
+
+### Know what a search leaves out
+<!-- index: hidden results; Show unverified; Imported; Show adult content -->
+
+| Left out | How to see it |
+|---|---|
+| Torrents your filter rules hide | The line above the results says how many. Select **Show** beside it. |
+| Unverified torrents, which another source reported and Lodestar hasn't confirmed yet | Turn on **Show unverified** under **More filters**. |
+| Adult torrents | Turn on **Show adult content** in **Settings → Appearance**. It applies to everyone who uses this server. |
+
+**Recommended:** leave all three as they are.
+
+`verified:imported` finds torrents that came from another [indexer](glossary.md#indexer)'s database, such as a Magnetico or [bitmagnet](glossary.md#bitmagnet) import. Lodestar shows them by default, but hasn't checked their file lists against the torrent's hash, so `verified:yes` leaves them out.
+
+### Use the keyboard
+<!-- index: keyboard shortcuts; command palette -->
+
+| Key | What it does |
+|---|---|
+| `/` | Go to the search box |
+| `j`, `k` | Next result, previous result |
+| `Enter` | Open the result |
+| `c`, `o` | Copy its magnet link, or open it in your torrent app |
+| `Ctrl` + `K` (`Cmd` + `K` on a Mac) | Open the command palette: type what you want to do |
+| `?` | Show every shortcut |
+
+You can change the single keys, or turn them off, in **Settings → Keyboard**.
 
 ### Keep pattern search on, or turn it off to save disk
 
 A pattern search matches part of a name: you put a pattern between slashes, such as `/S0[1-9]E\d+/` for episodes of seasons 1 to 9. **Syntax** lists it as **Names matching a pattern**.
 
-To find the few names a pattern could match, Lodestar keeps a trigram index: the three-character pieces of each torrent's name. Lodestar checks only the names that have the pattern's pieces, so a pattern search stays fast.
+To find the few names a pattern could match, Lodestar keeps a trigram index: the three-character pieces of each torrent's name. Lodestar checks only the names that have the pattern's pieces, so most pattern searches are fast. A short or open pattern, such as `/\d/`, still checks every name. Add a word beside it to speed it up.
 
-The **Trigram index** switch in **Settings → Search & ranking** turns that index on or off. It's on by default. The index costs disk space. In Lodestar's size test on 50,000 made-up torrents, it took about 47 bytes per torrent. The whole search index, for torrent names and file lists, took roughly 1,340 bytes per torrent.
+The **Trigram index** switch in **Settings → Search & ranking** turns that index on or off. It's on by default. The index costs disk space. In Lodestar's size test on 50,000 made-up torrents, it took about 47 bytes per torrent. The whole search index, for torrent names and file lists, took roughly 1,340 bytes per torrent. **(Newer than v0.6.1)** It takes about 1,260.
 
 **Recommended:** leave it on. Turn it off only on a small server that is short on disk space, where nobody uses pattern searches.
 
@@ -50,7 +98,7 @@ Lodestar reads the search text from an app that uses [Torznab](glossary.md#torzn
 3. Select **Save changes**.
 
    **Result:** Lodestar shows **Saved · applies after restart**.
-4. Restart Lodestar. On Unraid, select the **Lodestar** icon on the Docker tab, then **Restart**. With Compose, run `docker compose restart lodestar`. On Windows, see [Restart Lodestar yourself](04-install-on-windows-and-linux.md#restart-lodestar-yourself); on Linux, the service commands in [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux).
+4. Select **Restart now** in the bar that says a change applies after a restart, and confirm. If the button isn't there, restart Lodestar yourself. On Unraid, select the **Lodestar** icon on the Docker tab, then **Restart**. With Compose, run `docker compose restart lodestar`. On Windows, see [Restart Lodestar yourself](04-install-on-windows-and-linux.md#restart-lodestar-yourself); on Linux, the service commands in [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux).
 
    **Result:** other searches work as before. A pattern search on **Search** shows **Couldn't load torrents**: "Pattern searches are turned off in Settings → Search & ranking (Advanced → Trigram index). Other searches still work." An app that uses Lodestar's API gets a message that names the setting.
 5. Optional: to free the space the index already uses, [rebuild the search index](03-keep-lodestar-safe.md#rebuild-the-search-index). On Unraid, use the image tag you run in place of `0.6.1`. Lodestar must be stopped for it, and search results fill in again while the new index builds.
@@ -71,47 +119,55 @@ Until that finishes, a pattern search checks every name, so it's slower. It may 
 ## 5.2 Inspect a torrent
 <!-- index: detail drawer; magnet link; file tree -->
 
-Select a result row to open its detail drawer on the right without leaving your search results. The drawer shows swarm numbers, piece size, flags and the folder tree inside the torrent.
+Select a result to open its detail drawer without leaving your search. On a phone, the drawer fills the screen. It shows the size and dates, seeders and leechers, what kinds of files are inside, the folder tree and related torrents. Open **Technical details** for the info hash and the piece size.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/detail-dark.png">
   <img src="images/detail-light.png" alt="Lodestar torrent detail drawer open beside the search results list"></picture>
 *Figure 5.2: The torrent detail drawer showing summary fields, magnet actions and the contents tree.*
 
-Select **Copy magnet** to copy the magnet URI to your clipboard, or **Open full page** to open the torrent at its own URL.
+- **Copy magnet** copies the magnet link, to paste into a download client.
+- **Open in torrent client** hands the link to the torrent app on this device.
+- **Send to …** hands the torrent to a download client you've set up in **Settings → Integrations**. It shows only once there is one.
+- The **⋯** menu has **Open full page**, which gives the torrent its own page, and **Block this…**, which adds a filter rule that hides it.
 
 ## 5.3 Browse Discover and Insights
 <!-- index: Discover; Insights; crawler health -->
 
-**Discover** lists the newest torrents indexed across all categories or within a single tab such as **Movie**, **TV** or **Music**.
+**Discover** lists the newest torrents, of every type or of one, such as **Movie**, **TV** or **Music**. Once Lodestar has enough history, two more lists can show: **Rising**, by seeders gained over the last week, and **Recently resolved**. Select a torrent to open its page.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/discover-dark.png">
   <img src="images/discover-light.png" alt="Lodestar Discover screen showing category tabs and newest indexed torrents"></picture>
-*Figure 5.3: The Discover screen showing recently indexed torrents grouped by category.*
+*Figure 5.3: The Discover screen: the newest torrents, with a tab for each type.*
 
-**Insights** shows the live health of the five-stage pipeline: **Discover**, **Fetch**, **Understand**, **Index** and **Serve**, followed by searchable totals and attention notices.
+**Insights** starts with one sentence that says whether Lodestar is working well. Below it are the five stages every torrent goes through (**Discover**, **Fetch**, **Understand**, **Index** and **Serve**), the key numbers, charts, and anything that needs attention. In the first hour it shows mostly how the search for torrents is going.
+
+To give your network a rest, select **Pause crawler** on this screen; search keeps working. **Crawler intensity** beside it sets how hard Lodestar works. **Balanced** is recommended.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/insights-dark.png">
   <img src="images/insights-light.png" alt="Lodestar Insights overview showing pipeline stage cards and status counters"></picture>
-*Figure 5.4: The Insights overview showing stage status cards, searchable torrent counts and attention items.*
+*Figure 5.4: The Insights overview with the five stages and the key numbers.*
 
 **Status pill.** The pill at the top of the screen shows how the crawler is doing. Select it to open **Insights**.
 
-| State | What it means |
+| The pill says | What it means |
 |---|---|
-| **Crawling** | Lodestar is fetching torrent descriptions. |
-| **Starting** | Lodestar has just started and nothing is flowing yet. Sampling starts once Lodestar has found its first DHT nodes, so the pill shows **Starting** for only a few seconds (up to a minute after repeated crashes). |
-| **Idle** | The crawler has nothing to do right now. |
+| **Working** | Lodestar is fetching torrent descriptions. |
+| **Ready** | The crawler has nothing to fetch right now. |
+| **Starting** | Lodestar has just started and is looking for its first DHT nodes. This usually takes seconds. |
+| **Warming up** | Lodestar is searching, and nothing is stored yet. |
 | **Paused** | You paused the crawler. Search still works. |
+| **VPN down** | Crawling stopped to keep your traffic on the [VPN](glossary.md#vpn). It resumes by itself when the VPN is back. |
+| **Needs attention** | Nothing new is being stored, or new torrents are stored but can't be searched yet. |
+| **Restart needed** | Saved settings apply after a restart. The pill opens **Settings**, where you can restart. |
 | **Rebuilding index** | Lodestar is rebuilding the search index and shows its progress. |
 | **Reconnecting** | The page lost contact with Lodestar and is trying again. |
-| **Stalled** | The crawler is running, but nothing new has been stored for an hour. Or the search index is behind: new torrents are stored but can't be searched yet. |
 
-When the pill says **Stalled**, open **Insights**. A banner there says the crawler looks stalled, and the stage strip below it shows which stage is stuck.
+When the pill says **Needs attention**, select it. On **Insights**, read the sentence at the top, any warning below it, and the **Needs attention** section. If that doesn't help, see [section 6.3](06-troubleshooting.md#63-get-help).
 
-*Figure 5.5: The status pill in its normal and stalled states. (Screenshot pending; see [`images/SHOTLIST.md`](images/SHOTLIST.md).)*
+*Figure 5.5: The status pill when Lodestar is working, and when it needs attention. (Screenshot pending; see [`images/SHOTLIST.md`](images/SHOTLIST.md).)*
 
 > [!NOTE]
 > Counts begin to move once Lodestar has found its first DHT nodes. The index still grows over days and weeks, so don't expect it to fill in the first hour.
@@ -119,9 +175,9 @@ When the pill says **Stalled**, open **Insights**. A banner there says the crawl
 ## 5.4 Get alerts and the digest
 <!-- index: alerts; notifications; ntfy; Discord; email; webhook; digest; health messages -->
 
-Lodestar can tell you when new torrents match a search, when an update is ready, and when it stops working well. It can also send a [digest](glossary.md#digest): a short daily or weekly summary of what it found.
+Lodestar can tell you when new torrents match a search, about updates, and when it stops working well. It can also send a [digest](glossary.md#digest): a short daily or weekly summary of what it found.
 
-Messages go to the [notification channels](glossary.md#notification-channel) you set up: ntfy, Discord, email or a webhook. Without a channel, alerts show only in the app.
+Messages go to the [notification channels](glossary.md#notification-channel) you set up: ntfy, Discord, email or a webhook. Without a channel, alerts show in the app, and in a feed reader if you turn on the alert's feed ([section 7.7](07-connect-other-apps.md#77-follow-an-alert-in-a-feed-reader)).
 
 ### Set up a notification channel
 <!-- index: Send test; ntfy topic; Discord webhook; mail server; allow private -->
@@ -149,7 +205,7 @@ The topic address, token, Discord webhook, mail password and webhook address are
 ### Sign webhook messages
 <!-- index: webhook signing secret; Generate secret -->
 
-A webhook gets nothing until it has a [webhook signing secret](glossary.md#webhook-signing-secret). Lodestar signs every request with it, so your receiver can check that a message came from Lodestar.
+Apart from tests, a webhook gets nothing until it has a [webhook signing secret](glossary.md#webhook-signing-secret). Lodestar signs every request with it, so your receiver can check that a message came from Lodestar.
 
 1. Add the **Webhook address** and select **Save changes**.
 2. Under **Signing secret**, select **Generate secret**.
@@ -168,7 +224,7 @@ Under **Where events go**, tick the channels for each kind of message, then sele
 | Route | What it sends |
 |---|---|
 | **Alerts go to** | New results for your alerts. |
-| **Updates go to** | New versions, as the **Notify me** switches in **Settings → Updates** choose. |
+| **Updates go to** | That an update was installed or failed. To hear when a new version is available, also turn on **Before an automatic install** under **Notify me**, behind **Advanced** in **Settings → Updates**. |
 | **Health goes to** | "Lodestar has stopped saving" (nothing saved for over two minutes), "Lodestar's search is behind" (new torrents take over 30 seconds to show), and the message when each recovers. |
 
 Health messages wait for two readings a minute apart, and a recovery waits for five quiet minutes. Each problem sends at most one message every 30 minutes. A paused crawler sends none. For 3 minutes after a start or a resume, Lodestar doesn't count the saving gap as a stall.
@@ -181,7 +237,8 @@ A webhook box stays greyed out until the webhook has a signing secret.
 1. On **Search**, type the search you want to follow.
 2. In the toolbar above the results, select **Create alert**.
    **Result:** The **Create alert** dialog opens with your query.
-3. Give it a **Name**, then select **Create alert**.
+3. Give it a **Name**. Leave **In the app** ticked: messages to your channels need it too. Tick **RSS feed** if you want to follow it in a feed reader.
+4. Select **Create alert**.
    **Result:** **Alert created**. It covers torrents indexed from now on.
 
 New matches show on **Alerts** and go to the channels in **Alerts go to**. To stop them for a while, turn the alert's **Active** switch off. Resuming skips torrents indexed while it was paused.
@@ -220,9 +277,9 @@ It holds the key numbers from **Insights** and how they changed, the funnel, the
 
 > [!TIP]
 > **Key takeaways**
-> - Combine text queries with facet checkboxes or `field:value` tokens on **Search**.
+> - Start with plain words on **Search**, then narrow with the filters.
 > - Select any row to inspect its file list and copy a magnet link.
-> - Open **Insights** to check whether the DHT crawler and index are healthy.
+> - When the status pill says **Needs attention**, select it and read **Insights**.
 > - Leave **Trigram index** on unless disk is short and nobody uses pattern searches.
 > - Send alerts to a channel only you can read, and test each channel with **Send test**.
 > - The digest goes out at **Digest hour** in the server's time zone, and never names a torrent.
