@@ -175,4 +175,8 @@ printf '# The fixture is raw bytes: never convert line endings.\n* -text\n' >"$H
 gzip -9 -n -c "$T/data/lodestar.db" >"$out/lodestar.db.gz"
 (cd "$T/data" && find . -type f ! -path './logs/*' ! -name 'lodestar.db*' -size +0 -print0 \
     | xargs -0 -I{} install -D -m 644 {} "$out/{}")
+# No seal.key is ever committed (.gitignore), so a library's own throwaway one
+# is stored under another name; upgrade.sh and upgrade.ps1 give it its own
+# back. v0.5.1's is older than this, and its tests read it as seal.key.
+[ "$name" = v051 ] || mv "$out/seal.key" "$out/seal.key.fixture"
 (cd "$out" && find . -type f | LC_ALL=C sort | xargs sha256sum) >"$HERE/SHA256SUMS"

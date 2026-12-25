@@ -45,6 +45,7 @@ while read -r version digest library <&3; do
   data=$(mktemp -d)
   cp -r "$root/crates/lodestar/tests/fixtures/$library/data/." "$data/"
   (cd "$data" && sha256sum --check --quiet "$root/crates/lodestar/tests/fixtures/$library/SHA256SUMS")
+  if [ -f "$data/seal.key.fixture" ]; then mv "$data/seal.key.fixture" "$data/seal.key"; fi
   gunzip "$data/lodestar.db.gz"
   # As that version left it: every file belongs to the image's own user. Lodestar takes over a
   # folder someone else owns, but not files inside a folder that is already its own.

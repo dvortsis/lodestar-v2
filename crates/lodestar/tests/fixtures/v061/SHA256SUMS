@@ -22,4 +22,4 @@ af334604b6be3e656d59bd2f4b497fe206a28e90c0451c3a0bd6e4807b03f98e  ./index/v9-t2/
 81c2faf2839cfb96be7c6dbab4d3117e3ea6044f298c92c9d62612b75a7d8837  ./index/v9-t2/files/meta.json
 ea9e470f8906c51b44b2cd15146b4079265eeb234dea2452bc96ff187286f299  ./index/v9-t2/meta.json
 27e2fce25bb12a656ae956a205f3d80e9814abbc32fcd895e4de4816fbcaf889  ./lodestar.db.gz
-81939d341fc37f5349ae7848d7f773ffe4aaf7cbcdecf34d793f1d7e7a182cbb  ./seal.key
+81939d341fc37f5349ae7848d7f773ffe4aaf7cbcdecf34d793f1d7e7a182cbb  ./seal.key.fixture

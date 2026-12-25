@@ -7,3 +7,6 @@
 - **The saved copy's name is read from the folder,** so a new store format needs no edit. Where the format didn't change there's no saved copy: the old version then starts on the updated library as it is.
 - **An older version must refuse a newer library** rather than open it. The image test checks that for each row whose format changed.
 - **It costs little:** the one row in v0.6.1's run took 23 seconds on Windows.
+- **A library's throwaway key is stored as `seal.key.fixture`.** `.gitignore` keeps every `seal.key` out, and that rule has no exception. The test gives the key its name back. v0.5.1's library is older and keeps its name, because its own tests read it.
+- **`packaging/smoke/test_released.py` runs on every pull request:** the rows are complete, and each library's files are committed and match their checksums.
+- **On Windows the installer under test is always newer than every released one.** A build that isn't a release carries `Cargo.toml`'s version, which can be older, and Windows would then see a downgrade. The same program goes into an MSI one patch above the newest released version. The test also checks after each step that `lodestar.exe` really changed.

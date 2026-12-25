@@ -4,7 +4,8 @@
   way back the guide gives: the released version, this MSI over it, `lodestar rollback`, the
   released MSI again, and forward again.
 
-  -Msi : this release's MSI. Needs an elevated shell and a PC without Lodestar.
+  -Msi : this release's MSI, of a higher version than every released one, as a user's update is.
+         Needs an elevated shell and a PC without Lodestar.
 
   Each library is crates/lodestar/tests/fixtures/<name>, which that released version wrote. The
   service crawls and scrapes nothing (config.toml). Every wait is a condition with a deadline.
@@ -53,10 +54,18 @@ foreach ($r in $released) {
 
   Write-Host "--- v$v"
   Install $old "$v-first"
+  $oldExe = (Get-FileHash $exe).Hash
   Stop-Lodestar
   # The library in place of the empty one; the folder's own permissions are inherited.
   Get-ChildItem -LiteralPath $dataDir -Force | Remove-Item -Recurse -Force
   Copy-Item -Recurse (Join-Path $root "crates\lodestar\tests\fixtures\$($r.library)\data\*") $dataDir
+  foreach ($line in Get-Content (Join-Path $root "crates\lodestar\tests\fixtures\$($r.library)\SHA256SUMS")) {
+    $want, $file = $line -split '\s+', 2
+    $file = Join-Path $dataDir $file
+    Assert ((Test-Path $file) -and (Get-FileHash $file -Algorithm SHA256).Hash -eq $want) "$file isn't the committed library's"
+  }
+  $key = Join-Path $dataDir 'seal.key.fixture'
+  if (Test-Path $key) { Rename-Item $key 'seal.key' }
   $gz = Join-Path $dataDir 'lodestar.db.gz'
   $in = [IO.Compression.GZipStream]::new([IO.File]::OpenRead($gz), [IO.Compression.CompressionMode]::Decompress)
   $out = [IO.File]::Create((Join-Path $dataDir 'lodestar.db'))
@@ -68,6 +77,8 @@ foreach ($r in $released) {
 
   Write-Host "--- this release, installed over v$v"
   Install $Msi "$v-update"
+  $newExe = (Get-FileHash $exe).Hash
+  Assert ($newExe -ne $oldExe) "lodestar.exe is still v$v's after the update"
   Test-Library 'this release'
 
   $saved = Get-Saved
@@ -80,10 +91,12 @@ foreach ($r in $released) {
     Assert ($LASTEXITCODE -eq 0) "rollback exited with $LASTEXITCODE"
   }
   Install $old "$v-back"
+  Assert ((Get-FileHash $exe).Hash -eq $oldExe) "lodestar.exe isn't v$v's after going back"
   Test-Library "v$v after going back"
 
   Write-Host '--- and forward again'
   Install $Msi "$v-again"
+  Assert ((Get-FileHash $exe).Hash -eq $newExe) "lodestar.exe isn't this release's after going forward again"
   Test-Library 'this release, after going back'
 
   $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/x', "`"$Msi`"", '/qn', '/norestart', 'REMOVE_DATA=1', '/l*v', "`"$logs\msi-update-$v-remove.log`"")

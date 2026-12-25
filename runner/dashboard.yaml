@@ -696,6 +696,7 @@ placement:
   - X-workers-checks-label
   - X-rollback-guide
   - X-upgrade-smoke-main
+  - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
@@ -718,6 +719,7 @@ placement:
   - X-flake-insights-table-toggle
   - X-bench-open-vocab
   - X-ci-ok-allowlist
+  - X-ci-e2e-shards
   - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race
