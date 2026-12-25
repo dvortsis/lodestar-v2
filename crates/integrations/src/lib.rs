@@ -52,6 +52,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub const USER_AGENT: &str = concat!("Lodestar/", env!("CARGO_PKG_VERSION"));
 
 #[cfg(test)]
+#[path = "../tests/support/refused.rs"]
+pub(crate) mod refused;
+
+#[cfg(test)]
 pub(crate) mod test_support {
     use std::io;
     use std::sync::{Arc, Mutex, OnceLock};

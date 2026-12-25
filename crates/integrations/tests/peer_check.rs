@@ -17,6 +17,10 @@ use lodestar_integrations::net::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+#[path = "support/refused.rs"]
+mod refused;
+use refused::refused_addr;
+
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A check with a fixed answer for every peer, recording each pair of
@@ -262,9 +266,7 @@ async fn a_destination_on_this_machine_behind_a_proxy_is_refused() {
         ("home.test", home),
     ])));
     // Nothing listens on the proxy's port: every refusal comes first.
-    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy_addr = proxy.local_addr().unwrap();
-    drop(proxy);
+    let (_held, proxy_addr) = refused_addr();
     let routed = |dns| {
         let route = Route::Socks5(Socks5Route {
             proxy: proxy_addr,
