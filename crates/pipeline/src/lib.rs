@@ -1295,6 +1295,7 @@ impl Pipeline {
         let refetch = (config.remote_workers).then(|| (fetcher.clone(), finders.clone()));
         let stages = WorkerStages {
             parses: parses.clone(),
+            oversize: Arc::default(),
             worker: WorkerId::LOCAL,
             pool: pool_config,
             fetcher,

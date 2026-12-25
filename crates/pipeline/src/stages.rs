@@ -44,7 +44,7 @@ use crate::source_adult::AdultSources;
 use crate::worker::{PrepareStage, WorkerFunnel, collect};
 use crate::writer::WriterStats;
 
-pub use crate::worker::{Insert, Results, WorkerLeases};
+pub use crate::worker::{Insert, OversizeCounts, Results, WorkerLeases};
 
 /// Keys per claim batch on the wire (§19.2: "≤ 512 or every 250 ms").
 pub const CLAIM_BATCH: usize = MAX_CLAIM_BATCH;
@@ -163,6 +163,35 @@ pub fn alloc(cap: usize) -> usize {
 const VIEW_TEXT: usize = 14;
 /// The spaces joining a view segment's six parts.
 const VIEW_SEPARATORS: usize = 5;
+
+// The worker's room counts what the store's preparer keeps.
+const _: () = assert!(lodestar_store::KEPT_CONTEXT == crate::parse::WORKER_KEPT);
+
+/// The most a torrent holds at once on a worker after its parse: the
+/// largest of its steps, from the counts of its file list and the `other`
+/// bytes its parse keeps ([`lodestar_metainfo::Info::other_bytes`]). What
+/// judging another reading takes has its own cap
+/// ([`crate::parse::JudgedCap`]).
+pub(crate) fn torrent_bytes(list: &lodestar_metainfo::ListSize, other: usize) -> usize {
+    use lodestar_store::filetree;
+    let segments = list.segments * size_of::<String>();
+    let parsed = list.files * size_of::<lodestar_metainfo::File>() + segments + list.bytes + other;
+    // Decoded, a byte outside ASCII takes three at most.
+    let copied = list.files * size_of::<lodestar_classify::FileInfo>()
+        + segments
+        + list.bytes
+        + 2 * list.beyond_ascii;
+    let blob = filetree::blob_bytes(list);
+    // The parsed list while its blob is made, then beside its copy; the
+    // copy while it's judged and its result is sealed.
+    [
+        parsed + filetree::encode_bytes(list) + lodestar_store::BOUNDED_CONTEXT,
+        parsed + blob + copied,
+        blob + copied + crate::parse::WORKER_JUDGING,
+    ]
+    .into_iter()
+    .fold(0, usize::max)
+}
 
 /// The heap a prepared torrent holds with what the worker made of it:
 /// its file list, classification and verdict, every buffer by [`alloc`],
@@ -345,6 +374,49 @@ impl Charge {
             permit: part,
             covered: self.covered,
         }
+    }
+}
+
+/// A byte budget for an [`Outbox`] that queues nothing itself: what's
+/// charged counts until its [`Charge`] is dropped. An item larger than the
+/// whole budget takes all of it, so it waits for the rest and goes alone.
+#[derive(Debug, Clone)]
+pub struct ByteBudget {
+    budget: Arc<Semaphore>,
+    cap: u32,
+}
+
+impl ByteBudget {
+    pub fn new(cap: usize) -> ByteBudget {
+        let cap = cap.clamp(1, 1 << 30) as u32;
+        ByteBudget {
+            budget: Arc::new(Semaphore::new(cap as usize)),
+            cap,
+        }
+    }
+
+    fn permits(&self, bytes: usize) -> u32 {
+        bytes.clamp(1, self.cap as usize) as u32
+    }
+
+    /// `bytes` of it now, or `None` while there isn't room.
+    pub fn try_charge(&self, bytes: usize) -> Option<Charge> {
+        let permit = self
+            .budget
+            .clone()
+            .try_acquire_many_owned(self.permits(bytes));
+        permit.ok().map(Charge::of)
+    }
+
+    /// Whether any of it is left.
+    pub fn has_room(&self) -> bool {
+        self.budget.available_permits() > 0
+    }
+
+    /// Waits for `bytes` of it.
+    pub async fn charge(&self, bytes: usize) -> Charge {
+        let permit = self.budget.clone().acquire_many_owned(self.permits(bytes));
+        Charge::of(permit.await.expect("the budget is never closed"))
     }
 }
 
@@ -540,6 +612,12 @@ pub trait Outbox<T>: Send + Sync + 'static {
     fn try_charge(&self, _bytes: usize) -> Result<Option<Charge>, Closed> {
         Ok(Some(Charge::none()))
     }
+    /// Whether another item may be made while those charged wait to be sent.
+    /// No, once they take the whole of a budget that bounds what's held
+    /// beside the next one's making ([`ByteBudget::has_room`]).
+    fn has_room(&self) -> bool {
+        true
+    }
     /// Waits for `bytes` of the budget.
     fn charge(&self, _bytes: usize) -> impl Future<Output = Result<Charge, Closed>> + Send {
         std::future::ready(Ok(Charge::none()))
@@ -660,6 +738,7 @@ pub struct WorkerStages {
     pub adult: AdultSources,
     /// How fetched dicts are parsed: this node's limits and parse pool.
     pub parses: crate::parse::Parses,
+    pub oversize: Arc<crate::worker::OversizeCounts>,
     pub queues: Queues,
 }
 
@@ -716,6 +795,7 @@ impl WorkerStages {
                     reports: self.reports.clone(),
                     leases: self.leases.clone(),
                     gate: self.gate.clone(),
+                    oversize: self.oversize.clone(),
                 }),
                 shutdown,
             },
@@ -732,6 +812,7 @@ impl WorkerStages {
             gate: self.gate,
             adult: self.adult,
             parses: self.parses,
+            oversize: self.oversize,
             batch_max: q.batch_max.max(1),
             batch_wait: q.batch_wait,
         };
@@ -794,6 +875,38 @@ mod tests {
         fn weigh(&self) -> usize {
             self.0
         }
+    }
+
+    /// The decoded copy is counted at its largest: a byte outside ASCII that
+    /// takes three.
+    #[test]
+    fn a_decoded_list_is_counted_at_its_largest() {
+        let sjis = lodestar_metainfo::TextEncoding::for_label(b"shift_jis").unwrap();
+        // Half-width katakana: one byte each.
+        let mut dict = b"d5:filesld6:lengthi1e4:pathl".to_vec();
+        for _ in 0..10 {
+            dict.extend(b"400:");
+            dict.extend([0xb1; 400]);
+        }
+        dict.extend(b"eee4:name1:n12:piece lengthi16384e6:pieces20:");
+        dict.extend([0; 20]);
+        dict.push(b'e');
+        let opts = lodestar_metainfo::ParseOptions {
+            encoding_hint: Some(sjis),
+            ..Default::default()
+        };
+        let info = lodestar_metainfo::Info::parse_with(&dict, &opts).unwrap();
+        let layout = lodestar_classify::payload::Layout::of(&info);
+        let files = crate::enrich::file_infos(&info.files, info.path_encoding, layout);
+        let segments = files.iter().flat_map(|f| &f.path);
+        let text: usize = segments.map(String::capacity).sum();
+        assert_eq!(text, 3 * 4_000);
+        let list = info.list_size();
+        let blob = lodestar_store::filetree::blob_bytes(&list);
+        // What the parse keeps beside the list is held with it.
+        let parsed = |other| torrent_bytes(&list, other);
+        assert_eq!(parsed(20 << 20) - parsed(19 << 20), 1 << 20);
+        assert!(torrent_bytes(&list, 0) >= blob + text + crate::parse::WORKER_JUDGING);
     }
 
     /// A batch is sent full at once, or after the window from its first

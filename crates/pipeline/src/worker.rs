@@ -14,7 +14,7 @@
 
 use std::borrow::Borrow;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -440,6 +440,7 @@ pub(crate) struct WorkerFunnel {
     pub reports: Arc<dyn Reports>,
     pub leases: Arc<WorkerLeases>,
     pub gate: Arc<GateStats>,
+    pub oversize: Arc<OversizeCounts>,
 }
 
 impl Funnel for WorkerFunnel {
@@ -461,6 +462,9 @@ impl Funnel for WorkerFunnel {
     ) {
         match self.leases.take(key) {
             Some(token) => {
+                if loss == Loss::Oversize {
+                    self.oversize.fetch.fetch_add(1, Ordering::Relaxed);
+                }
                 // Counted where the lease ends, once per key: the pool
                 // gave it up on data that didn't hash to it. A protocol
                 // violation is an `Invalid` loss too, but not this.
@@ -552,6 +556,7 @@ pub(crate) struct PrepareStage {
     pub adult: AdultSources,
     /// How fetched dicts are parsed: this node's limits and parse pool.
     pub parses: Parses,
+    pub oversize: Arc<OversizeCounts>,
     pub batch_max: usize,
     pub batch_wait: Duration,
 }
@@ -583,6 +588,7 @@ impl PrepareStage {
                 let engine = self.filter.current();
                 let adult = self.adult;
                 let parses = self.parses.clone();
+                let oversize = self.oversize.clone();
                 let budget = Arc::clone(&out);
                 let (preparer, done, waiting, rest) = tokio::task::spawn_blocking(move || {
                     let mut preparer = preparer;
@@ -591,11 +597,25 @@ impl PrepareStage {
                     while let Some(item) = pending.pop_front() {
                         let fk: &FetchedKey = item.borrow();
                         let source_adult = adult.any(fk.sources);
-                        match prepare_one(&mut preparer, &engine, &parses, fk, source_adult) {
+                        match prepare_one(
+                            &mut preparer,
+                            &engine,
+                            &parses,
+                            &oversize,
+                            fk,
+                            source_adult,
+                        ) {
                             Ok(d) => {
                                 let n = d.weigh();
                                 match budget.try_charge(n) {
-                                    Ok(Some(charge)) => done.push((item, Ok((d, charge, n)))),
+                                    Ok(Some(charge)) => {
+                                        done.push((item, Ok((d, charge, n))));
+                                        // Full: these go before the next
+                                        // torrent is read.
+                                        if !budget.has_room() {
+                                            break;
+                                        }
+                                    }
                                     // No room: send what's charged first.
                                     Ok(None) => {
                                         waiting = Some((item, d, n));
@@ -720,6 +740,31 @@ impl PrepareStage {
     }
 }
 
+/// The dict's file list, and the dict let go: it isn't held beside the
+/// list while the torrent is judged.
+fn file_list(info: lodestar_metainfo::Info) -> Vec<FileInfo> {
+    crate::enrich::file_infos(
+        &info.files,
+        info.path_encoding,
+        lodestar_classify::payload::Layout::of(&info),
+    )
+}
+
+/// Torrents too large for this worker, by where that showed. No keys, no
+/// names.
+#[derive(Debug, Default)]
+pub struct OversizeCounts {
+    /// The fetch: the info dict is larger than this worker fetches.
+    pub fetch: AtomicU64,
+    /// The parse: reading it would take more than this node's room, or no
+    /// room came free in time.
+    pub parse: AtomicU64,
+    /// The judgment: too heavy to judge in each of its readings.
+    pub judgment: AtomicU64,
+    /// The result: more than one message to the main node holds.
+    pub result: AtomicU64,
+}
+
 /// A prepared torrent with what the filter made of it.
 struct Done {
     torrent: Prepared,
@@ -749,6 +794,7 @@ fn prepare_one(
     preparer: &mut Preparer,
     engine: &Engine,
     parses: &Parses,
+    oversize: &OversizeCounts,
     fk: &FetchedKey,
     source_adult: bool,
 ) -> Result<Done, Loss> {
@@ -768,9 +814,18 @@ fn prepare_one(
         }
         match r {
             Refused::Invalid => Loss::Invalid,
-            Refused::Oversize | Refused::Busy => Loss::Oversize,
+            Refused::Oversize | Refused::Busy => {
+                oversize.parse.fetch_add(1, Ordering::Relaxed);
+                Loss::Oversize
+            }
         }
     })?;
+    if let Some(room) = parses.counted_room()
+        && crate::stages::torrent_bytes(&info.list_size(), info.other_bytes()) > room
+    {
+        oversize.parse.fetch_add(1, Ordering::Relaxed);
+        return Err(Loss::Oversize);
+    }
     let mut prepared = preparer
         .prepare(&info, Some(&fk.fetched.info))
         .map_err(|e| {
@@ -782,11 +837,7 @@ fn prepare_one(
             Loss::Invalid
         })?;
     // Enrichment runs here, on the worker side (§19.4).
-    let files = crate::enrich::file_infos(
-        &info.files,
-        info.path_encoding,
-        lodestar_classify::payload::Layout::of(&info),
-    );
+    let files = file_list(info);
     let (enriched, class) = crate::enrich::enrich_infos(&prepared.name, &files);
     prepared.enrichment = Some(enriched);
     let hashes: Vec<[u8; 20]> = prepared.swarm_hashes().map(|h| h.0).collect();
@@ -810,7 +861,13 @@ fn prepare_one(
     // always-adult source, which no Not adult rule undoes.
     let mut trail = Trail::default();
     let other = Other::of(&prepared.name, &files, prepared.legacy_encoding());
-    let (verdict, fix) = crate::source_adult::judge_kept(
+    let weighs = crate::stages::prepared_weight(
+        &prepared,
+        &files,
+        &class,
+        &lodestar_filter::Verdict::default(),
+    );
+    let (verdict, fix) = crate::source_adult::judge_within(
         engine,
         &item,
         &facts,
@@ -818,7 +875,12 @@ fn prepare_one(
         now,
         Some(&mut trail),
         &other,
-    );
+        (weighs, parses.judged_cap()),
+    )
+    .map_err(|crate::source_adult::TooHeavy| {
+        oversize.judgment.fetch_add(1, Ordering::Relaxed);
+        Loss::Oversize
+    })?;
     if fix.is_some() {
         prepared.enrichment = Some(crate::enrich::enrich_with_rule(&prepared.name, &files, fix));
     }
@@ -1399,6 +1461,7 @@ mod tests {
             let reserve = crate::parse::reserve(parses.limits(), keys[0].fetched.info.len());
             let store = Store::open_in_memory(StoreConfig::default()).unwrap();
             let stage = PrepareStage {
+                oversize: Arc::default(),
                 parses,
                 worker: WorkerId::LOCAL,
                 preparer: store.preparer(),
@@ -1436,6 +1499,63 @@ mod tests {
         });
     }
 
+    /// What a worker's room can't hold is oversize, and counted as too large
+    /// to read, whether the parse finds that or the count of what it read
+    /// does. The main node prepares both.
+    #[test]
+    fn what_a_workers_room_cant_hold_is_oversize_on_it_alone() {
+        let mut first = b"d9:file tree".to_vec();
+        first.extend((1..64).flat_map(|_| *b"d1:a"));
+        first.push(b'd');
+        for i in 0..17_000 {
+            first.extend(format!("5:{i:05}d0:d6:lengthi0eee").bytes());
+        }
+        first.extend([b'e'; 64]);
+        first.extend(b"12:meta versioni2e4:name1:n12:piece lengthi16384ee");
+        let mut second = b"d5:filesl".to_vec();
+        for i in 0..2_600 {
+            second.extend(b"d6:lengthi1e4:pathl");
+            second.extend((0..60).flat_map(|s| format!("6:{:06x}", i * 60 + s).into_bytes()));
+            second.extend(b"ee");
+        }
+        second.extend(b"e4:name1:n12:piece lengthi16384e6:pieces20:");
+        second.extend([0; 20]);
+        second.push(b'e');
+
+        let engine = crate::default_filter().current();
+        let mut preparer = Preparer::from_dict(None, 3, false);
+        let worker = Parses::worker(4 << 20);
+        let main = Parses::main(16 << 20);
+        for (raw, by_the_parse) in [(first, true), (second, false)] {
+            assert_eq!(worker.info(&raw).is_err(), by_the_parse);
+            let key = lodestar_metainfo::Info::parse(&raw).unwrap().primary_hash();
+            let fk = FetchedKey {
+                key,
+                fetched: Fetched {
+                    info: raw,
+                    v2: by_the_parse,
+                    encrypted: false,
+                    pex: Vec::new(),
+                    client: None,
+                },
+                source: SourceId::new(1).unwrap(),
+                sources: 2,
+                cohort: 0,
+                strategy: 0,
+                discovered_at: 0,
+                private_source: false,
+            };
+            let counts = OversizeCounts::default();
+            let mut of = |parses: &Parses| {
+                prepare_one(&mut preparer, &engine, parses, &counts, &fk, false).map(|_| ())
+            };
+            assert_eq!(of(&worker), Err(Loss::Oversize));
+            assert_eq!(of(&main), Ok(()));
+            assert_eq!(counts.parse.load(Ordering::Relaxed), 1);
+            assert_eq!(counts.judgment.load(Ordering::Relaxed), 0);
+        }
+    }
+
     /// A fetched dict is parsed under this node's limits: one over the
     /// default 16 MiB but within the node's own bound prepares, and one
     /// too large to read (by bytes, or by a decode that needs more room
@@ -1467,12 +1587,24 @@ mod tests {
         let mut preparer = store.preparer();
         let at_32 = Parses::main(32 << 20);
         let big = fk(big);
-        assert!(prepare_one(&mut preparer, &engine, &at_32, &big, false).is_ok());
+        assert!(
+            prepare_one(
+                &mut preparer,
+                &engine,
+                &at_32,
+                &Default::default(),
+                &big,
+                false
+            )
+            .is_ok()
+        );
         let at_16 = Parses::main(16 << 20);
+        let counts = OversizeCounts::default();
         assert!(matches!(
-            prepare_one(&mut preparer, &engine, &at_16, &big, false),
+            prepare_one(&mut preparer, &engine, &at_16, &counts, &big, false),
             Err(Loss::Oversize)
         ));
+        assert_eq!(counts.parse.load(Ordering::Relaxed), 1);
         assert_eq!(at_32.pool().used() + at_16.pool().used(), 0);
 
         // A small pool: piece hashes fit it, a long file list doesn't.
@@ -1498,6 +1630,7 @@ mod tests {
             leases.insert(k.key, token);
         }
         let stage = PrepareStage {
+            oversize: Arc::default(),
             parses: Parses::within(16 << 20, 4 << 20),
             worker: WorkerId::LOCAL,
             preparer: store.preparer(),
@@ -1561,6 +1694,7 @@ mod tests {
         }
         let store = Store::open_in_memory(StoreConfig::default()).unwrap();
         let stage = PrepareStage {
+            oversize: Arc::default(),
             parses: Parses::main(16 << 20),
             worker: WorkerId::LOCAL,
             preparer: store.preparer(),
@@ -1669,18 +1803,51 @@ mod tests {
         };
         let parses = Parses::main(16 << 20);
         let engine = filter.current();
-        let d = prepare_one(&mut preparer, &engine, &parses, &fk, false).unwrap();
+        let d = prepare_one(
+            &mut preparer,
+            &engine,
+            &parses,
+            &Default::default(),
+            &fk,
+            false,
+        )
+        .unwrap();
         assert_eq!(d.verdict.decision, None);
         store
             .add_rule(read, lodestar_filter::Action::Hide.code(), None, None)
             .unwrap();
         assert!(crate::load_filter(&filter, &crate::StoreFilter::read(&store).unwrap()).is_empty());
         let engine = filter.current();
-        let d = prepare_one(&mut preparer, &engine, &parses, &fk, false).unwrap();
+        let d = prepare_one(
+            &mut preparer,
+            &engine,
+            &parses,
+            &Default::default(),
+            &fk,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             d.verdict.decision.map(|d| d.action),
             Some(lodestar_filter::Action::Hide)
         );
+        // Too heavy for this node to judge in both: it's no result, unless
+        // the name it's kept under is held.
+        let capped =
+            Parses::main(16 << 20).judging_within(crate::parse::JudgedCap { most: 1, twice: 1 });
+        let counts = OversizeCounts::default();
+        let past = |preparer: &mut Preparer, engine: &Engine| {
+            prepare_one(preparer, engine, &capped, &counts, &fk, false)
+                .map(|d| d.verdict.decision.map(|d| d.action))
+        };
+        assert_eq!(past(&mut preparer, &engine), Err(Loss::Oversize));
+        assert_eq!(counts.judgment.load(Ordering::Relaxed), 1);
+        let hold = lodestar_filter::Action::Quarantine;
+        store.add_rule(kept, hold.code(), None, None).unwrap();
+        assert!(crate::load_filter(&filter, &crate::StoreFilter::read(&store).unwrap()).is_empty());
+        assert_eq!(past(&mut preparer, &filter.current()), Ok(Some(hold)));
+        assert_eq!(counts.judgment.load(Ordering::Relaxed), 1);
+        assert_eq!(counts.parse.load(Ordering::Relaxed), 0);
     }
 
     /// A fetch an always-adult source found is stored adult, as an Is
@@ -1716,13 +1883,27 @@ mod tests {
             let r = Record::decode(&e.data).unwrap();
             (ContentType::from_code(e.content_type), r.content_type)
         };
-        let plain =
-            prepare_one(&mut preparer, &engine, &Parses::main(16 << 20), &fk, false).unwrap();
+        let plain = prepare_one(
+            &mut preparer,
+            &engine,
+            &Parses::main(16 << 20),
+            &Default::default(),
+            &fk,
+            false,
+        )
+        .unwrap();
         assert_ne!(plain.class.content_type, ContentType::Adult);
         assert_ne!(stored(&plain).0, Some(ContentType::Adult));
         assert!(!plain.source_adult && plain.fix.is_none());
-        let adult =
-            prepare_one(&mut preparer, &engine, &Parses::main(16 << 20), &fk, true).unwrap();
+        let adult = prepare_one(
+            &mut preparer,
+            &engine,
+            &Parses::main(16 << 20),
+            &Default::default(),
+            &fk,
+            true,
+        )
+        .unwrap();
         assert_eq!(
             stored(&adult),
             (Some(ContentType::Adult), ContentType::Adult)
@@ -1744,6 +1925,7 @@ mod tests {
         let leases = Arc::new(WorkerLeases::default());
         let gate = Arc::new(GateStats::new(0));
         let wf = WorkerFunnel {
+            oversize: Arc::default(),
             counts: funnel.clone(),
             reports: coordinator.clone(),
             leases: leases.clone(),
@@ -1756,6 +1938,7 @@ mod tests {
             (Loss::NoPeers, None),
             // Not a cause the pool passes, but the gate doesn't rely on it.
             (Loss::Evicted, Some(FailureKind::HashMismatch)),
+            (Loss::Oversize, Some(FailureKind::Oversize)),
         ];
         for (i, (loss, cause)) in cases.into_iter().enumerate() {
             let key = InfoHash([i as u8 + 1; 20]);
@@ -1779,6 +1962,8 @@ mod tests {
                 "after {cause:?}"
             );
         }
+        // Too large to fetch counts once too, and apart.
+        assert_eq!(wf.oversize.fetch.load(Ordering::Relaxed), 1);
         // Both invalid keys are still the funnel's `invalid` losses.
         assert_eq!(funnel.total(Stage::Lost, Some(Loss::Invalid)), 2);
         assert_eq!(funnel.total(Stage::Lost, Some(Loss::NoPeers)), 1);

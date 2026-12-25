@@ -50,6 +50,7 @@ use lodestar_cluster::{Token, WorkerId};
 use lodestar_filter::{Action, Engine, Handle, ListLayer, RuleRef, Sealer};
 use lodestar_metainfo::InfoHash;
 use lodestar_sources::Loss;
+use lodestar_sources::parse::JudgedCap;
 use lodestar_store::{
     ExceptionRow, FilterState, OverrideRow, PackVersionRows, RawSetting, RuleRow, RuleSet,
     StoredText,
@@ -83,6 +84,8 @@ pub const MAX_ROWS: usize = 1 << 20;
 pub const MAX_LISTS: usize = 4096;
 /// A sealed record: one record of the `Results` codec, plus the seal.
 pub const MAX_SEALED: usize = super::MAX_PAYLOAD - BATCH_HEADER - SEALED_HEADER;
+/// [`Error::TooLarge`]'s word for a record over it.
+const SEALED: &str = "sealed record";
 /// A `Results` batch's header at most: the version and two varints.
 const BATCH_HEADER: usize = 1 + 10 + 2;
 /// A sealed record's clear header at most, its length prefix included.
@@ -736,6 +739,10 @@ impl SealedRecord {
     /// Seals `record` under `key` for `worker` (the id in its
     /// certificate). Refuses a record the `Results` codec would refuse.
     pub fn seal(record: &ResultRecord, key: &WireKey, worker: WorkerId) -> Result<SealedRecord> {
+        // Refused before it's copied: the blob alone wouldn't fit.
+        if record.torrent.files.data.len() > MAX_SEALED {
+            return Err(Error::TooLarge(SEALED));
+        }
         let plain = ResultsBatch {
             batch: 0,
             records: vec![record.clone()],
@@ -753,7 +760,7 @@ impl SealedRecord {
             .seal_bytes(&plain, &s.aad(worker))
             .map_err(|_| Error::Invalid("seal"))?;
         if s.sealed.len() > MAX_SEALED {
-            return Err(Error::TooLarge("sealed record"));
+            return Err(Error::TooLarge(SEALED));
         }
         Ok(s)
     }
@@ -787,7 +794,7 @@ impl SealedRecord {
         let token = Token(r.uvar()?);
         let rule_version = r.uvar()?;
         let key_id = u32::try_from(r.uvar()?).map_err(|_| Error::Invalid("key id"))?;
-        let sealed = r.bytes(MAX_SEALED, "sealed record")?;
+        let sealed = r.bytes(MAX_SEALED, SEALED)?;
         if sealed.len() < MIN_SEAL {
             return Err(Error::Invalid("sealed record"));
         }
@@ -874,6 +881,17 @@ pub enum Judged {
     /// It breaks the `Results` codec's rules, so the coordinator would
     /// refuse it: report the lease lost as [`Loss::Invalid`].
     Invalid { key: InfoHash, token: Token },
+    /// Judging it again in each of its readings would take more than a
+    /// worker's room ([`WORKER_JUDGED`]), and nothing holds it as it's
+    /// kept: report the lease lost as [`Loss::Oversize`], which hands the
+    /// key to the main node.
+    ///
+    /// [`WORKER_JUDGED`]: lodestar_sources::parse::WORKER_JUDGED
+    TooHeavy { key: InfoHash, token: Token },
+    /// Its record is larger than one message to the coordinator holds
+    /// ([`MAX_SEALED`]): report the lease lost as [`Loss::Oversize`], as for
+    /// one too heavy.
+    TooLarge { key: InfoHash, token: Token },
     /// No snapshot is installed yet, so nothing may be judged: report the
     /// lease lost as [`Loss::Blocked`] (fail closed). The worker's runtime
     /// starts fetching only once a snapshot is in (WK-10).
@@ -890,6 +908,8 @@ impl std::fmt::Debug for Judged {
                 .finish_non_exhaustive(),
             Judged::Send(o) => f.debug_tuple("Send").field(o).finish(),
             Judged::Invalid { key, .. } => f.debug_struct("Invalid").field("key", key).finish(),
+            Judged::TooHeavy { key, .. } => f.debug_struct("TooHeavy").field("key", key).finish(),
+            Judged::TooLarge { key, .. } => f.debug_struct("TooLarge").field("key", key).finish(),
             Judged::NotReady { key, .. } => f.debug_struct("NotReady").field("key", key).finish(),
         }
     }
@@ -933,6 +953,8 @@ pub struct Judge {
     worker: WorkerId,
     filter: Arc<Handle>,
     installed: RwLock<Option<Installed>>,
+    /// What a judgment under a newer snapshot keeps to.
+    judged_cap: JudgedCap,
     pub counts: JudgeCounts,
 }
 
@@ -955,6 +977,7 @@ impl Judge {
             worker,
             filter: Arc::new(crate::default_filter()),
             installed: RwLock::new(None),
+            judged_cap: JudgedCap::WORKER_AGAIN,
             counts: JudgeCounts::default(),
         }
     }
@@ -1025,9 +1048,18 @@ impl Judge {
             let at = r.metadata_at;
             // The worker's own time: the commit judges again with the
             // lease's discovery time, which the worker doesn't have.
-            r.verdict = crate::writer::rejudge(&engine, &mut r, at, now);
-            r.version = inst.engine;
+            let cap = self.judged_cap;
             self.counts.rejudged.fetch_add(1, Ordering::Relaxed);
+            match crate::writer::rejudge_within(&engine, &mut r, at, now, cap) {
+                Ok(v) => r.verdict = v,
+                Err(crate::source_adult::TooHeavy) => {
+                    return Judged::TooHeavy {
+                        key: r.key,
+                        token: r.token,
+                    };
+                }
+            }
+            r.version = inst.engine;
         }
         let decision = r.verdict.decision.as_ref();
         if let Some(d) = decision.filter(|d| d.action == Action::Drop && by_hash(d.rule)) {
@@ -1066,6 +1098,7 @@ impl Judge {
                 counter.fetch_add(1, Ordering::Relaxed);
                 Judged::Send(s)
             }
+            Err(Error::TooLarge(SEALED | super::PAYLOAD)) => Judged::TooLarge { key, token },
             Err(e) => self.invalid(key, token, e),
         }
     }
@@ -1145,6 +1178,10 @@ impl<O: Outbox<SealedRecord>> Outbox<Results> for Judging<O> {
             }
             Judged::Invalid { key, token } => {
                 lost(&key, token, Loss::Invalid);
+                None
+            }
+            Judged::TooHeavy { key, token } | Judged::TooLarge { key, token } => {
+                lost(&key, token, Loss::Oversize);
                 None
             }
         };
@@ -1639,9 +1676,13 @@ mod tests {
             .into_iter()
             .collect(),
         ));
-        let info = Info::parse(&raw).unwrap();
+        prepared_from(engine, &raw)
+    }
+
+    fn prepared_from(engine: &Engine, raw: &[u8]) -> Results {
+        let info = Info::parse(raw).unwrap();
         let mut torrent = Preparer::from_dict(None, 3, false)
-            .prepare(&info, Some(&raw))
+            .prepare(&info, Some(raw))
             .unwrap();
         let files = crate::enrich::file_infos(
             &info.files,
@@ -1690,6 +1731,119 @@ mod tests {
         let r = prepared(&j.filter().current(), "plain", 1 << 20);
         assert!(matches!(j.judge_at(r, NOW), Judged::NotReady { .. }));
         assert_eq!(j.counts.refused.load(Ordering::Relaxed), 1);
+    }
+
+    /// A result judged again under a newer snapshot keeps to a worker's
+    /// room as its first judgment does: past the cap it's held as it's
+    /// kept, or left to the main node, never sent without its other
+    /// reading.
+    #[test]
+    fn a_second_judgment_keeps_to_the_cap() {
+        let (raw, _, word) = crate::readings::legacy_torrent();
+        let after = |query: &str, cap: Option<JudgedCap>| {
+            let mut j = judge_with(&snapshot(Vec::new()));
+            // A new judge's own, unless a smaller one is asked for.
+            assert_eq!(j.judged_cap, JudgedCap::WORKER_AGAIN);
+            j.judged_cap = cap.unwrap_or(j.judged_cap);
+            let r = prepared_from(&j.filter().current(), &raw);
+            assert_eq!(r.verdict.decision, None);
+            let key = r.key;
+            // Under the snapshot it was judged with, there's nothing to
+            // judge again.
+            let same = prepared_from(&j.filter().current(), &raw);
+            assert!(matches!(j.judge_at(same, NOW), Judged::Send(_)));
+            let newer = snapshot(vec![rule(1, query, Action::Quarantine)]);
+            assert!(j.install(&newer, 6).is_empty());
+            (
+                key,
+                j.judge_at(r, NOW),
+                j.counts.held.load(Ordering::Relaxed),
+            )
+        };
+        let none = Some(JudgedCap { most: 1, twice: 1 });
+        for query in [&*word, "caf\u{e9}"] {
+            let (_, judged, held) = after(query, None);
+            assert!(matches!(judged, Judged::Send(_)) && held == 1, "{judged:?}");
+        }
+        let (_, judged, held) = after("caf\u{e9}", none);
+        assert!(matches!(judged, Judged::Send(_)) && held == 1, "{judged:?}");
+        for query in [&*word, "elsewhere"] {
+            let (key, judged, held) = after(query, none);
+            match judged {
+                Judged::TooHeavy { key: k, token } => {
+                    assert_eq!((k, token, held), (key, Token(42), 0));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// A record as large as one message holds is sent; a byte more, and it's
+    /// left to the main node, whether its blob alone is past that or the
+    /// whole record is. It isn't counted as refused.
+    #[tokio::test]
+    async fn a_record_too_large_for_a_message_is_the_main_nodes() {
+        let judge = judge_with(&snapshot(Vec::new()));
+        let judged = |blob: usize| {
+            let mut r = prepared(&judge.filter().current(), "large", 1 << 20);
+            r.torrent.files = lodestar_store::Compressed {
+                codec: lodestar_store::Codec::Raw,
+                dict_id: None,
+                data: vec![7; blob],
+            };
+            judge.judge_at(r, NOW)
+        };
+        // The largest blob whose record still goes.
+        let (mut fits, mut over) = (MAX_SEALED / 2, MAX_SEALED);
+        while over - fits > 1 {
+            let at = fits.midpoint(over);
+            match judged(at) {
+                Judged::Send(_) => fits = at,
+                Judged::TooLarge { .. } => over = at,
+                other => panic!("{at}: {other:?}"),
+            }
+        }
+        let Judged::Send(record) = judged(fits) else {
+            panic!("it fits");
+        };
+        assert_eq!(record.sealed.len(), MAX_SEALED);
+        for blob in [over, MAX_SEALED + 1, 2 * MAX_SEALED] {
+            let Judged::TooLarge { token, .. } = judged(blob) else {
+                panic!("{blob}: it doesn't fit");
+            };
+            assert_eq!(token, Token(42));
+        }
+        assert_eq!(judge.counts.refused.load(Ordering::Relaxed), 0);
+    }
+
+    /// One too heavy to judge again is reported oversize, for the main
+    /// node, and nothing goes out for it.
+    #[tokio::test]
+    async fn one_too_heavy_to_judge_again_is_lost_as_oversize() {
+        #[derive(Default)]
+        struct Told(std::sync::Mutex<Vec<(InfoHash, Token, Loss)>>);
+        impl Reports for Told {
+            fn lost(&self, key: &InfoHash, token: Token, loss: Loss) -> bool {
+                self.0.lock().unwrap().push((*key, token, loss));
+                true
+            }
+        }
+        let (raw, _, _) = crate::readings::legacy_torrent();
+        let mut judge = judge_with(&snapshot(Vec::new()));
+        judge.judged_cap = JudgedCap { most: 1, twice: 1 };
+        let r = prepared_from(&judge.filter().current(), &raw);
+        let key = r.key;
+        assert!(judge.install(&snapshot(Vec::new()), 6).is_empty());
+        let told = Arc::new(Told::default());
+        let (out, mut sent) = tokio::sync::mpsc::channel(1);
+        let judging = Judging {
+            judge: Arc::new(judge),
+            reports: told.clone(),
+            out,
+        };
+        judging.send(r).await.unwrap();
+        assert_eq!(*told.0.lock().unwrap(), [(key, Token(42), Loss::Oversize)]);
+        assert!(sent.try_recv().is_err());
     }
 
     #[test]
