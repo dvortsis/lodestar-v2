@@ -325,12 +325,6 @@ pub async fn serve(
     companions.wire_sink(sink.clone());
     let service = companions.api.clone();
     let (catalogue, rt) = (service.catalogue(), runtime(service.in_container()));
-    let read = store.clone();
-    let stored = tokio::task::spawn_blocking(move || listed(&read, catalogue, rt))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
     let failed = |code: &'static str| {
         lodestar_log::log_event!(
             lodestar_companions::log_events::INSTALL_FAILED,
@@ -350,22 +344,24 @@ pub async fn serve(
     // steps or the watch send.
     let approved = companions.approved.clone();
     read_back(store.clone(), catalogue, rt, approved.clone(), &settings).await;
-    let wired = match start(
-        stored,
-        companions.snapshot.clone(),
-        settings.subscribe(),
-        ops.clone(),
-        store.clone(),
-        gate,
-        http.clone(),
-    ) {
+    let begin = |stored| {
+        start(
+            stored,
+            companions.snapshot.clone(),
+            settings.subscribe(),
+            ops.clone(),
+            store.clone(),
+            gate,
+            http.clone(),
+        )
+    };
+    let wired = match start_stored(&service, &store, begin).await {
         Ok(w) => w,
         Err(code) => {
             failed(code);
             return None;
         }
     };
-    service.wire_watch(wired.watched.clone());
     let guided = Arc::new(guided_for(
         service.clone(),
         store,
@@ -377,6 +373,25 @@ pub async fn serve(
         settings,
     ));
     Some((wired, guided))
+}
+
+/// Reads the companions you added from their rows, starts the watch over
+/// them with `start` and shows their rows what it sees.
+async fn start_stored(
+    service: &crate::companions::Service,
+    store: &Arc<Mutex<Store>>,
+    start: impl FnOnce(Listed) -> Result<Wired, &'static str>,
+) -> Result<Wired, &'static str> {
+    let (read, catalogue) = (store.clone(), service.catalogue());
+    let rt = runtime(service.in_container());
+    let stored = tokio::task::spawn_blocking(move || listed(&read, catalogue, rt))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let wired = start(stored)?;
+    service.wire_watch(wired.watched.clone());
+    Ok(wired)
 }
 
 /// The guided endpoints as serve builds them: each approval they put in

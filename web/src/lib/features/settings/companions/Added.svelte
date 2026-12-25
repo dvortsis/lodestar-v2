@@ -26,11 +26,30 @@
 	const seen = $derived(
 		((added.seen && SEEN[added.seen]) || m.settings_companions_added_unchecked)({ name })
 	);
-	// The checks go on while the screen is open: the row is read again as often, and sooner until
-	// the first one has run.
+	// The checks go on while the screen is open: the row is read again as often, and sooner for a
+	// while until the first one has run. Not in a hidden tab, which reads it when it's shown again.
+	const id = $derived(c.id);
+	const checked = $derived(added.seen !== null);
 	$effect(() => {
-		const t = setInterval(() => void store.refresh(c.id), added.seen ? 30_000 : 3_000);
-		return () => clearInterval(t);
+		const [of, slow] = [id, checked];
+		let tries = 0;
+		let t: ReturnType<typeof setTimeout>;
+		const later = () => {
+			clearTimeout(t);
+			if (document.visibilityState === 'visible')
+				t = setTimeout(read, slow || tries++ > 9 ? 30_000 : 3_000);
+		};
+		const read = () => {
+			later();
+			void store.refresh(of);
+		};
+		const shown = () => (document.visibilityState === 'visible' ? read() : clearTimeout(t));
+		document.addEventListener('visibilitychange', shown);
+		later();
+		return () => {
+			clearTimeout(t);
+			document.removeEventListener('visibilitychange', shown);
+		};
 	});
 	let busy = $state(false);
 	let error = $state('');

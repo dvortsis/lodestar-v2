@@ -11,6 +11,7 @@
 - **Remove address** on the row forgets the companion (the existing `…/guided/forget`), after a question that says a password Lodestar set can't be shown afterwards.
 - **Its address stays saved when Lodestar installs the same companion.** Once that one is removed, the row shows the address again and the checks go on. Remove address ends it.
 - **"Where it runs" keeps saying where an install would run** when there is one to offer. With none, an added address reads as run by you.
-- **The row is read again every 30 seconds** while the screen is open, so it doesn't go on saying "Nothing answers" after the app was started.
+- **`no_answer` covers every way of not reaching it:** nothing listens, the name doesn't resolve, or its certificate or address is refused. So the row says "Lodestar can't reach it there", and names all of them.
+- **The row is read again every 30 seconds** while the screen is open and the tab is shown, so it doesn't go on saying so after the app was started.
 - **The row doesn't say "added by address".** A target without an origin can also be a confirmation that stopped part-way.
-- **Two size limits of the Companions screen rise** (runner, §2.26): the first view 35,282 to 35,361 B (measured 35,341 B), and the parts loaded on demand 35,732 to 37,522 B (measured 37,502 B), for the new part of the row and its texts in two languages.
+- **Two size limits of the Companions screen rise** (runner, §2.26): the first view 35,282 to 35,361 B (measured 35,341 B), and the parts loaded on demand 35,732 to 37,710 B (measured 37,698 B), for the new part of the row and its texts in two languages.

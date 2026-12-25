@@ -8,8 +8,8 @@ Only the owner approves, on the run's page: **Review deployments**, tick `releas
 
 | | Job that waits | Starts after | What your approval makes public | Runs for |
 |---|---|---|---|---|
-| 1 | `MSI and portable zip (windows x86_64)` | the version check and the web UI build | **No release.** It builds and tests the Windows packages, the MSI's upgrade check included. The attestation job then runs by itself and records every package's checksum in GitHub's public attestation log. | 18 min |
-| 2 | `draft GitHub release` | every package, the attestation, the Docker smoke test and the arm64 build, all green | **Nothing.** It signs `SHA256SUMS` and makes a draft that only people with write access to the repository see. | Under 1 min |
+| 1 | `MSI and portable zip (windows x86_64)` | the version check and the web UI build | **No release.** It builds and tests the Windows packages, the update from every released version's MSI included. The attestation job then runs by itself and records every package's checksum in GitHub's public attestation log. | 18 min |
+| 2 | `draft GitHub release` | every package, the attestation, the Docker smoke test (the update from every released version's image included) and the arm64 build, all green | **Nothing.** It signs `SHA256SUMS` and makes a draft that only people with write access to the repository see. | Under 1 min |
 | 3 | `publish (amd64 + arm64)` | the draft | **The Docker images:** `:X.Y.Z`, and `:X.Y` and `:latest` when this is the newest version of its line and of all. Docker users can update from here on. | 21 min |
 | 4 | `publish release and update manifest` | the images | **The GitHub release, then the signed update list.** Installed copies see the update from here on. | Under 1 min |
 
@@ -25,6 +25,18 @@ The times are v0.6.1's. Approval 1 can be given about 2 minutes after the tag, a
 **A release candidate (`vX.Y.Z-rc.N`)** takes the same four approvals. Its images get only their own tag: `:latest` and `:X.Y` stay where they are. The run doesn't publish its draft. Either publish it by hand and then give approval 4, which adds it to the Beta update list, or reject approval 4, which ends the run. Don't leave it waiting: it may hold up the weekly renewal of the update lists, which takes turns with this job.
 
 **The nightly** has no draft. Its images wait until the package jobs have ended, 5 to 30 minutes later than before (measured on three nightlies; it depends on how busy the runners are), and go out whatever the packages came to. The smoke test and the arm64 build must still pass. It uses the `nightly` environment.
+
+## After a release
+
+Add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this. If it's forgotten, the next release stops in its first job and names the missing version.
+
+**Before the next tag is made,** an agent session runs the same check on the commit to be tagged, with the tag to come. It must print one line per released version and no error:
+
+```bash
+git fetch --tags origin && git tag --list | python3 -I packaging/smoke/released.py vX.Y.Z --tags
+```
+
+A version that was tagged but never released gets an entry with the reason instead of a row: `{"version": "X.Y.Z", "never_released": "…"}`.
 
 ## When a job fails
 

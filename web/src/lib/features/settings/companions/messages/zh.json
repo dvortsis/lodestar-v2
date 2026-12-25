@@ -268,12 +268,12 @@
 	"settings_companions_remove_kept": "保留：下载文件夹 {name} 及其中的所有内容。",
 	"settings_companions_added_at": "地址：",
 	"settings_companions_added_answers": "该地址有程序以 {name} 的方式响应。Lodestar 每 30 秒询问一次，不会登录。",
-	"settings_companions_added_otherwise": "该地址有响应，但不像是 {name}。请检查地址和端口。",
-	"settings_companions_added_no_answer": "该地址没有响应。请确认 {name} 正在运行，并检查地址和端口。",
+	"settings_companions_added_otherwise": "该地址有响应，但不像是 {name}。请确认 {name} 正在运行，并检查地址和端口。",
+	"settings_companions_added_no_answer": "Lodestar 无法在该地址连接到它。请确认 {name} 正在运行，并检查地址和端口；如果使用 https，还要检查其证书。",
 	"settings_companions_added_unchecked": "尚未检查。",
 	"settings_companions_added_remove": "移除地址",
 	"settings_companions_added_remove_title": "移除 {name} 的地址？",
-	"settings_companions_added_remove_body": "Lodestar 将停止检查，并删除该地址以及为其保存的密码。{name} 本身会继续运行，“集成”中为它创建的条目也会保留。",
+	"settings_companions_added_remove_body": "Lodestar 将停止检查，并删除该地址以及为其保存的密码。Lodestar 不会停止或更改 {name} 本身，“集成”中它的条目也会保留。",
 	"settings_companions_added_remove_password": "如果 {name} 现在使用的密码是由 Lodestar 设置的，请先显示并记下它：之后将无法再显示。",
 	"settings_companions_added_removed": "地址已移除。"
 }

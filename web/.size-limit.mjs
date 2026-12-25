@@ -1817,9 +1817,9 @@ export default [
 	// the route editor 6 → 6.15 KB, measured 6.11 kB.
 	// X-va-dialogs (runner grant, 2026-12-23): 35.5 KB → 35,732 B, measured 35,732 B: the shared modal's
 	// backdrop, stacked footer, layers and keyboard scrolling.
-	// X-cmp-add-watch (runner §2.26, 2026-12-25): 35,732 → 37,522 B, measured 37,502 B: the row of an app you
+	// X-cmp-add-watch (runner §2.26, 2026-12-25): 35,732 → 37,710 B, measured 37,698 B: the row of an app you
 	// added: its address, what the checks see there and Remove address with its question, in en and zh.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '37522 B'),
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '37710 B'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that

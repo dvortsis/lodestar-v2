@@ -263,7 +263,8 @@ pub enum CompanionSeen {
     Answers,
     /// Something answers, but not as that program would.
     AnswersOtherwise,
-    /// Nothing answers.
+    /// Lodestar can't reach it there: nothing answers, the name doesn't
+    /// resolve, or its certificate or address is refused.
     NoAnswer,
 }
 

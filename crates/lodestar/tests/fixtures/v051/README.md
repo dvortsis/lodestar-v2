@@ -17,7 +17,7 @@
 - **Signature:** the release's `SHA256SUMS.minisig` verifies against `packaging/keys/lodestar-release.pub` (key ID `02910813433E81E0`, trusted comment "Lodestar v0.5.1 SHA256SUMS"). minisign wasn't installed, so it was checked with a short Ed25519 check of the same format (the BLAKE2b-512 prehash, then the global signature over the trusted comment).
 
 ## How it was made
-`make-fixture.sh <tarball>` (2026-12-13, Linux x86_64, as root) regenerates `data/` and `SHA256SUMS`:
+`make-library.sh v051 <tarball>`, one folder up, regenerates `data/` and `SHA256SUMS`. The committed files were made on 2026-12-13 (Linux x86_64, as root) by the script it grew out of, with the same steps:
 1. It checks the tarball's sha256, then re-runs itself in a new network namespace (`unshare -n`). Only loopback exists there, so v0.5.1 can't crawl or reach any outside host.
 2. It starts a throwaway PostgreSQL 16 on a Unix socket only, holding bitmagnet 0.10's three tables with the six synthetic torrents.
 3. It runs `lodestar import-bitmagnet` from it with the DHT off: 6 read, 6 new.

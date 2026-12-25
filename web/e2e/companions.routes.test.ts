@@ -123,7 +123,7 @@ test.describe('Settings → Companions', () => {
 		await go('/settings/companions');
 		const row = page.locator('[data-companion="qbittorrent"]');
 		await expect(row.locator('[data-added-address]')).toHaveText('http://192.168.1.5:8080');
-		await expect(row.getByText(/Nothing answers there/)).toBeVisible();
+		await expect(row.getByText(/can't reach it there/)).toBeVisible();
 		await expectNoA11yViolations(page);
 		await row.getByRole('button', { name: 'Remove address' }).click();
 		const dialog = page.getByRole('dialog');

@@ -921,7 +921,7 @@ describe('detect, add and templates', () => {
 	it.each([
 		['answers', 'Something there answers as qBittorrent would.'],
 		['answers_otherwise', 'Something answers there, but not as qBittorrent does.'],
-		['no_answer', 'Nothing answers there.'],
+		['no_answer', "Lodestar can't reach it there."],
 		[null, 'Not checked yet.'],
 		['a_newer_state', 'Not checked yet.']
 	])('says what the checks see at the address you added: %s', async (seen, words) => {
@@ -944,6 +944,38 @@ describe('detect, add and templates', () => {
 			await until(() => expect(document.querySelector('[data-added="answers"]')).toBeTruthy());
 		} finally {
 			vi.useRealTimers();
+		}
+	});
+	it('reads an unchecked row often at first, then every 30 seconds, and not in a hidden tab', async () => {
+		let count = 0;
+		const reads = () => count;
+		answers['GET /companions/qbittorrent'] = () => {
+			count += 1;
+			return reply(200, companions[0]);
+		};
+		let state: DocumentVisibilityState = 'visible';
+		const visible = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => state);
+		const show = (to: DocumentVisibilityState) => {
+			state = to;
+			document.dispatchEvent(new Event('visibilitychange'));
+		};
+		vi.useFakeTimers();
+		try {
+			companions[0] = added(null);
+			render(CompanionsScreen);
+			await vi.waitFor(() => expect(document.querySelector('[data-added]')).toBeTruthy());
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(reads()).toBe(10);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(reads()).toBe(12);
+			show('hidden');
+			await vi.advanceTimersByTimeAsync(300_000);
+			expect(reads()).toBe(12);
+			show('visible');
+			expect(reads()).toBe(13);
+		} finally {
+			vi.useRealTimers();
+			visible.mockRestore();
 		}
 	});
 	it('removes an added address once you confirm, and says nothing was removed when it fails', async () => {

@@ -643,6 +643,7 @@ async fn the_guided_flow_hands_qbittorrent_over() {
     );
     let c = g.confirm(id(), plan).await.unwrap();
     assert_eq!(c.id, "qbittorrent");
+    assert!(c.added.unwrap().confirmed);
     let generated = f.credential().unwrap();
     assert_ne!(generated, TEMPORARY);
     assert_eq!(q.lock().unwrap().password, generated, "qBittorrent took it");
@@ -1248,6 +1249,14 @@ async fn a_dropped_step_keeps_the_lock_until_its_writes_land() {
         );
         let target = f.row(&guided::target_key(&qbt()));
         assert_eq!(target.is_some(), step != "forget", "{step}");
+        // The watch has the row's address, though nobody waited for the step.
+        let list = f.added.borrow().unconfirmed.clone();
+        let watched: Vec<_> = list
+            .iter()
+            .map(|(_, t)| StoredTarget::of(t).to_row())
+            .collect();
+        let row: Vec<_> = target.into_iter().collect();
+        assert_eq!(watched, row, "{step}");
     }
 }
 
@@ -2115,33 +2124,41 @@ struct Watching {
     f: Fixture,
     wired: super::Wired,
     gate: channel::Receiver<lodestar_pipeline::requires::Snapshot>,
-    _installed: channel::Sender<super::Snapshot>,
+    installed: channel::Sender<super::Snapshot>,
     integrations: channel::Sender<super::Integrations>,
 }
 
-fn watching() -> Watching {
+async fn watching() -> Watching {
+    watching_over(&[]).await
+}
+
+/// [`watching`], started over a store that has `rows` already.
+async fn watching_over(rows: &[(&str, &str)]) -> Watching {
     let http: Arc<dyn GuardedHttp> = Arc::new(http());
     let mut f = fixture_with(http.clone());
+    f.store.lock().unwrap().set_settings_text(rows).unwrap();
     let (installed, inst) = channel::channel(super::Snapshot::default());
     let (integrations, ints) = channel::channel(super::Integrations::default());
     let (gate_tx, gate) = channel::channel(lodestar_pipeline::requires::Snapshot::Unknown);
-    let runtime = Runtime::Native;
-    let wired = super::start_with(
-        super::listed(&f.store, lodestar_companions::builtin().unwrap(), runtime).unwrap(),
-        inst,
-        ints,
-        Arc::new(|| Box::pin(async { Ok(None) })),
-        gate_tx,
-        http.clone(),
-        Arc::new(|id: &CompanionId| lodestar_companions::detect::health(id)),
-        Duration::from_millis(20),
-    )
+    let probes = http.clone();
+    let wired = super::start_stored(&f.service, &f.store, |stored| {
+        super::start_with(
+            stored,
+            inst,
+            ints,
+            Arc::new(|| Box::pin(async { Ok(None) })),
+            gate_tx,
+            probes,
+            Arc::new(|id: &CompanionId| lodestar_companions::detect::health(id)),
+            Duration::from_millis(20),
+        )
+    })
+    .await
     .unwrap();
-    f.service.wire_watch(wired.watched.clone());
     f.guided = Arc::new(Guided::new(
         f.service.clone(),
         f.store.clone(),
-        runtime,
+        Runtime::Native,
         http,
         f.sink.clone(),
         wired.added.clone(),
@@ -2151,7 +2168,7 @@ fn watching() -> Watching {
         f,
         wired,
         gate,
-        _installed: installed,
+        installed,
         integrations,
     }
 }
@@ -2226,7 +2243,7 @@ fn assert_only_asks(heard: &Heard) {
 /// address set. Removing it ends them.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_added_address_is_watched_and_is_sent_no_credential() {
-    let w = watching();
+    let w = watching().await;
     let g = w.f.guided.clone();
     let (addr, heard, _) = recording(Answers::Qbittorrent).await;
     assert_eq!(w.added().await, None);
@@ -2276,7 +2293,7 @@ async fn an_added_address_is_watched_and_is_sent_no_credential() {
 /// changes none of them.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_added_address_counts_as_no_companion() {
-    let mut w = watching();
+    let mut w = watching().await;
     let g = w.f.guided.clone();
     let (addr, _, _) = recording(Answers::Qbittorrent).await;
     g.set_target("qbittorrent".into(), url(addr)).await.unwrap();
@@ -2338,11 +2355,9 @@ async fn a_result_for_another_address_isnt_shown() {
         .unwrap()
         .set_settings_text(&[(&guided::target_key(&qbt()), &row)])
         .unwrap();
-    let seen = |url: &str| {
-        let healthy = lodestar_companions::watch::Seen::Healthy;
-        super::Watched::from([(qbt(), (at(url), healthy))])
-    };
-    let (tx, rx) = channel::channel(seen("http://192.168.1.5:8080"));
+    use lodestar_companions::watch::Seen;
+    let seen = |url: &str, what| super::Watched::from([(qbt(), (at(url), what))]);
+    let (tx, rx) = channel::channel(seen("http://192.168.1.5:8080", Seen::Healthy));
     f.service.wire_watch(rx);
     let shown = async || {
         let api = f.service.as_ref();
@@ -2354,8 +2369,14 @@ async fn a_result_for_another_address_isnt_shown() {
             .seen
     };
     assert_eq!(shown().await, None);
-    tx.send_replace(seen("http://192.168.1.6:8080"));
-    assert_eq!(shown().await, Some(CompanionSeen::Answers));
+    for (what, says) in [
+        (Seen::Healthy, CompanionSeen::Answers),
+        (Seen::Unhealthy, CompanionSeen::AnswersOtherwise),
+        (Seen::Missing, CompanionSeen::NoAnswer),
+    ] {
+        tx.send_replace(seen("http://192.168.1.6:8080", what));
+        assert_eq!(shown().await, Some(says), "{what:?}");
+    }
 }
 
 /// Where it runs: an address alone doesn't change where an install Lodestar
@@ -2395,11 +2416,68 @@ async fn an_added_address_says_you_run_it_only_with_no_install_to_offer() {
     assert_eq!(runs(&docker).await, (CompanionRuns::Yours, false, true));
 }
 
+/// An address added before this start is watched from the start on, until
+/// Lodestar has installed the same companion, and again once that's gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_start_a_stored_address_is_watched_unless_lodestar_runs_its_own() {
+    let (addr, _, _) = recording(Answers::Qbittorrent).await;
+    let row = StoredTarget::Url {
+        url: format!("http://{addr}"),
+    }
+    .to_row();
+    let w = watching_over(&[(&guided::target_key(&qbt()), &row)]).await;
+    w.sees(CompanionSeen::Answers).await;
+    let mut watched = w.wired.watched.clone();
+    for own in [true, false] {
+        w.installed.send_replace(super::Snapshot {
+            companions: own
+                .then(|| lodestar_companions::manager::Present {
+                    id: qbt(),
+                    version: Some(Version::parse("5.1.2").unwrap()),
+                    health: lodestar_companions::manager::Health::Healthy,
+                })
+                .into_iter()
+                .collect(),
+            download_clients: false,
+        });
+        tokio::time::timeout(DEADLINE, watched.wait_for(|w| w.is_empty() == own))
+            .await
+            .unwrap_or_else(|_| panic!("Lodestar's own installed: {own}"))
+            .unwrap();
+    }
+}
+
+/// The row of a companion Lodestar installed shows no address added before.
+#[tokio::test]
+async fn an_installed_companion_shows_no_added_address() {
+    use lodestar_api::companions::CompanionsApi;
+    let f = fixture();
+    let row = r#"{"kind":"url","url":"http://192.168.1.5:8080"}"#;
+    f.store
+        .lock()
+        .unwrap()
+        .set_settings_text(&[(&guided::target_key(&qbt()), row)])
+        .unwrap();
+    let added = async || {
+        let row = CompanionsApi::get(f.service.as_ref(), "qbittorrent".into()).await;
+        row.unwrap().added
+    };
+    assert!(added().await.is_some());
+    let home = f.dir.path().join("companions/qbittorrent");
+    std::fs::create_dir_all(&home).unwrap();
+    let record = lodestar_companions::state::Record {
+        installed: Some(Version::parse("5.1.2").unwrap()),
+        op: None,
+    };
+    lodestar_companions::state::save(&home, &record).unwrap();
+    assert_eq!(added().await, None);
+}
+
 /// A redirect is never followed, however often it's checked: nothing
 /// arrives where it points.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_watched_address_cant_send_the_checks_elsewhere() {
-    let w = watching();
+    let w = watching().await;
     let (other, elsewhere, _) = recording(Answers::Qbittorrent).await;
     let (addr, heard, how) = recording(Answers::Qbittorrent).await;
     w.f.guided

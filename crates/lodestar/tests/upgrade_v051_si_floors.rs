@@ -39,7 +39,7 @@ const SHA256SUMS_SHA256: &str = "1ff19a04261811de273e24e46026f76a2bb1b666c576893
 const BEFORE: u32 = 2;
 
 /// The fixture's torrents (synthetic hashes: one byte repeated), with
-/// their files' sizes in bytes (`fixtures/v051/make-fixture.sh`).
+/// their files' sizes in bytes (`fixtures/make-library.sh`).
 const QUOKKA_1080: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"; // .mkv 2,147,000,000; .srt 483,648
 const QUOKKA_720: &str = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"; // .mkv 1,073,000,000; .srt 741,824
 const PANGOLIN_FLAC: &str = "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"; // .flac 300,000,000 and 224,288,000
