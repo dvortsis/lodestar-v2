@@ -737,6 +737,9 @@ def approval_problems(jobs):
     for job_id, job in jobs.items():
         env = job.get("environment")
         env = str(env.get("name", "")) if isinstance(env, dict) else str(env or "")
+        if not isinstance(job_id, str):
+            out.append(f"{RELEASE}: a job's id reads as {job_id!r} (yes, no, on, off, a number): two of them could "
+                       "read as one, so use another name")
         if "uses" in job:
             out.append(f"{RELEASE}: job {job_id} calls another workflow, whose jobs could wait for the owner unseen")
         if "${{" not in env and env.strip().casefold() != OWNER_ENV:
@@ -809,6 +812,11 @@ def release_problems(wf):
         out.append(f"{name}: job {PUBLISH_JOB} needs {sorted(missing)}: a tag's images wait for its draft release")
     if str(publish.get("environment", "")).strip() != PUBLISH_ENV:
         out.append(f"{name}: job {PUBLISH_JOB} needs environment: {PUBLISH_ENV}")
+    # A job that may fail and still count as a success would undo the conditions.
+    for job_id in sorted({"package-gate", *DRAFT_WAITS, DRAFT_JOB, PUBLISH_JOB}):
+        if "continue-on-error" in (jobs.get(job_id) or {}):
+            out.append(f"{name}: job {job_id} can't have continue-on-error: the draft and the images wait for its "
+                       "success")
     for job_id, want in ((WINDOWS_JOB, WINDOWS_ENV), (DRAFT_JOB, OWNER_ENV)):
         if str((jobs.get(job_id) or {}).get("environment", "")).strip() != want:
             out.append(f"{name}: job {job_id} needs environment: {want}")

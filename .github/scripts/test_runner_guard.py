@@ -1161,6 +1161,21 @@ class TagLine(unittest.TestCase):
                     self.assertTrue(any(f"job {job} needs environment" in p for p in self.problems(
                         swap(self.text, head, swap(head, f"    environment: {env}\n", new)))))
 
+    def test_a_needed_job_may_not_continue_on_error(self):
+        for job in (*self.DRAFT_WAITS, "package-release", "publish"):
+            for value in ("true", "${{ true }}"):
+                with self.subTest(job=job, value=value):
+                    found = self.problems(swap(self.text, f"\n  {job}:\n",
+                                               f"\n  {job}:\n    continue-on-error: {value}\n"))
+                    self.assertTrue(any(f"job {job} can't have continue-on-error" in p for p in found), found)
+
+    def test_a_job_id_that_yaml_reads_as_something_else_fails(self):
+        # Both ids read as True, and the second hides the first.
+        extra = ("\n  yes:\n    environment: release\n    runs-on: ubuntu-latest\n    steps: []\n"
+                 "  on:\n    needs: package-gate\n    runs-on: ubuntu-latest\n    steps: []\n")
+        found = self.problems(self.text.rstrip("\n") + "\n" + extra)
+        self.assertTrue(any("a job's id reads as True" in p for p in found), found)
+
     def test_no_two_jobs_wait_for_the_owner_together(self):
         def jobs(**envs):
             return {name: {"environment": env, "needs": needs} for name, (env, needs) in envs.items()}
