@@ -332,13 +332,18 @@ test.describe('a lazy chunk fails to load', () => {
 		mock
 	}) => {
 		const { failed, style } = await failStyle(page, go, mock as OpenApiMock, 2);
-		const again = page.waitForEvent('requestfailed', {
-			predicate: (request) => request.url() === style.url,
-			timeout: 10_000
-		});
+		// Vite reports a part it couldn't load just before the page's own try fails: without that
+		// report, the alert would still be up from the first failure and prove nothing.
+		await page.evaluate(() =>
+			window.addEventListener(
+				'vite:preloadError',
+				() => document.body.setAttribute('data-second-failure', ''),
+				{ once: true }
+			)
+		);
 		await interact(page);
-		await again;
-		await page.evaluate(() => new Promise((resolve) => setTimeout(resolve))); // the failure is handled
+		await expect(page.locator('body[data-second-failure]')).toBeAttached();
+		expect(style.asked).toBe(2);
 		await expect(failed).toBeVisible();
 		await expect(page.getByRole('grid', { name: 'Matching torrents' })).toHaveCount(0);
 	});
