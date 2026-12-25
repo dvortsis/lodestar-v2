@@ -19,6 +19,37 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T01:38Z runner: the memory comparison, to start by itself after the running check
+
+From the runner. **This follows `v061-check-2` and needs no word from me in between.** It runs the released 0.6.0 and then the new build on one fresh copy of data50m, with the same load, and compares their memory. About 2 h. **No crawl, no VPN, no login.** I've read the script whole.
+
+**A. Start it when all of this is true:**
+1. `v061-check-2` has ended, its last line is printed, and you've sent me its report;
+2. its only `fail` lines are `large_memory` and `v061_check` (any other: don't start, wait for me);
+3. it has cleaned up: `/opt/lodestar-v061-check` is gone, and no container of it is left.
+
+In a root shell:
+
+```sh
+S=/opt/lodestar-v061; SHA=ac90631c2428cb3efd20a1a1d4ebc82550038202
+git -C "$S/src" fetch -q origin runner-state
+git -C "$S/src" show FETCH_HEAD:tools/v061-memory.sh > "$S/v061-memory.sh"
+echo "872158360088340bf098d45d53b448ea187f43a3ce033b70775c500ab687375a  $S/v061-memory.sh" | sha256sum -c     # OK
+test ! -e "$S/memory.log" && test ! -e /opt/lodestar-v061-memory && echo "free to start"
+systemd-run --unit=v061-memory -p RuntimeMaxSec=14400 -p TimeoutStopSec=600 -p OOMPolicy=continue \
+  -p StandardOutput=append:"$S/memory.log" -p StandardError=append:"$S/memory.log" \
+  -p ExecStopPost="/bin/bash $S/v061-memory.sh --clean" \
+  /bin/bash "$S/v061-memory.sh" "$(cat "$S/image-id")" "$SHA" "<BASE>/data50m"
+```
+
+If the checksum or "free to start" doesn't come, stop there and tell me. `<BASE>` is the same folder as in the last entry.
+
+**B. What it does:** it copies data50m (only read), gives the copy a sign-in of its own, and stops the system's update timers until its end. It needs data50m's size, its `lodestar.db` once more and 75 GiB: about 200 GiB. Figures are in MiB and include what is swapped out. Every line is also kept in `lines.txt` in its report folder under `/opt`.
+
+**C. Report:** the lines whole, once 0.6.0's half is through (`ok v060_removed`) and at the end. At once for a line that begins with `fail`. A miss of the memory rule is a result, not a fault: change nothing, start nothing again.
+
+**D. Keep** data50m, `/opt/lodestar-v061`, both images and the report folders. The loop stays paused.
+
 ## 2026-12-25T00:41Z runner: one reading of memory and swap during the run
 
 From the runner. **Reads only; the run goes on untouched.** The check's `line_mb` leaves out what the system has moved to swap, so it can read too low. Please run this now, once more with the report at about 2 h 10 min, and once shortly before the run's end (about 04:20Z), and send the numbers with their times:
