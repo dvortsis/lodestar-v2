@@ -8,6 +8,7 @@ subcommand talks to a Lodestar on `--url` (default http://127.0.0.1:8090).
   flow.py setup    --log FILE --state DIR    complete first-run setup with the logged token
   flow.py crawler  --state DIR [--dht]       wait until the crawler has left the setup hold
   flow.py search   --state DIR               wait until the fixture is searchable
+  flow.py library                            sign in to a released version's library and find it all
   flow.py zone     --state DIR --expect ZONE wait until the update window's zone reads ZONE
 
 Nothing here fetches anything outside the Lodestar under test (the Lodestar itself may reach the public DHT when DHT is on). The setup token is
@@ -265,6 +266,33 @@ def cmd_zone(args):
     print(f"zone: policy.window_zone = {got!r}, host.time_zone = {host}")
 
 
+def cmd_library(args):
+    """A released version's library (crates/lodestar/tests/fixtures/v…, `upgrade.sh`), served by
+    that version or by this one: its password signs in, the notice is accepted if it's asked
+    for, and a search finds all six torrents."""
+
+    def signed_in():
+        # The server may still be starting: a refused connection is tried again.
+        with request(args.url, API + "/login", body={"password": "v051 fixture password"}) as r:
+            m = re.match(r"([^=;\s]+=[^;\s]+)", r.headers.get("Set-Cookie", ""))
+            # The page value is absent from a version without one.
+            text = r.read()
+            return m and (m.group(1), json.loads(text).get("page_value", "") if text else "")
+
+    session = wait_for("the fixture's password to sign in", SEARCH_WAIT, signed_in)
+    if get_json(args.url, API + "/auth", session).get("notice_required"):
+        notice = get_json(args.url, API + "/legal/notice")["version"]
+        request(args.url, API + "/legal/accept", body={"version": notice}, session=session).close()
+        print(f"accepted Legal Notice version {notice}")
+
+    def found():
+        hits = get_json(args.url, API + "/search?q=fixture&limit=20", session)["hits"]
+        return hits if len(hits) == 6 else None
+
+    wait_for("a search to find the fixture's six torrents", SEARCH_WAIT, found)
+    print(f"library: signed in and found 6 torrents at {args.url}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -289,6 +317,9 @@ def main():
     s = sub.add_parser("search")
     common(s)
     s.set_defaults(fn=cmd_search)
+    s = sub.add_parser("library")
+    s.add_argument("--url", default="http://127.0.0.1:8090")
+    s.set_defaults(fn=cmd_library)
     s = sub.add_parser("zone")
     common(s)
     s.add_argument(

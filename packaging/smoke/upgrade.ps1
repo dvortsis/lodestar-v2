@@ -1,0 +1,92 @@
+<#
+.SYNOPSIS
+  The update a Windows user of each released version makes, with that version's own MSI, and the
+  way back the guide gives: the released version, this MSI over it, `lodestar rollback`, the
+  released MSI again, and forward again.
+
+  -Msi : this release's MSI. Needs an elevated shell and a PC without Lodestar.
+
+  Each library is crates/lodestar/tests/fixtures/<name>, which that released version wrote. The
+  service crawls and scrapes nothing (config.toml). Every wait is a condition with a deadline.
+#>
+param([Parameter(Mandatory)][string]$Msi)
+$ErrorActionPreference = 'Stop'
+# The released versions an update must keep working from, each one entry: also upgrade.sh's.
+$released = @(Get-Content -Raw (Join-Path $PSScriptRoot 'released.json') | ConvertFrom-Json)
+$Msi = (Resolve-Path $Msi).ProviderPath
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$url = 'http://127.0.0.1:8090'
+$exe = Join-Path $env:ProgramFiles 'Lodestar\lodestar.exe'
+$dataDir = Join-Path $env:ProgramData 'Lodestar'
+$logs = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+
+function Assert($ok, $msg) { if (-not $ok) { throw "UPDATE CHECK FAILED: $msg" } }
+Assert ($released.Count -gt 0) 'released.json lists no version'
+$py = Get-Command python -ErrorAction SilentlyContinue
+Assert ($null -ne $py) 'python is needed (packaging/smoke/flow.py)'
+
+function Install([string]$file, [string]$what) {
+  $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/i', "`"$file`"", '/qn', '/norestart', '/l*v', "`"$logs\msi-update-$what.log`"")
+  Assert ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) "installing $what failed (msiexec exit $($p.ExitCode))"
+}
+function Stop-Lodestar {
+  Stop-Service Lodestar -ErrorAction SilentlyContinue
+  (Get-Service Lodestar).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+}
+function Test-Library([string]$what) {
+  if ((Get-Service Lodestar).Status -ne 'Running') { Start-Service Lodestar }
+  & $py.Source -I (Join-Path $PSScriptRoot 'flow.py') library --url $url
+  Assert ($LASTEXITCODE -eq 0) "$what did not serve the library"
+  Stop-Lodestar
+}
+function Get-Saved { @(Get-ChildItem -LiteralPath $dataDir -Filter 'lodestar.pre-v*.db' | ForEach-Object { $_.Name }) }
+
+foreach ($r in $released) {
+  $v = $r.version
+  Assert ($null -eq (Get-Service Lodestar -ErrorAction SilentlyContinue)) 'Lodestar is already installed on this PC'
+  Assert (-not (Test-Path $dataDir)) "$dataDir already exists"
+
+  $old = Join-Path $logs "lodestar-$v-x86_64.msi"
+  Invoke-WebRequest -UseBasicParsing -OutFile $old "https://github.com/dvortsis/lodestar-v2/releases/download/v$v/lodestar-$v-x86_64.msi"
+  $hash = (Get-FileHash $old -Algorithm SHA256).Hash.ToLower()
+  Assert ($hash -eq $r.msi) "the v$v MSI's checksum is $hash"
+
+  Write-Host "--- v$v"
+  Install $old "$v-first"
+  Stop-Lodestar
+  # The library in place of the empty one; the folder's own permissions are inherited.
+  Get-ChildItem -LiteralPath $dataDir -Force | Remove-Item -Recurse -Force
+  Copy-Item -Recurse (Join-Path $root "crates\lodestar\tests\fixtures\$($r.library)\data\*") $dataDir
+  $gz = Join-Path $dataDir 'lodestar.db.gz'
+  $in = [IO.Compression.GZipStream]::new([IO.File]::OpenRead($gz), [IO.Compression.CompressionMode]::Decompress)
+  $out = [IO.File]::Create((Join-Path $dataDir 'lodestar.db'))
+  $in.CopyTo($out); $out.Dispose(); $in.Dispose()
+  Remove-Item $gz
+  Set-Content -Path (Join-Path $dataDir 'config.toml') -Encoding ascii -Value "[dht]`nenabled = false`n`n[scrape]`nenabled = false"
+  Test-Library "v$v"
+  Assert ((Get-Saved).Count -eq 0) "the $($r.library) library already holds a saved copy"
+
+  Write-Host "--- this release, installed over v$v"
+  Install $Msi "$v-update"
+  Test-Library 'this release'
+
+  $saved = Get-Saved
+  if ($saved.Count -eq 0) {
+    Write-Host "--- the library's format is still v$v's: no way back is needed"
+  } else {
+    Assert ($saved.Count -eq 1) 'one update saved more than one copy'
+    Write-Host "--- the way back, with $($saved[0])"
+    & $exe rollback $saved[0] --yes
+    Assert ($LASTEXITCODE -eq 0) "rollback exited with $LASTEXITCODE"
+  }
+  Install $old "$v-back"
+  Test-Library "v$v after going back"
+
+  Write-Host '--- and forward again'
+  Install $Msi "$v-again"
+  Test-Library 'this release, after going back'
+
+  $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/x', "`"$Msi`"", '/qn', '/norestart', 'REMOVE_DATA=1', '/l*v', "`"$logs\msi-update-$v-remove.log`"")
+  Assert ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) "uninstall failed (msiexec exit $($p.ExitCode))"
+  Write-Host "update from v$v ok"
+}
