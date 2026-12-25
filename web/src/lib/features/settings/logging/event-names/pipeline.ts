@@ -176,6 +176,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_pipeline_have_fill_failed_n,
 		m.settings_logging_ev_pipeline_have_fill_failed_h
 	],
+	'pipeline.queue_changes_dropped': [
+		m.settings_logging_ev_pipeline_queue_changes_dropped_n,
+		m.settings_logging_ev_pipeline_queue_changes_dropped_h
+	],
 	'pipeline.queue_save_failed': [
 		m.settings_logging_ev_pipeline_queue_save_failed_n,
 		m.settings_logging_ev_pipeline_queue_save_failed_h

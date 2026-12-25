@@ -13,13 +13,17 @@ use lodestar_cluster::{
     BatchAnswer, Claim, Claimed, InboundSink, LeaseAuthority, StoredKeys, Token, WorkerId,
 };
 use lodestar_metainfo::{Info, InfoHash};
+use lodestar_pipeline::log_events::QUEUE_CHANGES_DROPPED;
 use lodestar_pipeline::remote::{Clocks, NoStanding, RemoteSink, SinkParts};
 use lodestar_pipeline::wire::filter_snapshot::{SealedRecord, WireKey, WireKeys};
 use lodestar_pipeline::wire::{ResultRecord, ResultsBatch};
 use lodestar_pipeline::{
     EPOCH_FLOOR_SETTING, Pipeline, PipelineConfig, QUEUE_COUNTED_SETTING, metric,
 };
-use lodestar_sources::{Loss, PoolConfig, Stage};
+use lodestar_sources::{
+    BoxFuture, Consent, Found, Kind, Loss, Manifest, PluginError, PoolConfig, Priority, Risk,
+    SourceCtx, SourcePlugin, Stage,
+};
 use lodestar_store::unverified::{Network, NewUnverified};
 use lodestar_store::{
     Prepared, RepairCodes, RepairOptions, Repaired, SearchableCodes, SourceId, SourceState, Store,
@@ -237,13 +241,22 @@ struct Run {
 
 impl Run {
     fn start(db: &Path, source: SourceId, config: PipelineConfig) -> Run {
+        Run::start_with(db, source, config, vec![])
+    }
+
+    fn start_with(
+        db: &Path,
+        source: SourceId,
+        config: PipelineConfig,
+        plugins: Vec<Arc<dyn SourcePlugin>>,
+    ) -> Run {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
         let store = Store::open(db, StoreConfig::default()).unwrap();
-        let pipeline = (rt.block_on(Pipeline::start(config, store, vec![]))).unwrap();
+        let pipeline = (rt.block_on(Pipeline::start(config, store, plugins))).unwrap();
         let reader = || Store::open_reader(db, StoreConfig::default()).unwrap();
         let keys = Arc::new(WireKeys::default());
         keys.set(vec![WireKey::new(1, [7; 32])]);
@@ -410,11 +423,12 @@ fn found_and_stored_between_flushes(repair: bool) {
     run.store(&rig.torrents[6], t);
     run.crash().is((4, 0, 0, 0, 4));
     if repair {
-        assert_eq!(rig.repair().cohorts_stored, 1);
+        // Cells, of which an hour's turn makes two.
+        assert!(rig.repair().cohorts_stored > 0);
         Disk::read(&rig.db).is((6, 4, 0, 0, 2));
     } else {
         rig.run().crash().is((4, 2, 0, 0, 2));
-        assert_eq!(rig.repair().cohorts_stored, 1);
+        assert!(rig.repair().cohorts_stored > 0);
     }
     rig.run().crash().is((6, 4, 0, 0, 2));
     rig.repair_changes_nothing();
@@ -750,4 +764,157 @@ fn a_restored_copy_adds_up() {
         rig.set(QUEUE_COUNTED_SETTING, 1);
         assert_eq!(rig.run().stop().stored, 2);
     }
+}
+
+/// Changes to the saved queue that can't be read stop no start: it goes on
+/// from the last save, says so, and counts none of its keys as ended.
+#[test]
+fn changes_that_cant_be_read_stop_no_start() {
+    for damage in [
+        "substr(value, 1, 30)",
+        "CAST(x'02' || substr(value, 2) AS BLOB)",
+    ] {
+        for repair in [false, true] {
+            let rig = Rig::new(5);
+            // Saved with four keys.
+            let run = rig.run();
+            let tokens: Vec<Token> = (0..4).map(|i| run.lease(rig.key(i))).collect();
+            run.store(&rig.torrents[0], tokens[0]);
+            run.stop().is((4, 1, 0, 0, 3));
+            // One lost and one found since then, and one stored.
+            let run = rig.run();
+            let token = |i: usize| run.authority().get(&rig.key(i)).unwrap().token;
+            run.lease(rig.key(4));
+            run.lose(rig.key(1), token(1));
+            run.store(&rig.torrents[2], token(2));
+            run.crash();
+            let sql =
+                format!("UPDATE settings SET value = {damage} WHERE key LIKE 'fetch_queue_log:%'");
+            assert!(rig.store().connection().execute(&sql, []).unwrap() > 0);
+            if repair {
+                rig.repair();
+            }
+            let before = QUEUE_CHANGES_DROPPED::EVENT.count();
+            let run = rig.run();
+            assert_eq!(QUEUE_CHANGES_DROPPED::EVENT.count(), before + 1);
+            // The saved keys, but the one that's stored.
+            assert_eq!(run.authority().len(), 2);
+            assert!(run.authority().in_flight(&rig.key(3)));
+            // From here on, it's counted as ever.
+            let kept = run.crash();
+            let again = rig.run();
+            assert_eq!(QUEUE_CHANGES_DROPPED::EVENT.count(), before + 1);
+            assert_eq!(again.crash(), kept);
+        }
+    }
+}
+
+/// A plugin that finds what it's given, and one that notes the keys it's
+/// asked to find peers for and never answers.
+struct Plugin {
+    manifest: Manifest,
+    finds: Vec<Found>,
+    asked: Arc<Mutex<Vec<InfoHash>>>,
+}
+
+impl Plugin {
+    fn new(id: &'static str, kinds: &'static [Kind], finds: Vec<Found>) -> Plugin {
+        Plugin {
+            manifest: Manifest {
+                id,
+                name: id,
+                version: "1",
+                kinds,
+                networks: &[lodestar_sources::Network::Bt],
+                endpoints: &[],
+                risk: Risk::Low,
+                consent: Consent::None,
+                default_priority: Priority::Normal,
+                enabled_by_default: true,
+                always_adult: false,
+                finds_private: false,
+            },
+            finds,
+            asked: Arc::default(),
+        }
+    }
+}
+
+impl SourcePlugin for Plugin {
+    fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
+        Box::pin(async move {
+            for f in &self.finds {
+                let sent = ctx.emitter.emit(f.clone()).await;
+                sent.map_err(|_| PluginError("closed".into()))?;
+            }
+            let Some(mut requests) = ctx.peer_requests.take() else {
+                ctx.shutdown.requested().await;
+                return Ok(());
+            };
+            let mut held = Vec::new();
+            while let Some(r) = requests.recv().await {
+                self.asked.lock().unwrap().push(r.key);
+                held.push(r);
+            }
+            Ok(())
+        })
+    }
+}
+
+/// A private find is still private after a crash, so no peer finder is asked
+/// for its key (§18.7): one marked so, and one whose only source finds
+/// nothing else.
+#[test]
+fn a_private_find_stays_private_across_a_crash() {
+    let rig = Rig::new(0);
+    let [marked, members, public] = [1, 2, 3].map(|n| InfoHash([n; 20]));
+    let plugins = |finds: bool| {
+        let given = |f: Vec<Found>| if finds { f } else { vec![] };
+        let mut private = Found::key(marked, 0);
+        private.private_source = true;
+        let feed = given(vec![private, Found::key(public, 0)]);
+        let mut only_private = Plugin::new(
+            "members",
+            &[Kind::Discovery],
+            given(vec![Found::key(members, 0)]),
+        );
+        only_private.manifest.finds_private = true;
+        let finder = Plugin::new("finder", &[Kind::PeerFinder], vec![]);
+        let asked = finder.asked.clone();
+        let all: Vec<Arc<dyn SourcePlugin>> = vec![
+            Arc::new(Plugin::new("feed", &[Kind::Discovery], feed)),
+            Arc::new(only_private),
+            Arc::new(finder),
+        ];
+        (all, asked)
+    };
+    let start = |finds| {
+        let (plugins, asked) = plugins(finds);
+        let config = PipelineConfig {
+            flush_every: Duration::from_millis(20),
+            ..config()
+        };
+        (Run::start_with(&rig.db, rig.source, config, plugins), asked)
+    };
+    let (run, _) = start(true);
+    let reader = Store::open_reader(&rig.db, StoreConfig::default()).unwrap();
+    let rows = || reader.load_fetch_queue().unwrap();
+    (run.rt).block_on(until("three rows", || rows().len() == 3));
+    run.crash();
+    let mut private: Vec<_> = (rows().iter())
+        .map(|q| (q.info_hash, q.private_source))
+        .collect();
+    private.sort_unstable_by_key(|(k, _)| k.0);
+    assert_eq!(private, [(marked, true), (members, true), (public, false)]);
+    let (run, asked) = start(false);
+    assert_eq!(run.authority().len(), 3);
+    // The last of the three in the queue's order.
+    (run.rt).block_on(until("the public key is asked for", || {
+        asked.lock().unwrap().contains(&public)
+    }));
+    assert_eq!(*asked.lock().unwrap(), [public]);
 }

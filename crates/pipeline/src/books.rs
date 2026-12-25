@@ -62,8 +62,11 @@ impl Inner {
     fn added(&mut self, token: Token, row: QueuedKey) {
         let note = self.notes.entry(row.info_hash).or_default();
         // The events of two leases of a key may come out of order: one that
-        // had ended already adds nothing.
-        if note.ended.is_none_or(|(e, _)| token > e) {
+        // had ended already, or that isn't the newest, adds nothing. Only
+        // since the last flush: a find told after a flush that took its end
+        // adds a row no lease is behind. The next start fetches that key
+        // once more, or finds it stored.
+        if note.ended.is_none_or(|(e, _)| token > e) && note.add.is_none_or(|(a, _)| token > a) {
             note.add = Some((token, row));
         }
     }
@@ -401,6 +404,10 @@ mod tests {
         r.found(2, 30, 6);
         r.ended(2, 20);
         assert_eq!(keys(&r.drain().rows), (vec![2], vec![2]));
+        // An older find told after a newer one, whose row stays.
+        r.found(3, 50, 8);
+        r.found(3, 40, 7);
+        assert_eq!(r.drain().rows.added[0].cohort, 8);
     }
 
     /// However long nothing is flushed, what's noted is at most a note per

@@ -669,6 +669,8 @@
 	"settings_logging_ev_pipeline_have_fill_failed_h": "启动时读取存储失败。扫描失败会在最多一分钟的等待后重试，期间暂停爬取；统计失败则存储数量在重启前显示为未知。",
 	"settings_logging_ev_pipeline_have_rebuild_failed_n": "已知列表重建失败",
 	"settings_logging_ev_pipeline_have_rebuild_failed_h": "重建已知种子列表失败。",
+	"settings_logging_ev_pipeline_queue_changes_dropped_n": "队列更改丢失",
+	"settings_logging_ev_pipeline_queue_changes_dropped_h": "已保存工作队列的最新更改丢失，将从上次保存的状态继续。",
 	"settings_logging_ev_pipeline_queue_save_failed_n": "队列未保存",
 	"settings_logging_ev_pipeline_queue_save_failed_h": "无法保存工作队列。",
 	"settings_logging_ev_search_suggest_titles_rebuilt_n": "建议已重建",

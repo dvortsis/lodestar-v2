@@ -145,10 +145,13 @@ fn append_within(conn: &Connection, delta: &QueueDelta<'_>, drop_at: i64) -> Res
         .prepare_cached("SELECT max(key) FROM settings WHERE key >= ?1 AND key < ?2")?
         .query_row([ENTRY, ENTRY_END], |r| r.get(0))?;
     let next = match last {
-        Some(k) => u64::from_str_radix(&k[ENTRY.len()..], 16)
-            .ok()
-            .and_then(|n| n.checked_add(1))
-            .ok_or(Error::Corrupt("a fetch queue entry's number"))?,
+        Some(k) => {
+            let number = u64::from_str_radix(&k[ENTRY.len()..], 16).ok();
+            match number.and_then(|n| n.checked_add(1)) {
+                Some(n) => n,
+                None => return give_up(conn),
+            }
+        }
         None => 0,
     };
     let entry = encode(&ended, &added);
@@ -157,10 +160,16 @@ fn append_within(conn: &Connection, delta: &QueueDelta<'_>, drop_at: i64) -> Res
         .execute(params![format!("{ENTRY}{next:016x}"), entry])?;
     set(conn, SIZE, size)?;
     if size >= drop_at {
-        clear(conn)?;
-        set(conn, COUNTED, 0)?;
+        give_up(conn)?;
     }
     Ok(())
+}
+
+/// Drops the entries: the queue is the table alone, and no longer the
+/// counts' until the next start, which reads the mark's 0 and says so.
+fn give_up(conn: &Connection) -> Result<()> {
+    clear(conn)?;
+    set(conn, COUNTED, 0)
 }
 
 /// After a batch's commit: folds the entries once they're large, in a
@@ -246,19 +255,34 @@ fn decode(mut b: &[u8], to: &mut Changes) -> Option<()> {
     Some(())
 }
 
-fn changes(conn: &Connection) -> Result<Changes> {
+/// What the entries make of the table, or `None` when one can't be read
+/// (damage, or a later build's format): they build on each other, so then
+/// none counts.
+fn readable(conn: &Connection) -> Result<Option<Changes>> {
     let mut out = Changes::new();
     if !current(conn)? {
-        return Ok(out);
+        return Ok(Some(out));
     }
     let mut stmt = conn
         .prepare_cached("SELECT value FROM settings WHERE key >= ?1 AND key < ?2 ORDER BY key")?;
     let mut rows = stmt.query([ENTRY, ENTRY_END])?;
     while let Some(r) = rows.next()? {
         let entry = r.get_ref(0)?.as_blob().unwrap_or_default();
-        decode(entry, &mut out).ok_or(Error::Corrupt("a fetch queue entry"))?;
+        if decode(entry, &mut out).is_none() {
+            return Ok(None);
+        }
     }
-    Ok(out)
+    Ok(Some(out))
+}
+
+/// The same for a write of the queue: entries that can't be read are
+/// dropped ([`give_up`]), so none stops a start or a purge, and a purge
+/// leaves no hash in one.
+fn changes(conn: &Connection) -> Result<Changes> {
+    match readable(conn)? {
+        Some(changes) => Ok(changes),
+        None => give_up(conn).map(|()| Changes::new()),
+    }
 }
 
 /// The rows of the table itself.
@@ -305,9 +329,10 @@ fn table(conn: &Connection) -> Result<Vec<QueuedKey>> {
     .collect()
 }
 
-/// The queue: highest priority first, then the oldest find.
+/// The queue: highest priority first, then the oldest find. The table alone
+/// if an entry can't be read.
 pub(crate) fn load(conn: &Connection) -> Result<Vec<QueuedKey>> {
-    let mut changes = changes(conn)?;
+    let mut changes = readable(conn)?.unwrap_or_default();
     let mut out = table(conn)?;
     out.retain_mut(|row| match changes.remove(&row.info_hash) {
         Some(Some(new)) => {
@@ -376,6 +401,9 @@ pub(crate) fn end_rows<'a>(
 /// Only a queue kept with the counts ([`QUEUE_COUNTED_SETTING`]): in one an
 /// earlier build saved, most such rows were counted already.
 pub(crate) fn settle(conn: &Connection, stored_stage: u8) -> Result<Option<u64>> {
+    if readable(conn)?.is_none() {
+        give_up(conn)?;
+    }
     let kept_by = setting(conn, COUNTED)?;
     if kept_by.is_none() || kept_by != setting(conn, EPOCH_FLOOR_SETTING)? {
         return Ok(None);
@@ -426,9 +454,12 @@ pub(crate) fn settle(conn: &Connection, stored_stage: u8) -> Result<Option<u64>>
     Ok(Some(ended.len() as u64))
 }
 
-/// Folds the entries into the table, inside the caller's transaction.
+/// Folds the entries into the table, inside the caller's transaction. In key
+/// order, so each page is written once.
 pub(crate) fn fold(conn: &Connection) -> Result<()> {
-    for (key, row) in changes(conn)? {
+    let mut changes: Vec<_> = changes(conn)?.into_iter().collect();
+    changes.sort_unstable_by_key(|(key, _)| key.0);
+    for (key, row) in changes {
         match row {
             Some(row) => put(conn, &row)?,
             None => end_rows(conn, [&key])?,
@@ -728,15 +759,63 @@ mod tests {
         assert_eq!(setting(conn, COUNTED).unwrap(), Some(0));
     }
 
+    /// An entry that can't be read stops nothing: a read has the table
+    /// alone, and any write of the queue drops the entries, with the mark.
     #[test]
-    fn a_damaged_entry_is_an_error() {
-        let mut s = store();
-        write(&mut s, &[2], &[key(1, 5)]);
-        for damage in ["substr(value, 1, 40)", "x'02' || substr(value, 2)", "x''"] {
-            let sql = format!("UPDATE settings SET value = {damage} WHERE key LIKE '{ENTRY}%'");
-            let tx = s.connection().unchecked_transaction().unwrap();
-            tx.execute(&sql, []).unwrap();
-            assert!(matches!(load(&tx), Err(Error::Corrupt(_))), "{damage}");
+    fn entries_that_cant_be_read_are_dropped() {
+        type Write = fn(&mut Store);
+        let writes: [Write; 5] = [
+            |s| fold(s.connection()).unwrap(),
+            |s| s.refresh_fetch_queue(&[]).unwrap(),
+            |s| assert_eq!(s.settle_fetch_queue(4).unwrap(), None),
+            |s| s.start_fetch_queue(&[], &[], &[], &[]).unwrap(),
+            |s| {
+                let id = SourceId::new(0).unwrap();
+                s.set_source_state(id, SourceState::Disabled).unwrap();
+                s.finish_source_purge(id, 9).unwrap();
+                assert!(hashes(s).is_empty());
+            },
+        ];
+        let damage = [
+            "value = substr(value, 1, 40)",
+            "value = CAST(x'02' || substr(value, 2) AS BLOB)",
+            "value = x''",
+            "value = 7",
+        ];
+        for damage in damage {
+            for write_queue in writes {
+                let mut s = store();
+                write(&mut s, &[], &[key(1, 5)]);
+                s.refresh_fetch_queue(&[]).unwrap();
+                write(&mut s, &[1], &[key(2, 5)]);
+                write(&mut s, &[], &[key(3, 5)]);
+                set(s.connection(), COUNTED, 5).unwrap();
+                set(s.connection(), EPOCH_FLOOR_SETTING, 5).unwrap();
+                let first = format!("{ENTRY}{:016x}", 0);
+                let sql = format!("UPDATE settings SET {damage} WHERE key = ?1");
+                assert_eq!(s.connection().execute(&sql, [first]).unwrap(), 1);
+                assert_eq!(s.load_fetch_queue().unwrap(), [key(1, 5)], "{damage}");
+                assert_eq!(entries(&s), 2, "a read writes nothing");
+                write_queue(&mut s);
+                assert_eq!(entries(&s), 0, "{damage}");
+                assert_eq!(setting(s.connection(), COUNTED).unwrap(), Some(0));
+            }
+        }
+    }
+
+    /// Nor does an entry whose number can't be read: torrents are stored on.
+    #[test]
+    fn an_entry_without_a_number_stops_no_batch() {
+        for number in ["x", "ffffffffffffffff"] {
+            let mut s = store();
+            write(&mut s, &[], &[key(1, 5)]);
+            let sql = "UPDATE settings SET key = ?1 WHERE key LIKE ?2";
+            let to = [format!("{ENTRY}{number}"), format!("{ENTRY}%")];
+            assert_eq!(s.connection().execute(sql, to).unwrap(), 1);
+            write(&mut s, &[], &[key(2, 5)]);
+            assert_eq!(setting(s.connection(), COUNTED).unwrap(), Some(0));
+            write(&mut s, &[], &[key(3, 5)]);
+            assert_eq!(s.load_fetch_queue().unwrap(), [key(3, 5)]);
         }
     }
 

@@ -144,7 +144,11 @@ fn start_queue(
 ) -> Result<(Vec<QueuedKey>, u32), Error> {
     store.settle_fetch_queue(Stage::Stored as u8)?;
     let floor = store.setting_i64(EPOCH_FLOOR_SETTING)?;
-    let counted = floor.is_some() && store.setting_i64(QUEUE_COUNTED_SETTING)? == floor;
+    let mark = store.setting_i64(QUEUE_COUNTED_SETTING)?;
+    let counted = floor.is_some() && mark == floor;
+    if mark == Some(0) {
+        lodestar_log::log_event!(log_events::QUEUE_CHANGES_DROPPED);
+    }
     let mut left_out = Vec::new();
     let ends = FunnelCounts::default();
     let end = |q: &QueuedKey, stage, loss| {
@@ -166,8 +170,8 @@ fn start_queue(
         // a non-finder's keys under 200 stay.
         let keep = if !in_funnel(q.cohort) || (!counted && saved_refetch(q, finders)) {
             false
-        } else if matches!(store.find(&q.info_hash), Ok(Some(_))) {
-            // Only in an earlier build's queue: not counted.
+        } else if !counted && matches!(store.find(&q.info_hash), Ok(Some(_))) {
+            // Settled above in a queue that's counted.
             false
         } else {
             match states.get(&q.source) {
