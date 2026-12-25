@@ -1,6 +1,6 @@
 <script lang="ts">
 	// Sign in with the admin password, then go back to `next` (already validated by safeNext).
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { api } from '$lib/api/client';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Field from '$lib/ui/fields/Field.svelte';
@@ -17,9 +17,11 @@
 		next: string;
 		/** Signed in, but the Legal Notice must be accepted first: the page shows it. */
 		onnotice?: () => void;
+		/** Move focus to the password: the form replaced the Legal Notice when the session ended. */
+		focusOnLoad?: boolean;
 	}
 
-	let { next, onnotice }: Props = $props();
+	let { next, onnotice, focusOnLoad = false }: Props = $props();
 
 	const form = createAuthForm();
 	onDestroy(form.destroy);
@@ -40,6 +42,10 @@
 		input?.focus();
 		input?.select();
 	}
+
+	onMount(() => {
+		if (focusOnLoad) void focusField();
+	});
 
 	async function onsubmit(event: SubmitEvent) {
 		event.preventDefault();

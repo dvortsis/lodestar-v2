@@ -123,6 +123,8 @@ describe('classify', () => {
 		[err(400, 'weak_password'), { kind: 'weak_password', field: 'password' }],
 		[err(409, 'setup_done'), { kind: 'setup_done' }],
 		[err(409, 'not_set_up'), { kind: 'not_set_up' }],
+		[err(401, 'login_required'), { kind: 'signed_out' }],
+		[new ApiError(401, 'login_required', '', { setup_required: true }), { kind: 'not_set_up' }],
 		[err(0, 'network'), { kind: 'network' }],
 		[err(500, 'internal'), { kind: 'server' }],
 		[err(403, 'cross_origin'), { kind: 'server' }],

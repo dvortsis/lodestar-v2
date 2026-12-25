@@ -11,8 +11,8 @@ import WelcomePage from './WelcomePage.svelte';
 vi.setConfig({ testTimeout: 20_000 });
 configure({ asyncUtilTimeout: 10_000 });
 
-const reply = (setup_required = false, logged_in = true) =>
-	new Response(JSON.stringify({ setup_required, logged_in }), {
+const reply = (setup_required = false, logged_in = true, notice_required = false) =>
+	new Response(JSON.stringify({ setup_required, logged_in, notice_required }), {
 		status: 200,
 		headers: { 'Content-Type': 'application/json' }
 	});
@@ -54,6 +54,16 @@ it.each([true, false])(
 		expect(screen.queryByText('Finish setting up')).toBeNull();
 	}
 );
+
+it('goes to the sign-in page, which shows it, while the Legal Notice is pending', async () => {
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async () => reply(false, true, true))
+	);
+	render(WelcomePage);
+	await waitFor(() => expect(nav.toLoginFrom).toHaveBeenCalledWith('/welcome'));
+	expect(screen.queryByText('Finish setting up')).toBeNull();
+});
 
 it('offers retry after an auth failure without claiming success', async () => {
 	const fetch = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(reply());

@@ -2,7 +2,8 @@
 	// The sign-in gate (owner decision §2.38): signed in, but this instance hasn't accepted the
 	// current Legal Notice (set up before it existed, or its version was raised). Every other
 	// request answers 409 notice_required until Continue records it; then on to `next`. The step
-	// itself (summary, full text, box) is setup's.
+	// itself (summary, full text, box) is setup's. A session that ends meanwhile goes back to signing
+	// in on this same page: the client's 401 redirect leaves the sign-in page's own requests alone.
 	import { onDestroy, tick } from 'svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import { m } from '$lib/paraglide/messages.js';
@@ -11,15 +12,18 @@
 	import FormAlert from './FormAlert.svelte';
 	import { noticeError } from './machine';
 	import { acceptNotice, resetNoticeCache, type LegalNotice } from './notice';
-	import { toNext } from './nav';
+	import { toNext, toSetup } from './nav';
+	import { setSession } from './session.svelte';
 
 	interface Props {
 		next: string;
 		/** Move focus to the notice once it has loaded: after sign-in replaced the form. */
 		focusOnLoad?: boolean;
+		/** The session ended before the notice was confirmed: the page asks to sign in again. */
+		onsignedout?: () => void;
 	}
 
-	let { next, focusOnLoad = false }: Props = $props();
+	let { next, focusOnLoad = false, onsignedout }: Props = $props();
 
 	const form = createAuthForm();
 	onDestroy(form.destroy);
@@ -41,7 +45,16 @@
 		const version = notice.version;
 		if (await form.submit(() => acceptNotice(version))) {
 			await toNext(next);
-		} else if (form.state.name === 'error' && form.state.failure.kind === 'notice_required') {
+			return;
+		}
+		const failure = form.state.name === 'error' ? form.state.failure.kind : undefined;
+		if (failure === 'signed_out') {
+			setSession('signed_out');
+			onsignedout?.();
+		} else if (failure === 'not_set_up') {
+			setSession('setup_required');
+			await toSetup();
+		} else if (failure === 'notice_required') {
 			// A newer build is serving: show its notice instead, and ask again.
 			resetNoticeCache();
 			notice = null;
