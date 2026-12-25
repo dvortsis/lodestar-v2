@@ -262,8 +262,10 @@ fn purge_delay(set: impl Iterator<Item = std::ffi::OsString>) -> Option<&'static
 
 /// Starts the same command again in this process (Unix `exec`): without
 /// `LODESTAR_TOKEN`, with the allocator's delay, or both at once. Returns
-/// only if that failed. The worker starts no process of its own on Linux,
-/// so nothing inherits the variable.
+/// only if that failed, with SIGPIPE harmless again ([`survive_sigpipe`]).
+/// The worker starts no process of its own on Linux, so nothing inherits
+/// the variable. A `LODESTAR_THP` that `main` has warned about is left out:
+/// it means the same as none, and the new start would warn again.
 #[cfg(unix)]
 fn start_again(drop_token: bool, purge: Option<&str>) -> std::io::Error {
     use std::os::unix::process::CommandExt;
@@ -283,7 +285,34 @@ fn start_again(drop_token: bool, purge: Option<&str>) -> std::io::Error {
     if let Some(ms) = purge {
         cmd.env(PURGE_DELAY, ms);
     }
-    cmd.exec()
+    let thp = std::env::var(crate::thp::ENV).ok();
+    if crate::thp::mode(thp.as_deref()).1.is_some() {
+        cmd.env_remove(crate::thp::ENV);
+    }
+    let failed = cmd.exec();
+    survive_sigpipe();
+    failed
+}
+
+/// Keeps a write to a closed pipe or connection an error, not the end of
+/// the process. Rust starts a program with SIGPIPE ignored, but
+/// `Command::exec` sets it back to its default first, and leaves it so when
+/// the exec fails. Ignoring it again would need `unsafe`; tokio's handler
+/// does as well, and once made it stays for the life of the process. The
+/// runtime it's made in has no thread of its own.
+#[cfg(unix)]
+fn survive_sigpipe() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let made = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .and_then(|rt| {
+            let _in = rt.enter();
+            signal(SignalKind::pipe()).map(drop)
+        });
+    if let Err(e) = made {
+        eprintln!("lodestar worker: can't handle SIGPIPE ({})", e.kind());
+    }
 }
 
 /// What `main` does for `lodestar worker` before the privilege drop, while
@@ -300,7 +329,7 @@ fn start_again(drop_token: bool, purge: Option<&str>) -> std::io::Error {
 ///   start-up environment would keep it anyway.)
 /// - on Linux, starts it again once with the allocator told to give freed
 ///   memory back sooner ([`PURGE_DELAY`]), unless you set that yourself.
-///   Where that fails, the worker goes on as it is.
+///   Where that fails, the worker goes on without it.
 ///
 /// Returns the `--data` folder as text, for the drop and the config.
 pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCode> {

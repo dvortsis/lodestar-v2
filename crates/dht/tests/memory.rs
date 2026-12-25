@@ -37,7 +37,7 @@ use lodestar_network_policy::allows;
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// The most either family's node added to the process while running,
-/// measured 2026-12-25 (IPv6, 131 MB), and a little over.
+/// measured 2026-12-25 (IPv6, 133 MB), and a little over.
 /// `lodestar`'s `worker_rss` test counts the same for a worker's DHT.
 const PEAK: u64 = 135_000_000;
 

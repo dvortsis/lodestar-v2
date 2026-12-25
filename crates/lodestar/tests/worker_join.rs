@@ -373,10 +373,22 @@ fn join_only_joins_exits_and_refuses_a_joined_folder() {
     assert!(exit.success(), "{exit:?}: {log}");
 }
 
+/// Whether `pid` ignores or handles SIGPIPE (13), so that it doesn't end by
+/// it.
+#[cfg(target_os = "linux")]
+fn survives_sigpipe(pid: u32) -> bool {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    ["SigIgn:", "SigCgt:"].iter().any(|set| {
+        let line = status.lines().find_map(|l| l.strip_prefix(set));
+        line.and_then(|v| u64::from_str_radix(v.trim(), 16).ok())
+            .is_some_and(|v| v & 1 << 12 != 0)
+    })
+}
+
 /// The value of `name` in the environment `pid` was started with.
 #[cfg(target_os = "linux")]
 fn started_with(pid: u32, name: &str) -> Option<String> {
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
     let environ = String::from_utf8_lossy(&environ).into_owned();
     let mut vars = environ.split('\0').filter_map(|v| v.split_once('='));
     vars.find(|(k, _)| *k == name).map(|(_, v)| v.to_owned())
@@ -384,7 +396,8 @@ fn started_with(pid: u32, name: &str) -> Option<String> {
 
 /// A worker starts itself again once, in the same process, with the
 /// allocator giving memory back sooner; a value of yours stands. Where it
-/// can't, it says so in one line and goes on.
+/// can't, it says so in one line and goes on, a closed pipe as harmless as
+/// ever. What `main` warns about is said once.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_worker_gives_memory_back_sooner() {
@@ -422,6 +435,7 @@ fn a_worker_gives_memory_back_sooner() {
             .arg(&data)
             .env("LODESTAR_DATA_DIR", &data)
             .env("LODESTAR_LOG", "debug")
+            .env("LODESTAR_THP", "perhaps")
             .env_remove("LODESTAR_TOKEN")
             .env_remove(DELAY);
         if let Some(ms) = yours {
@@ -431,21 +445,24 @@ fn a_worker_gives_memory_back_sooner() {
         // It reached the network: the start is behind it.
         silent.set_nonblocking(true).unwrap();
         let start = std::time::Instant::now();
-        let held = loop {
-            if let Ok((held, _)) = silent.accept() {
-                break held;
-            }
-            assert!(start.elapsed() < DEADLINE, "case {n}: never connected");
+        let mut held = None;
+        while held.is_none() && start.elapsed() < DEADLINE {
+            held = silent.accept().ok();
             std::thread::sleep(Duration::from_millis(20));
-        };
+        }
         let pid = p.child.id();
-        assert_eq!(started_with(pid, DELAY).as_deref(), runs_with, "case {n}");
-        p.child.kill().unwrap();
+        let (delay, survives) = (started_with(pid, DELAY), survives_sigpipe(pid));
+        // Stopped before anything is checked, so no failure leaves it
+        // running.
+        let _ = p.child.kill();
         p.child.wait().unwrap();
-        drop(held);
         let log = p.log.join().unwrap();
-        let lines = log.matches("couldn't start again with").count();
-        assert_eq!(lines, said, "case {n}: {log}");
+        assert!(held.is_some(), "case {n}: never connected: {log}");
+        assert_eq!(delay.as_deref(), runs_with, "case {n}");
+        assert!(survives, "case {n}: SIGPIPE would end it");
+        let count = |line: &str| log.matches(line).count();
+        assert_eq!(count("couldn't start again with"), said, "case {n}: {log}");
+        assert_eq!(count("LODESTAR_THP: \"perhaps\""), 1, "case {n}: {log}");
     }
 }
 
