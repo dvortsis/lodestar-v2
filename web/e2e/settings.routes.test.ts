@@ -290,7 +290,7 @@ test('the VPN interface explains what it covers, and shows the server refusing a
 	await expect(page.getByText(/If it goes down, crawling stops/)).toBeVisible();
 	await expect(page.getByText(/Not available on Windows/)).toHaveCount(0);
 	const note =
-		"The torrent cache and other sources don't use this: each has its own network setting in Sources.";
+		"The torrent cache, other sources and notifications don't use this: they take your computer's usual route.";
 	await expect(page.getByText(note)).toHaveCount(0);
 	await input.fill('wg0');
 	await expect(input).toHaveAccessibleDescription(new RegExp(note.slice(0, 40)));

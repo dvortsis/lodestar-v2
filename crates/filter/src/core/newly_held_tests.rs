@@ -18,8 +18,8 @@
 //! the whole library, `LODESTAR_TORRENTS=1000000` stops after that many
 //! and `LODESTAR_SECONDS=3600` after that long (checked every 1,000).
 //!
-//! Every torrent is judged three times, with the extra tokens, with only
-//! those of words by themselves ([`Extras::Words`]) and with none made or
+//! Every torrent is judged four times, with the extra tokens, with fewer of
+//! them ([`Extras::Spelled`], [`Extras::Words`]) and with none made or
 //! charged for, by the shipped lists and the default switches. So one that
 //! only their cost holds as too large to judge counts too. Each part's
 //! counts are what it adds to the one before. Your exceptions and own
@@ -35,13 +35,14 @@ use super::*;
 use crate::normalize::{EXTRAS, Extras};
 
 /// The readings compared, each with the one before, and what it adds.
-const PARTS: [(Extras, Extras, &str); 2] = [
+const PARTS: [(Extras, Extras, &str); 3] = [
     (Extras::Words, Extras::None, "words by themselves"),
     (
-        Extras::All,
+        Extras::Spelled,
         Extras::Words,
         "spelled-out words and split ones",
     ),
+    (Extras::All, Extras::Spelled, "what X-filter19-fix-c adds"),
 ];
 
 struct Torrent {
@@ -59,7 +60,7 @@ fn shipped() -> Core {
 }
 
 /// The rule that holds each of `batch` in each reading, by [`Extras`].
-fn judged(core: &Core, batch: &[Torrent]) -> [Vec<Option<CoreRule>>; 3] {
+fn judged(core: &Core, batch: &[Torrent]) -> [Vec<Option<CoreRule>>; 4] {
     let judge = |extras: Extras| {
         // Before this thread's tokenizers plan anything.
         EXTRAS.set(extras);
@@ -77,7 +78,7 @@ fn judged(core: &Core, batch: &[Torrent]) -> [Vec<Option<CoreRule>>; 3] {
             .collect::<Vec<_>>()
     };
     std::thread::scope(|s| {
-        [Extras::None, Extras::Words, Extras::All]
+        [Extras::None, Extras::Words, Extras::Spelled, Extras::All]
             .map(|extras| s.spawn(move || judge(extras)))
             .map(|t| t.join().expect("judged"))
     })
@@ -350,11 +351,11 @@ fn made_up_names_hold_nothing_new(n: usize) {
                 .collect();
             let by = judged(&core, &batch);
             for (i, name) in names.iter().enumerate() {
-                assert_eq!(by[2][i], by[0][i], "{name}");
+                assert_eq!(by[3][i], by[0][i], "{name}");
             }
         }
     }
-    // Many do have some of the second part's ([`PARTS`]).
+    // Many do have some of the later parts' ([`PARTS`]).
     assert!(extras > n / 50, "{extras} of {n}");
     assert!(aged <= n / 5_000, "{aged} of {n}");
     println!("{n} names, {extras} with extra tokens: none newly held, {aged} with a new age");
@@ -380,7 +381,7 @@ fn newly_held_names() {
     let names = std::fs::read_to_string(path).unwrap();
     let names: Vec<&str> = names.lines().filter(|n| !n.is_empty()).collect();
     for content_type in [ContentType::Video, ContentType::Adult] {
-        let mut counts = <[Counts; 2]>::default();
+        let mut counts = <[Counts; 3]>::default();
         println!("\nas {}", content_type.as_str());
         for names in names.chunks(50_000) {
             let batch: Vec<Torrent> = names
@@ -461,7 +462,7 @@ fn newly_held_in_a_library() {
     let most = number("LODESTAR_TORRENTS").unwrap_or(u64::MAX);
     let seconds = number("LODESTAR_SECONDS").unwrap_or(u64::MAX);
     let core = shipped();
-    let mut counts = <[Counts; 2]>::default();
+    let mut counts = <[Counts; 3]>::default();
     // Every part counts every torrent.
     let mut unread = 0;
     let started = Instant::now();
