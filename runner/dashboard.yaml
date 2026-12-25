@@ -698,6 +698,7 @@ placement:
   - X-workers-say-so
   - X-rollback-guide
   - X-upgrade-smoke-main
+  - X-release-ready
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
