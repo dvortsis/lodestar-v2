@@ -10,7 +10,7 @@ The visual audit's package VP-5 (2026-12-22): VA-017 to VA-021, VA-023, VA-053 a
 - **At 200% text on a phone** the range takes a second line, so Pause stays on screen. Compare's words, the intensity and the values beside a label wrap too: nothing goes past the page's edge. On `main` it ran up to 97 px over with the text doubled, and up to 223 px with the browser's default font size doubled (Chinese, 320 px).
 - **A Pause that fails says so in the row that stays.** With the message further up the page, whoever pressed it down here wouldn't see it.
 - **"Custom" in the row brings its form into view,** as the form scrolls away with the rest. A tap goes into the form. The arrow keys may only be passing "Custom", so they keep their place in the row. Tapping "Custom" again does the same, however far down the page.
-- Something that takes focus behind the row moves clear of it, the bar's own scrolled-away controls too. Pause and Compare keep focus when the window crosses 1024 px and they change places, and the page stays where it was.
+- What the keyboard focuses behind the row, or behind the whole bar on a wide screen, moves clear of it, the bar's own scrolled-away controls too. The page does that itself, as Search does: with a scroll margin alone, Chromium 156 left it there. It never moves the page for a press, for what's already clear, or for what's taller than the room. It isn't shared with Search's `pinBars`: that measured larger on both pages and on Search (+10 B and +91 B). Pause and Compare keep focus when the window crosses 1024 px and they change places, and the page stays where it was.
 - **A stage tile's jump stays at its section** while that section loads. The trend comes first in the DOM and last on a phone; the browser held on to it, and carried the reader about 650 px past the funnel.
 
 ## Line charts
@@ -33,8 +33,8 @@ Measured with `size:ci`, with Vite 8.4.5.
 
 | Budget | Limit before | This change | |
 |---|---|---|---|
-| Insights overview | 51,136 B | 51,602 B | +466 B |
-| Insights stage pages | 31,884 B | 32,683 B | +799 B |
+| Insights overview | 51,136 B | 51,712 B | +576 B |
+| Insights stage pages | 31,884 B | 32,806 B | +922 B |
 | Insights stage charts, on demand | 24,200 B | 25,528 B | +1,328 B |
 
 **The line chart's setup now loads with the chart library,** after the page shows. It was part of both pages' first load, so most of the third rise is code that moved.

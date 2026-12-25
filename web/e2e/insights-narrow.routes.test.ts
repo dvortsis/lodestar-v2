@@ -1,5 +1,5 @@
 // Insights on narrow screens and its line charts (X-va-insights-phone; VA-017 to 021, 023, 053, 054).
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import {
 	crawlerFixture,
 	NOW,
@@ -407,6 +407,125 @@ for (const [path, width] of [
 			.toBeGreaterThanOrEqual(0);
 	});
 }
+
+test.describe('the page moves only for a control the keyboard put behind the row', () => {
+	const y = (page: Page) => page.evaluate(() => scrollY);
+	/** Two frames: the move, if there is one, comes in the next. */
+	const settled = (page: Page) =>
+		page.evaluate(
+			() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+		);
+	/** Scrolls `el`'s top to `by` px under the row's end (over it, if negative). */
+	const place = (page: Page, el: Locator, by: number) =>
+		el.evaluate((node, gap) => {
+			const row = document.querySelector('.ins-bar-top')!;
+			scrollTo(0, 400);
+			for (let i = 0; i < 3; i++)
+				scrollBy(0, node.getBoundingClientRect().top - row.getBoundingClientRect().bottom - gap);
+		}, by);
+
+	test.beforeEach(async ({ page, mock, go }) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		serve(mock);
+		await go('/insights?range=custom&from=1700000000&to=1700600000');
+		await drawn(page);
+		await expect(page.getByTestId('insights-custom-to')).toBeVisible();
+	});
+
+	test('not for a press on a date half behind it, nor for one already clear', async ({ page }) => {
+		const to = page.getByTestId('insights-custom-to');
+		const box = (await to.boundingBox())!;
+		await place(page, to, -10);
+		const pressed = await y(page);
+		await to.click({ position: { x: 12, y: box.height - 6 } });
+		await expect(to).toBeFocused();
+		await settled(page);
+		expect(await y(page)).toBe(pressed);
+
+		await to.blur();
+		await place(page, to, 2);
+		const clear = await y(page);
+		await to.focus();
+		await settled(page);
+		expect(await y(page)).toBe(clear);
+
+		// The same date, behind the row and by the keyboard: it moves.
+		await to.blur();
+		await place(page, to, -10);
+		await to.focus();
+		await expect.poll(() => y(page)).toBeLessThan(clear);
+	});
+
+	test('not for what is taller than the room', async ({ page }) => {
+		const link = page.locator('main a[download]').first();
+		await link.evaluate((el) => {
+			el.style.display = 'block';
+			el.style.height = '900px';
+		});
+		await place(page, link, -10);
+		const before = await y(page);
+		// The browser's own scroll set aside: this is about the page's.
+		await link.evaluate((el) => el.focus({ preventScroll: true }));
+		await settled(page);
+		expect(await y(page)).toBe(before);
+	});
+
+	test('not for what is in the row or the bar', async ({ page }) => {
+		for (const [width, id] of [
+			[390, 'insights-pause'],
+			[1440, 'insights-pause'],
+			[1440, 'insights-compare']
+		] as const) {
+			await page.setViewportSize({ width, height: 800 });
+			await toChart(page);
+			const before = await y(page);
+			expect(before).toBeGreaterThan(100);
+			await page.getByTestId(id).focus();
+			await settled(page);
+			expect(await y(page)).toBe(before);
+			await page.getByTestId(id).blur();
+		}
+	});
+
+	test('not when the window crosses 1024 px', async ({ page }) => {
+		const compare = page.getByTestId('insights-compare');
+		await place(page, compare, -10);
+		const at = await y(page);
+		const cross = async (focus: boolean) => {
+			await page.setViewportSize({ width: 1180, height: 800 });
+			await expect(page.locator('.ins-bar-top [data-testid="insights-compare"]')).toHaveCount(1);
+			await page.evaluate((top) => scrollTo(0, top), at);
+			if (focus) await compare.focus();
+			await page.setViewportSize({ width: 390, height: 800 });
+			await expect(page.locator('.ins-bar-top [data-testid="insights-compare"]')).toHaveCount(0);
+			if (focus) await expect(compare).toBeFocused();
+			await settled(page);
+			return y(page);
+		};
+		const without = await cross(false);
+		expect(await cross(true)).toBe(without);
+	});
+});
+
+test('the page stops listening when Insights goes', async ({ page, mock, go }) => {
+	await page.addInitScript(() => {
+		const signals: AbortSignal[] = [];
+		Object.assign(window, { gone: () => signals.map((s) => s.aborted) });
+		const add = document.addEventListener.bind(document);
+		document.addEventListener = (type: string, ...rest: [never, never]) => {
+			const signal = (rest[1] as AddEventListenerOptions | undefined)?.signal;
+			if (type === 'focusin' && signal) signals.push(signal);
+			add(type, ...rest);
+		};
+	});
+	serve(mock);
+	const gone = () => page.evaluate(() => (window as unknown as { gone: () => boolean[] }).gone());
+	await go('/insights');
+	await expect.poll(gone).toEqual([false]);
+	await page.getByRole('link', { name: 'Alerts' }).first().click();
+	await expect(page.getByTestId('insights-page')).toHaveCount(0);
+	await expect.poll(gone).toEqual([true]);
+});
 
 test('at 390 px the tiles are two to a row and the chart is mostly plot', async ({
 	page,
