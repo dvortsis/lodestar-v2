@@ -103,8 +103,9 @@ lodestar_log::catalogue! {
     /// A source was enabled or disabled. When a start switches one off,
     /// `reason` says why: `consent_text_unapproved` (this build can't show
     /// its class's consent dialog yet) or `consent_lapsed` (its class
-    /// condition no longer holds, §18.7). A change made through the API
-    /// carries none.
+    /// condition no longer holds, §18.7). It's `credentials_removed` when a
+    /// change of its address or proxy removed the credentials it needs. Any
+    /// other change made through the API carries none.
     SOURCE_STATE_CHANGED {
         id: "pipeline.source_state_changed",
         component: Pipeline,

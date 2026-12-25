@@ -1374,7 +1374,7 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/minisign"
           mkdir -p "$dir"
-          curl -fsSL --retry 5 -o "$dir/minisign.tar.gz" "$URL"
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o "$dir/minisign.tar.gz" "$URL"
           echo "$SHA256  $dir/minisign.tar.gz" | sha256sum -c -
           tar -xzf "$dir/minisign.tar.gz" -C "$dir" --warning=no-unknown-keyword minisign-linux/x86_64/minisign
           echo "$dir/minisign-linux/x86_64" >>"$GITHUB_PATH"

@@ -60,6 +60,7 @@ test('controls meet the 44 px target under a coarse pointer', async ({ browser }
 	const context = await browser.newContext({ hasTouch: true, isMobile: true });
 	const page = await context.newPage();
 	await page.goto('/dev/ui/controls');
+	await expect(page.getByTestId('buttons-dense')).toBeVisible({ timeout: 10_000 });
 	for (const el of await page.getByRole('button').all()) {
 		const box = (await el.boundingBox())!;
 		expect(box.height).toBeGreaterThanOrEqual(44);
