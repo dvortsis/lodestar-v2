@@ -1105,7 +1105,10 @@ placement:
   - X-toast-over-dialog
   - X-va-insights-phone
   - X-va-theme-gates
+  - X-va-switch-on
+  - X-va-wizard-stepper
   - X-va-settings
+  - X-va-settings-b
   - X-va-page-frame
   - X-search-recheck-line
   - X-va-table-end

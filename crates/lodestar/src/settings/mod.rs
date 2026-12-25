@@ -851,6 +851,8 @@ struct Entry<T: Section> {
     base: Map<String, Value>,
     /// And where it came from (`Default`, `File` or `Env`).
     base_source: BTreeMap<&'static str, SettingSource>,
+    /// Each field's default, whatever the file and the environment say.
+    defaults: Map<String, Value>,
     /// Values saved in the app, and the revision.
     state: Mutex<State>,
     /// The values the services started with.
@@ -866,6 +868,17 @@ impl<T: Section> std::fmt::Debug for Entry<T> {
         f.debug_struct("Entry")
             .field("section", &T::SECTION)
             .finish_non_exhaustive()
+    }
+}
+
+/// Whether a field that holds a secret has nothing in it: all that's said
+/// of it, so its value is never compared with anything.
+fn unset(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
     }
 }
 
@@ -928,6 +941,7 @@ impl<T: Section> Entry<T> {
             .collect();
         let mut entry = Entry {
             base,
+            defaults: object(&T::from_config(&Config::default())),
             base_source,
             state: Mutex::default(),
             running: Map::new(),
@@ -1140,14 +1154,21 @@ impl<T: Section> Entry<T> {
             if f.restart_required && self.running.get(f.name) != Some(&value) {
                 restart_required.push(f.name.to_string());
             }
+            let source = self.source(state, f);
             fields.insert(
                 f.name.to_string(),
                 SettingValue {
+                    is_default: source == SettingSource::Default
+                        || if f.holds_secret() {
+                            unset(&value)
+                        } else {
+                            self.defaults.get(f.name) == Some(&value)
+                        },
                     env: if env { f.env.map(str::to_string) } else { None },
                     read_only: env || f.read_only,
                     restart_required: f.restart_required,
                     secrets_set: secrets_set(f, &value),
-                    source: self.source(state, f),
+                    source,
                     // A secret is never sent back; `source` says whether
                     // one is set, and `secrets_set` which items have one.
                     value: redact(f, &value),

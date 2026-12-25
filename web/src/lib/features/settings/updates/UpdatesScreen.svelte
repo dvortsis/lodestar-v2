@@ -508,7 +508,7 @@
 			</div>
 
 			<section class="flex flex-col gap-3" aria-labelledby="updates-status">
-				<h2 id="updates-status" class="text-small font-semibold">
+				<h2 id="updates-status" class="text-body-lg font-semibold">
 					{m.settings_updates_status_heading()}
 				</h2>
 				{#if store.step}
@@ -607,7 +607,7 @@
 
 		{#if settings}
 			<section class="flex flex-col gap-3" aria-labelledby="updates-how" bind:this={form}>
-				<h2 id="updates-how" class="text-small font-semibold">
+				<h2 id="updates-how" class="text-body-lg font-semibold">
 					{m.settings_updates_how_heading()}
 				</h2>
 				<p class="text-muted-text" data-testid="updates-contacts">
@@ -699,7 +699,7 @@
 				aria-labelledby="updates-pause"
 				data-testid="updates-pause"
 			>
-				<h2 id="updates-pause" class="text-small font-semibold">
+				<h2 id="updates-pause" class="text-body-lg font-semibold">
 					{m.settings_updates_pause_heading()}
 				</h2>
 				{#if status.policy.paused_until}
