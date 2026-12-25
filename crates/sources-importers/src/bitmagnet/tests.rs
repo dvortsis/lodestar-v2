@@ -980,6 +980,8 @@ fn a_second_sign_in_is_refused_and_split_reads_change_nothing() {
         header(b'Z', 4),
     ];
     let all = scram.concat().len();
+    // What an offer may hold beside its kind (4 bytes).
+    const MOST: usize = 4_096 - 4;
     for size in [1, 3, 7, 4096] {
         // SCRAM once, and no sign-in at all when there's no password.
         assert_eq!(run(true, &scram, size), (Some(all), Refusal::Cancelled));
@@ -1001,6 +1003,17 @@ fn a_second_sign_in_is_refused_and_split_reads_change_nothing() {
                     "{again:?} {size}"
                 );
             }
+        }
+        // An offer as long as is read, and one byte more.
+        for (more, want) in [
+            (0, (Some(all + MOST - OFFER.len()), Refusal::Cancelled)),
+            (1, (None, Refusal::SignIn(SignInRefusal::Other))),
+        ] {
+            let mut offer = OFFER[..OFFER.len() - 1].to_vec();
+            offer.resize(MOST + more, b'x');
+            let mut long = scram.clone();
+            long[0] = auth(10, &offer);
+            assert_eq!(run(true, &long, size), want, "{more} {size}");
         }
         // Signed in before the server showed its proof.
         let early = [scram[0].clone(), scram[1].clone(), auth(0, b"")];
@@ -1072,6 +1085,11 @@ fn the_sign_in_messages_name_the_ways_out() {
         for part in ["SCRAM", "password_encryption", "again", "TLS"] {
             assert!(text.contains(part), "{part}: {text}");
         }
+        // The restore checker has no TLS to offer.
+        let short = why.to_string();
+        assert!(short.contains("password_encryption"), "{short}");
+        assert!(!short.contains("connect with TLS"), "{short}");
+        assert!(!short.contains("--allow-plaintext"), "{short}");
     }
     let md5 = Refusal::SignIn(SignInRefusal::Md5);
     assert!(md5.to_string().contains("PostgreSQL 13 and older"));

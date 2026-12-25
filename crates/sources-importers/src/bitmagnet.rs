@@ -187,16 +187,35 @@ impl Refusal {
     }
 }
 
-/// [`Refusal::ProxyListener`] when it can't be told who listens.
-#[cfg(any(target_os = "linux", windows))]
+/// [`Refusal::ProxyListener`] when it can't be told who listens. Starting the
+/// command as root isn't a way out: it goes on as `PUID`'s account.
+#[cfg(target_os = "linux")]
 const PROXY_UNVERIFIED: &str = "Lodestar can't tell which program is listening on the proxy's \
      address, so the proxy's login wasn't sent. Run the proxy as a system service that opens its \
-     port as root, or run this command as root or an administrator";
+     port as root, or use a proxy on another computer or one that takes no login, or import \
+     without a proxy";
+#[cfg(windows)]
+const PROXY_UNVERIFIED: &str = "Lodestar can't tell which program is listening on the proxy's \
+     address, so the proxy's login wasn't sent. Run the proxy under the account you run this \
+     command with, or use a proxy on another computer or one that takes no login, or import \
+     without a proxy";
 /// The same where the system never tells (macOS), whoever runs the command.
 #[cfg(not(any(target_os = "linux", windows)))]
 const PROXY_UNVERIFIED: &str = "Lodestar can't tell on this system which program is listening on \
      the proxy's address, so the proxy's login wasn't sent. Use a proxy on another computer, or \
      one that takes no login, or import without a proxy";
+/// [`Refusal::ProxyListener`] when someone else listens.
+#[cfg(target_os = "linux")]
+const PROXY_UNTRUSTED: &str = "another account on this computer, or a companion Lodestar runs, is \
+     listening on the proxy's address, so the proxy's login wasn't sent. Make sure your proxy is \
+     running and is the only program on that port. Run it as a system service that opens its port \
+     as root, or under the account this command runs as: yours, or PUID's (65532 unless you set \
+     it) when it's started as root or in Docker";
+#[cfg(not(target_os = "linux"))]
+const PROXY_UNTRUSTED: &str = "another account on this computer is listening on the proxy's \
+     address, so the proxy's login wasn't sent. Make sure your proxy is running and is the only \
+     program on that port. Run it under the account you run this command with, or as a system \
+     service";
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -216,12 +235,7 @@ impl fmt::Display for Refusal {
                  check the egress setting (the Bitmagnet source's network route, or the \
                  crawl's network interface, dht.interface)"
             ),
-            Refusal::ProxyListener(ListenerRefusal::Untrusted) => f.write_str(
-                "another account on this computer, or a companion Lodestar runs, is listening on \
-                 the proxy's address, so the proxy's login wasn't sent. Make sure your proxy is \
-                 running and is the only program on that port. Run it under the account you run \
-                 this command with, or as a system service that opens its port as root",
-            ),
+            Refusal::ProxyListener(ListenerRefusal::Untrusted) => f.write_str(PROXY_UNTRUSTED),
             Refusal::ProxyListener(ListenerRefusal::Unverified) => f.write_str(PROXY_UNVERIFIED),
             Refusal::Unavailable(why) => {
                 write!(f, "the database can't be reached or read ({why})")
@@ -244,7 +258,7 @@ impl fmt::Display for Refusal {
             ),
             Refusal::StatementTimeout => f.write_str("a read took too long"),
             Refusal::Cancelled => f.write_str("cancelled"),
-            Refusal::SignIn(why) => why.fmt(f),
+            Refusal::SignIn(why) => write!(f, "{why}{}", why.or_with_tls()),
             Refusal::SourceChanged => f.write_str("the database changed since the import began"),
             Refusal::BadPosition => f.write_str("the resume position isn't this adapter's"),
             Refusal::BadKey => f.write_str("an info_hash is too long to page past"),

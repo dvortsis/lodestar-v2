@@ -1943,14 +1943,16 @@ fn a_command_counts_the_approvals_the_server_would() {
         .path()
         .join(lodestar_integrations::secret::SecretStore::KEY_FILE);
     std::fs::remove_file(&key_file).unwrap();
-    let got = approvals(&config, &s).unwrap();
+    let got = proxy_guard(&config, Some(&s)).unwrap();
     assert!(!key_file.exists());
     let read = crate::settings::saved_integrations(&config, &s).unwrap();
     assert_eq!(read.clients.len(), 4);
     assert!(read.clients.iter().all(|c| c.password.is_none()));
-    assert_eq!(got.get(1080), Some(uid(33)));
-    assert_eq!(got.get(9696), Some(uid(34)));
+    assert_eq!(got.approved(1080), Some(uid(33)));
+    assert_eq!(got.approved(9696), Some(uid(34)));
     for port in [1081, 1082, 1083, 8080] {
-        assert_eq!(got.get(port), None, "{port}");
+        assert_eq!(got.approved(port), None, "{port}");
     }
+    let none = proxy_guard(&config, None).unwrap();
+    assert_eq!(none.approved(1080), None);
 }

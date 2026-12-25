@@ -35,13 +35,25 @@ pub enum SignInRefusal {
     Unproved,
 }
 
-/// How to have PostgreSQL ask for SCRAM, or to use TLS instead.
+/// How to have PostgreSQL ask for SCRAM.
 macro_rules! ways_out {
     () => {
-        "Either change the server to SCRAM: set password_encryption to scram-sha-256, set this \
-         user's password again, and use scram-sha-256 for it in pg_hba.conf. Or connect with TLS, \
-         without --allow-plaintext-loopback"
+        "Change the server to SCRAM: set password_encryption to scram-sha-256, set this user's \
+         password again, and use scram-sha-256 for it in pg_hba.conf"
     };
+}
+
+impl SignInRefusal {
+    /// The other way out, for a program that can use TLS instead: the
+    /// restore checker can't. Nothing where TLS wouldn't change it.
+    pub fn or_with_tls(self) -> &'static str {
+        match self {
+            SignInRefusal::ClearText | SignInRefusal::Md5 | SignInRefusal::Other => {
+                ". Or connect with TLS, without --allow-plaintext-loopback"
+            }
+            SignInRefusal::NotAsked | SignInRefusal::Rounds | SignInRefusal::Unproved => "",
+        }
+    }
 }
 
 impl fmt::Display for SignInRefusal {

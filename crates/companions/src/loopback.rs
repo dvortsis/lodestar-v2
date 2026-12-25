@@ -566,6 +566,11 @@ impl PeerGuard {
         self
     }
 
+    /// The listener approved for `port`, as this guard judges by.
+    pub fn approved(&self, port: u16) -> Option<Listener> {
+        self.approved.get(port)
+    }
+
     /// The process of the companion on `port`, if one runs there.
     fn run(&self, port: u16) -> Option<u32> {
         self.runs.as_ref()?.process(port)

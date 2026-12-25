@@ -19,6 +19,96 @@ use lodestar_integrations::secret::Secret;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+/// A program of its own that listens, when it's started as one: it says its
+/// port, then holds each connection it takes.
+#[cfg(target_os = "linux")]
+#[test]
+fn listening_program() {
+    if std::env::var_os("LISTENS").is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    println!("port {}", l.local_addr().unwrap().port());
+    let mut held = Vec::new();
+    for c in l.incoming() {
+        held.push(c.unwrap());
+        println!("took one");
+    }
+}
+
+/// Beside the server, a program that runs from the companions' folder isn't
+/// the user's own: neither as the listener on a port nor as the other end of
+/// a connection. The same program from another folder is.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn beside_the_server_a_real_program_is_told_by_its_folder() {
+    use lodestar_companions::loopback::PeerGuard;
+    use std::io::{BufRead, BufReader};
+    let dir = tempfile::tempdir().unwrap();
+    let companions = dir.path().join("companions");
+    for (folder, want) in [
+        (companions.join("x"), Verdict::Untrusted(None)),
+        (dir.path().join("mine"), Verdict::Trusted),
+    ] {
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("program");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let mut child = start(
+            std::process::Command::new(&program)
+                .args(["--exact", "listening_program", "--nocapture"])
+                .env("LISTENS", "1")
+                .stdout(std::process::Stdio::piped()),
+        );
+        let mut said = BufReader::new(child.0.stdout.take().unwrap()).lines();
+        let mut line = |start: &str| loop {
+            let l = said.next().expect("it ended").unwrap();
+            if let Some((_, rest)) = l.split_once(start) {
+                break rest.trim().to_owned();
+            }
+        };
+        let port: u16 = line("port ").parse().unwrap();
+        let guard = PeerGuard::beside(Arc::new(Approved::new()), &companions);
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        assert_eq!(guard.listener_verdict(at).await, Some(want.clone()));
+        let since = std::time::SystemTime::now();
+        let c = std::net::TcpStream::connect(at).unwrap();
+        line("took one");
+        let local = c.local_addr().unwrap();
+        assert_eq!(guard.verdict(local, at, since).await, Some(want));
+    }
+}
+
+/// Killed and reaped when dropped.
+#[cfg(target_os = "linux")]
+struct Child(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts a program that was just written. A fork in another test can hold
+/// it open for writing for a moment, so "text file busy" is tried again.
+#[cfg(target_os = "linux")]
+fn start(cmd: &mut std::process::Command) -> Child {
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        match cmd.spawn() {
+            Ok(c) => return Child(c),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
 /// A server on `127.0.0.1` that answers every request with `200 ok` and
 /// counts the connections it accepted.
 struct Counting {

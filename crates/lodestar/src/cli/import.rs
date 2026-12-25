@@ -470,12 +470,9 @@ async fn bitmagnet_route(
         .dht
         .crawl_interface()
         .map(|i| i.map(|i| i.name().to_owned()));
-    let approved = match store {
-        // Only a login has anywhere it mustn't go.
-        Some(s) if matches!(login, Ok(Some(_))) => approvals(&config, s)?,
-        _ => Default::default(),
-    };
-    let check = PeerGuard::beside(Arc::new(approved), &config.data_dir.join("companions"));
+    // Only a login has anywhere it mustn't go.
+    let store = store.filter(|_| matches!(login, Ok(Some(_))));
+    let check = proxy_guard(&config, store)?;
     route::importer_route(
         saved,
         login,
@@ -484,6 +481,17 @@ async fn bitmagnet_route(
         Arc::new(check),
     )
     .await
+}
+
+/// What a proxy on this computer is judged by, for a command that runs
+/// beside the server: with the approvals in `store`, or none.
+fn proxy_guard(config: &Config, store: Option<&Store>) -> Outcome<PeerGuard> {
+    let approved = match store {
+        Some(s) => approvals(config, s)?,
+        None => Default::default(),
+    };
+    let companions = config.data_dir.join("companions");
+    Ok(PeerGuard::beside(Arc::new(approved), &companions))
 }
 
 /// The approvals a proxy on this computer is judged by: the ones a start of
