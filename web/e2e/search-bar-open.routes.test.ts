@@ -55,6 +55,118 @@ test('both buttons work as the first thing pressed', async ({ page, go, mock }) 
 	await expect(button(page, 'Natural phrasing')).toHaveAttribute('aria-expanded', 'true');
 });
 
+test('spaces alone are nothing for Natural phrasing to read', async ({ page, go }) => {
+	await go('/search');
+	await field(page).click();
+	await page.keyboard.type('   ');
+	await expect.poll(() => field(page).evaluate((el) => el.textContent?.length)).toBe(3);
+	await expect(button(page, 'Natural phrasing')).toBeDisabled();
+	await page.keyboard.type('a');
+	await expect(button(page, 'Natural phrasing')).toBeEnabled();
+});
+
+/** Holds, or fails, every script asked for while it is set; `release` lets the held ones go. */
+async function scripts(page: Page) {
+	const held: (() => void)[] = [];
+	const gate = {
+		mode: 'pass' as 'pass' | 'hold' | 'fail',
+		asked: 0,
+		release: () => {
+			gate.mode = 'pass';
+			held.splice(0).forEach((go) => go());
+		}
+	};
+	await page.route(/\/_app\/.*\.js/, async (route) => {
+		if (gate.mode === 'pass') return route.fallback();
+		gate.asked++;
+		if (gate.mode === 'fail') return route.abort();
+		await new Promise<void>((go) => held.push(go));
+		return route.fallback();
+	});
+	return gate;
+}
+
+for (const late of [false, true])
+	test(`a press works after one that couldn't load${late ? ', the bar in use' : ''}`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		server(mock, () => body(hits(3)));
+		const gate = await scripts(page);
+		await go(late ? '/search?q=lantern' : '/search');
+		if (late) {
+			await field(page).click();
+			await assisted(page);
+			await page.keyboard.press('Escape'); // the open suggestions lie over the buttons
+		}
+		gate.mode = 'fail';
+		await button(page, 'Builder').click();
+		await expect.poll(() => gate.asked).toBeGreaterThan(0);
+		await expect(page.getByRole('region', { name: 'Query builder' })).toHaveCount(0);
+		gate.release();
+		// The failure may still be on its way back to the page when the first retry comes.
+		await expect(async () => {
+			await button(page, 'Builder').click();
+			await expect(page.getByRole('region', { name: 'Query builder' })).toBeVisible({
+				timeout: 2_000
+			});
+		}).toPass({ timeout: 20_000 });
+	});
+
+test('a panel that loads slowly leaves someone typing alone', async ({ page, go, mock }) => {
+	server(mock, () => body(hits(3)));
+	const gate = await scripts(page);
+	await go('/search?q=lantern');
+	await field(page).click();
+	await assisted(page);
+	await page.keyboard.press('Escape');
+	gate.mode = 'hold';
+	await button(page, 'Natural phrasing').click();
+	await expect.poll(() => gate.asked).toBeGreaterThan(0);
+	await field(page).click();
+	await page.keyboard.type(' keeper');
+	await expect(field(page)).toHaveText(/keeper/);
+	gate.release();
+	await page.waitForLoadState('networkidle');
+	await expect(field(page)).toBeFocused();
+	await expect(page.getByRole('region', { name: 'Natural phrasing preview' })).toHaveCount(0);
+});
+
+test('the button pressed last wins, whichever loads first', async ({ page, go, mock }) => {
+	server(mock, () => body(hits(3)));
+	const gate = await scripts(page);
+	await go('/search?q=lantern');
+	await field(page).click();
+	await assisted(page);
+	await page.keyboard.press('Escape');
+	gate.mode = 'hold';
+	await button(page, 'Builder').click();
+	await expect.poll(() => gate.asked).toBeGreaterThan(0);
+	gate.mode = 'pass';
+	await button(page, 'Natural phrasing').click();
+	const natural = page.getByRole('region', { name: 'Natural phrasing preview' });
+	await expect(natural).toBeVisible();
+	gate.release();
+	await page.waitForLoadState('networkidle');
+	await expect(natural).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Query builder' })).toHaveCount(0);
+});
+
+for (const width of [640, 768])
+	test(`an error at 200% text has room to be read, ${width} px`, async ({ page, go, mock }) => {
+		server(mock, () => body(hits(3)));
+		await page.setViewportSize({ width, height: 800 });
+		await enlarge(page, 2);
+		await go('/search?q=%22lantern');
+		const message = page.locator('#search-query-message');
+		await expect(message).toContainText('unclosed quote');
+		// Most of the bar's width, not the narrow room beside the buttons.
+		const share = async () =>
+			(await message.boundingBox())!.width / (await bar(page).boundingBox())!.width;
+		await expect.poll(share).toBeGreaterThan(0.6);
+	});
+
 test('an error shows whole at 320 px, on a line of its own', async ({ page, go, mock }) => {
 	server(mock, () => body(hits(3)));
 	await page.setViewportSize({ width: 320, height: 800 });

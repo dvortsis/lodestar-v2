@@ -31,7 +31,8 @@
 
 	// svelte-ignore non_reactive_update (bound at mount, before anything reads it)
 	let el: HTMLDivElement;
-	let empty = $state(true);
+	/** What the bar holds, for the placeholder and Natural phrasing. */
+	let text = $state('');
 	let Live = $state<typeof import('./Live.svelte').default>();
 	// svelte-ignore non_reactive_update (read by calls and by the URL effect, which needn't rerun on it)
 	let live: LiveApi | undefined;
@@ -46,7 +47,13 @@
 	let loading: Promise<unknown> | undefined;
 
 	function engage() {
-		return (loading ??= import('./Live.svelte').then((mod) => (Live = mod.default)));
+		return (loading ??= import('./Live.svelte').then(
+			(mod) => (Live = mod.default),
+			(e) => {
+				loading = undefined; // the next press or key tries again
+				throw e;
+			}
+		));
 	}
 
 	onMount(() => onFirstInteraction(engage));
@@ -64,7 +71,7 @@
 		const hidden = p.get('hidden');
 		if (q || p.get('browse') === '1' || hidden === '1' || hidden === 'true') void engage();
 		// eslint-disable-next-line svelte/no-dom-manipulating -- Svelte renders nothing inside the bar
-		if (!live) empty = !(el.textContent = /^.*$/.test(q as string) ? q : '');
+		if (!live) text = el.textContent = (/^.*$/.test(q as string) && q) || '';
 	});
 
 	/** `/` (search.focus): focus with the caret at the end. */
@@ -84,22 +91,32 @@
 			.then(tick)
 			.then(() => live);
 
+	/** The user is still at the button they pressed: a slow load mustn't pull focus from typing. */
+	const at = (button: EventTarget | null) => () =>
+		[button, document.body].includes(document.activeElement);
+
 	const openSyntax = async (event: MouseEvent) => {
-		const button = event.currentTarget as HTMLElement;
+		const still = at(event.currentTarget);
 		let loaded: SyntaxComponent | undefined;
 		try {
 			loaded = await (await ready())?.loadSyntax();
 		} catch {
 			return; // the chunk didn't load: the button stays, and a press tries again
 		}
-		// Open only if the user is still at the button: a slow load mustn't pull focus from typing.
-		const still = document.activeElement === button || document.activeElement === document.body;
+		const open = still(); // before the popover's own button replaces this one
 		Syntax = loaded;
-		if (still) syntaxOpen = true;
+		if (open) syntaxOpen = true;
 	};
 
 	/** Builder and Natural phrasing are there from the first paint (§10.4): a press loads the rest. */
-	const openPanel = async (which: 'natural' | 'builder') => (await ready())?.openPanel(which);
+	const openPanel = async (which: 'natural' | 'builder', event: MouseEvent) => {
+		const still = at(event.currentTarget);
+		try {
+			await (await ready())?.openPanel(which, still);
+		} catch {
+			// as Syntax: a press tries again
+		}
+	};
 
 	const tryQuery = async (query: string) => (await ready())?.tryQuery(query);
 
@@ -136,7 +153,7 @@
 				data-testid="query-editor"
 				class="block w-full overflow-x-auto rounded-field border border-field-border bg-base-100 px-4 text-body-lg {FOCUS_RING}"
 				style="height:var(--query-bar-height);padding-block:calc(var(--spacing) * 3 - var(--border));white-space:pre;overflow-y:hidden;scrollbar-width:none"
-				oninput={() => (empty = !el.textContent)}
+				oninput={() => (text = el.textContent!)}
 				oncompositionstart={() => (composing = true)}
 				oncompositionend={() => (composing = false)}
 				onkeydown={(e) => {
@@ -149,7 +166,7 @@
 			<!-- The placeholder: never the accessible name (that is the label). The short one fits a phone. -->
 			<span
 				aria-hidden="true"
-				hidden={!empty}
+				hidden={!!text}
 				class="pointer-events-none absolute inset-0 truncate px-4 py-3 text-body-lg text-muted-text"
 				><span class="medium:hidden">{m.search_query_placeholder_short()}</span><span
 					class="hidden medium:inline">{m.search_query_placeholder()}</span
@@ -169,13 +186,13 @@
 	<button
 		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
 		aria-expanded={panel === 'builder'}
-		onclick={() => openPanel('builder')}>{m.search_assist_builder()}</button
+		onclick={(e) => openPanel('builder', e)}>{m.search_assist_builder()}</button
 	>
 	<button
 		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
 		aria-expanded={panel === 'natural'}
-		disabled={empty}
-		onclick={() => openPanel('natural')}>{m.search_assist_natural()}</button
+		disabled={!text.trim()}
+		onclick={(e) => openPanel('natural', e)}>{m.search_assist_natural()}</button
 	>
 	{#if Live}
 		<Live
@@ -185,7 +202,7 @@
 			{searchState}
 			message="search-query-message"
 			{onescape}
-			onempty={(v: boolean) => (empty = v)}
+			ontext={(v: string) => (text = v)}
 			composing={() => composing}
 			takeSubmit={() => pendingSubmit && !(pendingSubmit = false)}
 		/>

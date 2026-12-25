@@ -13,11 +13,10 @@ search[data-search-bar] {
 	}
 }
 
-/* On a phone the buttons leave an error too little room: it takes the line under them. */
-@media (width < 40rem) {
-	#search-query-message.text-error {
-		flex-basis: 100%;
-	}
+/* Where the buttons leave an error too little room (a phone, large text), it takes the line under
+   them. By the text's size, not the window's. */
+#search-query-message.text-error {
+	flex-basis: min(100%, 24em);
 }
 
 /* Token classes (§10.4: weight + mono + colour; the gap filled by typography-ui). */

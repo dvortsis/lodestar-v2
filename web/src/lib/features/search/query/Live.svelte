@@ -25,7 +25,8 @@
 		/** The message line's id (the editor's aria-describedby). */
 		message: string;
 		onescape: () => boolean;
-		onempty: (empty: boolean) => void;
+		/** The bar's text, each time it changes. */
+		ontext: (text: string) => void;
 		/** True once if Enter was pressed before this part loaded. */
 		takeSubmit: () => boolean;
 		/** An IME composition is open right now (the static bar tracks it from first paint). */
@@ -38,7 +39,7 @@
 		searchState,
 		message,
 		onescape,
-		onempty,
+		ontext,
 		takeSubmit,
 		composing,
 		panel = $bindable()
@@ -81,6 +82,7 @@
 			recordRecent = r.addRecent;
 			Assist = a.default;
 		});
+		assisting.catch(() => (assisting = undefined)); // the next press or key tries again
 		return assisting;
 	}
 
@@ -92,13 +94,14 @@
 		if (run) submit();
 	}
 
-	export async function openPanel(which: 'natural' | 'builder') {
+	export async function openPanel(which: 'natural' | 'builder', still: () => boolean) {
 		if (panel === which) return closePanel();
 		const loaded =
 			which === 'natural'
 				? (await import('../assist/Natural.svelte')).default
 				: (await import('../assist/Builder.svelte')).default;
 		await loadAssist();
+		if (!still()) return; // typing again, or at the other button
 		if (which === 'natural') Natural = loaded as typeof Natural;
 		else Builder = loaded as typeof Builder;
 		panel = which;
@@ -132,7 +135,7 @@
 			onchange: setText,
 			onsubmit: submit,
 			onescape,
-			onrender: (text) => onempty(!text),
+			onrender: ontext,
 			composing: midComposition
 		});
 		// Whatever was typed before this loaded. After the URL sync above (effects run in order), so
