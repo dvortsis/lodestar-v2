@@ -366,6 +366,11 @@ fn a_first_tick_applies_every_change_already_due() {
     assert!(gated(&api));
     rejudge_all(&api);
     assert!(hidden(&api, ids[0]));
+    assert!(
+        !served(&api, shadowed),
+        "it waits until its claims are judged"
+    );
+    judge_waiting(&api);
     assert!(hidden(&api, shadowed));
 }
 
