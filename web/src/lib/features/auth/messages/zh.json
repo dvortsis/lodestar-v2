@@ -16,6 +16,7 @@
 	"auth_password_label": "密码",
 	"auth_logout": "退出登录",
 	"auth_logout_failed": "无法退出登录：Lodestar 没有响应。请确认它正在运行，然后重试。",
+	"auth_logout_unsaved": "你已在此浏览器中退出登录，但 Lodestar 无法保存这一更改。请释放磁盘空间，并在重新登录后退出其他会话。",
 	"auth_setup_title": "设置 Lodestar",
 	"auth_setup_steps": "设置步骤",
 	"auth_setup_step_token": "设置令牌",

@@ -3,6 +3,7 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { api } from '$lib/api/client';
 	import Button from '$lib/ui/controls/Button.svelte';
+	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Field from '$lib/ui/fields/Field.svelte';
 	import Input from '$lib/ui/fields/Input.svelte';
 	import { m } from '$lib/paraglide/messages.js';
@@ -11,7 +12,7 @@
 	import FormAlert from './FormAlert.svelte';
 	import { toNext, toSetup } from './nav';
 	import { checkAuth } from './gate';
-	import { setSession, signedIn } from './session.svelte';
+	import { setSession, signedIn, signOutUnsaved } from './session.svelte';
 
 	interface Props {
 		next: string;
@@ -74,6 +75,9 @@
 </script>
 
 <form bind:this={formEl} method="post" class="flex flex-col gap-4" novalidate {onsubmit}>
+	{#if signOutUnsaved()}
+		<Banner kind="warning">{m.auth_logout_unsaved()}</Banner>
+	{/if}
 	<!-- For password managers: the instance has one account, so the name is fixed. -->
 	<input type="text" name="username" autocomplete="username" value="admin" hidden readonly />
 	<Field label={m.auth_password_label()} error={fieldError} required>

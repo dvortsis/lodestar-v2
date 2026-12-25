@@ -6,10 +6,12 @@
 //!   the LAN can claim a fresh headless install.
 //! - **Passwords** are Argon2id (19 MiB, 2 passes, OWASP's baseline) with
 //!   a random salt, stored in `auth.json` in the data directory (0600).
-//! - **Sessions** are stateless signed cookies: an expiry and a nonce,
+//! - **Sessions** are signed cookies: an expiry and a nonce,
 //!   HMAC-SHA256'd with a random 256-bit key from the same file.
 //!   Changing the password, or signing out other sessions, rotates the
-//!   key, which ends every session.
+//!   key, which ends every session. Signing out ends one
+//!   ([`Auth::sign_out`]): the file lists it until its last cookie
+//!   expires ([`signed_out`]).
 //! - **The page's own value** ([`SignedIn`]): every route that sets a
 //!   session cookie also answers with a value derived from that session,
 //!   which the web page keeps in its own storage and sends as
@@ -42,6 +44,7 @@ pub(crate) mod limit;
 mod lock_tests;
 pub mod log_events;
 pub mod proxy;
+mod signed_out;
 
 pub(crate) use download::downloads;
 pub use guard::{Access, feed_token, key_or_session};
@@ -67,6 +70,7 @@ use sha2::Sha256;
 use crate::error::{ApiError, ApiResult, internal};
 use limit::Buckets;
 use proxy::Proxy;
+use signed_out::SignedOut;
 
 pub const COOKIE: &str = "lodestar_session";
 /// The request header a page sends its session's value in.
@@ -211,12 +215,19 @@ struct AuthFile {
     /// it once at sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notice_version: Option<u32>,
+    /// The sessions that signed out. Absent while there are none.
+    #[serde(default, skip_serializing_if = "SignedOut::is_empty")]
+    signed_out: SignedOut,
 }
 
 /// What `auth.json` holds, in memory. Every change builds the next value,
 /// saves it, and only then publishes it ([`Auth::commit`]), so a failed
 /// save leaves the credentials in effect as they were, now and after a
 /// restart.
+///
+/// Signing out is the one exception ([`Auth::sign_out`]): it publishes
+/// first, and a failed save leaves it in effect until a restart. The next
+/// change starts from what's in effect, so it saves the sign-out too.
 ///
 /// **Locks, in the one order every path takes them** (each is optional):
 /// 1. `save_lock`: held by every change from its snapshot to its swap,
@@ -236,6 +247,20 @@ struct State {
     proxy: Proxy,
     /// The accepted Legal Notice version, saved with the password.
     notice: Option<u32>,
+    /// Emptied whenever `key` changes, which ends every session anyway.
+    signed_out: SignedOut,
+    /// The key a sign-out replaced because the list was full. Not saved: it
+    /// only tells [`Auth::sign_out`] whose cookie it's asked about.
+    replaced: Option<[u8; 32]>,
+}
+
+impl State {
+    /// The session a `Cookie` header carries: signed with the key in
+    /// effect, unexpired and not signed out. Every check of a session
+    /// goes through here.
+    fn session<'c>(&self, cookie_header: &'c str) -> Option<Session<'c>> {
+        session(&self.key, cookie_header).filter(|s| !self.signed_out.holds(s.nonce))
+    }
 }
 
 #[derive(Debug)]
@@ -246,6 +271,9 @@ pub struct Auth {
     save_lock: Mutex<()>,
     setup_token: Mutex<Option<String>>,
     disk: Disk,
+    /// Whether [`Auth::sign_out`] put something in effect that isn't saved
+    /// yet. Read and written under `save_lock`.
+    unsaved: AtomicBool,
     /// Login, setup, password and fresh-password attempts, per IP.
     login: Buckets<IpAddr>,
     /// Failed API key and feed token checks, per IP.
@@ -289,6 +317,7 @@ impl Auth {
                     session_key: hex(&random::<32>()),
                     proxy: ProxyConfig::default(),
                     notice_version: None,
+                    signed_out: SignedOut::default(),
                 };
                 write_private(path, &f, &disk)?;
                 f
@@ -324,10 +353,13 @@ impl Auth {
                 key,
                 proxy,
                 notice: file.notice_version,
+                signed_out: file.signed_out,
+                replaced: None,
             }),
             save_lock: Mutex::new(()),
             setup_token: Mutex::new(token),
             disk,
+            unsaved: AtomicBool::new(false),
             login: Buckets::new(BURST, REFILL_PER_SEC, LIMITER_MAX_IPS),
             key_failures: Buckets::new(KEY_FAIL_BURST, KEY_FAIL_REFILL_PER_SEC, LIMITER_MAX_IPS),
             malformed_log: Buckets::new(KEY_FAIL_BURST, KEY_FAIL_REFILL_PER_SEC, LIMITER_MAX_IPS),
@@ -565,6 +597,7 @@ impl Auth {
             let next = State {
                 password: Some(encoded),
                 key: random::<32>(),
+                signed_out: SignedOut::default(),
                 notice: Some(self.notice_current),
                 ..state
             };
@@ -637,7 +670,7 @@ impl Auth {
     /// [`Auth::login`] in a slot the caller holds. `had` is the browser's
     /// `Cookie` header: signing in again keeps the session it holds while
     /// its nonce is younger than [`SESSION_TTL`], with a new expiry; then a
-    /// new one starts.
+    /// new one starts. So does it after signing out.
     pub fn login_with(
         &self,
         slot: &HashSlot,
@@ -659,6 +692,15 @@ impl Auth {
             let keep = had
                 .and_then(|c| session(&key, c))
                 .filter(|s| nonce_is_recent(s.nonce, now()))
+                // As the list is now, not as it was before Argon2.
+                .filter(|s| {
+                    !self
+                        .state
+                        .read()
+                        .expect("auth lock")
+                        .signed_out
+                        .holds(s.nonce)
+                })
                 .map(|s| s.nonce);
             Ok(self.sign_in(&key, keep))
         })();
@@ -738,6 +780,7 @@ impl Auth {
             let next = State {
                 password: Some(encoded),
                 key: random::<32>(),
+                signed_out: SignedOut::default(),
                 ..state
             };
             let key = next.key;
@@ -759,6 +802,7 @@ impl Auth {
         }
         let next = State {
             key: random::<32>(),
+            signed_out: SignedOut::default(),
             ..state
         };
         let key = next.key;
@@ -766,11 +810,61 @@ impl Auth {
         Ok(self.sign_in(&key, None))
     }
 
+    /// Ends the session a `Cookie` header carries, for every cookie signed
+    /// for it: none is accepted again, also after a restart. Other
+    /// sessions go on. A header without a live session is a no-op. The
+    /// cookie is enough: the page's own value isn't asked for.
+    ///
+    /// It's in effect before it's saved. An `Err` says the save failed:
+    /// the session has ended, but a restart before the next save brings it
+    /// back.
+    ///
+    /// When the list is full ([`signed_out::MAX`]), every session ends
+    /// instead: the key rotates and the list starts again.
+    pub fn sign_out(&self, cookie_header: &str) -> Result<(), AuthError> {
+        // Only a cookie this server signed takes the lock.
+        let ours = self.with_state(|s| {
+            let signed = |key| session(key, cookie_header).map(|_| ());
+            signed(&s.key).or_else(|| s.replaced.as_ref().and_then(signed))
+        });
+        if ours.is_none() {
+            return Ok(());
+        }
+        let writer = self.writer();
+        let mut next = self.snapshot();
+        let mut full = false;
+        // `None`: signed out meanwhile, or the key was replaced.
+        if let Some(session) = next.session(cookie_header) {
+            full = !next
+                .signed_out
+                .add(session.nonce, session.last_ends(), now());
+            if full {
+                next.replaced = Some(next.key);
+                next.key = random::<32>();
+                next.signed_out = SignedOut::default();
+            }
+            self.publish(next.clone());
+            self.unsaved.store(true, Relaxed);
+        }
+        // Signed out before, but perhaps not saved: another tab's answer
+        // must not say more than is true either.
+        let saved = if self.unsaved.load(Relaxed) {
+            self.save(&next)
+        } else {
+            Ok(())
+        };
+        drop(writer);
+        if full {
+            lodestar_log::log_event!(log_events::AUTH_SIGN_OUT_LIST_FULL);
+        }
+        saved
+    }
+
     /// Whether a `Cookie` header carries a valid, unexpired session
     /// cookie. Not a session yet: that needs the page's own value too
     /// ([`Auth::session_id`]).
     pub fn verify(&self, cookie_header: &str) -> bool {
-        self.with_key(|key| session(key, cookie_header).map(|_| ()))
+        self.with_state(|s| s.session(cookie_header).map(|_| ()))
             .is_some()
     }
 
@@ -778,9 +872,9 @@ impl Auth {
     /// when the `Cookie` header carries a valid, unexpired session cookie
     /// and `page` is the page's own value for it; `None` otherwise.
     pub fn session_id<'c>(&self, cookie_header: &'c str, page: &str) -> Option<&'c str> {
-        self.with_key(|key| {
-            let nonce = session(key, cookie_header)?.nonce;
-            let value = page_value(key, self.port, nonce);
+        self.with_state(|s| {
+            let nonce = s.session(cookie_header)?.nonce;
+            let value = page_value(&s.key, self.port, nonce);
             constant_time_eq(value.as_bytes(), page.as_bytes()).then_some(nonce)
         })
     }
@@ -789,12 +883,9 @@ impl Auth {
     /// tests that hold a cookie: [`crate::testing`].
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn page_for_tests(&self, cookie_header: &str) -> Option<String> {
-        self.with_key(|key| {
-            Some(page_value(
-                key,
-                self.port,
-                session(key, cookie_header)?.nonce,
-            ))
+        self.with_state(|s| {
+            let nonce = s.session(cookie_header)?.nonce;
+            Some(page_value(&s.key, self.port, nonce))
         })
     }
 
@@ -815,11 +906,12 @@ impl Auth {
         }
     }
 
-    /// Runs `f` with the session key; `None` while there's no password.
-    fn with_key<T>(&self, f: impl FnOnce(&[u8; 32]) -> Option<T>) -> Option<T> {
+    /// Runs `f` with the state in effect; `None` while there's no
+    /// password.
+    fn with_state<T>(&self, f: impl FnOnce(&State) -> Option<T>) -> Option<T> {
         let state = self.state.read().expect("auth lock");
         state.password.as_ref()?;
-        f(&state.key)
+        f(&state)
     }
 
     /// A `Set-Cookie` value that clears the session.
@@ -918,9 +1010,13 @@ impl Auth {
             session_key: hex(&state.key),
             proxy: state.proxy.config.clone(),
             notice_version: state.notice,
+            signed_out: state.signed_out.clone(),
         };
         write_private(&self.path, &file, &self.disk)
-            .map_err(|e| AuthError::Storage(format!("saving auth: {e}")))
+            .map_err(|e| AuthError::Storage(format!("saving auth: {e}")))?;
+        // Every save starts from what's in effect, sign-outs included.
+        self.unsaved.store(false, Relaxed);
+        Ok(())
     }
 }
 
@@ -1090,33 +1186,55 @@ fn new_nonce(now: u64) -> String {
     format!("{now:x}-{}", hex(&random::<16>()))
 }
 
+/// When a nonce says it was made (Unix seconds). One from an older version
+/// says nothing.
+fn made(nonce: &str) -> Option<u64> {
+    let (made, _) = nonce.split_once('-')?;
+    u64::from_str_radix(made, 16).ok()
+}
+
 /// Whether a nonce says it was made less than [`SESSION_TTL`] ago. One
-/// from an older version says nothing, and one from the future isn't
-/// believed.
+/// from the future isn't believed.
 fn nonce_is_recent(nonce: &str, now: u64) -> bool {
-    nonce
-        .split_once('-')
-        .and_then(|(made, _)| u64::from_str_radix(made, 16).ok())
+    made(nonce)
         .and_then(|made| now.checked_sub(made))
         .is_some_and(|age| age < SESSION_TTL.as_secs())
 }
 
-/// The session a `Cookie` header carries: signed with `key`, unexpired.
+/// What a signed, unexpired cookie says.
 struct Session<'c> {
     nonce: &'c str,
+    expiry: u64,
 }
 
+impl Session<'_> {
+    /// When the last cookie under this nonce expires (Unix seconds): it can
+    /// be renewed for [`SESSION_TTL`], and the last one lasts that long
+    /// again. A nonce that doesn't say when it was made is never renewed.
+    fn last_ends(&self) -> u64 {
+        made(self.nonce).map_or(self.expiry, |made| {
+            made.saturating_add(2 * SESSION_TTL.as_secs())
+                .max(self.expiry)
+        })
+    }
+}
+
+/// The cookie `Cookie` carries, if `key` signed it and it's unexpired. It
+/// may have signed out: [`State::session`] asks that too.
 fn session<'c>(key: &[u8; 32], cookie_header: &'c str) -> Option<Session<'c>> {
     let mut it = cookie_value(cookie_header, COOKIE)?.split('.');
     let (Some(expiry), Some(nonce), Some(mac), None) = (it.next(), it.next(), it.next(), it.next())
     else {
         return None;
     };
-    if expiry.parse::<u64>().ok()? <= now() {
+    let ends = expiry.parse::<u64>().ok()?;
+    if ends <= now() {
         return None;
     }
-    constant_time_eq(sign(key, expiry, nonce).as_bytes(), mac.as_bytes())
-        .then_some(Session { nonce })
+    constant_time_eq(sign(key, expiry, nonce).as_bytes(), mac.as_bytes()).then_some(Session {
+        nonce,
+        expiry: ends,
+    })
 }
 
 /// The value of cookie `name` in a `Cookie` header.
@@ -1951,13 +2069,13 @@ mod tests {
     /// A cookie signed with the live key under a nonce of the test's own.
     fn cookie_with(auth: &Auth, nonce: &str) -> String {
         let expiry = (now() + 60).to_string();
-        let mac = auth.with_key(|k| Some(sign(k, &expiry, nonce))).unwrap();
+        let mac = (auth.with_state(|s| Some(sign(&s.key, &expiry, nonce)))).unwrap();
         format!("{COOKIE}={expiry}.{nonce}.{mac}")
     }
 
     fn nonce_of(auth: &Auth, cookie: &str) -> String {
         let h = header(cookie);
-        auth.with_key(|k| Some(session(k, &h)?.nonce.to_owned()))
+        auth.with_state(|s| Some(s.session(&h)?.nonce.to_owned()))
             .unwrap()
     }
 
@@ -1974,7 +2092,7 @@ mod tests {
         }
         // Nor is a value made under another label.
         let nonce = nonce_of(&auth, &a.cookie);
-        let v1 = auth.with_key(|k| Some(labelled(k, "lodestar-page-v1", &[&nonce])));
+        let v1 = auth.with_state(|s| Some(labelled(&s.key, "lodestar-page-v1", &[&nonce])));
         assert!(auth.session_id(&header(&a.cookie), &v1.unwrap()).is_none());
         // It's neither the cookie's signature nor a ticket's.
         assert!(!a.cookie.contains(&a.page));
@@ -2069,7 +2187,7 @@ mod tests {
                 .map(|days| {
                     let made = now() - days * 86_400;
                     let nonce = format!("{made:x}-{}", hex(&random::<16>()));
-                    let value = auth.with_key(|k| Some(page_value(k, auth.port, &nonce)));
+                    let value = auth.with_state(|s| Some(page_value(&s.key, auth.port, &nonce)));
                     (cookie_with(&auth, &nonce), value.unwrap())
                 })
                 .into();
@@ -2122,5 +2240,67 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// `auth` with a list that has no room left.
+    fn fill(auth: &Auth) {
+        let mut state = auth.state.write().unwrap();
+        for i in 0..signed_out::MAX {
+            assert!(state.signed_out.add(&i.to_string(), now() + 1_000, now()));
+        }
+    }
+
+    /// With no room to list one more, signing out ends every session.
+    #[test]
+    fn a_sign_out_with_a_full_list_ends_every_session() {
+        for saves in [true, false] {
+            let (dir, auth) = fresh();
+            let path = dir.path().join("auth.json");
+            set_up(&auth);
+            let (a, b) = (sign_in(&auth, None), sign_in(&auth, None));
+            let (a, b) = (header(&a.cookie), header(&b.cookie));
+            fill(&auth);
+            if !saves {
+                std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+            }
+            let logged = log_events::AUTH_SIGN_OUT_LIST_FULL::EVENT.count();
+            assert_eq!(auth.sign_out(&a).is_ok(), saves);
+            assert!(log_events::AUTH_SIGN_OUT_LIST_FULL::EVENT.count() > logged);
+            assert!(!auth.verify(&a) && !auth.verify(&b));
+            // The other one signs out too: the answer is as true.
+            assert_eq!(auth.sign_out(&b).is_ok(), saves);
+            assert_eq!(auth.sign_out("lodestar_session=1.2.3"), Ok(()));
+            assert!(auth.state.read().unwrap().signed_out.is_empty());
+            // Signing in works at once.
+            assert!(auth.verify(&header(&sign_in(&auth, None).cookie)));
+            let restarted = Auth::load(&path, false).unwrap();
+            assert_eq!(!restarted.verify(&b), saves);
+        }
+    }
+
+    /// An `auth.json` without the list loads, and an empty list isn't
+    /// written.
+    #[test]
+    fn a_file_without_the_list_loads_and_stays_as_it_is() {
+        let (dir, auth) = fresh();
+        let path = dir.path().join("auth.json");
+        set_up(&auth);
+        // 0.6.0's own nonces say nothing about when they were made.
+        let old = cookie_with(&auth, &"ab".repeat(16));
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(!before.contains("signed_out"), "{before}");
+        let auth = Auth::load(&path, false).unwrap();
+        assert!(auth.verify(&old));
+        auth.set_proxy(ProxyConfig::default()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // Listed until that one cookie expires; a dated one until the last
+        // that could be made under it does.
+        auth.sign_out(&old).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let file: AuthFile = serde_json::from_str(&text).unwrap();
+        assert!(file.signed_out.holds(&"ab".repeat(16)), "{text}");
+        let ends = |nonce: &str, expiry| Session { nonce, expiry }.last_ends();
+        assert_eq!(ends("ab", 1_234), 1_234);
+        assert_eq!(ends("64-ab", 200), 100 + 60 * 86_400);
     }
 }

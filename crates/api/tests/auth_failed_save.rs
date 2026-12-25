@@ -1,7 +1,8 @@
 //! A failed `auth.json` save changes nothing (§12, the M2 auth decisions):
 //! every auth mutation that saves leaves the credentials, sessions, setup
 //! state and proxy settings in effect exactly as they were, both on the
-//! running instance and after a restart. A directory planted at
+//! running instance and after a restart. Signing out is the exception: it's
+//! in effect at once and says it isn't saved. A directory planted at
 //! `auth.json.tmp` makes the save fail deterministically.
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -272,4 +273,44 @@ fn a_failed_rename_removes_the_temporary_file() {
     assert!(matches!(auth.rotate_sessions(), Err(AuthError::Storage(_))));
     assert!(!tmp_path(&path).exists(), "no secrets left behind");
     assert!(auth.verify(&cookie), "and nothing changed");
+}
+
+/// Signing out is in effect even when it can't be saved, and says so. A
+/// restart before the next save brings the session back.
+#[test]
+fn a_sign_out_that_isnt_saved_is_in_effect_until_a_restart() {
+    let (_dir, path, auth, session) = fixture(Op::SetProxy);
+    let session = session.unwrap();
+    let file = std::fs::read(&path).unwrap();
+    std::fs::create_dir(tmp_path(&path)).unwrap();
+    // Asked again, it still isn't saved, and still says so.
+    for _ in 0..2 {
+        assert!(matches!(
+            auth.sign_out(&session),
+            Err(AuthError::Storage(_))
+        ));
+        assert!(!auth.verify(&session));
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), file);
+    assert!(Auth::load(&path, false).unwrap().verify(&session));
+    std::fs::remove_dir(tmp_path(&path)).unwrap();
+    assert_eq!(auth.sign_out(&session), Ok(()), "asked again: saved now");
+    assert!(!Auth::load(&path, false).unwrap().verify(&session));
+}
+
+/// The next save, whatever it's for, saves the sign-out along.
+#[test]
+fn the_next_save_keeps_a_sign_out_that_wasnt_saved() {
+    let (_dir, path, auth, session) = fixture(Op::SetProxy);
+    let session = session.unwrap();
+    std::fs::create_dir(tmp_path(&path)).unwrap();
+    auth.sign_out(&session).unwrap_err();
+    // Another change that fails takes nothing back.
+    auth.set_proxy(proxy_on()).unwrap_err();
+    assert!(!auth.verify(&session));
+    std::fs::remove_dir(tmp_path(&path)).unwrap();
+    auth.set_proxy(proxy_on()).unwrap();
+    let restarted = Auth::load(&path, false).unwrap();
+    assert!(!restarted.verify(&session));
+    assert!(accepts(&restarted, OLD));
 }

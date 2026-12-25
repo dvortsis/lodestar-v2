@@ -651,4 +651,33 @@ test.describe('sign out', () => {
 			await expect(page).toHaveURL(/\/login/);
 		});
 	}
+
+	test('a sign-out the server could not save lands on sign-in, which says so', async ({
+		page,
+		go,
+		mock
+	}) => {
+		let signedIn = true;
+		mock.on('getAuthStatus', (() => ({
+			status: 200,
+			body: { logged_in: signedIn, notice_required: false, setup_required: false }
+		})) as never);
+		mock.on('logout', (() => {
+			signedIn = false;
+			return { status: 500, body: { error: { code: 'sign_out_not_saved', message: 'x' } } };
+		}) as never);
+		await go('/search');
+		await interact(page);
+		await page.getByTestId('more-button').click();
+		await page
+			.getByRole('menu', { name: 'More' })
+			.getByRole('menuitem', { name: 'Sign out' })
+			.click();
+		await expect(page).toHaveURL(/\/login/, { timeout: 10_000 });
+		await expect(page.getByText(/Lodestar couldn't save that, so free up disk space/)).toBeVisible({
+			timeout: 10_000
+		});
+		await expect(page.getByLabel('Password')).toBeVisible();
+		await expectNoA11yViolations(page);
+	});
 });

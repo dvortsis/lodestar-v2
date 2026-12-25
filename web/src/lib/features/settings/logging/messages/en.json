@@ -503,6 +503,8 @@
 	"settings_logging_ev_auth_password_changed_h": "The password was changed.",
 	"settings_logging_ev_auth_sessions_revoked_n": "Sessions signed out",
 	"settings_logging_ev_auth_sessions_revoked_h": "Signed-in sessions were ended.",
+	"settings_logging_ev_auth_sign_out_list_full_n": "Everyone was signed out",
+	"settings_logging_ev_auth_sign_out_list_full_h": "The list of signed-out sessions was full, so every session ended.",
 	"settings_logging_ev_auth_proxy_changed_n": "Proxy trust changed",
 	"settings_logging_ev_auth_proxy_changed_h": "The setting for trusting a reverse proxy changed.",
 	"settings_logging_ev_auth_proxy_forced_off_n": "Proxy trust turned off",
