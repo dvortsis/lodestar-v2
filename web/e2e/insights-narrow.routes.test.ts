@@ -259,6 +259,34 @@ for (const [how, open] of [
 	});
 }
 
+for (const [name, path] of [
+	['its form already open', '/insights'],
+	['a custom range in use', '/insights?range=custom&from=1700000000&to=1700600000']
+] as const) {
+	test(`"Custom" tapped again further down goes to its form, ${name}`, async ({
+		page,
+		mock,
+		go
+	}) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		serve(mock);
+		await go(path);
+		const custom = page.getByRole('radio', { name: 'Custom' });
+		const from = page.getByTestId('insights-custom-from');
+		if (path === '/insights') await custom.click();
+		await expect(from).toBeVisible();
+		for (let time = 0; time < 2; time++) {
+			await toChart(page);
+			await expect(from).not.toBeInViewport();
+			await custom.click();
+			await expect(from).toBeFocused();
+			await expect(from).toBeInViewport({ ratio: 1 });
+			const [form, row] = [(await from.boundingBox())!, (await top(page).boundingBox())!];
+			expect(form.y).toBeGreaterThanOrEqual(row.y + row.height);
+		}
+	});
+}
+
 test('the row is as high before Pause arrives', async ({ page, mock, go }) => {
 	await page.setViewportSize({ width: 390, height: 800 });
 	serve(mock);
@@ -277,18 +305,38 @@ test('the row is as high before Pause arrives', async ({ page, mock, go }) => {
 	expect((await top(page).boundingBox())!.height).toBe(before);
 });
 
-for (const id of ['insights-pause', 'insights-compare']) {
-	test(`${id} keeps focus when the window crosses 1024 px`, async ({ page, mock, go }) => {
-		await page.setViewportSize({ width: 1100, height: 800 });
+for (const [id, path] of [
+	['insights-pause', '/insights'],
+	['insights-compare', '/insights'],
+	['insights-stage-compare', '/insights/discover']
+] as const) {
+	test(`${id} keeps focus, and the page its place, when the window crosses 1024 px`, async ({
+		page,
+		mock,
+		go
+	}) => {
+		await page.setViewportSize({ width: 1180, height: 800 });
 		serve(mock);
-		await go('/insights');
+		mock.on('getInsightsDiscover', discoverFixture());
+		await go(path);
+		if (path === '/insights') await drawn(page);
 		await page.getByTestId(id).focus();
-		for (const width of [900, 1100]) {
+		// A tap can leave focus here, with the reader far down the page.
+		await expect
+			.poll(() =>
+				page.evaluate(() => {
+					scrollTo(0, 1400);
+					return scrollY;
+				})
+			)
+			.toBeGreaterThan(900);
+		for (const width of [820, 1180]) {
 			await page.setViewportSize({ width, height: 800 });
 			await expect(page.locator(`.ins-bar-top [data-testid="${id}"]`)).toHaveCount(
 				(id === 'insights-pause') === width < 1024 ? 1 : 0
 			);
 			await expect(page.getByTestId(id)).toBeFocused();
+			expect(await page.evaluate(() => scrollY)).toBeGreaterThan(700);
 		}
 	});
 }

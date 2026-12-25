@@ -9,9 +9,9 @@ The visual audit's package VP-5 (2026-12-22): VA-017 to VA-021, VA-023, VA-053 a
 - **It fits down to 320 px** in English and Chinese, with a mouse or by touch. Under 384 px the range buttons share the room Pause leaves, in the small type step.
 - **At 200% text on a phone** the range takes a second line, so Pause stays on screen. Compare's words, the intensity and the values beside a label wrap too: nothing goes past the page's edge. On `main` it ran up to 97 px over with the text doubled, and up to 223 px with the browser's default font size doubled (Chinese, 320 px).
 - **A Pause that fails says so in the row that stays.** With the message further up the page, whoever pressed it down here wouldn't see it.
-- **"Custom" in the row brings its form into view,** as the form scrolls away with the rest. A tap goes into the form. The arrow keys may only be passing "Custom", so they keep their place in the row.
-- Something that takes focus behind the row moves clear of it, the bar's own scrolled-away controls too. Pause and Compare keep focus when the window crosses 1024 px and they change places.
-- **A stage tile's jump stays at its section** while that section loads. The trend comes first in the DOM and last on a phone; the browser held on to it, and carried the reader up to 640 px past the funnel.
+- **"Custom" in the row brings its form into view,** as the form scrolls away with the rest. A tap goes into the form. The arrow keys may only be passing "Custom", so they keep their place in the row. Tapping "Custom" again does the same, however far down the page.
+- Something that takes focus behind the row moves clear of it, the bar's own scrolled-away controls too. Pause and Compare keep focus when the window crosses 1024 px and they change places, and the page stays where it was.
+- **A stage tile's jump stays at its section** while that section loads. The trend comes first in the DOM and last on a phone; the browser held on to it, and carried the reader about 650 px past the funnel.
 
 ## Line charts
 - **The previous period is the shaded band §10.9.2 asks for,** with a thin dashed edge, because the band alone is faint. **The exception (agreed with the runner):** where a chart compares several series, bands would lie over each other: each has a thin dashed line in its own colour instead (VA-019). In forced colours a canvas keeps its own, so the band shows there too, and the legend now keeps the matching keys.

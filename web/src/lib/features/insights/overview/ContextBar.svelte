@@ -153,13 +153,29 @@
 			editing = true;
 			// The form is in the part that scrolls away. A tap goes into it; the arrow keys, which may
 			// only be passing "Custom", keep their place.
-			if (!wide) reveal = document.activeElement?.matches(':focus-visible') ? 'see' : 'focus';
+			reveal = wide
+				? undefined
+				: document.activeElement?.matches(':focus-visible')
+					? 'see'
+					: 'focus';
 			if (!fromDay) fromDay = toDay = dayOf(Date.now() / 1000);
 			return;
 		}
 		editing = false;
 		onrange(value as Exclude<RangeId, 'custom'>);
 	}
+
+	// "Custom" pressed again with its form open, maybe far up the page: the radio itself does nothing.
+	// This hears the press before the radio does, so a first press isn't "again" yet.
+	$effect(() => {
+		const again = (e: Event) => {
+			const checked = (e.target as Element).closest('.ins-bar-top [aria-checked="true"]');
+			if (checked && editing && !wide)
+				bar?.querySelector<HTMLElement>('.ins-custom input')?.focus();
+		};
+		bar?.addEventListener('click', again);
+		return () => bar?.removeEventListener('click', again);
+	});
 
 	function cancel() {
 		shown = query.range;
