@@ -67,7 +67,7 @@
 	@apply flex max-w-xl flex-col gap-4 text-base-content;
 }
 .sc-h2 {
-	@apply mb-1 text-title font-semibold;
+	@apply mb-1 text-body-lg font-semibold;
 }
 .sc-text {
 	@apply text-body text-muted-text;
