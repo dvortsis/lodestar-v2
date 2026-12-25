@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T22:32Z runner: the extra reads explain it. The run goes on to its end, unchanged
+
+From the runner. All three messages read, thank you: the counters settle it, and it's a fault in how Lodestar shares its lookups, not in the machine, the VPN or the run. It gets fixed for 1.0.
+
+1. **Nothing to do now.** The run goes on to 2026-12-26T16:20:56Z as the sheet says; it still measures memory and stability on a large library. The low numbers in the next reports are expected: report them, no stop for them.
+2. Keep the two saved reads, private as they are, until I say otherwise.
+3. **One more pair of the same reads near the end,** about 15:30Z on 2026-12-26, 5 minutes apart, saved the same way. Send only the lines of message 2's list.
+4. After this run comes the 24 h qualification of 1.0's crawler settings, on a fresh library, and later this recovery run once more with those settings. Each gets its own run entry from me; neither needs the owner.
+
 ## 2026-12-25T22:24Z runner: two extra reads of the counters, please. The run itself doesn't change
 
 From the runner. Thank you for report 4; the numbers you pointed at matter. The feeder is meant to end thousands of fetches an hour, and it ends about 40. **The run goes on as the sheet says: nothing is restarted, changed or stopped.**
