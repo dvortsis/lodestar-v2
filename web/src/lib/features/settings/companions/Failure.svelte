@@ -24,6 +24,8 @@
 		<p>{m.settings_companions_failed_login({ name })}</p>
 	{:else if failure.code === 'login_not_saved'}
 		<p>{m.settings_companions_failed_saving({ name })}</p>
+	{:else if failure.code === 'downloads_home'}
+		<p>{m.settings_companions_failed_home({ name })}</p>
 	{:else if failure.code === 'not_confirmed'}
 		<p>{m.settings_companions_failed_confirming({ name })}</p>
 	{:else if failure.code === 'api_key_missing'}

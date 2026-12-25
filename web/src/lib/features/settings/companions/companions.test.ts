@@ -451,6 +451,12 @@ describe('a start that failed', () => {
 		await until(() => expect(text()).toContain("couldn't save its login setting"));
 		expect(text()).toContain("isn't full. Then set its login setting again, and choose Restart.");
 	});
+	it('says to choose another downloads folder when it is a home folder', async () => {
+		companions[1] = failed({ code: 'downloads_home', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain('downloads folder is your home folder'));
+		expect(text()).toContain('Your downloads stay');
+	});
 	it('says what to try when its settings could not be confirmed', async () => {
 		companions[1] = failed({ code: 'not_confirmed', file: null, setting: null });
 		await open();

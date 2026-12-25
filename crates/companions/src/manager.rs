@@ -2004,7 +2004,14 @@ impl Manager {
                 prepare,
             })
             .await
-            .map_err(failed("start"))?;
+            .map_err(|code| {
+                let e = failed("start")(code);
+                // Its row says what to do about it.
+                if code == DOWNLOADS_HOME {
+                    m.set_unset(id, Some(&e));
+                }
+                e
+            })?;
         if !m.p.run.healthy(id, target).await {
             return Err(failed("health")(m.p.run.refusal(id).unwrap_or("unhealthy")));
         }
@@ -3533,6 +3540,10 @@ pub const SETTINGS_DAMAGED: &str = "settings_damaged";
 
 /// The code when Lodestar couldn't save something about it, as on a full disk.
 pub const STORE_FAILED: &str = "store";
+/// Its downloads folder is a home folder of Lodestar's account, holds one,
+/// or is hidden in one, so it wasn't started
+/// ([`LimitsError::DownloadsHome`](crate::supervise::limits::LimitsError::DownloadsHome)).
+pub const DOWNLOADS_HOME: &str = "downloads_home";
 
 /// Whether a configuration failed in a way that may pass: no answer, one
 /// cut off, or one from a companion that's still busy, not a refusal. Nor

@@ -19,7 +19,7 @@ import NoticeGate from './NoticeGate.svelte';
 import SetupForm from './SetupForm.svelte';
 import { stubLayout } from '$lib/ui/lists/testing/layout';
 import { resetNoticeCache } from './notice';
-import { currentSession, SIGN_IN_KEY } from './session.svelte';
+import { currentSession, logout, SIGN_IN_KEY } from './session.svelte';
 
 const NOTICE_URL = '/api/v1/legal/notice';
 const SUMMARY = 'Summary of the Legal Notice';
@@ -548,6 +548,17 @@ describe('LoginForm and the Legal Notice', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
 		await waitFor(() => expect(onnotice).toHaveBeenCalledOnce());
 		expect(nav.toNext).not.toHaveBeenCalled();
+	});
+
+	it('says that a sign-out was not saved, until the next sign-in', async () => {
+		const said = /couldn't save that, so free up disk space and sign out other sessions/;
+		replies = [fail(500, 'sign_out_not_saved'), ok];
+		await logout();
+		render(LoginForm, { next: '/' });
+		expect(screen.getByText(said)).toBeTruthy();
+		await fireEvent.input(screen.getByLabelText(/^Password/), { target: { value: 'right' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+		await waitFor(() => expect(screen.queryByText(said)).toBeNull());
 	});
 
 	it('takes focus when it replaced the notice, and not on first paint', async () => {
