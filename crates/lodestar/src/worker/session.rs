@@ -602,7 +602,7 @@ impl<C: Connect> Worker<C> {
         };
         match session.holding(list).await {
             Ok(Some(answer)) => {
-                // A second list refused (too soon after another) is sent
+                // A second list refused (too soon after another, or paused) is sent
                 // again; a first one counts as sent.
                 let done = matches!(answer, ReconcileAnswer::Done { .. });
                 work.listed(answer);

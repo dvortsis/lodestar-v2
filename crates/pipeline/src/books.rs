@@ -53,9 +53,18 @@ struct Inner {
 struct Note {
     /// Found under this token since the last flush, and not ended.
     add: Option<(Token, QueuedKey)>,
-    /// The saved row's lease ended, under this token at the latest, and the
-    /// source of that lease.
-    ended: Option<(Token, SourceId)>,
+    /// The saved row's lease ended.
+    ended: Option<End>,
+}
+
+/// The leases of a key that ended since the last flush.
+#[derive(Debug, Clone, Copy)]
+struct End {
+    first: Token,
+    last: Token,
+    /// The first's, which is the saved row's. A later find's may be purged
+    /// before the flush, and the store skips a purged source's ends.
+    source: SourceId,
 }
 
 impl Inner {
@@ -66,7 +75,7 @@ impl Inner {
         // since the last flush: a find told after a flush that took its end
         // adds a row no lease is behind. The next start fetches that key
         // once more, or finds it stored.
-        if note.ended.is_none_or(|(e, _)| token > e) && note.add.is_none_or(|(a, _)| token > a) {
+        if note.ended.is_none_or(|e| token > e.last) && note.add.is_none_or(|(a, _)| token > a) {
             note.add = Some((token, row));
         }
     }
@@ -82,8 +91,16 @@ impl Inner {
             if note.ended.is_none() {
                 self.notes.remove(key);
             }
-        } else if note.ended.is_none_or(|(e, _)| token > e) {
-            note.ended = Some((token, source));
+            return;
+        }
+        let end = note.ended.get_or_insert(End {
+            first: token,
+            last: token,
+            source,
+        });
+        end.last = end.last.max(token);
+        if token < end.first {
+            (end.first, end.source) = (token, source);
         }
     }
 }
@@ -113,7 +130,10 @@ impl Rows {
         let mut by: HashMap<InfoHash, (Option<SourceId>, Option<QueuedKey>)> = HashMap::new();
         for r in [self, later] {
             for (key, source) in r.ended {
-                by.insert(key, (Some(source), None));
+                // The first end is the saved row's ([`End::source`]).
+                let (ended, added) = by.entry(key).or_default();
+                ended.get_or_insert(source);
+                *added = None;
             }
             for row in r.added {
                 by.entry(row.info_hash).or_default().1 = Some(row);
@@ -289,8 +309,7 @@ impl Books {
         };
         let mut rows = Rows::default();
         for (key, note) in notes {
-            rows.ended
-                .extend(note.ended.map(|(_, source)| (key, source)));
+            rows.ended.extend(note.ended.map(|e| (key, e.source)));
             rows.added.extend(note.add.map(|(_, row)| row));
         }
         Taken {
@@ -410,6 +429,40 @@ mod tests {
         r.found(3, 50, 8);
         r.found(3, 40, 7);
         assert_eq!(r.drain().rows.added[0].cohort, 8);
+    }
+
+    /// The end of a saved row names that row's source, whatever became of
+    /// the key since, in one flush or over lost ones: a later find's source
+    /// may be purged, and the store skips a purged source's ends.
+    #[test]
+    fn a_saved_rows_end_names_its_own_source() {
+        let of = |token, source| Lease {
+            source: src(source),
+            ..lease(token, 5)
+        };
+        let saved = [(key(1), src(1))];
+        // The row's lease under 1 ends, then another source's find under 2,
+        // told in either order.
+        for order in [[1, 2], [2, 1]] {
+            let r = Rig::default();
+            for token in order {
+                (r.books).ended(&key(1), &of(token, token as u8), || {});
+            }
+            assert_eq!(r.drain().rows.ended, saved, "{order:?}");
+        }
+        let r = Rig::default();
+        let mut owed = Owed::default();
+        r.books.ended(&key(1), &of(1, 1), || {});
+        r.books.found(&key(1), &of(2, 2), || {});
+        let first = r.drain();
+        assert_eq!(
+            (&first.rows.ended[..], first.rows.added.len()),
+            (&saved[..], 1)
+        );
+        owed.keep(first.cohorts, &first.counters, first.rows);
+        r.books.ended(&key(1), &of(2, 2), || {});
+        let t = owed.with(r.drain());
+        assert_eq!((&t.rows.ended[..], t.rows.added.len()), (&saved[..], 0));
     }
 
     /// However long nothing is flushed, what's noted is at most a note per

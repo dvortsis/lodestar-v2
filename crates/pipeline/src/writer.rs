@@ -3670,7 +3670,9 @@ impl Writer {
     }
 
     /// Whether the queue is saved.
-    async fn save_queue(&mut self, queue: Vec<QueuedKey>) -> bool {
+    async fn save_queue(&mut self, mut queue: Vec<QueuedKey>) -> bool {
+        // A refetch is never saved.
+        queue.retain(|q| crate::in_funnel(q.cohort));
         self.write_queue(move |store| store.refresh_fetch_queue(&queue))
             .await
     }
