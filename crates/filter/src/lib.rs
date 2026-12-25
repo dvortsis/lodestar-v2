@@ -26,6 +26,7 @@ pub mod lists;
 pub mod load;
 pub mod log_events;
 mod matcher;
+pub mod memory;
 pub mod normalize;
 pub mod packs;
 mod payload;

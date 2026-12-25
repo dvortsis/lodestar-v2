@@ -200,6 +200,7 @@ fn worker(id: u32, status: WorkerStatus) -> Worker {
         clock_offset_ms: Some(0),
         connected_since: None,
         display_name: None,
+        drained: false,
         version: None,
         vpn_down: false,
         clock_skewed: false,

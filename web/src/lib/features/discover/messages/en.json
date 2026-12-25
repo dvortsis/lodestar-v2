@@ -6,7 +6,7 @@
 	"discover_type_all": "All",
 	"discover_newest": "Newest",
 	"discover_newest_label": "Newest torrents",
-	"discover_newest_total_announce": "{count} torrents in {type}",
+	"discover_newest_total_announce": "Torrents in {type}: {count}",
 	"discover_see_all": "See all in Search",
 	"discover_loading_more": "Loading more…",
 	"discover_rising": "Rising",

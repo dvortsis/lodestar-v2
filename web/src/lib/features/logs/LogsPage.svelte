@@ -494,7 +494,9 @@
 				{#if !view.following && view.unseen > 0}
 					<div class="absolute inset-x-0 bottom-3 flex justify-center">
 						<Button variant="primary" dense onclick={jump}
-							>{m.logs_new_lines({ count: view.unseen })}</Button
+							>{(view.unseen === 1 ? m.logs_new_lines_one : m.logs_new_lines)({
+								count: view.unseen
+							})}</Button
 						>
 					</div>
 				{/if}

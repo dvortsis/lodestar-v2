@@ -694,7 +694,11 @@ placement:
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
+  - X-settings-doc-check
+  - X-workers-say-so
   - X-rollback-guide
+  - X-upgrade-smoke-main
+  - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
@@ -714,8 +718,10 @@ placement:
   - X-flake-ingest-bench-folder
   - X-flake-torrent-cache-promoted
   - X-flake-peer-check-port
+  - X-flake-insights-table-toggle
   - X-bench-open-vocab
   - X-ci-ok-allowlist
+  - X-ci-e2e-shards
   - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race
@@ -1106,8 +1112,13 @@ placement:
   - X-toast-over-dialog
   - X-va-insights-phone
   - X-va-theme-gates
+  - X-va-switch-on
+  - X-va-wizard-stepper
+  - X-va-small-marks
   - X-va-settings
+  - X-va-settings-b
   - X-va-page-frame
+  - X-va-page-frame-a
   - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
@@ -1161,6 +1172,7 @@ placement:
   - X-sec-S8-42b
   - X-sec-S5-11-12
   - X-sec-SD-11
+  - X-update-notice-linux
   - X-upd-notice-owners
   - X-upd-notice-owners-guide
   - X-guide-polish

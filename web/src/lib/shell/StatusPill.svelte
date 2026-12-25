@@ -5,6 +5,7 @@
 	// (X-hidden-count), and is left out while unknown.
 	import type { Component } from 'svelte';
 	import IconBroadcast from '~icons/ph/broadcast-bold';
+	import IconReady from '~icons/ph/check-circle-bold';
 	import IconPause from '~icons/ph/pause-circle-bold';
 	import IconRebuild from '~icons/ph/arrows-clockwise-bold';
 	import IconWarning from '~icons/ph/warning-bold';
@@ -34,7 +35,7 @@
 		reconnecting: IconOffline,
 		busy: IconWarning,
 		crawling: IconBroadcast,
-		idle: IconPause,
+		idle: IconReady,
 		paused: IconPause,
 		vpn_down: IconPause,
 		rebuilding: IconRebuild,

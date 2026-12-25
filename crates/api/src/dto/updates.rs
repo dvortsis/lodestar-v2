@@ -82,7 +82,8 @@ pub struct Running {
     pub image_version: Option<String>,
     /// It runs an installed update rather than the image's own code.
     pub overlay: bool,
-    /// Its signing key was revoked after it was installed.
+    /// Its signing key was revoked after it was installed; `false` again
+    /// while a current release list confirms the running file.
     pub revoked_key: bool,
     /// Its release has been withdrawn: Roll back is offered, never done
     /// silently.

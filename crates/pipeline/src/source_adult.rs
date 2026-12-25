@@ -23,8 +23,10 @@
 //! [`always_adult`]: lodestar_sources::Manifest::always_adult
 
 use lodestar_classify::Correction;
+use lodestar_filter::memory::{self, Judgment};
 use lodestar_filter::reclassify::rule_fix;
-use lodestar_filter::{Engine, Facts, Item, Trail, Verdict};
+use lodestar_filter::{CoreRule, Engine, Facts, Item, RuleRef, Trail, Verdict};
+use lodestar_sources::parse::JudgedCap;
 use lodestar_store::SourceId;
 
 use crate::readings::Other;
@@ -133,6 +135,82 @@ pub fn judge_kept(
     (v, fix)
 }
 
+/// Why this node didn't judge a torrent in each of its readings. The main
+/// node judges it in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TooHeavy {
+    /// It weighs more than a torrent judged here may.
+    Weight,
+    /// Another reading passed the filter's budget this node reads it under.
+    Budget,
+    /// Judging it would have held more than its share of memory
+    /// ([`lodestar_filter::memory`]).
+    Memory,
+}
+
+/// [`judge_kept`] on a node with a `cap` on what a torrent with another
+/// reading may weigh to be judged in full
+/// ([`lodestar_sources::parse::Parses::judged_cap`]); `weighs` is what it
+/// weighs with that reading.
+///
+/// `item` is judged as it's kept first, whatever it weighs, and a hold
+/// there stands: the main node judges it in full anyway. Without one it's
+/// judged in its other readings too, each under the budget that weight
+/// leaves room for ([`JudgedCap::judged_under`]). One past the cap or its
+/// budget is [`TooHeavy`], for the main node to judge in full. Never a
+/// verdict without its other readings that lets the torrent through.
+///
+/// Every judgment under a cap has its share of memory. One that would hold
+/// more gives no verdict at all, as it's kept or in another reading:
+/// [`TooHeavy::Memory`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn judge_within(
+    engine: &Engine,
+    item: &Item<'_>,
+    facts: &Facts<'_>,
+    adult: bool,
+    now: i64,
+    trail: Option<&mut Trail>,
+    other: &Other<'_>,
+    (weighs, cap): (usize, Option<JudgedCap>),
+) -> Result<(Verdict, Option<bool>), TooHeavy> {
+    let Some(cap) = cap else {
+        return Ok(judge_kept(engine, item, facts, adult, now, trail, other));
+    };
+    let whole = |judged| match judged {
+        Judgment::Whole(j) => Ok(j),
+        Judgment::Stopped => Err(TooHeavy::Memory),
+    };
+    let (v, fix) = whole(memory::within(cap.share, || {
+        judge_one(engine, item, facts, adult, now, trail)
+    }))?;
+    if !other.is_some() || holds(&v) {
+        return Ok((v, fix));
+    }
+    let Some((scale, share)) = cap.judged_under(weighs) else {
+        return Err(TooHeavy::Weight);
+    };
+    let v = other.heaviest_or(engine, item, v, |alt| {
+        lodestar_filter::with_budget_scale(scale, || {
+            let judged = memory::within(share, || judge_one(engine, alt, facts, adult, now, None));
+            whole(judged).map(|(v, _)| v)
+        })
+    })?;
+    // One not read whole is held as too large to judge, unless what was
+    // read of another reading holds it more firmly. That mark is this
+    // node's budget, not the torrent's.
+    let unread = RuleRef::Core(CoreRule::Cs0a);
+    if v.decision.as_ref().is_some_and(|d| d.rule == unread) {
+        return Err(TooHeavy::Budget);
+    }
+    Ok((v, fix))
+}
+
+/// Whether `v` keeps the torrent back: a quarantine or a drop.
+fn holds(v: &Verdict) -> bool {
+    (v.decision.as_ref()).is_some_and(|d| d.action >= lodestar_filter::Action::Quarantine)
+}
+
 fn judge_one(
     engine: &Engine,
     item: &Item<'_>,
@@ -153,7 +231,7 @@ fn judge_one(
 mod tests {
     use super::*;
     use lodestar_classify::{ContentType, FileInfo, classify};
-    use lodestar_filter::{Action, Core, CoreRule, CsList, Lists, RuleRef, Switches, TermSet};
+    use lodestar_filter::{Action, Core, CsList, Lists, Switches, TermSet};
 
     /// The writer tests' terms: a role, a sexual term, a studio.
     const NAME: &str = "Studiox Rolea one two three four five six seven eight nine Lexa";
@@ -302,6 +380,202 @@ mod tests {
         }
         let (v, _) = judge(&e, &item, &facts, 0, &other);
         assert_eq!(v.decision.map(|d| d.action), Some(Action::Hide));
+    }
+
+    /// Past a node's cap, a torrent with another reading keeps a hold on
+    /// the one it's kept in, and is otherwise no verdict at all: what only
+    /// its other reading holds is the main node's to find. Within the cap,
+    /// without one, or with no other reading, it's judged in full.
+    #[test]
+    fn past_the_cap_a_torrent_is_held_or_not_judged() {
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let kept = "Holiday.Caf\u{e9}";
+        let read = gbk.decode(kept.as_bytes()).into_owned();
+        let word = read.trim_start_matches("Holiday.Caf").to_owned();
+        let files = [FileInfo::new(vec!["Holiday.mkv".into()], 4 << 30)];
+        let class = classify(kept, &files);
+        let hashes = [[7u8; 20]];
+        let item = Item {
+            hashes: &hashes,
+            name: kept,
+            files: &files,
+            content_type: class.content_type,
+        };
+        let facts = Facts {
+            class: &class,
+            size: 4 << 30,
+            piece_len: 0,
+            flags: 0,
+            discovered_at: 0,
+            now: 0,
+        };
+        let some = Other::of(kept, &files, Some(gbk));
+        let (hide, hold, drop) = (Action::Hide, Action::Quarantine, Action::Drop);
+        for (query, action, past) in [
+            (word.as_str(), hide, Err(TooHeavy::Weight)),
+            (word.as_str(), hold, Err(TooHeavy::Weight)),
+            (word.as_str(), drop, Err(TooHeavy::Weight)),
+            // A mark isn't a hold: the other reading could hold it.
+            ("holiday", hide, Err(TooHeavy::Weight)),
+            ("holiday", hold, Ok(Some(hold))),
+            ("holiday", drop, Ok(Some(drop))),
+        ] {
+            let mut store =
+                lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default())
+                    .unwrap();
+            store.add_rule(query, action.code(), None, None).unwrap();
+            let filter = crate::default_filter();
+            let read = crate::StoreFilter::read(&store).unwrap();
+            assert!(crate::load_filter(&filter, &read).is_empty());
+            let e = filter.current();
+            let within = |other: &Other<'_>, weighs, cap: Option<usize>| {
+                judge_within(
+                    &e,
+                    &item,
+                    &facts,
+                    false,
+                    0,
+                    None,
+                    other,
+                    (
+                        weighs,
+                        cap.map(|most| JudgedCap {
+                            most,
+                            twice: 0,
+                            ..JudgedCap::WORKER
+                        }),
+                    ),
+                )
+                .map(|(v, _)| v.decision.map(|d| d.action))
+            };
+            assert_eq!(within(&some, 10, None), Ok(Some(action)), "{query}");
+            assert_eq!(within(&some, 10, Some(10)), Ok(Some(action)), "{query}");
+            assert_eq!(within(&some, 10, Some(9)), past, "{query}: {action:?}");
+            let as_kept = (query == "holiday").then_some(action);
+            assert_eq!(within(&Other::none(), 10, Some(9)), Ok(as_kept), "{query}");
+        }
+    }
+
+    /// A judgment stopped by its share of memory gives no verdict, whatever
+    /// it would have been: neither clean nor a hold, as the torrent is kept
+    /// or in its other reading. The main node's verdict is the same whether
+    /// or not a worker tried first.
+    #[test]
+    fn stopped_by_its_share_a_judgment_is_no_verdict() {
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let kept = "Holiday.Caf\u{e9}";
+        let read = gbk.decode(kept.as_bytes()).into_owned();
+        let word = read.trim_start_matches("Holiday.Caf").to_owned();
+        let files = [FileInfo::new(vec!["Holiday.mkv".into()], 4 << 30)];
+        let class = classify(kept, &files);
+        let hashes = [[7u8; 20]];
+        let item = Item {
+            hashes: &hashes,
+            name: kept,
+            files: &files,
+            content_type: class.content_type,
+        };
+        let facts = Facts {
+            class: &class,
+            size: 4 << 30,
+            piece_len: 0,
+            flags: 0,
+            discovered_at: 0,
+            now: 0,
+        };
+        let (one, two) = (Other::none(), Other::of(kept, &files, Some(gbk)));
+        // Nothing for either judgment, or only for the first.
+        let nothing = JudgedCap {
+            share: 1,
+            share_twice: 1,
+            ..JudgedCap::WORKER
+        };
+        let first = JudgedCap {
+            share_twice: 1,
+            ..JudgedCap::WORKER
+        };
+        for query in ["elsewhere", "holiday", &word] {
+            for action in [Action::Hide, Action::Quarantine, Action::Drop] {
+                let mut store =
+                    lodestar_store::Store::open_in_memory(lodestar_store::StoreConfig::default())
+                        .unwrap();
+                store.add_rule(query, action.code(), None, None).unwrap();
+                let filter = crate::default_filter();
+                let rules = crate::StoreFilter::read(&store).unwrap();
+                assert!(crate::load_filter(&filter, &rules).is_empty());
+                let e = filter.current();
+                for adult in [false, true] {
+                    let within = |other: &Other<'_>, cap| {
+                        judge_within(&e, &item, &facts, adult, 0, None, other, (10, cap))
+                    };
+                    let main = |other| within(other, None).unwrap();
+                    let alone = std::thread::scope(|s| {
+                        let main = s.spawn(|| [&one, &two].map(main));
+                        main.join().unwrap()
+                    });
+                    for other in [&one, &two] {
+                        assert_eq!(within(other, Some(nothing)), Err(TooHeavy::Memory));
+                    }
+                    let kept = main(&one).0;
+                    let outcome = if holds(&kept) {
+                        Ok(main(&one))
+                    } else {
+                        Err(TooHeavy::Memory)
+                    };
+                    assert_eq!(within(&two, Some(first)), outcome, "{query}");
+                    assert_eq!([&one, &two].map(main), alone, "{query}");
+                }
+            }
+        }
+    }
+
+    /// Within the cap, a reading past the budget the torrent's weight leaves
+    /// room for is left to the main node too: never held as too large to
+    /// judge, never passed unread. A larger budget reads it, and so does
+    /// the main node.
+    #[test]
+    fn a_reading_past_its_budget_is_not_judged() {
+        let gbk = lodestar_metainfo::TextEncoding::for_label(b"gbk").unwrap();
+        let kept = "Holiday.Caf\u{e9}";
+        let e = engine();
+        let hashes = [[7u8; 20]];
+        // Files whose read costs over the budget in the other reading only.
+        let files: Vec<FileInfo> = (0..3_500)
+            .map(|i| FileInfo::new(vec![format!("{i:05} {}", "\u{e9}t\u{e9} ".repeat(9))], 1))
+            .collect();
+        let other = Other::of(kept, &files, Some(gbk));
+        let class = classify(kept, &files);
+        let item = Item {
+            hashes: &hashes,
+            name: kept,
+            files: &files,
+            content_type: class.content_type,
+        };
+        let facts = Facts {
+            class: &class,
+            size: 1,
+            piece_len: 0,
+            flags: 0,
+            discovered_at: 0,
+            now: 0,
+        };
+        let within = |cap| {
+            judge_within(&e, &item, &facts, false, 0, None, &other, (10, cap))
+                .map(|(v, _)| v.decision.map(|d| d.action))
+        };
+        assert_eq!(within(None), Ok(None));
+        let once = JudgedCap {
+            most: 10,
+            twice: 9,
+            ..JudgedCap::WORKER
+        };
+        assert_eq!(within(Some(once)), Err(TooHeavy::Budget));
+        let twice = JudgedCap {
+            most: 10,
+            twice: 10,
+            ..JudgedCap::WORKER
+        };
+        assert_eq!(within(Some(twice)), Ok(None));
     }
 
     #[test]

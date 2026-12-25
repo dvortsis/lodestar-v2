@@ -171,11 +171,32 @@ impl<'a> Other<'a> {
         v: Verdict,
         mut judge: impl FnMut(&Item<'_>) -> Verdict,
     ) -> Verdict {
-        if floor_drop(&v) {
-            return v;
+        let judged = self.heaviest_or(engine, item, v, |view| {
+            Ok::<_, std::convert::Infallible>(judge(view))
+        });
+        match judged {
+            Ok(v) => v,
+            Err(never) => match never {},
         }
-        let mut v = Some(v);
+    }
+
+    /// [`Other::heaviest`] with a `judge` that may give no verdict: the
+    /// first time it does, that's the outcome, and no other view is judged.
+    pub fn heaviest_or<E>(
+        &self,
+        engine: &Engine,
+        item: &Item<'_>,
+        v: Verdict,
+        mut judge: impl FnMut(&Item<'_>) -> Result<Verdict, E>,
+    ) -> Result<Verdict, E> {
+        if floor_drop(&v) {
+            return Ok(v);
+        }
+        let mut so_far = Ok(v);
         let r = self.each_view(|name, files| {
+            let Ok(v) = &mut so_far else {
+                return;
+            };
             let other = crate::with_budget_scale(crate::VIEW_BUDGET_SCALE, || {
                 judge(&Item {
                     name,
@@ -183,10 +204,13 @@ impl<'a> Other<'a> {
                     ..*item
                 })
             });
-            v = v.take().map(|v| crate::engine::stricter(v, other));
+            match other {
+                Ok(other) => *v = crate::engine::stricter(std::mem::take(v), other),
+                Err(e) => so_far = Err(e),
+            }
         });
-        let v = v.unwrap_or_default();
-        match r {
+        let v = so_far?;
+        Ok(match r {
             Ok(()) => v,
             Err(ViewTooLarge) => crate::engine::stricter(
                 v,
@@ -195,7 +219,7 @@ impl<'a> Other<'a> {
                     shadow: Vec::new(),
                 },
             ),
-        }
+        })
     }
 }
 

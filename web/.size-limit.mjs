@@ -193,7 +193,10 @@ const filtersDoor = [/features\/filters\/flows-(?:door|root)\.ts$/];
 // Detail: the DetailHost module, and the sections that load when scrolled to (or on an error).
 const DRAWER = 'src/lib/features/detail/DetailHost.svelte';
 // The key commands load after mount (with the key registry and the magnet code), so they are on demand too.
+const torrentMissing = [/features\/detail\/MissingTorrent\.svelte$/];
 const detailLazy = [
+	// X-va-page-frame-a: the page of a torrent that isn't there, loaded only then; own entry below.
+	...torrentMissing,
 	/features\/detail\/(Contents|ErrorState|TechnicalDetails|ActionsMenu|swarm\/Swarm|parsed\/Parsed|provenance\/Differences|adult\/AdultEnrichment|identified\/Identified|related\/Related)\.svelte$/,
 	// Clipboard failure is an interaction, not part of opening the detail view.
 	// Its UI and mount runtime remain included in the on-demand budget below.
@@ -1468,7 +1471,9 @@ const alertDialogs = [/features\/alerts\/(SaveSearch|DeleteAlert)Dialog\.svelte$
 // to "mount-time imports count" above: key registration is not part of what the page shows, so it
 // is gated on its own below ("Alerts key commands (on demand)").
 const alertCommands = [/features\/alerts\/commands\.ts$/];
-const alertOnDemand = [...alertDialogs, ...alertCommands];
+// X-va-page-frame-a: the page of an alert that's gone, loaded only then; own entry below.
+const alertMissing = [/features\/alerts\/MissingAlert\.svelte$/];
+const alertOnDemand = [...alertDialogs, ...alertCommands, ...alertMissing];
 // Keep these routes apart from shared churn (X-alert-search-headroom): build links with
 // `$lib/shell/density` (not `$lib/shell/nav`, which carries the destination table and its labels),
 // register keys from commands.ts after mount (not `$lib/keys` in a page), and load dialogs through
@@ -1644,7 +1649,9 @@ export default [
 	// `isMagnet` check and the "no link" toast (detail_magnet_unavailable, en and zh) for a torrent
 	// whose server magnet is empty.
 	// X-alert-noun (runner grant, 2026-12-05): 22.96 KB → 22,967 B, measured 22,967 B (+7 B): the messages index grows by this slice's new keys.
-	routeEntry('Compare route (own JS + CSS)', own('/compare'), '23296 B'),
+	// X-va-small-marks (runner grant, 2026-12-25): 23,296 → 23,398 B, measured 23,386 B: a mark on every row that
+	// differs, and "Show all" over a long file list.
+	routeEntry('Compare route (own JS + CSS)', own('/compare'), '23398 B'),
 	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
 	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
 	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
@@ -1717,7 +1724,11 @@ export default [
 	// X-va-results-list-b (runner grant, 2026-12-23): 37,444 → 37,506 B, measured 37,506 B (+62 B): the shared row's
 	// rule and hover tint, less type to find, which moved out of the list.
 	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 37,506 → 37,582 B, measured 37,582 B (+76 B): as Discover's.
-	routeEntry('Alert route (own JS + CSS)', alertView, '37582 B'),
+	// X-va-page-frame-a (runner grant, 2026-12-25): 37,582 → 37,660 B, measured 37,653 B: an alert that's gone says so, and leads
+	// back, even if its screen can't load.
+	// X-va-small-marks (runner grant, 2026-12-25): 37,660 → 38,166 B, measured 38,154 B: the feed's whole address
+	// with Copy.
+	routeEntry('Alert route (own JS + CSS)', alertView, '38166 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1738,7 +1749,8 @@ export default [
 	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 	// 33.71 KB → 33,792 B, measured 33,722 B.
 	// X-va-settings (runner §2.26, 2026-12-25), +~200 B: the scrolling list → 34,122 B, measured 34,110 B.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '34122 B'),
+	// X-va-settings-b (runner §2.26, 2026-12-25): 34,122 → 34,154 B, measured 34,142 B.
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '34154 B'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1959,6 +1971,8 @@ export default [
 		entry(
 			`Settings ${name} (first view)`,
 			files,
+			// X-va-page-frame-a (runner §2.26, 2026-12-25), about +65 B on each of the 12 below, limits measured + 12 B: the
+			// route's `error` helper, for an unknown screen. One shared part counted twelve times: a reader loads it once.
 			name === 'FiltersScreen'
 				? // X-sec-cr-filter-ui (runner §2.26): 31.87 → 32.0 KB, measured 31.98 kB, for the pack
 					// conditions notice's on-demand load at the top of the screen, where a user lands.
@@ -1967,15 +1981,18 @@ export default [
 					// X-filter16-fix (runner §2.26): 32,192 → 32,330 B, measured 32,298 B (main 32,116 B), for
 					// loading the notice about exceptions that don't apply; its text is on demand.
 					// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 32,707 B, measured 32,695 B.
-					'32707 B'
+					// X-va-settings-b (runner §2.26, 2026-12-25): 32,707 → 32,750 B, measured 32,738 B.
+					'32815 B'
 				: name === 'JobsScreen'
 					? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 						// 28,608 → 28,789 B, measured 28,777 B.
-						'28789 B'
+						// X-va-settings-b (runner §2.26, 2026-12-25): 28,789 → 28,826 B, measured 28,814 B.
+						'28891 B'
 					: name === 'BlocklistsScreen'
 						? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 							// 30,720 → 30,864 B, measured 30,852 B.
-							'30864 B'
+							// X-va-settings-b (runner §2.26, 2026-12-25): 30,864 → 30,903 B, measured 30,891 B.
+							'30968 B'
 						: name === 'CompanionsScreen'
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
 								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
@@ -1984,49 +2001,55 @@ export default [
 								// + the login setting's button and panel (X-sec-S6-05-b): 35,040 B, measured 34,996 B.
 								// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 								// 35,040 → 35,180 B, measured 35,159 B.
-								// X-cmp-first-start (runner grant, 2026-12-25): 35,180 → 35,212 B, measured
-								// 35,200 B: Logs for an install that was undone.
-								'35212 B'
+								// X-va-settings-b (runner §2.26, 2026-12-25): 35,180 → 35,217 B, measured 35,205 B.
+								'35282 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
-									'36280 B'
+									// X-va-settings-b (runner §2.26, 2026-12-25): 36,280 → 36,334 B, measured 36,322 B.
+									'36399 B'
 								: name === 'NotificationsScreen'
 									? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.51 KB → 46,548 B, measured
 										// 46,548 B (+38 B): the form engine's own control for a server-made secret.
 										// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 										// 46,548 → 46,720 B, measured 46,643 B.
-										'47040 B'
+										'47111 B'
 									: name === 'InsightsScreen'
 										? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.24 KB → 46,252 B, measured
 											// 46,252 B (+12 B), the same.
 											// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 											// 46,252 → 46,464 B, measured 46,346 B.
-											'46784 B'
+											// X-va-settings-b (runner §2.26, 2026-12-25): 46,784 → 46,802 B, measured 46,790 B.
+											'46867 B'
 										: name === 'LanguageScreen'
 											? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 												// 45.79 KB → 45,952 B, measured 45,856 B.
-												'46272 B'
+												// X-va-settings-b (runner §2.26, 2026-12-25): 46,272 → 46,289 B, measured 46,277 B.
+												'46354 B'
 											: name === 'LoggingScreen'
 												? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 													// 45.42 KB → 45,568 B, measured 45,480 B.
-													'45888 B'
+													// X-va-settings-b (runner §2.26, 2026-12-25): 45,888 → 45,928 B, measured 45,916 B.
+													'45993 B'
 												: name === 'IntegrationsScreen'
 													? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 45.4 KB → 45,449 B,
 														// measured 45,449 B (+49 B), the same.
 														// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 														// 45,449 → 45,632 B, measured 45,539 B.
-														'45952 B'
+														// X-va-settings-b (runner §2.26, 2026-12-25): 45,952 → 45,973 B, measured 45,961 B.
+														'46038 B'
 													: name === 'UploadScreen'
 														? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 															// 27.84 KB → 28,032 B, measured 27,906 B.
 															// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 															// 28,288 → 28,447 B, measured 28,435 B.
-															'28447 B'
+															// X-va-settings-b (runner §2.26, 2026-12-25): 28,447 → 28,484 B, measured 28,472 B.
+															'28549 B'
 														: name === 'UpdatesScreen'
 															? // Room for X-sec-SD-06 beside X-sec-SD-01-b and X-sec-SD-23 (runner §2.26, 2026-12-23):
 																// 45 KB → 45,248 B, measured 45,176 B with all three.
-																'45248 B'
+																// X-va-settings-b (runner §2.26, 2026-12-25): 45,248 → 45,283 B, measured 45,271 B.
+																'45348 B'
 															: '45 KB'
 		)
 	),
@@ -2064,7 +2087,9 @@ export default [
 	// measured 45,010 B; limit = measured + ~1%.
 	// X-va-dialogs (runner grant, 2026-12-23): 45.46 KB → 45,712 B, measured 45,712 B: the same modal
 	// changes as Settings companions parts.
-	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45712 B'),
+	// X-workers-say-so (runner §2.26, 2026-12-25): 45,712 → 45,898 B, measured 45,878 B: what the CPU and
+	// memory limits do, and longer texts for a drained and an offline worker, in en and zh.
+	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45898 B'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
 	// X-crfix-companions part 2 (runner §2.26): 27.5 → 29.25 KB, measured 29.06 kB (+1.65 kB): the
 	// same install dialog's downloads folder (CMP-02).
@@ -2121,7 +2146,11 @@ export default [
 	// 6 KB → 6,400 B, measured 6,292 B (with the command palette's own `/system` check).
 	// X-va-settings (runner §2.26, 2026-12-25): 6,400 → 9,931 B, measured 9,919 B (main 6,241 B): the hand-built
 	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
-	entry('Settings find (on demand)', settingsFindLazy, '9931 B'),
+	// X-va-settings-b (runner §2.26, 2026-12-25): 9,931 → 9,984 B, measured 9,972 B: a scroll in the
+	// frame in which something loads is the person's too; one that a shorter page makes isn't.
+	entry('Settings find (on demand)', settingsFindLazy, '9984 B'),
+	// X-va-page-frame-a: with the full-page state screen it shows.
+	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '3466 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
 	entry(
 		'Alert dialogs (on demand)',
@@ -2248,7 +2277,8 @@ export default [
 	// foot both views share, Table's in its box, and hover actions down to the title's end at large text.
 	// X-search-recheck-line (runner grant, 2026-12-24): 48,347 (main, with Vite 8.4.5) → 48,476 B, measured 48,476 B (+129 B): the line that says
 	// stored torrents are being checked again changes only with a new query's rows or without rows, and is read again with each search.
-	entry('Search results (lazy)', resultsFirst, '48476 B'),
+	// X-va-page-frame-a (runner, 2026-12-25): 48,476 → 48,488 B, measured 48,485 B (+9 B): chunk names.
+	entry('Search results (lazy)', resultsFirst, '48488 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2283,7 +2313,9 @@ export default [
 	// shared search modules' change for the display zone's offset as `tz` (no banner code changed).
 	// X-search-recheck-line (runner grant, 2026-12-24): 4,631 (main, with Vite 8.4.5) → 5,449 B, measured 5,449 B (+818 B): Insights' two sentences
 	// about it (en, zh) and their percentage.
-	entry('Search index-state banners (on demand)', indexStateLazy, '5449 B'),
+	// X-va-page-frame-a (runner grant, 2026-12-25): 5,449 → 5,580 B, measured 5,574 B (+125 B): an illustration that can't load leaves
+	// no frame, and whether they're off is a part shared with the state screen.
+	entry('Search index-state banners (on demand)', indexStateLazy, '5580 B'),
 	// X-search-style-retry (runner §2.26): 600 → 603 B, as measured (+3 B): Vite 8.4.5's chunks.
 	entry('Search Block settle (on demand)', settleLazy, '603 B'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
@@ -2419,7 +2451,8 @@ export default [
 	// X-va-dialogs (runner grant, 2026-12-23): 28,880 → 29,003 B, measured 29,003 B: the same modal changes
 	// as Settings companions parts.
 	// X-search-style-retry (runner §2.26): 29,003 → 29,027 B, as measured (+24 B): Vite 8.4.5's chunks.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29027 B'),
+	// X-va-page-frame-a (runner grant, 2026-12-25): 29,027 → 29,048 B, measured 29,040 B (+13 B): the words the drawer and the page share.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29048 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
@@ -2441,7 +2474,9 @@ export default [
 	// shared message barrel and chunk names moved; Settings and Welcome moved by +9 and −2 B too).
 	// X-detail-attributes-ui (runner §2.26): 15.71 KB → 15,744 B, measured 15,718 B (+13 B, the message barrel); rounded up to 64 B.
 	// X-row-rail (runner §2.26, 2026-11-28): 15,744 → 15,808 B, measured 15,748 B (+4 B), rounded up to 64 B.
-	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16192 B'),
+	// X-va-page-frame-a (runner grant, 2026-12-25): 16,192 → 16,344 B, measured 16,336 B (+144 B): the page of a torrent that isn't there loads
+	// on demand, in the page's place.
+	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16344 B'),
 	entry(
 		'Detail sections (on demand)',
 		[
@@ -2452,7 +2487,8 @@ export default [
 				!identifiedSection.includes(f) &&
 				!relatedSection.includes(f) &&
 				!menuOnly.includes(f) &&
-				!actionsMenu.includes(f)
+				!actionsMenu.includes(f) &&
+				!onDemandOf('/t/[hash]', torrentMissing).includes(f)
 		),
 		// X-web-followups-1124 (a raise for the runner's §2.26 call): 47.44 → 47.52 KB, measured 47,514 B (+81 B): VirtualList
 		// keeps a focused row active through a new resetKey.
@@ -2464,6 +2500,8 @@ export default [
 		// first views (-2.2 KB each). Alone they compress worse (+0.25 KB net here), and the magnet
 		// error toasts add ~0.17 KB. Was 34.5 KB.
 	),
+	// X-va-page-frame-a: with the full-page state screen it shows.
+	entry('Torrent that is gone (on demand)', onDemandOf('/t/[hash]', torrentMissing), '3296 B'),
 	// ENR-8: the adult-enrichment section, loaded on demand and only when the API sent the field.
 	// Measured 1,530 B; limit = measured + 10%, rounded.
 	entry('Detail adult-enrichment section (on demand)', adultSection, '1700 B'),
@@ -2536,7 +2574,8 @@ export default [
 		// narrow screens and "so far"; the line chart's setup moved out.
 		// Then (runner grant, 2026-12-25) 51,381 → 51,712 B, measured 51,712 B with Vite 8.4.5: the same, and a failed Pause says so in
 		// the row that stays.
-		'51712 B'
+		// X-va-page-frame-a (runner grant, 2026-12-25): 51,712 → 51,770 B, measured 51,762 B (+50 B): as the index-state banners.
+		'51770 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',

@@ -37,6 +37,8 @@ pub use results::{ResultRecord, ResultsBatch};
 /// The largest payload either decoder reads: the cluster protocol's cap
 /// on an opaque message body, so whatever a frame can carry fits.
 pub const MAX_PAYLOAD: usize = lodestar_cluster::proto::MAX_OPAQUE;
+/// [`Error::TooLarge`]'s word for a payload over it.
+const PAYLOAD: &str = "payload";
 
 /// Why a payload was refused (or an encode couldn't be sent).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,7 +120,7 @@ impl<'a> Reader<'a> {
     /// Refuses a payload over [`MAX_PAYLOAD`] before reading any of it.
     pub fn new(payload: &'a [u8]) -> Result<Reader<'a>> {
         if payload.len() > MAX_PAYLOAD {
-            return Err(Error::TooLarge("payload"));
+            return Err(Error::TooLarge(PAYLOAD));
         }
         Ok(Reader { rest: payload })
     }
@@ -286,6 +288,6 @@ mod tests {
             Err(Error::TooLarge("b"))
         );
         let big = vec![0u8; MAX_PAYLOAD + 1];
-        assert_eq!(Reader::new(&big).err(), Some(Error::TooLarge("payload")));
+        assert_eq!(Reader::new(&big).err(), Some(Error::TooLarge(PAYLOAD)));
     }
 }

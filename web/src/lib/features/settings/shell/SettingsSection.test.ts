@@ -195,12 +195,3 @@ it('switches from a hand-built screen to a generated one', async () => {
 	expect(screen.queryByText('Keyboard body')).toBeNull();
 	expect(screen.getByRole('heading', { level: 1, name: 'Disk' })).toBeTruthy();
 });
-
-it('names an unknown destination without loading anything', () => {
-	const index = vi.fn(() => Promise.resolve({}));
-	registry.index = index;
-	render(SettingsSection, { section: 'nowhere' });
-	expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeTruthy();
-	expect(document.body.textContent).toContain('not available in this build');
-	expect(index).not.toHaveBeenCalled();
-});

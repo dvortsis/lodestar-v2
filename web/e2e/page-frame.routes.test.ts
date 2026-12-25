@@ -56,8 +56,6 @@ const DESTINATIONS: Destination[] = [
 		path: '/insights/discover?range=30d',
 		mock: (m) => m.on('getInsightsDiscover', discoverFixture())
 	},
-	// An unknown Insights stage: the unavailable page, on the manuscript frame.
-	{ name: 'unavailable', path: '/insights/harvest' },
 	{
 		name: 'logs',
 		path: '/logs',

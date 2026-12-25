@@ -758,21 +758,32 @@ enum Lookup<'a> {
     Shared(&'a crate::core::AdultLookup),
 }
 
-/// The core's read of a torrent: tokens, where each text ends, whether
-/// each path reads alike with its segments apart, and what the meter
-/// found (whether it passed the core's budget, whether a text holds a
-/// character the earlier reading reads as a word break).
+/// The core's read of a torrent: its texts in tokens, whether each path
+/// reads alike with its segments apart, and what the meter found (whether
+/// it passed the core's budget, whether a text holds a character the
+/// earlier reading reads as a word break).
 type NormalizedRead = (
-    Vec<crate::normalize::Token>,
-    Vec<usize>,
+    crate::normalize::Blocks,
     Vec<bool>,
     crate::normalize::Metered,
 );
 
-/// The earlier reading of a torrent ([`Doc::split_read`]): tokens, where
-/// each text ends, and whether a text of it stops short (past the budget
-/// or at the token cap), so the torrent is too large to judge.
-type SplitRead = (Vec<crate::normalize::Token>, Vec<usize>, bool);
+/// The earlier reading of a torrent ([`Doc::split_read`]): its texts in
+/// tokens, and whether one of them stops short (past the budget or at the
+/// token cap), so the torrent is too large to judge.
+type SplitRead = (crate::normalize::Blocks, bool);
+
+/// The texts, each kept only with room for it ([`crate::memory::take`]).
+fn keep_texts(texts: impl Iterator<Item = Text>) -> Vec<Text> {
+    let mut kept = Vec::new();
+    for t in texts {
+        if !crate::memory::take(t.bytes()) || !crate::memory::room_for_one(&mut kept) {
+            break;
+        }
+        kept.push(t);
+    }
+    kept
+}
 
 /// File paths your rules and the packs read per torrent. The core reads
 /// every file of a torrent within its budget ([`crate::MAX_FILES`]).
@@ -793,9 +804,8 @@ struct TextCaches {
     /// Each file's own name.
     file_names: OnceCell<Vec<Text>>,
     /// The name and each path in the core's tokens, for keyword entries:
-    /// all in one buffer, with where each text ends, whether each path
-    /// reads the same with its segments apart, and whether the read
-    /// passed the core's budget.
+    /// with whether each path reads the same with its segments apart, and
+    /// whether the read passed the core's budget.
     normalized: OnceCell<NormalizedRead>,
     /// The same in the earlier reading, where characters once read as
     /// word breaks are ([`crate::normalize::Tokenizer::splitting`]), if
@@ -1113,23 +1123,15 @@ impl<'a> Doc<'a> {
 
     fn files(&self) -> &[Text] {
         self.texts().files.get_or_init(|| {
-            self.item
-                .files
-                .iter()
-                .take(crate::MATCH_FILES)
-                .map(|f| fasttok::tokens(&f.path.join("/")))
-                .collect()
+            let files = self.item.files.iter().take(crate::MATCH_FILES);
+            keep_texts(files.map(|f| fasttok::tokens(&f.path.join("/"))))
         })
     }
 
     fn file_names(&self) -> &[Text] {
         self.texts().file_names.get_or_init(|| {
-            self.item
-                .files
-                .iter()
-                .take(crate::MATCH_FILES)
-                .map(|f| fasttok::tokens(f.name()))
-                .collect()
+            let files = self.item.files.iter().take(crate::MATCH_FILES);
+            keep_texts(files.map(|f| fasttok::tokens(f.name())))
         })
     }
 
@@ -1141,17 +1143,18 @@ impl<'a> Doc<'a> {
             // grow with what the read keeps, so what's held follows the
             // text read, not how many files the torrent lists.
             let files = self.item.files.len().min(RESERVE_FILES);
-            let mut tokens = Vec::with_capacity(32 + files * 24);
-            let mut ends = Vec::with_capacity(files + 1);
+            // With what a short text asks for before it's read, so a small
+            // torrent's fit in the one block.
+            let tokens = 32 + files * 24 + crate::normalize::most_tokens(64);
+            let mut texts = crate::normalize::Blocks::sized(tokens, files + 1);
             let mut apart = Vec::with_capacity(files);
             let metered = crate::normalize::read_whole(
                 self.item.name,
                 self.item.files.iter().map(|f| &f.path[..]),
-                &mut tokens,
-                &mut ends,
+                &mut texts,
                 &mut apart,
             );
-            (tokens, ends, apart, metered)
+            (texts, apart, metered)
         })
     }
 
@@ -1160,16 +1163,12 @@ impl<'a> Doc<'a> {
     pub(crate) fn too_large(&self) -> bool {
         // The engine checks the floor first, which reads the cheap check
         // before reading (`Core::floor_hit`); the read counts its own.
-        self.read_whole().3.work.is_none() || self.split_over()
+        self.read_whole().2.work.is_none() || self.split_over()
     }
 
     /// The name, then each path, in the core's tokens.
     pub(crate) fn normalized(&self) -> impl Iterator<Item = &[crate::normalize::Token]> {
-        let (tokens, ends, _, _) = self.read_whole();
-        std::iter::once(0)
-            .chain(ends.iter().copied())
-            .zip(ends)
-            .map(|(from, to)| &tokens[from..*to])
+        self.read_whole().0.iter()
     }
 
     /// Whether the name or a path reads differently in the two
@@ -1183,13 +1182,7 @@ impl<'a> Doc<'a> {
     pub(crate) fn normalized_split(
         &self,
     ) -> Option<impl Iterator<Item = &[crate::normalize::Token]>> {
-        let (tokens, ends, _) = self.split_read()?;
-        Some(
-            std::iter::once(0)
-                .chain(ends.iter().copied())
-                .zip(ends)
-                .map(|(from, to)| &tokens[from..*to]),
-        )
+        Some(self.split_read()?.0.iter())
     }
 
     /// Whether the earlier reading passes the budget, or a text of it
@@ -1197,7 +1190,7 @@ impl<'a> Doc<'a> {
     /// apart, which can end a spelled-out run at each `/`, a token more
     /// per segment).
     fn split_over(&self) -> bool {
-        self.split_read().is_some_and(|r| r.2)
+        self.split_read().is_some_and(|r| r.1)
     }
 
     fn split_read(&self) -> Option<&SplitRead> {
@@ -1206,23 +1199,26 @@ impl<'a> Doc<'a> {
             .get_or_init(|| {
                 // The joined read noted whether a text holds such a
                 // character, so nothing is scanned again.
-                let joined = &self.read_whole().3;
+                let joined = &self.read_whole().2;
                 if !joined.marks || joined.work.is_none() {
                     return None;
                 }
-                let (mut tokens, mut ends) = (Vec::new(), Vec::new());
+                let mut texts = crate::normalize::Blocks::default();
                 let metered = crate::normalize::read_split(
                     self.item.name,
                     self.item.files.iter().map(|f| &f.path[..]),
-                    &mut tokens,
-                    &mut ends,
+                    &mut texts,
                 );
                 let cap = crate::normalize::MAX_TOKENS;
-                let mut over = metered.work.is_none() || ends[0] >= cap;
-                for (w, f) in ends.windows(2).zip(self.item.files) {
-                    over |= w[1] - w[0] + f.path.len() >= cap;
-                }
-                Some((tokens, ends, over))
+                let over = {
+                    let mut each = texts.iter().map(<[_]>::len);
+                    metered.work.is_none()
+                        || each.next().is_none_or(|name| name >= cap)
+                        || each
+                            .zip(self.item.files)
+                            .any(|(path, f)| path + f.path.len() >= cap)
+                };
+                Some((texts, over))
             })
             .as_ref()
     }
@@ -1233,9 +1229,8 @@ impl<'a> Doc<'a> {
         self.texts()
             .normalized
             .get()
-            .map(|(tokens, ends, apart, metered)| crate::normalize::Read {
-                tokens,
-                ends,
+            .map(|(texts, apart, metered)| crate::normalize::Read {
+                texts,
                 apart,
                 over: metered.work.is_none(),
                 work: metered.work.unwrap_or(0),
@@ -1320,6 +1315,9 @@ impl<'a> Doc<'a> {
                 if let Some(e) = lodestar_classify::ext::extension(f.name())
                     && !v.contains(&e)
                 {
+                    if !crate::memory::room_for_one(&mut v) {
+                        break;
+                    }
                     v.push(e);
                 }
             }
@@ -1480,12 +1478,13 @@ impl<'a> Doc<'a> {
     }
 
     /// Whether `f` holds for any text of `field`: inside `file:(…)`, that
-    /// file's name or path.
+    /// file's name or path. A judgment that was stopped has only the first
+    /// files' texts ([`keep_texts`]): the rest hold nothing.
     fn any_text(&self, field: TextField, file: Option<usize>, f: &dyn Fn(&Text) -> bool) -> bool {
         match file {
             Some(i) => match field {
-                TextField::Name => f(&self.file_names()[i]),
-                _ => f(&self.files()[i]),
+                TextField::Name => self.file_names().get(i).is_some_and(f),
+                _ => self.files().get(i).is_some_and(f),
             },
             None => match field {
                 TextField::Name => f(self.name()),
@@ -2128,10 +2127,17 @@ mod tests {
                 .collect();
             let item = Item { hashes: &[[1; 20]], name: &name, files: &f, content_type: ContentType::Other };
             let doc = Doc::new(&item, None);
-            let (tokens, ends, apart, _) = doc.read_whole();
-            let first = 32 + RESERVE_FILES * 24;
-            prop_assert!(tokens.capacity() <= first.max(2 * tokens.len()), "{} for {}", tokens.capacity(), tokens.len());
-            prop_assert!(ends.capacity() <= (RESERVE_FILES + 1).max(2 * ends.len()));
+            let (texts, apart, _) = doc.read_whole();
+            let tokens: Vec<_> = texts.iter().flatten().collect();
+            let first = 32 + RESERVE_FILES * 24 + crate::normalize::most_tokens(64);
+            // The first block, and each after it at most twice the one
+            // before, with room left for one text.
+            let most = first + 3 * tokens.len() + crate::normalize::most_tokens(16);
+            let texts_most = (RESERVE_FILES + 1).max(2 * texts.len());
+            prop_assert!(
+                texts.bytes() <= most * size_of::<crate::normalize::Token>()
+                    + texts_most * size_of::<(u32, u32)>()
+            );
             prop_assert!(apart.capacity() <= RESERVE_FILES.max(2 * apart.len()));
             // Nothing is reserved that the text doesn't account for.
             let bytes: usize = name.len() + f.iter().map(|f| f.path.iter().map(String::len).sum::<usize>() + 1).sum::<usize>();

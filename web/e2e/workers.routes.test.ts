@@ -69,6 +69,25 @@ test('Settings → Workers: every status is icon + text, numbers have test ids, 
 	await expectNoA11yViolations(page);
 });
 
+test('a drained worker that is offline says so, and Resume ends the drain', async ({
+	page,
+	go,
+	mock
+}) => {
+	const drained = worker(5, { name: 'epsilon', status: 'offline', drained: true });
+	mock.on('listWorkers', list([drained]));
+	mock.on('resumeWorker', { ...drained, drained: false });
+	await go('/settings/workers');
+	await page.locator('tr[data-worker="5"]').getByRole('button').first().click();
+	const drawer = page.getByTestId('worker-drawer');
+	await expect(drawer.locator('[data-status]')).toContainText('Drained');
+	await expect(drawer.getByText('Download limit')).toHaveCount(0);
+	await expectNoA11yViolations(page, { include: ['[data-testid="worker-drawer"]'] });
+	await drawer.getByRole('button', { name: 'Resume' }).click();
+	await expect(drawer.locator('[data-status]')).toContainText('Offline');
+	await expect(drawer.getByRole('button', { name: 'Resume' })).toHaveCount(0);
+});
+
 test('Insights: the By worker table has a row per worker and passes axe', async ({ page, go }) => {
 	await go('/insights/discover');
 	const section = page.getByTestId('insights-workers');

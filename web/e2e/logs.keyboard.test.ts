@@ -69,7 +69,7 @@ test('keys: / filters, Space pauses, Enter expands a row; the filter goes to the
 		'true'
 	);
 	await stream.send([logLine(9, { msg: 'held line' })]);
-	await expect(page.getByText('Paused · 1 new lines waiting')).toBeVisible({ timeout: 10_000 });
+	await expect(page.getByText('Paused · new lines waiting: 1')).toBeVisible({ timeout: 10_000 });
 	await expect(page.getByText('held line')).toHaveCount(0);
 	await kbd.press('Space');
 	await expect(page.getByText('held line')).toBeVisible({ timeout: 10_000 });
@@ -129,7 +129,7 @@ test('scrolling up stops following, shows Jump to latest, and Jump returns to th
 		.toBe(true);
 	const top = await list.evaluate((el) => el.scrollTop);
 	await stream.send([logLine(201)]);
-	await expect(page.getByRole('button', { name: /1 new lines/ })).toBeVisible({ timeout: 10_000 });
+	await expect(page.getByRole('button', { name: /^1 new line / })).toBeVisible({ timeout: 10_000 });
 	expect(await list.evaluate((el) => el.scrollTop)).toBe(top);
 	await page.getByRole('button', { name: /Jump to latest/ }).click();
 	await expect(page.getByText('message 201')).toBeVisible({ timeout: 10_000 });

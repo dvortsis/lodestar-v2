@@ -5,18 +5,17 @@ import type { components } from '$lib/api/schema';
 export type Worker = components['schemas']['Worker'];
 export type WorkerList = components['schemas']['WorkerList'];
 export type WorkerStatus = components['schemas']['WorkerStatus'];
-export type WorkerBudget = components['schemas']['WorkerBudget'];
 export type WorkerPatch = components['schemas']['WorkerPatch'];
 export type TokenCreated = components['schemas']['WorkerTokenCreated'];
 export type PurgePreview = components['schemas']['WorkerPurgePreview'];
 
 /**
  * Problems first (review 02 §5.7): quarantined, offline, then a connected worker whose clock is off,
- * then draining, paused and online. A worker's status is the server's; only the order is ours.
+ * then draining or drained, paused and online. A worker's status is the server's; only the order is ours.
  */
 export function rank(w: Worker): number {
 	if (w.status === 'quarantined') return 0;
-	if (w.status === 'offline') return 1;
+	if (w.status === 'offline') return w.drained ? 3 : 1;
 	if (w.clock_skewed) return 2;
 	if (w.status === 'draining') return 3;
 	if (w.status === 'paused') return 4;
@@ -37,6 +36,7 @@ export function sorted(workers: readonly Worker[]): Worker[] {
 /** The severity a status is shown with (icon + text): the icons and inks of `ui/status`. */
 export function tone(w: Worker): 'success' | 'warning' | 'error' | 'info' {
 	if (w.status === 'quarantined') return 'error';
+	if (w.status === 'offline' && w.drained) return 'info';
 	if (w.status === 'offline' || w.clock_skewed) return 'warning';
 	if (w.status === 'online') return 'success';
 	return 'info';
@@ -119,8 +119,8 @@ export function actions(w: Worker): {
 		pause: !quarantined && !w.paused && !draining,
 		// A drain is sent to the worker, so it needs a connected one (`409 worker_offline`).
 		drain: !quarantined && !draining && w.status !== 'offline',
-		// Resume clears both the admin's pause and a drain.
-		resume: !quarantined && (w.paused || draining),
+		// Resume clears both the admin's pause and a drain, which stands while the worker is offline.
+		resume: !quarantined && (w.paused || draining || w.drained),
 		quarantine: !quarantined,
 		release: quarantined
 	};
@@ -143,12 +143,11 @@ export function countdown(seconds: number): string {
 export const JOIN_KINDS = ['cli_read', 'docker_run', 'compose', 'unraid', 'windows'] as const;
 export type JoinKind = (typeof JOIN_KINDS)[number];
 
-/** The budget form's limits, the API's own (WorkerBudget, WorkerPatch). */
+/** The budget form's limits, the API's own (WorkerBudgetPatch, WorkerPatch). */
 export const LIMITS = {
 	cpu_permille: { min: 1, max: 1000 },
 	pool_cap: { min: 1, max: 1_000_000 },
-	kbps: { min: 0, max: 4_294_967_295 },
-	ram_mb: { min: 0, max: 4_294_967_295 }
+	ram_mb: { min: 0, max: 1_048_576 }
 } as const;
 
 /** The budget fields as the form holds them: text, as typed. */
@@ -157,8 +156,6 @@ export interface BudgetDraft {
 	dht: Worker['dht'];
 	pool_cap: string;
 	cpu_permille: string;
-	down_kbps: string;
-	up_kbps: string;
 	ram_mb: string;
 }
 
@@ -167,17 +164,13 @@ export const draftOf = (w: Worker): BudgetDraft => ({
 	dht: w.dht,
 	pool_cap: String(w.pool_cap),
 	cpu_permille: String(w.budget.cpu_permille),
-	down_kbps: String(w.budget.down_kbps),
-	up_kbps: String(w.budget.up_kbps),
 	ram_mb: String(w.budget.ram_mb)
 });
 
-type NumberField = 'pool_cap' | 'cpu_permille' | 'down_kbps' | 'up_kbps' | 'ram_mb';
+type NumberField = 'pool_cap' | 'cpu_permille' | 'ram_mb';
 const RANGE: Record<NumberField, { min: number; max: number }> = {
 	pool_cap: LIMITS.pool_cap,
 	cpu_permille: LIMITS.cpu_permille,
-	down_kbps: LIMITS.kbps,
-	up_kbps: LIMITS.kbps,
 	ram_mb: LIMITS.ram_mb
 };
 
@@ -191,7 +184,7 @@ function whole(text: string, field: NumberField): number | { min: number; max: n
 }
 
 /**
- * The PATCH body for what changed (only what changed; `budget` whole, as the API takes it), or the
+ * The PATCH body for what changed (only what changed; `budget` with both its fields, as the API takes it), or the
  * fields that are out of range with the range each must be in. `null` patch: nothing changed.
  */
 export function patchOf(
@@ -208,10 +201,8 @@ export function patchOf(
 		return 0;
 	};
 	const pool = value('pool_cap');
-	const budget: WorkerBudget = {
+	const budget: NonNullable<WorkerPatch['budget']> = {
 		cpu_permille: value('cpu_permille'),
-		down_kbps: value('down_kbps'),
-		up_kbps: value('up_kbps'),
 		ram_mb: value('ram_mb')
 	};
 	if (Object.keys(errors).length > 0) return { errors };
@@ -220,12 +211,6 @@ export function patchOf(
 	if (d.dht !== w.dht) patch.dht = d.dht;
 	if (pool !== w.pool_cap) patch.pool_cap = pool;
 	const b = w.budget;
-	if (
-		budget.cpu_permille !== b.cpu_permille ||
-		budget.down_kbps !== b.down_kbps ||
-		budget.up_kbps !== b.up_kbps ||
-		budget.ram_mb !== b.ram_mb
-	)
-		patch.budget = budget;
+	if (budget.cpu_permille !== b.cpu_permille || budget.ram_mb !== b.ram_mb) patch.budget = budget;
 	return { patch: Object.keys(patch).length > 0 ? patch : null };
 }

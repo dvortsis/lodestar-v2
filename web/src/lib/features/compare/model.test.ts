@@ -30,8 +30,30 @@ describe('buildRows', () => {
 		]);
 	});
 
-	it("marks only what the server's differs says, and never size, files or swarm", () => {
-		expect(rows.filter((r) => r.differs).map((r) => r.id)).toEqual(['attr-res', 'attr-group']);
+	it("marks an attribute by the server's differs, and any other row by what its cells show", () => {
+		expect(rows.filter((r) => r.differs).map((r) => r.id)).toEqual([
+			'attr-res',
+			'attr-group',
+			'size',
+			'files',
+			'seeders',
+			'leechers',
+			'discovered'
+		]);
+		const data = response(2);
+		const a = data.torrents[0]!;
+		const marked = (over: Partial<typeof a>) =>
+			buildRows({ ...data, differs: { res: false }, torrents: [a, { ...a, ...over }] }, 'en')
+				.filter((r) => r.differs)
+				.map((r) => r.id);
+		expect(marked({})).toEqual([]);
+		expect(marked({ size: a.size * 2 })).toEqual(['size']);
+		// One byte more reads the same, so nothing is marked.
+		expect(marked({ size: a.size + 1 })).toEqual([]);
+		expect(marked({ files: a.files + 1, content_type: null })).toEqual(['type', 'files']);
+		// Never scraped against a count differs too, as in "Differences only".
+		expect(marked({ seeders: 7, leechers: null })).toEqual(['seeders', 'leechers']);
+		expect(marked({ composition: [] })).toEqual(['composition']);
 	});
 
 	it('shows parsed values in plain words, lists one part at a time (X-labels)', () => {

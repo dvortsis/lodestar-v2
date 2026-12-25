@@ -121,17 +121,21 @@ describe('columns layout', () => {
 		expect(screen.queryByTestId('compare-list')).toBeNull();
 	});
 
-	it('says "differs" with an icon only on rows the server flagged', async () => {
+	it('says "differs" with an icon only on rows that differ', async () => {
 		render(Compare);
 		await screen.findByTestId('compare-table');
 		const flagged = screen
 			.getAllByTestId('compare-differs')
 			.map((el) => el.closest('tr')!.getAttribute('data-testid'));
-		expect(flagged).toEqual(['compare-row-attr-res', 'compare-row-attr-group']);
+		expect(flagged).toEqual(
+			['attr-res', 'attr-group', 'size', 'files', 'seeders', 'leechers', 'discovered'].map(
+				(id) => `compare-row-${id}`
+			)
+		);
 		const badge = screen.getAllByTestId('compare-differs')[0]!;
 		expect(badge.textContent).toBe('differs');
 		expect(badge.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
-		for (const id of ['size', 'files', 'seeders', 'trackers', 'discovered']) {
+		for (const id of ['type', 'attr-year', 'trackers', 'composition']) {
 			expect(screen.getByTestId(`compare-row-${id}`).textContent).not.toContain('differs');
 		}
 	});
@@ -257,6 +261,36 @@ describe('file lists', () => {
 		details.open = true;
 		await fireEvent(details, new Event('toggle'));
 		await waitFor(() => expect(within(details).getAllByRole('listitem')).toHaveLength(3));
+	});
+
+	it('shows the first 50 files, and all of them on request', async () => {
+		const data = response(2);
+		data.file_diff.only[0] = fileList(1200);
+		data.file_diff.only[1] = fileList(50);
+		mocks.post.mockResolvedValue(data);
+		open(2);
+		render(Compare);
+		await screen.findByTestId('compare-table');
+		const expand = async (id: string) => {
+			const details = screen.getByTestId(id) as HTMLDetailsElement;
+			details.open = true;
+			await fireEvent(details, new Event('toggle'));
+			return details;
+		};
+		const long = await expand('compare-diff-only-0');
+		const items = () => within(long).getAllByRole('listitem');
+		await waitFor(() => expect(items()).toHaveLength(50));
+		const more = within(long).getByRole('button', { name: 'Show all 1,200' });
+		await fireEvent.click(more);
+		expect(items()).toHaveLength(1200);
+		// The same button, so focus stays on it, and it goes back.
+		expect(more.textContent?.trim()).toBe('Show the first 50');
+		await fireEvent.click(more);
+		expect(items()).toHaveLength(50);
+		// 50 files need no button.
+		const short = await expand('compare-diff-only-1');
+		await waitFor(() => expect(within(short).getAllByRole('listitem')).toHaveLength(50));
+		expect(within(short).queryByRole('button')).toBeNull();
 	});
 
 	it('names the rule for three or more torrents', async () => {
@@ -393,6 +427,31 @@ describe('Remove', () => {
 			const column = document.querySelector(`[data-hash="${HASHES[2]}"]`)!;
 			expect(document.activeElement).toBe(column.querySelector('[data-first-action]'));
 		});
+	});
+
+	it("leaves the next torrent's file list short when the one shown in full is removed", async () => {
+		mocks.post.mockImplementation(async (_p: string, o: { body: { hashes: string[] } }) => {
+			const data = response(o.body.hashes.length);
+			data.torrents.forEach((t, i) => (t.hash = o.body.hashes[i]!));
+			data.file_diff.only = data.torrents.map(() => fileList(60));
+			return data;
+		});
+		open(3);
+		render(Compare);
+		await screen.findByTestId('compare-table');
+		const first = async () => {
+			const details = screen.getByTestId('compare-diff-only-0') as HTMLDetailsElement;
+			details.open = true;
+			await fireEvent(details, new Event('toggle'));
+			return within(details);
+		};
+		await fireEvent.click((await first()).getByRole('button', { name: 'Show all 60' }));
+		expect((await first()).getAllByRole('listitem')).toHaveLength(60);
+		await fireEvent.click(
+			screen.getAllByRole('button', { name: /^Remove .* from comparison$/ })[0]!
+		);
+		await waitFor(() => expect(screen.getAllByTestId(/^compare-column-/)).toHaveLength(2));
+		expect((await first()).getAllByRole('listitem')).toHaveLength(50);
 	});
 
 	it('goes back to the choose state when one is left, and focuses the heading', async () => {

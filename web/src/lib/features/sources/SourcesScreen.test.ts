@@ -25,7 +25,9 @@ describe('Sources screen', () => {
 		const st = screen.getByTestId('source-0-status');
 		expect(st.textContent).toContain('Running');
 		expect(st.querySelector('svg')).toBeTruthy();
-		expect(screen.getByTestId('source-0-found').textContent).toBe('1,840,221 unique finds in 24 h');
+		expect(screen.getByTestId('source-0-found').textContent).toBe(
+			'Unique finds in 24 h: 1,840,221'
+		);
 		expect(screen.getByTestId('source-0-stored').textContent).toBe('30,115 of them stored');
 		expect(screen.getByTestId('source-0-yield').getAttribute('aria-hidden')).toBe('true');
 		expect(screen.getByTestId('source-0-risk').textContent).toBe('Low risk');
@@ -121,8 +123,8 @@ describe('Sources screen', () => {
 	it('names every control with its source', async () => {
 		setup();
 		await screen.findByTestId('source-0');
-		expect(screen.getByRole('switch', { name: 'Mainline DHT: enabled' })).toBeTruthy();
-		expect(screen.getByRole('switch', { name: 'Nyaa: enabled' })).toBeTruthy();
+		expect(screen.getByRole('switch', { name: 'Use this source: Mainline DHT' })).toBeTruthy();
+		expect(screen.getByRole('switch', { name: 'Use this source: Nyaa' })).toBeTruthy();
 		expect(screen.getByRole('combobox', { name: 'Nyaa: priority' })).toBeTruthy();
 	});
 
