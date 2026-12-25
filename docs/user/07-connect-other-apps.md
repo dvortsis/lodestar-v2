@@ -194,7 +194,7 @@ You turn the feed on when you create the alert. An alert you already have can't 
 1. On **Search**, search for what you want to follow, and select **Create alert**.
 2. Give it a **Name**, tick **RSS feed**, then select **Create alert** ([section 5.4](05-use-lodestar.md#create-an-alert-from-a-search)).
 3. Open the alert on **Alerts**. Beside **RSS feed address**, select **Copy** **(newer than v0.6.1)**, then paste the address into a note.
-   **Result:** You have the feed's whole address, such as `http://192.168.1.50:8090/api/v1/feeds/12`. If it starts with `localhost` or `127.0.0.1` and the feed reader runs on another computer, put your server's address there instead.
+   **Result:** You have the feed's whole address, such as `http://192.168.1.50:8090/api/v1/feeds/12`. If it has `localhost` or `127.0.0.1` in it and the feed reader runs on another computer, put your server's address there instead.
    v0.6.1 shows only the end of it, such as `/api/v1/feeds/12`. Put `http://<server-ip>:8090` in front.
 4. Go to **Settings → Security**. Under **New key or token**, enter a **Name**, such as your feed reader's.
 5. Under **Kind**, choose **Feed token: reads every feed, nothing else**. Select **Create…** and confirm with your password.

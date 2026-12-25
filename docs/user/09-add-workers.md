@@ -31,12 +31,7 @@ The returns also shrink: after a handful of addresses, new ones add less. **Insi
 
 The main Lodestar's VPN doesn't cover a worker, and neither does its **[VPN interface](glossary.md#vpn-interface)** setting. To hide a worker's address, put that computer behind a VPN of its own, as [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) describes for the main Lodestar.
 
-Outside Docker, a worker can also be held to its own VPN's [network interface](glossary.md#network-interface):
-
-- **Linux:** add `--interface wg0` to its command each time you start it, with your interface's name.
-- **Windows:** add `interface = "<the VPN adapter's name>"` under `[dht]` in the worker's `C:\ProgramData\Lodestar\config.toml`. Then restart the Lodestar service.
-
-While that interface is down, the worker stops crawling and never falls back to the normal route. Its connection to the main Lodestar keeps the usual route.
+Outside Docker, you can also hold a worker to its own VPN's [network interface](glossary.md#network-interface). While that interface is down, the worker stops crawling and never falls back to the normal route. Its connection to the main Lodestar keeps the usual route. Follow [Hold a worker to its VPN](#hold-a-worker-to-its-vpn) when you add it.
 
 ## 9.2 Keep the cluster port private
 <!-- index: cluster port; 8091; overlay network; Tailscale; WireGuard; join token -->
@@ -296,6 +291,38 @@ Setup uses the token once and then deletes it. It isn't saved on the PC, and it 
 
 To move a worker to another main Lodestar, remove it in **Settings → Workers**, uninstall it with `REMOVE_DATA=1` as in [section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows), and install it again.
 
+### Hold a worker to its VPN
+
+Do this for a worker on Linux or Windows, outside Docker, that must crawl only through its VPN. The setting goes into the worker's own `config.toml`.
+
+**On Linux,** you need Linux 5.7 or later (`uname -r` shows yours). Write the file before the worker joins, so it never crawls without it:
+
+1. Connect the VPN. Find the interface's name with `ip -brief link`. A WireGuard tunnel is usually `wg0`.
+2. Make the worker's folder and the file. In a terminal on the worker's computer, run this with your interface's name:
+
+   ```bash
+   mkdir -m 700 "$HOME/lodestar-worker"
+   printf '[dht]\ninterface = "wg0"\n' > "$HOME/lodestar-worker/config.toml"
+   ```
+3. Join the worker as in section 9.5, with the same folder after `--data`.
+
+You can give `--interface wg0` in the command instead. But then forgetting it once lets the worker crawl outside the VPN, so the file is safer.
+
+**On Windows,** the installer refuses a data folder that already holds a file, so the setting can only follow the install. The worker starts as soon as setup ends. Until step 5, only your VPN app keeps its traffic inside the VPN:
+
+1. Connect the VPN, and turn on the **kill switch** in its app. It blocks traffic outside the VPN. If your app has none, use Docker behind a VPN container instead ([section 3.3](03-keep-lodestar-safe.md#route-a-run-lodestar-through-gluetun-or-another-vpn-container)).
+2. [Check the two Windows settings](03-keep-lodestar-safe.md#on-windows-check-weak-host-send-and-forwarding-first), and [find the VPN adapter's name](03-keep-lodestar-safe.md#set-the-vpn-interface).
+3. Install the worker as in section 9.6. As soon as setup ends, open an [elevated PowerShell](glossary.md#elevated-powershell) and run `Stop-Service Lodestar`.
+4. In the same PowerShell, run `notepad C:\ProgramData\Lodestar\config.toml`. Select **Yes** if Notepad asks to create the file. Add these lines, with your adapter's name, and save:
+
+   ```toml
+   [dht]
+   interface = "<the VPN adapter's name>"
+   ```
+5. Run `Start-Service Lodestar`.
+
+**Check it,** on both systems: disconnect the VPN. Within a minute, **Settings → Workers** on the main Lodestar shows **VPN down** for this worker. If it doesn't, the setting isn't in use: stop the worker and check the file. Then connect the VPN again.
+
 ## 9.7 Watch your workers
 <!-- index: Settings, Workers; status pill; Online; Draining; Drained; VPN down; Paused; Offline; Quarantined; Fetch pool; CPU share; Memory limit; Clock off; Insights, By worker; Marginal gain -->
 
@@ -315,7 +342,7 @@ Open **Settings → Workers** on the main Lodestar. Each row shows whether a wor
 | **Paused** | Holds its work and takes no new work. | Select **Resume** when ready. |
 | **VPN down** | The VPN interface you gave the worker is down. It stays connected but crawls nothing. | Bring that computer's VPN back. The worker goes on by itself. |
 | **Offline** | Not connected. It crawls nothing meanwhile. What it had already fetched waits in its **spool**, for up to a day, and is sent when it reconnects. | Check that the worker is running and can reach the cluster port (section 9.9). |
-| **Quarantined** | You held it, or Lodestar did. It gets no work, and anything it sends is refused. | Select its name: the details say why. If a result it sent didn't match what your server found, release it only if you trust that computer and whoever runs it. |
+| **Quarantined** | You held it, or Lodestar did. It gets no work, and anything it sends is refused. | Select its name: the details say why. Release it only if you know why, and trust that computer and whoever runs it. |
 | **Clock off** | Its clock is more than a minute away from the main Lodestar's. | Turn on automatic time (NTP) on that computer. |
 
 **Select a worker's name** to open its details. They cover where it crawls from, its work per minute, CPU and memory use, spool, clock and leases. A [lease](glossary.md#lease) is the main Lodestar's grant of one torrent key to one worker. No two workers fetch the same one.
@@ -329,7 +356,7 @@ Open **Settings → Workers** on the main Lodestar. Each row shows whether a wor
 > [!NOTE]
 > **With `docker run` or Compose, a drained worker starts again and again.** It drains and stops, and Docker starts it once more, because of `unless-stopped`. Select **Resume**, and it goes back to work within a few minutes. To keep it off, stop the container on that computer.
 >
-> **On Unraid, it stays stopped.** Select **Resume**, then start it.
+> **On Unraid, Windows and Linux, it stays stopped.** Select **Resume**, then start it. On Windows, run `Start-Service Lodestar` in an [elevated PowerShell](glossary.md#elevated-powershell). On Linux, run its start command again (section 9.5).
 >
 > A restart of the main Lodestar ends a drain too. A pause stays.
 
@@ -371,9 +398,15 @@ Choose the gentlest action that does what you need.
 
 **Join a worker again.** Do this after a revoke, or when its certificate has expired. The worker still has its old certificate, so that goes first:
 
-- **Docker, Compose or Unraid:** delete its old volume or data folder. Then add it as in section 9.4, with a new token.
+- **`docker run`:** run `docker rm -f lodestar-cabin`, then `docker volume rm lodestar-cabin`, with your worker's name.
+- **Docker Compose:** in the folder with the file, run `docker compose -f compose.worker.yml down -v`.
+- **Unraid:** stop the worker, then delete `/mnt/cache/appdata/lodestar-worker`. Never delete `/mnt/cache/appdata/lodestar`: that is your main Lodestar's library.
 - **Linux:** use a new folder after `--data`, and a new token, as in section 9.5.
 - **Windows:** uninstall it with `REMOVE_DATA=1` as in [section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows). Then install it again with a new token (section 9.6).
+
+With Docker, Compose or Unraid, then add it as in section 9.4, with a new token.
+
+On Linux and Windows, a worker that was held to its VPN loses that setting with its old folder. Follow [Hold a worker to its VPN](#hold-a-worker-to-its-vpn) again as you add it.
 
 > [!WARNING]
 > **A revoked worker leaves the list, so you can't purge its data from here.** To delete what it stored, purge it instead. A purge revokes it too.
@@ -386,11 +419,11 @@ Choose the gentlest action that does what you need.
 
 | How the worker runs | How to update it |
 |---|---|
-| `docker run` | Run `docker pull ghcr.io/dvortsis/lodestar-v2:latest`. Remove the container with `docker rm -f lodestar-cabin`, then run its command again without the token. Keep the volume. |
+| `docker run` | Run `docker pull ghcr.io/dvortsis/lodestar-v2:latest`. Run `docker stop --time 60 lodestar-cabin`, so it can save its work, then `docker rm lodestar-cabin`. Run its command again without the token. Keep the volume. |
 | Docker Compose | In the folder with the file, run `docker compose -f compose.worker.yml pull`, then `docker compose -f compose.worker.yml up -d`. |
 | Unraid | Open **Docker**, select **Check for Updates**, then **apply update** on the worker. |
-| Linux | Stop the worker, install the new `lodestar` program as in section 9.5, and start it again. |
-| Windows | Run the new installer. It keeps the PC a worker. |
+| Linux | Download and [check](04-install-on-windows-and-linux.md#42-check-the-download-before-you-run-it) the new release. Stop the worker, install the new `lodestar` program as in section 9.5, and start it again. |
+| Windows | Download and [check](04-install-on-windows-and-linux.md#42-check-the-download-before-you-run-it) the new installer, and run it as in [section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows). It keeps the PC a worker. |
 
 > [!TIP]
 > **Recommended:** drain a worker before you shut its computer down for long. It hands its work back, and nothing waits for the lease to expire. Select **Resume** before you start it again.

@@ -85,15 +85,22 @@ To print qBittorrent's service:
 
 1. Find **Lodestar's data folder on the host**, mapped to `/data`. In Compose it's the left side of the `:/data` line, such as `/srv/lodestar`. For a named volume such as the default `lodestar-data`, use `/var/lib/docker/volumes`.
    For a relative path such as `./data:/data`, give the full path: the folder that holds your Compose file, plus `/data`, such as `/home/you/lodestar/data`. A relative path is refused.
-2. Run the command in the Lodestar container. Replace the two folders with folders on your server, one for qBittorrent's settings and one for its downloads. Both are required for qBittorrent. Prowlarr takes `--config-dir` only, and gluetun takes neither:
+2. Create both folders first. In a terminal on your server, run this with your own paths:
+
+   ```bash
+   sudo install -d -o 1000 -g 1000 /srv/qbittorrent /srv/downloads
+   ```
+
+   If another account should own them, use the numbers `id` shows for it, here and in `--puid` and `--pgid` in the next step.
+3. Run the command in the Lodestar container. Replace the two folders with folders on your server, one for qBittorrent's settings and one for its downloads. Both are required for qBittorrent. Prowlarr takes `--config-dir` only, and gluetun takes neither:
 
    ```bash
    docker exec lodestar /lodestar companion compose qbittorrent --data-dir /srv/lodestar --config-dir /srv/qbittorrent --downloads /srv/downloads
    ```
 
    **Result:** The command prints a Compose service named `qbittorrent`. It runs the pinned image, on the network you named, with those two folders, `Etc/UTC` as its time zone and no published ports.
-3. Copy each printed service into your Compose file under `services:`. Copy the `networks:` block to the top level of the file, and with `--gluetun` the `configs:` block too. Compose rejects the file without them.
-4. Start it with `docker compose up -d`.
+4. Copy each printed service into your Compose file under `services:`. If your file has no top-level `networks:` block yet, copy that too. If you added one above, keep yours and don't paste a second: Compose rejects a file with two. With `--gluetun`, also copy the `configs:` block to the top level.
+5. Start it with `docker compose up -d`.
    **Result:** The container starts and keeps running. Add it to Lodestar with section 8.7. Only qBittorrent can be added there today.
 
 A container that already has the same name stops the new one from starting, so remove or rename the old one first.
@@ -114,7 +121,7 @@ Useful options:
 | Flag | What it does |
 |---|---|
 | `--data-dir <path>` | Lodestar's data folder on the host, which no companion folder may overlap. Required when Lodestar runs in a container. |
-| `--puid` and `--pgid` | The user and group the companion runs as. Both default to `1000`. Create the two folders first, with the account that should own them, and give that account's numbers. `ls -ln /srv` shows them for folders in `/srv`. Lodestar refuses `0`, which is root. |
+| `--puid` and `--pgid` | The user and group the companion runs as. Both default to `1000`. Use the numbers of the account that owns the two folders. Lodestar refuses `0`, which is root. |
 | `--gluetun` | Prints a gluetun service too, and puts the companion on its network. |
 | `--gluetun-container <name>` | Routes through a gluetun container you already run, by its container name. |
 
@@ -515,7 +522,7 @@ Use this for a qBittorrent you started yourself (section 8.3, 8.4 or the Windows
 | **Something answers there, but not as qBittorrent does.** | The program may be stopped behind a [reverse proxy](glossary.md#tls-reverse-proxy), or another one uses that port now. Check that the program is running, and the address and the port. |
 | **Lodestar can't reach it there.** | Check that the program is running, and the address and the port. With an `https://` address, check its certificate too: Lodestar refuses one it can't trust. |
 
-After a program stops, it can take a minute and a half until the row says so. The checks never sign in. An answer doesn't prove which program it is, so Lodestar changes nothing because of one. To download with it, add it in **Settings → Integrations** too.
+After a program stops, it can take about two minutes until the row says so. The checks never sign in. An answer doesn't prove which program it is, so Lodestar changes nothing because of one. To download with it, add it in **Settings → Integrations** too.
 
 To take an address out again, select **Remove address** on the row and confirm. Lodestar stops checking it and deletes the address, and any password saved for it. The program itself keeps running. An entry for it in **Settings → Integrations** stays too. To use another address, add the companion again with the new one.
 
