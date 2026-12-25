@@ -98,12 +98,12 @@ These tests need the candidate and run on testerbox, one after another. A sessio
 
 | Test | Takes about |
 |---|---|
-| The 24-hour Linux test and the crawl, measured again: one run for both, after 6 hours of pause and a warm-up | 1½ days |
+| The 24-hour Linux test and the crawl, measured again: one run for both, with an hour of warm-up and a leak test before and after | About 26 hours |
 | The comparison with bitmagnet | 1 day |
 | The 10M benchmark and the search-quality run | 1 day together (an estimate, to be measured in the rehearsal) |
 | Reserve, for one run that has to be repeated | 1 day |
 
-- **Together:** about 3½ days, or 4½ with the reserve.
+- **Together:** about 3 days, or 4 with the reserve.
 - **At the same time, on other machines:** the Windows test (about 32 hours, [its page](../soak/v1-windows.md)), a first-time installation by someone who follows only the guide, and the installation on Unraid. They add no days.
 - **Yours:** on Windows, installing the candidate from its MSI by hand, and saying which PC the Windows test runs on. On testerbox, only a new VPN login, if the connection was lost for long. A session does the installation on Unraid.
 - **If a test finds something that must be fixed,** there's a second candidate, `v1.0.0-rc.2`, and the tests it affects run again.
