@@ -9,6 +9,7 @@ import { discoverFixture } from '../src/lib/features/insights/stages/fixtures';
 import { expectNoA11yViolations } from './a11y';
 import type { OpenApiMock } from './mock/openapi-mock';
 import { expect as base, test } from './support/test';
+import { enlarge, enlargeRoot } from './support/text-size';
 
 const expect = base.configure({ timeout: 10_000 });
 const HOUR = 3600;
@@ -97,6 +98,89 @@ for (const [name, touch] of [
 	});
 }
 
+for (const [how, name] of [
+	['text', 'text twice the size'],
+	['root', 'a default font twice the size']
+] as const) {
+	for (const language of ['en', 'zh']) {
+		for (const width of [320, 390]) {
+			test(`${name}: the range wraps, Pause stays, nothing goes past the page, ${width} px, ${language}`, async ({
+				page,
+				mock,
+				go
+			}) => {
+				await page.setViewportSize({ width, height: 844 });
+				await page.addInitScript(
+					(language) => localStorage.setItem('lodestar.region', JSON.stringify({ language })),
+					language
+				);
+				if (how === 'text') await enlarge(page, 2);
+				serve(mock);
+				mock.on('getInsightsDiscover', discoverFixture());
+				for (const path of ['/insights', '/insights/discover']) {
+					await go(path);
+					if (how === 'root') await enlargeRoot(page, 2);
+					await expect(page.locator('[data-ready="true"]').first()).toBeVisible();
+					// Everything is there to be measured, the last to load included.
+					for (const id of path === '/insights'
+						? ['insights-annotations', 'insights-cohorts-panel', 'insights-by-source-panel']
+						: ['insights-stage-more-na'])
+						await expect(page.getByTestId(id)).toBeVisible();
+					await page.evaluate(() => scrollTo(0, 1200));
+					for (const one of await page.locator('.ins-bar-top button').all())
+						await expect(one).toBeInViewport({ ratio: 1 });
+					expect(
+						await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+					).toBeLessThanOrEqual(0);
+					// A value goes under its label before it leaves its card.
+					const past = await page.locator('.ins-item-row').evaluateAll((rows) =>
+						rows
+							.filter((row) => {
+								const end = row.getBoundingClientRect().right + 1;
+								return [...row.children].some((c) => c.getBoundingClientRect().right > end);
+							})
+							.map((row) => row.textContent)
+					);
+					expect(past).toEqual([]);
+				}
+			});
+		}
+	}
+}
+
+test('a Pause that fails says so where it was pressed', async ({ page, mock, go }) => {
+	await page.setViewportSize({ width: 390, height: 800 });
+	serve(mock);
+	mock.error('pauseCrawler', 500, 'internal', 'boom');
+	await go('/insights');
+	await toChart(page);
+	await page.getByTestId('insights-pause').click();
+	await expect(page.getByTestId('insights-crawler-error')).toHaveCount(1);
+	await expect(page.getByTestId('insights-crawler-error')).toBeInViewport({ ratio: 1 });
+	await expect(page.getByTestId('insights-pause')).toBeInViewport({ ratio: 1 });
+});
+
+test('the keyboard goes from the range to Pause, then to what scrolls away', async ({
+	page,
+	mock,
+	go
+}) => {
+	await page.setViewportSize({ width: 390, height: 800 });
+	serve(mock);
+	await go('/insights');
+	const pause = page.getByTestId('insights-pause');
+	await expect(pause).toBeVisible();
+	await page.getByRole('radio', { name: '7 d' }).focus();
+	for (const next of [
+		pause,
+		page.getByTestId('insights-compare'),
+		page.getByRole('radio', { name: 'Balanced' })
+	]) {
+		await page.keyboard.press('Tab');
+		await expect(next).toBeFocused();
+	}
+});
+
 test('from 1024 px the whole bar stays, with one Pause in it', async ({ page, mock, go }) => {
 	await page.setViewportSize({ width: 1024, height: 800 });
 	serve(mock);
@@ -108,9 +192,18 @@ test('from 1024 px the whole bar stays, with one Pause in it', async ({ page, mo
 	await expect(page.getByRole('radio', { name: 'Aggressive' })).toBeInViewport({ ratio: 1 });
 });
 
-for (const path of ['/insights', '/insights/discover']) {
-	test(`what takes focus isn't under the sticky row, ${path}`, async ({ page, mock, go }) => {
-		await page.setViewportSize({ width: 390, height: 800 });
+for (const [path, width] of [
+	['/insights', 390],
+	['/insights/discover', 390],
+	['/insights', 1440],
+	['/insights/discover', 1440]
+] as const) {
+	test(`what takes focus isn't under what stays, ${path}, ${width} px`, async ({
+		page,
+		mock,
+		go
+	}) => {
+		await page.setViewportSize({ width, height: 800 });
 		serve(mock);
 		mock.on('getInsightsDiscover', discoverFixture());
 		await go(path);
@@ -121,10 +214,13 @@ for (const path of ['/insights', '/insights/discover']) {
 		await link.focus();
 		await expect
 			.poll(() =>
-				page.evaluate(() => {
-					const row = document.querySelector('.ins-bar-top')!.getBoundingClientRect();
-					return document.activeElement!.getBoundingClientRect().top - row.bottom;
-				})
+				page.evaluate(
+					(stays) => {
+						const row = document.querySelector(stays)!.getBoundingClientRect();
+						return document.activeElement!.getBoundingClientRect().top - row.bottom;
+					},
+					width < 1024 ? '.ins-bar-top' : '.ins-bar'
+				)
 			)
 			.toBeGreaterThanOrEqual(0);
 	});

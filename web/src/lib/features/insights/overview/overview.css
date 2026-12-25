@@ -68,10 +68,10 @@
 /* The smallest phones: the range takes all the room Pause leaves, shared between its buttons. */
 @media not (min-width: 24rem) {
 	.ins-bar > .ins-bar-top {
+		grid-template-columns: minmax(0, 1fr) auto;
 		padding-inline: calc(var(--spacing) / 2);
 	}
 	.ins-bar-top [role='radiogroup'] {
-		flex: 1;
 		gap: 0;
 		padding: 0;
 	}

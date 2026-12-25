@@ -7,6 +7,8 @@ The visual audit's package VP-5 (2026-12-22): VA-017 to VA-021, VA-023, VA-053 a
 - **Pause stays because §10.9 wants it always visible.** It's 44 px, apart from the range, and shows its words from 640 px; below that an icon, with the same name for screen readers.
 - **Compare, the intensity, the updated time and the time zone scroll away** with the page. From 1024 px the bar is as it was.
 - **It fits down to 320 px** in English and Chinese, with a mouse or by touch. Under 384 px the range buttons share the room Pause leaves, in the small type step.
+- **At 200% text on a phone** the range takes a second line, so Pause stays on screen. Compare's words, the intensity and the values beside a label wrap too: nothing goes past the page's edge, where `main` ran up to 223 px over.
+- **A Pause that fails says so in the row that stays.** With the message further up the page, whoever pressed it down here wouldn't see it.
 - Something that takes focus behind the row moves clear of it.
 
 ## Line charts

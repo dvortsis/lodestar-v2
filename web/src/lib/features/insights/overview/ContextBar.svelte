@@ -211,6 +211,16 @@
 		</Button>
 	{/if}
 {/snippet}
+<!-- Beside the control that failed: under the row that stays, or in the bar. -->
+{#snippet failed()}
+	{#if crawlerError}
+		<span class="ins-error" role="alert" data-testid="insights-crawler-error">
+			<IconError class="ins-icon-s" aria-hidden="true" />
+			{m.insights_overview_crawler_failed({ action: actionText[crawlerError.action]() })}
+			{crawlerError.message}
+		</span>
+	{/if}
+{/snippet}
 {#snippet compare()}
 	<Button
 		variant={query.compare && canCompare ? 'primary' : 'secondary'}
@@ -255,6 +265,7 @@
 			{@render compare()}
 		{:else if crawler}
 			{@render pause(crawler.paused)}
+			{@render failed()}
 		{/if}
 	</div>
 	{#if !wide}<div class="ins-row">{@render compare()}</div>{/if}
@@ -320,12 +331,6 @@
 				>
 			{/if}
 		</span>
-		{#if crawlerError}
-			<span class="ins-error" role="alert" data-testid="insights-crawler-error">
-				<IconError class="ins-icon-s" aria-hidden="true" />
-				{m.insights_overview_crawler_failed({ action: actionText[crawlerError.action]() })}
-				{crawlerError.message}
-			</span>
-		{/if}
+		{#if wide}{@render failed()}{/if}
 	</div>
 </div>

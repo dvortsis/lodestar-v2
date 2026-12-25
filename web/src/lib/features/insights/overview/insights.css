@@ -35,7 +35,8 @@
 		position: sticky;
 		top: 0;
 		z-index: 10;
-		flex-wrap: nowrap;
+		display: grid;
+		grid-template-columns: minmax(0, auto) auto;
 		justify-content: space-between;
 		gap: calc(var(--spacing) * 2);
 		padding: calc(var(--spacing) * 2);
@@ -43,8 +44,26 @@
 		border: var(--border) solid var(--color-base-300);
 		border-radius: var(--radius-box);
 	}
+	.ins-bar-top > .ins-error {
+		grid-column: 1 / -1;
+	}
 	.ins-bar-top button {
 		white-space: nowrap;
+	}
+}
+/* Text twice the size: the choices take a second line, and never push what's beside them (Pause) off a
+   phone. Compare's words wrap too. */
+.ins-bar [role='radiogroup'] {
+	flex-wrap: wrap;
+	min-width: 0;
+}
+.ins-bar .ins-row:not(.ins-bar-top) > button {
+	max-width: 100%;
+	height: auto;
+}
+@media not (pointer: coarse) {
+	.ins-bar .ins-row:not(.ins-bar-top) > button {
+		min-height: var(--control-height-dense);
 	}
 }
 .ins-row {
@@ -97,9 +116,10 @@
 	outline-offset: var(--focus-ring-offset);
 }
 
-/* What takes focus stops under the sticky row, not behind it. The row's own controls never move the page. */
+/* What takes focus stops under the sticky row, not behind it. The row's own controls never move the
+   page. The stage pages don't measure their row, so they keep room for two lines (large text). */
 .ins-page :is(a, button, [tabindex]):not(.ins-bar *) {
-	scroll-margin-top: calc(var(--ins-context-height, var(--spacing) * 18) + var(--spacing) * 4);
+	scroll-margin-top: calc(var(--ins-context-height, var(--spacing) * 28) + var(--spacing) * 4);
 }
 
 /* Levels */
@@ -198,9 +218,10 @@
 }
 .ins-item-row {
 	display: flex;
+	flex-wrap: wrap; /* at large text on a phone, the value goes under its label */
 	align-items: baseline;
 	justify-content: space-between;
-	gap: calc(var(--spacing) * 3);
+	gap: 0 calc(var(--spacing) * 3);
 }
 .ins-item-main {
 	display: flex;
@@ -210,12 +231,14 @@
 }
 /* Tabular figures, so stacked cohort dates line up (review I24). */
 .ins-item-row > :first-child {
+	flex: 1 1 8em;
 	min-width: 0;
 	overflow-wrap: anywhere;
 	font-variant-numeric: tabular-nums;
 }
 .ins-num {
 	flex-shrink: 0;
+	max-width: 100%;
 	font-variant-numeric: tabular-nums;
 }
 
@@ -355,7 +378,7 @@
 
 /* Reserved space: the bar must not change size when the status and the time arrive (CLS 0). */
 .ins-updated {
-	min-width: calc(var(--spacing) * 52);
+	min-width: min(100%, calc(var(--spacing) * 52));
 	text-align: end;
 }
 .ins-crawler {
