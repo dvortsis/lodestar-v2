@@ -29,6 +29,7 @@ const NONE = { level: 'none', reason: 'landlock_unavailable' };
 /** The sandbox the offers carry. */
 let sandbox: { level: string; reason: string };
 const row = (o: Record<string, unknown>) => ({
+	added: null as { address: string; confirmed: boolean; seen: string | null } | null,
 	available: null,
 	credentials: [],
 	health: null,
@@ -915,6 +916,62 @@ describe('remove, regenerate, restart', () => {
 });
 
 describe('detect, add and templates', () => {
+	const added = (seen: string | null, confirmed = false) =>
+		row({ runs: 'yours', added: { address: 'http://192.168.1.5:8080', confirmed, seen } });
+	it.each([
+		['answers', 'Something there answers as qBittorrent would.'],
+		['answers_otherwise', 'Something answers there, but not as qBittorrent does.'],
+		['no_answer', 'Nothing answers there.'],
+		[null, 'Not checked yet.'],
+		['a_newer_state', 'Not checked yet.']
+	])('says what the checks see at the address you added: %s', async (seen, words) => {
+		companions[0] = added(seen);
+		await open();
+		await until(() => expect(document.querySelector('[data-added]')).toBeTruthy());
+		const at = document.querySelector('[data-added]')!;
+		expect(at.textContent).toContain('http://192.168.1.5:8080');
+		expect(at.textContent).toContain(words);
+		expect(document.body.textContent).not.toContain('a_newer_state');
+	});
+	it('says it when an added address answers later, with the screen left open', async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			companions[0] = added('no_answer');
+			await open();
+			await until(() => expect(document.querySelector('[data-added="no_answer"]')).toBeTruthy());
+			companions[0] = added('answers');
+			await vi.advanceTimersByTimeAsync(30_000);
+			await until(() => expect(document.querySelector('[data-added="answers"]')).toBeTruthy());
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it('removes an added address once you confirm, and says nothing was removed when it fails', async () => {
+		companions[0] = added('no_answer');
+		answers['POST /companions/qbittorrent/guided/forget'] = () => fail(409, 'busy');
+		await open();
+		const press = async (choice: string) => {
+			await fireEvent.click(await screen.findByRole('button', { name: 'Remove address' }));
+			const dialog = await screen.findByRole('dialog');
+			await fireEvent.click(within(dialog).getByRole('button', { name: choice }));
+			await until(() => expect(screen.queryByRole('dialog')).toBeNull());
+		};
+		await press('Cancel');
+		expect(posts()).toEqual([]);
+		await press('Remove address');
+		await until(() => expect(document.body.textContent).toContain('Something else is changing'));
+		expect(document.querySelector('[data-added]')).toBeTruthy();
+		answers['POST /companions/qbittorrent/guided/forget'] = () => {
+			companions[0] = row({});
+			return reply(200, { credential_in_use: false, deleted: [], id: 'qbittorrent' });
+		};
+		await press('Remove address');
+		await until(() => expect(document.body.textContent).toContain('Address removed.'));
+		expect(bodies['POST /companions/qbittorrent/guided/forget']).toEqual({
+			confirm: 'qbittorrent'
+		});
+		expect(document.querySelector('[data-added]')).toBeNull();
+	});
 	it('adds a detected companion with the server target, not a guess', async () => {
 		answers['POST /companions/detect'] = () =>
 			reply(200, {

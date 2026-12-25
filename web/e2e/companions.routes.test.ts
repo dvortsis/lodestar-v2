@@ -20,6 +20,7 @@ const SHA = '0123456789abcdef'.repeat(4);
 const index = { sections: [] } as unknown as Index;
 const rows: Companion[] = [
 	{
+		added: null,
 		available: '5.0.1',
 		credentials: ['webui_password'],
 		egress: { from: 'saved', setting: { route: 'direct' } },
@@ -40,6 +41,7 @@ const rows: Companion[] = [
 		templates: ['compose']
 	},
 	{
+		added: null,
 		available: null,
 		credentials: [],
 		egress: null,
@@ -94,6 +96,43 @@ test.describe('Settings → Companions', () => {
 		await expect(page.getByText('Follows your VPN interface.')).toBeVisible();
 		await expect(page.getByText(/^follows$/)).toHaveCount(0);
 		await expectNoA11yViolations(page);
+	});
+
+	test('an added address says whether it answers, and can be removed', async ({
+		page,
+		go,
+		mock
+	}) => {
+		const on = mock.on.bind(mock) as (id: string, f: unknown) => unknown;
+		const none = { ...rows[1]!, id: 'qbittorrent', name: 'qBittorrent' };
+		const at = {
+			...none,
+			runs: 'yours',
+			added: { address: 'http://192.168.1.5:8080', confirmed: false, seen: 'no_answer' }
+		};
+		on('listCompanions', { companions: [at] });
+		on('getCompanion', none);
+		let forgotten = 0;
+		on('forgetCompanion', () => {
+			forgotten += 1;
+			return {
+				status: 200,
+				body: { credential_in_use: false, deleted: [], id: 'qbittorrent' }
+			};
+		});
+		await go('/settings/companions');
+		const row = page.locator('[data-companion="qbittorrent"]');
+		await expect(row.locator('[data-added-address]')).toHaveText('http://192.168.1.5:8080');
+		await expect(row.getByText(/Nothing answers there/)).toBeVisible();
+		await expectNoA11yViolations(page);
+		await row.getByRole('button', { name: 'Remove address' }).click();
+		const dialog = page.getByRole('dialog');
+		await dialogSettled(page);
+		await expectNoA11yViolations(page);
+		await dialog.getByRole('button', { name: 'Remove address' }).click();
+		await expect(row.getByText('Address removed.')).toBeVisible();
+		await expect(row.locator('[data-added]')).toHaveCount(0);
+		expect(forgotten).toBe(1);
 	});
 
 	test('Cancel sends nothing; Install sends only the offer', async ({ page, go }) => {

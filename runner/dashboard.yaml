@@ -694,6 +694,7 @@ placement:
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
+  - X-cmp-add-watch
   - X-workers-say-so
   - X-rollback-guide
   - X-update-notice-guide

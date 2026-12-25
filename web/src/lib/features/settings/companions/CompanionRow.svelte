@@ -205,6 +205,11 @@
 			})}
 		</p>
 	{/if}
+	{#if c.added}
+		{#await import('./Added.svelte') then { default: Added }}
+			<Added {store} {c} ondone={panelSaved} />
+		{/await}
+	{/if}
 	{#if c.login || c.failure}
 		{#await import('./Login.svelte') then { default: Login }}
 			<Login {c} />

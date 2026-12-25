@@ -145,7 +145,7 @@
 	"settings_companions_add_which": "Companion",
 	"settings_companions_add_choose": "Choose one",
 	"settings_companions_add_url": "Address",
-	"settings_companions_add_url_help": "For example http://192.168.1.20:8080. Lodestar checks that the right program answers there.",
+	"settings_companions_add_url_help": "For example http://192.168.1.20:8080. Lodestar checks that something answers there as that program would.",
 	"settings_companions_add": "Add",
 	"settings_companions_code_native_in_container": "Lodestar is running in a container, so it can't install this program itself. Run it as its own container instead.",
 	"settings_companions_code_unsupported_platform": "This program isn't available for this computer.",
@@ -265,5 +265,15 @@
 	"settings_companions_downloads_inside_companion": "That folder is inside qBittorrent's own folder, which removing it deletes. Choose another folder.",
 	"settings_companions_downloads_takes_none": "Only qBittorrent takes a downloads folder.",
 	"settings_companions_downloads_not_writable": "Lodestar can't write to that folder. Check who may write to it; the guide's section 8.5 explains.",
-	"settings_companions_remove_kept": "Kept: the downloads folder {name} and everything in it."
+	"settings_companions_remove_kept": "Kept: the downloads folder {name} and everything in it.",
+	"settings_companions_added_at": "Address:",
+	"settings_companions_added_answers": "Something there answers as {name} would. Lodestar asks every 30 seconds, without signing in.",
+	"settings_companions_added_otherwise": "Something answers there, but not as {name} does. Check the address and the port.",
+	"settings_companions_added_no_answer": "Nothing answers there. Check that {name} is running, and the address and the port.",
+	"settings_companions_added_unchecked": "Not checked yet.",
+	"settings_companions_added_remove": "Remove address",
+	"settings_companions_added_remove_title": "Remove the address of {name}?",
+	"settings_companions_added_remove_body": "Lodestar stops checking it, and deletes the address and any password saved for it. {name} itself keeps running, and an entry for it in Integrations stays.",
+	"settings_companions_added_remove_password": "If Lodestar set the password {name} uses now, show it first and write it down: it can't be shown afterwards.",
+	"settings_companions_added_removed": "Address removed."
 }
