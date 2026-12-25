@@ -19,7 +19,7 @@ import NoticeGate from './NoticeGate.svelte';
 import SetupForm from './SetupForm.svelte';
 import { stubLayout } from '$lib/ui/lists/testing/layout';
 import { resetNoticeCache } from './notice';
-import { SIGN_IN_KEY } from './session.svelte';
+import { currentSession, SIGN_IN_KEY } from './session.svelte';
 
 const NOTICE_URL = '/api/v1/legal/notice';
 const SUMMARY = 'Summary of the Legal Notice';
@@ -548,6 +548,15 @@ describe('LoginForm and the Legal Notice', () => {
 		await waitFor(() => expect(onnotice).toHaveBeenCalledOnce());
 		expect(nav.toNext).not.toHaveBeenCalled();
 	});
+
+	it('takes focus when it replaced the notice, and not on first paint', async () => {
+		const first = render(LoginForm, { next: '/' });
+		await tick();
+		expect(document.activeElement).toBe(document.body);
+		first.unmount();
+		render(LoginForm, { next: '/', focusOnLoad: true });
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/^Password/)));
+	});
 });
 
 describe('NoticeGate', () => {
@@ -583,6 +592,33 @@ describe('NoticeGate', () => {
 		await waitFor(() => expect(nav.toNext).toHaveBeenCalledWith('/search?q=a'));
 		expect(calls()[0]![0]).toBe('/api/v1/legal/accept');
 		expect(sentBody()).toEqual({ version: 2 });
+	});
+
+	// The client's own 401 redirect skips `/legal/accept`, so the step answers for itself.
+	it('hands back to signing in when the session has ended', async () => {
+		replies = [fail(401, 'login_required')];
+		const onsignedout = vi.fn();
+		render(NoticeGate, { next: '/search', onsignedout });
+		await screen.findByRole('region', { name: SUMMARY });
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
+		await waitFor(() => expect(onsignedout).toHaveBeenCalledOnce());
+		expect(currentSession()).toBe('signed_out');
+		expect(nav.toNext).not.toHaveBeenCalled();
+		expect(nav.toSetup).not.toHaveBeenCalled();
+	});
+
+	it('goes to setup when the instance needs it again', async () => {
+		const gone = fail(401, 'login_required');
+		replies = [{ ...gone, body: { ...(gone.body as object), setup_required: true } }];
+		const onsignedout = vi.fn();
+		render(NoticeGate, { next: '/search', onsignedout });
+		await screen.findByRole('region', { name: SUMMARY });
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
+		await waitFor(() => expect(nav.toSetup).toHaveBeenCalledOnce());
+		expect(currentSession()).toBe('setup_required');
+		expect(onsignedout).not.toHaveBeenCalled();
 	});
 
 	it("opens the full text under the page's heading, one level down", async () => {

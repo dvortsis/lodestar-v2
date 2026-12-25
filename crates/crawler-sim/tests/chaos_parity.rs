@@ -26,6 +26,10 @@
 //! with a deadline. The two deliberate differences are applied to the
 //! reference ([`refusing_before_the_fetch`], [`counting_every_find`]).
 //!
+//! Long seeds: `LODESTAR_CHAOS_SEEDS=<first>..<end>` (hexadecimal or
+//! decimal, end exclusive) with `cargo test -p lodestar-crawler-sim --test
+//! chaos_parity -- --ignored`, as `chaos_smoke`'s.
+//!
 //! Speed is `bench/tests/cluster_ingest.rs`'s.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1024,7 +1028,34 @@ fn counting_every_find(direct: &mut Outcome) {
 /// pipeline before the cluster reaches, and every cluster part stays idle.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_single_machine_matches_the_pipeline_before_the_cluster() {
-    for seed in SEEDS {
+    matches_on(SEEDS).await;
+}
+
+/// The seeds in `LODESTAR_CHAOS_SEEDS` (`a..b`). Unset, it refuses rather
+/// than pass having run nothing.
+fn long_seeds() -> std::ops::Range<u64> {
+    let form = "set LODESTAR_CHAOS_SEEDS=<first>..<end> to run the long seeds";
+    let parse = |s: &str| {
+        let s = s.trim();
+        (s.strip_prefix("0x"))
+            .map_or_else(|| s.parse(), |hex| u64::from_str_radix(hex, 16))
+            .expect(form)
+    };
+    let v = std::env::var("LODESTAR_CHAOS_SEEDS").expect(form);
+    let (a, b) = v.split_once("..").expect(form);
+    let seeds = parse(a)..parse(b);
+    assert!(!seeds.is_empty(), "{form}");
+    seeds
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "long seeds: M8-CI runs them with LODESTAR_CHAOS_SEEDS"]
+async fn long_seeds_match_the_pipeline_before_the_cluster() {
+    matches_on(long_seeds()).await;
+}
+
+async fn matches_on(seeds: impl Iterator<Item = u64>) {
+    for seed in seeds {
         let keys = script(seed);
         let mut direct = run(seed, Which::Direct, &keys).await;
         println!("seed {seed:#x}, before the cluster: {direct:?}");

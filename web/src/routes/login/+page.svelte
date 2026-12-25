@@ -10,8 +10,13 @@
 	const next = $derived(safeNext(page.url.searchParams.get('next'), page.url.origin));
 	// Signed in, but the Legal Notice must be accepted first (owner decision §2.38).
 	let notice = $state(false);
-	// Handed over by signing in: focus follows to the notice (not on first paint).
+	// One step replaced the other: signing in found the notice pending, or the session ended on it.
+	// Focus follows to the new one (not on first paint).
 	let handover = $state(false);
+	function hand(over: 'notice' | 'login') {
+		handover = true;
+		notice = over === 'notice';
+	}
 	const title = $derived(notice ? m.auth_notice_title() : m.auth_login_title());
 </script>
 
@@ -20,9 +25,9 @@
 <AuthPage {title} lead={notice ? m.auth_notice_lead() : m.auth_login_lead()}>
 	<AuthGate page="login" {next} onstatus={(s) => (notice = s?.notice_required === true)}>
 		{#if notice}
-			<NoticeGate {next} focusOnLoad={handover} />
+			<NoticeGate {next} focusOnLoad={handover} onsignedout={() => hand('login')} />
 		{:else}
-			<LoginForm {next} onnotice={() => ((handover = true), (notice = true))} />
+			<LoginForm {next} focusOnLoad={handover} onnotice={() => hand('notice')} />
 		{/if}
 	</AuthGate>
 </AuthPage>

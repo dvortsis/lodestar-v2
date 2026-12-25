@@ -31,7 +31,8 @@
 			return;
 		}
 		if (status.setup_required) return toSetup();
-		if (!status.logged_in) return toLoginFrom('/welcome');
+		// Signed out, or the Legal Notice is pending: the sign-in page handles both and returns here.
+		if (!status.logged_in || status.notice_required) return toLoginFrom('/welcome');
 		// The step list is a row of text that reflows when Atkinson replaces the fallback face, which
 		// is a layout shift. The wizard shows once the font is in (or after 2 s: it must not wait on a
 		// font that never comes).
