@@ -135,10 +135,10 @@ test.describe('keyboard: Settings → About', () => {
 
 	test('renders the build and what it connects to, and passes axe', async ({ page, go }) => {
 		await go('/settings/about');
-		const title = page.getByRole('heading', { level: 1, name: 'About' });
-		// Seen, not for screen readers only.
-		expect((await title.boundingBox())!.height).toBeGreaterThan(20);
 		await expect(page.getByRole('heading', { level: 2, name: 'Lodestar 0.5.2' })).toBeVisible();
+		// The screen's own title, not the one that stands in while it loads: seen, not for screen
+		// readers only.
+		expect((await page.locator('#about-title').boundingBox())!.height).toBeGreaterThan(20);
 		await expect(page.getByText('x86_64-unknown-linux-musl')).toBeVisible();
 		await expect(page.getByRole('link', { name: 'DHT and peers' })).toBeVisible();
 		await expect(page.getByText('Not in this version')).toBeVisible();

@@ -2558,7 +2558,7 @@ export default [
 		// Then (runner grant, 2026-12-25) 51,381 → 51,712 B, measured 51,712 B with Vite 8.4.5: the same, and a failed Pause says so in
 		// the row that stays.
 		// X-va-page-frame-a (runner grant, 2026-12-25): 51,712 → 51,770 B, measured 51,762 B (+50 B): as the index-state banners.
-		// X-va-page-frame (runner grant, 2026-12-25): 51,770 → 51,844 B, measured 51,837 B: the shared header and its title.
+		// X-va-page-frame (runner grant, 2026-12-25): 51,770 → 51,844 B, measured 51,833 B: the shared header and its title.
 		'51844 B'
 	),
 	entry(
