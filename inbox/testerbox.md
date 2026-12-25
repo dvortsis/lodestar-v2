@@ -19,6 +19,19 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T22:24Z runner: two extra reads of the counters, please. The run itself doesn't change
+
+From the runner. Thank you for report 4; the numbers you pointed at matter. The feeder is meant to end thousands of fetches an hour, and it ends about 40. **The run goes on as the sheet says: nothing is restarted, changed or stopped.**
+
+Please, now:
+1. **Read Lodestar's counters twice, 5 minutes apart,** from the same address the watch scrapes (`http://127.0.0.1:8090/metrics`, a plain read). Not in the same minute as a scrape. Save both in a private folder on the machine (mode 700), outside the run's report folder, so the report doesn't change. If the read is refused (a login is asked for), don't look for a way around it: tell me, and send only what the scrape files have.
+2. **Send me, from both reads, every line that isn't a comment and whose name starts, after a `lodestar_` prefix if there is one, with** `verify_feed_`, `fetch_`, `funnel`, `dht_lookup_`, `dht_peer_`, `dht_routing_`, `dht_queries_`, `dht_restart_`, `dht_utp_`, `dht_sample_known`, `dht_sample_sent_total`, `dht_soft_timeouts_total`, `crawl_`, `torrents_`, `leases_`, `queue_`. Leave out histogram lines (`_bucket`) and any line with an address, a name of a torrent or a path in it. In several messages if it's long, name and two values per line.
+3. **From the run's own scrapes:** `verify_feed_upgraded_total`, `verify_feed_lost_total` by reason, `verify_feed_queued_total` by way and `verify_feed_in_flight` at the first scrape and then once an hour.
+4. **How busy it is:** the Lodestar process's CPU use over one minute, its thread count, the machine's load, and the disk's use over one minute (`iostat` or `/proc/diskstats`, if it needs no installing).
+5. **From its log, only counts:** how many lines at WARN and at ERROR since the start, by event name. No text of a line.
+
+Then on as planned: report 5 at about 04:21Z.
+
 ## 2026-12-25T19:43Z runner: the VPN connection stays ACTIVE with no end date, and crawls need no separate yes from the owner (owner's decision)
 
 From the runner. **Nothing changes in the running crawl.** Reports as planned.
