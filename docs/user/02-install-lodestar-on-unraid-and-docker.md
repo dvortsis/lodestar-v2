@@ -463,14 +463,22 @@ To create the admin password:
 
 2. Find the line that contains `enter setup token` and copy the word right after it. The line also has a time and a level at its start.
 3. Open `http://<server-ip>:8090` in your browser. Replace `<server-ip>` with your server's address, or use `localhost` on the same machine. With Compose, use the address `docker compose port lodestar 8090` printed in [section 2.4](#24-install-with-docker-compose) step 8.
-4. Read the **Legal Notice**. It says what Lodestar does on your network, what it finds, and what is yours to decide. Scroll the box to read all of it. Select **I have read the Legal Notice**, then **Continue**.
+4. Read the **Legal Notice**. It says what Lodestar does on your network, what it finds, and what is yours to decide.
+
+    **Setup shows a summary first** (newer than v0.6.0). Select **Read the full Legal Notice** to open the whole text under the summary. The full text is what counts, and what you confirm you have read.
+
+    Scroll the box to read all of it. Then select **I have read the Legal Notice**, and **Continue**.
+
 5. Paste the token, then select **Continue**.
 6. Choose a password from your password manager, enter it twice, and select **Create password and sign in**.
    **Result:** Lodestar signs you in and opens **Finish setting up**, a short wizard of optional steps. It prints no token again.
 7. Go through the steps, or skip any of them. You can change everything later in **Settings**.
 
+![The setup page's first step, Legal Notice: a summary of six points, and at the bottom of the window the outlined checkbox I have read the Legal Notice above the Continue button.](images/setup-notice.png)
+*Figure 2.3: The Legal Notice step with its summary (newer than v0.6.0).*
+
 ![The setup page's second step, Setup token, with the field for the token and Continue below it.](images/setup-screen.png)
-*Figure 2.3: The setup token comes after the Legal Notice.*
+*Figure 2.4: The setup token comes after the Legal Notice.*
 
 The crawler starts only once setup is done. Finish setup promptly all the same, so nobody else on your network can claim the instance. The library fills slowly while the DHT routing table warms up.
 
@@ -482,6 +490,8 @@ The crawler starts only once setup is done. Finish setup promptly all the same, 
 To read the notice again later, open **More** → **About**. The **Legal** section shows it.
 
 If you set up Lodestar on release candidate rc.1, rc.2 or rc.3, it never showed you the notice. After the update, the next time you open Lodestar it shows the notice first. Read it and select **I have read it, continue**. It shows again only when a later version changes the notice in substance. Apps that use an API key or a feed link keep working meanwhile.
+
+**Newer than v0.6.0:** when the notice shows again, it opens on the same summary as in setup. Select **Read the full Legal Notice** and read it. Then select **I have read the Legal Notice**, and **Continue**.
 
 > [!NOTE]
 > **Worked example**
