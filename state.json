@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-25T00:11:25Z",
+  "updated_at": "2026-12-25T00:38:48Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-25T00:11:25Z",
+  "last_heartbeat": "2026-12-25T00:38:48Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-25T00:11:25Z",
+    "updated": "2026-12-25T00:38:48Z",
     "items": [
       {
         "slot": 1,
@@ -11958,7 +11958,7 @@
         "slice": "X-sec-SD-21",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for workers is in its third review. The smaller search index is being tested on the newest code",
+        "doing": "A private fix for workers is being reworked after its third review. The smaller search index is being tested on the newest code",
         "since": "2026-12-25T00:11:25Z",
         "status": "active",
         "owner": "runner",
@@ -12013,7 +12013,7 @@
         "slice": "X-va-table-end",
         "role": "build",
         "agent": "claude",
-        "doing": "The end of the table view is ready for its pull request. Insights on phones follows",
+        "doing": "The end of the table view is in its last browser tests before its pull request. Insights on phones follows",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-24T05:39:52Z",
@@ -12024,7 +12024,7 @@
         "slice": "X-setup-texts",
         "role": "build",
         "agent": "claude",
-        "doing": "The setup texts match what Lodestar does: in its last checks. The guide for 1.0 follows",
+        "doing": "The setup texts match what Lodestar does: approved and in GitHub's tests. The guide for 1.0 follows",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-25T00:11:25Z",
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-25T00:11:25Z",
+  "heartbeat": "2026-12-25T00:38:48Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
