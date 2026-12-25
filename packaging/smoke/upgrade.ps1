@@ -35,16 +35,21 @@ function Install([string]$file, [string]$what) {
   $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/i', "`"$file`"", '/qn', '/norestart', '/l*v', "`"$logs\msi-update-$what.log`"")
   Assert ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) "installing $what failed (msiexec exit $($p.ExitCode))"
 }
+# The service reports how it ended: 0 is a clean stop, 1077 that it hasn't run yet.
 function Stop-Lodestar {
   Stop-Service Lodestar -ErrorAction SilentlyContinue
   (Get-Service Lodestar).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+  $end = Get-CimInstance Win32_Service -Filter "Name='Lodestar'"
+  Assert ($end.ExitCode -in 0, 1077) "the service ended with $($end.ExitCode) (service code $($end.ServiceSpecificExitCode))"
 }
-function Test-Library([string]$what) {
+# $flow: what to expect of the setting and what to change it to (flow.py).
+function Test-Library([string]$what, [string[]]$flow) {
   if ((Get-Service Lodestar).Status -ne 'Running') { Start-Service Lodestar }
-  & $py.Source -I (Join-Path $PSScriptRoot 'flow.py') library --library $r.library --url $url
+  & $py.Source -I (Join-Path $PSScriptRoot 'flow.py') library --library $r.library --url $url @flow
   Assert ($LASTEXITCODE -eq 0) "$what did not serve the library"
   Stop-Lodestar
 }
+# In @(…) where it's called: PowerShell hands on a list of one as the one.
 function Get-Saved { @(Get-ChildItem -LiteralPath $dataDir -Filter 'lodestar.pre-v*.db' | ForEach-Object { $_.Name }) }
 
 foreach ($r in $released) {
@@ -53,9 +58,19 @@ foreach ($r in $released) {
   Assert (-not (Test-Path $dataDir)) "$dataDir already exists"
 
   $old = Join-Path $logs "lodestar-$v-x86_64.msi"
-  Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 10 -OutFile $old "https://github.com/dvortsis/lodestar-v2/releases/download/v$v/lodestar-$v-x86_64.msi"
-  $hash = (Get-FileHash $old -Algorithm SHA256).Hash.ToLower()
-  Assert ($hash -eq $r.msi) "the v$v MSI's checksum is $hash"
+  # Its checksum pins it, so another try is safe, also after a download that was cut short.
+  for ($try = 1; ; $try++) {
+    try {
+      Invoke-WebRequest -OutFile $old "https://github.com/dvortsis/lodestar-v2/releases/download/v$v/lodestar-$v-x86_64.msi"
+      $hash = (Get-FileHash $old -Algorithm SHA256).Hash
+      Assert ($hash -eq $r.msi) "the v$v MSI's checksum is $hash"
+      break
+    } catch {
+      if ($try -ge 4) { throw }
+      Write-Host "try ${try}: $_"
+      Start-Sleep -Seconds ($try * 10)
+    }
+  }
 
   Write-Host "--- v$v"
   Install $old "$v-first"
@@ -77,18 +92,21 @@ foreach ($r in $released) {
   $in.CopyTo($out); $out.Dispose(); $in.Dispose()
   Remove-Item $gz
   Set-Content -Path (Join-Path $dataDir 'config.toml') -Encoding ascii -Value "[dht]`nenabled = false`n`n[scrape]`nenabled = false"
-  Test-Library "v$v"
-  Assert ((Get-Saved).Count -eq 0) "the $($r.library) library already holds a saved copy"
+  Test-Library "v$v" @('--set', '5')
+  Assert (@(Get-Saved).Count -eq 0) "the $($r.library) library already holds a saved copy"
 
   Write-Host "--- this release, installed over v$v"
   Install $Msi "$v-update"
   $newExe = (Get-FileHash $exe).Hash
   Assert ($newExe -ne $oldExe) "lodestar.exe is still v$v's after the update"
-  Test-Library 'this release'
+  # The setting came along. The copy the way back restores was made before this change.
+  Test-Library 'this release' @('--expect', '5', '--set', '6')
+  $setting = '5'
 
-  $saved = Get-Saved
+  $saved = @(Get-Saved)
   if ($saved.Count -eq 0) {
     Write-Host "--- the library's format is still v$v's: no way back is needed"
+    $setting = '6'
   } else {
     Assert ($saved.Count -eq 1) 'one update saved more than one copy'
     Write-Host "--- the way back, with $($saved[0])"
@@ -97,12 +115,12 @@ foreach ($r in $released) {
   }
   Install $old "$v-back"
   Assert ((Get-FileHash $exe).Hash -eq $oldExe) "lodestar.exe isn't v$v's after going back"
-  Test-Library "v$v after going back"
+  Test-Library "v$v after going back" @('--expect', $setting)
 
   Write-Host '--- and forward again'
   Install $Msi "$v-again"
   Assert ((Get-FileHash $exe).Hash -eq $newExe) "lodestar.exe isn't this release's after going forward again"
-  Test-Library 'this release, after going back'
+  Test-Library 'this release, after going back' @('--expect', $setting)
 
   $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/x', "`"$Msi`"", '/qn', '/norestart', 'REMOVE_DATA=1', '/l*v', "`"$logs\msi-update-$v-remove.log`"")
   Assert ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) "uninstall failed (msiexec exit $($p.ExitCode))"

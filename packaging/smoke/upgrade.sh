@@ -27,17 +27,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-serve() { # IMAGE: start it on the folder, sign in and find the library, stop it cleanly
+serve() { # IMAGE FLOW-ARGS...: start it on the folder, sign in and find the library, stop it cleanly
+  local image=$1
+  shift
   docker run -d --name "$name" -p "127.0.0.1:$port:8090" -v "$data:/data" \
-    -e LODESTAR_DHT_ENABLED=false -e LODESTAR_SCRAPE_ENABLED=false "$1" >/dev/null
-  if ! python3 -I "$root/packaging/smoke/flow.py" library --library "$library" --url "http://127.0.0.1:$port"; then
+    -e LODESTAR_DHT_ENABLED=false -e LODESTAR_SCRAPE_ENABLED=false "$image" >/dev/null
+  if ! python3 -I "$root/packaging/smoke/flow.py" library --library "$library" --url "http://127.0.0.1:$port" "$@"; then
     docker logs "$name" 2>&1 | tail -n 60
     return 1
   fi
   docker stop --time 60 "$name" >/dev/null
   code=$(docker inspect --format '{{.State.ExitCode}}' "$name")
   docker rm "$name" >/dev/null
-  [ "$code" = 0 ] || { echo "::error::$1 exited with $code after docker stop"; return 1; }
+  [ "$code" = 0 ] || { echo "::error::$image exited with $code after docker stop"; return 1; }
 }
 saved() { as_root find "$data" -maxdepth 1 -name 'lodestar.pre-v*.db' -printf '%f\n'; }
 
@@ -59,13 +61,16 @@ while read -r version library digest _ <&3; do
     [ "$try" -lt 4 ] || { echo "::error::v$version's image couldn't be downloaded"; exit 1; }
     sleep $((try * 10))
   done
-  serve "$old"
+  serve "$old" --set 5
   [ -z "$(saved)" ] || { echo "::error::the $library library already holds a saved copy"; exit 1; }
   echo "--- this release, over v$version"
-  serve "$new"
+  # The setting came along. The copy the way back restores was made before this change.
+  serve "$new" --expect 5 --set 6
+  setting=5
   copy=$(saved)
   if [ -z "$copy" ]; then
     echo "--- the library's format is still v$version's: no way back is needed"
+    setting=6
   else
     [ "$(wc -l <<<"$copy")" = 1 ] || { echo "::error::one update saved more than one copy"; exit 1; }
     echo "--- v$version refuses the updated library"
@@ -80,9 +85,9 @@ while read -r version library digest _ <&3; do
     echo "--- the way back, with $copy"
     docker run --rm -v "$data:/data" "$new" rollback "$copy" --yes
   fi
-  serve "$old"
+  serve "$old" --expect "$setting"
   echo "--- and forward again"
-  serve "$new"
+  serve "$new" --expect "$setting"
   as_root rm -rf "$data"
   data=""
   echo "update from v$version ok"
