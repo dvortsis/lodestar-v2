@@ -1346,6 +1346,30 @@ impl Store {
         refiled: &[Refiled<'_>],
         judged: &[i64],
     ) -> Result<Option<usize>> {
+        self.write_rejudged(generation, Some((lists_epoch, core_epoch)), refiled, judged)
+    }
+
+    /// [`Store::set_rejudged_at`] for torrents judged by their own details
+    /// alone: one that waits to be judged keeps waiting, with these marks,
+    /// as its claims are to be judged too.
+    pub fn set_marks_rejudged(
+        &mut self,
+        generation: i64,
+        refiled: &[Refiled<'_>],
+        judged: &[i64],
+    ) -> Result<Option<usize>> {
+        self.write_rejudged(generation, None, refiled, judged)
+    }
+
+    /// `serves`: the judging engine's lists and core epochs, when what it
+    /// judged is no longer to wait.
+    fn write_rejudged(
+        &mut self,
+        generation: i64,
+        serves: Option<(i64, i64)>,
+        refiled: &[Refiled<'_>],
+        judged: &[i64],
+    ) -> Result<Option<usize>> {
         const MARKS: i64 = flags::HIDDEN | flags::DEMOTED | flags::FLAGGED;
         if refiled.iter().any(|r| r.flags & !MARKS != 0) {
             return Err(Error::Invalid(
@@ -1364,7 +1388,8 @@ impl Store {
             )
             .optional()?
             .unwrap_or(0);
-        let current = lists_epoch >= list_pending::epoch(&tx)? && core_epoch >= core_now;
+        let lists_now = list_pending::epoch(&tx)?;
+        let current = serves.is_some_and(|(lists, core)| lists >= lists_now && core >= core_now);
         let mut filtered: Vec<Filtered<'_>> = Vec::with_capacity(refiled.len());
         let mut deleted = false;
         let mut marks: HashMap<i64, &Refiled<'_>> = HashMap::new();

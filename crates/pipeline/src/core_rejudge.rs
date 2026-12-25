@@ -292,16 +292,12 @@ pub(crate) fn rejudge_in(
             phase: before.phase,
         };
         match pool.next(store, key, before.after, &engine, limit, ctx, judge, wait)? {
-            parallel::Next::Rows {
-                rows,
-                generation,
-                engine,
-            } => {
+            parallel::Next::Rows { rows, generation } => {
                 let mut b = Batch::from(before.after);
                 for (id, row) in rows {
                     b.push(id, row);
                 }
-                return commit(store, before, generation, &engine, b, stalls, ctx, mark);
+                return commit(store, before, generation, b, stalls, ctx, mark);
             }
             // Nothing written: the pass stands where it was.
             parallel::Next::Wait => {
@@ -371,7 +367,7 @@ pub(crate) fn rejudge_in(
         judge,
         batch_time,
     )?;
-    commit(store, before, generation, &engine, b, stalls, ctx, mark)
+    commit(store, before, generation, b, stalls, ctx, mark)
 }
 
 /// Writes one batch of the first two phases and moves the pass past it:
@@ -384,7 +380,6 @@ fn commit(
     store: &mut Store,
     before: CorePass,
     generation: i64,
-    engine: &Engine,
     b: Batch,
     mut stalls: Vec<Stall>,
     ctx: &Backfill<'_>,
@@ -396,8 +391,7 @@ fn commit(
         // judge again later, before the pass moves past it, so a restart
         // between the two only notes it again.
         let holds = b.read_holds();
-        let Some(applied) = apply_holds(store, generation, epochs(engine), &holds, ctx, mark)?
-        else {
+        let Some(applied) = apply_holds(store, generation, None, &holds, ctx, mark)? else {
             return Ok(Some(CoreRejudged {
                 rejected: true,
                 before,
@@ -433,7 +427,7 @@ fn commit(
             ..CoreRejudged::default()
         }));
     }
-    let Some(applied) = apply(store, generation, epochs(engine), &b, ctx, mark)? else {
+    let Some(applied) = apply(store, generation, None, &b, ctx, mark)? else {
         return Ok(Some(CoreRejudged {
             rejected: true,
             before,
@@ -487,8 +481,8 @@ pub struct PendingJudged {
 
 /// Judges, by today's filter, up to `limit` of the stored torrents waiting
 /// to be judged after id `after` (or as many as [`BATCH_TIME`] allows, at
-/// least one), the claims on each first, then the torrents by their own
-/// details in one transaction: one it holds back is deleted with its
+/// least one), each by its claims and then its own details, which are
+/// written in one transaction: one it holds back is deleted with its
 /// hold written, any other gets exactly the marks today's rules give it
 /// and is served again. Only an engine that has caught up with the store's
 /// lists judges them. A torrent that can't be judged is held, as in the
@@ -564,16 +558,27 @@ pub(crate) fn judge_pending_with(
         reenrich,
         ..Default::default()
     };
-    let Some(ids) = claims_first(store, filter, &engine, &ids, claims, mark, batch_time)? else {
-        return Ok(Some(PendingJudged {
-            rejected: true,
-            ..PendingJudged::default()
-        }));
-    };
-    let b = judge_ids(store, ids, after, 0, &engine, ctx, judge, batch_time)?;
+    let now = crate::unix_now();
+    let started = Instant::now();
+    let mut b = Batch::from(after);
+    for id in ids {
+        if b.rows > 0 && started.elapsed() >= batch_time {
+            break;
+        }
+        // Its claims first: its own details serve it again.
+        let claims = crate::unverified::judge_claims_of(store, filter, &engine, id, claims, mark)?;
+        if claims.is_none() {
+            return Ok(Some(PendingJudged {
+                rejected: true,
+                ..PendingJudged::default()
+            }));
+        }
+        let row = judge_one(store, id, 0, &engine, ctx, now, judge)?;
+        b.push(id, row);
+    }
     if b.tripped() {
         let holds = b.read_holds();
-        let applied = apply_holds(store, generation, epochs(&engine), &holds, ctx, mark)?;
+        let applied = apply_holds(store, generation, Some(epochs(&engine)), &holds, ctx, mark)?;
         return Ok(Some(PendingJudged {
             judged: holds.judged,
             held: applied.map(|a| a.held).unwrap_or_default(),
@@ -582,7 +587,7 @@ pub(crate) fn judge_pending_with(
             ..PendingJudged::default()
         }));
     }
-    let Some(applied) = apply(store, generation, epochs(&engine), &b, ctx, mark)? else {
+    let Some(applied) = apply(store, generation, Some(epochs(&engine)), &b, ctx, mark)? else {
         return Ok(Some(PendingJudged {
             rejected: true,
             ..PendingJudged::default()
@@ -594,33 +599,6 @@ pub(crate) fn judge_pending_with(
         last: b.last,
         ..PendingJudged::default()
     }))
-}
-
-/// Judges the claims on the torrents `ids`, which wait to be judged, for as
-/// long as `time` allows, at least one's. Gives those it did, the only ones
-/// whose own details are to be judged now: that serves them again. `None`
-/// when the rules changed part-way.
-pub(crate) fn claims_first<'a>(
-    store: &mut Store,
-    filter: &Handle,
-    engine: &Engine,
-    ids: &'a [i64],
-    ctx: crate::unverified::Ctx<'_>,
-    mark: &dyn Fn(&Store, &[[u8; 20]]),
-    time: Duration,
-) -> Result<Option<&'a [i64]>, Error> {
-    let started = Instant::now();
-    let mut through = 0;
-    for &id in ids {
-        if through > 0 && started.elapsed() >= time {
-            break;
-        }
-        if crate::unverified::judge_claims_of(store, filter, engine, id, ctx, mark)?.is_none() {
-            return Ok(None);
-        }
-        through += 1;
-    }
-    Ok(Some(&ids[..through]))
 }
 
 /// The pass's phase once both phases are done and only ranges the breaker
@@ -877,8 +855,7 @@ fn retry_stall(
         // Hold what today's core holds among the torrents that did read,
         // then send the range to the back of the list, whole.
         let holds = b.read_holds();
-        let Some(applied) = apply_holds(store, generation, epochs(&engine), &holds, ctx, mark)?
-        else {
+        let Some(applied) = apply_holds(store, generation, None, &holds, ctx, mark)? else {
             return Ok(Some(CoreRejudged {
                 rejected: true,
                 before,
@@ -897,7 +874,7 @@ fn retry_stall(
         }
         return Err(Error::Invalid(BREAKER));
     }
-    let Some(applied) = apply(store, generation, epochs(&engine), &b, ctx, mark)? else {
+    let Some(applied) = apply(store, generation, None, &b, ctx, mark)? else {
         return Ok(Some(CoreRejudged {
             rejected: true,
             before,
@@ -1089,6 +1066,12 @@ pub(crate) fn unread(store: &Store, id: i64, engine: &Engine) -> Result<Row, Err
     ))
 }
 
+/// The epochs an engine was loaded at: its lists' and its core's (your
+/// rules, the packs and the core switches).
+fn epochs(engine: &Engine) -> (i64, i64) {
+    (engine.lists_epoch, engine.core_epoch)
+}
+
 /// What a batch's write held.
 struct Applied {
     held: Vec<[u8; 20]>,
@@ -1099,18 +1082,14 @@ struct Applied {
 /// deleted with its hold written; every other torrent judged gets exactly
 /// the marks today's rules give it), marking the hashes it holds for
 /// intake first. `None` when the rules changed under it, so nothing was
-/// written. `lists_epoch` is the judging engine's
-/// ([`Store::set_rejudged_at`]).
-/// The epochs an engine was loaded at: its lists' and its core's (your
-/// rules, the packs and the core switches).
-fn epochs(engine: &Engine) -> (i64, i64) {
-    (engine.lists_epoch, engine.core_epoch)
-}
-
+/// written. `serves`: the judging engine's [`epochs`], when the claims are
+/// judged too and a torrent that waited is served again
+/// ([`Store::set_rejudged_by`]); without them it goes on waiting
+/// ([`Store::set_marks_rejudged`]).
 fn apply(
     store: &mut Store,
     generation: i64,
-    (lists_epoch, core_epoch): (i64, i64),
+    serves: Option<(i64, i64)>,
     b: &Batch,
     ctx: &Backfill<'_>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
@@ -1133,10 +1112,11 @@ fn apply(
     if !held.is_empty() {
         mark(store, &held);
     }
-    if store
-        .set_rejudged_by(generation, lists_epoch, core_epoch, &refiled, &b.read)?
-        .is_none()
-    {
+    let written = match serves {
+        Some((lists, core)) => store.set_rejudged_by(generation, lists, core, &refiled, &b.read),
+        None => store.set_marks_rejudged(generation, &refiled, &b.read),
+    };
+    if written?.is_none() {
         return Ok(None);
     }
     Ok(Some(Applied { held, held_back }))
@@ -1147,7 +1127,7 @@ fn apply(
 fn apply_holds(
     store: &mut Store,
     generation: i64,
-    epochs: (i64, i64),
+    serves: Option<(i64, i64)>,
     holds: &Batch,
     ctx: &Backfill<'_>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
@@ -1158,7 +1138,7 @@ fn apply_holds(
             held_back: 0,
         }));
     }
-    apply(store, generation, epochs, holds, ctx, mark)
+    apply(store, generation, serves, holds, ctx, mark)
 }
 
 /// The pass's totals with a written batch counted.

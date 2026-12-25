@@ -112,8 +112,8 @@ pub(crate) fn torrents_with(
 /// together. The place in the store moves once a whole batch is written.
 /// A restart reads that batch again, and what's there already stays.
 ///
-/// A claim changed or deleted between the two can leave its former row: a
-/// lookup then gives a torrent too many, which is judged as any other.
+/// A claim changed or deleted between the two isn't written: each is looked
+/// at again as it's written, so the table never has a row no claim gives.
 #[derive(Debug, Default)]
 pub struct Fill {
     /// The claims read, not all written yet: signature, torrent, source.
@@ -234,7 +234,8 @@ impl Fill {
             {
                 let mut add = tx.prepare_cached(
                     "INSERT OR IGNORE INTO claim_sigs (sig, torrent_id, source_id)
-                     VALUES (?1, ?2, ?3)",
+                     SELECT ?1, torrent_id, source_id FROM torrent_claims
+                     WHERE torrent_id = ?2 AND source_id = ?3 AND claim_sig(data) = ?1",
                 )?;
                 for row in self.batch[self.written..].iter().take(limit) {
                     add.execute(*row)?;
@@ -454,8 +455,7 @@ mod tests {
 
         /// Whatever writes and deletes claims, before the table, while it's
         /// filled and after: a lookup answers only once the table has every
-        /// claim. It has none too many, but for one changed or deleted
-        /// between its read and its write.
+        /// claim, and it never has one too many.
         #[test]
         fn the_table_follows_the_claims(
             before in prop::collection::vec(op(), 0..12),
@@ -468,15 +468,12 @@ mod tests {
                 apply(&mut s, &mut going, op);
             }
             unfilled(&s);
-            let mut late: Vec<[i64; 3]> = Vec::new();
             for op in &after {
-                late.extend(going.batch.iter().copied());
                 apply(&mut s, &mut going, op);
                 let (got, want) = rows(&s);
-                let known = |r: &[i64; 3]| want.contains(r) || late.contains(r);
-                prop_assert!(got.iter().all(known), "{:?} {:?}", got, want);
+                prop_assert!(got.iter().all(|r| want.contains(r)), "{:?} {:?}", got, want);
                 if s.claim_sigs_filled().unwrap() {
-                    prop_assert!(want.iter().all(|r| got.contains(r)), "{:?} {:?}", got, want);
+                    prop_assert_eq!(got, want);
                 } else {
                     prop_assert!(s.torrents_claimed_with(&[1], 9).unwrap().is_none());
                 }
@@ -484,7 +481,7 @@ mod tests {
             fill_on(&mut s, &mut going, 2);
             prop_assert!(s.claim_sigs_filled().unwrap());
             let (got, want) = rows(&s);
-            prop_assert!(want.iter().all(|r| got.contains(r)), "{:?} {:?}", got, want);
+            prop_assert_eq!(got, want);
         }
     }
 
@@ -540,20 +537,44 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    /// A claim changed between the fill's read and its write leaves a row,
-    /// and can be written back to what it was.
+    /// Claims changed or deleted between the fill's read and its write,
+    /// their source's or torrent's purge included, aren't written as they
+    /// were.
     #[test]
-    fn a_leftover_row_stops_no_write() {
+    fn what_goes_while_its_batch_waits_leaves_no_row() {
         let mut s = store();
-        let put = |s: &mut Store, size| apply(s, &mut Fill::default(), &Op::Put(1, 1, Some(size)));
-        put(&mut s, 7);
+        for id in 1..=4 {
+            apply(&mut s, &mut Fill::default(), &Op::Put(id, 1, Some(7)));
+        }
+        apply(&mut s, &mut Fill::default(), &Op::Put(4, 2, Some(7)));
         unfilled(&s);
         let mut going = Fill::default();
         assert!(!going.step(&mut s, 9, Duration::MAX).unwrap());
-        put(&mut s, 8);
+        assert!(going.writes());
+        apply(&mut s, &mut Fill::default(), &Op::Put(1, 1, Some(8)));
+        apply(&mut s, &mut Fill::default(), &Op::DropTorrent(2));
+        apply(&mut s, &mut Fill::default(), &Op::Purge(2));
         assert!(going.step(&mut s, 9, Duration::MAX).unwrap());
-        assert_eq!(rows(&s).0.len(), 2);
-        put(&mut s, 7);
+        let (got, want) = rows(&s);
+        assert_eq!((got.len(), &got), (3, &want));
+    }
+
+    /// A row that's there already stops no claim's write.
+    #[test]
+    fn a_row_there_already_stops_no_write() {
+        let mut s = store();
+        for (id, size) in [(1, 7), (2, 8)] {
+            s.conn
+                .execute(
+                    "INSERT INTO claim_sigs (sig, torrent_id, source_id) VALUES (?1, ?2, 1)",
+                    params![key(size) as i64, id],
+                )
+                .unwrap();
+        }
+        // Written, and changed to it.
+        apply(&mut s, &mut Fill::default(), &Op::Put(1, 1, Some(7)));
+        apply(&mut s, &mut Fill::default(), &Op::Put(2, 1, Some(9)));
+        apply(&mut s, &mut Fill::default(), &Op::Put(2, 1, Some(8)));
         let (got, want) = rows(&s);
         assert_eq!(got, want);
     }

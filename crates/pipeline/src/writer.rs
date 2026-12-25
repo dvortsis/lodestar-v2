@@ -6443,24 +6443,165 @@ mod tests {
             assert!(!w.fills_claim_sigs());
         }
 
-        /// A batch out of time gives only the torrents whose claims it
-        /// judged to be judged by their own details.
+        /// Judges a batch of what waits, with `time` for it.
+        fn judge_waiting(lib: &mut Library, time: Duration) -> crate::core_rejudge::PendingJudged {
+            let filter = lib.w.filter.clone();
+            let ctx = crate::enrich::Backfill {
+                filter: Some(&filter),
+                sealer: None,
+                quarantine_secs: 1,
+                adult: Default::default(),
+            };
+            let judged = crate::core_rejudge::judge_pending_with(
+                lib.store(),
+                &filter,
+                0,
+                N,
+                &ctx,
+                None,
+                &|_, _| {},
+                &lodestar_filter::reclassify::rejudge_core_views,
+                time,
+            );
+            judged.unwrap().unwrap()
+        }
+
+        /// Puts the torrents with a claim that lists the reported files
+        /// aside, and has the engine read the key.
+        async fn put_aside(lib: &mut Library) {
+            lib.fill().await;
+            let (found, hash) = (aside(vec![sig(&first())]), lib.reported);
+            lib.store()
+                .report_cs_hashes_aside(&[hash], 0, 1, Some(&found))
+                .unwrap();
+            lib.note();
+            assert_eq!(lib.served().len(), N - BAD.len());
+        }
+
+        /// A batch has one time for claims and details: out of it, the
+        /// torrents past the first wait with their claims as they were.
         #[tokio::test]
-        async fn a_batch_out_of_time_goes_on_with_what_it_judged() {
+        async fn a_batch_out_of_time_leaves_the_rest_waiting() {
             let mut lib = Library::new();
-            let (filter, ids) = (lib.w.filter.clone(), lib.ids.clone());
-            for (time, n) in [(Duration::ZERO, 1), (Duration::MAX, N)] {
-                let judged = crate::core_rejudge::claims_first(
-                    lib.store(),
-                    &filter,
-                    &filter.current(),
-                    &ids,
-                    unverified::Ctx::default(),
-                    &|_, _| {},
-                    time,
-                );
-                assert_eq!(judged.unwrap().unwrap(), &ids[..n]);
+            put_aside(&mut lib).await;
+            let judged = judge_waiting(&mut lib, Duration::ZERO);
+            assert_eq!((judged.judged, judged.last), (0, lib.ids[BAD[0]]));
+            assert_eq!(lib.gone(), BAD[..1]);
+            assert_eq!(lib.served().len(), N - BAD.len());
+            let left = lib.ids[BAD[1]];
+            assert_eq!(lib.store().claim_sources(left).unwrap().len(), 1);
+            assert_eq!(lib.store().list_pending_count().unwrap(), 1);
+            judge_waiting(&mut lib, Duration::MAX);
+            assert_eq!(lib.gone(), BAD);
+        }
+
+        /// The re-judge of every stored torrent looks at its own details
+        /// alone: one put aside waits on for its claims to be judged, even
+        /// when it goes first.
+        #[tokio::test]
+        async fn the_rejudge_serves_none_put_aside() {
+            let mut lib = Library::new();
+            put_aside(&mut lib).await;
+            for _ in 0..100 {
+                if lib.w.core_rejudge.done {
+                    break;
+                }
+                lib.w.rejudge_core().await;
             }
+            assert!(lib.w.core_rejudge.done);
+            assert_eq!(lib.served().len(), N - BAD.len());
+            assert!(lib.gone().is_empty());
+            assert_eq!(lib.store().list_pending_count().unwrap(), BAD.len() as i64);
+            judge_waiting(&mut lib, Duration::MAX);
+            assert_eq!(lib.gone(), BAD);
+        }
+
+        /// None put aside waits for ever: the writer's own loop judges it
+        /// after a restart, and serves it again when its claims are gone.
+        #[tokio::test]
+        async fn a_torrent_aside_is_judged_after_a_restart_or_a_purge() {
+            use lodestar_store::unverified::PurgeCursor;
+            for purged in [false, true] {
+                let mut lib = Library::new();
+                put_aside(&mut lib).await;
+                while !lib.w.core_rejudge.done {
+                    lib.w.rejudge_core().await;
+                }
+                if purged {
+                    let feed = SourceId::new(1).unwrap();
+                    lib.store().begin_source_purge(feed, 1).unwrap();
+                    let mut from = Some(PurgeCursor::START);
+                    while let Some(at) = from {
+                        from = lib.store().purge_source(feed, at, 100).unwrap().next;
+                    }
+                }
+                drop(lib.w.store.take());
+                let store = Store::open(&lib.db, StoreConfig::default()).unwrap();
+                lib.w = Library::writer(store);
+                lib.note();
+                let api = Store::open(&lib.db, StoreConfig::default()).unwrap();
+                let looped = Looped::start(lib.w);
+                until("judged", || api.list_pending_count().unwrap() == 0).await;
+                looped.stop().await;
+                for i in BAD {
+                    let served = api.torrent(lib.ids[i]).unwrap().is_some();
+                    assert_eq!(served, purged, "{i}");
+                }
+            }
+        }
+
+        /// A claim stored under a source id out of range can't be judged:
+        /// it's taken off, and the torrent is served again.
+        #[tokio::test]
+        async fn a_claim_under_an_odd_source_is_taken_off() {
+            let mut lib = Library::new();
+            let odd = lib.ids[BAD[0]];
+            let c = lib.store().connection();
+            c.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
+                .unwrap();
+            let sql = "UPDATE torrent_claims SET source_id = 200 WHERE torrent_id = ?1";
+            assert_eq!(c.execute(sql, [odd]).unwrap(), 1);
+            c.execute_batch("PRAGMA foreign_keys = ON; PRAGMA ignore_check_constraints = OFF;")
+                .unwrap();
+            put_aside(&mut lib).await;
+            // Taking it off has the batch judged again.
+            assert!(judge_waiting(&mut lib, Duration::MAX).rejected);
+            judge_waiting(&mut lib, Duration::MAX);
+            assert!(lib.store().claim_sources(odd).unwrap().is_empty());
+            assert!(lib.served().contains(&BAD[0]));
+            assert_eq!(lib.gone(), BAD[1..]);
+        }
+
+        /// Out of time, a scan asks the table for its keys over several
+        /// steps, and asks again for those an error left.
+        #[tokio::test]
+        async fn a_scan_asks_for_its_keys_a_few_at_a_time() {
+            let mut lib = Library::new();
+            lib.fill().await;
+            lib.scan().await;
+            for key in [sig(&first()), sig(&second())] {
+                lib.store().add_cs_sig(key, 1).unwrap();
+            }
+            lib.note();
+            lib.w.key_scan.keys = Some(1);
+            lib.w.key_scan.time = Some(Duration::ZERO);
+            // The first step reads the keys, the next asks for one.
+            for _ in 0..2 {
+                lib.w.scan_keys().await;
+            }
+            assert!(lib.gone().is_empty());
+            let rename = |lib: &mut Library, from: &str, to: &str| {
+                let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+                lib.store().connection().execute_batch(&sql).unwrap();
+            };
+            rename(&mut lib, "claim_sigs", "elsewhere");
+            lib.w.scan_keys().await;
+            assert!(!lib.w.key_scan.ready(), "it failed");
+            rename(&mut lib, "elsewhere", "claim_sigs");
+            lib.w.key_scan.backoff.retry_due(i64::MAX);
+            lib.w.scan_keys().await;
+            lib.scan().await;
+            assert_eq!(lib.gone(), [LATER, BAD[0], BAD[1]]);
         }
 
         /// A step after a long one takes fewer claims, never none.
