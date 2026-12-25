@@ -408,7 +408,8 @@ pub(crate) async fn login(
     Ok(signed_in(session))
 }
 
-/// Clears the session cookie. The body is ignored but must be JSON.
+/// Ends the session the cookie names and clears the cookie. Other sessions
+/// go on. The body is ignored but must be JSON.
 #[utoipa::path(
     operation_id = "logout",
     post,
@@ -419,11 +420,39 @@ pub(crate) async fn login(
         status = 200,
         body = OkResponse,
         headers(("Set-Cookie" = String, description = "Clears the session cookie."))
+    ),
+    (
+        status = 500,
+        body = crate::dto::error::ErrorEnvelope,
+        description = "The session has ended and the cookie is cleared, but that couldn't be saved (`sign_out_not_saved`). Free up disk space, then sign out other sessions.",
+        headers(("Set-Cookie" = String, description = "Clears the session cookie."))
     ))
 )]
 pub(crate) async fn logout(State(s): State<ApiState>, headers: HeaderMap) -> ApiResult<Response> {
     same_origin_json(&headers)?;
-    Ok(with_cookie(s.auth.logout_cookie()))
+    let cleared = s.auth.logout_cookie();
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    if let Some(cookie) = cookie.map(str::to_owned) {
+        // It writes a file: not on the async threads.
+        let auth = s.auth.clone();
+        let ended = tokio::task::spawn_blocking(move || auth.sign_out(&cookie))
+            .await
+            .map_err(internal)?;
+        if let Err(e) = ended {
+            return Ok(([(header::SET_COOKIE, cleared)], not_saved(e)).into_response());
+        }
+    }
+    Ok(with_cookie(cleared))
+}
+
+/// Signed out, but only until a restart: said as it is, never as done.
+fn not_saved(e: AuthError) -> ApiError {
+    let _logged = internal(e);
+    ApiError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "sign_out_not_saved",
+        "You're signed out in this browser. Lodestar couldn't save that, so free up disk space and sign out other sessions once you're back in.",
+    )
 }
 
 /// Changes the password and ends every other session.

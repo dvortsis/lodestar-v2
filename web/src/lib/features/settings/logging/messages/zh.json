@@ -503,6 +503,8 @@
 	"settings_logging_ev_auth_password_changed_h": "密码已更改。",
 	"settings_logging_ev_auth_sessions_revoked_n": "会话已登出",
 	"settings_logging_ev_auth_sessions_revoked_h": "已结束已登录的会话。",
+	"settings_logging_ev_auth_sign_out_list_full_n": "所有会话均已退出",
+	"settings_logging_ev_auth_sign_out_list_full_h": "已退出会话的列表已满，因此结束了所有会话。",
 	"settings_logging_ev_auth_proxy_changed_n": "代理信任已更改",
 	"settings_logging_ev_auth_proxy_changed_h": "信任反向代理的设置已更改。",
 	"settings_logging_ev_auth_proxy_forced_off_n": "代理信任已关闭",
