@@ -852,3 +852,37 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-25T09:25Z: a worker's send queue is 4 MiB (runner, §2.26): seven alternating pairs, no measurable difference to 8 MiB. Next for slot 2: X-worker-peak-room, first one whole measurement.
 - 2026-12-25T09:29Z: slot 5's next slice is X-sec-SD-18-20.
 - 2026-12-25T09:38Z: #1735 X-cmp-pins red on windows bins: the guided tests' fake qBittorrent answers 5.0.3, below the new pin (5.3.1); slot 6 changes the tests only, one push. Sizes merged with main pass. #1737: 14 wanted picture changes (smoke settings), regenerated with the review's fixes.
+- 2026-12-25T09:40Z, X-va-settings-b sizes granted: Blocklists first view 30,794 B, Filters 32,641, Sources 36,225 (measured again at its PR); names for 30 settings in the Overview. To name to the owner with 1.0.
+- 2026-12-25T09:45Z, #1737 at 9d90bbca: review FIX FIRST (seven points: scroll after late loading, focus, the list's height, the id test, pictures), sent to slot 8; find on demand may grow to 9,900 B. Same reviewer (a1894a409f64eb03c) reads the difference.
+- 2026-12-25T09:47Z, #1736: CI's Chromium 156 leaves a focused control under the row that stays (159 doesn't); fixed by script, sizes granted: Insights overview 51,685 B, stage pages 32,779 B (replace the figures above). Two pushes (fix, then the picture marker's removal).
+- 2026-12-25T09:55Z: #1735 at 4547afe5 (tests only on top of 094ce5ef).
+- 2026-12-25T10:01Z: X-cmp-home-guard-r2 at e221f3f2 (one commit on #1735's 4547afe5), pushed without PR next; reviewer a191572f9d08d6798 reads the restack; PR after #1735.
+- 2026-12-25T10:13Z, #1736 sizes granted: Insights overview 51,712 B, stage pages 32,806 B (up to 64 B more each); they replace the earlier ones.
+- 2026-12-25T10:18Z: X-cmp-home-guard-r2 at e221f3f2: review MERGE AFTER FIXES (one), sent; I read the next commit; PR after #1735.
+- 2026-12-25T10:31Z, X-funnel-crash-reconcile (slot 1): queue rows go to a small log in the settings table, folded at the 300 s save; runner: counts and entries flushed together every 5 s; goals at most 1.25x today's bytes at 200,000 keys, 60 MB an hour more at small sizes, ingest within 2 %. A source switched off before a restart has its queued keys counted as evicted.
+- 2026-12-25T10:35Z: #1737 at 48342f1b (all eight points; marker in): reviewer a1894a409f64eb03c reads the difference; sizes granted as measured (find on demand 9,871 B, first views about +50 B more each, Settings section 34,100, Filters 32,685, Sources 36,258).
+- 2026-12-25T10:38Z: #1736 at 2bc0c5de (focus under the row, by script); the pictures and the marker's removal follow.
+- 2026-12-25T10:43Z: X-flake-peer-check-port (slot 6, own small PR): two tests of crates/integrations/tests/peer_check.rs share a port that one of them had dropped. I read it myself.
+- X-cmp-update-folder (1.0, slot 6 after X-cmp-real-smoke; entry in r66): an update with a new downloads folder that fails later starts the earlier version with the new folder until its next start; it should get its own back.
+- 2026-12-25T10:46Z: #1735 X-cmp-pins merged (6de0c343).
+- 2026-12-25T10:54Z: #1738 X-cmp-home-guard at 7744bab8 and #1739 X-flake-peer-check-port at e7b9cc53 read and approved; merge when green (sizes of #1738 merged with main first).
+- 2026-12-25T10:55Z: #1737 at 48342f1b: MERGE AFTER FIXES (two small scroll cases), sent; the last commit removes the marker, I read it and look at the 55 pictures.
+- 2026-12-25T10:59Z: X-va-theme-gates finished locally (3e0bfad8): 24 pictures in 12 themes move; disabled labels at least 2.20:1 (1.27 before), a disabled field's outline fades with it (1.83:1 at the lowest); pushed without PR for a fresh review; PR after #1736 and #1737.
+- 2026-12-25T11:13Z: #1736's 20 pictures (e3d4beb1) looked at and approved; the last push removes the marker. For X-va-page-frame: a space before the full stop in 'Last updated … ago .', and the funnel's caption 'Each percentage is of the stage before.' is larger than its neighbours.
+- 2026-12-25T11:13Z: nightly CI, E2E (all themes) and Release on 54dfe91d all green; #1736 merged with main passes the size check.
+- #1736: last head 2dc5114e (marker removed only), watched; merge when green (sizes merged with main measured: fine). X-va-page-frame also takes: at 320 px "Times in UTC" drops to the next line on the left.
+- 2026-12-25T11:19Z: X-va-theme-gates pushed at ba39cf87 (no PR); before/after for six themes looked at: approved; open: long names in the picker's three columns; fresh reviewer running (worktree rv-th).
+- 2026-12-25T11:26Z: X-va-page-frame step 0 approved: three PRs (state screens; frame and header; Detail in two columns, takes DR-a-14's label part from X-dra-detail-compare, may land after M8-DR). Runner refinement: pages centred, two widths (top bar's contents, Search, Discover, Logs up to 1920 px; all others up to 1536 px), reversing X-page-frame's left alignment; no Help link on Search. To name to the owner with 1.0.
+- 2026-12-25T11:26Z: #1737's 55 pictures (13acef1c) looked at and approved; its last push (two scroll cases, marker) still to come.
+- 2026-12-25T11:33Z: merged #1736 X-va-insights-phone (ba026828) and #1739 X-flake-peer-check-port (e414209c).
+- #1740 X-sec-SD-22 (SD-22 fix, detail held) open at fdee7fab: read, approved, merges when green.
+- 2026-12-25T11:41Z: long crawl, preparation (part one) half-way: indexed 23.6M of 46.8M, about 1,700/s, end about 15:30Z; memory with swap 1,813 MiB, 212 GiB free, no errors; WARN search.indexer_retry 3 (ask for its reason with the end report).
+- 2026-12-25T11:41Z: X-va-theme-gates: picker fixed locally (as many 216 px cards as fit; long names break; new browser test); waits for reviewer and #1737. For M8-DR: Appearance at 200% text scrolls sideways at 390, 1024 and 1100 px, not from the picker (older).
+- 2026-12-25T11:48Z: X-va-theme-gates: MERGE AFTER FIXES (tests hold the two figures; a computed-style check; three sentences); sent; PR after #1737. Read-only (locked) text settings keep the enabled look: fine, for M8-DR to judge.
+- 2026-12-25T11:51Z: merged #1738 X-cmp-home-guard (7e185fd1).
+- 2026-12-25T12:04Z: long crawl: part one complete (46,756,786 judged, 4 h; 156 GiB free); part two's entry is in the inbox and waits for 'the owner is ready'.
+- 2026-12-25T12:07Z: X-va-page-frame-a grants: /t/[hash] 16,334, index-state banners 5,505, Insights overview 51,762, Detail drawer 29,040, Settings Jobs +2, new: Alert that is gone 3,578, Torrent that is gone 2,939 B (each + up to 16).
+- 2026-12-25T12:14Z: X-sec-SD-18-20: review MERGE AFTER FIXES at eef89aec; findings sent to slot 5; one push next.
+- 2026-12-25T12:19Z: merged #1740 X-sec-SD-22 (01ac29d4).
+- 2026-12-25T12:28Z: X-sec-SD-18-20 approved at b588a25d; PR next.
+- 2026-12-25T12:33Z: merged #1741 X-sec-SD-18-20 (077072e1).

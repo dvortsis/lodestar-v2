@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-25T09:38:21Z",
+  "updated_at": "2026-12-25T12:38:46Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-25T09:38:21Z",
+  "last_heartbeat": "2026-12-25T12:38:46Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9536,8 +9536,8 @@
     ],
     "last_heartbeat_note": "2026-12-25T06:38Z: 1298d1f4 passed every test; a85379b8 runs, nothing failed.",
     "last_green": {
-      "commit": "1298d1f4",
-      "at": "2026-12-25T06:38:00Z",
+      "commit": "7e185fd1",
+      "at": "2026-12-25T12:40:18Z",
       "note": "full CI and web green"
     }
   },
@@ -11940,14 +11940,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-25T09:38:21Z",
+    "updated": "2026-12-25T12:38:46Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-funnel-crash-reconcile",
         "role": "build",
         "agent": "claude",
-        "doing": "Counts that stay right after a crash: being built",
+        "doing": "Counts that stay right after a crash: being built and measured",
         "since": "2026-12-25T09:38:21Z",
         "status": "active",
         "owner": "runner",
@@ -11980,7 +11980,7 @@
         "slice": "X-va-theme-gates",
         "role": "build",
         "agent": "claude",
-        "doing": "Clearer field borders and notices in every theme: built, waits for the Insights change",
+        "doing": "Clearer field borders and notices in every theme: reviewed and corrected, waits for the Settings change",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11988,35 +11988,35 @@
       },
       {
         "slot": 5,
-        "slice": "X-sec-SD-22",
+        "slice": "X-guard-mcp-tools",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix is with its reviewer. Next: the guards of the repository's own tools",
-        "since": "2026-12-25T07:20:25Z",
+        "doing": "The guards of the repository's own tools: second part, being tested",
+        "since": "2026-12-25T12:38:46Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
       {
         "slot": 6,
-        "slice": "X-cmp-pins",
+        "slice": "X-sec-SD-28",
         "role": "build",
         "agent": "claude",
-        "doing": "Newer versions of the helper apps: approved, one correction to its Windows tests",
+        "doing": "A private fix: goes to its reviewer next",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-24T06:40:11Z"
+        "since": "2026-12-25T12:38:46Z"
       },
       {
         "slot": 7,
-        "slice": "X-va-insights-phone",
+        "slice": "X-va-page-frame",
         "role": "build",
         "agent": "claude",
-        "doing": "Insights on phones: approved, new comparison pictures being made",
+        "doing": "One clear screen for a page or part that isn't there: built, being tested. Page layout next",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-25T03:38:42Z",
+        "since": "2026-12-25T12:38:46Z",
         "status": "active"
       },
       {
@@ -12024,7 +12024,7 @@
         "slice": "X-va-settings",
         "role": "build",
         "agent": "claude",
-        "doing": "Settings easier to find your way in: in review",
+        "doing": "Settings easier to find your way in: approved, final tests",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-25T09:38:21Z",
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-25T09:38:21Z",
+  "heartbeat": "2026-12-25T12:38:46Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13221,7 +13221,7 @@
     ]
   },
   "next_pick": {
-    "note": "2026-12-24T03:40:16Z: all eight slots are busy. Next, in order: the private security fixes; X-index-bytes (slot 2, after #1702); X-cmp-pins, then X-cmp-real-smoke (slot 6); X-va-insights-phone (slot 7, after X-va-table-end); X-consent-gate-lift-account (slot 5); M8-DOC-3a (after 0.6.0 is published); M8-DR (after the X-va fixes); small slices from the runner's notes.",
+    "note": "2026-12-25T12:40:18Z: all eight slots are busy. Next, in order: the private security fixes; X-cmp-real-smoke, then X-cmp-update-folder (slot 6); X-va-page-frame and X-va-settings-b, then M8-DR and X-guide-shots-refresh; X-consent-gate-lift-account (slot 5); M8-DOC-3a-3; small slices from the runner's notes.",
     "unheld": true
   },
   "merge_order": [],
