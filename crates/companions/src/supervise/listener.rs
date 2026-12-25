@@ -79,6 +79,19 @@ pub(crate) fn connection_in_table(
     linux::connection(table, v6, server, client)
 }
 
+/// Whether that table has the connection's server side in any other state:
+/// one its server has closed, or half of it, but could still read from.
+/// `None` when a row can't be read.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn closing_in_table(
+    table: &str,
+    v6: bool,
+    server: std::net::SocketAddr,
+    client: std::net::SocketAddr,
+) -> Option<bool> {
+    linux::closing(table, v6, server, client)
+}
+
 /// How a socket's holder stands to this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Kin {
@@ -786,6 +799,37 @@ mod linux {
         server: std::net::SocketAddr,
         client: std::net::SocketAddr,
     ) -> Option<Vec<(u32, u64)>> {
+        let all = sides(table, v6, server, client)?.into_iter();
+        Some(all.filter(|s| s.live).map(|s| (s.uid, s.inode)).collect())
+    }
+
+    /// See [`super::closing_in_table`].
+    pub(super) fn closing(
+        table: &str,
+        v6: bool,
+        server: std::net::SocketAddr,
+        client: std::net::SocketAddr,
+    ) -> Option<bool> {
+        let all = sides(table, v6, server, client)?;
+        Some(all.iter().any(|s| !s.live))
+    }
+
+    /// One socket on the server side of a connection.
+    struct Side {
+        uid: u32,
+        inode: u64,
+        /// In one of the [`LIVE`] states.
+        live: bool,
+    }
+
+    /// Every socket whose local address is `server` and remote address
+    /// `client`, whatever its state.
+    fn sides(
+        table: &str,
+        v6: bool,
+        server: std::net::SocketAddr,
+        client: std::net::SocketAddr,
+    ) -> Option<Vec<Side>> {
         let mut found = Vec::new();
         for line in table.lines().skip(1) {
             if line.trim().is_empty() {
@@ -798,11 +842,9 @@ mod linux {
             let inode: u64 = inode.parse().ok()?;
             let local = endpoint(local, v6)?;
             let remote = endpoint(remote, v6)?;
-            if !LIVE.contains(st) {
-                continue;
-            }
             if same(local, server) && same(remote, client) {
-                found.push((uid, inode));
+                let live = LIVE.contains(st);
+                found.push(Side { uid, inode, live });
             }
         }
         Some(found)
@@ -1061,6 +1103,9 @@ mod linux {
                 let hit = (ra, qpa, rb, qpb) == (sa, pa, sb, pb) && ["01", "03", "08"].contains(&st);
                 let want = if hit { vec![(uid, 77)] } else { vec![] };
                 proptest::prop_assert_eq!(connection(&t, false, server, client), Some(want));
+                // In any other state, it's still told that it's there.
+                let ends = (ra, qpa, rb, qpb) == (sa, pa, sb, pb);
+                proptest::prop_assert_eq!(closing(&t, false, server, client), Some(ends && !hit));
                 // The row's own ends always find it, in a live state.
                 let own = connection(
                     &t,
@@ -1070,6 +1115,13 @@ mod linux {
                 );
                 let live = ["01", "03", "08"].contains(&st);
                 proptest::prop_assert_eq!(own, Some(if live { vec![(uid, 77)] } else { vec![] }));
+                let shut = closing(
+                    &t,
+                    false,
+                    std::net::SocketAddr::from((ra, qpa)),
+                    std::net::SocketAddr::from((rb, qpb)),
+                );
+                proptest::prop_assert_eq!(shut, Some(!live));
             }
         }
 

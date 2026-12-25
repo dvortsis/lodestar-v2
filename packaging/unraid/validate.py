@@ -31,7 +31,7 @@ TEMPLATES = {
     # format has no field for it (<Requires> is free text shown on the install page), so this table
     # is the machine-readable source: check() makes the Overview and <Requires> name it, and refuses
     # a pin to an older release.
-    "lodestar-worker.xml": {"webui": False, "vars": {"LODESTAR_JOIN", "LODESTAR_TOKEN"}, "requires": "v0.6"},
+    "lodestar-worker.xml": {"webui": False, "vars": {"LODESTAR_JOIN", "LODESTAR_TOKEN"}, "requires": "v1.0"},
 }
 IMAGE = "ghcr.io/dvortsis/lodestar-v2"
 ROOT = Path(__file__).resolve().parents[2]
@@ -288,7 +288,7 @@ def check(path: Path, rules: dict) -> list[str]:
     for name in names:
         if name not in requires:
             errors.append(f"<Requires> must name the running container {name!r} (it runs in that container's network)")
-    # The first sentence says what the container is. A leading "Requires Lodestar v0.6+." comes first.
+    # The first sentence says what the container is. A leading "Requires Lodestar v1.0+." comes first.
     overview = " ".join((root.findtext("Overview") or "").split())
     sentences = [x for x in re.split(r"(?<=[.!?])\s+", overview) if x and not x.startswith("Requires ")]
     first = sentences[0] if sentences else ""

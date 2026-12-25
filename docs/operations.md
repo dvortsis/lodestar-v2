@@ -12,7 +12,7 @@ How to install, run and look after Lodestar. It follows `docs/architecture.md`
 not built yet; don't rely on it. Unmarked statements describe the code on
 `main` today.
 
-**Published release: v0.6.0.** The [release setup guide](user/README.md) covers it step by step. This page also describes what's on `main`, which is ahead of that release. Workers and companions come with 1.0: v0.6.0 leaves them out, and `lodestar worker` and `lodestar companion` refuse to run there.
+**Published release: v0.6.1.** The [release setup guide](user/README.md) covers it step by step. This page also describes what's on `main`, which is ahead of that release. Workers and companions come with 1.0: v0.6.1 leaves them out, and `lodestar worker` and `lodestar companion` refuse to run there.
 
 ## 1. What Exists Today
 
@@ -34,15 +34,15 @@ Common environment variables (the update settings have their own `LODESTAR_UPDAT
 |---|---|---|
 | `LODESTAR_DATA_DIR` | Data directory | `data` |
 | `LODESTAR_HTTP_BIND` | Web UI and API address | `0.0.0.0:8090` |
-| `LODESTAR_DHT_PORT` | Port for the DHT socket | `6881` |
+| `LODESTAR_DHT_PORT` | Port for the DHT socket. Empty counts as not set (newer than v0.6.1; before, Lodestar doesn't start with it empty) | `6881` |
 | `LODESTAR_DHT_ENABLED` | `true` or `false` | `true` |
-| `LODESTAR_INTENSITY` | `low`, `balanced` or `aggressive` | `balanced` |
+| `LODESTAR_INTENSITY` | `low`, `balanced` or `aggressive`. While it's set, the app shows the setting but can't change it. Empty counts as not set (newer than v0.6.1; before, Lodestar doesn't start with it empty) | `balanced` |
 | `LODESTAR_SCRAPE_ENABLED` | Tracker and DHT scrapes (§9): `true` or `false` | `true` |
 | `LODESTAR_HTTP_ALLOWED_HOSTS` | Extra names the web UI and API answer to, comma-separated (same as `http.allowed_hosts`); replaces the file's list; read at start. Others get 421. See the [guide](user/03-keep-lodestar-safe.md#open-lodestar-by-a-name) | empty |
 | `LODESTAR_SECURE_COOKIES` | `true` when Lodestar sits behind a TLS reverse proxy (same as `http.secure_cookies`) | `false` |
 | `LODESTAR_LOG` | `error`, `warn`, `info`, `debug` or a `tracing` filter. While it's set, **Settings → Logging** is read-only; leave it unset to change logging in the app | `info` |
 | `LODESTAR_WATCH_DIR` | The watch folder for `.torrent` files, as a full path (inside the container in Docker), the same as `[watch] folder` in `config.toml`. Use a folder of its own outside the data directory; one that is the data directory, inside it or holds it is never read. While it's set, the watch folder setting in the app is read-only; empty counts as unset. A relative path stops Lodestar at start; a missing folder pauses the watch until it's there. Setup: user guide [section 2.4](user/02-install-lodestar-on-unraid-and-docker.md#add-a-watch-folder-optional) | Unset (off) |
-| `LODESTAR_EXIT_ON_NETWORK_LOSS` | Linux only, ignored elsewhere with one log line. `true` makes Lodestar stop and exit with status 75 when only the loopback interface and no default route have been left for 30 seconds, so a restart policy starts it again inside the network of the container it shares, such as gluetun after gluetun restarts. Lodestar's gluetun templates set it; never set it on a native install | `false` |
+| `LODESTAR_EXIT_ON_NETWORK_LOSS` | Linux only, ignored elsewhere with one log line. `true` makes Lodestar stop and exit with status 75 when only the loopback interface and no default route have been left for 30 seconds, so a restart policy starts it again inside the network of the container it shares, such as gluetun after gluetun restarts. Lodestar's gluetun templates set it; never set it on a native install. Lodestar doesn't start with it empty | `false` |
 | `LODESTAR_DHT_SAFE_RESTART` | `true` lets a clean restart restore per-node restrictions so it doesn't re-ask nodes it already has samples from (`[dht] safe_restart`, CR-0d). No start waits for sampling either way: a failed proof just restores nothing. `false` turns the restore off | `true` |
 | `LODESTAR_DHT_WITNESS_DIR` | The restart record folder, outside the data directory and never backed up with it. In Docker it lives inside the container, so an image update loses one run's restored restrictions. The Docker image and the systemd unit set `/var/lib/lodestar-witness`; the Windows service uses `%ProgramData%\Lodestar-witness` | Native: `$XDG_STATE_HOME/lodestar` (or `~/.local/state/lodestar`) on Linux, `%LOCALAPPDATA%\Lodestar\witness` on Windows |
 | `LODESTAR_DHT_INTERFACE` | Comes with 1.0. For `lodestar worker` only: limits a remote worker's crawl to one network interface, such as a VPN's `wg0` (the same as `[dht] interface` in the worker's `config.toml`). The main Lodestar refuses to start while it's set, even empty, because it doesn't read it. Limit the main Lodestar's crawl with **Settings → Crawler → VPN interface** instead: set it with `lodestar settings set crawler.interface wg0` while Lodestar is stopped, or as `interface` under `[dht]` in `config.toml`, so the crawl never starts by any route | Unset (any route) |
@@ -62,7 +62,7 @@ timestamps are UTC today. Details: `packaging/docker/README.md`.
 ### Docker
 
 The image is `ghcr.io/dvortsis/lodestar-v2`, for `amd64` and `arm64`. Pin a
-version tag such as `:0.6.0` so an update happens when you choose; `:latest`
+version tag such as `:0.6.1` so an update happens when you choose; `:latest`
 follows each stable release and `:nightly` is built daily from `main` and isn't
 tested between releases.
 
@@ -94,7 +94,7 @@ Templates are in `packaging/unraid/`:
   See `lodestar worker` in §10.
 
 The templates default to `latest`. Set **Repository** to a version tag such as
-`ghcr.io/dvortsis/lodestar-v2:0.6.0` to stay on that version.
+`ghcr.io/dvortsis/lodestar-v2:0.6.1` to stay on that version.
 Until Community Applications lists Lodestar **(planned)**, copy the XML file to
 `/boot/config/plugins/dockerMan/templates-user/` on the server, then add the
 container from **Docker → Add Container → Template**.
@@ -218,7 +218,7 @@ Search remains available. The development behavior that waits for setup before s
 | Port | Use |
 |---|---|
 | `8090/tcp` | Web UI, API, `/metrics`, `/healthz`. Keep it on your LAN. |
-| `6881/udp` | DHT. Forward it on your router for the best reach. |
+| `6881/udp` | DHT. Recommended: don't forward it on your router; Lodestar works without that. Forwarding gives better reach, but it opens the port to the internet. |
 | `6881/tcp` | Reserved for incoming peer connections **(planned)**. Fetches are outbound only today, so there's nothing to forward yet. |
 | `8091/tcp` | Cluster port for workers. Closed unless `[cluster] enabled = true`. Keep it on your LAN. |
 
@@ -526,8 +526,8 @@ a fault in the new version.
 **Nothing is discovered.**
 1. Check the log for DHT bootstrap errors. DNS or outbound UDP blocked?
 2. Confirm `LODESTAR_DHT_ENABLED` isn't `false`.
-3. Check that `6881/udp` is mapped and forwarded (§4). Without inbound
-   traffic the crawler still works, but slowly.
+3. Check that `6881/udp` is mapped (§4). Forwarding it on your router is
+   optional: without inbound traffic the crawler still works, but slower.
 4. Under a VPN, see §4.3.
 
 **The web UI doesn't load.** Work through [I can't reach the UI](#i-cant-reach-the-ui)

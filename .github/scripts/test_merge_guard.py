@@ -58,23 +58,20 @@ NEAR_GRANT = [
     "gh api -X POST repos/dvortsis/lodestar-v2/actions/runs/1/pending_deployments --input approve.json",
 ]
 
-# The owner's grant for publishing (docs/owner-decisions.md §2.130): this
-# program, as the whole command, in the runner's session only.
-PUBLISH = "python3 -I .github/scripts/publish_release.py v0.6.0 --publish"
-# One change away from it: refused for the runner too.
-NEAR_PUBLISH = [
-    PUBLISH.replace("v0.6.0", "v0.6.0-rc.1"),
-    PUBLISH.replace("v0.6.0", "$TAG"),
-    PUBLISH.replace("v0.6.0", "0.6.0"),
+# Publishing a release: the release run's alone (docs/owner-decisions.md §2.130).
+PUBLISH = ("python3 -I .github/scripts/publish_release.py publish --dir docs/releases --files artifacts "
+           "--pub packaging/keys/lodestar-release.pub -- v0.6.1")
+PUBLISHING = [
+    PUBLISH,
     PUBLISH.replace(" -I", ""),
     PUBLISH.replace(".github/", "/tmp/copy/.github/"),
-    PUBLISH.replace("--publish", "$MODE"),
+    PUBLISH.replace("publish --dir", "$DO --dir"),
     PUBLISH + " && echo done",
-    PUBLISH + "\necho done",
-    PUBLISH + " | tail -n 1",
     "cd /tmp/copy && " + PUBLISH,
     "bash -c '" + PUBLISH + "'",
-    "GH_TOKEN=x " + PUBLISH,
+    "GITHUB_ACTIONS=true GITHUB_ACTOR=dvortsis " + PUBLISH,
+    # What the runner could run on 2026-12-24.
+    "python3 -I .github/scripts/publish_release.py v0.6.0 --publish",
 ]
 
 # Refused for every session, the runner included.
@@ -595,15 +592,14 @@ class MergeGuard(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertEqual(run_hook(self.runner, bash_call(cmd)).returncode, 2)
 
-    def test_publishing_is_one_exact_command_for_the_runner(self):
-        self.assertExit(self.runner, PUBLISH, 0)
-        for home in (self.session, self.merger):
-            self.assertExit(home, PUBLISH, 2)
-        for cmd in NEAR_PUBLISH:
-            for home in (self.session, self.merger, self.runner):
-                self.assertExit(home, cmd, 2)
-        # Checking a draft and reading the program are open to every session.
-        for cmd in (PUBLISH.removesuffix(" --publish"), "cat .github/scripts/publish_release.py",
+    def test_no_session_publishes_a_release(self):
+        for home in (self.session, self.merger, self.runner):
+            for cmd in PUBLISHING:
+                with self.subTest(home=home, cmd=cmd):
+                    self.assertExit(home, cmd, 2)
+        # Printing the text and reading the program are open to every session.
+        for cmd in ("python3 -I .github/scripts/publish_release.py text --dir docs/releases -- v0.6.1",
+                    "cat .github/scripts/publish_release.py",
                     "python3 -I .github/scripts/test_publish_release.py"):
             self.assertExit(self.session, cmd, 0)
 

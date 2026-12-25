@@ -500,6 +500,7 @@ placement:
   - X-flake-insights-vpn-pill
   - X-stop-clean-on-save-fail
   - X-stop-clean-polish
+  - X-stop-checkpoint
   - X-index-ready-partial
   - X-e2e-events-nudge
   - X-index-enospc-recover
@@ -696,6 +697,8 @@ placement:
   - X-rollback-guide
   - X-requeue-size-v10
   - X-release-publish-needs
+  - X-release-publish-job
+  - X-release-download-retry
   - X-range-docset-overflow
   - X-bench-vocab-baseline
   - X-filter-perf-1223
@@ -704,7 +707,12 @@ placement:
   - X-sandbox-level-log
   - X-restore-search-time
   - X-flake-snapshot-clock
+  - X-flake-dialog-keys
   - X-flake-cli-busy-binary
+  - X-pseudo-discover-clip
+  - X-flake-row-actions-size
+  - X-flake-ingest-bench-folder
+  - X-flake-torrent-cache-promoted
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
@@ -815,6 +823,7 @@ placement:
 - ws: ws-cr-tune
   match:
   - CR-5
+  - X-recovery-sheet-2
   - X-cr-qual-sheet
   - G-cr-qual
   - CR-COMB
@@ -1089,6 +1098,7 @@ placement:
   - M8-DR
   - M8-DR-a
   - X-va-legal-summary
+  - X-setup-texts
   - X-va-legal-summary-guide
   - X-va-dialogs
   - X-va-insights-phone
@@ -1097,6 +1107,8 @@ placement:
   - X-va-table-end
   - X-discover-restart-note
   - X-search-retry-focus
+  - X-search-style-retry
+  - X-auth-ended-session
   - X-files-tab-matched
   - X-upload-answer
   - X-restart-page-load
@@ -1175,6 +1187,7 @@ placement:
   - X-filter17-fix
   - X-filter19-fix
   - X-filter19-fix-b
+  - X-filter19-fix-c
   - X-list-held-notice
   - X-sec-S4-15-17-18
   - X-sec-link-inputs

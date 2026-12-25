@@ -9,7 +9,9 @@ const PATH = '/dev/ui/overlays';
 
 // axe reads colours mid-fade otherwise: wait for the entry animations to finish.
 const settled = (page: Page) =>
-	page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+	page.evaluate(() =>
+		Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined)))
+	);
 const axe = async (page: Page) => {
 	await settled(page);
 	await expectNoA11yViolations(page);

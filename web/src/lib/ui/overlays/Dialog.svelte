@@ -14,8 +14,9 @@
 		onOpenChange?: (open: boolean) => void;
 		/** Where focus starts on open (e.g. Cancel, §10.10.7); default: the first focusable element. */
 		initialFocus?: () => HTMLElement | null | undefined;
+		placement?: 'center' | 'top';
 	}
-	let { open = $bindable(false), ...rest }: Props = $props();
+	let { open = $bindable(false), placement = 'center', ...rest }: Props = $props();
 </script>
 
-<Modal bind:open placement="center" {...rest} />
+<Modal bind:open {placement} {...rest} />

@@ -82,7 +82,7 @@
 	"wizard_retry": "Retry",
 	"wizard_download_lead": "Send torrents you find to a download client. qBittorrent is the recommended one. Add it here and use Test connection to check it, or skip this and do it later in Settings.",
 	"wizard_download_load_failed": "Couldn't load the download client settings. Skip this step and set it up in Settings → Integrations.",
-	"wizard_packs_lead": "Rule packs hide junk and risky torrents from your results. All five are on by default. Uncheck any you don't want: turning a pack off shows what it would let through and asks for your password. You can change this later in Settings → Filters & Safety.",
+	"wizard_packs_lead": "Rule packs hide junk and risky torrents from your results. In a new install, all are on. Uncheck any you don't want: turning a pack off shows what it would let through and asks for your password. You can change this later in Settings → Filters & Safety.",
 	"wizard_packs_legend": "Rule packs",
 	"wizard_packs_offered": "Some rule packs are off on this server. Check a pack to turn it on.",
 	"wizard_packs_off_note": "Continue turns it off.",

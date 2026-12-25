@@ -68,6 +68,8 @@
 		extra?: Snippet;
 		/** Search's "+N other versions": before the facts, or on its own line in a narrow row. */
 		versions?: Snippet;
+		/** The title's text, when a feature sets it out its own way (a version's name keeps its end). */
+		titled?: Snippet;
 	}
 	let {
 		hit,
@@ -78,7 +80,8 @@
 		maxBadges,
 		actions,
 		extra,
-		versions
+		versions,
+		titled
 	}: Props = $props();
 
 	const locale = $derived(currentLocale());
@@ -134,7 +137,9 @@
 	data-testid={root ? id : undefined}
 >
 	<div class="rr-main">
-		<div class="rr-title" data-testid="{id}-title">{title}</div>
+		<div class="rr-title" data-testid="{id}-title">
+			{#if titled}{@render titled()}{:else}{title}{/if}
+		</div>
 		{#if comfortable && rawName !== null}
 			<div class="rr-raw">
 				<Mono class="rr-raw-name"><span data-testid="{id}-raw">{rawName}</span></Mono>

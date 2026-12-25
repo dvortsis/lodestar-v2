@@ -3,10 +3,10 @@
 This chapter installs Lodestar from the Unraid template or with Docker Compose, then takes you through first run.
 
 > [!IMPORTANT]
-> This guide covers v0.6.0. Use image `ghcr.io/dvortsis/lodestar-v2:0.6.0` to stay on this release. The `latest` tag follows stable releases; `nightly` follows development.
+> This guide covers v0.6.1. Use image `ghcr.io/dvortsis/lodestar-v2:0.6.1` to stay on this release. The `latest` tag follows stable releases; `nightly` follows development.
 
 > [!WARNING]
-> **Update to v0.6.0 (2026-12-24):** v0.6.0 fixes security problems in v0.5.1. [Back up first](03-keep-lodestar-safe.md#37-back-up-and-restore): v0.5.1 can't open your library after the update. The [release notes](../releases/v0.6.0.md) have the steps.
+> **Update to v0.6.1:** it fixes security problems in v0.6.0 and v0.5.1. [Back up first](03-keep-lodestar-safe.md#37-back-up-and-restore): an older version can't open your library after the update. The [release notes](../releases/v0.6.1.md) have the steps.
 >
 > Keep Lodestar's web page (port 8090 by default) on your home network, also after the update: don't forward that port on your router or open it to the internet. To reach Lodestar away from home, use a [VPN](glossary.md#vpn) to your home network, such as WireGuard or Tailscale ([how](03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)).
 
@@ -29,14 +29,14 @@ To install from the template:
 2. Paste this command to download the template:
 
     ```bash
-    wget -O /boot/config/plugins/dockerMan/templates-user/lodestar.xml https://github.com/dvortsis/lodestar-v2/raw/v0.6.0/packaging/unraid/lodestar.xml
+    wget -O /boot/config/plugins/dockerMan/templates-user/lodestar.xml https://github.com/dvortsis/lodestar-v2/raw/v0.6.1/packaging/unraid/lodestar.xml
     ```
 
    **Result:** The command ends without an error.
 3. Open the **Docker** tab and select **Add Container**.
 4. In **Template**, choose **Lodestar** under **User templates**.
    **Result:** The form shows **Web UI**, **DHT / peers (UDP)** and **Data**.
-5. Set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.6.0`. Check the remaining fields against [section 2.2](#22-settings-in-the-unraid-template).
+5. Set **Repository** to `ghcr.io/dvortsis/lodestar-v2:0.6.1`. Check the remaining fields against [section 2.2](#22-settings-in-the-unraid-template).
 6. Select **Apply**.
    **Result:** Unraid pulls the image and starts the [container](glossary.md#container). A **Lodestar** icon appears on the Docker tab.
 
@@ -80,7 +80,7 @@ Reserved for incoming peer connections **(planned)**. Lodestar only makes outbou
 ### Cluster (TCP) (advanced)
 <!-- index: Cluster port -->
 
-The port [workers](glossary.md#worker) connect to. Workers come with 1.0, so nothing uses this field in v0.6.0.
+The port [workers](glossary.md#worker) connect to. Workers come with 1.0, so nothing uses this field in v0.6.1.
 
 **Recommended:** leave it empty.
 
@@ -239,7 +239,7 @@ Lodestar normally makes **Data** belong to its own user on start. It can't alway
 - The container was started without the CHOWN permission, for example with `cap_drop: ALL`.
 - A database file was copied or restored by another user, into a folder that already belongs to Lodestar.
 
-Lodestar then stops. **(Newer than v0.6.0)** The log names the folder or the files, the user that owns them and the user Lodestar runs as. For an empty folder that Docker made, it also prints the command that fixes it. v0.6.0 names the owner of the folder in some cases. In others it says only "Permission denied" or "unable to open database file".
+Lodestar then stops. **(Newer than v0.6.1)** The log names the folder or the files, the user that owns them and the user Lodestar runs as. For an empty folder that Docker made, it also prints the command that fixes it. v0.6.1 names the owner of the folder in some cases. In others it says only "Permission denied" or "unable to open database file".
 
 **Recommended:** set **PUID** and **PGID**, and remove `--user` or `user:`. Lodestar then takes the folder over itself on the next start. With a [named volume](glossary.md#named-volume-and-bind-mount), Compose's default, that's all you need: there is no folder of your own to change.
 
@@ -324,10 +324,10 @@ To install with the named volume:
 2. Download the compose file:
 
     ```bash
-    curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.0/docker-compose.yml
+    curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.1/docker-compose.yml
     ```
 
-3. Open `docker-compose.yml` in a text editor. Set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.6.0` and save it.
+3. Open `docker-compose.yml` in a text editor. Set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.6.1` and save it.
 4. Choose who can open the web UI. By default only the Docker host itself can, which suits a desktop or a rented server.
 
    | Where Lodestar runs | Who opens the web UI | What to do |
@@ -356,7 +356,7 @@ To install with the named volume:
     docker compose up -d
     ```
 
-   **Result:** Docker pulls the image and starts the container `lodestar`. The pinned image stays on v0.6.0.
+   **Result:** Docker pulls the image and starts the container `lodestar`. The pinned image stays on v0.6.1.
 8. Check which address the web UI uses:
 
     ```bash
@@ -405,12 +405,12 @@ To keep the data in a folder you own instead:
 
 Do not use `network_mode: host` unless you need it. It skips Docker's network translation for better DHT reach, but `LODESTAR_WEB_IP` then has no effect and Lodestar listens on every network the host has. If you use it, add `LODESTAR_HTTP_BIND: "192.168.1.20:8090"` under `environment:`, with your server's address, or `127.0.0.1:8090` on a rented server.
 
-Use `ghcr.io/dvortsis/lodestar-v2:0.6.0` in the `image:` field to update only when you decide.
+Use `ghcr.io/dvortsis/lodestar-v2:0.6.1` in the `image:` field to update only when you decide.
 
 For an exact image that a moved tag cannot change, use its digest instead of the tag. A digest identifies the image content; a tag can be moved. Once you have pulled the image, paste this in the server's terminal. It prints the value to put in the `image:` field:
 
 ```bash
-docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/dvortsis/lodestar-v2:0.6.0
+docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/dvortsis/lodestar-v2:0.6.1
 ```
 
 ### Add a watch folder (optional)
@@ -503,7 +503,7 @@ To create the admin password:
 3. Open `http://<server-ip>:8090` in your browser. Replace `<server-ip>` with your server's address, or use `localhost` on the same machine. With Compose, use the address `docker compose port lodestar 8090` printed in [section 2.4](#24-install-with-docker-compose) step 8.
 4. Read the **Legal Notice**. It says what Lodestar does on your network, what it finds, and what is yours to decide.
 
-    **Setup shows a summary first** (newer than v0.6.0). Select **Read the full Legal Notice** to open the whole text under the summary. The full text is what counts, and what you confirm you have read.
+    **Setup shows a summary first** (newer than v0.6.1). Select **Read the full Legal Notice** to open the whole text under the summary. The full text is what counts, and what you confirm you have read.
 
     Scroll the box to read all of it. Then select **I have read the Legal Notice**, and **Continue**.
 
@@ -513,7 +513,7 @@ To create the admin password:
 7. Go through the steps, or skip any of them. You can change them later in **Settings**. The exception is a value set in the Unraid template or the Compose file, such as **Intensity** on Unraid: change it there.
 
 ![The setup page's first step, Legal Notice: a summary of six points, and at the bottom of the window the outlined checkbox I have read the Legal Notice above the Continue button.](images/setup-notice.png)
-*Figure 2.3: The Legal Notice step with its summary (newer than v0.6.0).*
+*Figure 2.3: The Legal Notice step with its summary (newer than v0.6.1).*
 
 ![The setup page's second step, Setup token, with the field for the token and Continue below it.](images/setup-screen.png)
 *Figure 2.4: The setup token comes after the Legal Notice.*
@@ -529,7 +529,7 @@ To read the notice again later, open **More** → **About**. The **Legal** secti
 
 After an update from v0.5.1, Lodestar shows the notice once more, because it has changed since. The same goes for v0.5.1's release candidates. Read it and select **I have read it, continue**. It shows again only when a later version changes the notice in substance. Apps that use an API key or a feed link keep working meanwhile.
 
-**Newer than v0.6.0:** when the notice shows again, it opens on the same summary as in setup. Select **Read the full Legal Notice** and read it. Then select **I have read the Legal Notice**, and **Continue**.
+**Newer than v0.6.1:** when the notice shows again, it opens on the same summary as in setup. Select **Read the full Legal Notice** and read it. Then select **I have read the Legal Notice**, and **Continue**.
 
 > [!NOTE]
 > **Worked example**

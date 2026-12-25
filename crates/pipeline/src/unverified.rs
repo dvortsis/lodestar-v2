@@ -892,6 +892,8 @@ pub struct Ctx<'a> {
     /// withdrawn and written after is refused. The writer always sets it;
     /// `None` skips the check (tests of other paths).
     pub consent: Option<&'a crate::adult_enrich::EnricherConsent>,
+    /// Rows [`refile_step`] reads, when fewer than [`REFILE_PAGE`].
+    pub page: Option<usize>,
 }
 
 impl std::fmt::Debug for Ctx<'_> {
@@ -1415,7 +1417,7 @@ pub struct Step {
 /// Starts a backfill pass when a refile marked a torrent to be derived
 /// again: a held-back answer's canonical title must leave the record
 /// (ENR-10) now, not at the writer's next start, purge or version change.
-fn rearm(rederive: bool, reenrich: Option<&AtomicBool>) {
+pub(crate) fn rearm(rederive: bool, reenrich: Option<&AtomicBool>) {
     if rederive && let Some(flag) = reenrich {
         flag.store(true, Ordering::Release);
     }
@@ -1459,7 +1461,7 @@ pub fn refile_step(
     let current = || handle.current().version == version;
     match phase {
         Phase::Items => {
-            let page = store.unverified_after(after_item, REFILE_PAGE)?;
+            let page = store.unverified_after(after_item, ctx.page.unwrap_or(REFILE_PAGE))?;
             let Some(last) = page.last().map(|i| i.id) else {
                 return Ok(Step {
                     end: true,
@@ -1518,7 +1520,8 @@ pub fn refile_step(
         }
         Phase::Claims => {
             let source = SourceId::new(after_claims.1).unwrap_or(SourceId::new(0).expect("0"));
-            let page = store.claims_after((after_claims.0, source), REFILE_PAGE)?;
+            let page =
+                store.claims_after((after_claims.0, source), ctx.page.unwrap_or(REFILE_PAGE))?;
             let Some(mut last) = page.last().map(|c| (c.torrent_id, c.source.get())) else {
                 return Ok(Step {
                     end: true,

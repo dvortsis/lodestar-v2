@@ -30,6 +30,7 @@ pub mod gate;
 mod have;
 pub mod health;
 pub mod identify;
+mod key_scan;
 pub mod local_torrent;
 pub mod log_events;
 pub mod marginal;
@@ -706,6 +707,38 @@ impl Monitor {
         self.sources
             .iter()
             .any(|s| s.id == id && s.plugin.pins_credentials())
+    }
+
+    /// The addresses source `id` would contact from the next start with
+    /// `config` saved, for a plugin whose settings name them
+    /// (`SourcePlugin::saved_addresses`).
+    pub fn saved_addresses(&self, id: SourceId, config: Option<&str>) -> Option<Vec<String>> {
+        self.sources
+            .iter()
+            .find(|s| s.id == id)?
+            .plugin
+            .saved_addresses(config)
+    }
+
+    /// Whether what source `id` sends to its own addresses can be read on
+    /// the way, by a proxy say, with `config` saved: one of them isn't
+    /// `https` (or `wss`), or can't be told. `false` while nothing is saved
+    /// that names one.
+    pub fn sends_in_clear(&self, id: SourceId, config: Option<&str>) -> bool {
+        let Some(s) = self.sources.iter().find(|s| s.id == id) else {
+            return true;
+        };
+        match s.plugin.saved_addresses(config) {
+            Some(named) if named.is_empty() => config.is_some(),
+            Some(named) => named.iter().any(|a| !a.starts_with("https://")),
+            None if s.plugin.config_editable() => true,
+            None => {
+                let listed = s.plugin.manifest().endpoints;
+                listed
+                    .iter()
+                    .any(|e| !matches!(e.protocol, "https" | "wss"))
+            }
+        }
     }
 
     /// Source `id`'s settings checked by its plugin
@@ -1574,6 +1607,8 @@ impl Pipeline {
             ingest_backoff: Default::default(),
             stopping: false,
             sweep: Default::default(),
+            gate_claims: Default::default(),
+            key_scan: Default::default(),
             verify: unverified::Verify {
                 on: config.verify_unverified,
                 ..Default::default()

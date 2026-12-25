@@ -3753,6 +3753,90 @@ fn budget_worst_case() {
             Box::new(|n| each(n, |i| vec![format!("{i} {}", "a 1 b word ".repeat(350))])),
         ),
         (
+            "rows of characters read in more ways",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "y b c 1 d word ".repeat(250))]
+                })
+            }),
+        ),
+        (
+            "rows of characters and signs read in more ways",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "@ a b 1 c $ word ".repeat(220))]
+                })
+            }),
+        ),
+        (
+            "short rows of letters",
+            Box::new(|n| each(n, |i| vec![format!("{i} {}", "a b c d word ".repeat(300))])),
+        ),
+        (
+            "rows of letters",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!(
+                        "{i} {}",
+                        "a b c d e f g h i j k l m n o p q r s t word ".repeat(45)
+                    )]
+                })
+            }),
+        ),
+        // Rows whose letters are words that stand beside a number, in more
+        // ways than one, but for the last.
+        (
+            "long rows of words beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    let row = format!("{}q word ", "e p s ".repeat(20));
+                    vec![format!("{i} {}", row.repeat(30))]
+                })
+            }),
+        ),
+        (
+            "short rows of words beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "e p s e p s e q word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "short rows of words and signs beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "s e p $ e p s q word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "rows that spell numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "s e p s e p t 1 word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "look-alikes around many parts",
+            Box::new(|n| {
+                each(n, |i| {
+                    let word = "\u{D7}a1b2c3d4e5f6g7h8i9j1k2l3m4n5o6p7\u{D7} ";
+                    vec![format!("{i} {}", word.repeat(60))]
+                })
+            }),
+        ),
+        (
+            "a look-alike between many parts",
+            Box::new(|n| {
+                each(n, |i| {
+                    let word = "a1b2c3d4e5f6g7h8\u{D7}a1b2c3d4e5f6g7h8 ";
+                    vec![format!("{i} {}", word.repeat(60))]
+                })
+            }),
+        ),
+        (
             "rows of characters, not ASCII",
             Box::new(|n| {
                 each(n, |i| {

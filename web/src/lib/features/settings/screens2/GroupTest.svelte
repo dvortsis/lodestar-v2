@@ -7,7 +7,7 @@
 	import { channelLabel } from './channels';
 	import { flag, given, list, num, str } from './staged';
 	import ListenerSteps from './ListenerSteps.svelte';
-	import TestButton, { type TestBody } from './TestButton.svelte';
+	import TestButton, { type TestBody, type TestResult } from './TestButton.svelte';
 
 	let { form, group }: { form: SettingsForm; group: string } = $props();
 
@@ -61,6 +61,15 @@
 				return null;
 		}
 	}
+	// Who listens at a mail server's address on this computer, in this page's language.
+	const mail = (r: TestResult | null) =>
+		group !== 'email'
+			? undefined
+			: r?.error?.code === 'listener_untrusted'
+				? m.settings_screen_mail_listener_untrusted()
+				: r?.error?.code === 'listener_unverified'
+					? m.settings_screen_mail_listener_unverified()
+					: undefined;
 	const torznab = $derived(group === 'torznab');
 	let steps = $state<ListenerSteps>();
 	const name = $derived(torznab ? 'Torznab' : channelLabel(group));
@@ -81,7 +90,7 @@
 				? m.settings_screen_test_connected_version({ version })
 				: m.settings_screen_test_connected()
 			: m.settings_screen_test_sent()}
-	onresult={torznab ? (r, again) => steps?.take(r, again) : undefined}
+	onresult={torznab ? (r, again) => steps?.take(r, again) : mail}
 />
 {#if torznab}
 	<ListenerSteps bind:this={steps} url={str(form, 'integrations.torznab_url').trim()} />
