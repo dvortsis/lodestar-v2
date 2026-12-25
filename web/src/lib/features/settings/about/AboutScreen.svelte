@@ -248,7 +248,7 @@
 
 	<section aria-labelledby="about-version" class="flex flex-col gap-6">
 		<div class="flex flex-col gap-2">
-			<h2 id="about-version" class="text-title font-semibold">
+			<h2 id="about-version" class="text-title font-semibold wrap-anywhere">
 				{m.settings_about_version({ version: info.version })}
 			</h2>
 			<div class="flex flex-wrap items-center gap-x-4 gap-y-2">

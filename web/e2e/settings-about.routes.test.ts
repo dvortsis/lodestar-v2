@@ -17,7 +17,12 @@ let current: System;
 test.beforeEach(({ mock }) => {
 	new SettingsBackend(index, []).attach(mock as unknown as MockLike);
 	const on = mock.on.bind(mock) as (id: string, f: unknown) => unknown;
-	current = system({ repository: OWN });
+	// A nightly's version, the longest there is.
+	current = system({
+		repository: OWN,
+		channel: 'nightly',
+		version: '1.0.0-nightly.20261225.9'
+	});
 	on('getSystem', () => ({ status: 200, body: current }));
 	on('getUpdates', () => ({ status: 200, body: updates() }));
 });
