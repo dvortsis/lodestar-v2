@@ -26,15 +26,23 @@ The times are v0.6.1's. Approval 1 can be given about 2 minutes after the tag, a
 
 **The nightly** has no draft. Its images wait until the package jobs have ended, 5 to 30 minutes later than before (measured on three nightlies; it depends on how busy the runners are), and go out whatever the packages came to. The smoke test and the arm64 build must still pass. It uses the `nightly` environment.
 
+## Before the tag
+
+An agent session does all of this. The owner makes the tag only after the check says READY.
+
+1. **On the day the release line leaves `main`,** `main` takes the next version: `python3 .github/scripts/set_version.py X.Y.Z`, by a pull request. Otherwise a nightly made after that day counts as older than the release and is offered it, though it may already hold a newer library format. The check below refuses the tag until it's done.
+2. **On the release line,** `python3 .github/scripts/set_version.py X.Y.Z --release` sets the version and pins the Unraid templates. It also lists each line of the README and the guide that names the last release, to go through by hand.
+3. **On the commit to be tagged,** ask whether it's ready. This changes nothing and makes no tag:
+
+   ```bash
+   git fetch --tags origin && python3 .github/scripts/release_ready.py vX.Y.Z COMMIT
+   ```
+
+   It runs what the release's first job runs, on that commit, and names everything that's missing at once. It also asks whether `main` is on a higher version, whether the tag is free, and whether the four checks passed on that commit. The last line is **READY**, **NOT READY**, or **NOT KNOWN** when it couldn't find something out, such as a check that never ran there. NOT KNOWN isn't a yes: look it up, or push so that the check runs.
+
 ## After a release
 
 Add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this. If it's forgotten, the next release stops in its first job and names the missing version.
-
-**Before the next tag is made,** an agent session runs the same check on the commit to be tagged, with the tag to come. It must print one line per released version and no error:
-
-```bash
-git fetch --tags origin && git tag --list | python3 -I packaging/smoke/released.py vX.Y.Z --tags
-```
 
 A version that was tagged but never released gets an entry with the reason instead of a row: `{"version": "X.Y.Z", "never_released": "…"}`.
 
