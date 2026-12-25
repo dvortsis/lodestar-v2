@@ -43,6 +43,8 @@
 		void page.url.href;
 		if (page.status < 500) {
 			phase = 'ok';
+			// Now, not with the screen: kit announces the title as the navigation ends.
+			if (notFound) document.title = m.shell_fallback_not_found_title();
 			return;
 		}
 		phase = 'probing';
@@ -94,9 +96,9 @@
 {:else if phase === 'offline' && Connection}
 	<Connection kind="offline" status={line} onretry={() => watch?.retryNow()} />
 {:else if phase === 'offline'}
-	<section class="mx-auto flex w-full max-w-5xl flex-col gap-4 p-6" data-testid="state-screen">
+	<section class="mx-auto flex w-full max-w-4xl flex-col gap-4 p-6" data-testid="state-screen">
 		<h1 class="text-display font-semibold">{m.shell_fallback_offline_title()}</h1>
-		<p class="text-body text-muted-text">{m.shell_fallback_offline_text()}</p>
+		<p role="alert" class="text-body text-muted-text">{m.shell_fallback_offline_text()}</p>
 		<div class="flex flex-wrap items-center gap-2">
 			<button type="button" class="btn btn-primary" onclick={() => watch?.retryNow()}
 				>{m.shell_fallback_retry()}</button
@@ -114,7 +116,7 @@
 {:else if View}
 	<View />
 {:else if failed}
-	<section class="mx-auto flex w-full max-w-5xl flex-col gap-4 p-6" data-testid="state-screen">
+	<section class="mx-auto flex w-full max-w-4xl flex-col gap-4 p-6" data-testid="state-screen">
 		<h1 class="text-display font-semibold">
 			{notFound ? m.shell_fallback_not_found_title() : m.shell_fallback_error_title()}
 		</h1>

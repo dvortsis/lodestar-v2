@@ -193,7 +193,10 @@ const filtersDoor = [/features\/filters\/flows-(?:door|root)\.ts$/];
 // Detail: the DetailHost module, and the sections that load when scrolled to (or on an error).
 const DRAWER = 'src/lib/features/detail/DetailHost.svelte';
 // The key commands load after mount (with the key registry and the magnet code), so they are on demand too.
+const torrentMissing = [/features\/detail\/MissingTorrent\.svelte$/];
 const detailLazy = [
+	// X-va-page-frame-a: the page of a torrent that isn't there, loaded only then; own entry below.
+	...torrentMissing,
 	/features\/detail\/(Contents|ErrorState|TechnicalDetails|ActionsMenu|swarm\/Swarm|parsed\/Parsed|provenance\/Differences|adult\/AdultEnrichment|identified\/Identified|related\/Related)\.svelte$/,
 	// Clipboard failure is an interaction, not part of opening the detail view.
 	// Its UI and mount runtime remain included in the on-demand budget below.
@@ -1452,7 +1455,9 @@ const alertDialogs = [/features\/alerts\/(SaveSearch|DeleteAlert)Dialog\.svelte$
 // to "mount-time imports count" above: key registration is not part of what the page shows, so it
 // is gated on its own below ("Alerts key commands (on demand)").
 const alertCommands = [/features\/alerts\/commands\.ts$/];
-const alertOnDemand = [...alertDialogs, ...alertCommands];
+// X-va-page-frame-a: the page of an alert that's gone, loaded only then; own entry below.
+const alertMissing = [/features\/alerts\/MissingAlert\.svelte$/];
+const alertOnDemand = [...alertDialogs, ...alertCommands, ...alertMissing];
 // Keep these routes apart from shared churn (X-alert-search-headroom): build links with
 // `$lib/shell/density` (not `$lib/shell/nav`, which carries the destination table and its labels),
 // register keys from commands.ts after mount (not `$lib/keys` in a page), and load dialogs through
@@ -1943,7 +1948,7 @@ export default [
 					// loading the notice about exceptions that don't apply; its text is on demand.
 					'32640 B'
 				: name === 'JobsScreen'
-					? '28608 B'
+					? '28620 B' // X-va-page-frame-a (runner grant, 2026-12-25): 28,608 → 28,620 B, measured 28,610 B: an unknown address is the not-found page
 					: name === 'BlocklistsScreen'
 						? '30720 B'
 						: name === 'CompanionsScreen'
@@ -2081,6 +2086,8 @@ export default [
 	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 	// 6 KB → 6,400 B, measured 6,292 B (with the command palette's own `/system` check).
 	entry('Settings find (on demand)', settingsFindLazy, '6400 B'),
+	// X-va-page-frame-a: with the full-page state screen it shows.
+	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '4016 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
 	entry(
 		'Alert dialogs (on demand)',
@@ -2242,7 +2249,8 @@ export default [
 	// shared search modules' change for the display zone's offset as `tz` (no banner code changed).
 	// X-search-recheck-line (runner grant, 2026-12-24): 4,631 (main, with Vite 8.4.5) → 5,449 B, measured 5,449 B (+818 B): Insights' two sentences
 	// about it (en, zh) and their percentage.
-	entry('Search index-state banners (on demand)', indexStateLazy, '5449 B'),
+	// X-va-page-frame-a (runner grant, 2026-12-25): 5,449 → 5,512 B, measured 5,505 B (+56 B): an illustration that can't load leaves no frame.
+	entry('Search index-state banners (on demand)', indexStateLazy, '5512 B'),
 	// X-search-style-retry (runner §2.26): 600 → 603 B, as measured (+3 B): Vite 8.4.5's chunks.
 	entry('Search Block settle (on demand)', settleLazy, '603 B'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
@@ -2378,7 +2386,8 @@ export default [
 	// X-va-dialogs (runner grant, 2026-12-23): 28,880 → 29,003 B, measured 29,003 B: the same modal changes
 	// as Settings companions parts.
 	// X-search-style-retry (runner §2.26): 29,003 → 29,027 B, as measured (+24 B): Vite 8.4.5's chunks.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29027 B'),
+	// X-va-page-frame-a (runner grant, 2026-12-25): 29,027 → 29,048 B, measured 29,040 B (+13 B): the words the drawer and the page share.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29048 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
@@ -2400,7 +2409,9 @@ export default [
 	// shared message barrel and chunk names moved; Settings and Welcome moved by +9 and −2 B too).
 	// X-detail-attributes-ui (runner §2.26): 15.71 KB → 15,744 B, measured 15,718 B (+13 B, the message barrel); rounded up to 64 B.
 	// X-row-rail (runner §2.26, 2026-11-28): 15,744 → 15,808 B, measured 15,748 B (+4 B), rounded up to 64 B.
-	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16192 B'),
+	// X-va-page-frame-a (runner grant, 2026-12-25): 16,192 → 16,344 B, measured 16,336 B (+144 B): the page of a torrent that isn't there loads
+	// on demand, in the page's place.
+	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16344 B'),
 	entry(
 		'Detail sections (on demand)',
 		[
@@ -2411,7 +2422,8 @@ export default [
 				!identifiedSection.includes(f) &&
 				!relatedSection.includes(f) &&
 				!menuOnly.includes(f) &&
-				!actionsMenu.includes(f)
+				!actionsMenu.includes(f) &&
+				!onDemandOf('/t/[hash]', torrentMissing).includes(f)
 		),
 		// X-web-followups-1124 (a raise for the runner's §2.26 call): 47.44 → 47.52 KB, measured 47,514 B (+81 B): VirtualList
 		// keeps a focused row active through a new resetKey.
@@ -2423,6 +2435,8 @@ export default [
 		// first views (-2.2 KB each). Alone they compress worse (+0.25 KB net here), and the magnet
 		// error toasts add ~0.17 KB. Was 34.5 KB.
 	),
+	// X-va-page-frame-a: with the full-page state screen it shows.
+	entry('Torrent that is gone (on demand)', onDemandOf('/t/[hash]', torrentMissing), '3064 B'),
 	// ENR-8: the adult-enrichment section, loaded on demand and only when the API sent the field.
 	// Measured 1,530 B; limit = measured + 10%, rounded.
 	entry('Detail adult-enrichment section (on demand)', adultSection, '1700 B'),
@@ -2495,7 +2509,8 @@ export default [
 		// narrow screens and "so far"; the line chart's setup moved out.
 		// Then (runner grant, 2026-12-25) 51,381 → 51,712 B, measured 51,712 B with Vite 8.4.5: the same, and a failed Pause says so in
 		// the row that stays.
-		'51712 B'
+		// X-va-page-frame-a (runner grant, 2026-12-25): 51,712 → 51,770 B, measured 51,762 B (+50 B): as the index-state banners.
+		'51770 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',

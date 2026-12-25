@@ -26,6 +26,7 @@
 		title={m.shell_state_offline_title()}
 		text={m.shell_state_offline_text()}
 		scene="connection_error"
+		alert
 	>
 		{#snippet actions()}
 			<button type="button" class="btn btn-primary" onclick={() => onretry?.()}
@@ -46,6 +47,7 @@
 		title={m.shell_state_unreachable_title()}
 		text={m.shell_state_unreachable_text()}
 		scene="connection_error"
+		alert
 	>
 		{#snippet actions()}
 			<button type="button" class="btn btn-primary" onclick={() => location.reload()}
