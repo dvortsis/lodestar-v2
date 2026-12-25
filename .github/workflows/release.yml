@@ -821,7 +821,9 @@ jobs:
           name: package-web-build
           path: web/build
           if-no-files-found: error
-          retention-days: 1
+          # As long as the packages: on a tag the Windows job first waits for
+          # the owner, and a re-run needs it too.
+          retention-days: 14
 
       # The UI's SBOM (audit F-021): every package in the lockfile that `npm ci`
       # just installed. The build tools are in it too, marked as development

@@ -16,7 +16,7 @@ Only the owner approves, on the run's page: **Review deployments**, tick `releas
 - **One approval covers every job that waits in the environment at that moment.** GitHub asks for the environment, not for the job. The four jobs therefore never wait together, and `runner_guard.py` fails a change that would let two of them.
 - **Before approval 3,** read the draft: its text, files and checksums are also on the run's page. Until then nothing is released: no image tag, no release page, no update.
 - **The run's own files aren't a release.** As for every run in a public repository, anyone signed in to GitHub can download what the package jobs built from the run's page, for 14 days.
-- **Give the approvals within a day or so.** The web UI build that the Windows job uses is kept 1 day, the packages 14 days. After that, a job that needs them fails, and only **Re-run all jobs** builds them again.
+- **Give all four approvals within 14 days of the tag.** The run's files are kept that long. After that, a job that needs them fails, and only **Re-run all jobs** builds them again.
 - **Don't edit or publish a final version's draft by hand.** The last job compares it with the tagged commit and the run's files, and refuses a changed one.
 - **A skipped or cancelled job counts as not done.** The draft and the images then don't run, and approvals 2 to 4 are never asked. If approval 1 is still waiting, approve or reject it: the run can't be re-run before it has ended.
 

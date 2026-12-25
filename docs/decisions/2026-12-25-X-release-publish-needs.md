@@ -12,6 +12,8 @@
 
 **The nightly's images** come about 20 minutes later: the job now waits until the package jobs have ended. They don't have to succeed, as before. A second job for the nightly would have been a second place with `packages: write`.
 
+**The web UI build is kept 14 days,** like the packages, not 1 (runner, 2026-12-25). The Windows job waits for the owner before it reads it, so an approval a day later would have failed.
+
 **Supersedes** two statements of `2026-12-24-X-release-publish-job.md`: that the image job doesn't wait for the draft job, and that three approvals are enough. Its check of the release's text before anything is built stays.
 
 **The guard** (`runner_guard.py`)
