@@ -456,7 +456,7 @@ If you've lost the password of your own login, select **Login setting** on the r
 - **Always (recommended).** Everyone signs in, on this computer too. This is how it starts, after an update too.
 - **Not for local addresses.** Nobody has to sign in on this computer. Lodestar asks for **Your Lodestar password** before it saves this.
 
-**Result:** The row says **Saved. Prowlarr does so now.** Lodestar restarts Prowlarr when the setting needs it, so saving can take a little longer. If Prowlarr doesn't start again, everyone still has to sign in, and the row says so. Going back to **Always** needs no password. If someone else may have used Prowlarr in the meantime, also make a new API key under **Passwords and keys**.
+**Result:** The row says **Saved. Prowlarr does so now.** Lodestar restarts Prowlarr when the setting needs it, so saving can take a little longer. If Prowlarr doesn't start again, everyone still has to sign in, and the row says so. Going back to **Always** needs no password. If Prowlarr doesn't confirm it, Lodestar restarts it. If it doesn't start then, it stays stopped: select **Restart** to try again. If someone else may have used Prowlarr in the meantime, also make a new API key under **Passwords and keys**.
 
 > [!WARNING]
 > With **Not for local addresses**, anything on this computer can control Prowlarr without a login: every program, every person who uses it, any Docker container on this computer, or a website you open in a browser on this computer.

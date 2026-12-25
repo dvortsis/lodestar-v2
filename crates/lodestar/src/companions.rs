@@ -4371,7 +4371,6 @@ mod tests {
         assert_eq!(got, refused("not_installed"));
     }
 
-    /// Each reason a start failed names what to fix, and only that.
     #[test]
     fn a_login_choice_that_failed_says_how() {
         let step = |step, code| super::refused(ManagerError::Step { step, code });
@@ -4388,6 +4387,7 @@ mod tests {
         );
     }
 
+    /// Each reason a start failed names what to fix, and only that.
     #[test]
     fn a_failed_start_names_what_to_fix() {
         let home = Path::new("home");

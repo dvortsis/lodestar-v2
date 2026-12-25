@@ -2018,8 +2018,9 @@ async fn a_choice_that_cant_be_set_yet_is_kept() {
     assert_eq!((open_to(&w), m.not_configured(&id)), (None, None));
     m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
 
-    // It refuses to ask everyone again: it's stopped, and says why.
-    *w.api.answers.lock().unwrap() = vec![AdapterError::Refused("host_settings_refused")];
+    // It refuses to ask everyone again, once started afresh too: it's
+    // stopped, and says why.
+    *w.api.answers.lock().unwrap() = vec![refused(), refused()];
     assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(false));
     assert!(w.run.status.lock().unwrap().is_none(), "it's stopped");
     assert_eq!(m.not_configured(&id), Some("host_settings_refused"));
@@ -2030,17 +2031,21 @@ async fn a_choice_that_cant_be_set_yet_is_kept() {
     assert_eq!(open_to(&w), None);
     assert_eq!(w.rows.noted(&login_changed_key(&id)).unwrap(), None);
 
-    // It doesn't answer: tried again until it does.
-    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
-    *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; 2];
-    assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(false));
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while open_to(&w).is_some() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("it was left as it was");
+    // It doesn't answer: started once more, and only once, from a file that
+    // asks everyone. It stays stopped if it doesn't answer then either.
+    for (silent, runs) in [(1, true), (2, false)] {
+        m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+        let starts = w.run.starts.load(Ordering::SeqCst);
+        *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; silent];
+        assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(runs));
+        assert_eq!(w.run.starts.load(Ordering::SeqCst), starts + 1);
+        assert_eq!(w.run.status.lock().unwrap().is_some(), runs);
+        assert_eq!(m.not_configured(&id).is_none(), runs);
+        let text = std::fs::read_to_string(settings_file(&w)).unwrap();
+        assert!(text.contains("<AuthenticationRequired>Enabled</AuthenticationRequired>"));
+    }
+    restart().await;
+    assert_eq!(open_to(&w), None);
 
     // Its sandbox is now below what it was installed with: refused before
     // anything is saved, and it's left running.
@@ -2127,8 +2132,36 @@ async fn a_way_back_that_cant_be_saved_stops_it() {
     assert_eq!(m.not_configured(&id), Some("store"));
 }
 
-/// Asking fewer people restarts one that runs and isn't well, and one on
-/// its way up, which may have read its file already.
+/// The same with the choice's file still there and no room to write another:
+/// it's removed, which asks everyone too, and it's started once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_way_back_with_no_room_to_write_removes_the_choice() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    let starts = w.run.starts.load(Ordering::SeqCst);
+    m.set_live_deadline(Duration::from_secs(2));
+    let asked = Arc::<tokio::sync::Notify>::default();
+    *w.api.held.lock().unwrap() = Some((asked.clone(), Arc::default()));
+    let blocked = async {
+        asked.notified().await;
+        std::fs::create_dir_all(w.folder().join(login_ask::LOGIN_TMP).join("x")).unwrap();
+    };
+    let both = async { tokio::join!(m.set_login_ask(&id, LoginAsk::NotLocal), blocked) };
+    let (failed, ()) = tokio::time::timeout(Duration::from_secs(60), both)
+        .await
+        .expect("it never ended");
+    assert_eq!(failed.unwrap_err().code(), "login_restart_failed");
+    assert!(!w.folder().join(login_ask::LOGIN_FILE).exists());
+    assert_eq!(m.login_ask(&id), LoginAsk::Always);
+    assert_eq!(w.run.starts.load(Ordering::SeqCst), starts + 2);
+    assert!(w.run.status.lock().unwrap().is_some(), "it runs again");
+    let text = std::fs::read_to_string(settings_file(&w)).unwrap();
+    assert!(text.contains("<AuthenticationRequired>Enabled</AuthenticationRequired>"));
+}
+
+/// Either choice restarts one on its way up, which may have read its file
+/// already. Asking fewer people restarts one that runs and isn't well, too.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_on_its_way_up_is_restarted_too() {
     let _g = SERIAL.lock().await;
@@ -2152,7 +2185,18 @@ async fn one_on_its_way_up_is_restarted_too() {
         let text = std::fs::read_to_string(settings_file(&w)).unwrap();
         assert!(text.contains("<AllowedHosts>127.0.0.1,localhost</AllowedHosts>"));
         assert_eq!(open_to(&w), Some(ReplacedLogin::Local));
-        m.set_login_ask(&id, LoginAsk::Always).await.unwrap();
+
+        // And back: only one that's up is told without a restart.
+        set(state);
+        let starts = w.run.starts.load(Ordering::SeqCst);
+        assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(true));
+        let again = usize::from(!matches!(state, State::Unhealthy { .. }));
+        assert_eq!(w.run.starts.load(Ordering::SeqCst), starts + again);
+        assert_eq!((m.login_ask(&id), open_to(&w)), (LoginAsk::Always, None));
+        if again == 1 {
+            let text = std::fs::read_to_string(settings_file(&w)).unwrap();
+            assert!(text.contains("<AuthenticationRequired>Enabled</AuthenticationRequired>"));
+        }
     }
 }
 

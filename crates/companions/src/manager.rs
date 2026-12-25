@@ -2691,9 +2691,11 @@ impl Manager {
     /// that can't be saved, it's stopped and stays so, and it fails as
     /// [`STORE_FAILED`].
     ///
-    /// One that's to ask everyone again and won't is stopped, or tried again
-    /// as at a start. Whoever calls this for [`LoginAsk::NotLocal`] has
-    /// checked your password. Runs to completion in a task of its own.
+    /// One that's to ask everyone again is started afresh too if it's on its
+    /// way up, or if it runs and doesn't confirm that at once. One that ran
+    /// and doesn't start again then stays stopped. Whoever calls this for
+    /// [`LoginAsk::NotLocal`] has checked your password. Runs to completion
+    /// in a task of its own.
     pub async fn set_login_ask(
         &self,
         id: &CompanionId,
@@ -2724,10 +2726,15 @@ impl Manager {
             }) => v,
             _ => return Err(Refusal::NotInstalled.into()),
         };
-        let state = m.p.run.status(id).map(|s| s.borrow().state);
-        let runs = matches!(state, Some(State::Running | State::Unhealthy { .. }));
-        // One on its way up may have read its file already.
-        let starts = matches!(state, Some(State::Starting | State::BackingOff { .. }));
+        let running = || {
+            let state = m.p.run.status(id).map(|s| s.borrow().state);
+            // One on its way up may have read its file already.
+            (
+                matches!(state, Some(State::Running | State::Unhealthy { .. })),
+                matches!(state, Some(State::Starting | State::BackingOff { .. })),
+            )
+        };
+        let (mut runs, mut starts) = running();
         let restart = (runs || starts)
             && ask == LoginAsk::NotLocal
             && self.off(move |m| Ok(m.login_choice(id))).await?.ask != ask;
@@ -2745,6 +2752,10 @@ impl Manager {
             Ok(())
         })
         .await?;
+        if ask == LoginAsk::Always {
+            // One that began to start meanwhile may have read the old choice.
+            (runs, starts) = running();
+        }
         if restart {
             self.halt(id).await;
             let started = self.start_in_time(entry, &version, "login").await;
@@ -2753,6 +2764,14 @@ impl Manager {
                 return Err(self.ask_everyone_again(entry, &version).await);
             }
             self.started(entry, &version, &started).await;
+        } else if starts && ask == LoginAsk::Always {
+            self.halt(id).await;
+            let started = self.start_in_time(entry, &version, "login").await;
+            self.started(entry, &version, &started).await;
+            if let Err(e) = &started {
+                m.log_login(id, e);
+            }
+            return Ok(started.is_ok());
         } else if !runs {
             return Ok(false);
         }
@@ -2774,14 +2793,32 @@ impl Manager {
             Ok(now) => Ok(now),
             Err(e) => {
                 m.log_login(id, &e);
-                // Never left open to local addresses against your choice.
                 if ask == LoginAsk::Always {
-                    m.set_unset(id, Some(&e));
-                    self.started(entry, &version, &Err(e)).await;
+                    return Ok(self.start_asking_everyone(entry, &version).await);
                 }
                 Ok(false)
             }
         }
+    }
+
+    /// A running companion didn't confirm that it asks everyone: it's
+    /// started once more, from a file that says so. If that fails, whatever
+    /// the reason, it stays stopped. Answers whether it runs. The caller
+    /// has saved the choice, and holds the slot.
+    async fn start_asking_everyone(&self, entry: &'static Entry, version: &Version) -> bool {
+        let m = &self.0;
+        let id = &entry.id;
+        self.halt(id).await;
+        let started = self.start_in_time(entry, version, "login").await;
+        if let Err(e) = &started {
+            m.log_login(id, e);
+            self.halt(id).await;
+            m.set_unset(id, Some(e));
+            m.publish(id, Some((Some(version.clone()), Health::Unhealthy)));
+            return false;
+        }
+        self.started(entry, version, &started).await;
+        true
     }
 
     /// After a restart to ask fewer people failed: everyone is asked again.
