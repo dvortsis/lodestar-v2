@@ -2155,7 +2155,7 @@ mod tests {
         );
         assert_eq!(
             crate::CORE_VERSION,
-            11,
+            12,
             "the core version the classifier check above was decided with"
         );
     }

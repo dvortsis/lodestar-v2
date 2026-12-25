@@ -116,6 +116,7 @@ pub use schema::{PACKS_DEFAULTS_KEY, PACKS_FRESH_KEY, SNAPSHOT_MARGIN, latest_sc
 pub use settings::RawSetting;
 pub use sources::{
     MAX_SOURCES, QueueHolder, QueuedKey, SourceId, SourceRow, SourceSetting, SourceState,
+    SourceWrites,
 };
 pub use subscriptions::{ListCounts, NewSubscription, Refresh, Subscription};
 pub use swarm::{
@@ -2257,6 +2258,22 @@ impl Store {
         self.conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
+    }
+
+    /// [`checkpoint`](Store::checkpoint), waiting at most `wait` for other
+    /// connections instead of the store's busy timeout. Whether the WAL is
+    /// empty now: a reader still on it, or a writer, leaves it as it is.
+    /// While another connection is checkpointing, SQLite says busy at once,
+    /// without waiting.
+    pub fn checkpoint_within(&self, wait: std::time::Duration) -> Result<bool> {
+        self.conn.busy_timeout(wait)?;
+        let busy = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            });
+        self.conn.busy_timeout(schema::BUSY_TIMEOUT)?;
+        Ok(busy? == 0)
     }
 
     /// Tunes this connection for a long run of large write transactions

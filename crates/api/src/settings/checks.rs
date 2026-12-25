@@ -439,6 +439,7 @@ pub(crate) fn delivery_failure(e: &DeliveryError) -> SettingsTestResult {
         DeliveryError::Rejected { .. } | DeliveryError::SmtpRejected { .. } => "rejected",
         DeliveryError::Unreachable => "unreachable",
         DeliveryError::Timeout => "timeout",
+        DeliveryError::MailListener(why) => why.code(),
         DeliveryError::Failed(_) => "protocol",
     };
     let text = e.to_string();

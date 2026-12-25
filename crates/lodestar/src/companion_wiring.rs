@@ -22,7 +22,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lodestar_api::dto::ops::SourcePatch;
 use lodestar_api::dto::settings::{SettingsBatch, SettingsPatch};
 use lodestar_api::ops::OpsApi;
 use lodestar_api::settings::SettingsApi;
@@ -674,11 +673,13 @@ pub(crate) fn set_marker(store: &Mutex<Store>, address: Option<&str>) -> Result<
 }
 
 /// Whether the Prowlarr source's address is the one Lodestar handed it
-/// (the [`SOURCE_MARKER`]).
+/// (the [`SOURCE_MARKER`]). A marker beside no address counts: whatever key
+/// is there came with it.
 pub(crate) fn handed(config: Option<&str>, marker: Option<&str>) -> bool {
     match (config.and_then(config_url), marker) {
         (Some(url), Some(m)) => same_address(&url, m),
-        _ => false,
+        (None, Some(_)) => true,
+        (_, None) => false,
     }
 }
 
@@ -745,24 +746,44 @@ impl ConfigSink for Sink {
     }
 }
 
-/// [`ConfigSink::indexer_manager`] over `w` and the store: the marker
-/// read, the guard, the marker written and the hand-over (CMP-05).
+/// [`ConfigSink::indexer_manager`] over `w` and the store: the guard and
+/// the hand-over (CMP-05).
+///
+/// Refused while the source has an address of your own
+/// (X-crfix-companions CMP-05): checked right before writing, so an
+/// install, an update, a restart, a regenerate and an edit in Sources
+/// while a download ran are all covered, and your key is never replaced.
+///
+/// The marker, the companion's key and its address (keeping your other
+/// settings, such as `agents`) are written in one transaction
+/// ([`SourceWrites::hand_over`]), so neither key ever sits beside the
+/// other's address, and a hand-over that fails changes nothing. They apply
+/// at the next start (`restart_required`).
 async fn indexer_manager_in<W: SourceWrites>(
     w: W,
     store: Arc<Mutex<Store>>,
     url: String,
     key: Secret,
 ) -> Result<(), SinkError> {
-    let (previous, marker) = read_source(store.clone()).await?;
-    let mark = {
-        let url = url.clone();
-        move || async move {
-            tokio::task::spawn_blocking(move || set_marker(&store, Some(&url)))
-                .await
-                .is_ok_and(|r| r.is_ok())
-        }
+    let refused = |reason: &'static str| {
+        lodestar_log::log_event!(
+            lodestar_companions::log_events::CONFIG_FAILED,
+            companion = PROWLARR_SOURCE,
+            setting = "lodestar.settings",
+            reason = reason
+        );
+        Err(SinkError::Rejected)
     };
-    hand_over_guarded(&w, previous.as_deref(), marker.as_deref(), &url, key, mark).await
+    let (previous, marker) = read_source(store).await?;
+    if yours(previous.as_deref(), marker.as_deref()) {
+        return refused("source_is_yours");
+    }
+    let id = w.source().await.ok_or(SinkError::Unavailable)?;
+    let config = prowlarr_config(previous.as_deref(), &url);
+    if !w.hand_over(id, previous, config, key, url).await {
+        return refused("not_saved");
+    }
+    Ok(())
 }
 
 /// [`source_and_marker`] off the runtime.
@@ -799,9 +820,19 @@ async fn forget_in<W: SourceWrites>(w: W, store: Arc<Mutex<Store>>) -> Result<()
 trait SourceWrites: Send + Sync {
     /// The Prowlarr source's id; `None` when it isn't registered.
     fn source<'a>(&'a self) -> BoxFuture<'a, Option<u8>>;
-    fn config<'a>(&'a self, id: u8, config: serde_json::Value) -> BoxFuture<'a, bool>;
-    /// Stores (`Some`) or removes (`None`) the source's `api_key`.
-    fn key<'a>(&'a self, id: u8, key: Option<Secret>) -> BoxFuture<'a, bool>;
+    /// Writes the [`SOURCE_MARKER`] (`marker`), `key` as the source's
+    /// `api_key` and `config`, together or not at all. Nothing is written
+    /// when the saved config isn't `previous` any more.
+    fn hand_over<'a>(
+        &'a self,
+        id: u8,
+        previous: Option<String>,
+        config: serde_json::Value,
+        key: Secret,
+        marker: String,
+    ) -> BoxFuture<'a, bool>;
+    /// Removes the source's `api_key`.
+    fn forget_key<'a>(&'a self, id: u8) -> BoxFuture<'a, bool>;
 }
 
 /// A borrowed recorder or writer writes the same way (tests keep theirs to
@@ -810,11 +841,18 @@ impl<T: SourceWrites + ?Sized> SourceWrites for &T {
     fn source<'a>(&'a self) -> BoxFuture<'a, Option<u8>> {
         (**self).source()
     }
-    fn config<'a>(&'a self, id: u8, config: serde_json::Value) -> BoxFuture<'a, bool> {
-        (**self).config(id, config)
+    fn hand_over<'a>(
+        &'a self,
+        id: u8,
+        previous: Option<String>,
+        config: serde_json::Value,
+        key: Secret,
+        marker: String,
+    ) -> BoxFuture<'a, bool> {
+        (**self).hand_over(id, previous, config, key, marker)
     }
-    fn key<'a>(&'a self, id: u8, key: Option<Secret>) -> BoxFuture<'a, bool> {
-        (**self).key(id, key)
+    fn forget_key<'a>(&'a self, id: u8) -> BoxFuture<'a, bool> {
+        (**self).forget_key(id)
     }
 }
 
@@ -830,103 +868,35 @@ impl SourceWrites for OpsWrites<'_> {
                 .map(|s| s.id)
         })
     }
-    fn config<'a>(&'a self, id: u8, config: serde_json::Value) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            let patch = SourcePatch {
-                config: Some(config),
-                ..SourcePatch::default()
-            };
-            self.0.patch_source(id, patch, false).await.is_ok()
-        })
-    }
-    fn key<'a>(&'a self, id: u8, key: Option<Secret>) -> BoxFuture<'a, bool> {
+    fn hand_over<'a>(
+        &'a self,
+        id: u8,
+        previous: Option<String>,
+        config: serde_json::Value,
+        key: Secret,
+        marker: String,
+    ) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             self.0
-                .patch_source_credentials(id, vec![("api_key".into(), key)])
+                .hand_over_source(
+                    id,
+                    previous,
+                    config.to_string(),
+                    ("api_key", key),
+                    (SOURCE_MARKER, marker),
+                )
+                .await
+                .is_ok_and(|written| written)
+        })
+    }
+    fn forget_key<'a>(&'a self, id: u8) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            self.0
+                .patch_source_credentials(id, vec![("api_key".into(), None)])
                 .await
                 .is_ok()
         })
     }
-}
-
-/// [`hand_over_prowlarr`], only while the source has no address of your own
-/// (X-crfix-companions CMP-05): checked right before writing, so an
-/// install, an update, a restart, a regenerate and an edit in Sources
-/// while a download ran are all covered, and your key is never replaced.
-/// The [`SOURCE_MARKER`] is written first (`mark`): it names the address
-/// this hand-over writes, so it counts only once that address is there.
-async fn hand_over_guarded<F, Fut>(
-    w: &dyn SourceWrites,
-    previous: Option<&str>,
-    marker: Option<&str>,
-    url: &str,
-    key: Secret,
-    mark: F,
-) -> Result<(), SinkError>
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    if yours(previous, marker) {
-        lodestar_log::log_event!(
-            lodestar_companions::log_events::CONFIG_FAILED,
-            companion = PROWLARR_SOURCE,
-            setting = "lodestar.settings",
-            reason = "source_is_yours"
-        );
-        return Err(SinkError::Rejected);
-    }
-    if !mark().await {
-        return Err(SinkError::Unavailable);
-    }
-    hand_over_prowlarr(w, previous, url, key).await
-}
-
-/// Hands a configured Prowlarr to the source (runner's call on #645's
-/// delta review, option a, "replace"):
-/// 1. the companion's key replaces the one you saved, so the source never
-///    loses its credential (removing an Account source's last credential
-///    turns it off for good, `Control::update_credentials`);
-/// 2. then the address (keeping your other settings, such as `agents`).
-///
-/// If step 2 fails, the companion's key is removed, which turns the source
-/// off: it fails closed, and your own key is gone (you enter it again). A
-/// failed removal is logged by name, never with a value. Every write
-/// applies at the next start (`restart_required`).
-///
-/// **Accepted:** between the two steps the companion's key sits beside
-/// your own address. It can reach that server only after a restart in that
-/// window, or if both step 2 and the removal fail.
-async fn hand_over_prowlarr(
-    w: &dyn SourceWrites,
-    previous: Option<&str>,
-    url: &str,
-    key: Secret,
-) -> Result<(), SinkError> {
-    let id = w.source().await.ok_or(SinkError::Unavailable)?;
-    if !w.key(id, Some(key)).await {
-        // It may have been saved before the read-back failed, so it's
-        // left as it is (removing it could take your own key) and logged.
-        lodestar_log::log_event!(
-            lodestar_companions::log_events::CONFIG_FAILED,
-            companion = PROWLARR_SOURCE,
-            setting = "lodestar.settings",
-            reason = "key_not_confirmed"
-        );
-        return Err(SinkError::Rejected);
-    }
-    if w.config(id, prowlarr_config(previous, url)).await {
-        return Ok(());
-    }
-    if !w.key(id, None).await {
-        lodestar_log::log_event!(
-            lodestar_companions::log_events::CONFIG_FAILED,
-            companion = PROWLARR_SOURCE,
-            setting = "lodestar.settings",
-            reason = "rollback_failed"
-        );
-    }
-    Err(SinkError::Rejected)
 }
 
 /// Takes a released Prowlarr out of the source (X-crfix-companions CMP-05,
@@ -939,7 +909,8 @@ async fn hand_over_prowlarr(
 /// (the plugin's `check_config`) and `Control` has no reset. With no key
 /// the Account source turns off (`Control::update_credentials`) and has
 /// nothing to send. The marker stays with the address, so a new install
-/// takes it again with no refusal.
+/// takes it again with no refusal. With no address the marker names
+/// nothing: the key goes, then the marker.
 ///
 /// A failed removal refuses, so the removal stops and the next start
 /// releases again, and it's logged by name.
@@ -961,7 +932,7 @@ where
         return Ok(());
     }
     if handed(config, marker) {
-        if !w.key(id, None).await {
+        if !w.forget_key(id).await {
             lodestar_log::log_event!(
                 lodestar_companions::log_events::CONFIG_FAILED,
                 companion = PROWLARR_SOURCE,
@@ -969,6 +940,9 @@ where
                 reason = "key_not_removed"
             );
             return Err(SinkError::Rejected);
+        }
+        if config.and_then(config_url).is_none() && !unmark().await {
+            return Err(SinkError::Unavailable);
         }
         return Ok(());
     }
@@ -2748,16 +2722,19 @@ mod tests {
         fn source<'a>(&'a self) -> BoxFuture<'a, Option<u8>> {
             Box::pin(async { Some(7) })
         }
-        fn config<'a>(&'a self, _: u8, c: serde_json::Value) -> BoxFuture<'a, bool> {
-            let ok = self.step(format!("config {}", c["url"]), "config");
+        fn hand_over<'a>(
+            &'a self,
+            _: u8,
+            _: Option<String>,
+            c: serde_json::Value,
+            _: Secret,
+            marker: String,
+        ) -> BoxFuture<'a, bool> {
+            let ok = self.step(format!("{} marked {marker}", c["url"]), "hand over");
             Box::pin(async move { ok })
         }
-        fn key<'a>(&'a self, _: u8, key: Option<Secret>) -> BoxFuture<'a, bool> {
-            let (s, name) = match key {
-                Some(_) => ("key set".to_owned(), "key set"),
-                None => ("key removed".to_owned(), "key removed"),
-            };
-            let ok = self.step(s, name);
+        fn forget_key<'a>(&'a self, _: u8) -> BoxFuture<'a, bool> {
+            let ok = self.step("key removed".to_owned(), "key removed");
             Box::pin(async move { ok })
         }
     }
@@ -2768,58 +2745,12 @@ mod tests {
         Secret::new(String::from("0123456789abcdef0123456789abcdef"))
     }
 
-    /// The companion's key replaces yours, then the address.
-    #[tokio::test]
-    async fn the_prowlarr_hand_over_replaces_the_key_then_the_address() {
-        let w = Writes::default();
-        hand_over_prowlarr(&w, Some(MINE), "http://127.0.0.1:9696", key())
-            .await
-            .unwrap();
-        assert_eq!(w.log(), ["key set", "config \"http://127.0.0.1:9696\""]);
-    }
-
-    /// The key not stored: nothing else is written, and yours stays.
-    #[tokio::test]
-    async fn a_key_that_cant_be_stored_stops_the_hand_over() {
-        let w = Writes::failing(&["key set"]);
-        let got = hand_over_prowlarr(&w, Some(MINE), "http://127.0.0.1:9696", key()).await;
-        assert_eq!(got, Err(SinkError::Rejected));
-        assert_eq!(w.log(), ["key set"]);
-    }
-
-    /// The address not written: the companion's key is removed (the
-    /// source then turns off).
-    #[tokio::test]
-    async fn a_failed_address_removes_the_companions_key() {
-        let w = Writes::failing(&["config"]);
-        let got = hand_over_prowlarr(&w, None, "http://127.0.0.1:9696", key()).await;
-        assert_eq!(got, Err(SinkError::Rejected));
-        assert_eq!(
-            w.log(),
-            ["key set", "config \"http://127.0.0.1:9696\"", "key removed"]
-        );
-    }
-
-    /// The address not written and the key not removable: logged, by name.
-    #[tokio::test]
-    async fn a_failed_rollback_is_logged() {
-        let before = lodestar_companions::log_events::CONFIG_FAILED::EVENT.count();
-        let w = Writes::failing(&["config", "key removed"]);
-        let got = hand_over_prowlarr(&w, Some(MINE), "http://127.0.0.1:9696", key()).await;
-        assert_eq!(got, Err(SinkError::Rejected));
-        // The path itself: key, address, the removal tried.
-        assert_eq!(
-            w.log(),
-            ["key set", "config \"http://127.0.0.1:9696\"", "key removed"]
-        );
-        // A process-wide count: other tests can only raise it, so this
-        // proves the line was logged, and the order above proves where.
-        assert!(lodestar_companions::log_events::CONFIG_FAILED::EVENT.count() > before);
-    }
-
     const OURS: &str = r#"{"url":"HTTP://127.0.0.1:9696/","manager":"prowlarr","agents":3}"#;
 
     const MARK: &str = "http://127.0.0.1:9696";
+
+    /// What [`Writes`] records of a hand-over to [`MARK`].
+    const HANDED: &str = "\"http://127.0.0.1:9696\" marked http://127.0.0.1:9696";
 
     /// A release that records whether it cleared the marker.
     async fn unmark(flag: &std::sync::atomic::AtomicBool, ok: bool) -> bool {
@@ -2854,6 +2785,14 @@ mod tests {
             .await
             .unwrap();
         assert!(w.log().is_empty(), "{:?}", w.log());
+        // A marker beside no address: the key came with it. Both go.
+        let cleared = std::sync::atomic::AtomicBool::new(false);
+        let w = Writes::default();
+        release_prowlarr(&w, None, Some(MARK), || unmark(&cleared, true))
+            .await
+            .unwrap();
+        assert_eq!(w.log(), ["key removed"]);
+        assert!(cleared.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     /// A release that can't remove the key, or clear a stale marker,
@@ -2877,35 +2816,28 @@ mod tests {
     /// own Prowlarr's address and key, whichever path calls it (install,
     /// update, restart, regenerate) and whatever the address (your own on
     /// loopback port 9696 included). An empty source, or the address
-    /// Lodestar handed it, is handed over, and the marker is written first.
+    /// Lodestar handed it, is handed over.
     #[tokio::test]
     async fn the_hand_over_never_replaces_your_own_prowlarr() {
-        let marked = std::sync::atomic::AtomicBool::new(false);
-        for (saved, marker) in [
-            (Some(MINE), None),
-            (Some(OURS), None),
-            (Some(MINE), Some(MARK)),
+        for (saved, marker, yours) in [
+            (Some(MINE), None, true),
+            (Some(OURS), None, true),
+            (Some(MINE), Some(MARK), true),
+            (None, None, false),
+            (Some(OURS), Some(MARK), false),
         ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = source_store(dir.path(), saved, marker);
             let w = Writes::default();
-            let got =
-                hand_over_guarded(&w, saved, marker, MARK, key(), || unmark(&marked, true)).await;
-            assert_eq!(got, Err(SinkError::Rejected), "{saved:?} {marker:?}");
-            assert!(w.log().is_empty(), "{:?}", w.log());
-            assert!(!marked.load(std::sync::atomic::Ordering::SeqCst));
+            let got = indexer_manager_in(&w, store, MARK.to_owned(), key()).await;
+            if yours {
+                assert_eq!(got, Err(SinkError::Rejected), "{saved:?} {marker:?}");
+                assert!(w.log().is_empty(), "{:?}", w.log());
+            } else {
+                assert_eq!(got, Ok(()), "{saved:?} {marker:?}");
+                assert_eq!(w.log(), [HANDED]);
+            }
         }
-        for (saved, marker) in [(None, None), (Some(OURS), Some(MARK))] {
-            let w = Writes::default();
-            hand_over_guarded(&w, saved, marker, MARK, key(), || unmark(&marked, true))
-                .await
-                .unwrap();
-            assert_eq!(w.log(), ["key set", "config \"http://127.0.0.1:9696\""]);
-            assert!(marked.load(std::sync::atomic::Ordering::SeqCst));
-        }
-        // A marker that can't be written: nothing is handed over.
-        let w = Writes::default();
-        let got = hand_over_guarded(&w, None, None, MARK, key(), || unmark(&marked, false)).await;
-        assert_eq!(got, Err(SinkError::Unavailable));
-        assert!(w.log().is_empty());
     }
 
     /// A real store with the Prowlarr source's config and the marker set.
@@ -2934,35 +2866,17 @@ mod tests {
         source_and_marker(store).unwrap().1
     }
 
-    /// The sink's own chain over a real store (runner's review B1): the
-    /// hand-over writes the marker and goes through again to the marked
-    /// address (a restart), and refuses your own address without writing.
+    /// A hand-over that isn't saved is refused, and logged by name.
     #[tokio::test]
-    async fn the_sink_writes_the_marker_and_keeps_to_it() {
+    async fn a_hand_over_that_isnt_saved_is_refused() {
+        let before = lodestar_companions::log_events::CONFIG_FAILED::EVENT.count();
         let dir = tempfile::tempdir().unwrap();
         let store = source_store(dir.path(), None, None);
-        let w = Writes::default();
-        indexer_manager_in(&w, store.clone(), MARK.to_owned(), key())
-            .await
-            .unwrap();
-        assert_eq!(marker_of(&store).as_deref(), Some(MARK));
-        assert_eq!(w.log(), ["key set", "config \"http://127.0.0.1:9696\""]);
-        // A restart: the source now has the marked address (the recorder
-        // doesn't save it, so it's set here as `Control` would).
-        let store = source_store(dir.path(), Some(OURS), Some(MARK));
-        let w = Writes::default();
-        indexer_manager_in(&w, store.clone(), MARK.to_owned(), key())
-            .await
-            .unwrap();
-        assert_eq!(w.log(), ["key set", "config \"http://127.0.0.1:9696\""]);
-        // Yours: refused, nothing written, no marker.
-        let dir = tempfile::tempdir().unwrap();
-        let store = source_store(dir.path(), Some(MINE), None);
-        let w = Writes::default();
-        let got = indexer_manager_in(&w, store.clone(), MARK.to_owned(), key()).await;
+        let w = Writes::failing(&["hand over"]);
+        let got = indexer_manager_in(&w, store, MARK.to_owned(), key()).await;
         assert_eq!(got, Err(SinkError::Rejected));
-        assert!(w.log().is_empty());
-        assert_eq!(marker_of(&store), None);
+        assert_eq!(w.log(), [HANDED]);
+        assert!(lodestar_companions::log_events::CONFIG_FAILED::EVENT.count() > before);
     }
 
     /// The sink's check and release over a real store (runner's review
@@ -3001,34 +2915,24 @@ mod tests {
 
     /// Over a real `Control` (runner's ruling on the key-only release): a
     /// release after a hand-over leaves the source off, so it isn't run at
-    /// the next start, with no credential, so it has nothing to send; one
-    /// after you set your own address leaves your source on with your key.
+    /// the next start, with no credential, so it has nothing to send; your
+    /// own address and key are left alone, on.
     #[tokio::test]
     async fn a_release_turns_the_handed_over_source_off_and_spares_yours() {
         let dir = tempfile::tempdir().unwrap();
         let (_p, w) = enabled_prowlarr(dir.path()).await;
-        let unmarked = std::sync::atomic::AtomicBool::new(false);
-        release_prowlarr(&w, Some(MINE), None, || unmark(&unmarked, true))
-            .await
-            .unwrap();
+        let store = w.control.store();
+        forget_in(&w, store.clone()).await.unwrap();
         assert_eq!(state(&w), lodestar_store::SourceState::Enabled);
         assert!(w.creds.get(PROWLARR_SOURCE, "api_key").unwrap().is_some());
-        hand_over_prowlarr(&w, Some(MINE), "http://127.0.0.1:9696", key())
+        // Handed by an earlier install: its address is now the marker's.
+        set_marker(&store, Some("http://192.168.1.5:9696")).unwrap();
+        indexer_manager_in(&w, store.clone(), MARK.to_owned(), key())
             .await
             .unwrap();
-        release_prowlarr(&w, Some(OURS), Some(MARK), || unmark(&unmarked, true))
-            .await
-            .unwrap();
+        forget_in(&w, store).await.unwrap();
         assert_eq!(state(&w), lodestar_store::SourceState::Disabled);
         assert!(w.creds.get(PROWLARR_SOURCE, "api_key").unwrap().is_none());
-        let view = w
-            .control
-            .sources()
-            .unwrap()
-            .into_iter()
-            .find(|v| v.status.id == w.id)
-            .unwrap();
-        assert!(view.credentials.is_empty(), "{:?}", view.credentials);
     }
 
     /// The source writes over a real `Control`, as the ops make them.
@@ -3044,22 +2948,50 @@ mod tests {
         fn source<'a>(&'a self) -> BoxFuture<'a, Option<u8>> {
             Box::pin(async move { Some(self.id.get()) })
         }
-        fn config<'a>(&'a self, _: u8, c: serde_json::Value) -> BoxFuture<'a, bool> {
-            Box::pin(async move {
-                let change = lodestar_pipeline::control::SourceChange {
-                    config: Some(c.to_string()),
-                    ..Default::default()
-                };
-                self.control.update_source(self.id, change).await.is_ok()
-            })
-        }
-        fn key<'a>(&'a self, _: u8, key: Option<Secret>) -> BoxFuture<'a, bool> {
+        fn hand_over<'a>(
+            &'a self,
+            _: u8,
+            previous: Option<String>,
+            config: serde_json::Value,
+            key: Secret,
+            marker: String,
+        ) -> BoxFuture<'a, bool> {
             Box::pin(async move {
                 self.control
-                    .update_credentials(self.id, &self.creds, vec![("api_key".into(), key)])
+                    .hand_over_source(
+                        self.id,
+                        &self.creds,
+                        previous,
+                        config.to_string(),
+                        ("api_key", key),
+                        (SOURCE_MARKER, marker),
+                    )
                     .await
-                    .is_ok()
+                    .is_ok_and(|written| written)
             })
+        }
+        fn forget_key<'a>(&'a self, _: u8) -> BoxFuture<'a, bool> {
+            Box::pin(async move { self.save_key(None).await })
+        }
+    }
+
+    impl ControlWrites {
+        async fn save_key(&self, key: Option<Secret>) -> bool {
+            self.control
+                .update_credentials(self.id, &self.creds, vec![("api_key".into(), key)])
+                .await
+                .is_ok()
+        }
+
+        /// The saved address, key and marker.
+        fn saved(&self) -> (Option<String>, Option<String>, Option<String>) {
+            let (config, marker) = source_and_marker(&self.control.store()).unwrap();
+            let key = self.creds.get(PROWLARR_SOURCE, "api_key").unwrap();
+            (
+                config.as_deref().and_then(config_url),
+                key.map(|k| k.expose().to_owned()),
+                marker,
+            )
         }
     }
 
@@ -3118,6 +3050,9 @@ mod tests {
             } else {
                 Err(lodestar_sources::ConfigRefusal("refused by the test"))
             }
+        }
+        fn saved_addresses(&self, config: Option<&str>) -> Option<Vec<String>> {
+            Some(config.and_then(config_url).into_iter().collect())
         }
         fn run(
             &self,
@@ -3188,12 +3123,9 @@ mod tests {
             panic!("seeding your own config: {e:?}");
         }
         assert!(
-            w.key(
-                0,
-                Some(Secret::new(String::from(
-                    "your-own-key-0000000000000000000"
-                )))
-            )
+            w.save_key(Some(Secret::new(String::from(
+                "your-own-key-0000000000000000000"
+            ))))
             .await
         );
         store.lock().unwrap().enable_source(id, None).unwrap();
@@ -3210,40 +3142,65 @@ mod tests {
             .state
     }
 
-    /// #645's delta review (B1): a successful hand-over leaves a running
-    /// Prowlarr source on, with the companion's key and address.
+    const FIRST: &str = "http://192.168.1.5:9696";
+    const FIRST_KEY: &str = "your-own-key-0000000000000000000";
+
+    /// #645's delta review (B1): a hand-over to another address (an update
+    /// that moved the companion's port) leaves a running source on, with
+    /// the companion's key and address, and marked.
     #[tokio::test]
     async fn a_hand_over_keeps_your_running_source_on() {
         let dir = tempfile::tempdir().unwrap();
         let (_p, w) = enabled_prowlarr(dir.path()).await;
-        assert_eq!(state(&w), lodestar_store::SourceState::Enabled);
-        hand_over_prowlarr(&w, Some(MINE), "http://127.0.0.1:9696", key())
+        let store = w.control.store();
+        set_marker(&store, Some(FIRST)).unwrap();
+        indexer_manager_in(&w, store, MARK.to_owned(), key())
             .await
             .unwrap();
         assert_eq!(state(&w), lodestar_store::SourceState::Enabled);
-        assert_eq!(
-            w.creds
-                .get(PROWLARR_SOURCE, "api_key")
-                .unwrap()
-                .unwrap()
-                .expose(),
-            key().expose()
-        );
+        let new = |s: &str| Some(s.to_owned());
+        assert_eq!(w.saved(), (new(MARK), new(key().expose()), new(MARK)));
     }
 
-    /// A failed address write ends with the source off and no key: it
-    /// fails closed.
+    /// A hand-over that stops, wherever it does, changes nothing: the
+    /// address, the key and the marker of before stay together, and the
+    /// source stays on.
     #[tokio::test]
-    async fn a_failed_hand_over_turns_the_source_off() {
+    async fn a_hand_over_that_stops_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let (_p, w) = enabled_prowlarr(dir.path()).await;
-        // A real refusal from `Control`: the source's settings can't be
-        // saved now.
+        let store = w.control.store();
+        set_marker(&store, Some(FIRST)).unwrap();
+        let old = || Some(FIRST.to_owned());
+        let before = (old(), Some(FIRST_KEY.to_owned()), old());
+        assert_eq!(w.saved(), before);
+        // Each of its writes fails in turn.
+        for row in [
+            "sources.config.prowlarr",
+            "sources.secret.prowlarr/api_key",
+            SOURCE_MARKER,
+        ] {
+            let sql = |s: &str| store.lock().unwrap().connection().execute_batch(s).unwrap();
+            sql(&format!(
+                "CREATE TEMP TRIGGER stop BEFORE UPDATE ON main.settings \
+                 WHEN NEW.key = '{row}' BEGIN SELECT RAISE(ABORT, 'stopped'); END;"
+            ));
+            let got = indexer_manager_in(&w, store.clone(), MARK.to_owned(), key()).await;
+            sql("DROP TRIGGER stop");
+            assert_eq!(got, Err(SinkError::Rejected), "{row}");
+            assert_eq!(w.saved(), before, "{row}");
+        }
+        // The settings are refused.
         w.editable.store(false, std::sync::atomic::Ordering::SeqCst);
-        let got = hand_over_prowlarr(&w, Some(MINE), "http://127.0.0.1:9696", key()).await;
+        let got = indexer_manager_in(&w, store.clone(), MARK.to_owned(), key()).await;
         assert_eq!(got, Err(SinkError::Rejected));
-        assert_eq!(state(&w), lodestar_store::SourceState::Disabled);
-        assert!(w.creds.get(PROWLARR_SOURCE, "api_key").unwrap().is_none());
+        w.editable.store(true, std::sync::atomic::Ordering::SeqCst);
+        // You changed the address meanwhile: yours stays.
+        let stale = Some(r#"{"url":"http://elsewhere.lan"}"#.to_owned());
+        let config = serde_json::json!({ "url": MARK });
+        assert!(!w.hand_over(0, stale, config, key(), MARK.into()).await);
+        assert_eq!(w.saved(), before);
+        assert_eq!(state(&w), lodestar_store::SourceState::Enabled);
     }
 
     #[test]

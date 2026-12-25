@@ -30,7 +30,9 @@ const section = (shortcuts = true, shortcut_keys: Record<string, string> = {}) =
 
 // axe reads colours mid-fade otherwise.
 const settled = (page: Page) =>
-	page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+	page.evaluate(() =>
+		Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined)))
+	);
 
 // The shell's shortcuts exist a moment after the first interaction: press until the sheet is open.
 async function openSheet(page: Page) {

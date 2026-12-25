@@ -17,6 +17,24 @@ const settled = (page: Page) =>
 		Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined)))
 	);
 
+/**
+ * The scroller has moved from where it was at the top, and stands still for five frames. The browser
+ * animates the End key's scroll, and drops a Home pressed before it's over.
+ */
+const stopped = (scroller: Locator) =>
+	expect
+		.poll(() =>
+			scroller.evaluate(async (el) => {
+				const at = el.scrollTop;
+				for (let i = 0; i < 5; i++) {
+					await new Promise(requestAnimationFrame);
+					if (el.scrollTop !== at) return false;
+				}
+				return at > 0;
+			})
+		)
+		.toBe(true);
+
 async function openDialog(page: Page): Promise<Locator> {
 	await page.getByRole('button', { name: 'Open dialog' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Remove torrent' });
@@ -27,7 +45,11 @@ async function openDialog(page: Page): Promise<Locator> {
 /** A question with four answers, opened over the sheet. */
 async function openQuestion(page: Page): Promise<Locator> {
 	await page.getByRole('button', { name: 'Open sheet' }).click();
-	await page.getByRole('button', { name: 'Ask a question' }).click();
+	const ask = page.getByRole('button', { name: 'Ask a question' });
+	await expect(ask).toBeVisible();
+	// The sheet slides in: pressed on the button and let go beside it is no click on it.
+	await settled(page);
+	await ask.click();
 	const dialog = page.getByRole('dialog', { name: 'Keep these filters?' });
 	await expect(dialog).toBeVisible();
 	await settled(page);
@@ -245,6 +267,7 @@ for (const [width, height, size] of [
 					scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
 				expect(await left()).toBeGreaterThan(0);
 				await page.keyboard.press('End');
+				await stopped(scroller);
 				await expect.poll(left).toBeLessThanOrEqual(1);
 				await page.keyboard.press('Home');
 				await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBe(0);

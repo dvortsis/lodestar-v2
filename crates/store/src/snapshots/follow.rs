@@ -5,6 +5,9 @@
 //!   with the login for its proxy ([`route_keys`]), and each companion's
 //!   own route ([`companion_keys`]). Each becomes exactly what the replaced
 //!   store has, its absence included.
+//! - **A source whose route or proxy login changes this way** loses the
+//!   other credentials the copy holds for it, whatever they are: they were
+//!   saved for the route the copy had ([`losing_credentials`]).
 //! - **Values are copied raw**, whatever their type: what a value means,
 //!   and whether it's valid, is for the version that reads it.
 //! - **A store too old to know a key** says nothing by not holding it, so
@@ -96,6 +99,30 @@ fn route_keys(conn: &Connection) -> rusqlite::Result<BTreeSet<(String, String)>>
     Ok(out)
 }
 
+/// The keys of `plugin`'s other credentials that `conn` holds.
+fn credential_keys(conn: &Connection, plugin: &str) -> rusqlite::Result<Vec<String>> {
+    let prefix = format!("{SECRET_KEY}{plugin}/");
+    let mut stmt =
+        conn.prepare("SELECT key FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
+    let keys = stmt.query_map([&prefix], |r| r.get::<_, String>(0))?;
+    let mut keys = keys.collect::<rusqlite::Result<Vec<_>>>()?;
+    keys.retain(|k| !PROXY_LOGIN.contains(&&k[prefix.len()..]));
+    Ok(keys)
+}
+
+/// The sources (by plugin) whose credentials a restore of `copy` over
+/// `live` removes.
+pub fn losing_credentials(
+    copy: &Connection,
+    live: &Connection,
+) -> rusqlite::Result<BTreeSet<String>> {
+    let changes = changes(copy, live)?;
+    let secrets = changes.keys().filter_map(|k| k.strip_prefix(SECRET_KEY));
+    let mut lost: BTreeSet<_> = secrets.filter_map(|k| k.split_once('/')).collect();
+    lost.retain(|(_, name)| !PROXY_LOGIN.contains(name));
+    Ok(lost.into_iter().map(|(p, _)| p.to_owned()).collect())
+}
+
 /// The keys of every companion's own route that `conn` holds.
 fn companion_keys(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
     let mut stmt =
@@ -157,6 +184,7 @@ pub(super) fn changes(
     // follow together.
     let set: BTreeSet<String> = routes.iter().map(|(plugin, _)| plugin.clone()).collect();
     routes.extend(route_keys(copy)?);
+    let mut moved = BTreeSet::new();
     for (plugin, key) in routes {
         if value(live, &format!("{PURGING_KEY}{plugin}"))?.is_some() {
             continue;
@@ -170,7 +198,12 @@ pub(super) fn changes(
         }
         if now != value(copy, &key)? {
             out.insert(key, now);
+            moved.insert(plugin);
         }
+    }
+    for plugin in moved {
+        let keys = credential_keys(copy, &plugin)?;
+        out.extend(keys.into_iter().map(|k| (k, None)));
     }
     Ok(out)
 }
@@ -366,7 +399,6 @@ mod tests {
                     (importer, PROXY),
                     ("sources.egress.other", PROXY),
                     ("sources.secret.other/egress.socks5.password", "earlier"),
-                    ("sources.secret.nyaa/api_key", "earlier"),
                 ],
             );
             assert_eq!(get(&copy, ROUTE), text(PROXY), "v{version}");
@@ -381,12 +413,58 @@ mod tests {
             ] {
                 assert_eq!(get(&copy, key), None, "v{version} {key}");
             }
-            // A source's other credentials aren't its route's.
-            assert_eq!(
-                get(&copy, "sources.secret.nyaa/api_key"),
-                text("earlier"),
-                "v{version}"
-            );
+        }
+    }
+
+    /// A source's other credentials stay only with the route and the login
+    /// they were saved beside. Another source's aren't touched.
+    #[test]
+    fn credentials_go_when_the_route_or_its_login_changes() {
+        const KEY: &str = "sources.secret.nyaa/api_key";
+        const OTHER: &str = "sources.secret.other/api_key";
+        const PROXIED: (&str, &str) = (ROUTE, PROXY);
+        const A: &[(&str, &str)] = &[PROXIED, (LOGIN[1], "a")];
+        const B: &[(&str, &str)] = &[PROXIED, (LOGIN[1], "b")];
+        for (now, then, stays) in [
+            (&[][..], &[][..], true),
+            (A, A, true),
+            (A, B, false),
+            (&[PROXIED], &[(ROUTE, "direct")], false),
+            (&[PROXIED], &[], false),
+            (&[], &[PROXIED], false),
+        ] {
+            let mut s = stores();
+            for plugin in ["nyaa", "other"] {
+                s.live.register_source(plugin, "1", T).unwrap();
+            }
+            let copy = s.dir.path().join("copy.db");
+            let conn = at_version(&copy, crate::latest_schema_version());
+            for (conn, rows) in [(s.live.connection(), now), (&conn, then)] {
+                rows.iter().for_each(|(key, value)| set(conn, key, value));
+            }
+            set(&conn, KEY, "saved");
+            set(&conn, OTHER, "saved");
+            let case = format!("{now:?} {then:?}");
+            let lost = losing_credentials(&conn, s.live.connection()).unwrap();
+            let want: &[&str] = if stays { &[] } else { &["nyaa"] };
+            assert!(lost.iter().eq(want), "{case}: {lost:?}");
+            // One that stops half-way changes nothing...
+            if !stays {
+                let stop = "CREATE TRIGGER stop BEFORE DELETE ON settings
+                    WHEN OLD.key LIKE '%/api_key' BEGIN SELECT RAISE(ABORT, 'stopped'); END;";
+                conn.execute_batch(stop).unwrap();
+                assert!(purge_for_restore(s.live.connection(), &copy, T).is_err());
+                let route = then.iter().find(|(k, _)| *k == ROUTE).map(|(_, v)| *v);
+                assert_eq!(get(&copy, ROUTE), route.and_then(text), "{case}");
+                assert_eq!(get(&copy, KEY), text("saved"), "{case}");
+                conn.execute_batch("DROP TRIGGER stop").unwrap();
+            }
+            drop(conn);
+            // ...and the next one finishes.
+            purge_for_restore(s.live.connection(), &copy, T).unwrap();
+            let left = stays.then(|| Value::Text("saved".into()));
+            assert_eq!(get(&copy, KEY), left, "{case}");
+            assert_eq!(get(&copy, OTHER), text("saved"), "{case}");
         }
     }
 

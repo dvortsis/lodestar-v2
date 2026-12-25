@@ -561,7 +561,8 @@ const eventNamesComponents = componentIds(
 const eventNamesLimits = {
 	// runner §2.26, X-gluetun-restart-recover: measured 6460 B with the two network-watch events, + 10%.
 	// runner §2.26, X-nightly-off-v1: measured 7.14 kB (size:ci) with the update-channel-moved event.
-	system: '7150 B',
+	// runner §2.26, X-sec-SD-12: measured 7.28 kB with the rollback's credentials event.
+	system: '7300 B',
 	// runner §2.26, X-sec-SD-01: measured 1715 B with the old-page sign-in event, rounded up to 64 B.
 	auth: '1728 B',
 	// runner §2.26, X-vpn-bind: measured 1174 B with the bootstrap-name event, rounded up to 64 B.
@@ -1655,7 +1656,9 @@ export default [
 		// scrolls the list, the shared row's fixes, and "Load more" in one column, which hands its focus on.
 		// X-va-results-list-b (runner grant, 2026-12-23): 37,028 → 37,059 B, measured 37,059 B (+31 B): the shared row's hover
 		// tint, and hover actions clear of its facts.
-		'37059 B'
+		// X-va-table-end (runner's under-100 B rule, 2026-12-24): 37,059 → 37,143 B, measured 37,143 B (+84 B): the shared
+		// row's rule in forced colours, and a title a feature can set out its own way.
+		'37143 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -1691,7 +1694,8 @@ export default [
 	// list and keeps the reader's place when alerts arrive, and the shared row's fixes.
 	// X-va-results-list-b (runner grant, 2026-12-23): 37,444 → 37,506 B, measured 37,506 B (+62 B): the shared row's
 	// rule and hover tint, less type to find, which moved out of the list.
-	routeEntry('Alert route (own JS + CSS)', alertView, '37506 B'),
+	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 37,506 → 37,582 B, measured 37,582 B (+76 B): as Discover's.
+	routeEntry('Alert route (own JS + CSS)', alertView, '37582 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1747,7 +1751,9 @@ export default [
 	// The listener refusal says what to do beside a companion (X-sec-SD-14): 18,578 → 18,670 B,
 	// measured 18,661 B.
 	// X-va-dialogs (runner grant, 2026-12-24): 18,670 → 18,672 B, measured 18,672 B: the shared modal's changes.
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '18672 B'),
+	// + what to do when a mail test is refused, in both languages (X-sec-SD-26, runner grant,
+	// 2026-12-24): 18,672 → 19,181 B, measured 19,181 B.
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19181 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(
@@ -2005,7 +2011,9 @@ export default [
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
 	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.
 	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43.18 KB'),
-	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6 KB'),
+	// X-sec-SD-12 (runner §2.26): 6 → 6.2 KB, measured 6.17 kB: what a changed address does to the
+	// saved credentials and the source, before and after the save.
+	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6.2 KB'),
 	// WK-16: a worker's drawer with its budget form, and the add, release, revoke and purge dialogs,
 	// measured 45,010 B; limit = measured + ~1%.
 	// X-va-dialogs (runner grant, 2026-12-23): 45.46 KB → 45,712 B, measured 45,712 B: the same modal
@@ -2186,7 +2194,9 @@ export default [
 	// rows that cut no fact, two lines in a narrow Compact row, and rows that grow with the text.
 	// X-va-results-list-b (runner grant, 2026-12-23): 48,270 → 48,330 B, measured 48,330 B (+60 B): the same, and
 	// grouped rows that keep their facts beside the drawer.
-	entry('Search results (lazy)', resultsFirst, '48330 B'),
+	// X-va-table-end (runner grant, 2026-12-24): 48,330 → 48,595 B, measured 48,595 B (+265 B, after one trim round): the
+	// foot both views share, Table's in its box, and hover actions down to the title's end at large text.
+	entry('Search results (lazy)', resultsFirst, '48595 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2298,13 +2308,16 @@ export default [
 	entry('Search cards (lazy)', cardsLazy, '8960 B'),
 	// X-row-rail (runner §2.26, 2026-11-28): 6.5 KB → 6,784 B, measured 6,725 B (+0.40 kB): the row chunk, as the cards.
 	// X-va-results-list (runner grant, 2026-12-23): 6,784 → 6,801 B, measured 6,801 B (6,726 B on main): the row chunk.
-	entry('Search table mode (on demand)', tableLazy, '6801 B'),
+	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 6,801 → 6,859 B, measured 6,859 B (+58 B): what follows the last
+	// row is in the table's box.
+	entry('Search table mode (on demand)', tableLazy, '6859 B'),
 	// GS-5: measured 3.01 KB (the rows, their logic, styles and messages), rounded up to 0.01 KB.
 	// X-gs-followups (runner §2.26): 3.02 → 3.05 KB, measured 3,044 B (+37 B): Show all's group
 	// total and its no-number wording.
 	// X-gs-followups-2 (runner §2.26): 3.05 → 3.08 KB, measured 3,078 B: the check that a siblings
 	// answer is about the torrent asked for.
-	entry('Search collapse rows (on demand)', collapseLazy, '3.08 KB'),
+	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 3,080 → 3,129 B, measured 3,129 B (+49 B): Compact names keep their ends.
+	entry('Search collapse rows (on demand)', collapseLazy, '3129 B'),
 	entry('Search column chooser (on demand)', chooserLazy, '3.4 KB'),
 	entry('Search bulk bar (on demand)', bulkLazy, '3.7 KB'),
 	entry('Search row checkboxes (on demand)', pickLazy, '1.7 KB'),

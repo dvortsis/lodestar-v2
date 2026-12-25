@@ -668,6 +668,19 @@ jobs:
             || ! grep -qF "test result: ok. 1 passed" cmp-root.log; then
             echo "::error::the companion refusal didn't run as root"; exit 1
           fi
+      # The part of tests/mail.rs with a second account needs root, and the
+      # whole test a private address of this computer (X-sec-SD-26).
+      - name: mail listener check as root
+        if: runner.os == 'Linux' && matrix.shard == 'bins'
+        run: |
+          bin=$(cargo test --workspace --test mail --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.name == "mail") | .executable')
+          sudo -n ip addr add 10.99.99.1/32 dev lo
+          trap 'sudo -n ip addr del 10.99.99.1/32 dev lo' EXIT
+          sudo -n "$bin" --test-threads=1 --nocapture 2>&1 | tee mail-root.log
+          if grep -q skipped mail-root.log || ! grep -qF "test result: ok. 3 passed" mail-root.log; then
+            echo "::error::the mail listener check skipped or failed as root"; exit 1
+          fi
 
   # Index and store size against the owner's §3 budgets, on 50k seeded
   # synthetic torrents (GS-gate). It runs on any change to a crate the bench
@@ -1374,7 +1387,7 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/minisign"
           mkdir -p "$dir"
-          curl -fsSL --retry 5 -o "$dir/minisign.tar.gz" "$URL"
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o "$dir/minisign.tar.gz" "$URL"
           echo "$SHA256  $dir/minisign.tar.gz" | sha256sum -c -
           tar -xzf "$dir/minisign.tar.gz" -C "$dir" --warning=no-unknown-keyword minisign-linux/x86_64/minisign
           echo "$dir/minisign-linux/x86_64" >>"$GITHUB_PATH"

@@ -70,6 +70,15 @@ impl PeerCheck for Fixed {
         let answer = *self.answer.lock().unwrap();
         Box::pin(async move { answer })
     }
+
+    fn connected(
+        &self,
+        local: SocketAddr,
+        peer: SocketAddr,
+        since: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<(), ListenerRefusal>> {
+        self.check(local, peer, since)
+    }
 }
 
 /// What a counting server saw: the bytes it was sent, each accepted

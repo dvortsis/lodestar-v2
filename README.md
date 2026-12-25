@@ -52,7 +52,7 @@ Lodestar listens to the public BitTorrent DHT and fetches each torrent's small d
 
 ## Legal
 
-Lodestar is made for lawful use. You run your own copy, you choose what it connects to, and anything you do with what it finds is your sole responsibility under the laws where you are. The software is free, under the AGPL-3.0-or-later licence, with no warranty. Read the [Legal Notice and Network Risks](docs/legal/legal-notice.md) before you install: it explains what Lodestar does on your network and what it finds. Setup shows it after the token step and asks you to confirm that you've read it. If you run an instance other people can reach, read [Running a Lodestar that other people can reach](docs/legal/operator-guidance.md).
+Lodestar is made for lawful use. You run your own copy, you choose what it connects to, and anything you do with what it finds is your sole responsibility under the laws where you are. The software is free, under the AGPL-3.0-or-later licence, with no warranty. Read the [Legal Notice and Network Risks](docs/legal/legal-notice.md) before you install: it explains what Lodestar does on your network and what it finds. Setup opens on it and asks you to confirm that you've read it. If you run an instance other people can reach, read [Running a Lodestar that other people can reach](docs/legal/operator-guidance.md).
 
 ## How it works
 
@@ -135,7 +135,7 @@ docker compose logs lodestar
 docker compose port lodestar 8090
 ```
 
-Enter the setup token, read and accept the Legal Notice, then create your admin password. Sampling starts within minutes, and the index grows over days.
+Read the Legal Notice and confirm that you've read it, enter the setup token, then create your admin password. Sampling starts within minutes, and the index grows over days.
 
 See [Chapter 2](docs/user/02-install-lodestar-on-unraid-and-docker.md) for the Unraid template, bind-mount permissions (`PUID` and `PGID`) and first-run setup.
 
