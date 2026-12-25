@@ -70,6 +70,25 @@ const OK = { status: 200, body: { ok: true, error: null, version: 'v4.6.3', api_
 
 let server: ReturnType<typeof fakeServer>;
 
+const NOTIFY = {
+	ntfy_url: sv(null),
+	ntfy_priority: sv(0),
+	discord_url: sv(null),
+	webhook_url: sv(null),
+	webhook_secret: sv(null),
+	email_host: sv(''),
+	email_from: sv(''),
+	email_to: sv([]),
+	route_alerts: sv([]),
+	route_health: sv([])
+};
+const INSIGHTS = values('insights', 1, {
+	digest: sv('off'),
+	digest_channels: sv([]),
+	query_logging: sv(false),
+	query_retention_days: sv(30)
+});
+
 beforeEach(() => {
 	sessionStorage.clear();
 	vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -81,24 +100,8 @@ beforeEach(() => {
 			torznab_url: sv('http://prowlarr.lan/1/api', 'db'),
 			torznab_api_key: sv(null)
 		}),
-		values('notifications', 1, {
-			ntfy_url: sv(null),
-			ntfy_priority: sv(0),
-			discord_url: sv(null),
-			webhook_url: sv(null),
-			webhook_secret: sv(null),
-			email_host: sv(''),
-			email_from: sv(''),
-			email_to: sv([]),
-			route_alerts: sv([]),
-			route_health: sv([])
-		}),
-		values('insights', 1, {
-			digest: sv('off'),
-			digest_channels: sv([]),
-			query_logging: sv(false),
-			query_retention_days: sv(30)
-		})
+		values('notifications', 1, NOTIFY),
+		INSIGHTS
 	]);
 	vi.stubGlobal('fetch', server.fetch);
 });
@@ -675,6 +678,36 @@ describe('Notifications', () => {
 			expect(email.getByTestId('test-result').textContent).toContain('mail server')
 		);
 		expect(posted('/settings/test')).toHaveLength(0);
+	});
+
+	it.each([
+		['listener_untrusted', "is listening on the mail server's port"],
+		['listener_unverified', "can't tell which program is listening on the mail server's port"]
+	])('says what to do when a mail test is refused as %s', async (code, words) => {
+		server = fakeServer([
+			values('notifications', 1, {
+				...NOTIFY,
+				email_host: sv('192.168.1.5'),
+				email_from: sv('a@example.com'),
+				email_to: sv(['b@example.com'])
+			}),
+			INSIGHTS
+		]);
+		vi.stubGlobal('fetch', server.fetch);
+		server.next('POST /settings/test', {
+			status: 200,
+			body: {
+				ok: false,
+				version: null,
+				api_version: null,
+				error: { code, message: "The server's words." }
+			}
+		});
+		await open('notifications');
+		const email = within(await screen.findByRole('region', { name: 'Email' }));
+		await fireEvent.click(await email.findByRole('button', { name: 'Send test to Email' }));
+		await until(() => expect(email.getByTestId('test-result').textContent).toContain(words));
+		expect(email.getByTestId('test-result').textContent).toContain('TLS or STARTTLS');
 	});
 
 	it('sends ntfy and webhook tests without the saved secrets, and with typed ones', async () => {
