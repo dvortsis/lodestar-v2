@@ -694,6 +694,7 @@ placement:
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
+  - X-settings-doc-check
   - X-rollback-guide
   - X-requeue-size-v10
   - X-release-publish-needs
