@@ -99,10 +99,10 @@ describe('the parts of the hand-built screens', () => {
 	it('has a place on its screen for every part', () => {
 		for (const [, id] of PARTS) {
 			// The Overview's rows take their id from the row (`start-{r.id}`).
-			const there = source.includes(`id="${id}"`) || id === 'start-backups';
+			const there = new RegExp(`\\sid="${id}"`).test(source) || id === 'start-backups';
 			expect(there, `no element with id="${id}"`).toBe(true);
 		}
-		expect(source).toContain('id="start-{r.id}"');
+		expect(source).toMatch(/\sid="start-\{r\.id\}"/);
 	});
 
 	it('lists every section heading of those screens, or says here why not', () => {

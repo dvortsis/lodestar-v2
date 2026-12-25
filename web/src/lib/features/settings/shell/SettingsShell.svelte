@@ -2,6 +2,7 @@
 	import { PAGE_BODY_FULL, PAGE_FRAME } from '$lib/ui/layout/classes';
 	import type { Snippet } from 'svelte';
 	import { onMount, setContext } from 'svelte';
+	import { afterNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { m } from '$lib/paraglide/messages.js';
@@ -46,14 +47,15 @@
 			off?.();
 		};
 	});
+	afterNavigate(({ type }) => void lazy?.then((mod) => mod.arrive(type === 'enter')));
 	const overview = $derived(page.url.pathname.replace(/\/$/, '') === '/settings');
 	const finding = $derived(Panel !== undefined && query.trim() !== '');
 	// From 1024 px the list scrolls in its own box, at the current screen's item (find-keys.ts).
 	let list = $state<HTMLElement>();
-	let follow = $state.raw<(list?: HTMLElement) => void>();
+	let follow = $state.raw<typeof import('./find-keys').showCurrent>();
 	$effect(() => {
 		void [page.params.section, hidden, finding];
-		follow?.(list);
+		return follow?.(list);
 	});
 	const href = (path: string) => resolve(withDensity(path, page.url.searchParams) as Route);
 	// Below 1024 px the Overview lists the screens after Needs attention and Start here (§10.10.2): it
@@ -140,7 +142,8 @@
 		.settings-navigation {
 			position: sticky;
 			top: calc(var(--spacing) * 6);
-			max-height: calc(100dvh - var(--spacing) * 12);
+			/* `--above`: what is above it on the page (find-keys.ts); until then, the top bar. */
+			max-height: max(20rem, calc(100dvh - var(--above, 81px) - var(--spacing) * 6));
 		}
 		/* The room at its sides is for the focus rings, which the box would cut off. */
 		.settings-list {

@@ -20,9 +20,6 @@ export interface FindEntry {
 	screenTitle: string;
 	/** A field; absent for a whole screen and for a part. */
 	spec?: FieldSpec;
-	/** The element a hand-built screen shows it in, by id: its own code doesn't open `#<id>`, so
-	 * `show` scrolls there and focuses it. */
-	place?: string;
 	/** The label, or the screen's title. */
 	label: string;
 	/** "Crawling › Crawler › Advanced": where it lives. */
@@ -53,9 +50,9 @@ const screenOfSection = (section: string): Screen | undefined => {
 	return screen && (screen.sections?.length || FIELD_SCREENS.has(screen.id)) ? screen : undefined;
 };
 
-/** Case and accent insensitive, so "Réseau" and "reseau" meet. */
+/** Case, accent and width insensitive, so "Réseau" and "reseau" meet, and "ＡＰＩ" and "API". */
 export const normalize = (s: string): string =>
-	s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase();
+	s.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase();
 
 const words = (s: string): string[] => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -141,10 +138,7 @@ export function loadFindIndex(): Promise<FindEntry[]> {
 				if (!screen || !names.includes(section)) continue;
 				for (const spec of index.fieldsOf([section]))
 					if (spec.group === group)
-						out.push({
-							...fieldEntry(spec, screen, settingText(`settings.group.${group}`)),
-							place: fieldAnchor(spec.key)
-						});
+						out.push(fieldEntry(spec, screen, settingText(`settings.group.${group}`)));
 			}
 			for (const [id, place, text] of PARTS) {
 				const screen = screens.find((s) => s.id === id);
@@ -153,7 +147,6 @@ export function loadFindIndex(): Promise<FindEntry[]> {
 				out.push({
 					screen: id,
 					screenTitle: title,
-					place,
 					label,
 					trail: screen ? trailOf(screen, false) : title,
 					href: `/settings${screen ? `/${screen.id}` : ''}#${place}`,
@@ -243,60 +236,76 @@ export async function describe(entry: FindEntry): Promise<Described | undefined>
 	}
 }
 
-/**
- * After a jump: wait for the result's place to be on the page, then show where it is for about two
- * seconds. With reduced motion it's a still outline; otherwise the outline fades. A generated
- * screen's own hash handling has already scrolled to its field and focused it; a hand-built screen
- * leaves that to this. Gives up after `within` ms.
- */
-export function show(entry: Pick<FindEntry, 'spec' | 'place'>, within = 10_000): () => void {
-	const { spec, place } = entry;
-	const id = place ?? spec?.key;
-	if (!id) return () => {};
-	let stop = false;
-	const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-	const started = performance.now();
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const mark = (el: HTMLElement) => {
-		el.style.outline = '2px solid var(--color-primary)';
-		el.style.outlineOffset = 'calc(var(--spacing) * 2)';
-		const clear = () => {
-			el.style.outline = '';
-			el.style.outlineOffset = '';
-		};
-		const anim = reduced
-			? undefined
-			: el.animate?.([{ outlineColor: 'var(--color-primary)' }, { outlineColor: 'transparent' }], {
-					duration: 2000,
-					easing: 'ease'
-				});
-		if (anim) anim.onfinish = clear;
-		else timer = setTimeout(clear, 2000);
+/** Outlines what was gone to for about two seconds: still with reduced motion, otherwise fading. */
+function mark(el: HTMLElement): void {
+	el.style.outline = '2px solid var(--color-primary)';
+	el.style.outlineOffset = 'calc(var(--spacing) * 2)';
+	const clear = () => {
+		el.style.outline = '';
+		el.style.outlineOffset = '';
 	};
-	const look = () => {
-		if (stop) return;
-		const el = document.getElementById(id);
-		if (spec ? el?.querySelector('[data-control]') : el) {
-			if (spec && place) focusSettingField(place);
-			mark(spec ? el! : reach(el!));
-		} else if (performance.now() - started < within) requestAnimationFrame(look);
-	};
-	look();
-	return () => {
-		stop = true;
-		clearTimeout(timer);
-	};
+	const anim = matchMedia('(prefers-reduced-motion: reduce)').matches
+		? undefined
+		: el.animate?.([{ outlineColor: 'var(--color-primary)' }, { outlineColor: 'transparent' }], {
+				duration: 2000,
+				easing: 'ease'
+			});
+	if (anim) anim.onfinish = clear;
+	else setTimeout(clear, 2000);
 }
 
-/** Scrolls to a part and focuses it: its heading, so a screen reader reads where it is, or the
- * first control of a part that has none. Returns what to outline. */
-function reach(el: HTMLElement): HTMLElement {
+/**
+ * Goes to the part or the field with this id on the page that just opened: waits for it (up to
+ * `within` ms), scrolls to it, focuses it and outlines it. Then it stays aligned for `within` ms
+ * more while the page above it still loads. `signal` ends all of it: the person did something
+ * (find-keys.ts `arrive`). So do another address and a focus that moved elsewhere. Any other id is
+ * left alone.
+ */
+export function show(id: string, signal: AbortSignal, within = 10_000): void {
+	const part = PARTS.some(([, place]) => place === id);
+	const here = () => location.pathname + location.hash;
+	const at = here();
+	let until = performance.now() + within;
+	let shown: HTMLElement | undefined;
+	let top = 0;
+	let focused: Element | null = null;
+	const look = () => {
+		if (signal.aborted || here() !== at || performance.now() > until) return;
+		const now = document.activeElement;
+		if (focused && now !== focused && now !== document.body) return;
+		const el = document.getElementById(id);
+		// A field behind a closed Advanced waits for its form to open it.
+		if (el && (part || el.querySelector('[data-control]')) && el.checkVisibility?.() !== false) {
+			// Its place on the page, so a scroll alone changes nothing.
+			const y = Math.round(el.getBoundingClientRect().top + scrollY);
+			if (el !== shown || y !== top) {
+				const area = part ? reach(el, el !== shown) : el;
+				if (!part) focusSettingField(id);
+				if (!shown) {
+					mark(area);
+					until = performance.now() + within;
+				}
+				shown = el;
+				top = y;
+				focused = document.activeElement;
+			}
+		}
+		requestAnimationFrame(look);
+	};
+	look();
+}
+
+/** Scrolls to a part and, the first time, focuses it: its heading, so a screen reader reads where
+ * it is, or the first control of a part that has none. Returns what to outline. */
+function reach(el: HTMLElement, focus: boolean): HTMLElement {
 	const heading = /^H\d$/.test(el.tagName);
 	const area = (heading && el.closest('section')) || el;
 	area.scrollIntoView?.({ block: 'nearest' });
 	el.scrollIntoView?.({ block: heading ? 'start' : 'nearest' });
-	if (heading) el.tabIndex = -1;
-	const target = heading ? el : el.querySelector<HTMLElement>('input, select, button, a[href]');
-	target?.focus({ preventScroll: true });
+	if (focus) {
+		if (heading) el.tabIndex = -1;
+		const target = heading ? el : el.querySelector<HTMLElement>('input, select, button, a[href]');
+		target?.focus({ preventScroll: true });
+	}
 	return area as HTMLElement;
 }

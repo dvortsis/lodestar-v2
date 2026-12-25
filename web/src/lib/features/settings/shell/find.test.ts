@@ -57,6 +57,9 @@ describe('matching', () => {
 		expect(matches('crawl zebra', hay)).toBe(false);
 		expect(matches('', hay)).toBe(false);
 		expect(matches('réseau', normalize('Reseau'))).toBe(true);
+		// Full-width letters, as a Chinese keyboard types them.
+		expect(matches('ＡＰＩ', normalize('API keys'))).toBe(true);
+		expect(matches('api', normalize('ＡＰＩ'))).toBe(true);
 	});
 	it('matches Chinese as a substring, since it has no spaces to prefix by', () => {
 		expect(matches('强度', normalize('爬虫强度设置'))).toBe(true);
@@ -99,7 +102,9 @@ describe('the index on the golden schema', () => {
 
 	it('indexes fields only for screens whose form opens #field', async () => {
 		const entries = await loadFindIndex();
-		const fieldScreens = new Set(entries.filter((e) => e.spec && !e.place).map((e) => e.screen));
+		const placed = new Set(Object.values(HAND_BUILT_FIELDS));
+		const withFields = new Set(entries.filter((e) => e.spec).map((e) => e.screen));
+		const fieldScreens = new Set([...withFields].filter((id) => !placed.has(id)));
 		expect(fieldScreens.size).toBeGreaterThan(3);
 		for (const id of fieldScreens) {
 			const screen = screens.find((s) => s.id === id)!;
@@ -108,11 +113,10 @@ describe('the index on the golden schema', () => {
 				`${id}'s form doesn't open #field`
 			).toBeTruthy();
 		}
-		for (const id of ['appearance', 'updates', 'logging', 'language'])
-			expect(fieldScreens.has(id), id).toBe(false);
+		for (const id of ['appearance', 'updates', 'logging'])
+			expect(withFields.has(id), id).toBe(false);
 		// The others are shown by `show` itself, on the screens named for them.
-		const placed = new Set(entries.filter((e) => e.spec && e.place).map((e) => e.screen));
-		expect([...placed].sort()).toEqual([...new Set(Object.values(HAND_BUILT_FIELDS))].sort());
+		for (const id of placed) expect(withFields.has(id), id).toBe(true);
 	});
 
 	it.each(['en', 'zh'] as const)('reaches every part of a hand-built screen (%s)', async (lang) => {
@@ -183,8 +187,7 @@ describe('the index on the golden schema', () => {
 					'href',
 					'hay',
 					'head',
-					...(e.spec ? ['spec'] : []),
-					...(e.place ? ['place'] : [])
+					...(e.spec ? ['spec'] : [])
 				].sort()
 			);
 	});
@@ -216,37 +219,119 @@ describe('what a result says of its value', () => {
 	});
 });
 
-describe('the highlight', () => {
-	it('outlines the field once it is on the page, and clears it', async () => {
-		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+describe('going to a place', () => {
+	/** Runs the frames `show` asks for, one call each. */
+	let frames: FrameRequestCallback[] = [];
+	const frame = () => frames.splice(0).forEach((run) => run(0));
+	/** Where each element is in the window, by id; the page itself doesn't scroll here. */
+	const at: Record<string, number> = {};
+	const scrolled: string[] = [];
+	const go = (id: string, signal = new AbortController().signal, within?: number) =>
+		show(id, signal, within);
+
+	beforeEach(() => {
+		frames = [];
+		scrolled.length = 0;
+		vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run));
 		vi.stubGlobal('matchMedia', () => ({ matches: true }));
-		const el = document.createElement('div');
-		el.id = 'network.dht_port';
-		el.innerHTML = '<div data-control></div>';
-		document.body.append(el);
-		const stop = show({ spec: view.spec('network.dht_port')! });
+		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+			this: HTMLElement
+		) {
+			return { top: at[this.id] ?? 0 } as DOMRect;
+		});
+		HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+			if (this.id) scrolled.push(this.id);
+		};
+	});
+	afterEach(() => {
+		document.body.innerHTML = '';
+		for (const id of Object.keys(at)) delete at[id];
+		delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	const password =
+		'<section><h2 id="security-password">Change password</h2></section><input id="else" />';
+
+	it('outlines a field once it is on the page, and clears it', () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		go('network.dht_port');
+		expect(frames).toHaveLength(1);
+		document.body.innerHTML = '<div id="network.dht_port"><div data-control><input /></div></div>';
+		frame();
+		const el = document.getElementById('network.dht_port')!;
 		expect(el.style.outline).toContain('2px solid');
+		expect(document.activeElement).toBe(el.querySelector('input'));
 		vi.advanceTimersByTime(2100);
 		expect(el.style.outline).toBe('');
-		stop();
-		el.remove();
-		vi.useRealTimers();
-		vi.unstubAllGlobals();
 	});
 
 	it('goes to a part itself: outlines its section and focuses its heading', () => {
-		vi.stubGlobal('matchMedia', () => ({ matches: true }));
-		document.body.innerHTML =
-			'<section><h2 id="security-password">Change password</h2><input /></section><section id="ap-illustrations"><input /></section>';
+		document.body.innerHTML = `${password}<section id="ap-illustrations"><input /></section>`;
 		const [first, second] = [...document.querySelectorAll('section')];
-		show({ place: 'security-password' })();
+		go('security-password');
 		expect(first!.style.outline).toContain('2px solid');
 		expect(document.activeElement?.id).toBe('security-password');
 		// A part with no heading: its first control.
-		show({ place: 'ap-illustrations' })();
+		go('ap-illustrations');
 		expect(second!.style.outline).toContain('2px solid');
 		expect(document.activeElement).toBe(second!.querySelector('input'));
-		document.body.innerHTML = '';
-		vi.unstubAllGlobals();
+	});
+
+	it('goes there again when something above it loads late, and only then', () => {
+		document.body.innerHTML = password;
+		at['security-password'] = 300;
+		go('security-password');
+		expect(scrolled).toEqual(['security-password']);
+		frame();
+		expect(scrolled).toHaveLength(1);
+		at['security-password'] = 1400;
+		frame();
+		expect(scrolled).toHaveLength(2);
+		frame();
+		expect(scrolled).toHaveLength(2);
+	});
+
+	it('stops when the person does something, moves the focus or leaves', () => {
+		const moved = (stop: (person: AbortController) => void) => {
+			document.body.innerHTML = password;
+			at['security-password'] = 300;
+			frames = [];
+			scrolled.length = 0;
+			history.replaceState(null, '', '#security-password');
+			const person = new AbortController();
+			go('security-password', person.signal);
+			stop(person);
+			at['security-password'] = 1400;
+			frame();
+			return [scrolled.length, frames.length];
+		};
+		expect(moved((person) => person.abort())).toEqual([1, 0]);
+		expect(moved(() => document.getElementById('else')!.focus())).toEqual([1, 0]);
+		expect(moved(() => history.replaceState(null, '', '#other'))).toEqual([1, 0]);
+		expect(moved(() => {})).toEqual([2, 1]);
+	});
+
+	it('never takes the focus once the person did something before the place was there', () => {
+		document.body.innerHTML = '<input id="else" />';
+		const person = new AbortController();
+		go('security-password', person.signal);
+		document.getElementById('else')!.focus();
+		person.abort();
+		document.body.insertAdjacentHTML('beforeend', '<h2 id="security-password">Password</h2>');
+		frame();
+		expect(document.activeElement?.id).toBe('else');
+		expect(frames).toHaveLength(0);
+	});
+
+	it('leaves any other id alone, and gives up in the end', () => {
+		document.body.innerHTML = '<main id="main"><input /></main>';
+		go('main');
+		expect(scrolled).toEqual([]);
+		expect(document.activeElement).toBe(document.body);
+		frames = [];
+		go('security-password', undefined, -1);
+		expect(frames).toHaveLength(0);
 	});
 });

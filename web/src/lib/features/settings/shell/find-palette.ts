@@ -6,12 +6,10 @@ import { m } from '$lib/paraglide/messages.js';
 import type { Route } from '$lib/shell/nav';
 import { onSessionOk } from '$lib/api/client';
 import { checkAvailable } from './availability';
-import { loadFindIndex, search, show } from './find';
+import { loadFindIndex, search } from './find';
 
 /** The fields that match, as palette options; none when the index can't load (signed out, offline). */
 let failedAt = 0;
-// The last outline, stopped when another result is opened.
-let stopHighlight: (() => void) | undefined;
 // Signing in (any request that works) lifts the back-off.
 onSessionOk(() => (failedAt = 0));
 
@@ -34,11 +32,7 @@ export async function settingsRows(query: string) {
 		title: m.settings_find_palette_title({ label: entry.label }),
 		section: entry.trail,
 		keys: [] as string[],
-		open: () => {
-			stopHighlight?.();
-			void goto(resolve(entry.href as Route)).then(() => {
-				stopHighlight = show(entry);
-			});
-		}
+		// The Settings page that opens goes to the place itself (find-keys.ts `arrive`).
+		open: () => void goto(resolve(entry.href as Route))
 	}));
 }

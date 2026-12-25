@@ -29,15 +29,54 @@ export function registerFindKey(box: () => HTMLElement | undefined): () => void 
 }
 
 /**
- * Brings the current screen's item into view in the list's own box. Only that box scrolls: the page
- * stays where it is, and so does the focus.
+ * Fits the navigation to the window and brings the current screen's item into view in the list's
+ * own box. Only that box scrolls: the page stays where it is, and so does the focus. What is above
+ * the navigation (the top bar, a banner) comes off its height, now and when it changes, so its last
+ * item is on screen at the top of the page too. Returns the cleanup.
  */
-export function showCurrent(list?: HTMLElement): void {
-	const item = list?.querySelector('[aria-current="page"]')?.getBoundingClientRect();
-	if (!list || !item) return;
-	const box = list.getBoundingClientRect();
-	if (item.top < box.top || item.bottom > box.bottom)
-		list.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+export function showCurrent(list?: HTMLElement): (() => void) | undefined {
+	const nav = list?.parentElement;
+	const frame = nav?.closest('[data-page-frame]');
+	if (!list || !nav || !frame) return;
+	let was: number | undefined;
+	const place = () => {
+		const above = Math.round(nav.parentElement!.getBoundingClientRect().top + scrollY);
+		if (above === was) return;
+		was = above;
+		nav.style.setProperty('--above', `${above}px`);
+		const item = list.querySelector('[aria-current="page"]')?.getBoundingClientRect();
+		const box = list.getBoundingClientRect();
+		if (item && (item.top < box.top || item.bottom > box.bottom))
+			list.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+	};
+	place();
+	// A banner makes a short page's frame smaller, and a long page longer.
+	const observer = new ResizeObserver(place);
+	observer.observe(frame);
+	observer.observe(document.body);
+	return () => observer.disconnect();
+}
+
+let arrival: AbortController | undefined;
+/**
+ * A Settings page opened, by a search result, a link, Back or Forward: goes to the part or field its
+ * address names (find.ts `show`). Anything the person does ends it, so a page that loads slowly
+ * never takes the focus or the scroll from them. `first`: the app opened here, and may have been in
+ * use before this module loaded.
+ */
+export function arrive(first: boolean): void {
+	arrival?.abort();
+	const id = location.hash.slice(1);
+	if (!id || (first && document.activeElement !== document.body)) return;
+	const mine = (arrival = new AbortController());
+	const { signal } = mine;
+	for (const type of ['keydown', 'pointerdown', 'wheel', 'touchstart', 'click', 'input'])
+		addEventListener(type, () => mine.abort(), { signal, capture: true, passive: true });
+	// In a timeout, because the router resets the focus and the scroll in one for an address with a
+	// hash, set just before this.
+	setTimeout(() => {
+		import('./find').then((find) => find.show(decodeURIComponent(id), signal)).catch(() => {});
+	});
 }
 
 let panel: Promise<typeof import('./FindPanel.svelte')> | undefined;

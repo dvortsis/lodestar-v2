@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import type { components } from '$lib/api/schema';
+import { stubLayout } from '$lib/ui/lists/testing/layout';
 import { checkAvailable, forgetAvailable, hiddenBy } from './availability';
 import { isHidden } from './screens';
 import { search, type FindEntry } from './find';
@@ -16,7 +17,10 @@ vi.mock('$lib/api/client', async (original) => ({
 }));
 const page = vi.hoisted(() => ({ url: new URL('http://x/settings'), params: {} }));
 vi.mock('$app/state', () => ({ page }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn(() => Promise.resolve()) }));
+vi.mock('$app/navigation', () => ({
+	goto: vi.fn(() => Promise.resolve()),
+	afterNavigate: vi.fn()
+}));
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
 
 const row = (state: 'on' | 'off', count: number | null): Connection => ({
@@ -29,6 +33,7 @@ const row = (state: 'on' | 'off', count: number | null): Connection => ({
 const system = (...connections: Connection[]) => ({ connections });
 const until = (check: () => void) => waitFor(check, { timeout: 10_000 });
 
+beforeAll(() => stubLayout());
 afterEach(() => {
 	forgetAvailable();
 	get.mockReset();

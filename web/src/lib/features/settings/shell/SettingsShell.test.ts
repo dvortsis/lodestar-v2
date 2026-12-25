@@ -1,12 +1,18 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import { setLocale } from '$lib/paraglide/runtime.js';
+import { stubLayout } from '$lib/ui/lists/testing/layout';
 import SettingsShell from './SettingsShell.svelte';
 
 const page = vi.hoisted(() => ({ url: new URL('http://x/settings'), params: {} }));
 vi.mock('$app/state', () => ({ page }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn(() => Promise.resolve()) }));
+const nav = vi.hoisted(() => ({ after: [] as ((n: { type: string }) => void)[] }));
+vi.mock('$app/navigation', () => ({
+	goto: vi.fn(() => Promise.resolve()),
+	afterNavigate: (run: (n: { type: string }) => void) => nav.after.push(run)
+}));
+const shown = vi.hoisted(() => vi.fn());
 vi.mock('./find', () => {
 	const entry = (label: string, key: string) => ({
 		screen: 'crawler',
@@ -23,7 +29,7 @@ vi.mock('./find', () => {
 		search: (all: typeof entries, q: string) => all.filter((e) => e.hay.includes(q.trim())),
 		describe: () => Promise.resolve(undefined),
 		forgetValues: () => {},
-		show: () => () => {}
+		show: shown
 	};
 });
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
@@ -36,7 +42,13 @@ const links = () =>
 		.slice(2) // the "Settings" title, then the Help link (X-help)
 		.map((link) => link.textContent?.trim());
 
+beforeAll(() => stubLayout());
+beforeEach(() => {
+	nav.after.length = 0;
+	shown.mockClear();
+});
 afterEach(() => {
+	history.replaceState(null, '', '/');
 	setLocale('en', { reload: false });
 	vi.restoreAllMocks();
 });
@@ -116,4 +128,32 @@ it('says so when no setting matches', async () => {
 	await until(() => expect(screen.getByRole('combobox')).toBeTruthy());
 	await fireEvent.input(box, { target: { value: 'nothing like this' } });
 	await until(() => expect(screen.getByRole('status').textContent).toContain('nothing like this'));
+});
+
+it('goes to the part its address names each time a Settings page has opened, until the person acts', async () => {
+	render(SettingsShell, { children });
+	const opened = (type = 'goto') => nav.after.forEach((run) => run({ type }));
+	const settled = () => new Promise((r) => setTimeout(r));
+	opened();
+	await settled();
+	expect(shown).not.toHaveBeenCalled();
+	history.replaceState(null, '', '#security-password');
+	opened('popstate');
+	await until(() => expect(shown).toHaveBeenCalledTimes(1));
+	const [id, signal] = shown.mock.lastCall as [string, AbortSignal];
+	expect(id).toBe('security-password');
+	expect(signal.aborted).toBe(false);
+	await fireEvent.keyDown(document.body, { key: 'a' });
+	expect(signal.aborted).toBe(true);
+	// Another page opens: the first is over.
+	opened();
+	await until(() => expect(shown).toHaveBeenCalledTimes(2));
+	opened('enter');
+	await until(() => expect(shown).toHaveBeenCalledTimes(3));
+	expect((shown.mock.calls[1] as [string, AbortSignal])[1].aborted).toBe(true);
+	// The app opened here and is in use already.
+	screen.getByRole('searchbox').focus();
+	opened('enter');
+	await settled();
+	expect(shown).toHaveBeenCalledTimes(3);
 });

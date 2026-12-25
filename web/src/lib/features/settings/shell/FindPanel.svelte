@@ -13,7 +13,6 @@
 		forgetValues,
 		loadFindIndex,
 		search,
-		show,
 		type Described,
 		type FindEntry
 	} from './find';
@@ -107,15 +106,11 @@
 		forgetValues();
 	});
 
-	let stopHighlight: (() => void) | undefined;
-	onDestroy(() => stopHighlight?.());
-
+	// The page that opens goes to the place itself (find-keys.ts `arrive`), if it opens: unsaved
+	// changes can keep the person here.
 	function open(entry: FindEntry) {
-		stopHighlight?.();
 		clear();
-		void goto(resolve(entry.href as Route)).then(() => {
-			stopHighlight = show(entry);
-		});
+		void goto(resolve(entry.href as Route));
 	}
 
 	function onkeydown(e: KeyboardEvent) {
@@ -196,7 +191,7 @@
 				{/each}
 			</ul>
 		{:else}
-			<p class="text-small">{m.settings_find_none({ query: query.trim() })}</p>
+			<p class="text-small wrap-anywhere">{m.settings_find_none({ query: query.trim() })}</p>
 			<a class="link ls-focus target text-small" href={resolve('/help')}>{m.settings_find_help()}</a
 			>
 		{/if}
