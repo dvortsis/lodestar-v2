@@ -2,7 +2,7 @@
 
 These files show what Lodestar generates for its companions on Docker and Unraid. A companion is a program Lodestar works with: qBittorrent (download client), Prowlarr (indexer manager) and gluetun (VPN client).
 
-**Don't copy these files as they are.** From v0.6, Lodestar generates your own. It fills in your folders, your user and group IDs, and the pinned image for your Lodestar version, and it checks each folder first.
+**Don't copy these files as they are.** From 1.0, Lodestar generates your own. It fills in your folders, your user and group IDs, and the pinned image for your Lodestar version, and it checks each folder first.
 
 > [!WARNING]
 > Until a release pins each image, these examples carry the placeholder digest `sha256:00…01`. No registry serves it, so Docker refuses to pull the image.

@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe('rule-pack step, fresh install (RP-DEF): every pack on, opt out', () => {
-	it('shows all five packs checked, as the server has them on', async () => {
+	it('shows every pack checked, as the server has them on', async () => {
 		start('packs');
 		await heading('Rule packs');
 		for (const id of PACK_IDS) {
@@ -55,7 +55,7 @@ describe('rule-pack step, fresh install (RP-DEF): every pack on, opt out', () =>
 			expect(b.disabled).toBe(false);
 		}
 		expect(screen.queryByTestId('wizard-packs-offered')).toBeNull();
-		expect(screen.getByText(/All five are on by default/)).toBeTruthy();
+		expect(screen.getByText(/In a new install, all are on/)).toBeTruthy();
 	});
 
 	it('Continue with nothing changed sends nothing and marks the step done', async () => {
