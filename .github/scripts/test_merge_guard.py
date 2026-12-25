@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for .claude/hooks/merge-guard.sh (X-sec-S5-05-07, X-sec-SD-18-20).
+"""Tests for .claude/hooks/merge-guard.sh (X-sec-S5-05-07, X-sec-SD-18-20,
+X-guard-mcp-tools).
 
 Feeds the hook the JSON a PreToolUse call gives it and checks the exit
 status: 2 refuses the call, 0 lets it through. No command is run. Tags, releases and approving
@@ -270,6 +271,19 @@ TAG_OR_RELEASE = [
     "gh api --timeout 30 -X POST repos/o/r/actions/runs/1/approve",
     "gh api POST repos/o/r/releases -f tag_name=v1.0.0",
     'gh api -X POST "$URL" x',
+    # Other ways to send a ref, and other writes to a repository.
+    "git send-pack origin slice/x",
+    "git send-pack https://github.com/o/r.git HEAD:refs/tags/v1.0.0",
+    "git send-pack backup slice/x",
+    "gh api -X POST repos/o/r/merge-upstream -f branch=release/v1.0 -f branch=slice/x",
+    "git subtree push --prefix=docs origin v1.0.0",
+    "git subtree push -P docs origin release/v1.0",
+    "gh api -X POST repos/o/r/merge-upstream -f branch=release/v1.0",
+    "gh api -X POST repos/o/r/deployments -f ref=x",
+    "gh api -X DELETE repos/o/r/deployments/1",
+    "gh api -X POST repos/o/r/dispatches -f event_type=x",
+    "gh api -X POST repos/o/r/actions/workflows/release.yaml/dispatches -f ref=main",
+    "gh api -X POST repos/o/r/actions/workflows/12345/dispatches -f ref=main",
     # A no-break space ends no word.
     "git config remote.origin.push 'refs/tags/*' && echo 'a\u00a0b'",
     "echo 'a\u202fb'; git push origin v1.0.0",
@@ -434,6 +448,13 @@ ALLOWED = [
     "cat > a.md <<'END MSG'\nIt's how gh and push work\nEND MSG",
     "git commit -m 'a\u00a0b' && git push origin slice/x",
     'gh api -R o/r repos/o/r/pulls/7',
+    "git subtree split --prefix=docs -b x",
+    'grep -rn "git send-pack" .',
+    'git commit -m "Refuse git send-pack in the guard"',
+    "git subtree push --prefix=docs origin slice/x",
+    "gh api -X POST repos/o/r/merge-upstream -f branch=slice/x",
+    "gh api repos/o/r/deployments",
+    "gh api -X PUT repos/o/r/contents/docs/deployments/a.md -f message=x -f content=eA== -f branch=slice/x",
     'curl -s https://api.github.com/x -o "$F/pulls/1/merge" -H "$A" -d x',
     'gh api repos/o/r/actions/jobs/${j%%\t*}/logs > "$S/x.log" 2>/dev/null',
     "gh api repos/o/r/actions/jobs/${j##* }/logs",
@@ -587,6 +608,11 @@ MAIN_OR_MERGE = [
     "gh -R o/r api -X PUT repos/o/r/pulls/12/merge",
     "gh --repo o/r api -X PUT repos/o/r/pulls/12/merge",
     "gh api PUT repos/o/r/pulls/12/merge -f sha=abc",
+    "git subtree push --prefix docs origin main",
+    "gh api -X POST repos/o/r/merge-upstream -f branch=main",
+    "gh api -X POST repos/o/r/merge-upstream",
+    "gh api -X POST repos/o/r/merge-upstream -f branch=main -f branch=slice/x",
+    "gh api -X POST repos/o/r/merge-upstream -F branch=@b.txt",
     "gh api -X PUT repos/o/r/pulls/12/merge -f 'commit_title=Merge #12: a\u00a0b c'",
     "curl -X PUT https://api.github.com/repos/o/r/pulls/12/merge",
     "cat <<'E'\nit's a note\nE\nbash -c 'echo a # b\ngit push origin main' # it's",
@@ -778,10 +804,93 @@ class MergeGuard(unittest.TestCase):
                     self.assertExit(self.session, cmd, session)
                     self.assertExit(self.runner, cmd, runner)
 
-    def test_the_hook_sees_the_comment_tool(self):
+    def test_the_hook_sees_every_github_tool(self):
         settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
-        matchers = [h["matcher"] for h in settings["hooks"]["PreToolUse"]]
-        self.assertTrue(any("mcp__github__add_issue_comment" in m.split("|") for m in matchers), matchers)
+        [matcher] = [h["matcher"] for h in settings["hooks"]["PreToolUse"]]
+        # A pattern is searched for anywhere in a tool's name, so it's anchored.
+        for name in ("Bash", "mcp__github__add_issue_comment", "mcp__github__made_up", "mcp__GitHub_Work__create_branch",
+                     "mcp__plugin_x_my-github__merge_pull_request", "mcp__0a1b-2c__push_files"):
+            self.assertRegex(name, matcher)
+        for name in ("BashOutput", "Read", "mcp__docs__read", "mcp__docs__github_notes", "mcp__0a1b-2c__get_me"):
+            self.assertNotRegex(name, matcher)
+
+    def test_github_tools_are_judged_like_the_commands(self):
+        repo = {"owner": "o", "repo": "r"}
+        told = {"body": "\n operator-instruction v1\nid: a"}
+        cases = [  # tool, input, exit as session, exit as runner
+            ("list_pull_requests", {}, 0, 0), ("get_check_run", {}, 0, 0),
+            ("actions_get", {}, 0, 0), ("projects_list", {}, 0, 0), ("pull_request_read", {}, 0, 0),
+            ("subscribe_pr_activity", {}, 0, 0), ("unsubscribe_pr_activity", {}, 0, 0),
+            ("create_pull_request", {"head": "slice/x", "base": "main"}, 0, 0), ("update_pull_request", {}, 0, 0),
+            ("merge_pull_request", {}, 2, 0), ("enable_pr_auto_merge", {}, 2, 0),
+            ("create_release", {}, 2, 2), ("actions_run_trigger", {"method": "run_workflow"}, 2, 2),
+            ("made_up", {}, 2, 2),
+            ("add_issue_comment", {"body": "Ready."}, 0, 0), ("add_issue_comment", told, 2, 0),
+            ("pull_request_review_write", told, 2, 0), ("issue_write", told, 2, 0),
+            ("add_comment_to_pending_review", {"comments": [told]}, 2, 0),
+        ]
+        for tool in ("push_files", "create_or_update_file", "delete_file", "create_branch"):
+            cases += [(tool, {"branch": b}, *want) for b, want in (
+                ("slice/x", (0, 0)), ("main", (2, 0)), ("refs/heads/main", (2, 0)), ("heads/Main", (2, 0)), ("", (2, 0)),
+                (None, (2, 0)), (7, (2, 0)), ("release/v1.0", (2, 2)), (" release/v1.0", (2, 2)), (" main ", (2, 0)), ("refs/heads/release/v1.0", (2, 2)),
+                ("refs/tags/x", (2, 2)), ("$B", (2, 0)))]
+            cases.append((tool, {}, 2, 0))
+        for server in ("github", "GitHub_Work", "0a1b-2c"):
+            for tool, args, session, runner in cases:
+                call = {"tool_name": f"mcp__{server}__{tool}", "tool_input": repo | args}
+                with self.subTest(call=call):
+                    for home, want in ((self.session, session), (self.runner, runner)):
+                        got = run_hook(home, call)
+                        self.assertEqual(got.returncode, want, got.stderr)
+        # Another product's tool of the same name.
+        for tool in ("merge_pull_request", "enable_pr_auto_merge", "push_files", "create_or_update_file"):
+            call = {"tool_name": f"mcp__0a1b-2c__{tool}", "tool_input": {"branch": "main"}}
+            self.assertEqual(run_hook(self.session, call).returncode, 2)
+        for tool in ("create_branch", "delete_file", "made_up"):
+            call = {"tool_name": f"mcp__drive__{tool}", "tool_input": {"path": "main"}}
+            self.assertEqual(run_hook(self.session, call).returncode, 0)
+
+    def test_the_sessions_own_tools_are_untouched(self):
+        settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+        [matcher] = [h["matcher"] for h in settings["hooks"]["PreToolUse"]]
+        for tool in ("subscribe_pr_activity", "unsubscribe_pr_activity", "add_repo", "register_repo_root",
+                     "send_message", "create_session"):
+            self.assertNotRegex(f"mcp__claude-code-remote__{tool}", matcher)
+            for server in ("claude-code-remote", "github"):
+                call = {"tool_name": f"mcp__{server}__{tool}",
+                        "tool_input": {"owner": "o", "repo": "r", "pullNumber": 7, "message": "git push"}}
+                for home in (self.session, self.runner):
+                    with self.subTest(call=call, home=home.name):
+                        self.assertEqual(run_hook(home, call).returncode, 0)
+
+    def test_without_jq_what_names_git_or_github_is_refused(self):
+        env = self.failing_reader("nojq", "exit 1\n")
+        (Path(env["PATH"]) / "jq").unlink()
+        calls = [(bash_call(cmd), want) for cmd, want in (
+            ("git push origin v1.0.0", 2), ("cd /tmp\ngh pr merge 12", 2), ("git send-pack origin HEAD:refs/tags/x", 2),
+            ("git config alias.p push", 2), ("curl -X POST https://api.github.com/repos/o/r/releases", 2),
+            ("git status", 0), ("git commit -m x", 0), ("cargo test --workspace", 0), ("ls digits", 0))]
+        calls += [({"tool_name": "mcp__github__get_me", "tool_input": {}}, 2),
+                  ({"tool_name": "mcp__drive__delete_file", "tool_input": {}}, 0)]
+        calls += [({"tool_name": f"mcp__0a1b-2c__{tool}", "tool_input": {"owner": "o", "repo": "r"}}, 2) for tool in (
+            "create_or_update_file", "delete_file", "create_release", "enable_pr_auto_merge", "run_workflow")]
+        for call, want in calls:
+            with self.subTest(call=call):
+                got = subprocess.run(["bash", str(HOOK)], input=json.dumps(call), capture_output=True, text=True,
+                                     env=env, timeout=40)
+                self.assertEqual(got.returncode, want, got.stderr)
+                if want:
+                    self.assertIn("jq is missing", got.stderr)
+
+    def test_without_python_github_reads_go_on_and_the_rest_is_refused(self):
+        env = self.failing_reader("nopython", "exit 1\n")
+        (Path(env["PATH"]) / "python3").unlink()
+        for tool, want in (("get_me", 0), ("create_pull_request", 0), ("push_files", 2), ("add_issue_comment", 2)):
+            call = {"tool_name": f"mcp__github__{tool}", "tool_input": {"branch": "slice/x", "body": "x"}}
+            with self.subTest(tool=tool):
+                got = subprocess.run(["bash", str(HOOK)], input=json.dumps(call), capture_output=True, text=True,
+                                     env=env, timeout=40)
+                self.assertEqual(got.returncode, want, got.stderr)
 
     def test_only_the_runners_marker_lets_a_session_merge(self):
         other = Path(self.tmp.name) / "other"
@@ -874,7 +983,7 @@ class MergeGuard(unittest.TestCase):
                     "gh api -iXPUT repos/o/r/x", "gh api repos/o/r/pulls/12", "gh pr view 12",
                     "curl -X PUT https://api.github.com/repos/o/r/x",
                     "git config remote.origin.push 'refs/tags/*'", "git config remote.origin.mirror true",
-                    "git config alias.p push"]:
+                    "git config alias.p push", "git send-pack origin HEAD:refs/tags/v1.0.0"]:
             with self.subTest(cmd=cmd):
                 got = run(cmd)
                 self.assertEqual(got.returncode, 2, got.stderr)

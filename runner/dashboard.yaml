@@ -1106,6 +1106,7 @@ placement:
   - X-toast-over-dialog
   - X-va-insights-phone
   - X-va-theme-gates
+  - X-va-settings
   - X-va-page-frame
   - X-search-recheck-line
   - X-va-table-end
@@ -1354,6 +1355,7 @@ placement:
   - X-sec-SD-14
   - X-sec-SD-15
   - X-sec-SD-18-20
+  - X-guard-mcp-tools
   - X-sec-SD-21
   - X-sec-SD-22
   - X-sec-SD-23

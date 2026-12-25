@@ -32,7 +32,8 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
 | Install on Windows or Linux | [Chapter 4](04-install-on-windows-and-linux.md) |
 | Search, browse and check crawler health | [Chapter 5](05-use-lodestar.md) |
 | Connect Prowlarr, Sonarr or Radarr | [Chapter 7](07-connect-other-apps.md#73-connect-prowlarr) |
-| Export torrents to bitmagnet | [Chapter 7](07-connect-other-apps.md#77-export-your-torrents-to-bitmagnet) |
+| Follow an alert in a feed reader | [Chapter 7](07-connect-other-apps.md#77-follow-an-alert-in-a-feed-reader) |
+| Export torrents to bitmagnet | [Chapter 7](07-connect-other-apps.md#78-export-your-torrents-to-bitmagnet) |
 | Add qBittorrent or another companion (comes with 1.0) | [Chapter 8](08-add-companions.md) |
 | Add a second computer that crawls for Lodestar (comes with 1.0) | [Chapter 9](09-add-workers.md) |
 | Keep the worker port off the internet (comes with 1.0) | [Chapter 9](09-add-workers.md#92-keep-the-cluster-port-private) |
@@ -92,8 +93,9 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
   - [7.4 Connect Sonarr or Radarr directly](07-connect-other-apps.md#74-connect-sonarr-or-radarr-directly)
   - [7.5 Read the apps' error messages](07-connect-other-apps.md#75-read-the-apps-error-messages)
   - [7.6 Regenerate or revoke a key](07-connect-other-apps.md#76-regenerate-or-revoke-a-key)
-  - [7.7 Export your torrents to bitmagnet](07-connect-other-apps.md#77-export-your-torrents-to-bitmagnet)
-  - [7.8 Check your understanding](07-connect-other-apps.md#78-check-your-understanding)
+  - [7.7 Follow an alert in a feed reader](07-connect-other-apps.md#77-follow-an-alert-in-a-feed-reader)
+  - [7.8 Export your torrents to bitmagnet](07-connect-other-apps.md#78-export-your-torrents-to-bitmagnet)
+  - [7.9 Check your understanding](07-connect-other-apps.md#79-check-your-understanding)
 - [Chapter 8: Add companions](08-add-companions.md)
   - [8.1 Know what a companion is](08-add-companions.md#81-know-what-a-companion-is)
   - [8.2 Know the safety rules](08-add-companions.md#82-know-the-safety-rules)
@@ -131,7 +133,7 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
 
 ## About this guide
 
-This guide covers the published **v0.6.1** release. Last updated `2026-12-25T12:49:00Z`. See the [release notes](../releases/v0.6.1.md) and [downloads](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.1).
+This guide covers the published **v0.6.1** release. Last updated `2026-12-25T15:50:00Z`. See the [release notes](../releases/v0.6.1.md) and [downloads](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.1).
 
 Facts come from the tagged packaging files, configuration, setup screens and release assets. [`docs/setup.facts.md`](../setup.facts.md) records the sources. Development plans and the v0.5.2 draft do not describe this release.
 
