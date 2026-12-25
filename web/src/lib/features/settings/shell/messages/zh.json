@@ -15,7 +15,6 @@
 	"settings_shell_filter_sections": "查找设置",
 	"settings_shell_navigation": "设置分区",
 	"settings_shell_back": "返回设置",
-	"settings_shell_restart": "{count} 项更改将在重启后生效。",
 	"settings_shell_changed_only": "仅显示已更改的设置",
 	"settings_shell_no_changed": "此分区没有已更改的设置。",
 	"settings_shell_advanced": "高级（{count}）",

@@ -700,7 +700,8 @@ def draft_problems(jobs):
     for job_id in jobs:
         if job_id not in NOT_BEFORE_DRAFT and job_id not in held:
             out.append(f"{RELEASE}: the draft release doesn't wait for job {job_id} to succeed: put it before a job "
-                       "of DRAFT_WAITS, or into DRAFT_WAITS and the draft's needs and if")
+                       "of DRAFT_WAITS, or into DRAFT_WAITS and the draft's needs and if. A job that never runs on a "
+                       "tag goes into NOT_BEFORE_DRAFT instead: waiting for it, the draft would be skipped")
     missing = {"package-gate", *DRAFT_WAITS} - set(needs_of(job))
     if missing:
         out.append(f"{where} needs {sorted(missing)}: a draft is made once everything is built and tested")

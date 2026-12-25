@@ -143,12 +143,10 @@ pub fn file_infos(
                 .path
                 .iter()
                 .map(|seg| {
-                    lodestar_metainfo::Text {
-                        raw: seg.clone(),
-                        encoding,
-                    }
-                    .decode()
-                    .into_owned()
+                    let mut text = encoding.decode(seg).into_owned();
+                    // Decoded into room for the worst case: many are kept.
+                    text.shrink_to_fit();
+                    text
                 })
                 .collect(),
             size: f.size,

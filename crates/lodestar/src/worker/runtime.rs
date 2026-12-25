@@ -44,10 +44,14 @@ use lodestar_cluster::proto::{
 use lodestar_cluster::{MAX_HELD, SessionHandle, Token, WorkerEvent, WorkerId};
 use lodestar_metainfo::InfoHash;
 use lodestar_pipeline::gate::GateStats;
+use lodestar_pipeline::parse::WORKER_RESULTS;
 use lodestar_pipeline::source_adult::AdultSources;
+#[cfg(test)]
+use lodestar_pipeline::source_adult::TooHeavy;
 use lodestar_pipeline::stages::{
-    ByteReceiver, ByteSender, Closed, Held, Inbox, OUTBOUND_BYTES, Outbox, Queues, Reports,
-    Results, Weigh, WorkerLeases, WorkerStages, byte_queue, next_claims,
+    ByteBudget, ByteReceiver, ByteSender, Charge, Closed, Held, Inbox, OUTBOUND_BYTES, Outbox,
+    OversizeCounts, Queues, Reports, Results, Weigh, WorkerLeases, WorkerStages, byte_queue,
+    next_claims,
 };
 use lodestar_pipeline::wire::ResultsBatch;
 use lodestar_pipeline::wire::filter_snapshot::{
@@ -272,6 +276,9 @@ pub struct Counts {
     pub committed: AtomicU64,
     /// Losses queued as outcomes.
     pub lost: AtomicU64,
+    /// Torrents too large for this worker, by reason: handed back to the
+    /// main node.
+    pub oversize: Arc<OversizeCounts>,
     /// Peer hints refused by the network policy.
     pub hints_refused: AtomicU64,
     /// Re-grants not taken: fetching was off, the worker was draining,
@@ -1371,17 +1378,10 @@ fn start_if_ready(s: &Arc<Shared>) {
         stats: Arc::default(),
         adult: AdultSources::default(),
         parses: lodestar_pipeline::parse::Parses::worker(MAX_METADATA),
+        oversize: s.counts.oversize.clone(),
         queues: Queues::worker(),
     }
-    .spawn(
-        rx,
-        shutdown,
-        Sealing {
-            shared: s.clone(),
-            reports,
-            out,
-        },
-    );
+    .spawn(rx, shutdown, Sealing::new(s.clone(), reports, out));
     let pauser = tokio::spawn(apply_pause(
         running.pool.clone(),
         s.pool_paused.subscribe(),
@@ -1606,13 +1606,46 @@ impl Shared {
 /// nothing new is claimed. Past that, every waiting result is released as
 /// `GaveUp`, which ends its lease. `Blocked` is only ever the floor's
 /// (CS-8a, hash lists), which WK-10c tombstones (runner, #592's B2).
+///
+/// What it holds of results not sent yet is within `budget`
+/// ([`WORKER_RESULTS`]).
 struct Sealing<O> {
     shared: Arc<Shared>,
     reports: Arc<dyn Reports>,
     out: O,
+    budget: ByteBudget,
+}
+
+impl<O> Sealing<O> {
+    fn new(shared: Arc<Shared>, reports: Arc<dyn Reports>, out: O) -> Sealing<O> {
+        Sealing {
+            shared,
+            reports,
+            out,
+            budget: ByteBudget::new(WORKER_RESULTS),
+        }
+    }
 }
 
 impl<O: Outbox<SealedRecord>> Outbox<Results> for Sealing<O> {
+    fn try_charge(&self, bytes: usize) -> Result<Option<Charge>, Closed> {
+        Ok(self.budget.try_charge(bytes))
+    }
+
+    fn has_room(&self) -> bool {
+        self.budget.has_room()
+    }
+
+    async fn charge(&self, bytes: usize) -> Result<Charge, Closed> {
+        Ok(self.budget.charge(bytes).await)
+    }
+
+    async fn send_charged(&self, item: Results, charge: Charge, _: usize) -> Result<(), Closed> {
+        let sent = self.send(item).await;
+        drop(charge);
+        sent
+    }
+
     fn send(&self, item: Results) -> impl std::future::Future<Output = Result<(), Closed>> + Send {
         let s = self.shared.clone();
         let reports = self.reports.clone();
@@ -1654,32 +1687,46 @@ impl<O: Outbox<SealedRecord>> Outbox<Results> for Sealing<O> {
                     return Ok(());
                 }
             }
-            match s.judge.judge(item) {
-                Judged::Send(o) => {
-                    // Sealing works again.
-                    *lock(&s.unsealable_since) = None;
-                    self.out.send(o).await
-                }
-                // The floor: never sent or spooled (WK-8).
-                Judged::Dropped { key, token, .. } => {
-                    s.leases.done(&key, token);
-                    reports.lost(&key, token, Loss::Blocked);
-                    Ok(())
-                }
-                Judged::Invalid { key, token } => {
-                    s.leases.done(&key, token);
-                    reports.lost(&key, token, Loss::Invalid);
-                    Ok(())
-                }
-                // The day turned between the check and the judge: released,
-                // as one that waited too long.
-                Judged::NotReady { key, token } => {
-                    release(&s, &reports, key, token);
-                    Ok(())
-                }
+            let judged = s.judge.judge(item);
+            match to_send(&s, &reports, judged) {
+                Some(record) => self.out.send(record).await,
+                None => Ok(()),
             }
         }
     }
+}
+
+/// The record to send of what the judge made of a result; without one, its
+/// lease ends with the loss that says why.
+fn to_send(s: &Shared, reports: &Arc<dyn Reports>, judged: Judged) -> Option<SealedRecord> {
+    let (key, token, loss) = match judged {
+        Judged::Send(record) => {
+            // Sealing works again.
+            *lock(&s.unsealable_since) = None;
+            return Some(record);
+        }
+        // The floor: never sent or spooled (WK-8).
+        Judged::Dropped { key, token, .. } => (key, token, Loss::Blocked),
+        Judged::Invalid { key, token } => (key, token, Loss::Invalid),
+        // For the main node to judge in full.
+        Judged::TooHeavy { key, token, why } => {
+            bump(s.counts.oversize.not_judged(why));
+            (key, token, Loss::Oversize)
+        }
+        Judged::TooLarge { key, token } => {
+            bump(&s.counts.oversize.result);
+            (key, token, Loss::Oversize)
+        }
+        // The day turned between the check and the judge: released, as one
+        // that waited too long.
+        Judged::NotReady { key, token } => {
+            release(s, reports, key, token);
+            return None;
+        }
+    };
+    s.leases.done(&key, token);
+    reports.lost(&key, token, loss);
+    None
 }
 
 /// Lets a result go that can't be sealed: its lease ends with a loss that
@@ -3300,6 +3347,154 @@ pub(crate) mod tests {
         })
         .await;
         rt.shutdown().await;
+    }
+
+    /// The prepare stage makes no more results than the sealing's budget
+    /// holds until some are sent; one larger than all of it waits for the
+    /// rest, then takes it whole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn results_wait_for_the_sealings_budget() {
+        let rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let (out, _sealed) = byte_queue::<SealedRecord>(OUTBOUND_BYTES, 8);
+        let sealing = Sealing::new(rt.shared.clone(), rt.shared.losses.clone(), out);
+        let half = sealing.try_charge(WORKER_RESULTS / 2).unwrap().unwrap();
+        let rest = sealing.try_charge(WORKER_RESULTS / 2).unwrap().unwrap();
+        assert!(sealing.try_charge(1).unwrap().is_none(), "full");
+        let mut large = Box::pin(sealing.charge(10 * WORKER_RESULTS));
+        assert!(now_or_not(large.as_mut()).is_none(), "waits for the rest");
+        drop(half);
+        assert!(now_or_not(large.as_mut()).is_none(), "waits for all of it");
+        drop(rest);
+        let large = tokio::time::timeout(Duration::from_secs(10), large).await;
+        let large = large.expect("it waits for ever").unwrap();
+        assert!(sealing.try_charge(1).unwrap().is_none(), "alone");
+        drop(large);
+        assert!(sealing.try_charge(WORKER_RESULTS).unwrap().is_some());
+        rt.shutdown().await;
+    }
+
+    /// Each result that isn't sent ends its lease with the loss that says
+    /// why: one too heavy to judge again here, or too large to send, is the
+    /// main node's, as one too large to fetch.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_result_not_sent_ends_its_lease_with_its_loss() {
+        #[derive(Default)]
+        struct Told(Mutex<Vec<(InfoHash, Token, Loss)>>);
+        impl Reports for Told {
+            fn lost(&self, key: &InfoHash, token: Token, loss: Loss) -> bool {
+                lock(&self.0).push((*key, token, loss));
+                true
+            }
+        }
+        let rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let told = Arc::new(Told::default());
+        let reports: Arc<dyn Reports> = told.clone();
+        let rule = lodestar_filter::RuleRef::List(1);
+        type Made = Box<dyn Fn(InfoHash, Token) -> Judged>;
+        let cases: [(Made, Loss, [u64; 3]); 7] = [
+            (
+                Box::new(move |key, token| Judged::Dropped { key, token, rule }),
+                Loss::Blocked,
+                [0, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::Invalid { key, token }),
+                Loss::Invalid,
+                [0, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::NotReady { key, token }),
+                Loss::GaveUp,
+                [0, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::TooHeavy {
+                    key,
+                    token,
+                    why: TooHeavy::Weight,
+                }),
+                Loss::Oversize,
+                [1, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::TooHeavy {
+                    key,
+                    token,
+                    why: TooHeavy::Budget,
+                }),
+                Loss::Oversize,
+                [2, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::TooHeavy {
+                    key,
+                    token,
+                    why: TooHeavy::Memory,
+                }),
+                Loss::Oversize,
+                [2, 1, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::TooLarge { key, token }),
+                Loss::Oversize,
+                [2, 1, 1],
+            ),
+        ];
+        for (n, (made, loss, counted)) in cases.into_iter().enumerate() {
+            let (key, token) = (InfoHash([n as u8 + 1; 20]), Token(n as u64 + 1));
+            let leases = &rt.shared.leases;
+            leases.insert(key, token);
+            assert_eq!(leases.send_out(&key), Some(token), "{loss:?}");
+            assert!(to_send(&rt.shared, &reports, made(key, token)).is_none());
+            assert_eq!(leases.pending_len(), 0, "{loss:?}");
+            assert_eq!(std::mem::take(&mut *lock(&told.0)), [(key, token, loss)]);
+            let o = &rt.counts().oversize;
+            let now = [&o.judgment, &o.memory, &o.result].map(|n| n.load(Ordering::Relaxed));
+            assert_eq!(now, counted, "{loss:?}");
+        }
+        rt.shutdown().await;
+    }
+
+    /// A dict too large for a worker's stages shows in the runtime's own
+    /// count, and ends its lease.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dict_too_large_here_is_counted() {
+        let fetch = Arc::new(MapFetch::default());
+        let pieces = MAX_METADATA + 1;
+        let mut raw = b"d6:lengthi1048576e4:name5:large12:piece lengthi262144e6:pieces".to_vec();
+        raw.extend(format!("{}:", pieces.next_multiple_of(20)).bytes());
+        raw.resize(raw.len() + pieces.next_multiple_of(20), 0);
+        raw.push(b'e');
+        let key = key_of(&raw);
+        lock(&fetch.0).insert(key, raw);
+        let mut rt = Runtime::start(config(fetch));
+        let (_coord, session) = session_pair().await;
+        rt.connected(session.handle());
+        rt.event(WorkerEvent::Assign(assignment(1, 0, 1)));
+        let (_, chunks) = filter_chunks().await;
+        for c in chunks {
+            rt.event(WorkerEvent::Snapshot(c));
+        }
+        until("started", || (rt.is_started(), ())).await;
+        let peers = vec!["203.0.113.9:6881".parse().unwrap()];
+        granted(&rt.shared, key, Token(3), peers, unix_now());
+        until("counted", || {
+            let o = &rt.counts().oversize;
+            let of = |n: &AtomicU64| n.load(Ordering::Relaxed);
+            let seen = [&o.fetch, &o.parse, &o.judgment, &o.memory, &o.result].map(of);
+            (seen == [0, 1, 0, 0, 0], seen)
+        })
+        .await;
+        rt.shutdown().await;
+    }
+
+    /// `f`'s result, if it has one now.
+    fn now_or_not<F: Future>(f: std::pin::Pin<&mut F>) -> Option<F::Output> {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match f.poll(&mut cx) {
+            std::task::Poll::Ready(v) => Some(v),
+            std::task::Poll::Pending => None,
+        }
     }
 
     /// While the coordinator answers no heartbeat the pool and the DHT

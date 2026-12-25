@@ -100,7 +100,9 @@
 		<Banner
 			><span class="flex items-center gap-2"
 				><IconRestart aria-hidden="true" /><span data-testid="settings-restart-count"
-					>{m.settings_shell_restart({ count: formatCount(form.restartPending.length) })}</span
+					>{(form.restartPending.length === 1 ? m.restart_banner_one : m.restart_banner)({
+						count: formatCount(form.restartPending.length)
+					})}</span
 				></span
 			></Banner
 		>

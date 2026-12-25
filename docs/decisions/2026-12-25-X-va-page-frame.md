@@ -35,9 +35,10 @@ Every page sets its own tab title, "… · Lodestar", so none keeps the last pag
 
 | Budget                        | Limit before | Measured | Limit now |
 | ----------------------------- | ------------ | -------- | --------- |
-| Total first load              | 81,792 B     | 81,817 B | 81,824 B  |
-| Alert route                   | 37,660 B     | 37,748 B | 37,754 B  |
-| Insights overview             | 51,770 B     | 51,837 B | 51,844 B  |
+| Total first load              | 81,792 B     | 81,845 B | 81,857 B  |
+| Alert route                   | 38,166 B     | 38,272 B | 38,284 B  |
+| Compare route                 | 23,398 B     | 23,443 B | 23,455 B  |
+| Insights overview             | 51,770 B     | 51,833 B | 51,844 B  |
 | Filters packs list, on demand | 1,920 B      | 1,930 B  | 1,936 B   |
 
 The 12 Settings screens' first views are about 243 B smaller, so their limits come down to measured + 12 B.

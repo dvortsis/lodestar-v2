@@ -76,6 +76,9 @@ jobs:
       # The import pilot's size figures (X-index-bytes-1m); stdlib only and
       # instant, so here, where every PR runs, rather than behind a filter.
       - run: python3 -m unittest discover -s docs/operations/imports/pilots/smoke -p 'test_*.py'
+      # The update test's rows and libraries are whole and committed
+      # (X-upgrade-smoke-main), before the packages that need them are built.
+      - run: python3 -I packaging/smoke/test_released.py
       # The Linux unit's address families, as the owner set them (§2.113,
       # X-systemd-netlink); stdlib and instant, so it catches any slice's edit.
       - name: systemd unit families
@@ -86,6 +89,11 @@ jobs:
       - run: python3 .github/scripts/test_workflow_concurrency.py
       - run: python3 -I .github/scripts/test_macos_nightly.py
       - run: python3 -I .github/scripts/test_gates_v1.py
+      # The guide's settings reference against the server's own list of settings
+      # (X-settings-doc-check). Here, not behind a filter: the page, the
+      # settings and the screens' labels each change in different pull requests.
+      - run: python3 -I .github/scripts/settings_doc.py
+      - run: python3 -I .github/scripts/test_settings_doc.py
       # One compiler for CI, the release packages and the image (INFRA-08):
       # rust-toolchain.toml names an exact version; the Dockerfile's build
       # image tag and every stable toolchain step in the workflows name the

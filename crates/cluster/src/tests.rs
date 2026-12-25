@@ -1588,6 +1588,31 @@ mod queues {
         }
     }
 
+    /// Every key a worker leaves to the built-in one counts against the same
+    /// allowance, whether its dict, reading or judging it, or its result was
+    /// too large there: the report doesn't say which. Past the allowance it's
+    /// a loss, and the worker goes on being granted keys.
+    #[tokio::test]
+    async fn keys_left_past_the_allowance_are_losses() {
+        let authority = Arc::new(LeaseAuthority::new(1, 600, Arc::new(NoEvents)));
+        let sink = HandSink::new(&authority, crate::LocalIntake::Fetching, Vec::new());
+        let server = hand_server(&authority, &sink);
+        let remote = WorkerId(2);
+        let allowance = crate::HAND_BACK_ALLOWANCE as u32;
+        for n in 0..allowance + 3 {
+            let key = nth_key(n);
+            let token = claim_key(&authority, remote, key, super::T0);
+            oversize_key(&server, remote, key, token);
+        }
+        let snap = server.snapshot();
+        assert_eq!(snap.handed_back, u64::from(allowance));
+        assert_eq!(snap.outcomes, 3);
+        assert_eq!(authority.pending(), 0);
+        assert!(!authority.resting(remote, super::T0));
+        claim_key(&authority, remote, nth_key(allowance + 3), super::T0);
+        server.shutdown();
+    }
+
     /// Hand-backs the sink has no room for never park keys: one worker
     /// claiming and reporting keys as too large, past
     /// `MAX_PENDING_PER_WORKER` of them (its hand-back allowance lifted),

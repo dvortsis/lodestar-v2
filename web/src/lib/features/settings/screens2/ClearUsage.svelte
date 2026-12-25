@@ -30,7 +30,9 @@
 					{ id: 'cancel', label: m.settings_form_cancel() },
 					{
 						id: 'clear',
-						label: m.settings_screen_usage_confirm({ shown: count }),
+						label: (queries === 1
+							? m.settings_screen_usage_confirm_one
+							: m.settings_screen_usage_confirm)({ shown: count }),
 						variant: 'danger'
 					}
 				],

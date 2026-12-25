@@ -67,15 +67,66 @@ impl fmt::Display for CodecError {
 
 impl std::error::Error for CodecError {}
 
+/// A blob's size at most, but for symlink targets: each folder's and
+/// file's numbers, and the `rest`: the bytes of their names and hashes.
+fn sized_blob(files: usize, folders: usize, rest: usize) -> usize {
+    // Varints: a u32 takes 5 bytes, a size 10; a name's length 2, as no
+    // path is longer than 4,096 bytes.
+    const NUMBERS: usize = 5 + 2;
+    // And per file its attributes, a link's mark, and its bit per hash.
+    64 + folders * NUMBERS + files * (NUMBERS + 10 + 3) + rest
+}
+
+/// The blob [`encode`] makes of a list takes at most this, without its
+/// symlink targets.
+pub fn blob_bytes(list: &lodestar_metainfo::ListSize) -> usize {
+    sized_blob(
+        list.files,
+        list.folders,
+        list.bytes.saturating_add(list.hash_bytes),
+    )
+}
+
+/// What [`encode`] and compressing its blob hold at once at most, beside
+/// the list: the table of folders and the lists it fills, or those lists
+/// beside the blob and its two compressed copies. Tables and lists that
+/// grow are counted with the smaller one they're copied from.
+pub fn encode_bytes(list: &lodestar_metainfo::ListSize) -> usize {
+    // A map's slot and its control byte. It doubles once seven of eight
+    // slots are taken, so it has at most 16/7 slots per entry and is copied
+    // from one half as large. A list has at most twice its entries.
+    const SLOT: usize = size_of::<((u32, &[u8]), u32)>() + 1;
+    const FOLDER: usize = size_of::<(u32, &[u8])>();
+    let table = list.folders * (SLOT * 24).div_ceil(7);
+    let lists = list.folders * FOLDER * 2 + list.files * size_of::<u32>();
+    let blob = blob_bytes(list);
+    lists + (table + list.folders * FOLDER).max(3 * blob)
+}
+
 /// Serializes a file list.
 pub fn encode(files: &[File], encoding: TextEncoding) -> Result<Vec<u8>, CodecError> {
+    encode_with(files, encoding, true)
+}
+
+/// [`encode`] with every symlink's target left out, as the store keeps it.
+pub(crate) fn encode_stored(files: &[File], encoding: TextEncoding) -> Result<Vec<u8>, CodecError> {
+    encode_with(files, encoding, false)
+}
+
+fn encode_with(
+    files: &[File],
+    encoding: TextEncoding,
+    targets: bool,
+) -> Result<Vec<u8>, CodecError> {
     // Intern directories in first-seen order, so a parent always precedes
     // its children.
     let mut dir_ids: HashMap<(u32, &[u8]), u32> = HashMap::new();
     let mut dirs: Vec<(u32, &[u8])> = Vec::new();
     let mut file_parents: Vec<u32> = Vec::with_capacity(files.len());
     let mut flags = 0u8;
+    let mut hashes = 0;
     for f in files {
+        hashes += f.hash_bytes();
         let (_, parents) = f.path.split_last().ok_or(CodecError::EmptyPath)?;
         let mut parent = 0u32;
         for seg in parents {
@@ -105,7 +156,19 @@ pub fn encode(files: &[File], encoding: TextEncoding) -> Result<Vec<u8>, CodecEr
         }
     }
 
-    let mut out = Vec::with_capacity(64 + files.len() * 32);
+    // Only the list of folders is needed from here.
+    drop(dir_ids);
+    let mut out = Vec::with_capacity(sized_blob(
+        files.len(),
+        dirs.len(),
+        dirs.iter().map(|(_, n)| n.len()).sum::<usize>()
+            + files
+                .iter()
+                .filter_map(|f| f.path.last())
+                .map(Vec::len)
+                .sum::<usize>()
+            + hashes,
+    ));
     out.extend_from_slice(&[FORMAT_VERSION, flags, encoding.id()]);
     put_varint(&mut out, dirs.len() as u64);
     put_varint(&mut out, files.len() as u64);
@@ -142,7 +205,7 @@ pub fn encode(files: &[File], encoding: TextEncoding) -> Result<Vec<u8>, CodecEr
             .iter()
             .filter(|f| f.attrs.contains(FileAttrs::SYMLINK))
         {
-            match &f.symlink_target {
+            match f.symlink_target.as_ref().filter(|_| targets) {
                 None => put_varint(&mut out, 0),
                 Some(target) => {
                     put_varint(&mut out, target.len() as u64 + 1);

@@ -8,6 +8,7 @@ subcommand talks to a Lodestar on `--url` (default http://127.0.0.1:8090).
   flow.py setup    --log FILE --state DIR    complete first-run setup with the logged token
   flow.py crawler  --state DIR [--dht]       wait until the crawler has left the setup hold
   flow.py search   --state DIR               wait until the fixture is searchable
+  flow.py library  --library NAME            sign in to a released version's library and find it all
   flow.py zone     --state DIR --expect ZONE wait until the update window's zone reads ZONE
 
 Nothing here fetches anything outside the Lodestar under test (the Lodestar itself may reach the public DHT when DHT is on). The setup token is
@@ -65,9 +66,9 @@ def wait_for(what, deadline_s, probe):
         time.sleep(0.5)
 
 
-def request(url, path, *, body=None, session=None, timeout=15):
+def request(url, path, *, body=None, session=None, timeout=15, method=None):
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url.rstrip("/") + path, data=data)
+    req = urllib.request.Request(url.rstrip("/") + path, data=data, method=method)
     if data is not None:
         req.add_header("Content-Type", "application/json")
     cookie, page = session or (None, None)
@@ -265,6 +266,72 @@ def cmd_zone(args):
     print(f"zone: policy.window_zone = {got!r}, host.time_zone = {host}")
 
 
+# What make-library.sh puts into every library: the hash's one repeated byte, and the name.
+LIBRARY = {
+    "a1": "Fixture Quokka Documentary 1080p",
+    "a2": "Fixture Quokka Documentary 720p",
+    "a3": "Fixture Pangolin Soundtrack FLAC",
+    "a4": "Fixture Pangolin Soundtrack MP3",
+    "a5": "Fixture Axolotl Handbook.pdf",
+    "a6": "Fixture Narwhal Linux Image.iso",
+}
+
+
+def cmd_library(args):
+    """A released version's library (crates/lodestar/tests/fixtures/v…, `upgrade.sh`), served by
+    that version or by this one: its password signs in, the notice is accepted if it's asked
+    for, a search finds exactly its six torrents, and one setting (how many log files are kept)
+    reads `--expect` and is then changed to `--set`."""
+
+    def signed_in():
+        # The server may still be starting: a refused connection is tried again.
+        with request(args.url, API + "/login", body={"password": f"{args.library} fixture password"}) as r:
+            m = re.match(r"([^=;\s]+=[^;\s]+)", r.headers.get("Set-Cookie", ""))
+            # The page value is absent from a version without one.
+            text = r.read()
+            return m and (m.group(1), json.loads(text).get("page_value", "") if text else "")
+
+    session = wait_for("the fixture's password to sign in", SEARCH_WAIT, signed_in)
+
+    def notice_done():
+        if get_json(args.url, API + "/auth", session).get("notice_required"):
+            notice = get_json(args.url, API + "/legal/notice")["version"]
+            request(args.url, API + "/legal/accept", body={"version": notice}, session=session).close()
+            print(f"accepted Legal Notice version {notice}")
+            return False  # and ask again
+        return True
+
+    wait_for("the Legal Notice to be accepted", SEARCH_WAIT, notice_done)
+    want = {byte * 20: name for byte, name in LIBRARY.items()}
+    seen = {}
+
+    def found():
+        hits = get_json(args.url, API + "/search?q=fixture&limit=20", session)["hits"]
+        seen.clear()
+        seen.update((h["hash"], h["name"]) for h in hits)
+        return len(hits) == len(want) and seen == want
+
+    try:
+        wait_for("a search to find the fixture's six torrents", SEARCH_WAIT, found)
+    except SystemExit:
+        print(f"the last search found: {sorted(seen.items())}")
+        raise
+
+    def kept():
+        return get_json(args.url, API + "/settings/logging", session)["fields"]["file_count"]["value"]
+
+    if args.expect is not None:
+        got = wait_for("the logging settings", SEARCH_WAIT, kept)
+        if got != args.expect:
+            fail(f"logging.file_count is {got}, not {args.expect}")
+    if args.set is not None:
+        request(args.url, API + "/settings/logging", body={"file_count": args.set}, session=session,
+                method="PATCH").close()
+        if kept() != args.set:
+            fail(f"logging.file_count didn't change to {args.set}")
+    print(f"library: signed in, found its 6 torrents by hash and name, logging.file_count = {kept()}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -289,6 +356,12 @@ def main():
     s = sub.add_parser("search")
     common(s)
     s.set_defaults(fn=cmd_search)
+    s = sub.add_parser("library")
+    s.add_argument("--url", default="http://127.0.0.1:8090")
+    s.add_argument("--library", required=True, help="the fixture's folder, v051 for instance")
+    s.add_argument("--expect", type=int, help="what logging.file_count must read")
+    s.add_argument("--set", type=int, help="what to change logging.file_count to afterwards")
+    s.set_defaults(fn=cmd_library)
     s = sub.add_parser("zone")
     common(s)
     s.add_argument(

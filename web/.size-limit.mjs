@@ -1600,11 +1600,11 @@ export default [
 	// X-search-style-retry (runner, 2026-12-24): §10.1's budget stays 100 KB; the gate is at the measured
 	// size, rounded up to 64 B, so that what is saved isn't lost unseen. X-va-theme-gates (runner,
 	// 2026-12-25): measured 81,744 B with the disabled controls' rules and a visible field border.
-	// X-va-page-frame (runner grant, 2026-12-25): 81,792 → 81,824 B, measured 81,817 B: the centred frame, and a title per page.
+	// X-va-page-frame (runner grant, 2026-12-25): 81,792 → 81,857 B, measured 81,845 B: the centred frame, and a title per page.
 	entry(
 		'Total first load',
 		['build/index.html', ...search.js, ...search.css, ...firstPaintFonts],
-		'81824 B'
+		'81857 B'
 	),
 	// Latin subset of Atkinson Hyperlegible Next, fetched at first layout; a preload costs LCP (§10.1).
 	entry('Fonts on first paint', firstPaintFonts, '35 KB'),
@@ -1636,7 +1636,10 @@ export default [
 	// `isMagnet` check and the "no link" toast (detail_magnet_unavailable, en and zh) for a torrent
 	// whose server magnet is empty.
 	// X-alert-noun (runner grant, 2026-12-05): 22.96 KB → 22,967 B, measured 22,967 B (+7 B): the messages index grows by this slice's new keys.
-	routeEntry('Compare route (own JS + CSS)', own('/compare'), '23296 B'),
+	// X-va-small-marks (runner grant, 2026-12-25): 23,296 → 23,398 B, measured 23,386 B: a mark on every row that
+	// differs, and "Show all" over a long file list.
+	// X-va-page-frame (runner grant, 2026-12-25): 23,398 → 23,455 B, measured 23,443 B: the centred frame, the header and its title.
+	routeEntry('Compare route (own JS + CSS)', own('/compare'), '23455 B'),
 	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
 	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
 	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
@@ -1711,8 +1714,10 @@ export default [
 	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 37,506 → 37,582 B, measured 37,582 B (+76 B): as Discover's.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 37,582 → 37,660 B, measured 37,653 B: an alert that's gone says so, and leads
 	// back, even if its screen can't load.
-	// X-va-page-frame (runner grant, 2026-12-25): 37,660 → 37,754 B, measured 37,748 B: the way back and the one state row.
-	routeEntry('Alert route (own JS + CSS)', alertView, '37754 B'),
+	// X-va-small-marks (runner grant, 2026-12-25): 37,660 → 38,166 B, measured 38,154 B: the feed's whole address
+	// with Copy.
+	// X-va-page-frame (runner grant, 2026-12-25): 38,166 → 38,284 B, measured 38,272 B: the way back and the one state row.
+	routeEntry('Alert route (own JS + CSS)', alertView, '38284 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),

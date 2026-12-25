@@ -30,8 +30,8 @@ pub enum Error {
 
 impl Error {
     /// Whether this refuses the input for its size, to be recorded as
-    /// oversize rather than invalid: its bytes, its decode's memory or item
-    /// count, or its file count. Name and path lengths, and malformed
+    /// oversize rather than invalid: its bytes, its decode's or parse's
+    /// memory, its item count, or its file count. Name and path lengths, and malformed
     /// input, are not.
     pub fn is_oversize(&self) -> bool {
         match self {
@@ -40,7 +40,7 @@ impl Error {
                 e.kind,
                 lodestar_bencode::ErrorKind::MemoryLimit | lodestar_bencode::ErrorKind::ItemLimit
             ),
-            Error::LimitExceeded { what, .. } => *what == "file count",
+            Error::LimitExceeded { what, .. } => matches!(*what, "file count" | "parse memory"),
             _ => false,
         }
     }
@@ -146,6 +146,11 @@ mod tests {
             },
             Limits {
                 max_files: 3,
+                ..base
+            },
+            // Enough for the decoded tree, not for the list beside it.
+            Limits {
+                max_parse_bytes: 2_000,
                 ..base
             },
         ];
