@@ -221,12 +221,20 @@ export async function logout(): Promise<void> {
 	const send = () => api.post('/logout', { body: {} });
 	const unsaved = (e: unknown) => e instanceof ApiError && e.code === 'sign_out_not_saved';
 	session.unsaved = false;
+	let cut = false;
 	try {
 		// Once more after any other error: the answer may have been lost on its way, after the session
-		// ended. The server answers a repeat as truly as the first.
-		await send().catch((e) => (unsaved(e) ? Promise.reject(e) : send()));
+		// ended. A repeat then says it's done, so a 500 whose code didn't arrive counts as unsaved.
+		await send().catch((e) => {
+			if (unsaved(e)) throw e;
+			cut = e instanceof ApiError && e.status === 500;
+			return send();
+		});
 	} catch (e) {
 		if (!unsaved(e)) throw e;
+		cut = true;
+	}
+	if (cut) {
 		// This browser is signed out all the same: its cookie is cleared, and so is the page's value.
 		keepPage('');
 		session.unsaved = true;

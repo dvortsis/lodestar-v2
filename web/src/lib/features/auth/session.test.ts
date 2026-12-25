@@ -210,11 +210,12 @@ describe('logout', () => {
 	});
 
 	it.each([
-		['ended it', json(200, { ok: true }), false],
-		['could not save that', json(500, { error: { code: 'sign_out_not_saved' } }), true]
-	])('sends it once more when the answer was lost: the server %s', async (_, second, unsaved) => {
+		['ended it', 502, json(200, { ok: true }), false],
+		['could not save that', 502, json(500, { error: { code: 'sign_out_not_saved' } }), true],
+		['could not save that, as the first 500 says', 500, json(200, { ok: true }), true]
+	])('sends it once more when the answer was lost: %s', async (_, status, second, unsaved) => {
 		const fetch = vi.fn().mockResolvedValue(second);
-		fetch.mockResolvedValueOnce(new Response('Bad gateway', { status: 502 }));
+		fetch.mockResolvedValueOnce(new Response('{"error":{"co', { status }));
 		vi.stubGlobal('fetch', fetch);
 		await logout();
 		expect(fetch).toHaveBeenCalledTimes(2);

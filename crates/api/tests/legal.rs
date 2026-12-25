@@ -375,7 +375,7 @@ async fn every_route_but_the_allowed_ones_meets_the_gate() {
                 allowed_seen.push((m, path.clone()));
                 assert!(!gated, "{m} {path} must stay open with the notice pending");
                 if path == "/logout" {
-                    cookie = login(&a).await; // The session has ended.
+                    cookie = login(&a).await; // Sign in again for the next path.
                 }
             } else {
                 assert!(gated, "{m} {path} isn't gated: {status} {body}");

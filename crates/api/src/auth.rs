@@ -2285,7 +2285,7 @@ mod tests {
         let (dir, auth) = fresh();
         let path = dir.path().join("auth.json");
         set_up(&auth);
-        // 0.6.0's own nonces say nothing about when they were made.
+        // A nonce made before the list says nothing about when it was made.
         let old = cookie_with(&auth, &"ab".repeat(16));
         let before = std::fs::read_to_string(&path).unwrap();
         assert!(!before.contains("signed_out"), "{before}");
