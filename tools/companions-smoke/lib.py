@@ -99,16 +99,6 @@ def rejected(rules: str) -> int:
     return sum(int(x.split()[0]) for x in rules.splitlines() if len(x.split()) > 3 and x.split()[2] == "REJECT")
 
 
-def culprit(names: list[str], fails) -> str | None:
-    """The one of `names` that makes something fail, by halves. `fails` says
-    whether it does with just those in force. None when it isn't one alone."""
-    suspects = list(names)
-    while len(suspects) > 1:
-        half = suspects[: len(suspects) // 2]
-        suspects = half if fails(half) else suspects[len(half):]
-    return suspects[0] if suspects and fails(suspects) else None
-
-
 def readable_by(headers: dict[str, str], origin: str) -> bool:
     """Whether a browser would let a page of `origin` read this answer."""
     return headers.get("access-control-allow-origin", "").strip() in ("*", origin)

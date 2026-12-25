@@ -23,16 +23,15 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import (  # noqa: E402
-    CouldntRun, Lodestar, Report, StageFailed, Web, connects, culprit, denied_lines, fetch_refused, listeners,
+    CouldntRun, Lodestar, Report, StageFailed, Web, connects, denied_lines, fetch_refused, listeners,
     loopback_only, own_address, readable_by, rejected, scrub, seal, setup_token, temporary_password, told, wait,
 )
-from start import Start  # noqa: E402
+from calls import Trace, processes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 UNIT = ROOT / "packaging/systemd/lodestar.service"
@@ -46,8 +45,6 @@ DOWNLOADS = Path("/srv/lodestar-smoke")
 ACCOUNT = "smoke-qbittorrent"
 ACCOUNT_HOME = Path("/srv/smoke-qbittorrent")
 ACCOUNT_PROGRAM = Path("/usr/local/bin/smoke-qbittorrent-nox")
-STARTS = Path("/srv/smoke-starts")
-LAUNCHER = ROOT / "crates/companions/src/supervise/limits_linux.rs"
 SITE = "https://site.example"
 # A quiet qBittorrent's own settings, from before its first start.
 QUIET_QBITTORRENT = """[BitTorrent]
@@ -65,32 +62,6 @@ Environment=LODESTAR_HTTP_BIND=127.0.0.1:8090
 Environment=LODESTAR_DHT_ENABLED=false
 Environment=LODESTAR_UPDATES=off
 """
-# The unit's hardening, each line with what undoes it. Used only to find which
-# line a failed install fails under, never to make a check pass.
-OFF = {
-    "DynamicUser": "DynamicUser=no\nUser=smoke-lodestar\nGroup=smoke-lodestar",
-    "NoNewPrivileges": "NoNewPrivileges=no",
-    "ProtectSystem": "ProtectSystem=no",
-    "ProtectHome": "ProtectHome=no",
-    "PrivateTmp": "PrivateTmp=no",
-    "PrivateDevices": "PrivateDevices=no",
-    "ProtectKernelTunables": "ProtectKernelTunables=no",
-    "ProtectKernelModules": "ProtectKernelModules=no",
-    "ProtectKernelLogs": "ProtectKernelLogs=no",
-    "ProtectControlGroups": "ProtectControlGroups=no",
-    "ProtectClock": "ProtectClock=no",
-    "ProtectHostname": "ProtectHostname=no",
-    "RestrictNamespaces": "RestrictNamespaces=no",
-    "RestrictRealtime": "RestrictRealtime=no",
-    "RestrictSUIDSGID": "RestrictSUIDSGID=no",
-    "LockPersonality": "LockPersonality=no",
-    "RestrictAddressFamilies": "RestrictAddressFamilies=",
-    "CapabilityBoundingSet": "CapabilityBoundingSet=~",
-    "SystemCallArchitectures": "SystemCallArchitectures=",
-    "UMask": "UMask=0022",
-    "LimitNOFILE": "LimitNOFILE=524288",
-}
-SEARCH = 40 * 60  # the most time that search takes, in seconds
 START = 360  # an install or start: the 5-minute deadline and a last try
 
 
@@ -155,27 +126,17 @@ class Watching(threading.Thread):
     """Looks on while an install runs: a failed one is undone, and its program
     is gone with it. Lodestar shows no output of one that isn't installed yet."""
 
-    def __init__(self, companion: str, port: int, ids: range, copy: Path):
+    def __init__(self, port: int):
         super().__init__(daemon=True)
-        self.listened, self.copied = False, False
+        self.listened = False
         self.seen: dict[int, str] = {}
-        self._companion, self._port, self._ids, self._copy = companion, port, ids, copy
+        self._port = port
         self._over = threading.Event()
 
     def run(self) -> None:
-        since = None
-        while not self._over.wait(1):
+        while not self._over.wait(0.2):
             self.listened = self.listened or bool(listeners(run("ss", "-Hltn"), self._port))
-            for line in run("ps", "-eo", "uid=,pid=,ppid=,etimes=,stat=,wchan:24=,comm=").splitlines():
-                uid, pid, *rest = line.split(None, 6)
-                if int(uid) in self._ids and rest[-1] != "lodestar":
-                    since = since or time.monotonic()
-                    self.seen[int(pid)] = f"for {rest[1]} s, {rest[2]}, in {rest[3]}: {rest[4]}"
-            # Its files are all there once it has started.
-            if since and not self.copied and time.monotonic() > since + 5:
-                self.copied = True
-                shutil.rmtree(self._copy, ignore_errors=True)
-                shutil.copytree(COMPANIONS / self._companion, self._copy, symlinks=True, ignore_dangling_symlinks=True)
+            self.seen |= processes("lodestar.service")
 
     def end(self) -> None:
         self._over.set()
@@ -245,6 +206,15 @@ class Smoke:
         for line in refused:
             self.report.note(companion, scrub(line))
 
+    def traced(self, companion: str, body: dict) -> None:
+        """The same install once more, with the service's own calls recorded:
+        what it starts, how that ends and what the system refuses it."""
+        with tempfile.TemporaryDirectory() as work, Trace("lodestar.service", Path(work)) as trace:
+            r = self.api.when_free("POST", f"/companions/{companion}/install", body, timeout=900)
+        self.report.note(f"{companion}: installed again, traced", r.code)
+        for line in trace.told():
+            self.report.note(f"{companion}, traced", scrub(line))
+
     def quiet(self, when: str) -> None:
         """Lodestar's crawler is paused, its DHT is off and the fence stands."""
         r = self.api.call("GET", "/crawler")
@@ -267,7 +237,7 @@ class Smoke:
         if downloads:
             body["downloads"] = str(downloads)
         before, refused = len(self.service.journal()), self.fence.refused()
-        watching = Watching(companion, self.port(companion), range(61184, 65520), STARTS / "companions" / companion)
+        watching = Watching(self.port(companion))
         watching.start()
         try:
             r = self.api.call("POST", f"/companions/{companion}/install", body, timeout=900)
@@ -279,7 +249,7 @@ class Smoke:
                 raise CouldntRun("a companion's download was refused or cut off")
             if r.status >= 500:
                 self.why(companion, journal, watching, self.fence.refused() - refused)
-                self.level = level
+                self.traced(companion, body)
         return r
 
     def why(self, companion: str, journal: str, watching: Watching, refused: int) -> None:
@@ -292,75 +262,8 @@ class Smoke:
         self.report.note(f"{companion}: something listened on its port meanwhile", str(watching.listened))
         self.report.note(f"{companion}: packets the smoke's own firewall refused meanwhile", str(refused))
         self.report.note(f"{companion}: processes of the service seen meanwhile", str(len(watching.seen)))
-        for what in list(watching.seen.values())[-12:]:
+        for what in list(watching.seen.values())[-20:]:
             self.report.note(f"{companion}: one was seen", scrub(what))
-
-    def starts(self, companion: str) -> bool:
-        """Starts the copied program as Lodestar does, then with one thing
-        changed at a time. Whether the first of them opened its port."""
-        own = STARTS / "companions" / companion
-        pin = self.linux_pin(companion)
-        names = {"qbittorrent": "qbittorrent*", "prowlarr": "Prowlarr"}
-        program = next((p for p in sorted(own.rglob(names[companion])) if p.is_file() and own / "home" not in p.parents and os.access(p, os.X_OK)), None)
-        if program is None:
-            self.report.note(f"{companion}: no copy of it to start", pin["version"])
-            return False
-        account = pwd.getpwnam("smoke-lodestar")
-        for path in (STARTS, STARTS / "companions", own, *own.rglob("*")):
-            os.chown(path, account.pw_uid, account.pw_gid, follow_symlinks=False)
-        home = own / "home"
-        args = {"qbittorrent": [f"--profile={home}", f"--webui-port={self.port(companion)}"], "prowlarr": ["-nobrowser", f"-data={home}"]}
-        it = Start(STARTS, companion, program, args[companion], self.port(companion), self.level, account.pw_uid, account.pw_gid, LAUNCHER.read_text())
-        works = []
-        with tempfile.TemporaryDirectory() as work:
-            def one(way, trace: bool = False) -> None:
-                name = way[0] + (", traced" if trace else "")
-                opened, state, lines, calls = it.run(Path("/usr/local/bin/lodestar"), way, lambda port: listeners(run("ss", "-Hltn"), port), Path(work), trace)
-                works.append(opened)
-                self.report.note(f"{companion}, started by itself {name}", f"{'its port opened' if opened else 'its port stayed closed'}; {state}")
-                for line in lines:
-                    self.report.note(f"{companion}, {name}, said", scrub(line)[:400])
-                for call in calls:
-                    self.report.note(f"{companion}, {name}, was refused", scrub(call))
-            ways = it.ways()
-            for way in ways:
-                one(way)
-            one(ways[0], trace=True)
-        return works[0]
-
-    def installs(self, companion: str, downloads: Path | None, held: list[str]) -> bool:
-        """Whether it installs with only `held` of the unit's hardening in
-        force. What it leaves is removed again."""
-        off = "\n".join(undo for name, undo in OFF.items() if name not in held)
-        self.service.drop_in("trial", f"[Service]\n{off}\n")
-        self.signed_in()
-        offer = self.api.call("GET", f"/companions/{companion}/install").json()
-        body = {"version": offer["version"], "sha256": offer["sha256"]} | ({"downloads": str(downloads)} if downloads else {})
-        ok = self.api.call("POST", f"/companions/{companion}/install", body, timeout=900).status == 200
-        if ok:
-            self.api.when_free("POST", f"/companions/{companion}/remove", {"confirm": companion})
-        self.report.note(f"{companion}: installs with {len(held)} of {len(OFF)} hardening lines", f"{ok} ({', '.join(held) or 'none'})")
-        return ok
-
-    def search(self, companion: str, downloads: Path | None = None) -> None:
-        """Finds which line of the unit a failed install fails under, for a
-        program that does start by itself. Its check has failed already and stays so."""
-        end = time.monotonic() + SEARCH
-        def fails(held: list[str]) -> bool:
-            if time.monotonic() > end:
-                raise StageFailed("no time left to search")
-            return not self.installs(companion, downloads, held)
-        try:
-            if fails([]):
-                self.report.note(f"{companion}: the unit isn't it", "it doesn't install without the unit's hardening either")
-            else:
-                found = culprit(list(OFF), fails)
-                self.report.note(f"{companion}: the line it fails under", found or "no single one")
-        except StageFailed as e:
-            self.report.note(f"{companion}: the search ended early", str(e))
-        finally:
-            self.service.drop_in("trial", "[Service]\n")
-            self.signed_in()
 
     def here_only(self, companion: str) -> None:
         port = self.port(companion)
@@ -396,9 +299,6 @@ class Smoke:
 
     def set_up(self, binary: Path) -> None:
         self.fence.add("61184-65519")
-        # Only for the search: the service without DynamicUser.
-        run("useradd", "--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", "smoke-lodestar")
-        self.fence.add(str(pwd.getpwnam("smoke-lodestar").pw_uid))
         self.service.install(binary)
         self.report.check("The unit is the shipped one", INSTALLED_UNIT.read_bytes() == UNIT.read_bytes())
         self.first_sign_in()
@@ -417,8 +317,6 @@ class Smoke:
 
     def prowlarr(self) -> None:
         r = self.install("prowlarr")
-        if r.status >= 500 and self.starts("prowlarr"):
-            self.search("prowlarr")
         self.report.need("prowlarr: it installs under the shipped unit", r.status == 200, r.code)
         self.healthy("prowlarr", "prowlarr: it runs and is healthy")
         self.no_indexers()
@@ -525,8 +423,6 @@ class Smoke:
         self.service.drop_in("downloads", f"[Service]\nReadWritePaths={DOWNLOADS}\n")
         self.signed_in()
         r = self.install("qbittorrent", DOWNLOADS)
-        if r.status >= 500 and self.starts("qbittorrent"):
-            self.search("qbittorrent", DOWNLOADS)
         self.report.need("qbittorrent: it installs once the service may write there", r.status == 200, r.code)
         self.healthy("qbittorrent", "qbittorrent: it runs and is healthy")
         self.here_only("qbittorrent")

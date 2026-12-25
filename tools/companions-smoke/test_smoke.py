@@ -6,6 +6,7 @@ Run: python3 -I -m unittest discover -s tools/companions-smoke -p 'test_*.py' -v
 What matters is that a check fails when it should. Standard library only.
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,11 +14,12 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import calls  # noqa: E402
 import lib  # noqa: E402
 import smoke  # noqa: E402
-import start  # noqa: E402
 
 SS = """LISTEN 0 512 127.0.0.1:9696 0.0.0.0:*
 LISTEN 0 512 [::1]:9696 [::]:*
@@ -75,26 +77,6 @@ class Parsers(unittest.TestCase):
       12      720 REJECT     0    --  *      !lo     0.0.0.0/0            0.0.0.0/0            reject-with icmp-port-unreachable
 """
         self.assertEqual(lib.rejected(rules), 12)
-
-    def test_the_line_at_fault_is_found(self):
-        names = list(smoke.OFF)
-        for bad in names:
-            tried = []
-            def fails(held, bad=bad):
-                tried.append(held)
-                return bad in held
-            self.assertEqual(lib.culprit(names, fails), bad)
-            self.assertLessEqual(len(tried), 6)
-        # Two that only fail together, or none, are no single line.
-        self.assertIsNone(lib.culprit(names, lambda held: {names[0], names[-1]} <= set(held)))
-        self.assertIsNone(lib.culprit(names, lambda held: False))
-
-    def test_the_search_knows_every_line_of_the_units_hardening(self):
-        plain = {"Type", "ExecStart", "Restart", "RestartSec", "StateDirectory", "StateDirectoryMode", "Environment", "Nice",
-                 "IOSchedulingClass", "IOSchedulingPriority", "AmbientCapabilities"}
-        service = smoke.UNIT.read_text().split("[Service]")[1].split("[Install]")[0]
-        keys = {x.split("=")[0] for x in service.splitlines() if "=" in x and not x.startswith("#")}
-        self.assertEqual(keys - plain, set(smoke.OFF))
 
     def test_lines_that_name_a_refusal(self):
         lines = ["started", "mkdir /srv: Read-only file system", "mkdir /srv: Read-only file system", "Permission denied"]
@@ -329,33 +311,24 @@ class Writes(BaseHTTPRequestHandler):
         self.wfile.write(answer)
 
 
-class Starts(unittest.TestCase):
-    def test_the_launchers_lists_are_read_from_its_source(self):
-        source = smoke.LAUNCHER.read_text()
-        self.assertIn("/usr", start.listed(source, "SYSTEM_EXEC"))
-        self.assertIn("/proc", start.listed(source, "SYSTEM_READ"))
-        self.assertNotIn("/tmp", start.listed(source, "SYSTEM_READ") + start.listed(source, "SYSTEM_EXEC"))
-        self.assertIn(f'"{start.PLAN}"', source)
-
-    def test_the_plan_is_encoded_as_the_launcher_reads_it(self):
-        source = 'const SYSTEM_EXEC: &[&str] = &["/usr"];\nconst SYSTEM_READ: &[&str] = &["/nonexistent"];'
-        data = Path("/d")
-        got = start.plan(data, data / "companions/q", data / "companions/q/5/p", ["-a=é"], "partial", source, (Path("/tmp"),))
-        self.assertEqual(got, "1n4:4096l7:partialw20:/d/companions/q/homew4:/tmpx17:/d/companions/q/5x4:/usrd2:/de19:/d/companions/q/5/pa5:-a=é")
-
-    def test_only_refused_calls_are_listed_the_last_of_each(self):
-        trace = """12 openat(AT_FDCWD, "/tmp/x", O_RDWR) = -1 EACCES (Permission denied)
-12 openat(AT_FDCWD, "/nope", O_RDONLY) = -1 ENOENT (No such file or directory)
-13 connect(3, {}, 16) = -1 EPERM (Operation not permitted)
-14 openat(AT_FDCWD, "/tmp/x", O_RDWR) = -1 EACCES (Permission denied)
-14 openat(AT_FDCWD, "/ok", O_RDONLY) = 3
+class Calls(unittest.TestCase):
+    def test_what_says_how_a_start_went_is_kept(self):
+        trace = """7 10:00:00.1 openat(AT_FDCWD, "/a", O_RDONLY) = 3
+7 10:00:00.2 openat(AT_FDCWD, "/b", O_RDWR) = -1 EACCES (Permission denied)
+8 10:00:00.3 openat(AT_FDCWD, "/b", O_RDWR) = -1 EACCES (Permission denied)
+8 10:00:00.4 openat(AT_FDCWD, "/c", O_RDONLY) = -1 ENOENT (No such file or directory)
+8 10:00:00.5 execve("/p", ["p"], 0x7ffe /* 1 var */) = -1 ETXTBSY (Text file busy)
+8 10:00:00.6 +++ exited with 125 +++
 """
-        self.assertEqual(start.refused_calls(trace), [
-            "connect(3, {}, 16) EPERM (Operation not permitted)", 'openat(AT_FDCWD, "/tmp/x", O_RDWR) EACCES (Permission denied)'])
+        lines = trace.splitlines()
+        self.assertEqual(calls.told(trace), [lines[1], lines[4], lines[5]])
+        self.assertEqual(calls.told(trace, first=1, last=1), [lines[1], "(1 more)", lines[5]])
 
-    def test_how_a_program_ended_is_named(self):
-        self.assertEqual([start.ending(c) for c in (None, 0, 137, -6)],
-                         ["still running", "ended with code 0", "ended with code 137", "ended by signal SIGABRT"])
+    def test_a_service_that_isnt_there_has_no_processes(self):
+        with mock.patch.object(calls, "members", return_value=[2**22 + 1]):
+            self.assertEqual(calls.processes("x"), {})
+        with mock.patch.object(calls, "members", return_value=[os.getpid()]):
+            self.assertIn("python", calls.processes("x")[os.getpid()])
 
 
 class Client(unittest.TestCase):
