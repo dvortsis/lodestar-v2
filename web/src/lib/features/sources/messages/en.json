@@ -52,7 +52,7 @@
 	"sources_failure_not_a_feed": "the answer wasn't a feed (a login or challenge page, or a page cut short).",
 	"sources_failure_api_error": "the service reported an error.",
 	"sources_failure_state_unsaved": "check times can't be saved, so a restart may check too early.",
-	"sources_found": "{count} unique finds in 24 h",
+	"sources_found": "Unique finds in 24 h: {count}",
 	"sources_stored": "{count} of them stored",
 	"sources_error_network": "Couldn't reach Lodestar. Nothing was changed.",
 	"sources_error_needs_setup": "This source needs setup before it can be turned on. Nothing was changed.",

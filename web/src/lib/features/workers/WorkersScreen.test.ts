@@ -317,13 +317,13 @@ describe('Workers screen: the Danger zone', () => {
 			within(drawer).getByRole('button', { name: 'Purge data from this worker…' })
 		);
 		const dlg = await screen.findByRole('dialog', { name: 'Purge data from alpha?' });
-		expect(await within(dlg).findByText('12 torrents it stored')).toBeTruthy();
+		expect(await within(dlg).findByText('Torrents it stored: 12')).toBeTruthy();
 		expect(within(dlg).getByTestId('worker-purge-confirm').textContent).toContain(
 			'Delete 12 torrents from alpha'
 		);
 		await fireEvent.click(within(dlg).getByTestId('worker-purge-unattributed'));
 		expect(
-			await within(dlg).findByText('5 more torrents that no worker is recorded for')
+			await within(dlg).findByText('More torrents, with no worker recorded for them: 5')
 		).toBeTruthy();
 		expect(within(dlg).getByTestId('worker-purge-confirm').textContent).toContain(
 			'Delete 17 torrents from alpha'
@@ -333,7 +333,7 @@ describe('Workers screen: the Danger zone', () => {
 		const pw = within(dlg).getByTestId('worker-purge-password') as HTMLInputElement;
 		await fireEvent.input(pw, { target: { value: 'hunter2' } });
 		await fireEvent.click(within(dlg).getByTestId('worker-purge-confirm'));
-		expect(await within(dlg).findByText('alpha is purged. 17 torrents were deleted.')).toBeTruthy();
+		expect(await within(dlg).findByText('alpha is purged. Torrents deleted: 17.')).toBeTruthy();
 		const post = writes().find((w) => w.path === '/workers/1/purge')!;
 		expect(JSON.parse(post.body!)).toEqual({ password: 'hunter2', unattributed: true });
 	});
