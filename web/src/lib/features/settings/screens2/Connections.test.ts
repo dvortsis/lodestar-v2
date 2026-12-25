@@ -1035,13 +1035,13 @@ describe('Insights & digest', () => {
 		await open('insights');
 		await fireEvent.click(await screen.findByRole('button', { name: 'Clear usage data…' }));
 		const confirm = await dialog();
-		expect(within(confirm).getByText('This deletes 1,204 logged searches.')).toBeTruthy();
+		expect(within(confirm).getByText('This deletes every logged search: 1,204.')).toBeTruthy();
 		expect(posted('/usage/clear')).toHaveLength(0);
 		const cancel = within(confirm).getByRole('button', { name: 'Cancel' });
 		await until(() => expect(document.activeElement).toBe(cancel));
 		await fireEvent.click(within(confirm).getByRole('button', { name: 'Delete 1,204 searches' }));
 		await until(() => expect(posted('/usage/clear')).toEqual([{ confirm: true }]));
-		await until(() => expect(screen.getByText('Deleted 1,204 searches.')).toBeTruthy());
+		await until(() => expect(screen.getByText('Searches deleted: 1,204.')).toBeTruthy());
 	});
 
 	it('deletes nothing when the dialog is cancelled, or when there is nothing to delete', async () => {
@@ -1061,9 +1061,9 @@ describe('Insights & digest', () => {
 		await open('insights');
 		await fireEvent.click(await screen.findByRole('button', { name: 'Clear usage data…' }));
 		const confirm = within(await dialog());
-		expect(confirm.getByText('This deletes 1 logged search.')).toBeTruthy();
+		expect(confirm.getByText('This deletes every logged search: 1.')).toBeTruthy();
 		await fireEvent.click(confirm.getByRole('button', { name: 'Delete 1 search' }));
-		await until(() => expect(screen.getByText('Deleted 1 search.')).toBeTruthy());
+		await until(() => expect(screen.getByText('Searches deleted: 1.')).toBeTruthy());
 	});
 
 	it('shows a failed clear as text', async () => {

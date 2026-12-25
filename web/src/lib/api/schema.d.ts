@@ -10206,6 +10206,13 @@ export interface components {
             /** @description The variable that set it when `source` is `env`; null otherwise. */
             env: string | null;
             /**
+             * @description The value is the default, wherever it's set. For a field that holds
+             *     a secret: none is set; nothing is compared.
+             *     Always sent; optional in the schema so older clients and fixtures
+             *     stay valid.
+             */
+            is_default?: boolean;
+            /**
              * @description Can't be changed in the app: set by the environment, or never
              *     editable here.
              */
@@ -12563,6 +12570,13 @@ export interface components {
              */
             display_name: string | null;
             /**
+             * @description A drain stands and the worker isn't connected: it stops again each
+             *     time it starts, until it's resumed or the main Lodestar restarts (a
+             *     drain isn't saved; a pause is). `status` then says `offline`, or
+             *     `quarantined` for one that is quarantined too.
+             */
+            drained: boolean;
+            /**
              * @description The public addresses the worker reported for itself (its egress),
              *     at most 8. Never a peer's.
              */
@@ -12644,7 +12658,7 @@ export interface components {
             cpu_permille: number;
             /**
              * Format: int32
-             * @description Download cap in kB/s.
+             * @description Download cap in kB/s. Not supported yet: a saved one changes nothing.
              */
             down_kbps: number;
             /**
@@ -12654,9 +12668,32 @@ export interface components {
             ram_mb: number;
             /**
              * Format: int32
-             * @description Upload cap in kB/s.
+             * @description Upload cap in kB/s. Not supported yet: a saved one changes nothing.
              */
             up_kbps: number;
+        };
+        /** @description A worker's resource budget as a `PATCH` sets it. */
+        WorkerBudgetPatch: {
+            /**
+             * Format: int32
+             * @description CPU share in ‰, 1–1000.
+             */
+            cpu_permille: number;
+            /**
+             * Format: int32
+             * @description Not supported yet: leave it out. A value is refused (422).
+             */
+            down_kbps?: number | null;
+            /**
+             * Format: int32
+             * @description Memory cap in MB.
+             */
+            ram_mb: number;
+            /**
+             * Format: int32
+             * @description Not supported yet: leave it out. A value is refused (422).
+             */
+            up_kbps?: number | null;
         };
         /**
          * @description A worker's crawl intensity (§19.5: each worker has its own).
@@ -12665,11 +12702,12 @@ export interface components {
         WorkerIntensity: "low" | "balanced" | "aggressive";
         /** @description `GET /workers`. */
         WorkerList: {
-            /** @description "Allow workers" is on and the cluster port is serving. */
+            /** @description Workers are on (`[cluster] enabled`) and the cluster port is serving. */
             allowed: boolean;
             /**
              * Format: int64
-             * @description Of `workers`, how many are offline. Counted here, with `skewed`, so
+             * @description Of `workers`, how many are offline and not `drained`: one that was
+             *     told to stop is no problem to report. Counted here, with `skewed`, so
              *     every screen shows the server's number (`docs/metrics.md`).
              */
             offline: number;
@@ -12685,10 +12723,10 @@ export interface components {
         };
         /**
          * @description `PATCH /workers/{id}`: any of these; absent fields are kept. `budget`
-         *     is sent whole, all four fields.
+         *     is sent whole, both fields.
          */
         WorkerPatch: {
-            budget?: components["schemas"]["WorkerBudget"];
+            budget?: components["schemas"]["WorkerBudgetPatch"];
             dht?: components["schemas"]["DhtPin"];
             /**
              * @description The name shown for it here, trimmed: 1–64 characters on one line,

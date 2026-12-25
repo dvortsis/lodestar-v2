@@ -252,8 +252,7 @@ function mark(el: HTMLElement): void {
  * for `within` ms at most. It's looked at again only when the page changes, so an idle page costs
  * nothing. A focused element that is drawn anew gets the focus back. `signal` ends all of it: the
  * person did something (find-keys.ts `arrive`). So do another address, a focus that moved elsewhere
- * and a scroll while the place stayed where it is on the page, as a screen reader or the browser's
- * own search makes. Any other id is left alone.
+ * and a scroll that doesn't follow the place, as a screen reader or the browser's own search makes. Any other id is left alone.
  */
 export function show(id: string, signal: AbortSignal, within = 20_000): void {
 	const part = PARTS.some(([, place]) => place === id);
@@ -271,11 +270,18 @@ export function show(id: string, signal: AbortSignal, within = 20_000): void {
 		const el = document.getElementById(id);
 		// Its place on the page, which a scroll alone doesn't change.
 		const y = el ? Math.round(el.getBoundingClientRect().top + scrollY) : 0;
+		// The browser follows what loads above by scrolling as far as the place moved, or less, and
+		// goes back to the end of a page that got shorter. Any other scroll is the person's, also in
+		// the frame in which something loads.
+		if (scrollY < scroll && scrollY + innerHeight >= document.documentElement.scrollHeight - 1)
+			scroll = scrollY;
+		const moved = scrollY - scroll;
 		if (
 			signal.aborted ||
 			location.href !== at ||
 			performance.now() > until ||
-			(scrollY !== scroll && y === top) ||
+			Math.abs(moved) > Math.abs(y - top) + 1 ||
+			moved * (y - top) < 0 ||
 			(focused && now !== focused && now !== document.body)
 		) {
 			removeEventListener('scroll', look);

@@ -60,7 +60,8 @@ services:
       - "${LODESTAR_WEB_IP:-127.0.0.1}:8090:8090/tcp"
       - "6881:6881/udp"
       - "6881:6881/tcp"
-      # Cluster port, for workers (Settings, Workers, Allow workers). Uncomment
+      # Cluster port, for workers (from 1.0: enabled = true under [cluster] in
+      # config.toml, docs/user/09-add-workers.md section 9.3). Uncomment
       # only if you add workers, with your server's home-network or private-link
       # address in front, and don't forward it on your router.
       # - "192.168.1.20:8091:8091/tcp"

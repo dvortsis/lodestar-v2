@@ -131,7 +131,7 @@
 	"filters_cs1_count": "{count} entries in the child-abuse hash list.",
 	"filters_pending_heading": "Floor entries waiting for you",
 	"filters_pending_help": "A list or file stopped naming these entries. They stay blocked until you decide.",
-	"filters_pending_entries": "Entries: {count}",
+	"filters_pending_entries": "{count} entries",
 	"filters_pending_keep": "Keep blocked",
 	"filters_pending_keep_title": "Keep these entries blocked",
 	"filters_pending_remove": "Remove from the floor",
