@@ -72,7 +72,9 @@ impl Inner {
     }
 
     /// The lease `token` ended the find it was granted for, or a later one:
-    /// a re-grant's token is higher than the first grant's.
+    /// a re-grant's token is higher than the first grant's. Told only after
+    /// a flush that took a newer find of the key, it ends that one's row:
+    /// a crash before the newer lease ends then loses the key, counted.
     fn ended(&mut self, key: &InfoHash, token: Token, source: SourceId) {
         let note = self.notes.entry(*key).or_default();
         if note.add.is_some_and(|(added, _)| added <= token) {

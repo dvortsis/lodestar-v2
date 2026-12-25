@@ -347,11 +347,13 @@ pub(crate) fn load(conn: &Connection) -> Result<Vec<QueuedKey>> {
     Ok(out)
 }
 
-/// Writes `row` over whatever its key has. A purged source's isn't: its
-/// counts are gone.
+/// Writes `row` over whatever its key has. A purged source's isn't, since
+/// its counts are gone, but what the key had goes all the same: that lease
+/// ended, and was counted, before this one's find.
 fn put(conn: &Connection, row: &QueuedKey) -> Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO fetch_queue
+    let put = conn
+        .prepare_cached(
+            "INSERT INTO fetch_queue
              (info_hash, source, cohort, strategy, priority, attempts, flags, holder, token)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
          WHERE NOT EXISTS (SELECT 1 FROM sources WHERE id = ?2 AND state = ?10)
@@ -360,20 +362,23 @@ fn put(conn: &Connection, row: &QueuedKey) -> Result<()> {
              strategy = excluded.strategy, priority = excluded.priority,
              attempts = excluded.attempts, flags = excluded.flags,
              holder = excluded.holder, token = excluded.token",
-    )?
-    .execute(params![
-        &row.info_hash.0[..],
-        row.source.get(),
-        row.cohort,
-        row.strategy,
-        row.priority,
-        row.attempts,
-        if row.private_source { PRIVATE } else { 0 },
-        row.held.map(|h| h.worker),
-        // The token's 64-bit pattern: SQLite integers are signed.
-        row.held.map(|h| h.token as i64),
-        SourceState::Purged as i64,
-    ])?;
+        )?
+        .execute(params![
+            &row.info_hash.0[..],
+            row.source.get(),
+            row.cohort,
+            row.strategy,
+            row.priority,
+            row.attempts,
+            if row.private_source { PRIVATE } else { 0 },
+            row.held.map(|h| h.worker),
+            // The token's 64-bit pattern: SQLite integers are signed.
+            row.held.map(|h| h.token as i64),
+            SourceState::Purged as i64,
+        ])?;
+    if put == 0 {
+        end_rows(conn, [&row.info_hash])?;
+    }
     Ok(())
 }
 
@@ -678,6 +683,32 @@ mod tests {
             assert!(!has(&s, n), "{n:#x}");
         }
         assert_eq!(s.load_fetch_queue().unwrap(), [theirs]);
+    }
+
+    /// A key that had ended under another source, then was found by the one
+    /// purged, has neither's row: the first's end is counted.
+    #[test]
+    fn a_purged_sources_find_takes_the_rows_place() {
+        type Write = fn(&Connection);
+        let writes: [Write; 3] = [
+            |c| fold(c).unwrap(),
+            |c| refresh_with(c, &[], 0).unwrap(),
+            |c| refresh_with(c, &[], 1_000).unwrap(),
+        ];
+        for write_queue in writes {
+            let mut s = store();
+            let other = s.register_source("other", "1", 0).unwrap();
+            write(&mut s, &[], &[key(1, 5), key(2, 5)]);
+            s.refresh_fetch_queue(&[]).unwrap();
+            let theirs = QueuedKey {
+                source: other,
+                ..key(1, 6)
+            };
+            write(&mut s, &[1], &[theirs]);
+            s.set_source_state(other, SourceState::Purged).unwrap();
+            write_queue(s.connection());
+            assert_eq!(s.load_fetch_queue().unwrap(), [key(2, 5)]);
+        }
     }
 
     /// The same when the server is killed part-way, after any of the purge's
