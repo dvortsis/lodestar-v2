@@ -20,10 +20,12 @@ rows=$(python3 -I "$root/packaging/smoke/released.py" ${2:+"$2"})
 port=${PORT:-18095}
 name=lodestar-upgrade
 data=""
+did=$(mktemp)
 as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
 cleanup() {
   docker rm -f "$name" >/dev/null 2>&1 || true
   if [ -n "$data" ]; then as_root rm -rf "$data"; fi
+  rm -f "$did"
 }
 trap cleanup EXIT
 
@@ -41,6 +43,7 @@ serve() { # IMAGE FLOW-ARGS...: start it on the folder, sign in and find the lib
   docker rm "$name" >/dev/null
   [ "$code" = 0 ] || { echo "::error::$image exited with $code after docker stop"; return 1; }
 }
+indexes() { as_root ls "$data/index" | sort; }
 saved() { as_root find "$data" -maxdepth 1 -name 'lodestar.pre-v*.db' -printf '%f\n'; }
 
 while read -r version library digest _ <&3; do
@@ -63,11 +66,14 @@ while read -r version library digest _ <&3; do
   done
   serve "$old" --set 5
   [ -z "$(saved)" ] || { echo "::error::the $library library already holds a saved copy"; exit 1; }
+  index=$(indexes)
   echo "--- this release, over v$version"
   # The setting came along. The copy the way back restores was made before this change.
   serve "$new" --expect 5 --set 6
   setting=5
   copy=$(saved)
+  # What this update did, for claims.py.
+  echo "$version $([ -n "$copy" ] && echo yes || echo no) $([ "$(indexes)" = "$index" ] && echo no || echo yes)" >>"$did"
   if [ -z "$copy" ]; then
     echo "--- the library's format is still v$version's: no way back is needed"
     setting=6
@@ -92,3 +98,6 @@ while read -r version library digest _ <&3; do
   data=""
   echo "update from v$version ok"
 done 3<<<"$rows"
+echo "from, changed the format, rebuilt the index:"
+cat "$did"
+python3 -I "$root/packaging/smoke/claims.py" "$did" ${2:+"$2"}

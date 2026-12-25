@@ -1896,3 +1896,110 @@ async fn a_reply_over_the_step_budget_stops_the_connection() {
     drop(src);
     fx.drop_db().await;
 }
+
+/// Writes the server's `pg_hba.conf` and has it read again.
+async fn write_hba(db: &Client, text: &str) {
+    let id: u32 = db
+        .query_one("SELECT lo_from_bytea(0, $1)", &[&text.as_bytes()])
+        .await
+        .unwrap()
+        .get(0);
+    db.query_one(
+        "SELECT lo_export($1, current_setting('hba_file')), lo_unlink($1)",
+        &[&id],
+    )
+    .await
+    .unwrap();
+    db.batch_execute("SELECT pg_reload_conf()").await.unwrap();
+}
+
+/// Without TLS a real server signs Lodestar in with SCRAM, and with MD5 or
+/// clear text it's refused with what to change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_tls_scram_signs_in_and_md5_is_refused() {
+    let Some((base, _serial)) = base().await else {
+        return;
+    };
+    let fx = Fixture::new(&base, "signin", Some(Layout::V0_10)).await;
+    let before: String = fx
+        .db
+        .query_one("SELECT pg_read_file(current_setting('hba_file'))", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let mut rules = String::new();
+    let scram = "scram-sha-256";
+    for (name, method, stored, rounds) in [
+        ("lodestar_test_scram", scram, scram, 4_096),
+        ("lodestar_test_md5", "md5", "md5", 4_096),
+        // An md5 rule asks for SCRAM when that's what is stored.
+        ("lodestar_test_md5_rule", "md5", scram, 4_096),
+        ("lodestar_test_clear", "password", scram, 4_096),
+        ("lodestar_test_most", scram, scram, 100_000),
+        ("lodestar_test_too_many", scram, scram, 100_001),
+    ] {
+        rules += &format!("local all {name} {method}\nhost all {name} all {method}\n");
+        role(&fx.db, name, "").await;
+        fx.db
+            .batch_execute(&format!(
+                "SET password_encryption = '{stored}'; SET scram_iterations = {rounds}; \
+                 ALTER ROLE {name} PASSWORD 'right'"
+            ))
+            .await
+            .unwrap();
+    }
+    write_hba(&fx.db, &format!("{rules}{before}")).await;
+    let base_settings = fx.settings();
+    let connect = |user: &str, password: &str| {
+        let mut s = base_settings.clone();
+        s.user = user.into();
+        s.password = Some(Password::new(password.into()));
+        async move {
+            // Until the server has read the rules, it asks for nothing.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                match conn::connect(&s).await {
+                    Err(Refusal::SignIn(SignInRefusal::NotAsked)) if Instant::now() < deadline => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    r => return r,
+                }
+            }
+        }
+    };
+    let mut got = Vec::new();
+    for (user, password) in [
+        ("lodestar_test_scram", "right"),
+        ("lodestar_test_scram", "wrong"),
+        ("lodestar_test_md5_rule", "right"),
+        ("lodestar_test_md5", "right"),
+        ("lodestar_test_clear", "right"),
+        ("lodestar_test_most", "right"),
+        ("lodestar_test_too_many", "right"),
+    ] {
+        got.push(match connect(user, password).await {
+            Ok((client, _)) => {
+                let who = client.query_one("SELECT session_user::text", &[]).await;
+                Ok(who.unwrap().get::<_, String>(0))
+            }
+            Err(e) => Err(e),
+        });
+    }
+    // Put back before anything can fail.
+    write_hba(&fx.db, &before).await;
+    assert_eq!(
+        got,
+        [
+            Ok("lodestar_test_scram".to_owned()),
+            Err(Refusal::Unavailable("auth_failed")),
+            Ok("lodestar_test_md5_rule".to_owned()),
+            Err(Refusal::SignIn(SignInRefusal::Md5)),
+            Err(Refusal::SignIn(SignInRefusal::ClearText)),
+            Ok("lodestar_test_most".to_owned()),
+            Err(Refusal::SignIn(SignInRefusal::Rounds)),
+        ]
+    );
+    let text = got[3].as_ref().unwrap_err().to_string();
+    assert!(text.contains("password_encryption"), "{text}");
+    fx.drop_db().await;
+}

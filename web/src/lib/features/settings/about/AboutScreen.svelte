@@ -12,6 +12,7 @@
 	import { formatBytes, formatCount, formatDateTime } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { PAGE_H1 } from '$lib/ui/layout/classes';
 	import { copyText } from '$lib/util/clipboard';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
@@ -178,7 +179,7 @@
 	{/if}
 {/snippet}
 
-<h1 id="about-title" tabindex="-1" class="sr-only">{m.settings_about_title()}</h1>
+<h1 id="about-title" tabindex="-1" class={PAGE_H1}>{m.settings_about_title()}</h1>
 <header class="flex flex-col gap-2">
 	<picture>
 		<source type="image/avif" srcset={logo.src.avif} />

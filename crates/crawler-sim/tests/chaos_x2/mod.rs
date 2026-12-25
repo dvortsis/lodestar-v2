@@ -7,9 +7,9 @@
 //! M8-CHAOS-1's harness. What's new:
 //! - **the spool** ([`spool`]): the real one, with kills between its write,
 //!   the send, the answer and the segment's removal, and during a write;
-//! - **coordinator crashes** ([`coord`]): nothing saved, flushed or
-//!   stopped since the fetch queue's last save. In some, a key has changed
-//!   hands since that save;
+//! - **coordinator crashes** ([`coord`]): nothing is flushed or stopped,
+//!   and nobody has saved who holds what since the fetch queue's last save.
+//!   In some, a key has changed hands since that save;
 //! - **the ledger** ([`ledger`]): every lease the coordinator ends is
 //!   recorded with what ended it, and only a recorded end excuses a second
 //!   fetch;
@@ -17,8 +17,9 @@
 //!   `Hello`s of another major.
 //!
 //! After every step the store's counts equal the run's own: finds,
-//! committed rows and losses. The funnel then reconciles but for the gap
-//! [`ledger::crash_gap`] predicts at each crash.
+//! committed rows and losses, the saved queue holds the keys in flight, and
+//! the funnel reconciles. So it does on disk at each crash, with the queue's
+//! rows as the keys in flight ([`ledger::adds_up`]).
 
 pub mod coord;
 pub mod ledger;
@@ -39,11 +40,13 @@ use lodestar_cluster::{
     Clock, JoinToken, LeaseAuthority, ManualClock, NoEvents, SystemClock, Token, WorkerId,
 };
 use lodestar_metainfo::{Info, InfoHash};
-use lodestar_pipeline::event;
 use lodestar_pipeline::remote::INTAKE_SHARE;
 use lodestar_pipeline::wire::ResultRecord;
-use lodestar_sources::Loss;
-use lodestar_store::{Prepared, Store, StoreConfig};
+use lodestar_pipeline::{event, metric};
+use lodestar_sources::{Loss, Stage};
+use lodestar_store::{
+    Prepared, QueuedKey, RepairCodes, RepairOptions, SearchableCodes, Store, StoreConfig,
+};
 
 use super::chaos;
 use chaos::check::{FetchRecord, Funnel};
@@ -61,6 +64,21 @@ use spool::Spooled;
 const TTL_SECS: i64 = 600;
 /// Keys in one results batch, so a segment often holds several.
 const BATCH: usize = 2;
+
+/// The recount after a crash, over everything there is.
+const REPAIR: RepairOptions = RepairOptions {
+    codes: RepairCodes {
+        searchable: SearchableCodes {
+            stage: Stage::Searchable as u8,
+            newly: metric::NEWLY_SEARCHABLE,
+            delay: metric::TIME_TO_SEARCHABLE,
+        },
+        stored_stage: Stage::Stored as u8,
+        stored: metric::STORED,
+    },
+    since_hour: 0,
+    recount_imported: false,
+};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -141,6 +159,9 @@ pub struct Report {
     /// The plan's moves with no second worker to take the key.
     pub moves_skipped: u64,
     pub uncounted: Uncounted,
+    /// Stored keys a crash left with neither their find nor their end
+    /// counted.
+    pub unfound: i64,
     /// Leases left with a worker that's done with them: their results were
     /// accepted, and lost with a crash.
     pub stranded: usize,
@@ -175,10 +196,6 @@ pub struct Driver {
     found: BTreeSet<usize>,
     finds: i64,
     losses: i64,
-    /// Rows whose count a crash lost.
-    rows_uncounted: i64,
-    /// The crashes' predicted gap.
-    gap: i64,
     report: Report,
     trace: Vec<String>,
 }
@@ -200,6 +217,10 @@ fn torrent(prep: &Store, seed: u64, i: usize) -> (Vec<u8>, Prepared) {
 /// The counts on disk (nothing in flight: there's no coordinator to ask).
 fn counts(db: &std::path::Path) -> Funnel {
     Funnel::read(db, &LeaseAuthority::new(1, TTL_SECS, Arc::new(NoEvents)))
+}
+
+fn queue_rows(db: &std::path::Path) -> Vec<QueuedKey> {
+    (reader(db).load_fetch_queue()).expect("the saved queue")
 }
 
 impl Driver {
@@ -251,8 +272,6 @@ impl Driver {
             found: BTreeSet::new(),
             finds: 0,
             losses: 0,
-            rows_uncounted: 0,
-            gap: 0,
             report: Report::default(),
             trace: Vec::new(),
         })
@@ -342,21 +361,25 @@ impl Driver {
     fn made(&self) -> Made {
         Made {
             finds: self.finds,
-            rows: self.stored().len() as i64 - self.rows_uncounted,
+            rows: self.stored().len() as i64,
             losses: self.losses,
-            gap: self.gap,
         }
     }
 
     /// Waits until the store counts exactly what the run did: each find
-    /// once, each row and each loss once. Then the funnel must reconcile
-    /// with the predicted gap and nothing else.
+    /// once, each row and each loss once. Then the funnel must reconcile,
+    /// and the saved queue must hold the keys in flight and no other.
     async fn wait_counted(&self) -> Result<(), String> {
         let (db, authority) = (self.db(), self.authority());
         let seen = wait_until("the store to count what happened, once", DEADLINE, || {
             let f = Funnel::read(&db, &authority);
             let made = self.made();
-            (ledger::counted_once(&f, &made), (f, made))
+            let saved: BTreeSet<Hash> = (queue_rows(&db).iter()).map(|q| q.info_hash.0).collect();
+            let flying: BTreeSet<Hash> = (self.keys.iter().map(|k| k.hash))
+                .filter(|&k| authority.in_flight(&InfoHash(k)))
+                .collect();
+            let right = ledger::counted_once(&f, &made) && saved == flying;
+            (right, (f, made, saved, flying))
         });
         seen.await.map(drop)
     }
@@ -924,7 +947,7 @@ impl Driver {
         let mut queue = monitor.remote().begin_save();
         queue.extend(monitor.pool().snapshot().await);
         let mut store = Store::open(self.db(), StoreConfig::default()).expect("the store");
-        store.save_fetch_queue(&queue).expect("a saved queue");
+        store.refresh_fetch_queue(&queue).expect("a saved queue");
         self.authority().end_save(true);
     }
 
@@ -1087,7 +1110,6 @@ impl Driver {
             made: if settled { Uncounted::default() } else { made },
         };
         view.explained_by(&since)?;
-        self.gap += ledger::crash_gap(&view);
         self.report.unsaved += view.unsaved.len();
         self.report.ended_since += view.ended_since.len();
         let moved: HashSet<Hash> = (self.ledger.table().iter())
@@ -1099,13 +1121,27 @@ impl Driver {
         u.rows += view.uncounted.rows;
         u.losses += view.uncounted.losses;
         u.finds += view.uncounted.finds;
+        self.report.unfound += view.unfound;
         self.report.crashes += 1;
         self.trace.push(format!("   {view:x?}"));
+        // As the server does after a crash, before the pipeline starts.
+        (Store::open(self.db(), StoreConfig::default()).expect("the store"))
+            .repair_rollups(REPAIR)
+            .expect("a recount");
         // From here on, the store's counts go on from what's on disk.
-        let disk = counts(&self.db());
+        let disk = Funnel {
+            in_flight: queue_rows(&self.db()).len() as i64,
+            ..counts(&self.db())
+        };
+        ledger::adds_up(&disk)?;
+        let stored = self.stored().len() as i64;
+        if disk.stored != stored {
+            return Err(format!(
+                "{stored} stored after a crash, recounted as {disk:?}"
+            ));
+        }
         self.finds = disk.harvested;
         self.losses = disk.lost;
-        self.rows_uncounted = self.stored().len() as i64 - disk.stored;
         let forgotten = since.found.union(&moved).copied().collect();
         let revived = self.ledger.may_come_back(&view.named);
         self.start_again(&forgotten, &revived).await
@@ -1118,14 +1154,21 @@ impl Driver {
             return Err("the coordinator stopped cleanly: no crash".into());
         }
         let stored = self.stored();
-        let mut queue = store.load_fetch_queue().expect("the saved queue");
+        let mut queue = queue_rows(&self.db());
+        let all = queue.len() as i64;
         queue.retain(|q| !stored.contains(&q.info_hash.0));
+        let ended = all - queue.len() as i64;
         let saved: HashSet<Hash> = queue.iter().map(|q| q.info_hash.0).collect();
         let unnamed = (queue.iter().filter(|q| q.held.is_none()))
             .map(|q| q.info_hash.0)
             .collect();
         let disk = counts(&self.db());
-        let rows = stored.len() as i64 - self.rows_uncounted;
+        let disk = Funnel {
+            in_flight: all,
+            ..disk
+        };
+        ledger::adds_up(&disk)?;
+        let rows = stored.len() as i64 - disk.stored;
         Ok(CrashView {
             unsaved: (in_flight.iter().copied())
                 .filter(|k| !stored.contains(k) && !saved.contains(k))
@@ -1136,10 +1179,11 @@ impl Driver {
                 .filter_map(|q| Some((q.info_hash.0, q.held?.token)))
                 .collect(),
             uncounted: Uncounted {
-                rows: rows - disk.stored,
+                rows,
                 losses: self.losses - disk.lost,
                 finds: self.finds - disk.harvested,
             },
+            unfound: rows - ended,
         })
     }
 

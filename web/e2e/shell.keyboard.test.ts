@@ -22,6 +22,11 @@ test('Tab reaches the skip link first, then the logo and the five destinations i
 	const names: string[] = [];
 	for (let i = 0; i < 7; i++) {
 		await kbd.press('Tab');
+		// The skip link has room round its words while it shows.
+		if (i === 0)
+			expect(await page.evaluate(() => getComputedStyle(document.activeElement!).padding)).toBe(
+				'8px 16px'
+			);
 		names.push(
 			await page.evaluate(
 				() =>
@@ -180,4 +185,20 @@ test.describe('narrow screens', () => {
 		await expect(button).toHaveAttribute('aria-expanded', 'false');
 		await expect(button).toBeFocused();
 	});
+});
+
+test('the palette takes the first keys, however late the next frame is', async ({
+	page,
+	go,
+	kbd
+}) => {
+	await go('/search');
+	await page.evaluate(() => {
+		const frame = requestAnimationFrame;
+		window.requestAnimationFrame = (run) =>
+			frame(() => setTimeout(() => run(performance.now()), 1_000));
+	});
+	await openPaletteWithKey(page, () => kbd.press('Control+k'));
+	await page.keyboard.type('sett');
+	await expect(page.getByTestId('palette-input')).toHaveValue('sett');
 });

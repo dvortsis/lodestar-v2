@@ -216,7 +216,7 @@ test.describe('keyboard: connection settings screens', () => {
 		await kbd.tabTo(page.getByRole('button', { name: 'Clear usage data…' }), 150);
 		await kbd.press('Enter');
 		const clear = page.getByRole('dialog', { name: 'Clear usage data?' });
-		await expect(clear).toContainText('This deletes 1,204 logged searches.');
+		await expect(clear).toContainText('This deletes every logged search: 1,204.');
 		await expect(clear.getByRole('button', { name: 'Cancel' })).toBeFocused();
 		await kbd.press('Escape');
 		await expect(clear).toBeHidden();
@@ -228,7 +228,7 @@ test.describe('keyboard: connection settings screens', () => {
 		await kbd.press('Tab');
 		await expect(again.getByRole('button', { name: 'Delete 1,204 searches' })).toBeFocused();
 		await kbd.press('Enter');
-		await expect(page.getByText('Deleted 1,204 searches.')).toBeVisible();
+		await expect(page.getByText('Searches deleted: 1,204.')).toBeVisible();
 		expect(cleared).toEqual([{ confirm: true }]);
 	});
 });

@@ -125,4 +125,15 @@ describe('Swarm', () => {
 			view.unmount();
 		}
 	});
+
+	it('counts one completed download as one', () => {
+		for (const [completed, text] of [
+			[1, '1 completed download reported'],
+			[2, '2 completed downloads reported']
+		] as const) {
+			const view = render(Swarm, { detail: torrentDetail({ completed }) });
+			expect(screen.getByTestId('detail-swarm-completed').textContent?.trim()).toBe(text);
+			view.unmount();
+		}
+	});
 });

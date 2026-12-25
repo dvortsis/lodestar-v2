@@ -1,11 +1,14 @@
+<!-- No rune of its own is left here; without this it compiles in legacy mode and loads its helper. -->
+<svelte:options runes />
+
 <script lang="ts">
 	// An alert that was deleted, or never was. Loaded only then.
 	import { m } from '$lib/paraglide/messages.js';
-	import { ownTitle } from '$lib/shell/own-title';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 	import StateScreen from '$lib/shell/StateScreen.svelte';
 	import { alertsPath } from './api';
 
-	$effect(() => ownTitle(`${m.alerts_not_found_title()} · Lodestar`));
+	pageTitle(() => m.alerts_not_found_title());
 </script>
 
 <StateScreen

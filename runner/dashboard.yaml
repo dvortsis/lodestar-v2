@@ -698,6 +698,8 @@ placement:
   - X-workers-say-so
   - X-rollback-guide
   - X-upgrade-smoke-main
+  - X-release-ready
+  - X-release-verify
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
@@ -722,6 +724,7 @@ placement:
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-ci-e2e-shards
+  - X-ci-windows-lib
   - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race
@@ -1113,6 +1116,7 @@ placement:
   - X-va-theme-gates
   - X-va-switch-on
   - X-va-wizard-stepper
+  - X-va-small-marks
   - X-va-settings
   - X-va-settings-b
   - X-va-page-frame

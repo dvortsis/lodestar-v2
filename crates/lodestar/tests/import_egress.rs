@@ -21,6 +21,10 @@ use ports::test_port;
 const USER: &str = "canary-importer-user-5d2e";
 const PASS: &str = "canary-importer-pass-8a4f";
 
+/// Whether the system tells who listens on a port. Where it doesn't
+/// (macOS), a proxy on this computer never gets the login.
+const TOLD: bool = cfg!(target_os = "linux");
+
 /// What the fake proxy saw: whether each client's login was right, and the
 /// names it was asked to connect to.
 #[derive(Default)]
@@ -211,11 +215,16 @@ fn an_import_signs_in_with_the_saved_login_and_nothing_shows_it() {
     ];
     let o = data.run(&inspect, "");
     assert!(!o.status.success());
+    let said = text(&o);
     outputs.push(o);
-    {
+    if TOLD {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.logins, [true]);
         assert_eq!(seen.connected, ["db.example"]);
+    } else {
+        assert!(said.contains("listener_unverified"), "{said}");
+        assert!(said.contains("a proxy on another computer"), "{said}");
+        assert!(seen.lock().unwrap().logins.is_empty());
     }
 
     // A login saved for one proxy isn't kept for another.
@@ -233,9 +242,14 @@ fn an_import_signs_in_with_the_saved_login_and_nothing_shows_it() {
     assert!(o.status.success(), "{}", text(&o));
     outputs.push(o);
     let o = data.run(&inspect, "");
-    assert!(text(&o).contains("proxy_login_refused"), "{}", text(&o));
+    let want = if TOLD {
+        "proxy_login_refused"
+    } else {
+        "listener_unverified"
+    };
+    assert!(text(&o).contains(want), "{}", text(&o));
     outputs.push(o);
-    assert_eq!(refused.lock().unwrap().logins, [false]);
+    assert_eq!(refused.lock().unwrap().logins, vec![false; TOLD.into()]);
     assert!(refused.lock().unwrap().connected.is_empty());
 
     for o in &outputs {
@@ -249,6 +263,103 @@ fn an_import_signs_in_with_the_saved_login_and_nothing_shows_it() {
         }
         assert_no_secret(&f.display().to_string(), &std::fs::read(&f).unwrap());
     }
+}
+
+/// A program of its own that listens, when it's started as one: it says its
+/// port, then how many bytes came over each connection, one after another.
+#[cfg(target_os = "linux")]
+#[test]
+fn listening_program() {
+    if std::env::var_os("LISTENS").is_none() {
+        return;
+    }
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    println!("port {}", l.local_addr().unwrap().port());
+    for c in l.incoming() {
+        let mut c = c.unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        // Takes a sign-in with a name and a password, as a proxy would.
+        let mut got = vec![0u8; 64];
+        let mut n = c.read(&mut got).unwrap_or(0);
+        if got[0] == 5 && c.write_all(&[5, 2]).is_ok() {
+            n += c.read(&mut got).unwrap_or(0);
+        }
+        println!("bytes {n}");
+    }
+}
+
+/// Killed and reaped when dropped.
+#[cfg(target_os = "linux")]
+struct Killed(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A command doesn't sign in to a companion's program: it isn't even
+/// connected to.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_companions_program_gets_no_connection() {
+    use std::io::{BufRead, BufReader, ErrorKind};
+    let data = Data::new();
+    let folder = data.path().join("companions/x");
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("program");
+    std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let mut cmd = Command::new(&program);
+    cmd.args(["--exact", "listening_program", "--nocapture"])
+        .env("LISTENS", "1")
+        .stdout(Stdio::piped());
+    // A fork in another test can hold it open for writing for a moment.
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    let mut child = loop {
+        match cmd.spawn() {
+            Ok(c) => break Killed(c),
+            Err(e)
+                if e.kind() == ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let mut said = BufReader::new(child.0.stdout.take().unwrap()).lines();
+    let mut line = |start: &str| loop {
+        let l = said.next().expect("it ended").unwrap();
+        if let Some((_, rest)) = l.split_once(start) {
+            break rest.trim().to_owned();
+        }
+    };
+    let port = line("port ");
+    let set = [
+        "import",
+        "egress",
+        "set",
+        "socks5",
+        "127.0.0.1",
+        &port,
+        "proxy",
+        "--login-file",
+        "-",
+    ];
+    let o = data.run(&set, &format!("{USER}\n{PASS}\n"));
+    assert!(o.status.success(), "{}", text(&o));
+    let inspect = "import inspect --source bitmagnet --host db.example --port 5432 \
+                   --dbname bitmagnet --user reader";
+    let o = data.run(&inspect.split_whitespace().collect::<Vec<_>>(), "");
+    // Its first connection is this one.
+    let mut c = TcpStream::connect(("127.0.0.1", port.parse().unwrap())).unwrap();
+    c.write_all(b"last").unwrap();
+    let first = line("bytes ");
+    assert!(!o.status.success());
+    assert!(text(&o).contains("listener_untrusted"), "{}", text(&o));
+    assert_eq!(first, "4");
 }
 
 #[test]
