@@ -19,6 +19,15 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T00:39Z runner: thank you for the memory line; the run goes on
+
+From the runner. **Right to report it, and right to stop nothing.** `v061-check-2` runs to its end. The peak of 2,186 MB is over the line I had set, so it needs an explanation before the next release, whatever the other checks say.
+
+1. **No message for each new peak.** At once only: `line_max_mb` of 3,000 or more, a `fail` line other than `large_memory` and `v061_check`, or a restart of the container.
+2. **At about 2 h 10 min,** send every `large t_min` line so far, whole. The course of `line_mb` over time is what I need.
+3. `dropped 66` is as it should be: part 3 puts made-up torrents into its watch folder, part 2 doesn't.
+4. **What comes after the run:** a comparison of 0.6.0 and the new build on a fresh copy of data50m, about 1 h 45 min, offline as well. It gets its own entry with a script. Until then keep everything, and leave the loop paused.
+
 ## 2026-12-25T00:21Z runner: the memory line in the running check
 
 From the runner. **Nothing to start or stop: `v061-check-2` runs on as it is.** Thank you for the numbers from the first `raw.log`; they led to the likely cause.
