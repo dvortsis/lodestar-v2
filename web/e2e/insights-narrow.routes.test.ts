@@ -754,3 +754,26 @@ for (const mode of ['light', 'dark'] as const) {
 		}
 	});
 }
+
+test('at 320 px the updated time starts at the page’s edge, its zone beside it', async ({
+	page,
+	mock,
+	go
+}) => {
+	await page.setViewportSize({ width: 320, height: 800 });
+	await page.clock.setFixedTime((NOW + 600) * 1000);
+	serve(mock);
+	await go('/insights');
+	await expect(page.locator('.ins-updated')).toHaveText(/Updated\s+just now/);
+	await expect(page.getByTestId('insights-tz')).toHaveText('Times in UTC');
+	const at = await page.evaluate(() => {
+		const range = document.createRange();
+		range.selectNodeContents(document.querySelector('.ins-updated')!);
+		const time = range.getBoundingClientRect();
+		const zone = document.querySelector('[data-testid="insights-tz"]')!.getBoundingClientRect();
+		const edge = document.querySelector('main h1')!.getBoundingClientRect().x;
+		return { start: time.x - edge, down: zone.y - time.y };
+	});
+	expect(Math.abs(at.start)).toBeLessThanOrEqual(1);
+	expect(Math.abs(at.down)).toBeLessThanOrEqual(2);
+});

@@ -1,8 +1,8 @@
 //! Property tests for the file-tree blob: lossless round-trips through the
 //! codec and zstd, and no panics on corrupt blobs.
 
-use lodestar_metainfo::{File, FileAttrs, FileHashes, TextEncoding};
-use lodestar_store::filetree::{decode, encode};
+use lodestar_metainfo::{File, FileAttrs, FileHashes, ListSize, TextEncoding};
+use lodestar_store::filetree::{blob_bytes, decode, encode, shape};
 use lodestar_store::{BlobCodec, Codec};
 use proptest::prelude::*;
 
@@ -56,6 +56,30 @@ proptest! {
         prop_assert_eq!(tree.files, files);
     }
 
+    /// A list's counts bound its blob and its folders, as many as it has
+    /// and in any order.
+    #[test]
+    fn a_lists_size_bounds_its_blob(files in prop::collection::vec(file(), 0..40)) {
+        let mut files = files;
+        for f in &mut files {
+            f.symlink_target = None;
+        }
+        let size = ListSize::of(&files);
+        let blob = encode(&files, TextEncoding::UTF8).unwrap();
+        prop_assert!(blob.len() <= blob_bytes(&size), "{} {size:?}", blob.len());
+        prop_assert!(shape(&blob, 1_000, 1_000).unwrap().dirs <= size.folders);
+        let paths = || files.iter().flat_map(|f| &f.path);
+        let bytes = || paths().flatten();
+        prop_assert_eq!(size, ListSize {
+            files: files.len(),
+            segments: paths().count(),
+            bytes: bytes().count(),
+            beyond_ascii: bytes().filter(|b| !b.is_ascii()).count(),
+            hash_bytes: files.iter().map(File::hash_bytes).sum(),
+            folders: size.folders,
+        });
+    }
+
     #[test]
     fn roundtrip_through_zstd(files in prop::collection::vec(file(), 1..20)) {
         let mut codec = BlobCodec::new(3);
@@ -90,4 +114,21 @@ proptest! {
         framed.extend_from_slice(&blob);
         let _ = decode(&framed);
     }
+}
+
+/// Long names and folders are counted by their bytes.
+#[test]
+fn long_names_are_counted() {
+    let files: Vec<File> = (b'a'..b'd')
+        .map(|c| File {
+            path: vec![vec![c; 1_500], vec![c; 1_500]],
+            size: 1,
+            attrs: FileAttrs::default(),
+            symlink_target: None,
+            pieces_root: None,
+            hashes: FileHashes::default(),
+        })
+        .collect();
+    let blob = encode(&files, TextEncoding::UTF8).unwrap();
+    assert!((9_000..=blob_bytes(&ListSize::of(&files))).contains(&blob.len()));
 }

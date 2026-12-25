@@ -33,6 +33,9 @@
    stop under `prefers-reduced-motion: reduce`, where every duration token is 0. In the utilities
    layer, like the button type below: over daisyUI, under a `duration-*` a control names. */
 @theme {
+	/* The two page widths (ui/layout/classes.ts): `max-w-shell` and `max-w-page`. */
+	--container-shell: 120rem;
+	--container-page: 96rem;
 	--default-transition-duration: var(--duration-fast);
 }
 @layer utilities {

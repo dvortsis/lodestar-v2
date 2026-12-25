@@ -142,6 +142,11 @@
 			);
 		}
 	});
+
+	// As `pageTitle` (shell/page-title.svelte.ts), here: as a chunk of its own it would cost the first view 116 B.
+	$effect(() => {
+		document.title = `${m.search_page_title()} · Lodestar`;
+	});
 </script>
 
 <!-- The page frame (ui/layout), as plain classes: the first view is on a byte budget. -->

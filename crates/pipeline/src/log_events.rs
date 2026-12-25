@@ -56,6 +56,17 @@ lodestar_log::catalogue! {
         message: "A spool segment is damaged; what can't be read is dropped",
         fields: { segment: Label, part: Label },
     }
+    /// The saved fetch queue's changes since its last save were dropped,
+    /// because one couldn't be read or they couldn't be saved for too long
+    /// (X-funnel-crash-reconcile). Said at the next start, which goes on from
+    /// that save and counts no saved key as ended.
+    QUEUE_CHANGES_DROPPED {
+        id: "pipeline.queue_changes_dropped",
+        component: Pipeline,
+        level: Warn,
+        message: "The latest changes to the saved fetch queue were lost; it goes on from its last save",
+        fields: {},
+    }
     /// The scrape scheduler couldn't read its lanes from the store; it
     /// tries again at the next refill.
     SCHEDULER_STORE_FAILED {

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PAGE_BODY_WIDE, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
+	import { PAGE_BODY, PAGE_FRAME, PAGE_H1, PAGE_HEADER } from '$lib/ui/layout/classes';
 	import { resolve } from '$app/paths';
 	// One alert (§10.8): the saved search's header and its alerts, newest first, with a "New
 	// since …" mark where the server's `read` flags change. New alerts never move the list under
@@ -14,6 +14,7 @@
 	import { formatCount, formatDateTime } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { showBidi } from '$lib/util/bidi';
 	import Badge from '$lib/ui/labels/Badge.svelte';
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
@@ -43,6 +44,7 @@
 	import ChannelBadges from './ChannelBadges.svelte';
 	import { NOTIFICATIONS_LINK_ENABLED } from './notifications-link';
 	import PauseToggle from './PauseToggle.svelte';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 
 	let { id }: { id: number } = $props();
 
@@ -167,7 +169,14 @@
 		const t = setTimeout(() => (slow = true), 300);
 		return () => clearTimeout(t);
 	});
+
+	pageTitle(() => showBidi(d.search?.name ?? m.alerts_title()));
 </script>
+
+{#snippet back()}
+	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- alertsPath() resolves -->
+	<a class="link ls-focus target w-fit" href={alertsPath()}>{m.alerts_back()}</a>
+{/snippet}
 
 {#if !d.search && d.error?.code === 'saved_search_not_found'}
 	<!-- Loaded only then. -->
@@ -184,9 +193,10 @@
 	{/await}
 {:else}
 	<div class={PAGE_FRAME} data-page-frame="">
-		<section class={PAGE_BODY_WIDE} aria-busy={d.loading || undefined}>
+		<section class={PAGE_BODY} aria-busy={d.loading || undefined}>
 			{#if d.error && !d.search}
 				<div class="al-missing">
+					{@render back()}
 					<h1 class={PAGE_H1} tabindex="-1">{m.alerts_title()}</h1>
 					<Banner kind="error">
 						{m.alerts_error_load()}
@@ -197,20 +207,23 @@
 				</div>
 			{:else}
 				<header class="al-header">
-					<div class="al-title-row">
-						<h1 class={PAGE_H1} tabindex="-1" data-testid="alert-name">
-							{d.search ? d.search.name : m.alerts_title()}
-						</h1>
+					{@render back()}
+					<div class={PAGE_HEADER}>
+						<div class="al-title-row">
+							<h1 class={PAGE_H1} tabindex="-1" data-testid="alert-name">
+								{d.search ? d.search.name : m.alerts_title()}
+							</h1>
+							{#if d.search?.paused}
+								<Badge variant="warning"
+									><IconPause class="size-4 shrink-0" aria-hidden="true" /><span
+										data-testid="alert-paused">{m.alerts_paused()}</span
+									></Badge
+								>
+							{/if}
+						</div>
 						<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/alerts"
 							>{m.help_link_alert()}</a
 						>
-						{#if d.search?.paused}
-							<Badge variant="warning"
-								><IconPause class="size-4 shrink-0" aria-hidden="true" /><span
-									data-testid="alert-paused">{m.alerts_paused()}</span
-								></Badge
-							>
-						{/if}
 					</div>
 					{#if d.search}
 						{@const s = d.search}
@@ -234,19 +247,19 @@
 								>{m.alerts_new_count({ count: formatCount(d.opened, locale) })}</span
 							>
 							<ChannelBadges search={s} />
-						</div>
-						<!-- Active and Delete together, under the query (DR-a-18). -->
-						<div class="al-actions" data-testid="alert-actions">
-							<PauseToggle search={s} onUpdated={(u) => d.replace(u)} />
-							<Button
-								variant="quiet"
-								dense
-								aria-label={m.alerts_delete_aria({ name: s.name })}
-								onclick={() => void openDelete()}
-								data-testid="alert-delete"
-							>
-								<IconTrash class="size-4" aria-hidden="true" />{m.alerts_delete()}
-							</Button>
+							<!-- Active and Delete together, under the query (DR-a-18). -->
+							<div class="al-actions" data-testid="alert-actions">
+								<PauseToggle search={s} onUpdated={(u) => d.replace(u)} />
+								<Button
+									variant="quiet"
+									dense
+									aria-label={m.alerts_delete_aria({ name: s.name })}
+									onclick={() => void openDelete()}
+									data-testid="alert-delete"
+								>
+									<IconTrash class="size-4" aria-hidden="true" />{m.alerts_delete()}
+								</Button>
+							</div>
 						</div>
 						{#if NOTIFICATIONS_LINK_ENABLED}
 							<!-- eslint-disable svelte/no-navigation-without-resolve -- notificationsPath() resolves -->
@@ -400,9 +413,8 @@
 		align-items: center;
 		gap: calc(var(--spacing) * 3);
 	}
-	.al-meta,
-	.al-actions {
-		align-items: flex-start;
+	.al-meta {
+		column-gap: calc(var(--spacing) * 6);
 	}
 	.al-feed {
 		display: flex;

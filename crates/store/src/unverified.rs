@@ -2131,6 +2131,7 @@ impl Store {
                 // Keys it queued before it was disabled would otherwise be
                 // stored under its bit after the purge. The pipeline's
                 // in-memory queue is SRC-14's to drop.
+                crate::queue_log::fold(&tx)?;
                 step.queue_deleted = tx
                     .prepare_cached(concat!("DELETE FROM ", queue_of!()))?
                     .execute([source.get()])?;
@@ -2376,7 +2377,9 @@ impl Store {
             }
         }
         preview.state_deleted = count(concat!("SELECT count(*) FROM ", state_of!()))?;
-        preview.queue_deleted = count(concat!("SELECT count(*) FROM ", queue_of!()))?;
+        preview.queue_deleted = (crate::queue_log::load(conn)?.iter())
+            .filter(|q| q.source == source)
+            .count() as u64;
         (preview.stored_moved, preview.rollups_deleted) = previewed_stored(conn, source, by_hour)?;
         for table in COHORTS_OF {
             preview.cohorts_deleted += count(&format!("SELECT count(*) FROM {table}"))?;

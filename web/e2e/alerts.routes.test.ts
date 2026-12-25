@@ -425,9 +425,28 @@ test.describe('one alert', () => {
 		mock.error('listAlerts', 500, 'internal', 'boom');
 		await go('/alerts/1');
 		await expect(page.getByRole('alert')).toContainText("Couldn't load your alerts");
+		const back = page.getByRole('link', { name: 'Back to Alerts' });
+		await expect(back).toBeVisible();
 		detailMocks(mock);
 		await page.getByRole('button', { name: 'Retry' }).click();
 		await expect(page.getByTestId('alert-row-5')).toBeVisible();
+		await expect(back).toHaveCount(1);
+	});
+
+	test('the way back above the name goes to Alerts', async ({ page, go, mock }) => {
+		detailMocks(mock);
+		mock.on('listSavedSearches', []);
+		await go('/alerts/1');
+		await expect(page.getByTestId('alert-row-5')).toBeVisible();
+		const back = page.getByRole('link', { name: 'Back to Alerts' });
+		const [link, name] = [
+			await back.boundingBox(),
+			await page.getByTestId('alert-name').boundingBox()
+		];
+		expect(link!.y + link!.height).toBeLessThanOrEqual(name!.y);
+		await back.click();
+		await expect(page).toHaveURL(/\/alerts(\?|$)/);
+		await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
 	});
 
 	test('a later page appends; a bad cursor starts over', async ({ page, go, mock }) => {

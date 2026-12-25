@@ -21,8 +21,10 @@ use chaos_x2::Report;
 use chaos_x2::plan::{During, KillAt, Plan, Skew, Step};
 
 /// The smoke set, chosen so together they interrupt a batch at every kill
-/// point and cover version skew, lease expiries, and crashes with leases
-/// unsaved and with saved leases that ended since.
+/// point and cover version skew, lease expiries and keys that change
+/// hands. Whether a crash lands between a commit and its count depends on
+/// timing here, so it's only printed: the pipeline's `funnel_crash.rs`
+/// forces it.
 const SMOKE_SEEDS: [u64; 5] = [0x12, 0x16, 0x36, 0x4e, 0x9a];
 
 /// This target's part of CI's 60 s for both chaos smoke sets.
@@ -32,7 +34,7 @@ fn line(seed: u64, r: &Report) -> String {
     let u = &r.uncounted;
     format!(
         "seed {seed:#x}: CRASHES {} UNSAVED {} ENDED_SINCE {} MOVED {} MOVES_SKIPPED {} UNCOUNTED_ROWS {} \
-         UNCOUNTED_LOSSES {} UNCOUNTED_FINDS {} STRANDED {} REPLAYED {} SEGMENTS {} SKIPPED {} \
+         UNCOUNTED_LOSSES {} UNCOUNTED_FINDS {} UNFOUND {} STRANDED {} REPLAYED {} SEGMENTS {} SKIPPED {} \
          AT_END {} STALE {} STALE_AT_END {} STALE_SKIPPED {} \
          MINOR {:?} OVERLAP_RESULTS {} OVERLAP_LOSSES {} UNNAMED {} \
          refused {:?} kills {:?} ends {:?} in {:?}",
@@ -44,6 +46,7 @@ fn line(seed: u64, r: &Report) -> String {
         u.rows,
         u.losses,
         u.finds,
+        r.unfound,
         r.stranded,
         r.replayed,
         r.segments_replayed,
@@ -71,7 +74,7 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
     let mut refused: HashMap<&str, u64> = HashMap::new();
     let (mut results, mut losses, mut unnamed) = (0, 0, 0);
     let mut minors = Vec::new();
-    let (mut unsaved, mut ended_since, mut moved) = (0, 0, 0);
+    let mut moved = 0;
     for seed in SMOKE_SEEDS {
         let r = (chaos_x2::run(seed, Shape::SMOKE).await).unwrap_or_else(|e| panic!("{e}"));
         println!("{}", line(seed, &r));
@@ -90,8 +93,6 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
         unnamed += r.unnamed;
         stale += r.stale_sent;
         segments += r.segments_replayed;
-        unsaved += r.unsaved;
-        ended_since += r.ended_since;
         moved += r.moved;
         expired += r.ends.get("expired").copied().unwrap_or(0);
     }
@@ -114,10 +115,6 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
     assert!(stale > 0, "no plan's own step fenced anything");
     assert!(segments > 0, "no smoke seed replayed a stored segment");
     assert!(expired > 0, "no smoke seed expired a lease");
-    // A coordinator that loses nothing in a crash leaves neither: these go
-    // when `ledger::crash_gap` returns 0.
-    assert!(unsaved > 0, "no crash found a lease unsaved");
-    assert!(ended_since > 0, "no crash brought a lost key's lease back");
     assert!(moved > 0, "no key changed hands between a save and a crash");
     let took = start.elapsed();
     assert!(
