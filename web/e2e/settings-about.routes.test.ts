@@ -8,6 +8,7 @@ import {
 import { expectNoA11yViolations } from './a11y';
 import { index, system, updates, type System } from './support/about';
 import { expect as baseExpect, test } from './support/test';
+import { enlargeText } from './support/text-size';
 
 const expect = baseExpect.configure({ timeout: 10_000 });
 const OWN = 'https://github.com/dvortsis/lodestar-v2';
@@ -30,7 +31,7 @@ const TEXT = {
 	},
 	zh: {
 		links: '链接',
-		names: ['GitHub 仓库', '文档', '发行说明', '此版本的源代码'],
+		names: ['GitHub 仓库', '文档', '发布说明', '此版本的源代码'],
 		problem: '报告问题',
 		support: '在 Ko-fi 上支持'
 	}
@@ -77,7 +78,10 @@ for (const lang of ['en', 'zh'] as const)
 					expect(await wider()).toBeLessThanOrEqual(0);
 					await expectNoA11yViolations(page);
 
-					await page.evaluate(() => (document.documentElement.style.fontSize = '200%'));
+					// Twice the text, with the folded parts open too.
+					for (const part of await page.locator('details > summary').all()) await part.click();
+					await expect(page.locator('details[open]')).toHaveCount(3);
+					await enlargeText(page, 2);
 					await expect(support).toBeVisible();
 					expect(await wider()).toBeLessThanOrEqual(0);
 				});
@@ -151,3 +155,40 @@ for (const [query, name, id] of [
 		const fold = page.locator('details', { has: page.locator(`#${id}`) });
 		if (await fold.count()) await expect(fold).toHaveAttribute('open', '');
 	});
+
+test('the folded parts stay as the reader left them, and open again for the same result', async ({
+	page,
+	go
+}) => {
+	await go('/settings/about');
+	const part = (name: string) => page.locator('details', { hasText: name });
+	const build = part('Build details');
+	const install = part('This installation');
+	const find = async () => {
+		await page.getByLabel('Find a setting').fill('data directory');
+		await page.getByRole('option', { name: 'This installation' }).first().click();
+		await expect(install).toHaveAttribute('open', '');
+		await expect(page.getByRole('heading', { name: 'This installation' })).toBeFocused();
+	};
+	const copy = async () => {
+		// Pressing it changes the text beside it, which draws that part of the page again.
+		await page.evaluate(() =>
+			Object.defineProperty(navigator, 'clipboard', {
+				configurable: true,
+				value: { writeText: async () => {} }
+			})
+		);
+		await page.getByRole('button', { name: 'Copy version info' }).click();
+		await expect(page.getByText('Copied', { exact: false }).first()).toBeVisible();
+	};
+	await build.locator('summary').click();
+	await find();
+	await expect(build).toHaveAttribute('open', '');
+	await install.locator('summary').click();
+	await expect(install).not.toHaveAttribute('open');
+	await copy();
+	await expect(build).toHaveAttribute('open', '');
+	await expect(install).not.toHaveAttribute('open');
+	// The address is the same as the first time.
+	await find();
+});

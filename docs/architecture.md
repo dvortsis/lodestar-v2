@@ -1011,7 +1011,7 @@ It needs a signed-in session, like the rest of Settings. Version details aren't 
 - **The first links:** GitHub repository, Documentation, Release notes, Report a problem and Source code for this version (all under Help and community below).
 - **Support** (owner, 2026-12-25): one sentence, "Lodestar is free. If it's useful to you, you can buy its maker a coffee.", and an ordinary button, **Support on Ko-fi**, which opens `https://ko-fi.com/dvortsis` in a new tab.
   - Nothing is loaded from Ko-fi, not even its logo, and it isn't embedded.
-  - It's a voluntary thank-you: it promises nothing in return. No counter, reminder or badge, and it's nowhere else in the app.
+  - It's a voluntary thank-you: it promises nothing in return. No counter, reminder or badge, and it's nowhere else in the app, except that the settings search finds it.
   - Shown only when the build's `repository` is this project's own, so a fork doesn't ask for money in the owner's name.
   - It isn't on the list of what Lodestar connects to: following a link is the reader's connection, not Lodestar's.
 - **Data formats** (folded):

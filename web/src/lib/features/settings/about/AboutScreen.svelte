@@ -3,10 +3,10 @@
 	// to support it; then updates, help, privacy and the legal parts; last the technical details, folded.
 	// One GET /system feeds nearly all of it; the update summary reads GET /updates (the full screen is
 	// Settings → Updates). The diagnostics and the licence list are their own parts, loaded when opened.
-	import { onMount, tick, type Component } from 'svelte';
+	import { onMount, tick, untrack, type Component } from 'svelte';
 	import ExternalIcon from './ExternalIcon.svelte';
 	import { resolve } from '$app/paths';
-	import { page } from '$app/state';
+	import { afterNavigate } from '$app/navigation';
 	import { api, isAbort } from '$lib/api/client';
 	import type { components } from '$lib/api/schema';
 	import { logos } from '$lib/brand/scenes.generated';
@@ -170,8 +170,16 @@
 		}
 	}
 	const newest = $derived(updates?.releases[0]);
-	// A link to a folded part (Settings search, a bookmark) opens it.
-	const at = (id: string) => page.url.hash === `#${id}`;
+	// A link to a folded part (the Settings search, a bookmark) opens it, each time it's followed. After
+	// that the part is the reader's: nothing else on the page opens or folds it.
+	const unfold = () => {
+		const fold = document.getElementById(location.hash.slice(1))?.closest('details');
+		if (fold) fold.open = true;
+	};
+	afterNavigate(unfold);
+	$effect(() => {
+		if (info) untrack(unfold);
+	});
 	const SECTION = 'flex flex-col gap-3 border-t border-base-300 pt-6';
 	const FOLD = 'ls-focus cursor-pointer py-3';
 </script>
@@ -232,6 +240,7 @@
 	>
 	<p>{m.settings_about_what()}</p>
 {:else if !info}
+	<p>{m.settings_about_what()}</p>
 	<p aria-busy="true" role="status">{m.settings_about_loading()}</p>
 {:else}
 	{@const b = info.build}
@@ -414,7 +423,7 @@
 		{#if info.data.filesystem_warning}<Banner kind="warning">{info.data.filesystem_warning}</Banner
 			>{/if}
 		<div class="flex flex-col">
-			<details open={at('about-build')}>
+			<details>
 				<summary class={FOLD}
 					><h3 id="about-build" class="inline text-body font-semibold">
 						{m.settings_about_build()}
@@ -443,7 +452,7 @@
 					{@render row(m.settings_about_ui_build(), showUiBuild(b.ui_build_id ?? uiBuild, info))}
 				</dl>
 			</details>
-			<details class="border-t border-base-300" open={at('about-install')}>
+			<details class="border-t border-base-300">
 				<summary class={FOLD}
 					><h3 id="about-install" class="inline text-body font-semibold">
 						{m.settings_about_install()}
@@ -494,7 +503,7 @@
 					)}
 				</dl>
 			</details>
-			<details class="border-t border-base-300" open={at('about-formats')}>
+			<details class="border-t border-base-300">
 				<summary class={FOLD}
 					><h3 id="about-formats" class="inline text-body font-semibold">
 						{m.settings_about_formats()}

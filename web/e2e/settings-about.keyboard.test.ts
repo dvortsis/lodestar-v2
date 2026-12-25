@@ -161,6 +161,8 @@ test.describe('keyboard: Settings → About', () => {
 		await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 		await expect(page.getByText('Every node is a new discovery')).toBeVisible();
 		await expect(page.getByText(/^Lodestar explores the BitTorrent network/)).toBeVisible();
+		await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+		await expect(page.locator('main a[target="_blank"]')).toHaveCount(0);
 		// It says which interface this is and that the links are missing, instead of guessing them.
 		await expect(page.getByText(/the project's links.*this tab is build \S+\.$/)).toBeVisible();
 	});
