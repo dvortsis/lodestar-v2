@@ -1440,6 +1440,11 @@ pub(crate) async fn stop_updates(
 /// SCM's 30 s.
 pub const RUNTIME_GRACE: Duration = Duration::from_secs(5);
 
+/// How long the stop's last checkpoint waits for other connections
+/// ([`empty_the_log`]). Nothing depends on it, so it takes little of the
+/// time a stop has.
+const LAST_CHECKPOINT_WAIT: Duration = Duration::from_secs(1);
+
 /// `serve`'s result, or `None` once `grace` (read when `stopping` turns
 /// true) has passed since: the future is dropped then, and
 /// `app.shutdown_forced` is logged.
@@ -1746,11 +1751,15 @@ async fn finish_stop(store: Option<Store>, mut failed: Vec<&'static str>, queued
     stop_outcome(failed)
 }
 
-/// Writes the stop event through `store`; whether it landed.
+/// Writes the stop event through `store`, then empties the WAL; whether
+/// the event landed.
 async fn record_stop(mut store: Store, queued: usize) -> bool {
-    let written =
-        tokio::task::spawn_blocking(move || lodestar_pipeline::record_stop(&mut store, queued))
-            .await;
+    let written = tokio::task::spawn_blocking(move || {
+        lodestar_pipeline::record_stop(&mut store, queued)?;
+        empty_the_log(&store);
+        Ok(())
+    })
+    .await;
     let error = match written {
         Ok(Ok(())) => return true,
         Ok(Err(e)) => lodestar_pipeline::log_events::store_error(&e),
@@ -1761,6 +1770,24 @@ async fn record_stop(mut store: Store, queued: usize) -> bool {
         error = error
     );
     false
+}
+
+/// Folds the stop's last writes into the store's main file (blocking). The
+/// writer's own checkpoint came before them, and SQLite's at the last close
+/// isn't certain: a connection can still be open as the process ends, and
+/// of two that close at the same moment, each can take the other for one
+/// that stays (X-stop-checkpoint). A failure is logged and no more: the
+/// writes are safe in the WAL, which the next open reads.
+fn empty_the_log(store: &Store) {
+    let error = match store.checkpoint_within(LAST_CHECKPOINT_WAIT) {
+        Ok(true) => return,
+        Ok(false) => lodestar_log::Error::kind("busy"),
+        Err(e) => lodestar_pipeline::log_events::store_error(&e),
+    };
+    lodestar_log::log_event!(
+        lodestar_pipeline::log_events::CHECKPOINT_FAILED,
+        error = error
+    );
 }
 
 /// The stop's outcome from the saves that failed, logged.
@@ -2680,6 +2707,63 @@ mod stop_tests {
         );
         assert_eq!(events(&db).last(), Some(&event::START));
         assert!(repairs(&db));
+    }
+
+    fn wal_bytes(db: &Path) -> u64 {
+        let wal = db.with_file_name("t.db-wal");
+        std::fs::metadata(wal).map_or(0, |m| m.len())
+    }
+
+    /// X-stop-checkpoint: a clean stop leaves nothing in the WAL, also when
+    /// its connection isn't the last to close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_clean_stop_empties_the_wal_with_another_connection_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let other = Store::open(&db, StoreConfig::default()).unwrap();
+        assert_eq!(run_and_stop(&db, dir.path().join("hot")).await, Stop::Clean);
+        assert_eq!(wal_bytes(&db), 0);
+        let newest = other.last_event(&[event::START, event::STOP]).unwrap();
+        assert_eq!(newest.map(|e| e.kind), Some(event::STOP));
+    }
+
+    /// A reader that keeps the WAL from being emptied costs the stop
+    /// [`LAST_CHECKPOINT_WAIT`], not the store's 5 s busy timeout, and the
+    /// stop is still clean.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reader_on_the_wal_holds_a_stop_for_its_limit_only() {
+        crate::test_log::install();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let store = Store::open(&db, StoreConfig::default()).unwrap();
+        let pipeline =
+            Pipeline::start_with(PipelineConfig::default(), store, vec![], Arc::new(NoFetch))
+                .await
+                .unwrap();
+        let stopped = pipeline.stop().await.unwrap();
+        assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+        // Reading since before the stop event, until after the stop.
+        let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
+        reader
+            .connection()
+            .execute_batch("BEGIN; SELECT count(*) FROM events;")
+            .unwrap();
+        let began = std::time::Instant::now();
+        let stop = finish_stop(Some(stopped.store), stopped.failed, stopped.queued).await;
+        let took = began.elapsed();
+        assert_eq!(stop, Stop::Clean);
+        assert!(wal_bytes(&db) > 0, "the reader held nothing");
+        assert!(took >= LAST_CHECKPOINT_WAIT, "{took:?}");
+        assert!(
+            took < LAST_CHECKPOINT_WAIT + Duration::from_secs(3),
+            "{took:?}"
+        );
+        assert!(crate::test_log::text().lines().any(|l| {
+            l.contains(r#"event="pipeline.checkpoint_failed""#) && l.contains("busy")
+        }));
+        drop(reader);
+        assert_eq!(events(&db).last(), Some(&event::STOP));
+        assert!(!repairs(&db));
     }
 
     /// Across an upgrade, a stop event an older build's writer wrote
