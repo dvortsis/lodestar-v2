@@ -61,7 +61,7 @@ utilities (`bg-primary`, `text-base-content`, `border-base-300`). Mapping from
 | `--color-accent-content` | Label on an accent fill: light uses `text`, dark uses `background` (≥ 4.5:1, or large/bold) | `#243C44` | `#141F25` |
 | `--color-neutral` | Neutral fill (the `#8C9BA7` family): neutral badges, Kbd background. Dark is §10.18's `#8C9BA7`; **light is a C0 choice** (the light slate data variant, so it keeps ≥ 3:1 on surface) | `#8796A2` (C0 choice) | `#8C9BA7` |
 | `--color-neutral-content` | Label on neutral: whichever of `base-content`/`base-100` passes 4.5:1 on it (rule) | rule | rule |
-| `--color-info` | Info status: icon + text, always with a label. **= `primary-ink`** light, **= `primary`** dark. In a theme whose primary is within ΔE_ok 8 of its warning (Ayu, Ember, Sepia, Sandstone light), the ink of its first categorical colour | `#4A7789` | `#85AFC0` |
+| `--color-info` | Info status: icon + text, always with a label. **= `primary-ink`** light, **= `primary`** dark. In a theme whose primary is within ΔE_ok 8 of its warning (Ayu, Ember, Sepia, Sandstone light), the ink of its first categorical colour, if that is further from it | `#4A7789` | `#85AFC0` |
 | `--color-info-content` | Text on an info fill: the higher-contrast of surface/background (rule) | rule | rule |
 | `--color-success` | Success status: **= `accent-ink`** light | `#5B7763` | `#A0C3A7` |
 | `--color-success-content` | Text on a success fill (rule as info) | rule | rule |
@@ -92,9 +92,9 @@ Rules from the §10.18 "Derived token" table.
   it reads on both grounds. Where a theme's slate is a colour, it is the text's hue with a chroma of
   0.03 at most, moved from the page toward the text until it has 3:1 in light mode or 4.5:1 in dark
   mode. `--data-4` and `--color-neutral` keep the theme's own colour.
-- **A disabled control is drawn at 60% opacity** (X-va-theme-gates): checkboxes, radios, switches,
-  sliders and fields, by one rule in `tokens.css`, as the segmented control and combobox do. A
-  disabled button keeps daisyUI's look.
+- **A disabled control is drawn at 60%** (X-va-theme-gates): checkboxes, radios, switches, sliders
+  and fields as a whole, as the segmented control and combobox are, and a button's label, on
+  daisyUI's own fill. The rules are in `tokens.css`.
 - `divider` from §10.18 is **`--color-base-300`** (§1), not a second token.
 - **`--color-backdrop`** (X-va-dialogs) is what a modal lays over the page: the text colour at 40%
   in light mode, black at 50% in dark mode, where the text colour would light the page up. It's one

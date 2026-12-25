@@ -290,6 +290,14 @@ describe('field border and info', () => {
 		expect(labels).toEqual(['field-border on background']);
 	});
 
+	it('fails an info ink that text could not have', () => {
+		const labels = failures(evaluate(light, { ...L, '--color-info': '#7FA3B3' })).map(
+			(c) => c.label
+		);
+		expect(labels).toContain('info on background');
+		expect(labels).toContain('info on surface');
+	});
+
 	it('info is the primary, or the first categorical colour when that is near the warning', () => {
 		expect(L['--color-info']).toBe(L['--color-primary']);
 		const warm = { ...dark, id: 'warm', colors: { ...dark.colors, primary: '#C9A860' } };
@@ -735,11 +743,36 @@ describe('every theme family passes the gates (docs/themes.md, 24 families)', ()
 		for (const c of ['checkbox', 'radio', 'toggle', 'range', 'input', 'select', 'textarea'])
 			expect(rule[1]!.split(', ')).toContain(`.${c}`);
 		const alpha = Number(rule[2]) / 100;
+		// What a field shows is faded once, with the field.
+		const fields = /:is\(\.select, \.input, \.textarea\):disabled \{([^]*?)\n\t\}/.exec(css)![1]!;
+		expect(fields).toContain('color: inherit;');
+		expect(fields).toMatch(/&::placeholder \{\s*opacity: 1;/);
 		for (const { theme, tokens } of compiled)
 			for (const ground of ['--color-base-100', '--color-base-200'] as const) {
 				const [over, under] = [tokens['--color-field-border'], tokens[ground]].map(parseHex);
 				const drawn = toHex(over!.map((v, i) => v * alpha + under![i]! * (1 - alpha)) as Rgb);
 				expect(contrast(drawn, tokens[ground]), `${theme.id} ${ground}`).toBeGreaterThan(1.8);
+			}
+	});
+
+	it("a disabled button's label can be read on its fill", () => {
+		const css = readFileSync(join(root, 'src/lib/theme/tokens.css'), 'utf8');
+		const label =
+			/\.btn:is\(:disabled, \[aria-disabled='true'\]\) \{\s*color: color-mix\(in oklab, var\(--color-base-content\) (\d+)%/.exec(
+				css
+			)!;
+		const over = (a: string, b: string, alpha: number) => {
+			const under = parseHex(b);
+			return toHex(parseHex(a).map((v, i) => v * alpha + under[i]! * (1 - alpha)) as Rgb);
+		};
+		for (const { theme, tokens } of compiled)
+			for (const ground of ['--color-base-100', '--color-base-200'] as const) {
+				const text = tokens['--color-base-content'];
+				const fill = over(text, tokens[ground], 0.1); // daisyUI's
+				expect(
+					contrast(over(text, fill, Number(label[1]) / 100), fill),
+					`${theme.id} ${ground}`
+				).toBeGreaterThan(2.1);
 			}
 	});
 

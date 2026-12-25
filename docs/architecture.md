@@ -1290,7 +1290,7 @@ Categorical (official, as amended): `#527F91` `#829F8A` `#C4A765` `#BF8173` `#8C
 | `divider` (decorative separation only) | **`#DCE4E1`** (brand `border`) | **`#354851`** (brand `border`) | no minimum; never the only cue |
 | `brand-star` (logo/compass star only, never a UI state colour) | `#D49A4A` | `#E0A95F` | brand-only; not used for meaning |
 | `hover` / `selected` tint | `#F1F5F6` / `#E7EDF0` | `#2A3B45` / `#30434D` | text on top ≥ 4.5:1 (8.7–10.6:1) |
-| `info` | = `primary-ink` | = `primary` | always icon + text; the first categorical colour's ink in a theme whose primary is within ΔE_ok 8 of its warning |
+| `info` | = `primary-ink` | = `primary` | always icon + text; the first categorical colour's ink in a theme whose primary is within ΔE_ok 8 of its warning, if that is further from it |
 | `success` | = `accent-ink` | `#A0C3A7` | always icon + text |
 | `warning` | `#896D2A` (from `#C4A765`) | `#C4A765` (5.78:1) | ≥ 4.5:1 |
 | `error` | `#B45253` (terracotta shifted ~12° redder, more chroma) | `#DC8080` (4.75:1 surface) | ≥ 4.5:1; distinct from the software-category colour |
@@ -1329,12 +1329,13 @@ With the plum swap, all six colours are distinct under normal vision. Under colo
 
 **Theme compiler** (`web/scripts/themes.ts`, runs at build time):
 - **Input:** `themes/*.json` in the exact Riverstone schema.
-- **Derivation:** OKLCH lightness shifts only, so hues are preserved. Inks for primary/accent/status, muted text, field border, divider, tints, primary-content, light/dark data variants, and the error hue shift.
+- **Derivation:** OKLCH lightness shifts, so hues are preserved, with two exceptions: the field border of a theme whose slate is a colour, and info in a theme whose primary is close to its warning (both in the table above). Inks for primary/accent/status, muted text, field border, divider, tints, primary-content, light/dark data variants, and the error hue shift.
 - **Gates (the build fails on any):**
   - text ≥ 4.5:1 on background and surface (High Contrast requires ≥ 7:1);
-  - every `*-ink` ≥ 4.5:1;
+  - every `*-ink` ≥ 4.5:1, and info, warning and error too;
   - field border and focus ring ≥ 3:1 on background and surface;
   - every data colour ≥ 3:1 on surface;
+  - info against warning ΔE_ok ≥ 8: a warning in a custom theme's report, and a unit test for our own themes;
   - categorical minimum pairwise ΔE_ok ≥ 5 under normal vision. Below that it's a warning, plus a deuteranopia/protanopia simulation report. Riverstone is grandfathered with the mitigations above.
 - **Output:**
   - Riverstone light + dark go into the **critical CSS** (~1.5 KB).
