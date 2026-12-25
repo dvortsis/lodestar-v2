@@ -59,7 +59,8 @@ export function buildNodes(files: readonly FileInput[], options: BuildOptions): 
 
 	for (let pos = 0; pos < files.length; pos++) {
 		const file = files[pos] as FileInput;
-		// A file the search matched is listed even when the torrent flags it as padding.
+		// A file the search matched is listed even when the torrent flags it as padding: the server
+		// matches only content, and a flag alone doesn't make a file padding there.
 		const marked = matched.has(pos);
 		if (!options.showPadding && !marked && file.attrs.includes('padding')) continue;
 		const parts = segments(file.path);

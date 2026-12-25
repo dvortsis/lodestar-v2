@@ -56,21 +56,43 @@ describe('buildNodes', () => {
 		expect(ids(files, { showPadding: true })).toEqual(['0:.pad/', '1:.pad/1', '0:a.mkv']);
 	});
 
-	it('lists a matched file flagged as padding, marked, in an open folder, and no other', () => {
+	it('lists every file a search can match: one flagged as padding that is content, and a hidden one', () => {
+		// The file index's own example (crates/search/src/files.rs): with 64 KiB pieces, only `.pad/…`
+		// counts as padding, so a search can name each of the others.
 		const files = [
-			file('a.mkv', 10),
-			file('d/b.mkv', 1000, ['padding']),
-			file('d/1', 24, ['padding'])
+			file('Album/01 Song.flac', 30 << 20),
+			file('Album/cover.jpg', 50_000),
+			file('.pad/1234', (1 << 16) - 50_000, ['padding']),
+			file('Album/extra.jpg', 1000, ['padding']),
+			file('Album/.hidden', 10, ['hidden'])
 		];
-		const { nodes, expanded } = buildNodes(files, options({ matched: [1] }));
-		expect(nodes.map((n) => [n.id, n.marked ?? false])).toEqual([
-			['d/', false],
-			['d/b.mkv', true],
-			['a.mkv', false]
+		const listed = (matched: number[]) => {
+			const { nodes, expanded } = buildNodes(files, options({ matched }));
+			return { nodes: nodes.map((n) => (n.marked ? `* ${n.id}` : n.id)), expanded };
+		};
+		expect(listed([3, 4])).toEqual({
+			nodes: [
+				'Album/',
+				'* Album/.hidden',
+				'Album/01 Song.flac',
+				'Album/cover.jpg',
+				'* Album/extra.jpg'
+			],
+			expanded: ['Album/']
+		});
+		// Not matched, the flagged one stays behind "Show padding files".
+		expect(listed([1]).nodes).toEqual([
+			'Album/',
+			'Album/.hidden',
+			'Album/01 Song.flac',
+			'* Album/cover.jpg'
 		]);
-		expect(expanded).toEqual(['d/']);
-		// The folder's size is that of what it lists.
-		expect(nodes[0]!.size).toBe('1,000\u00a0B');
+	});
+
+	it('counts a listed match flagged as padding in its folder size', () => {
+		const files = [file('d/a', 1000), file('d/b', 24, ['padding']), file('d/c', 7, ['padding'])];
+		const { nodes } = buildNodes(files, options({ matched: [1] }));
+		expect(nodes[0]!.size).toBe('1.00\u00a0KiB');
 	});
 
 	it('excludes hidden padding from folder sizes', () => {
