@@ -7,12 +7,16 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import { diagnosticsText, problemUrl, repoBase, type System } from './logic';
 
-	let { info, uiBuild }: { info: System; uiBuild: string } = $props();
+	/** `report`: the report's text is open, also from the link at the top of the page. */
+	let {
+		info,
+		uiBuild,
+		report = $bindable(false)
+	}: { info: System; uiBuild: string; report?: boolean } = $props();
 	const text = $derived(diagnosticsText(info, uiBuild));
 	const base = $derived(repoBase(info.repository));
 	const url = $derived(problemUrl(base, text));
 	let copied = $state<'copied' | 'manual'>();
-	let reporting = $state(false);
 
 	async function copy() {
 		copied = await copyText(text);
@@ -25,7 +29,7 @@
 <div class="flex flex-wrap items-center gap-3">
 	<Button onclick={copy}>{m.settings_about_copy_diagnostics()}</Button>
 	{#if base}
-		<Button onclick={() => (reporting = !reporting)} aria-expanded={reporting}
+		<Button onclick={() => (report = !report)} aria-expanded={report}
 			>{m.settings_about_problem()}</Button
 		>
 	{/if}
@@ -37,7 +41,7 @@
 				: ''}</span
 	>
 </div>
-{#if reporting && base}
+{#if report && base}
 	<p class="text-muted-text">{m.settings_about_problem_lead()}</p>
 	{#if !url}<p>
 			{copied === 'copied' ? m.settings_about_problem_long() : m.settings_about_copy_manual()}

@@ -1,28 +1,32 @@
 <script lang="ts">
-	// Settings → About (§10.10.13): what is running, whether there is a newer version, where to get
-	// help and what Lodestar connects to. One GET /system feeds nearly all of it; the update summary
-	// reads GET /updates (the full screen is Settings → Updates). The diagnostics and the licence
-	// list are their own parts, loaded when opened.
-	import { onMount, type Component } from 'svelte';
+	// Settings → About (§10.10.13): first what this is, which version, where the project lives and how
+	// to support it; then updates, help, privacy and the legal parts; last the technical details, folded.
+	// One GET /system feeds nearly all of it; the update summary reads GET /updates (the full screen is
+	// Settings → Updates). The diagnostics and the licence list are their own parts, loaded when opened.
+	import { onMount, tick, type Component } from 'svelte';
 	import ExternalIcon from './ExternalIcon.svelte';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { api, isAbort } from '$lib/api/client';
 	import type { components } from '$lib/api/schema';
 	import { logos } from '$lib/brand/scenes.generated';
-	import { formatBytes, formatCount, formatDateTime } from '$lib/format';
+	import { formatBytes, formatCount, formatDate, formatDateTime } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { copyText } from '$lib/util/clipboard';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
+	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
 	import { screens } from '../shell/screens';
 	import {
 		httpsUrl,
 		isStale,
-		showUiBuild,
 		links,
+		ownBuild,
+		showUiBuild,
+		SUPPORT,
 		shortCommit,
 		UI_BUILD as uiBuild,
 		versionText,
@@ -40,9 +44,10 @@
 	let checking = $state(false);
 	let checkFailed = $state(false);
 	let copied = $state<'copied' | 'manual'>();
-	let Diagnostics = $state.raw<Component<{ info: System; uiBuild: string }>>();
+	let Diagnostics = $state.raw<Component<{ info: System; uiBuild: string; report: boolean }>>();
 	let Licences = $state.raw<Component>();
 	let Legal = $state.raw<Component>();
+	let reporting = $state(false);
 	let partFailed = $state<'diagnostics' | 'licences' | 'legal'>();
 
 	$effect(() => {
@@ -138,6 +143,15 @@
 			partFailed = 'diagnostics';
 		}
 	}
+	/** "Report a problem" among the first links: opens the text that would be sent, further down. */
+	async function report() {
+		reporting = true;
+		if (!Diagnostics) await openDiagnostics();
+		await tick();
+		const heading = document.getElementById('about-diagnostics');
+		heading?.scrollIntoView({ block: 'start' });
+		heading?.focus({ preventScroll: true });
+	}
 	async function openLicences() {
 		partFailed = undefined;
 		try {
@@ -155,6 +169,10 @@
 		}
 	}
 	const newest = $derived(updates?.releases[0]);
+	// A link to a folded part (Settings search, a bookmark) opens it.
+	const at = (id: string) => page.url.hash === `#${id}`;
+	const SECTION = 'flex flex-col gap-3 border-t border-base-300 pt-6';
+	const FOLD = 'ls-focus cursor-pointer py-3';
 </script>
 
 {#snippet ext(href: string, label: string)}
@@ -194,7 +212,6 @@
 	</picture>
 	<!-- The lockup above already prints the tagline; it stays for screen readers only. -->
 	<p class="sr-only">{m.settings_about_tagline()}</p>
-	<p class="text-muted-text">{m.settings_about_what()}</p>
 </header>
 
 {#if stale}
@@ -212,129 +229,68 @@
 				onclick={() => attempt++}>{m.settings_about_retry()}</Button
 			>{/snippet}</Banner
 	>
+	<p>{m.settings_about_what()}</p>
 {:else if !info}
 	<p aria-busy="true" role="status">{m.settings_about_loading()}</p>
 {:else}
 	{@const b = info.build}
 	{#if info.fixture}<Banner kind="info">{m.settings_about_fixture()}</Banner>{/if}
 
-	<section aria-labelledby="about-version" class="flex flex-col gap-3">
-		<h2 id="about-version" class="text-display font-semibold">
-			{m.settings_about_version({ version: info.version })}
-		</h2>
-		<p class="text-muted-text">
-			{channel}{#if b.date !== null}
-				&nbsp;· {m.settings_about_released({ date: formatDateTime(b.date, locale) })}{/if}
-		</p>
-		<dl class="flex flex-col gap-1">
-			{#if b.commit}
-				<div class="flex flex-wrap gap-2">
-					<dt class="text-muted-text">{m.settings_about_commit()}</dt>
-					<dd class="min-w-0">
-						<Mono>
-							{#if link?.commit}{@render ext(
-									link.commit,
-									shortCommit(b.commit) ?? ''
-								)}{:else}{shortCommit(b.commit)}{/if}
-						</Mono>
-					</dd>
-				</div>
-			{/if}
-			{@render row(
-				m.settings_about_build_date(),
-				b.date === null ? null : formatDateTime(b.date, locale)
-			)}
-			{@render row(m.settings_about_target(), b.target)}
-			{@render row(m.settings_about_rust(), b.rustc)}
-			{@render row(m.settings_about_ui_build(), showUiBuild(b.ui_build_id ?? uiBuild, info))}
-		</dl>
-		<div class="flex flex-wrap items-center gap-3">
-			<Button onclick={copyVersion}>{m.settings_about_copy_version()}</Button>
-			{#if link}
-				{@render ext(link.releases, m.settings_about_notes_all())}
-			{/if}
-			<span role="status" class="text-small text-muted-text"
-				>{copied === 'copied'
-					? m.settings_about_copied()
-					: copied
-						? m.settings_about_copy_manual()
-						: ''}</span
-			>
-		</div>
-	</section>
-
-	<section aria-labelledby="about-formats" class="flex flex-col gap-2">
-		<h2 id="about-formats" class="text-body-lg font-semibold">{m.settings_about_formats()}</h2>
-		<dl class="flex flex-col gap-1">
-			{@render row(m.settings_about_store_schema(), info.data_formats.store_schema)}
-			{@render row(m.settings_about_index(), info.data_formats.index)}
-			{@render row(
-				m.settings_about_rebuild(),
-				info.data_formats.rebuild
-					? info.data_formats.rebuild.phase === 'failed'
-						? m.settings_about_rebuild_failed()
-						: info.data_formats.rebuild.phase === 'done'
-							? m.settings_about_rebuild_idle()
-							: m.settings_about_rebuild_running({
-									done: formatCount(info.data_formats.rebuild.done, locale),
-									total: formatCount(info.data_formats.rebuild.total, locale)
-								})
-					: m.settings_about_rebuild_idle()
-			)}
-		</dl>
-	</section>
-
-	<section aria-labelledby="about-install" class="flex flex-col gap-2">
-		<h2 id="about-install" class="text-body-lg font-semibold">{m.settings_about_install()}</h2>
-		<dl class="flex flex-col gap-1">
-			{@render row(m.settings_about_deployment(), deployment)}
-			{@render row(
-				m.settings_about_image(),
-				[info.deployment.image_tag, info.deployment.image_digest].filter(Boolean).join(' @ ')
-			)}
-			{@render row(m.settings_about_os(), `${info.host.os} ${info.host.arch}`)}
-			{@render row(
-				m.settings_about_cpus(),
-				info.host.cpus === null ? null : formatCount(info.host.cpus, locale)
-			)}
-			{@render row(
-				m.settings_about_memory(),
-				info.host.memory_bytes === null ? null : fmtBytes(info.host.memory_bytes)
-			)}
-			{@render row(m.settings_about_time_zone(), info.host.time_zone)}
-			<div class="flex flex-wrap gap-2">
-				<dt class="text-muted-text">{m.settings_about_started()}</dt>
-				<dd>
-					{@render when(info.started_at, info.host.time_zone ?? undefined)}
-				</dd>
+	<section aria-labelledby="about-version" class="flex flex-col gap-6">
+		<div class="flex flex-col gap-2">
+			<h2 id="about-version" class="text-display font-semibold">
+				{m.settings_about_version({ version: info.version })}
+			</h2>
+			<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+				<p class="text-muted-text">
+					{channel}{#if b.date !== null}
+						&nbsp;· {m.settings_about_released({ date: formatDate(b.date, locale) })}{/if}
+				</p>
+				<Button dense onclick={copyVersion}>{m.settings_about_copy_version()}</Button>
+				<span role="status" class="text-small text-muted-text"
+					>{copied === 'copied'
+						? m.settings_about_copied()
+						: copied
+							? m.settings_about_copy_manual()
+							: ''}</span
+				>
 			</div>
-			{@render row(m.settings_about_data_dir(), info.data.dir)}
-			{@render row(
-				m.settings_about_data_db(),
-				info.data.database_bytes === null ? null : fmtBytes(info.data.database_bytes)
-			)}
-			{@render row(
-				m.settings_about_data_index(),
-				info.data.index_bytes === null ? null : fmtBytes(info.data.index_bytes)
-			)}
-			{@render row(
-				m.settings_about_data_cold(),
-				info.data.cold_bytes === null ? null : fmtBytes(info.data.cold_bytes)
-			)}
-			{@render row(
-				m.settings_about_data_logs(),
-				info.data.logs_bytes === null ? null : fmtBytes(info.data.logs_bytes)
-			)}
-			{@render row(
-				m.settings_about_data_free(),
-				info.data.free_bytes === null ? null : fmtBytes(info.data.free_bytes)
-			)}
-		</dl>
-		{#if info.data.filesystem_warning}<Banner kind="warning">{info.data.filesystem_warning}</Banner
-			>{/if}
+			<p>{m.settings_about_what()}</p>
+		</div>
+		{#if link}
+			<ul class="flex flex-wrap gap-x-6 gap-y-2" aria-label={m.settings_about_links()}>
+				<li>{@render ext(link.repo, m.settings_about_link_repo())}</li>
+				<li>{@render ext(link.docs, m.settings_about_link_docs())}</li>
+				<li>{@render ext(link.releases, m.settings_about_link_releases())}</li>
+				<li>
+					<button type="button" class="target ls-focus cursor-pointer underline" onclick={report}
+						>{m.settings_about_problem()}</button
+					>
+				</li>
+				<li>{@render ext(link.source, m.settings_about_link_source())}</li>
+			</ul>
+		{:else}
+			<p class="text-muted-text">{m.settings_about_no_repo()}</p>
+		{/if}
+		{#if ownBuild(info.repository)}
+			<div id="about-support" class="flex flex-wrap items-center gap-x-4 gap-y-2">
+				<p class="text-muted-text">{m.settings_about_support()}</p>
+				<!-- eslint-disable svelte/no-navigation-without-resolve -- an external https link, fixed in logic.ts -->
+				<a
+					class="btn btn-outline btn-sm border-field-border {FOCUS_RING} {TARGET_MIN}"
+					href={SUPPORT}
+					target="_blank"
+					rel="noopener noreferrer"
+					>{m.settings_about_support_open()}<ExternalIcon /><span class="sr-only">
+						{m.settings_about_new_tab()}</span
+					></a
+				>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			</div>
+		{/if}
 	</section>
 
-	<section aria-labelledby="about-updates" class="flex flex-col gap-2">
+	<section aria-labelledby="about-updates" class={SECTION}>
 		<h2 id="about-updates" class="text-body-lg font-semibold">{m.settings_about_updates()}</h2>
 		{#if updatesFailed}
 			<p role="alert" class="text-error">{m.settings_about_updates_load_error()}</p>
@@ -376,24 +332,18 @@
 		</div>
 	</section>
 
-	<section aria-labelledby="about-help" class="flex flex-col gap-2">
-		<h2 id="about-help" class="text-body-lg font-semibold">{m.settings_about_help()}</h2>
-		{#if link}
-			<ul class="flex flex-col gap-1">
-				<li>{@render ext(link.repo, m.settings_about_link_repo())}</li>
-				<li>{@render ext(link.source, m.settings_about_link_source())}</li>
-				<li>{@render ext(link.docs, m.settings_about_link_docs())}</li>
-				<li>{@render ext(link.releases, m.settings_about_link_releases())}</li>
-				<li>{@render ext(link.feature, m.settings_about_link_feature())}</li>
+	{#if link}
+		<section aria-labelledby="about-help" class={SECTION}>
+			<h2 id="about-help" class="text-body-lg font-semibold">{m.settings_about_help()}</h2>
+			<ul class="flex flex-wrap gap-x-6 gap-y-2">
 				<li>{@render ext(link.discussions, m.settings_about_link_discussions())}</li>
+				<li>{@render ext(link.feature, m.settings_about_link_feature())}</li>
 				<li>{@render ext(link.security, m.settings_about_link_security())}</li>
 			</ul>
-		{:else}
-			<p class="text-muted-text">{m.settings_about_no_repo()}</p>
-		{/if}
-	</section>
+		</section>
+	{/if}
 
-	<section aria-labelledby="about-privacy" class="flex flex-col gap-2">
+	<section aria-labelledby="about-privacy" class={SECTION}>
 		<h2 id="about-privacy" class="text-body-lg font-semibold">{m.settings_about_privacy()}</h2>
 		<p class="text-muted-text">{m.settings_about_privacy_lead()}</p>
 		<ul class="flex flex-col gap-1">
@@ -413,19 +363,19 @@
 		</ul>
 	</section>
 
-	<section aria-labelledby="about-diagnostics" class="flex flex-col gap-2">
-		<h2 id="about-diagnostics" class="text-body-lg font-semibold">
+	<section aria-labelledby="about-diagnostics" class={SECTION}>
+		<h2 id="about-diagnostics" tabindex="-1" class="text-body-lg font-semibold">
 			{m.settings_about_diagnostics()}
 		</h2>
 		<p class="text-muted-text">{m.settings_about_diagnostics_lead()}</p>
 		{#if Diagnostics}
-			<Diagnostics {info} {uiBuild} />
+			<Diagnostics {info} {uiBuild} bind:report={reporting} />
 		{:else}
 			<div><Button onclick={openDiagnostics}>{m.settings_about_diagnostics_show()}</Button></div>
 		{/if}
 	</section>
 
-	<section aria-labelledby="about-legal" class="flex flex-col gap-2">
+	<section aria-labelledby="about-legal" class={SECTION}>
 		<h2 id="about-legal" class="text-body-lg font-semibold">{m.settings_about_legal()}</h2>
 		<p class="text-muted-text">{m.settings_about_legal_lead()}</p>
 		{#if Legal}
@@ -443,10 +393,10 @@
 		{/if}
 	</section>
 
-	<section aria-labelledby="about-licences" class="flex flex-col gap-2">
+	<section aria-labelledby="about-licences" class={SECTION}>
 		<h2 id="about-licences" class="text-body-lg font-semibold">{m.settings_about_licences()}</h2>
-		<p>{m.settings_about_licence_own()}</p>
-		<ul class="text-muted-text">
+		<p class="break-words">{m.settings_about_licence_own()}</p>
+		<ul class="text-small break-words text-muted-text">
 			<li>{m.settings_about_credit_fonts()}</li>
 			<li>{m.settings_about_credit_icons()}</li>
 			<li>{m.settings_about_credit_brand()}</li>
@@ -456,6 +406,118 @@
 		{:else}
 			<div><Button onclick={openLicences}>{m.settings_about_licence_load()}</Button></div>
 		{/if}
+	</section>
+
+	<section aria-labelledby="about-details" class={SECTION}>
+		<h2 id="about-details" class="text-body-lg font-semibold">{m.settings_about_details()}</h2>
+		{#if info.data.filesystem_warning}<Banner kind="warning">{info.data.filesystem_warning}</Banner
+			>{/if}
+		<div class="flex flex-col">
+			<details open={at('about-build')}>
+				<summary class={FOLD}
+					><h3 id="about-build" class="inline text-body font-semibold">
+						{m.settings_about_build()}
+					</h3></summary
+				>
+				<dl class="flex flex-col gap-1 pb-4">
+					{#if b.commit}
+						<div class="flex flex-wrap gap-2">
+							<dt class="text-muted-text">{m.settings_about_commit()}</dt>
+							<dd class="min-w-0">
+								<Mono>
+									{#if link?.commit}{@render ext(
+											link.commit,
+											shortCommit(b.commit) ?? ''
+										)}{:else}{shortCommit(b.commit)}{/if}
+								</Mono>
+							</dd>
+						</div>
+					{/if}
+					{@render row(
+						m.settings_about_build_date(),
+						b.date === null ? null : formatDateTime(b.date, locale)
+					)}
+					{@render row(m.settings_about_target(), b.target)}
+					{@render row(m.settings_about_rust(), b.rustc)}
+					{@render row(m.settings_about_ui_build(), showUiBuild(b.ui_build_id ?? uiBuild, info))}
+				</dl>
+			</details>
+			<details class="border-t border-base-300" open={at('about-install')}>
+				<summary class={FOLD}
+					><h3 id="about-install" class="inline text-body font-semibold">
+						{m.settings_about_install()}
+					</h3></summary
+				>
+				<dl class="flex flex-col gap-1 pb-4">
+					{@render row(m.settings_about_deployment(), deployment)}
+					{@render row(
+						m.settings_about_image(),
+						[info.deployment.image_tag, info.deployment.image_digest].filter(Boolean).join(' @ ')
+					)}
+					{@render row(m.settings_about_os(), `${info.host.os} ${info.host.arch}`)}
+					{@render row(
+						m.settings_about_cpus(),
+						info.host.cpus === null ? null : formatCount(info.host.cpus, locale)
+					)}
+					{@render row(
+						m.settings_about_memory(),
+						info.host.memory_bytes === null ? null : fmtBytes(info.host.memory_bytes)
+					)}
+					{@render row(m.settings_about_time_zone(), info.host.time_zone)}
+					<div class="flex flex-wrap gap-2">
+						<dt class="text-muted-text">{m.settings_about_started()}</dt>
+						<dd>
+							{@render when(info.started_at, info.host.time_zone ?? undefined)}
+						</dd>
+					</div>
+					{@render row(m.settings_about_data_dir(), info.data.dir)}
+					{@render row(
+						m.settings_about_data_db(),
+						info.data.database_bytes === null ? null : fmtBytes(info.data.database_bytes)
+					)}
+					{@render row(
+						m.settings_about_data_index(),
+						info.data.index_bytes === null ? null : fmtBytes(info.data.index_bytes)
+					)}
+					{@render row(
+						m.settings_about_data_cold(),
+						info.data.cold_bytes === null ? null : fmtBytes(info.data.cold_bytes)
+					)}
+					{@render row(
+						m.settings_about_data_logs(),
+						info.data.logs_bytes === null ? null : fmtBytes(info.data.logs_bytes)
+					)}
+					{@render row(
+						m.settings_about_data_free(),
+						info.data.free_bytes === null ? null : fmtBytes(info.data.free_bytes)
+					)}
+				</dl>
+			</details>
+			<details class="border-t border-base-300" open={at('about-formats')}>
+				<summary class={FOLD}
+					><h3 id="about-formats" class="inline text-body font-semibold">
+						{m.settings_about_formats()}
+					</h3></summary
+				>
+				<dl class="flex flex-col gap-1 pb-4">
+					{@render row(m.settings_about_store_schema(), info.data_formats.store_schema)}
+					{@render row(m.settings_about_index(), info.data_formats.index)}
+					{@render row(
+						m.settings_about_rebuild(),
+						info.data_formats.rebuild
+							? info.data_formats.rebuild.phase === 'failed'
+								? m.settings_about_rebuild_failed()
+								: info.data_formats.rebuild.phase === 'done'
+									? m.settings_about_rebuild_idle()
+									: m.settings_about_rebuild_running({
+											done: formatCount(info.data_formats.rebuild.done, locale),
+											total: formatCount(info.data_formats.rebuild.total, locale)
+										})
+							: m.settings_about_rebuild_idle()
+					)}
+				</dl>
+			</details>
+		</div>
 	</section>
 {/if}
 {#if partFailed}

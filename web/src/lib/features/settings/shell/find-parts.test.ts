@@ -50,6 +50,10 @@ const SCREEN_LABEL: Readonly<Record<string, () => string>> = {
 	'security-keys-heading': m.settings_security_keys_heading,
 	'security-proxy': m.settings_security_proxy_heading,
 	'security-cookies': m.settings_security_cookies_heading,
+	// Its heading is "Lodestar 0.6.1", so the search has a word of its own.
+	'about-version': m.settings_updates_history_col_version,
+	'about-support': m.settings_about_support_open,
+	'about-build': m.settings_about_build,
 	'about-install': m.settings_about_install,
 	'about-formats': m.settings_about_formats,
 	'about-help': m.settings_about_help,
@@ -61,7 +65,7 @@ const SCREEN_LABEL: Readonly<Record<string, () => string>> = {
 
 /** Sections with an id that search leaves out, and why. */
 const LEFT_OUT: Readonly<Record<string, string>> = {
-	'about-version': 'the About screen itself',
+	'about-details': 'a title over Build details, This installation and Data formats',
 	'about-updates': 'a link to Updates, which is found',
 	'ed-title': 'the theme editor, behind Theme',
 	'filters-floor-h': 'only while entries wait; the screen shows it at its top',

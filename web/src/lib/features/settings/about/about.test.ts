@@ -2,11 +2,13 @@
 // missing-API slots.
 import { render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { m } from '$lib/paraglide/messages.js';
 import AboutScreen from './AboutScreen.svelte';
 import {
 	diagnosticsText,
 	isStale,
 	links,
+	ownBuild,
 	problemUrl,
 	repoBase,
 	showUiBuild,
@@ -105,6 +107,30 @@ describe('text and links', () => {
 		expect(links(info())?.source).toBe('https://github.com/example/lodestar/tree/v0.5.2');
 		expect(links(info({ channel: 'nightly' }))?.source).toContain('/tree/0123456789abcdef');
 		expect(links(info({ repository: '' }))).toBeNull();
+	});
+	it('thanks for support without promising anything for it', () => {
+		// The approved words. Support is voluntary: no features, downloads or priority in return.
+		expect(m.settings_about_support({}, { locale: 'en' })).toBe(
+			"Lodestar is free. If it's useful to you, you can buy its maker a coffee."
+		);
+		expect(m.settings_about_support({}, { locale: 'zh' })).toBe(
+			'Lodestar 是免费的。如果它对你有用，可以请作者喝杯咖啡。'
+		);
+	});
+	it("asks for support only in the project's own build", () => {
+		const own = 'https://github.com/dvortsis/lodestar-v2';
+		for (const url of [own, `${own}.git`, `${own}/`, own.replace('dvortsis', 'Dvortsis')])
+			expect(ownBuild(url), url).toBe(true);
+		for (const url of [
+			'https://github.com/example/lodestar-v2',
+			`${own}-fork`,
+			`${own}/tree/main`,
+			own.replace('https', 'http'),
+			'',
+			null,
+			undefined
+		])
+			expect(ownBuild(url), String(url)).toBe(false);
 	});
 	it('prefills the issue only while the URL is short enough', () => {
 		const base = 'https://github.com/a/b';

@@ -4,7 +4,7 @@
 	"settings_about_tagline": "每个节点都是一次新发现",
 	"settings_about_what": "Lodestar 探索 BitTorrent 网络，并在你自己的设备上保存可搜索的种子元数据索引。",
 	"settings_about_loading": "正在加载版本详情",
-	"settings_about_load_error": "无法从服务器加载详情。此标签页中的界面为构建 {id}。",
+	"settings_about_load_error": "无法从服务器加载版本信息和项目链接。此标签页中的界面为构建 {id}。",
 	"settings_about_retry": "重试",
 	"settings_about_stale": "此页面来自旧版本的 Lodestar。",
 	"settings_about_reload": "重新加载",
@@ -24,7 +24,6 @@
 	"settings_about_copied": "已复制到剪贴板",
 	"settings_about_copy_manual": "无法自动复制。请选中文本后按 Ctrl+C。",
 	"settings_about_notes": "此版本的新功能",
-	"settings_about_notes_all": "全部发布说明",
 	"settings_about_formats": "数据格式",
 	"settings_about_store_schema": "存储架构",
 	"settings_about_index": "搜索索引",
@@ -68,7 +67,7 @@
 	"settings_about_link_repo": "GitHub 仓库",
 	"settings_about_link_source": "此版本的源代码",
 	"settings_about_link_docs": "文档",
-	"settings_about_link_releases": "发布与更新日志",
+	"settings_about_link_releases": "发行说明",
 	"settings_about_link_feature": "功能建议",
 	"settings_about_link_discussions": "讨论区",
 	"settings_about_link_security": "报告安全问题",
@@ -115,5 +114,10 @@
 	"settings_about_legal_show": "显示法律声明",
 	"settings_about_legal_version": "版本 {version}",
 	"settings_about_legal_error": "无法打开法律声明。",
-	"settings_about_legal_operators": "面向公开运行实例者的指南"
+	"settings_about_legal_operators": "面向公开运行实例者的指南",
+	"settings_about_links": "链接",
+	"settings_about_build": "构建信息",
+	"settings_about_details": "技术细节",
+	"settings_about_support": "Lodestar 是免费的。如果它对你有用，可以请作者喝杯咖啡。",
+	"settings_about_support_open": "在 Ko-fi 上支持"
 }

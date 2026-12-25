@@ -834,7 +834,7 @@ Generated screens render from the schema with no screen-specific code beyond gro
 | Updates | status and Check now, Off / Check and notify / Install automatically (Fixes only, Fixes and features, All releases), always install security fixes, channel, wait, window, release notes, history, pause, roll back (§10.10.14, §12.2) | `updates`, updates API | S-updates |
 | Logging | events (Verbosity preset, each event on/off with its rate), data kinds (Private preset by default; identifying kinds time-limited), outputs (level and data kinds per output), a live preview with volume estimate, and rotation with a size preview, log files with download, delete (§10.10.12, §12.1) | `logging`, logs API | S-logs |
 | Security | password, sessions, API keys and feed tokens, trusted-proxy auth, secure cookies (read-only) | auth API (B12) | M-security-settings |
-| About | version and build, data formats, this installation, updates (Check now), help and community links, "No telemetry, ever" with everything Lodestar connects to, diagnostics, licences and credits (§10.10.13) | `/system` | S-about |
+| About | version, the project's links and a support link, updates (Check now), help and community, "No telemetry, ever" with everything Lodestar connects to, diagnostics, the Legal Notice, licences and credits, technical details (§10.10.13) | `/system` | S-about |
 
 **Test connection** and **Send test** run on the server with the values on screen (`POST /settings/test`), through the SSRF guard. They save nothing, and the result appears inline ("Connected to qBittorrent 5.0.2" or "Refused: wrong password").
 
@@ -982,42 +982,50 @@ Import from bitmagnet is an optional step that appears once the in-app import ex
 - **Performance:** a separate lazy chunk of at most 12 KB gzipped. Holding 10,000 lines and taking 200 lines/s must keep INP under 100 ms.
 
 #### 10.10.13 About
-**Settings → About** (`/settings/about`, System group) is also linked from the overflow menu (§10.3). It answers four questions:
-- **What am I running?**
+**Settings → About** (`/settings/about`, System group) is also linked from the overflow menu (§10.3). It answers, in this order:
+- **What is this, which version is it, and where does the project live?**
 - **Is there a newer version?**
 - **Where do I get help?**
 - **What does Lodestar connect to?**
 
 It needs a signed-in session, like the rest of Settings. Version details aren't shown to signed-out visitors, and `/healthz` doesn't carry them.
 
+**The order (X-about-support).** The first view holds the header, the version, the links people come for and a quiet line for support. Below it, separated by hairlines and without cards: Updates, Help and community, Privacy, Diagnostics, Legal, Licences and credits, and last **Technical details** with three folded parts: Build details, This installation and Data formats. A link to a folded part, as the settings search gives, opens it.
+
 - **Header** (§10.19):
   - the horizontal lockup, light or dark to match the theme;
   - the tagline, "Every node is a new discovery";
-  - one sentence on what Lodestar is, from the brand board's description edited to §10.14.
+  - one sentence on what Lodestar is, from the brand board's description edited to §10.14, under the version.
 
   This is one of the few places the lockup appears. It's never decorative chrome elsewhere.
 - **Version:**
-  - **"Lodestar 0.5.2"** at display size, with the **channel** (stable or nightly) and the **release date**.
-  - **Build details** in mono:
+  - **"Lodestar 0.5.2"** at display size, with the **channel** (stable or nightly) and the **release date**, and **Copy version info** beside them.
+  - **Build details** in mono, folded at the end of the page:
     - the commit (short hash, linked to that commit on GitHub);
     - the build date and target (`x86_64-unknown-linux-musl`);
     - the Rust version;
     - the UI build id.
-  - **Copy version info** puts all of the above on the clipboard as plain text.
+  - **Copy version info** puts the version and the build details on the clipboard as plain text.
   - **Interface mismatch:** if the UI loaded in this tab came from a different build than the server is running (a tab left open across an upgrade), a banner says "This page is from an older version of Lodestar · **Reload**". The same check runs on every page load, not only on About, because a stale UI against a newer API is a common source of confusing bugs.
-  - **What's new in this version:** the running release's notes, embedded in the binary at build time from `CHANGELOG.md`, so they read offline. **All release notes** links to GitHub Releases.
-- **Data formats:**
+  - **What's new in this version:** the running release's notes, embedded in the binary at build time from `CHANGELOG.md`, so they read offline. **Release notes** links to GitHub Releases.
+- **The first links:** GitHub repository, Documentation, Release notes, Report a problem and Source code for this version (all under Help and community below).
+- **Support** (owner, 2026-12-25): one sentence, "Lodestar is free. If it's useful to you, you can buy its maker a coffee.", and an ordinary button, **Support on Ko-fi**, which opens `https://ko-fi.com/dvortsis` in a new tab.
+  - Nothing is loaded from Ko-fi, not even its logo, and it isn't embedded.
+  - It's a voluntary thank-you: it promises nothing in return. No counter, reminder or badge, and it's nowhere else in the app.
+  - Shown only when the build's `repository` is this project's own, so a fork doesn't ask for money in the owner's name.
+  - It isn't on the list of what Lodestar connects to: following a link is the reader's connection, not Lodestar's.
+- **Data formats** (folded):
   - the store schema version (the last migration applied);
   - the search index schema and tokenizer versions (`v{schema}-t{tokenizer}`);
   - whether a background rebuild is running, with its progress (§8).
 
   These are the numbers a bug report needs, and the reason an upgrade might reindex.
-- **This installation:**
+- **This installation** (folded):
   - how it's deployed: Docker (image tag and digest when the image sets them), Unraid, Windows service, Windows portable, Linux tarball or systemd;
   - the OS, CPU cores, memory and time zone;
   - when it started, and the uptime;
   - the **data directory** (copyable), with sizes for the database, indexes, cold store and logs, and the free space left.
-  - A FUSE or network filesystem warning (§11) also shows here.
+  - A FUSE or network filesystem warning (§11) also shows here, above the folded parts, so it's seen without opening one.
   - From v0.6: each worker's and companion's version, flagging any that don't match the coordinator.
 - **Updates:**
   - **Status:**
@@ -1031,12 +1039,12 @@ It needs a signed-in session, like the rest of Settings. Version details aren't 
     - tarball: the download link and the `systemctl restart` line.
 
     When automatic updates are on, About shows when the next install is due. **Update settings** links to Settings → Updates (§10.10.14, §12.2).
-- **Help and community:** each link opens in a new tab, with an external-link icon and "(opens in a new tab)" for screen readers, and `rel="noopener noreferrer"`. The URLs come from the build's `repository` field (`Cargo.toml`), so a fork points to its own repository:
+- **Help and community:** each link opens in a new tab, with an external-link icon and "(opens in a new tab)" for screen readers, and `rel="noopener noreferrer"`. The URLs come from the build's `repository` field (`Cargo.toml`), so a fork points to its own repository. The address comes with `/system`: while the server doesn't answer, About shows the lockup, the sentence and this tab's own build id, and says that the version and the links are missing. The first five are in the first view, the rest under this heading:
   - **GitHub repository**
   - **Source code for this version:** the exact tag, or the commit for a nightly or a fork. This is the AGPL's offer of source to network users (`owner-decisions.md` §2.12).
   - **Documentation** (`docs/` in the repository, and the Syntax guide in the app)
-  - **Releases and changelog**
-  - **Report a problem** opens a dialog first. It shows exactly what will be prefilled into a new GitHub issue: the version info and the diagnostics block, with no secrets and no torrent names (§12.1). It's sent only if you submit it on GitHub. Text too long for a URL is copied to the clipboard instead, with a note to paste it.
+  - **Release notes**
+  - **Report a problem** goes to the report under Diagnostics first. It shows exactly what will be prefilled into a new GitHub issue: the version info and the diagnostics block, with no secrets and no torrent names (§12.1). It's sent only if you submit it on GitHub. Text too long for a URL is copied to the clipboard instead, with a note to paste it.
   - **Request a feature** and **Discussions**
   - **Report a security issue**, which links to the repository's private vulnerability reporting, not to public issues.
 - **Privacy: "No telemetry, ever."** Below that, a short list of **everything Lodestar connects to**, each with its current state and a link to its setting:
