@@ -653,7 +653,7 @@ This update is one-way: v0.5.1 can't open your library afterwards. It also rebui
    - **Windows MSI:** install the new MSI over the old one ([section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows)).
    - **Windows portable ZIP:** replace everything in its folder except `data`, then start it.
    - **Linux service:** repeat steps 1 to 3 of [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux) with the new download, then run `sudo systemctl restart lodestar`.
-5. Sign in and accept the updated Legal Notice. Until you've added the name from step 3, open Lodestar by its IP address, or at `http://localhost:8090` on the machine itself.
+5. Sign in, read the updated Legal Notice and select **I have read it, continue**. Until you've added the name from step 3, open Lodestar by its IP address, or at `http://localhost:8090` on the machine itself.
 6. Confirm the version: open **Settings**, then **About**.
    **Result:** It reads **Lodestar 0.6.0**. If the page has no **Settings → About**, or shows another number, you're still on the old version: repeat step 4.
 

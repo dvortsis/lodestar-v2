@@ -15,9 +15,9 @@ description: Lodestar's rules for user-facing documentation, layered on the owne
 ## 1. Get the skills
 **If your session lists them as skills** (`github-docs`, `material-composer`, `document-builder`, `slide-deck`, `training-material-designer`, sometimes with a prefix such as `anthropic-skills:`), invoke them directly.
 
-**Their scripts** (the gates included) are in the installed skill's folder. In a cloud session that's under `~/.claude/skills/synced/`. Find it, or clone the collection when the skill isn't installed:
+**Their scripts** (the gates included) are in the installed skill's folder. In a cloud session that's under `~/.claude/skills/synced/` or `~/.claude/plugins/synced/`. Find it, or clone the collection when the skill isn't installed:
 ```bash
-GD=$(dirname "$(dirname "$(find ~/.claude/skills -path '*github-docs/scripts/lint_docs.py' 2>/dev/null | head -1)")")
+GD=$(dirname "$(dirname "$(find ~/.claude/skills ~/.claude/plugins -path '*github-docs/scripts/lint_docs.py' 2>/dev/null | head -1)")")
 [ -d "$GD/scripts" ] || { git clone --depth 1 https://github.com/dvortsis/skills ../skills; GD=../skills/documentation-skills/skills/github-docs; }
 python3 "$GD/scripts/preflight.py"
 ```

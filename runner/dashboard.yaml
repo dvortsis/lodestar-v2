@@ -696,6 +696,7 @@ placement:
   - X-rollback-guide
   - X-requeue-size-v10
   - X-release-publish-needs
+  - X-release-download-retry
   - X-range-docset-overflow
   - X-bench-vocab-baseline
   - X-filter-perf-1223
@@ -1092,6 +1093,7 @@ placement:
   - M8-DR-a
   - X-va-legal-summary
   - X-setup-texts
+  - X-va-legal-summary-guide
   - X-va-dialogs
   - X-va-insights-phone
   - X-va-theme-gates
