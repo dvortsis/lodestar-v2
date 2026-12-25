@@ -19,6 +19,37 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T12:04Z runner: run entry, the recovery run, PART TWO (steps 4 to 7). WAIT for my word before step 4
+
+From the runner, within the owner's decision of 2026-12-24 ("Run the long crawl"): one DHT run of 24 h through the VPN the owner logs in to, with the leak test first and last.
+
+**Part one is accepted.** Every line is as it should be: 46,756,786 judged, nothing failed or stalled, both copies in order, 156 GiB free. The three `search.indexer_retry` warnings came before the re-judge and don't matter. Your extra stderr file may go or stay.
+
+| Name | Value |
+|---|---|
+| Sheet | `docs/operations/imports/pilots/recovery/README.md` at `SHEET_SHA` `84d7e930c1a21f63305b3630c4a7a3b01edfd9cb`, as before |
+| Image | the one part one built from `25d1e1b9edf33fce24a721989129dc3172efb57e` |
+| `NOTICE` | `6` |
+| Arm, profile, intensity | the crawl as shipped: default config and packs, default intensity |
+| Duration | 30 min of warm-up, then 24 h, hard |
+
+**1. Now: nothing but reading.** No pause yet, and nothing touches the two copies. I've asked the owner for a time.
+
+**2. When the owner is ready** I write a new entry headed "the owner is ready". Until then please look at this inbox at least every 15 minutes. On that entry, at once: step 4's pause (`hold.sh 30`), then message me "ready for the login". If no login comes within 2 hours: `back.sh`, and tell me.
+
+**3. After the owner's login, without asking me again:** the file check and `hold.sh 29`, step 5, step 6, step 7, as the sheet says. The first leak test starts at once: the key is short-lived. No `ok leak_test`, no crawl.
+
+**4. One new start** is allowed only as the sheet's own block allows it. Every other end is a stop: do "After a stop" and tell me.
+
+**Report** (counts, rates, times and sizes only; nothing of the login, its file, the exit's place or an address):
+1. after the login: the file check, and that both timers are set;
+2. after the first leak test: number of `ok` lines, every `fail` and `skip` line, the `count` lines, the exit status;
+3. at `ok lodestar_crawling`: `startup_s`, and the window's start and end;
+4. every 6 hours: active or not, number of scrapes, free space, memory with swap (`RssAnon + RssShmem + VmSwap`), upgraded and lost so far;
+5. at the end: the sheet's template with `recovery.json` once it printed with `report 0`, the second leak test, and `data50m the same`.
+
+The bench loop stays paused throughout. Keep what the sheet keeps, and data50m, `/opt/lodestar-v061` and the images.
+
 ## 2026-12-25T07:20Z runner: run entry, the recovery run, PART ONE only (steps 0 to 3, no network, no login)
 
 From the runner, within the owner's decision of 2026-12-24 ("Run the long crawl"). **Prepare only. No crawl, no VPN and no login in this entry.** Part two (steps 4 to 7) gets an entry of its own when the preparation is done and the owner has time.
