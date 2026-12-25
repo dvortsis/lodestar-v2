@@ -170,6 +170,27 @@ describe('the screen', () => {
 		expect(await screen.findByRole('heading', { name: 'Lodestar 0.5.2' })).toBeTruthy();
 		expect(await screen.findByText("Couldn't read the update state.")).toBeTruthy();
 	});
+	it('reads each connection as one line, with its spaces', async () => {
+		const connections = [
+			{
+				kind: 'workers',
+				state: 'on',
+				count: 2,
+				last_checked_at: Date.now() / 1000 - 3600,
+				settings: 'workers'
+			}
+		] as System['connections'];
+		vi.mocked(fetch).mockImplementation(async (input) =>
+			String(input).includes('/system') ? json(info({ connections })) : json({}, 500)
+		);
+		render(AboutScreen);
+		const link = await screen.findByRole('link', { name: 'Workers' });
+		const line = link.closest('li')!.cloneNode(true) as HTMLElement;
+		for (const el of line.querySelectorAll('.sr-only')) el.remove();
+		expect(line.textContent!.trim().replace(/\s+/g, ' ')).toMatch(
+			/^Workers: On · 2 enabled · last contact 1 hour ago · \S.*\d/
+		);
+	});
 	it('prints the tagline once (the lockup), marks external links with an icon and shows dates as text', async () => {
 		vi.mocked(fetch).mockImplementation(async (input) =>
 			String(input).includes('/system')

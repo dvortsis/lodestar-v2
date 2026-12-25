@@ -363,11 +363,11 @@
 							class="target underline"
 							href={resolve('/settings/[section]', { section: c.settings })}
 							>{connLabels[c.kind]()}</a
-						>{:else}{connLabels[c.kind]()}{/if}: {stateLabel(c.state)}{#if c.count !== null}
-						· {m.settings_about_conn_count({
-							count: formatCount(c.count, locale)
-						})}{/if}{#if c.last_checked_at !== null}
-						· {m.settings_about_conn_checked()}{@render when(c.last_checked_at)}{/if}
+						>{:else}{connLabels[c.kind]()}{/if}: {stateLabel(
+						c.state
+					)}{#if c.count !== null}{` · ${m.settings_about_conn_count({ count: formatCount(c.count, locale) })}`}{/if}{#if c.last_checked_at !== null}{` · ${m.settings_about_conn_checked()} `}{@render when(
+							c.last_checked_at
+						)}{/if}
 				</li>
 			{/each}
 		</ul>

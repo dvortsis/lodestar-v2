@@ -53,7 +53,10 @@
 {:else if !rows}
 	<p aria-busy="true" role="status">{m.settings_about_licence_loading()}</p>
 {:else}
-	<Input type="search" aria-label={m.settings_about_licence_search()} bind:value={query} />
+	<label class="flex flex-col gap-2 text-small">
+		{m.settings_about_licence_search()}
+		<Input type="search" bind:value={query} />
+	</label>
 	<p role="status" class="text-small text-muted-text">
 		{m.settings_about_licence_count({ count: formatCount(shown.length, currentLocale()) })}
 	</p>

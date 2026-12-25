@@ -137,6 +137,7 @@ test.describe('keyboard: Settings → About', () => {
 		await kbd.tabTo(page.getByRole('button', { name: 'Show open-source components' }), 100);
 		await kbd.press('Enter');
 		await expect(page.getByRole('searchbox', { name: 'Search components' })).toBeVisible();
+		await expect(page.getByText('Search components', { exact: true })).toBeVisible();
 	});
 
 	test('the Legal Notice opens on request, with its version', async ({ page, go, kbd }) => {

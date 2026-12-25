@@ -75,6 +75,19 @@ describe('blocklist subscriptions', () => {
 		expect(applyBody().password).toBeUndefined();
 	});
 
+	it('separates what a list blocks from when it was updated', async () => {
+		const list = connected(4);
+		setup(
+			subscriptions({
+				connected: [
+					{ ...list, updated_at: 1_790_000_000, figures: { ...list.figures, measured: true } }
+				]
+			})
+		);
+		const text = (await screen.findByTestId('list-4-figures')).textContent!.trim();
+		expect(text).toMatch(/\S · measured by Lodestar, not yet fetched · updated .*\d/i);
+	});
+
 	it('says when a list is cut or has skipped lines, and nothing when it reads whole', async () => {
 		setup(
 			subscriptions({
