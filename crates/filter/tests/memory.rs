@@ -37,30 +37,29 @@ fn engine(rules: bool) -> Engine {
             "\"absent phrase\"",
             "absentw*",
             "absentwrd~1",
-            "NEAR(absent word, 5)",
+            "absent NEAR/5 word",
             "movie -absentword",
             "ext:zzz",
         ];
-        e.rules = queries
-            .iter()
-            .enumerate()
-            .filter_map(|(i, q)| {
-                Some(UserRule {
-                    id: i as u32 + 1,
-                    query: parse(q).ok()?,
-                    action: Action::Hide,
-                    enabled: true,
-                    shadow_until: None,
-                    unless: None,
-                })
-            })
-            .collect::<Vec<_>>()
-            .into();
+        e.rules = rules_of(&queries).into();
     }
     e
 }
 
-fn judge(e: &Engine, name: &str, files: &[FileInfo]) -> impl Fn() -> Verdict {
+/// `queries` as rules of yours that hide.
+fn rules_of(queries: &[&str]) -> Vec<UserRule> {
+    let rule = |(q, id): (&&str, u32)| UserRule {
+        id,
+        query: parse(q).unwrap(),
+        action: Action::Hide,
+        enabled: true,
+        shadow_until: None,
+        unless: None,
+    };
+    queries.iter().zip(1..).map(rule).collect()
+}
+
+fn judge(e: &Engine, name: &str, files: &[FileInfo]) -> impl Fn() -> Verdict + use<> {
     let class = classify(name, files);
     let (e, name, files) = (e.clone(), name.to_owned(), files.to_vec());
     move || {
@@ -180,9 +179,89 @@ fn shape() -> impl Strategy<Value = Shape> {
         })
 }
 
-/// One at a time: the allocator counts for the whole process.
+/// Held by each test: the allocator counts every thread's.
+static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// An engine with `queries` as rules of yours.
+fn with_rules(queries: &[&str]) -> Engine {
+    let mut e = engine(false);
+    e.rules = rules_of(queries).into();
+    e
+}
+
+/// `n` files with a long name each, the last one's with "lastword" in it.
+fn long_names(n: usize) -> Vec<FileInfo> {
+    let name = |i: usize| {
+        let words: String = (0..300).map(|w| format!("some{} ", (i + w) % 50)).collect();
+        let last = if i + 1 == n { "lastword" } else { "" };
+        FileInfo::new(vec!["disc".into(), format!("{i} {words}{last}")], 1)
+    };
+    (0..n).map(name).collect()
+}
+
+/// A rule that reads the files' texts one by one stops wherever its share
+/// ends, and keeps to it: whatever the share, it's the whole judgment or
+/// none.
+#[test]
+fn a_rule_that_reads_each_file_keeps_to_its_share() {
+    let _alone = ALONE.lock();
+    let files = long_names(400);
+    for query in [
+        "file:(name:lastword)",
+        "file:(path:lastword)",
+        "file:lastword",
+        "path:lastword",
+    ] {
+        let judge = judge(&with_rules(&[query]), "a movie of 2019", &files);
+        let want = judge();
+        assert!(want.decision.is_some(), "{query}");
+        let _ = held(usize::MAX, &judge);
+        let (judged, all) = held(usize::MAX, &judge);
+        assert_eq!(judged, Judgment::Whole(want.clone()));
+        let (mut whole, mut stopped) = (0, 0);
+        for share in (0..=40).map(|n| n * all / 20) {
+            let (judged, at_once) = held(share, &judge);
+            assert!(at_once <= share + OWN, "{query}: {at_once} with {share}");
+            match judged {
+                Judgment::Whole(v) => {
+                    assert_eq!(v, want, "{query}");
+                    whole += 1;
+                }
+                Judgment::Stopped => stopped += 1,
+            }
+        }
+        assert!(whole > 3 && stopped > 10, "{query}: {whole} {stopped}");
+    }
+}
+
+/// After a judgment with a share the thread holds only its tables of a
+/// fixed size, a part of [`OWN`]: the next one has all of its share.
+#[test]
+fn only_fixed_tables_are_held_after_a_judgment() {
+    let _alone = ALONE.lock();
+    let engine = engine(true);
+    let small = [FileInfo::new(vec!["a.mkv".into()], 1)];
+    let of = |files: &[FileInfo]| judge(&engine, "a movie \u{fff0}of 2019", files);
+    let large: Vec<FileInfo> = (0..400)
+        .map(|i| {
+            let words: String = (0..300).map(|w| format!("w{:x} ", i * 300 + w)).collect();
+            FileInfo::new(vec![format!("disc {i}"), words], 1)
+        })
+        .collect();
+    let (large, small) = (of(&large), of(&small));
+    // The thread's own tables, made once.
+    let _ = held(usize::MAX, &small);
+    let before = ALLOC.current_usage();
+    let (judged, at_once) = held(usize::MAX, &large);
+    let kept = ALLOC.current_usage().saturating_sub(before);
+    assert!(matches!(judged, Judgment::Whole(_)) && at_once > 2 * OWN);
+    drop(judged);
+    assert!(kept < OWN / 2, "{kept} of {at_once} kept");
+}
+
 #[test]
 fn a_judgment_keeps_to_its_share() {
+    let _alone = ALONE.lock();
     let engines = [engine(false), engine(true)];
     let small = [FileInfo::new(vec!["a movie.mkv".into()], 1)];
     // What's kept for good, made before anything is measured.

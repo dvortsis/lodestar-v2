@@ -1110,6 +1110,20 @@ fn near_index(second: &[u32]) -> Vec<(u32, u32)> {
     near
 }
 
+/// The bytes [`Core::judge`]'s sorted indexes take, for texts that each
+/// want one or not, with so many positions: none where no text does.
+fn near_index_bytes(texts: impl Iterator<Item = (bool, usize)>) -> usize {
+    let (mut any, mut bytes) = (false, 0);
+    for (wanted, positions) in texts {
+        any |= wanted;
+        bytes += size_of::<Vec<(u32, u32)>>();
+        if wanted {
+            bytes += positions * size_of::<(u32, u32)>();
+        }
+    }
+    if any { bytes } else { 0 }
+}
+
 /// What judging signals costs ([`Core::judge`]), in units of
 /// [`BUDGET`], whatever the content type: each text kept for the rules,
 /// and each rule's search for a pair, as Adult reads them (two rules for
@@ -2005,7 +2019,12 @@ impl Core {
         // them; only where a pair is possible and too many to scan, so most
         // torrents build nothing.
         let wanted = |s: &Signals| indexed(s.ages.len().max(s.roles.len()), s.sexual.len());
-        let near: Vec<Vec<(u32, u32)>> = if texts.iter().any(|(_, s)| wanted(s)) {
+        let index = near_index_bytes(texts.iter().map(|(_, s)| (wanted(s), s.sexual.len())));
+        if !crate::memory::take(index) {
+            // Stopped: whatever it found would be thrown away.
+            return Vec::new();
+        }
+        let near: Vec<Vec<(u32, u32)>> = if index > 0 {
             texts
                 .iter()
                 .map(|(_, s)| {
@@ -2032,6 +2051,8 @@ impl Core {
             hits.extend(p(CoreRule::Cs5a, ADULT_WINDOW, roles, role, &[]));
             hits.extend(p(CoreRule::Cs5b, ADULT_WINDOW, ages, age, &[]));
         }
+        drop(near);
+        crate::memory::give(index);
         hits
     }
 
@@ -2771,6 +2792,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The sorted indexes are asked for, for every text at once, before
+    /// they're made, and given back: with a byte too few the judgment is
+    /// stopped, and with enough it finds what it does without a share.
+    #[test]
+    fn sorted_indexes_are_asked_for_before_theyre_made() {
+        use crate::memory::{Judgment, within};
+        let c = core();
+        let text = |i: u32| {
+            let s = Signals {
+                roles: (0..10).map(|n| 1_000 + n * 50).collect(),
+                sexual: (0..10 + i).map(|n| n * 3).collect(),
+                ..Signals::default()
+            };
+            (Field::File(i), s)
+        };
+        let mut texts = vec![(Field::Name, Signals::default())];
+        texts.extend((0..20).map(text));
+        let bytes = 21 * 24 + (0..20).map(|i| (10 + i) * 8).sum::<usize>();
+        let judged = || {
+            let once = c.judge(&texts, true, ContentType::Adult);
+            assert_eq!(once, c.judge(&texts, true, ContentType::Adult));
+            once
+        };
+        let want = judged();
+        assert_eq!(within(bytes, judged), Judgment::Whole(want));
+        assert_eq!(within(bytes - 1, judged), Judgment::Stopped);
+        // Nothing to index, nothing asked for.
+        let few = [(Field::Name, Signals::default())];
+        let none = within(0, || c.judge(&few, false, ContentType::Adult));
+        assert_eq!(none, Judgment::Whole(Vec::new()));
     }
 
     /// The earlier reading is held to the budget by itself, whatever the

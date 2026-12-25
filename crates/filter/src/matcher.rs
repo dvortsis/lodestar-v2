@@ -1478,12 +1478,13 @@ impl<'a> Doc<'a> {
     }
 
     /// Whether `f` holds for any text of `field`: inside `file:(…)`, that
-    /// file's name or path.
+    /// file's name or path. A judgment that was stopped has only the first
+    /// files' texts ([`keep_texts`]): the rest hold nothing.
     fn any_text(&self, field: TextField, file: Option<usize>, f: &dyn Fn(&Text) -> bool) -> bool {
         match file {
             Some(i) => match field {
-                TextField::Name => f(&self.file_names()[i]),
-                _ => f(&self.files()[i]),
+                TextField::Name => self.file_names().get(i).is_some_and(f),
+                _ => self.files().get(i).is_some_and(f),
             },
             None => match field {
                 TextField::Name => f(self.name()),
