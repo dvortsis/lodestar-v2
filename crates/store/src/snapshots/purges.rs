@@ -804,6 +804,9 @@ mod tests {
              ) STRICT;",
         )
         .unwrap();
+        // In one transaction, as the store migrates: on their own, the
+        // statements are hundreds of commits, each flushed to disk.
+        conn.execute_batch("BEGIN").unwrap();
         for (v, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= version) {
             conn.execute_batch(sql).unwrap();
             conn.execute(
@@ -812,6 +815,7 @@ mod tests {
             )
             .unwrap();
         }
+        conn.execute_batch("COMMIT").unwrap();
         conn
     }
 
