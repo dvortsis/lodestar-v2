@@ -17,6 +17,7 @@
 	import { compareAllowed, dayOf, lastDay, type InsightsQuery, type RangeId } from './query';
 	import type { CrawlerAction, CrawlerStatus, Intensity } from './state.svelte';
 	import { vpnDownText } from './vpn';
+	import { wideScreen } from './wide.svelte';
 
 	interface Props {
 		height?: number;
@@ -63,9 +64,19 @@
 
 	const vpnDown = $derived(vpnDownText(crawler));
 
+	const screen = wideScreen();
+	const wide = $derived(screen.current);
+	let barHeight = $state(0);
+	let topHeight = $state(0);
+	// What stays over the page: headings scroll to under it.
+	$effect(() => {
+		height = wide ? barHeight : topHeight;
+	});
+
 	const locale = $derived(currentLocale());
 	let shown = $state<RangeId>('7d');
 	let editing = $state(false);
+	let reveal = $state<'see' | 'focus'>();
 	// What the server has: reset whenever the status is refetched, so a failed change snaps back.
 	let level = $state<Intensity>('balanced');
 	$effect(() => {
@@ -79,6 +90,7 @@
 	$effect(() => {
 		const q = JSON.parse(queryKey) as InsightsQuery;
 		shown = q.range;
+		reveal = undefined;
 		editing = q.range === 'custom';
 		if (q.range === 'custom' && q.from !== undefined && q.to !== undefined) {
 			fromDay = dayOf(q.from);
@@ -139,11 +151,20 @@
 		shown = value as RangeId;
 		if (value === 'custom') {
 			editing = true;
+			// The form is in the part that scrolls away. A tap goes into it; the arrow keys, which may
+			// only be passing "Custom", keep their place.
+			if (!wide) reveal = document.activeElement?.matches(':focus-visible') ? 'see' : 'focus';
 			if (!fromDay) fromDay = toDay = dayOf(Date.now() / 1000);
 			return;
 		}
 		editing = false;
 		onrange(value as Exclude<RangeId, 'custom'>);
+	}
+
+	// "Custom" pressed again with its form open, maybe far up the page: the radio itself does nothing.
+	// On a first press the form isn't there yet.
+	function again(e: Event) {
+		if (!wide && (e.target as Element).ariaChecked === 'true') bar?.querySelector('input')?.focus();
 	}
 
 	function cancel() {
@@ -172,76 +193,107 @@
 	};
 </script>
 
-<div bind:this={bar} bind:clientHeight={height} class="ins-bar" data-testid="insights-bar">
-	<div class="ins-row">
+<!-- Below x-large only the range and Pause stay on screen; the rest scrolls away with the page, so a
+     tap meant for a chart can't land on the intensity (VA-017). -->
+{#snippet pause(paused: boolean)}
+	{#if paused}
+		<Button
+			variant="primary"
+			dense
+			loading={busy === 'resume'}
+			onclick={onresume}
+			data-testid="insights-resume"
+		>
+			<IconPlay class="ins-icon-s" aria-hidden="true" /><span class="ins-pause-text"
+				>{m.insights_overview_resume()}</span
+			>
+		</Button>
+	{:else}
+		<Button
+			variant="secondary"
+			dense
+			loading={busy === 'pause'}
+			onclick={onpause}
+			data-testid="insights-pause"
+		>
+			<IconPause class="ins-icon-s" aria-hidden="true" /><span class="ins-pause-text"
+				>{m.insights_overview_pause()}</span
+			>
+		</Button>
+	{/if}
+{/snippet}
+<!-- Beside the control that failed: under the row that stays, or in the bar. -->
+{#snippet failed()}
+	{#if crawlerError}
+		<span class="ins-error" role="alert" data-testid="insights-crawler-error">
+			<IconError class="ins-icon-s" aria-hidden="true" />
+			{m.insights_overview_crawler_failed({ action: actionText[crawlerError.action]() })}
+			{crawlerError.message}
+		</span>
+	{/if}
+{/snippet}
+{#snippet compare()}
+	<Button
+		variant={query.compare && canCompare ? 'primary' : 'secondary'}
+		dense
+		aria-pressed={query.compare && canCompare}
+		disabled={!canCompare}
+		aria-describedby={canCompare ? undefined : 'ins-compare-why'}
+		onclick={() => oncompare(!query.compare)}
+		data-testid="insights-compare"
+	>
+		{m.insights_overview_compare()}
+	</Button>
+	{#if !canCompare}
+		<span id="ins-compare-why" class="ins-muted" data-testid="insights-compare-why"
+			>{m.insights_overview_compare_unavailable()}</span
+		>
+	{/if}
+	{#if chip}
+		<Chip
+			removeLabel={m.insights_overview_chip_remove({ range: chip })}
+			onremove={() => onrange('7d')}
+		>
+			<span data-testid="insights-range-chip">{chip}</span>
+		</Chip>
+	{/if}
+	<span class="ins-grow ins-muted ins-updated">
+		{m.insights_overview_updated()}
+		<RelativeTime seconds={updatedAt} timeZone={tz} />
+	</span>
+	<span class="ins-muted" data-testid="insights-tz">{m.insights_overview_tz({ tz })}</span>
+{/snippet}
+
+<div bind:this={bar} bind:clientHeight={barHeight} class="ins-bar" data-testid="insights-bar">
+	<!-- The radio inside is the control, by key too. -->
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div bind:clientHeight={topHeight} class="ins-row ins-bar-top" onclick={again}>
 		<SegmentedControl
 			options={ranges}
 			bind:value={shown}
 			label={m.insights_overview_range_label()}
 			onchange={pick}
 		/>
-		<Button
-			variant={query.compare && canCompare ? 'primary' : 'secondary'}
-			dense
-			aria-pressed={query.compare && canCompare}
-			disabled={!canCompare}
-			aria-describedby={canCompare ? undefined : 'ins-compare-why'}
-			onclick={() => oncompare(!query.compare)}
-			data-testid="insights-compare"
-		>
-			{m.insights_overview_compare()}
-		</Button>
-		{#if !canCompare}
-			<span id="ins-compare-why" class="ins-muted" data-testid="insights-compare-why"
-				>{m.insights_overview_compare_unavailable()}</span
-			>
+		{#if wide}
+			{@render compare()}
+		{:else if crawler}
+			{@render pause(crawler.paused)}
+			{@render failed()}
 		{/if}
-		{#if chip}
-			<Chip
-				removeLabel={m.insights_overview_chip_remove({ range: chip })}
-				onremove={() => onrange('7d')}
-			>
-				<span data-testid="insights-range-chip">{chip}</span>
-			</Chip>
-		{/if}
-		<span class="ins-grow ins-muted ins-updated" data-testid="insights-updated">
-			{m.insights_overview_updated()}
-			<RelativeTime seconds={updatedAt} timeZone={tz} />
-		</span>
-		<span class="ins-muted" data-testid="insights-tz">{m.insights_overview_tz({ tz })}</span>
 	</div>
+	{#if !wide}<div class="ins-row">{@render compare()}</div>{/if}
 
 	{#if editing}
 		<Lazy
 			load={() => import('./CustomRange.svelte')}
-			props={{ from: fromDay, to: toDay, fieldError, onapply: oncustom, oncancel: cancel }}
+			props={{ from: fromDay, to: toDay, fieldError, reveal, onapply: oncustom, oncancel: cancel }}
 			height="ins-sk-custom"
 		/>
 	{/if}
 
-	<div class="ins-row ins-crawler" data-testid="insights-crawler">
+	<div class="ins-row ins-crawler">
 		{#if crawler}
-			{#if crawler.paused}
-				<Button
-					variant="primary"
-					dense
-					loading={busy === 'resume'}
-					onclick={onresume}
-					data-testid="insights-resume"
-				>
-					<IconPlay class="ins-icon-s" aria-hidden="true" />{m.insights_overview_resume()}
-				</Button>
-			{:else}
-				<Button
-					variant="secondary"
-					dense
-					loading={busy === 'pause'}
-					onclick={onpause}
-					data-testid="insights-pause"
-				>
-					<IconPause class="ins-icon-s" aria-hidden="true" />{m.insights_overview_pause()}
-				</Button>
-			{/if}
+			{#if wide}{@render pause(crawler.paused)}{/if}
 			{#if crawler.intensity_env}
 				<span data-testid="insights-intensity-locked">
 					{m.insights_overview_intensity_locked({
@@ -292,12 +344,6 @@
 				>
 			{/if}
 		</span>
-		{#if crawlerError}
-			<span class="ins-error" role="alert" data-testid="insights-crawler-error">
-				<IconError class="ins-icon-s" aria-hidden="true" />
-				{m.insights_overview_crawler_failed({ action: actionText[crawlerError.action]() })}
-				{crawlerError.message}
-			</span>
-		{/if}
+		{#if wide}{@render failed()}{/if}
 	</div>
 </div>
