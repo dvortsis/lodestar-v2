@@ -25,12 +25,7 @@
 			const count = formatCount(queries);
 			const answer = await ask({
 				title: m.settings_screen_usage_title(),
-				body: [
-					(queries === 1 ? m.settings_screen_usage_body_one : m.settings_screen_usage_body)({
-						count
-					}),
-					m.settings_screen_usage_undone()
-				],
+				body: [m.settings_screen_usage_body({ count }), m.settings_screen_usage_undone()],
 				actions: [
 					{ id: 'cancel', label: m.settings_form_cancel() },
 					{
@@ -45,11 +40,7 @@
 			});
 			if (answer !== 'clear') return;
 			const done = await api.post('/usage/clear', { body: { confirm: true } });
-			say(
-				(done.queries === 1 ? m.settings_screen_usage_done_one : m.settings_screen_usage_done)({
-					count: formatCount(done.queries)
-				})
-			);
+			say(m.settings_screen_usage_done({ count: formatCount(done.queries) }));
 		} catch (e) {
 			say(
 				e instanceof ApiError && e.message ? e.message : m.settings_screen_request_failed(),
