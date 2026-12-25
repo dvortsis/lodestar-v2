@@ -57,6 +57,22 @@ BASE=http://$BIND2 FIXDIR=$FIX2 node flows.mjs
 LODESTAR=$PWD/../../../../target/release/lodestar DATA=<a new folder> ./workers.sh
 ```
 
+- `sheets.py "$OUT" '@390-light$' '@1440-dark$'` puts the captures on contact sheets that can still be read: phones at full size, tall pages over several tiles, a red caption where a check found something. The by-eye pass uses these first.
 - `sweep.mjs` is about 1,700 captures, 2.6 s each. It skips what `OUT` already has, so several can run side by side with different `CELLS`.
 - `CELLS='390:light:zh'` shows a cell in Chinese.
 - `workers.sh` needs root. It runs the server, two workers and the browser in a network namespace that has only loopback, so nothing can leave the computer.
+
+## Findings of the visual audit that are someone else's
+
+So that they aren't proposed again (runner, 2026-12-25). One comes back as a new finding only if it hides something, says something wrong, or stops a keyboard, screen reader or phone user.
+
+| Findings | Where |
+|---|---|
+| VA-005 | done in #1664 |
+| VA-013 | X-va-page-frame part 3, which may land after this review |
+| VA-034, VA-036, VA-040, VA-066 | X-va-page-frame (#1749 and part 2) |
+| VA-014, VA-015, VA-033, VA-067, VA-094, VA-113, and "1 changes apply after a restart" with every count like it | X-va-small-marks |
+| VA-004, VA-012 | X-va-search-bar-open |
+| VA-038 | #1752 |
+| VA-022, VO-02, VO-09, VO-19, VO-21, VA-121 | the owner's; only listed |
+| VA-008, VA-009, VA-010, VA-011, and every other open V3 and V4 finding | 1.1 |
