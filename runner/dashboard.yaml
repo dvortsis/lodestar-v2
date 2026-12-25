@@ -722,6 +722,7 @@ placement:
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-ci-e2e-shards
+  - X-ci-windows-lib
   - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race
