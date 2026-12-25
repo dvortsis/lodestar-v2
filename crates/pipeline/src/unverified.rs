@@ -444,27 +444,9 @@ impl Hold {
     }
 }
 
-/// A claimed path as the classifier and filter take it: its segments,
-/// split on either separator. Never empty.
-fn segments(path: &str) -> Vec<String> {
-    let mut out: Vec<String> = path
-        .split(['/', '\\'])
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    if out.is_empty() {
-        out.push(path.to_owned());
-    }
-    out
-}
-
-/// The claimed files as the classifier and filter take them. A claimed
-/// size the source left out counts as 0.
+/// The claimed files as the classifier and filter take them.
 pub fn claimed_files(c: &Claims) -> Vec<FileInfo> {
-    c.files
-        .iter()
-        .map(|f| FileInfo::new(segments(&f.path), f.size.unwrap_or(0)))
-        .collect()
+    c.file_infos()
 }
 
 /// Judges one key's claims through the full filter pipeline, as ingest
@@ -1423,6 +1405,90 @@ pub(crate) fn rearm(rederive: bool, reenrich: Option<&AtomicBool>) {
     }
 }
 
+/// The place right before a torrent's claim of `source`.
+fn before_claim(id: i64, source: SourceId) -> (i64, u8) {
+    match source.get().checked_sub(1) {
+        Some(s) => (id, s),
+        None => (id - 1, lodestar_store::MAX_SOURCES - 1),
+    }
+}
+
+/// Judges the claim `source` made on stored torrent `id` as the sweep
+/// does ([`refile_step`]), or passes one that won't read. Returns how many
+/// claims it removed, none when that claim is gone, or `None` when the
+/// rules changed and nothing was judged.
+fn judge_claim(
+    store: &mut Store,
+    handle: &Handle,
+    engine: &Engine,
+    (id, source): (i64, SourceId),
+    ctx: Ctx<'_>,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+) -> Result<Option<usize>, lodestar_store::Error> {
+    let before = before_claim(id, source);
+    let from = SourceId::new(before.1).unwrap_or(SourceId::new(0).expect("0"));
+    match store.next_claim((before.0, from))? {
+        Some((next, at, _)) if next == id && at == i64::from(source.get()) => {}
+        _ => return Ok(Some(0)),
+    }
+    let one = Ctx {
+        page: Some(1),
+        ..ctx
+    };
+    let now = crate::unix_now();
+    let step = refile_step(
+        store,
+        handle,
+        engine.version,
+        Phase::Claims,
+        0,
+        before,
+        one,
+        now,
+        mark,
+    );
+    match step {
+        Ok(step) if step.rejected => Ok(None),
+        Ok(step) => Ok(Some(step.removed)),
+        Err(e) if crate::core_rejudge::row_level(&e) => {
+            crate::writer::pass_unreadable(store, before, ctx.reenrich, e).map(Some)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Judges every claim on stored torrent `id` ([`judge_claim`]), those
+/// under an odd source or that won't read taken off it. Returns how many
+/// claims it removed, or `None` when the rules changed part-way.
+pub(crate) fn judge_claims_of(
+    store: &mut Store,
+    handle: &Handle,
+    engine: &Engine,
+    id: i64,
+    ctx: Ctx<'_>,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+) -> Result<Option<usize>, lodestar_store::Error> {
+    let mut removed = 0;
+    for source in store.claim_sources(id)? {
+        let source = u8::try_from(source)
+            .ok()
+            .and_then(SourceId::new)
+            .ok_or(source);
+        match source {
+            Ok(source) => match judge_claim(store, handle, engine, (id, source), ctx, mark)? {
+                Some(n) => removed += n,
+                None => return Ok(None),
+            },
+            Err(odd) => {
+                store.drop_unreadable_claims(id, Some(odd))?;
+                rearm(true, ctx.reenrich);
+                removed += 1;
+            }
+        }
+    }
+    Ok(Some(removed))
+}
+
 /// One step of the refile sweep: judges one page of items (or claims)
 /// under the engine at `version` and holds back what newly matches, in
 /// one short transaction the store refuses when the rules moved on.
@@ -1766,10 +1832,16 @@ mod tests {
 
     #[test]
     fn claimed_paths_split_on_either_separator() {
-        assert_eq!(segments("a/b\\c.mkv"), vec!["a", "b", "c.mkv"]);
-        assert_eq!(segments("/x//y/"), vec!["x", "y"]);
-        assert_eq!(segments(""), vec![""]);
-        assert_eq!(segments("//"), vec!["//"]);
+        assert_eq!(
+            lodestar_store::claims::path_segments("a/b\\c.mkv"),
+            vec!["a", "b", "c.mkv"]
+        );
+        assert_eq!(
+            lodestar_store::claims::path_segments("/x//y/"),
+            vec!["x", "y"]
+        );
+        assert_eq!(lodestar_store::claims::path_segments(""), vec![""]);
+        assert_eq!(lodestar_store::claims::path_segments("//"), vec!["//"]);
     }
 
     /// Claims from an always-adult source: the hold that lasts stands,

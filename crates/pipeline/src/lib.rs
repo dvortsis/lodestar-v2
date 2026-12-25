@@ -1609,6 +1609,7 @@ impl Pipeline {
             sweep: Default::default(),
             gate_claims: Default::default(),
             key_scan: Default::default(),
+            claim_fill: Default::default(),
             verify: unverified::Verify {
                 on: config.verify_unverified,
                 ..Default::default()

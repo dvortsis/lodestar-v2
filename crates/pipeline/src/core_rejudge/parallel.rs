@@ -265,12 +265,10 @@ impl Shared {
 
 /// What the writer takes from the pool for its next batch.
 pub(crate) enum Next {
-    /// Up to a batch of rows from `after`, judged under `generation` by
-    /// `engine`.
+    /// Up to a batch of rows from `after`, judged under `generation`.
     Rows {
         rows: Vec<(i64, Row)>,
         generation: i64,
-        engine: Arc<Engine>,
     },
     /// The chunk isn't judged yet: the writer does other work meanwhile.
     Wait,
@@ -500,7 +498,7 @@ impl Prefetch {
             rows.push((id, row));
         }
         c.pos = end;
-        let (generation, engine) = (c.generation, c.engine.clone());
+        let generation = c.generation;
         if c.pos == c.rows.len() {
             let (from, to) = (c.from, c.to);
             self.current = None;
@@ -522,11 +520,7 @@ impl Prefetch {
                 self.recorded = Some(floor);
             }
         }
-        Ok(Next::Rows {
-            rows,
-            generation,
-            engine,
-        })
+        Ok(Next::Rows { rows, generation })
     }
 
     /// Starts the pool again for `key` from `after`: the reader record goes
