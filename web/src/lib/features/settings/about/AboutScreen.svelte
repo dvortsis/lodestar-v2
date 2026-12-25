@@ -13,6 +13,7 @@
 	import { formatBytes, formatCount, formatDate, formatDateTime } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { PAGE_H1 } from '$lib/ui/layout/classes';
 	import { copyText } from '$lib/util/clipboard';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
@@ -183,8 +184,8 @@
 {/snippet}
 <!-- A time you can read without hovering: the relative time, then the date (the screen reader has it already, from RelativeTime). -->
 {#snippet when(seconds: number, zone?: string)}
-	<RelativeTime {seconds} timeZone={zone} /><span class="text-muted-text" aria-hidden="true">
-		· {formatDateTime(seconds, locale, { timeZone: zone })}</span
+	<RelativeTime {seconds} timeZone={zone} /><span class="text-muted-text" aria-hidden="true"
+		>{` · ${formatDateTime(seconds, locale, { timeZone: zone })}`}</span
 	>
 {/snippet}
 {#snippet row(label: string, value: string | number | null | undefined)}
@@ -196,7 +197,7 @@
 	{/if}
 {/snippet}
 
-<h1 id="about-title" tabindex="-1" class="sr-only">{m.settings_about_title()}</h1>
+<h1 id="about-title" tabindex="-1" class={PAGE_H1}>{m.settings_about_title()}</h1>
 <header class="flex flex-col gap-2">
 	<picture>
 		<source type="image/avif" srcset={logo.src.avif} />
@@ -238,7 +239,7 @@
 
 	<section aria-labelledby="about-version" class="flex flex-col gap-6">
 		<div class="flex flex-col gap-2">
-			<h2 id="about-version" class="text-display font-semibold">
+			<h2 id="about-version" class="text-title font-semibold">
 				{m.settings_about_version({ version: info.version })}
 			</h2>
 			<div class="flex flex-wrap items-center gap-x-4 gap-y-2">

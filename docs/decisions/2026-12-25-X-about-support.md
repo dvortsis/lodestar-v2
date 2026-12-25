@@ -10,3 +10,4 @@ The owner asked on 2026-12-25: "Add an 'About' page with the version info, link 
 - **What people come for is first; technical details are last and folded.** Nothing was removed. The file-system warning stays outside the folded parts. The parts are plain `<details>`: Chromium 159's own find in page opens one and scrolls to the match (tried on 2026-12-25 with Ctrl+F on a small page with the same markup).
 - **"Report a problem" is among the first links** and opens the report under Diagnostics, where the text can be read before anything is sent.
 - **No new place in the navigation** (runner). About stays in the More menu and in Settings, and the settings search finds it by "version", "support", "donate" and "Ko-fi".
+- **The version is one step smaller than the page's title** (20 px under 28 px), since X-va-page-frame gave About a visible title and two equal headings competed. It still reads "Lodestar 0.6.1", which the guide tells readers to look for.

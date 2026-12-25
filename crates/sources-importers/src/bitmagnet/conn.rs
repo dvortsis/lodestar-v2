@@ -13,6 +13,9 @@
 //!   by the host as given: this crate never resolves it. With no route,
 //!   nothing is sent.
 //! - **Cloud metadata and reserved addresses** are refused.
+//!
+//! Without TLS (a Unix socket, or a loopback address when asked for), the
+//! only sign-in answered is SCRAM: see [`super::signin`].
 
 use std::fmt;
 use std::future::Future;
@@ -20,8 +23,8 @@ use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -37,6 +40,7 @@ use zeroize::Zeroizing;
 use lodestar_integrations::net::{AddrClass, classify, local_name_class};
 
 use super::Refusal;
+use super::signin::{SignIn, SignInRefusal};
 
 /// The environment variable the password may come from.
 pub const PASSWORD_ENV: &str = "LODESTAR_IMPORT_PG_PASSWORD";
@@ -391,8 +395,8 @@ pub(crate) fn session_sql(statement_timeout: Duration) -> String {
 pub(crate) async fn connect(s: &Settings) -> Result<(Client, Meter), Refusal> {
     let meter = Meter::new();
     match connect_metered(s, &meter).await {
-        Err(_) if meter.tripped() => Err(Refusal::UnexpectedReply),
-        r => r.map(|c| (c, meter)),
+        Err(e) => Err(meter.refusal(e)),
+        Ok(client) => Ok((client, meter)),
     }
 }
 
@@ -422,14 +426,18 @@ async fn connect_metered(s: &Settings, meter: &Meter) -> Result<Client, Refusal>
                     .await
                     .map_err(|_| Refusal::Unavailable("connect_failed"))?
                     .map_err(|_| Refusal::Unavailable("connect_failed"))?;
-            plain(&cfg, socket, meter, deadline).await?
+            plain(&cfg, socket, meter, deadline)
+                .await
+                .map_err(|(refusal, _)| refusal)?
         }
         #[cfg(not(unix))]
         (Target::Socket(_), _) => return Err(Refusal::BadSettings),
         (Target::Loopback(addrs), Tls::PlaintextLoopback) => {
             cfg.ssl_mode(SslMode::Disable);
             let socket = direct(addrs, s.port).await?;
-            plain(&cfg, socket, meter, deadline).await?
+            plain(&cfg, socket, meter, deadline)
+                .await
+                .map_err(|(refusal, _)| refusal)?
         }
         (Target::Loopback(addrs), Tls::Verify { ca_file }) => {
             let socket = direct(addrs, s.port).await?;
@@ -503,23 +511,53 @@ where
     Ok(client)
 }
 
-/// A connection with no TLS over `socket`, which the [`Guard`] reads.
+/// A connection with no TLS over `socket`, which the [`Guard`] reads. It
+/// signs in with SCRAM or, when no password is set, not at all. `Err`
+/// carries the client's own error too, if there is one.
 async fn plain<S>(
     cfg: &Config,
     socket: S,
     meter: &Meter,
     deadline: Duration,
-) -> Result<Client, Refusal>
+) -> Result<Client, (Refusal, Option<tokio_postgres::Error>)>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let socket = Guard::new(socket, meter.clone());
-    let (client, connection) = tokio::time::timeout(deadline, cfg.connect_raw(socket, NoTls))
-        .await
-        .map_err(|_| Refusal::Unavailable("connect_failed"))?
-        .map_err(|e| connect_error(&e))?;
-    tokio::spawn(connection);
-    Ok(client)
+    let mut socket = Guard::new(socket, meter.clone());
+    socket.sign_in = Some(SignIn::new(cfg.get_password().is_some()));
+    match tokio::time::timeout(deadline, cfg.connect_raw(socket, NoTls)).await {
+        Err(_) => Err((Refusal::Unavailable("connect_failed"), None)),
+        Ok(Ok((client, connection))) => {
+            tokio::spawn(connection);
+            Ok(client)
+        }
+        Ok(Err(e)) => {
+            // tokio-postgres's fixed wording for a SCRAM exchange that
+            // doesn't add up, such as a wrong proof from the server.
+            let refusal = if e.to_string().starts_with("authentication error") {
+                Refusal::SignIn(SignInRefusal::Unproved)
+            } else {
+                connect_error(&e)
+            };
+            Err((meter.refusal(refusal), Some(e)))
+        }
+    }
+}
+
+/// Connects over `socket` with no TLS for the restore checker, under the
+/// importer's sign-in rule (see [`super::signin`]).
+pub async fn connect_plain<S>(
+    cfg: &Config,
+    socket: S,
+    deadline: Duration,
+) -> Result<Client, (Refusal, Option<tokio_postgres::Error>)>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let meter = Meter::new();
+    // The checker reads as much as it asks for.
+    meter.allow(u64::MAX);
+    plain(cfg, socket, &meter, deadline).await
 }
 
 fn connect_error(e: &tokio_postgres::Error) -> Refusal {
@@ -675,6 +713,8 @@ struct MeterState {
     /// read counts against the budget in force when it arrives.
     left: AtomicU64,
     tripped: AtomicBool,
+    /// Why the sign-in was refused, when that's what stopped it.
+    sign_in: OnceLock<SignInRefusal>,
 }
 
 impl Meter {
@@ -684,6 +724,7 @@ impl Meter {
             received: AtomicU64::new(0),
             left: AtomicU64::new(super::MAX_CHECK_BYTES),
             tripped: AtomicBool::new(false),
+            sign_in: OnceLock::new(),
         }))
     }
 
@@ -717,6 +758,16 @@ impl Meter {
         self.0.tripped.load(Ordering::Acquire)
     }
 
+    /// Why connecting failed: the guard's own reason if it stopped the
+    /// connection, else `seen`.
+    pub(crate) fn refusal(&self, seen: Refusal) -> Refusal {
+        match self.0.sign_in.get() {
+            Some(why) => Refusal::SignIn(*why),
+            None if self.tripped() => Refusal::UnexpectedReply,
+            None => seen,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn received(&self) -> u64 {
         self.0.received.load(Ordering::Acquire)
@@ -727,19 +778,29 @@ impl Meter {
 #[derive(Debug, Clone, Copy)]
 enum Frame {
     /// Collecting a header: the tag and the 4-byte length.
-    Header { have: usize, len: [u8; 4] },
-    /// Inside a body, with this many bytes left.
-    Body(u64),
+    Header { have: usize, tag: u8, len: [u8; 4] },
+    /// Inside the body of a message with this tag, with `left` bytes left.
+    Body { tag: u8, left: u64 },
+}
+
+/// Why the guard stops a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Frame,
+    SignIn(SignInRefusal),
 }
 
 /// Reads the server's messages (a tag byte, then a big-endian length that
 /// counts itself) and stops the connection with an error once one
 /// declares a length under 4 or over [`MAX_FRAME`], or once more bytes
-/// arrive than the [`Meter`] allows. Writes pass through.
+/// arrive than the [`Meter`] allows. Without TLS it also stops at the
+/// first authentication message [`SignIn`] refuses, before the client has
+/// read all of it and could answer. Writes pass through.
 pub(crate) struct Guard<S> {
     inner: S,
     meter: Meter,
     frame: Frame,
+    pub(super) sign_in: Option<SignIn>,
 }
 
 impl<S> Guard<S> {
@@ -748,6 +809,7 @@ impl<S> Guard<S> {
             inner,
             meter,
             frame: Frame::START,
+            sign_in: None,
         }
     }
 
@@ -760,43 +822,58 @@ impl<S> Guard<S> {
 impl Frame {
     const START: Frame = Frame::Header {
         have: 0,
+        tag: 0,
         len: [0; 4],
     };
 
-    /// Steps the framing over `bytes`; `false` once a header is refused.
-    fn scan(&mut self, mut bytes: &[u8]) -> bool {
+    /// Steps the framing over `bytes`, handing authentication messages to
+    /// `sign_in`; the reason once something is refused.
+    fn scan(&mut self, mut bytes: &[u8], sign_in: &mut Option<SignIn>) -> Result<(), Stop> {
         while !bytes.is_empty() {
-            match self {
-                Frame::Body(left) => {
+            let ended = match self {
+                Frame::Body { tag, left } => {
                     let n = (*left).min(bytes.len() as u64);
-                    *left -= n;
-                    bytes = &bytes[n as usize..];
-                    if *left == 0 {
-                        *self = Frame::START;
+                    let (part, rest) = bytes.split_at(n as usize);
+                    if *tag == SignIn::TAG
+                        && let Some(s) = sign_in
+                    {
+                        s.part(part).map_err(Stop::SignIn)?;
                     }
+                    *left -= n;
+                    bytes = rest;
+                    (*left == 0).then_some(*tag)
                 }
-                Frame::Header { have, len } => {
+                Frame::Header { have, tag, len } => {
                     // Byte 0 is the tag; bytes 1-4 the length.
-                    if *have > 0 {
-                        len[*have - 1] = bytes[0];
+                    match have.checked_sub(1) {
+                        None => *tag = bytes[0],
+                        Some(at) => len[at] = bytes[0],
                     }
                     *have += 1;
                     bytes = &bytes[1..];
-                    if *have == 5 {
-                        let n = u64::from(u32::from_be_bytes(*len));
-                        // The length counts itself but not the tag.
-                        if n < 4 || n + 1 > MAX_FRAME {
-                            return false;
-                        }
-                        *self = match n - 4 {
-                            0 => Frame::START,
-                            body => Frame::Body(body),
-                        };
+                    if *have < 5 {
+                        continue;
                     }
+                    let n = u64::from(u32::from_be_bytes(*len));
+                    // The length counts itself but not the tag.
+                    if n < 4 || n + 1 > MAX_FRAME {
+                        return Err(Stop::Frame);
+                    }
+                    let tag = *tag;
+                    *self = Frame::Body { tag, left: n - 4 };
+                    (n == 4).then_some(tag)
+                }
+            };
+            if let Some(tag) = ended {
+                *self = Frame::START;
+                if tag == SignIn::TAG
+                    && let Some(s) = sign_in
+                {
+                    s.end().map_err(Stop::SignIn)?;
                 }
             }
         }
-        true
+        Ok(())
     }
 }
 
@@ -814,7 +891,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guard<S> {
         let fresh = &buf.filled()[start..];
         let n = fresh.len() as u64;
         let over = !self.meter.take(n);
-        if over || !self.frame.scan(fresh) {
+        let this = &mut *self;
+        let scanned = this.frame.scan(fresh, &mut this.sign_in);
+        if let Err(Stop::SignIn(why)) = scanned {
+            this.meter.0.sign_in.get_or_init(|| why);
+        }
+        if over || scanned.is_err() {
             // Nothing of a refused read is handed on.
             buf.set_filled(start);
             return Poll::Ready(Err(self.trip()));

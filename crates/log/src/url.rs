@@ -6428,6 +6428,8 @@ mod tests {
         }
     }
 
+    // The cases are in four tests, so they can run side by side: as one they
+    // ran for minutes after every other test here (X-ci-windows-lib).
     #[test]
     fn scrub_text_is_linear() {
         // 32 KiB 64 times against 2 MiB once, of each: see
@@ -6452,6 +6454,15 @@ mod tests {
             "x magnet:?dn=a ",
             "magnet:?xt=a b&tr=c ",
             " //a@",
+        ] {
+            assert_linear(unit, 32 << 10, 64);
+        }
+    }
+
+    #[test]
+    fn scrub_text_is_linear_over_encoded_and_named_values() {
+        // As `scrub_text_is_linear`: 32 KiB 64 times against 2 MiB once.
+        for unit in [
             "a%3A%2F%2F",
             "http:/",
             "[::1]]",
@@ -6471,6 +6482,10 @@ mod tests {
         ] {
             assert_linear(unit, 32 << 10, 64);
         }
+    }
+
+    #[test]
+    fn scrub_text_is_linear_over_markers_and_escapes() {
         // Runs of markers, escapes, separators and URLs: 16 KiB 32 times
         // against 512 KiB once.
         for unit in [
@@ -6517,6 +6532,10 @@ mod tests {
         ] {
             assert_linear(unit, 16 << 10, 32);
         }
+    }
+
+    #[test]
+    fn scrub_text_is_linear_over_composed_units() {
         // Units composed from a keyword, what may follow it, and a letter
         // or none.
         const WORDS: [&str; 2] = ["bearer", "Bearer"];

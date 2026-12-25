@@ -67,6 +67,13 @@ it('counts with the locale formatter', () => {
 	state.fresh = 1240;
 	render(LiveHost, { list });
 	expect(screen.getByTestId('results-live').textContent).toBe('1,240 new results');
+	expect(screen.getByRole('button', { name: 'Show 1,240 new results' })).toBeTruthy();
+});
+
+it('names one new result as one', () => {
+	state.fresh = 1;
+	render(LiveHost, { list });
+	expect(screen.getByRole('button', { name: 'Show 1 new result' })).toBeTruthy();
 });
 
 it('pauses polling while a selection is held or the list is scrolled deep', () => {

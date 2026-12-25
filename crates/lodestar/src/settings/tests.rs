@@ -1216,3 +1216,43 @@ fn a_saved_value_over_the_file_is_noted_without_its_value() {
     assert!(!out.contains("field=max_metadata_mib"), "{out}");
     assert!(!out.contains("field=intensity"), "{out}");
 }
+
+/// Every setting's default, one line each, in `golden/setting_defaults.txt`.
+/// The guide's settings reference is compared with it
+/// (`.github/scripts/settings_doc.py`), so a changed default shows there.
+/// `LODESTAR_BLESS=1 cargo test -p lodestar settings::tests::defaults_file`
+/// rewrites it.
+#[test]
+fn defaults_file_is_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let r = registry(dir.path(), &config);
+    let mut got = String::new();
+    for info in r.index().sections {
+        let values = r.section(&info.section).unwrap();
+        for f in &info.fields {
+            // The two folders depend on the platform and the test's place.
+            if !["data_dir", "file_folder"].contains(&f.name.as_str()) {
+                let value = &values.fields[&f.name].value;
+                got += &format!("{}.{} {value}\n", info.section, f.name);
+            }
+        }
+    }
+    // Keys of `config.toml` that no screen has and the reference names.
+    for (key, value) in [
+        ("http.allowed_hosts", json!(config.http.allowed_hosts)),
+        ("cluster.enabled", json!(config.cluster.enabled)),
+        ("cluster.listen", json!(config.cluster.listen)),
+    ] {
+        got += &format!("{key} {value}\n");
+    }
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings/golden/setting_defaults.txt");
+    if std::env::var_os("LODESTAR_BLESS").is_some() {
+        std::fs::write(&path, &got).unwrap();
+    }
+    let want = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(got, want, "a default changed: bless with LODESTAR_BLESS=1");
+}

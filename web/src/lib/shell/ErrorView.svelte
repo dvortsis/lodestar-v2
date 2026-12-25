@@ -1,4 +1,5 @@
 <script lang="ts">
+	// +error.svelte sets the tab's title for this view.
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { m } from '$lib/paraglide/messages.js';
@@ -21,11 +22,6 @@
 		return known && part === 'insights' && kept.length ? `?${new URLSearchParams(kept)}` : '';
 	});
 </script>
-
-<svelte:head
-	><title>{notFound ? m.shell_state_not_found_title() : m.shell_state_error_title()}</title
-	></svelte:head
->
 
 <StateScreen
 	title={notFound ? m.shell_state_not_found_title() : m.shell_state_error_title()}

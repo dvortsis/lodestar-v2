@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use clap::{Args, Subcommand, ValueEnum};
+use lodestar_companions::loopback::{Approved, PeerGuard};
 use lodestar_filter::{Engine, Sealer};
 use lodestar_pipeline::StoreFilter;
 use lodestar_sources::consent::SourceCredentials;
@@ -170,7 +171,7 @@ pub struct SourceArgs {
     #[arg(long, value_name = "PATH")]
     pub ca_file: Option<PathBuf>,
     /// Bitmagnet: connect without TLS, allowed only to a Unix socket or a
-    /// loopback address
+    /// loopback address; the password is then used only with SCRAM
     #[arg(long, conflicts_with = "ca_file")]
     pub allow_plaintext_loopback: bool,
 }
@@ -179,8 +180,9 @@ pub struct SourceArgs {
 /// that's safe.
 #[cfg(unix)]
 const SOCKET_NEEDS_PLAINTEXT: &str = "--host names a Unix socket folder: add \
-     --allow-plaintext-loopback. PostgreSQL has no TLS on a Unix socket, and none is needed: \
-     the socket is on the same machine, so nothing is sent over a network [bad_settings]";
+     --allow-plaintext-loopback. PostgreSQL has no TLS on a Unix socket. The socket is on the \
+     same machine, so nothing is sent over a network, and Lodestar signs in there only with \
+     SCRAM, which shows that the server knows the password too [bad_settings]";
 /// The importer reaches no Unix socket on Windows, flag or not.
 #[cfg(not(unix))]
 const SOCKET_NEEDS_PLAINTEXT: &str = "--host names a Unix socket folder, which Lodestar can't \
@@ -468,13 +470,43 @@ async fn bitmagnet_route(
         .dht
         .crawl_interface()
         .map(|i| i.map(|i| i.name().to_owned()));
+    // Only a login has anywhere it mustn't go.
+    let store = store.filter(|_| matches!(login, Ok(Some(_))));
+    let check = proxy_guard(&config, store)?;
     route::importer_route(
         saved,
         login,
         interface,
         &lodestar_integrations::net::SystemResolver,
+        Arc::new(check),
     )
     .await
+}
+
+/// What a proxy on this computer is judged by, for a command that runs
+/// beside the server: with the approvals in `store`, or none.
+fn proxy_guard(config: &Config, store: Option<&Store>) -> Outcome<PeerGuard> {
+    let approved = match store {
+        Some(s) => approvals(config, s)?,
+        None => Default::default(),
+    };
+    let companions = config.data_dir.join("companions");
+    Ok(PeerGuard::beside(Arc::new(approved), &companions))
+}
+
+/// The approvals a proxy on this computer is judged by: the ones a start of
+/// the server over `store` would put in force.
+fn approvals(config: &Config, store: &Store) -> Outcome<Approved> {
+    let saved = crate::settings::saved_integrations(config, store)
+        .map_err(failed("reading the saved integrations"))?;
+    let runtime = crate::companion_wiring::runtime(crate::companions::host().in_container);
+    let companions = lodestar_companions::builtin()
+        .map(|c| crate::companion_wiring::kept_approvals(store, c, runtime))
+        .unwrap_or_default();
+    let ports = crate::settings::listeners::saved_ports(&saved);
+    Ok(crate::settings::listeners::saved_approvals(
+        store, companions, &ports,
+    ))
 }
 
 /// Opens the source `args` names. `login` is the one saved for the

@@ -999,7 +999,7 @@ It needs a signed-in session, like the rest of Settings. Version details aren't 
 
   This is one of the few places the lockup appears. It's never decorative chrome elsewhere.
 - **Version:**
-  - **"Lodestar 0.5.2"** at display size, with the **channel** (stable or nightly) and the **release date**, and **Copy version info** beside them.
+  - **"Lodestar 0.5.2"** at title size, one step under the page's own title, with the **channel** (stable or nightly) and the **release date**, and **Copy version info** beside them.
   - **Build details** in mono, folded at the end of the page:
     - the commit (short hash, linked to that commit on GitHub);
     - the build date and target (`x86_64-unknown-linux-musl`);

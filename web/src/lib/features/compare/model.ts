@@ -1,5 +1,6 @@
-// What the two layouts show, built once from the server's response. Nothing here compares,
-// counts or divides: `differs`, `scale_bytes`, the file lists and every percentage arrive computed.
+// What the two layouts show, built once from the server's response. Nothing here counts or divides:
+// `scale_bytes`, the file lists and every percentage arrive computed. The parsed attributes'
+// `differs` does too; the other rows compare what they show.
 import type { components } from '$lib/api/schema';
 import type { Group } from '$lib/charts/shared';
 import { GROUP_ORDER } from '$lib/charts/shared';
@@ -107,7 +108,7 @@ export interface Cell {
 export interface Row {
 	id: string;
 	label: string;
-	/** True only where the server's `differs` says so. */
+	/** An attribute: the server's `differs`. Any other row: its cells don't all show the same. */
 	differs: boolean;
 	/** An unknown attribute key is shown as itself, in Mono. */
 	mono?: boolean;
@@ -118,8 +119,9 @@ export interface Row {
 const shown = (c: Cell): string | null => (c.composition ? c.composition.summary : c.text);
 
 /** True when every torrent shows the same value in this row (formatted, as displayed). */
-export const isSame = (row: Row): boolean =>
+export const isSame = (row: Pick<Row, 'cells'>): boolean =>
 	row.cells.every((c) => shown(c) === shown(row.cells[0]!));
+const marked = (row: Omit<Row, 'differs'>): Row => ({ ...row, differs: !isSame(row) });
 
 export function buildRows(data: CompareResponse, locale: string): Row[] {
 	const ts = data.torrents;
@@ -128,12 +130,12 @@ export function buildRows(data: CompareResponse, locale: string): Row[] {
 		label: string,
 		text: (t: CompareTorrent) => string | null,
 		name?: string
-	): Row => ({
-		id,
-		label,
-		differs: false,
-		cells: ts.map((t, i) => ({ testid: `compare-${id}-${i}`, text: text(t), name }))
-	});
+	): Row =>
+		marked({
+			id,
+			label,
+			cells: ts.map((t, i) => ({ testid: `compare-${id}-${i}`, text: text(t), name }))
+		});
 	const swarm = (id: string, label: string, v: (t: CompareTorrent) => number | null): Row =>
 		plain(id, label, (t) => (v(t) === null ? null : formatCount(v(t), locale)), m.never_scraped());
 
@@ -176,16 +178,15 @@ export function buildRows(data: CompareResponse, locale: string): Row[] {
 			m.never_scraped()
 		),
 		plain('discovered', m.discovered(), (t) => formatDateTime(t.discovered_at, locale)),
-		{
+		marked({
 			id: 'composition',
 			label: m.composition(),
-			differs: false,
 			cells: ts.map((t, i) => ({
 				testid: `compare-composition-${i}`,
 				text: null,
 				composition: compositionView(t, locale)
 			}))
-		}
+		})
 	);
 	return rows;
 }

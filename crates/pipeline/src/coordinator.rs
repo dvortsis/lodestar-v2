@@ -22,6 +22,7 @@ use lodestar_cluster::{
 use lodestar_metainfo::InfoHash;
 use lodestar_sources::{Funnel, FunnelCounts, Loss, Stage};
 
+use crate::books::Books;
 use crate::marginal::Marginal;
 use crate::rollups::Rollups;
 
@@ -59,29 +60,34 @@ pub(crate) fn loss_from_code(code: u8) -> Loss {
 /// The funnel accounting on the authority's events, and each worker's
 /// lease counts for Insights ([`Marginal`], WK-15).
 struct FunnelEvents {
+    books: Arc<Books>,
     funnel: Arc<FunnelCounts>,
     stats: Arc<LeaseStats>,
     marginal: Arc<Marginal>,
 }
 
 impl LeaseEvents for FunnelEvents {
-    fn harvested(&self, _key: &InfoHash, lease: &Lease) {
+    fn harvested(&self, key: &InfoHash, lease: &Lease) {
         self.stats.granted.fetch_add(1, Ordering::Relaxed);
-        self.funnel
-            .record(lease.cohort, lease.source, Stage::Harvested, None);
+        self.books.found(key, lease, || {
+            self.funnel
+                .record(lease.cohort, lease.source, Stage::Harvested, None);
+        });
         self.marginal.granted(lease);
     }
 
     /// A refetch's loss ends its lease but isn't the funnel's.
-    fn lost(&self, _key: &InfoHash, lease: &Lease, reason: u8) {
+    fn lost(&self, key: &InfoHash, lease: &Lease, reason: u8) {
         self.marginal.lost(lease, crate::unix_now());
         if crate::in_funnel(lease.cohort) {
-            self.funnel.record(
-                lease.cohort,
-                lease.source,
-                Stage::Lost,
-                Some(loss_from_code(reason)),
-            );
+            self.books.ended(key, lease, || {
+                self.funnel.record(
+                    lease.cohort,
+                    lease.source,
+                    Stage::Lost,
+                    Some(loss_from_code(reason)),
+                );
+            });
         }
     }
 
@@ -104,6 +110,8 @@ pub(crate) struct Coordinator {
     authority: Arc<LeaseAuthority>,
     pub stats: Arc<LeaseStats>,
     pub marginal: Arc<Marginal>,
+    /// The counts' rows in the saved queue.
+    pub books: Arc<Books>,
 }
 
 impl Coordinator {
@@ -122,7 +130,9 @@ impl Coordinator {
     ) -> Coordinator {
         let stats = Arc::new(LeaseStats::default());
         let marginal = Arc::new(Marginal::new(rollups));
+        let books = Arc::new(Books::default());
         let events = Arc::new(FunnelEvents {
+            books: books.clone(),
             funnel,
             stats: stats.clone(),
             marginal: marginal.clone(),
@@ -131,6 +141,18 @@ impl Coordinator {
             authority: Arc::new(LeaseAuthority::new(epoch, ttl_secs, events)),
             stats,
             marginal,
+            books,
+        }
+    }
+
+    /// Claims a key the built-in worker's intake found. `private`: this
+    /// find of it is private (§18.7), as its saved row then says.
+    pub fn claim_found(&self, c: Claim, private: bool, now: i64) -> Claimed {
+        if private {
+            let key = c.key;
+            (self.books).claiming_private(key, || self.claim(WorkerId::LOCAL, c, now))
+        } else {
+            self.claim(WorkerId::LOCAL, c, now)
         }
     }
 

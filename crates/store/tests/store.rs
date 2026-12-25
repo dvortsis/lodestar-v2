@@ -453,6 +453,7 @@ fn counters_add_up_inside_writes() {
             touches: &[],
             counters: &[c(5), Counter { key: 4, ..c(1) }],
             cohorts: &[cohort(7)],
+            queue: lodestar_store::QueueDelta::default(),
             events: &events,
             filtered: &[],
             swarm: &[],
@@ -1242,4 +1243,123 @@ fn a_value_that_does_not_decode_is_a_row_fault() {
     // The store maps any I/O error to `Compression`: not a row fault.
     let io = Error::Compression(std::io::Error::from(std::io::ErrorKind::Other));
     assert!(!io.is_row_fault());
+}
+
+/// The saved queue's rows come and go in the transaction that writes the
+/// counts of their finds and ends: both land, or neither. A purged source's
+/// rows aren't added.
+#[test]
+fn queue_rows_come_and_go_with_their_counts() {
+    use lodestar_metainfo::InfoHash;
+    use lodestar_store::{CohortCount, QueueDelta, QueueHolder, QueuedKey, SourceState};
+    let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+    let feed = store.register_source("feed", "1", 0).unwrap();
+    let gone = (store.register_source_as("gone", "1", SourceState::Purged, 0)).unwrap();
+    let key = |b: u8, source| QueuedKey {
+        info_hash: InfoHash([b; 20]),
+        source,
+        cohort: 470_000,
+        strategy: 2,
+        priority: 0,
+        attempts: 0,
+        private_source: b == 2,
+        held: None,
+    };
+    let count = |stage, count| CohortCount {
+        cohort: 470_000,
+        source: feed,
+        stage,
+        reason: 0,
+        count,
+    };
+    let rows = |store: &Store| {
+        let mut rows = store.load_fetch_queue().unwrap();
+        rows.sort_by_key(|r| r.info_hash.0);
+        rows
+    };
+    store
+        .write(&WriteBatch {
+            cohorts: &[count(1, 3)],
+            queue: QueueDelta {
+                added: &[key(1, feed), key(2, feed), key(3, feed), key(4, gone)],
+                ended: &[],
+            },
+            ..WriteBatch::default()
+        })
+        .unwrap();
+    assert_eq!(rows(&store), [key(1, feed), key(2, feed), key(3, feed)]);
+    // A refresh changes the rows there are, clears every other holder, and
+    // adds none.
+    let held = |k: QueuedKey, worker| QueuedKey {
+        priority: 9,
+        attempts: 4,
+        held: Some(QueueHolder {
+            worker,
+            token: u64::MAX,
+        }),
+        ..k
+    };
+    let first = [
+        held(key(1, feed), 7),
+        held(key(2, feed), 8),
+        held(key(9, feed), 9),
+    ];
+    store.refresh_fetch_queue(&first).unwrap();
+    assert_eq!(rows(&store), [first[0], first[1], key(3, feed)]);
+    // Of two entries for one key, the first counts.
+    (store.refresh_fetch_queue(&[held(key(3, feed), 5), key(3, feed)])).unwrap();
+    let freed = |k: QueuedKey| QueuedKey { held: None, ..k };
+    assert_eq!(
+        rows(&store),
+        [freed(first[0]), freed(first[1]), held(key(3, feed), 5)]
+    );
+    // A write that fails leaves the counts and the rows as they were.
+    let refused = store.write(&WriteBatch {
+        cohorts: &[count(4, 1)],
+        queue: QueueDelta {
+            added: &[key(5, feed)],
+            ended: &[(InfoHash([1; 20]), feed)],
+        },
+        prepared_by: &[1],
+        ..WriteBatch::default()
+    });
+    assert!(refused.is_err());
+    assert_eq!(rows(&store).len(), 3);
+    assert_eq!(store.cohorts(0, i64::MAX).unwrap(), [count(1, 3)]);
+    // Ended and found again in one batch: the new find's row.
+    let again = QueuedKey {
+        cohort: 470_001,
+        ..key(3, feed)
+    };
+    store
+        .write(&WriteBatch {
+            cohorts: &[count(4, 1)],
+            queue: QueueDelta {
+                added: &[again],
+                ended: &[(InfoHash([1; 20]), feed), (InfoHash([3; 20]), feed)],
+            },
+            ..WriteBatch::default()
+        })
+        .unwrap();
+    assert_eq!(rows(&store), [freed(first[1]), again]);
+    assert_eq!(
+        store.cohorts(0, i64::MAX).unwrap(),
+        [count(1, 3), count(4, 1)]
+    );
+    // The start's: rows out, their ends counted, and the settings, at once.
+    store
+        .start_fetch_queue(
+            &[InfoHash([2; 20])],
+            &[count(4, 1)],
+            &[],
+            &[("a", 5), ("b", 5)],
+        )
+        .unwrap();
+    assert_eq!(rows(&store), [again]);
+    assert_eq!(
+        store.cohorts(0, i64::MAX).unwrap(),
+        [count(1, 3), count(4, 2)]
+    );
+    let set = ["a", "b"].map(|k| store.setting_i64(k).unwrap());
+    assert_eq!(set, [Some(5), Some(5)]);
 }

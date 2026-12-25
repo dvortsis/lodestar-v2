@@ -87,6 +87,51 @@ pub struct BlobCodec {
     active: Option<i64>,
     compressor: Option<(Option<i64>, Compressor<'static>)>,
     decompressors: HashMap<Option<i64>, Decompressor<'static>>,
+    /// Blobs over [`BOUNDED_FROM`] are compressed within
+    /// [`BOUNDED_CONTEXT`] ([`BlobCodec::bounded`]).
+    bounded: bool,
+}
+
+/// Blobs a bounded codec compresses in a context of its own are over this.
+pub const BOUNDED_FROM: usize = 128 << 10;
+/// The most a bounded codec's context takes while it compresses, with a
+/// dictionary or without. zstd's memory isn't Rust's, so no count of what
+/// the program allocates shows it: its contexts are asked for their size.
+pub const BOUNDED_CONTEXT: usize = 5 << 20;
+/// The most of it a bounded codec keeps for the next blob. A larger context
+/// is let go at once.
+pub const KEPT_CONTEXT: usize = 2 << 20;
+
+/// A compressor that stays within [`BOUNDED_CONTEXT`] whatever it's given:
+/// every blob it writes reads as any other. Its tables are smaller than the
+/// level's own; its window isn't, so names that repeat far apart are still
+/// found. No dictionary: a blob this large gains nothing from one.
+fn bounded_compressor(level: i32) -> io::Result<Compressor<'static>> {
+    let mut c = Compressor::new(level)?;
+    c.set_parameter(CParameter::HashLog(17))?;
+    c.set_parameter(CParameter::ChainLog(18))?;
+    c.set_parameter(CParameter::ChecksumFlag(false))?;
+    Ok(c)
+}
+
+/// What's kept of `raw` compressed to `data`: whichever is smaller.
+fn smaller(raw: &[u8], mut data: Vec<u8>, dict_id: Option<i64>) -> Compressed {
+    if data.len() < raw.len() {
+        // Made for the worst case: what's kept is what it took.
+        data.shrink_to_fit();
+        Compressed {
+            codec: Codec::Zstd,
+            dict_id,
+            data,
+        }
+    } else {
+        drop(data);
+        Compressed {
+            codec: Codec::Raw,
+            dict_id: None,
+            data: raw.to_vec(),
+        }
+    }
 }
 
 impl std::fmt::Debug for BlobCodec {
@@ -107,7 +152,15 @@ impl BlobCodec {
             active: None,
             compressor: None,
             decompressors: HashMap::new(),
+            bounded: false,
         }
+    }
+
+    /// The codec with what it takes to compress bounded, for a machine with
+    /// little memory: a large blob comes out slightly larger.
+    pub(crate) fn bounded(mut self) -> BlobCodec {
+        self.bounded = true;
+        self
     }
 
     pub fn add_dict(&mut self, id: i64, dict: Vec<u8>) {
@@ -141,10 +194,16 @@ impl BlobCodec {
             active: self.active,
             compressor: None,
             decompressors: HashMap::new(),
+            bounded: self.bounded,
         }
     }
 
     pub fn compress(&mut self, raw: &[u8]) -> io::Result<Compressed> {
+        if self.bounded && raw.len() > BOUNDED_FROM {
+            // Let go at once, not kept beside what follows.
+            let data = bounded_compressor(self.level)?.compress(raw)?;
+            return Ok(smaller(raw, data, None));
+        }
         let active = self.active;
         if self.compressor.as_ref().is_none_or(|(id, _)| *id != active) {
             let mut c = match active {
@@ -158,19 +217,10 @@ impl BlobCodec {
         }
         let (_, c) = self.compressor.as_mut().expect("just set");
         let data = c.compress(raw)?;
-        Ok(if data.len() < raw.len() {
-            Compressed {
-                codec: Codec::Zstd,
-                dict_id: active,
-                data,
-            }
-        } else {
-            Compressed {
-                codec: Codec::Raw,
-                dict_id: None,
-                data: raw.to_vec(),
-            }
-        })
+        if self.bounded && c.context_mut().sizeof() > KEPT_CONTEXT {
+            self.compressor = None;
+        }
+        Ok(smaller(raw, data, active))
     }
 
     /// A stored blob's bytes, refusing one stored in more than
@@ -313,6 +363,89 @@ mod tests {
             i * 7919
         )
         .into_bytes()
+    }
+
+    /// About `len` bytes of names, as a file tree holds.
+    fn names(len: usize) -> Vec<u8> {
+        let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut out = Vec::new();
+        while out.len() < len {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let word = ["Pilot", "Winter", "Return", "Garden"][(x % 4) as usize];
+            out.extend(format!("{word}.E{:02}.{:x}.mkv", x % 24, x % 65_536).bytes());
+        }
+        out
+    }
+
+    /// The memory zstd takes isn't Rust's: only its context tells it. At the
+    /// level a worker uses, a small blob's is kept, and a large one's is
+    /// bounded and let go.
+    #[test]
+    fn a_bounded_codecs_context_stays_small() {
+        const LEVEL: i32 = 19;
+        for len in [BOUNDED_FROM + 1, 600_000, 4 << 20] {
+            let mut c = bounded_compressor(LEVEL).unwrap();
+            c.compress(&names(len)).unwrap();
+            let context = c.context_mut().sizeof();
+            assert!(context <= BOUNDED_CONTEXT, "{len}: {context}");
+            assert!(context > 0);
+        }
+        let samples: Vec<Vec<u8>> = (0..2_000).map(|n| names(200 + n)).collect();
+        let dict = train(&samples, 112_640).unwrap();
+        let mut codec = BlobCodec::new(LEVEL).bounded();
+        codec.add_dict(1, dict);
+        codec.set_active(Some(1));
+        for len in [900, 30_000, BOUNDED_FROM - 100, 4 << 20] {
+            let raw = names(len);
+            let z = codec.compress(&raw).unwrap();
+            assert_eq!(z.dict_id.is_none(), raw.len() > BOUNDED_FROM, "{len}");
+            let back = codec.decompress(z.codec, z.dict_id, &z.data).unwrap();
+            assert!(back == raw);
+            let kept = |c: &mut BlobCodec| {
+                let c = c.compressor.as_mut();
+                c.map_or(0, |(_, c)| c.context_mut().sizeof())
+            };
+            assert!(kept(&mut codec) <= KEPT_CONTEXT, "{len}");
+            assert_eq!(
+                kept(&mut codec) > 0,
+                len == 900,
+                "{len}: a usual one's is kept"
+            );
+            // Unbounded, the same blob shows what the one just used took.
+            if raw.len() <= BOUNDED_FROM {
+                let mut whole = codec.fork();
+                whole.bounded = false;
+                whole.compress(&raw).unwrap();
+                let took = kept(&mut whole);
+                assert!(took <= BOUNDED_CONTEXT, "{len}: {took}");
+            }
+        }
+    }
+
+    /// Only a large blob differs from what the store's own codec writes, and
+    /// that by a few percent.
+    #[test]
+    fn bounding_a_codec_changes_large_blobs_alone() {
+        let (mut store, mut bounded) = (BlobCodec::new(19), BlobCodec::new(19).bounded());
+        for len in [1, 900, 30_000, BOUNDED_FROM - 100] {
+            let raw = names(len);
+            assert_eq!(
+                store.compress(&raw).unwrap(),
+                bounded.compress(&raw).unwrap()
+            );
+        }
+        // Names once each, and the same ones in several folders.
+        for raw in [names(2 << 20), names(500_000).repeat(4)] {
+            let (a, b) = (
+                store.compress(&raw).unwrap(),
+                bounded.compress(&raw).unwrap(),
+            );
+            let (full, len) = (a.data.len(), b.data.len());
+            assert!(len <= full + full / 20, "{len} against {full}");
+            assert!(store.decompress(b.codec, b.dict_id, &b.data).unwrap() == raw);
+        }
     }
 
     #[test]

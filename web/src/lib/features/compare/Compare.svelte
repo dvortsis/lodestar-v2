@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PAGE_BODY_WIDE, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
+	import { PAGE_BODY, PAGE_FRAME, PAGE_H1, PAGE_HEADER } from '$lib/ui/layout/classes';
 	// /compare?h=a,b,c (§10.3, §10.6). One POST /compare per list; the server computes every
 	// difference, scale and file lists, so removing a column asks again and nothing is recomputed here.
 	import { tick, untrack, type Component } from 'svelte';
@@ -20,6 +20,7 @@
 	import { copyShortcut, copyText } from './copy-magnet';
 	import { compareHref, parseHashes } from './href';
 	import type { CompareResponse, LayoutProps } from './model';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 
 	// A skeleton for an answer under this long would only flash.
 	const SKELETON_DELAY_MS = 300;
@@ -192,14 +193,18 @@
 			});
 		}
 	}
+
+	pageTitle(() => m.compare_title());
 </script>
 
 <div class={PAGE_FRAME} data-page-frame="">
-	<div class={PAGE_BODY_WIDE}>
-		<h1 id="compare-heading" class={PAGE_H1} tabindex="-1">{m.compare_title()}</h1>
-		<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/compare"
-			>{m.help_link_compare()}</a
-		>
+	<div class={PAGE_BODY}>
+		<header class={PAGE_HEADER}>
+			<h1 id="compare-heading" class={PAGE_H1} tabindex="-1">{m.compare_title()}</h1>
+			<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/compare"
+				>{m.help_link_compare()}</a
+			>
+		</header>
 
 		{#if manual !== undefined}
 			<div class="cmp-manual" role="group" aria-label={m.compare_manual_label()}>
