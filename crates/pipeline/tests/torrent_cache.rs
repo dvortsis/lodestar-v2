@@ -747,13 +747,19 @@ mod wired {
     }
 
     /// A store holding one unverified item for `name`'s info dict, found by
-    /// source `by`: its key, its id and the dict.
+    /// source `by` just now: its key, its id and the dict. Not at [`T`]: the
+    /// running writer ages out an item that old at its first flush, 100 ms
+    /// in, which can come before the cache's file.
     fn with_item(
         store: &mut Store,
         by: &str,
         claimed: &str,
         name: &str,
     ) -> (InfoHash, i64, Vec<u8>) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         let src = store.register_source(by, "1", T).unwrap();
         let raw = info_bytes(name);
         let key = Info::parse(&raw).unwrap().primary_hash();
@@ -768,7 +774,7 @@ mod wired {
                 source: src,
                 private_source: false,
                 claims: Some(&c),
-                at: T,
+                at: now,
             }])
             .unwrap();
         let id = store.unverified(Network::Bt, &key.0).unwrap().unwrap().id;
