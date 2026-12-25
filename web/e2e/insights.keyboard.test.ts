@@ -25,14 +25,19 @@ test('keyboard-only: bar, range, compare, strip, table and drill-through', async
 	await kbd.press('Space');
 	await expect(page).toHaveURL(/compare=1/);
 
-	// A strip link moves focus to its level's heading.
-	await kbd.tabTo(page.getByTestId('insights-stage-fetch'));
+	// A strip link moves focus to its level's heading. The numbers are asked for again after each
+	// change, and until they are in, there is no strip: Tab would run past its place.
+	const strip = page.getByTestId('insights-stage-fetch');
+	await expect(strip).toBeVisible();
+	await kbd.tabTo(strip);
 	await kbd.press('Enter');
 	await expect(page.locator('#insights-funnel-heading')).toBeFocused();
 
-	// View as table.
+	// View as table: the next stop after the heading. The level is a chunk of its own, so the heading
+	// can have the focus before the panel is drawn, and Tab would go once round the page to reach it.
 	const toggle = page.getByTestId('insights-funnel-panel-toggle');
-	await kbd.tabTo(toggle);
+	await expect(toggle).toBeVisible();
+	expect(await kbd.tabTo(toggle)).toBe(1);
 	await kbd.press('Enter');
 	await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 
