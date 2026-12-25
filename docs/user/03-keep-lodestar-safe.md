@@ -25,6 +25,8 @@ To reach Lodestar from outside your home:
 
 A [port forward](glossary.md#port-forwarding) is a router rule that sends traffic from the internet to one device. A VPN instead makes your remote device act as if it were at home.
 
+**From 1.0, keep port `8091` private too.** It's the [cluster port](glossary.md#cluster-port), which [workers](glossary.md#worker) connect to. It's closed unless you turn workers on. Never forward it on your router either: connect workers over your home network or a private network such as Tailscale ([section 9.2](09-add-workers.md#92-keep-the-cluster-port-private)).
+
 ### Choose who can open the web UI with Docker
 <!-- index: LODESTAR_WEB_IP; 127.0.0.1; ufw; firewalld; VPS; published port -->
 
@@ -810,7 +812,7 @@ To restore on Unraid:
    If the data folder has no index for this version, the command prints `There's no search index yet.` instead. A folder Lodestar never started on is one example. That's fine: the start builds one. Until it's finished, searches use any index an older version left in the folder, so results can be incomplete or out of date.
 5. On the Docker tab, select the **Lodestar** icon, then **Start**.
    **Result:** Lodestar rebuilds the search index from the database. Results fill in while it runs.
-6. Sign out the other sessions and replace your API keys. The backup brings back the admin password, sessions and API keys that existed when it was made, including any key you revoked since. Sign in with the password from that time. Open the web UI, go to **Settings**, then **Security**, and select **Sign out other sessions…**. Revoke every API key listed there, including any you had revoked before, because the restore brings those back live. Then create new keys and paste them into the apps that use them. Changing the admin password on the same page also signs out every other browser.
+6. Sign out the other sessions and replace your API keys. The backup brings back the admin password, sessions and API keys that existed when it was made, including any key you revoked since. Sign in with the password from that time. Open the web UI, go to **Settings**, then **Security**, and select **Sign out other sessions…**. Revoke every API key listed there, including any you had revoked before, because the restore brings those back live. Then create new keys and paste them into the apps that use them. If you changed the admin password since the backup, change it again on the same page: the old one works until you do. Changing it also signs out every other browser.
 
 You can also copy the whole data folder while Lodestar is stopped. That copy includes a matching index, so step 4 doesn't apply when you restore it. After you put it back, give everything in it to Lodestar's user: `chown -R 99:100 /mnt/cache/appdata/lodestar`.
 

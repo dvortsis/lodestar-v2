@@ -7,13 +7,16 @@ Every field in the Lodestar Unraid template in one table. The recommended value 
 | Web UI | Port for the web page and API (`8090/tcp`) | `8090` | Never forward it on your router. |
 | DHT / peers (UDP) | Port for DHT traffic (`6881/udp`) | `6881` | Forwarding is optional and opens the port to the internet. |
 | Peers (TCP) | Reserved for incoming peers (planned) | `6881` | Nothing listens yet. Don't forward it. |
+| Cluster (TCP) | Port for workers, from 1.0 (`8091/tcp`) | Empty | Nothing uses it before 1.0. Never forward it on your router. |
 | Data | Index, database and settings (`/data`) | `/mnt/cache/appdata/lodestar` | Use a pool path, not `/mnt/user`. |
+| Companion files | Folder for one file, gluetun's post-rules (`/companions`) | `/mnt/user/appdata/lodestar-companions` | Keep it outside **Data** ([section 2.2](02-install-lodestar-on-unraid-and-docker.md#companion-files)). |
 | PUID | User ID Lodestar runs as; it makes Data this user's on start | `99` | Recommended: a number only Lodestar uses, such as `1500` (section 2.3). Never `0` (root). |
 | PGID | Group ID Lodestar runs as | `100` | Recommended: leave `100` (`users`). Never `0` (root group). |
 | TZ | Time zone for the digest hour and the install window | Your own zone, such as `Europe/Berlin`; `Etc/UTC` if unsure | Log timestamps stay UTC. A misspelled name means UTC ([section 2.2](02-install-lodestar-on-unraid-and-docker.md#tz-advanced)). |
-| Intensity | Crawler effort (`LODESTAR_INTENSITY`) | `balanced` | `aggressive` can overload home routers. |
+| Intensity | Crawler effort (`LODESTAR_INTENSITY`) | `balanced` | `aggressive` can overload home routers. Don't leave it empty: up to v0.6.1, Lodestar won't start. **(Newer than v0.6.1)** Empty means that you choose it in the app. |
 | Allowed host names | Extra names Lodestar answers to (`LODESTAR_HTTP_ALLOWED_HOSTS`) | Empty | Only the names you use; no wildcards. Restart to apply ([section 3.1](03-keep-lodestar-safe.md#open-lodestar-by-a-name)). |
-| DHT port | Gluetun template only (`LODESTAR_DHT_PORT`) | `6881` | Match the port your VPN provider forwards. |
+| DHT port | Gluetun template only (`LODESTAR_DHT_PORT`) | `6881` | Match the port your VPN provider forwards, or leave `6881`. Don't leave it empty: up to v0.6.1, Lodestar won't start. **(Newer than v0.6.1)** Empty counts as not set. |
+| Restart with gluetun | Gluetun template only (`LODESTAR_EXIT_ON_NETWORK_LOSS`) | `true` | Lodestar restarts after gluetun does. Never leave it empty: Lodestar won't start. |
 
 ## Updates settings on Windows
 
