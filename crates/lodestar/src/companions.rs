@@ -45,9 +45,9 @@ use lodestar_companions::inputs::{ContainerName, HostPath, NetworkName, Pgid, Pu
 use lodestar_companions::log_events::INSTALL_FAILED;
 use lodestar_companions::loopback::Approved;
 use lodestar_companions::manager::{
-    Api, ApiConfigure, Downloader, Health, Host, InstallToken, Launch, Manager, ManagerError,
-    Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, STORE_FAILED, Snapshot, Supervised,
-    field_of, fields_of, monitored,
+    Api, ApiConfigure, DOWNLOADS_HOME, Downloader, Health, Host, InstallToken, Launch, Manager,
+    ManagerError, Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, STORE_FAILED, Snapshot,
+    Supervised, field_of, fields_of, monitored,
 };
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::egress::Follows;
@@ -137,7 +137,7 @@ fn failure_of(code: &str, home: &Path) -> Option<CompanionFailure> {
     use lodestar_companions::manager::{KEY_MISSING, SETTINGS_DAMAGED};
     let file = || Some(shown_path(&home.join("config.xml")));
     let (code, file, setting) = match code {
-        prowlarr::LOGIN_NOT_ASKED | KEY_MISSING => (code, None, None),
+        prowlarr::LOGIN_NOT_ASKED | KEY_MISSING | DOWNLOADS_HOME => (code, None, None),
         STORE_FAILED => ("login_not_saved", None, None),
         SETTINGS_DAMAGED => (code, file(), None),
         _ => {
@@ -1467,9 +1467,47 @@ impl std::fmt::Debug for Service {
 /// How long the row says what Lodestar changed about a login of your own.
 const LOGIN_NOTICE_SECS: i64 = 30 * 86_400;
 
+/// Saves `previous` as `id`'s downloads folder again after its install
+/// failed with `e`. An update that was refused at its start tried the
+/// earlier version with the new folder too, so that one is started again
+/// with its own.
+async fn put_back(
+    manager: &Manager,
+    store: Arc<Mutex<Store>>,
+    id: CompanionId,
+    previous: Option<String>,
+    e: &ManagerError,
+) {
+    let again = previous.is_some() && matches!(e, ManagerError::Step { step: "start", .. });
+    let of = id.clone();
+    let saved =
+        tokio::task::spawn_blocking(move || save_downloads(&store, &of, previous.as_deref()));
+    if saved.await.map_or(true, |r| r.is_err()) {
+        lodestar_log::log_event!(
+            INSTALL_FAILED,
+            companion = configure::qbittorrent::ID,
+            version = "",
+            step = "downloads_restore",
+            reason = "store"
+        );
+    } else if again {
+        // If it doesn't start, its row says so.
+        let _ = manager.start(&id).await;
+    }
+}
+
 /// The manager's answer as the API's stable code.
 fn refused(e: ManagerError) -> CompanionsError {
     match e {
+        // An install's start refused its downloads folder: said of the field,
+        // as the check ahead of the install does.
+        ManagerError::Step {
+            step: "start",
+            code: DOWNLOADS_HOME,
+        } => CompanionsError::BadInput {
+            field: Some("downloads"),
+            code: "bad_downloads",
+        },
         ManagerError::Refused(Refusal::Unknown) => CompanionsError::Unknown,
         ManagerError::Refused(Refusal::Confirmation) => CompanionsError::Mismatch,
         ManagerError::Refused(r) => CompanionsError::Refused(r.code()),
@@ -2356,6 +2394,7 @@ pub(crate) fn downloads_rule(
     let real = check_downloads(data, id, Path::new(folder)).map_err(|e| match e {
         LimitsError::DownloadsOverlapData => "downloads_overlap_data",
         LimitsError::DownloadsInsideCompanion => "downloads_inside_companion",
+        LimitsError::DownloadsHome => "bad_downloads",
         _ => "downloads_not_found",
     })?;
     // Saved as the start will grant it, through any link; still a path
@@ -2555,21 +2594,10 @@ impl CompanionsApi for Service {
                 // still holds this companion's lock, so another install
                 // can't save its own in between (second read, I1), and
                 // even when the request was dropped.
-                if installed.is_err()
+                if let Err(e) = &installed
                     && let Some(previous) = before
-                    && tokio::task::spawn_blocking(move || {
-                        save_downloads(&store, &id, previous.as_deref())
-                    })
-                    .await
-                    .map_or(true, |r| r.is_err())
                 {
-                    lodestar_log::log_event!(
-                        INSTALL_FAILED,
-                        companion = configure::qbittorrent::ID,
-                        version = "",
-                        step = "downloads_restore",
-                        reason = "store"
-                    );
+                    put_back(&manager, store, id, previous, e).await;
                 }
                 installed
             })
@@ -4380,6 +4408,16 @@ mod tests {
         ] {
             assert_eq!(step(step_name, code), CompanionsError::Refused(says));
         }
+        // An install's start that refuses its downloads folder names the
+        // field (`tests/manager.rs` has the install that answers so).
+        assert_eq!(
+            step("start", "downloads_home"),
+            CompanionsError::BadInput {
+                field: Some("downloads"),
+                code: "bad_downloads"
+            }
+        );
+        assert_eq!(step("start", "spawn"), CompanionsError::Internal("spawn"));
         // Elsewhere a failed save isn't about that.
         assert_eq!(
             step("configure", "store"),
@@ -4395,6 +4433,7 @@ mod tests {
         for (code, want) in [
             ("login_not_asked", ("login_not_asked", None, None)),
             ("api_key_missing", ("api_key_missing", None, None)),
+            ("downloads_home", ("downloads_home", None, None)),
             ("store", ("login_not_saved", None, None)),
             ("settings_damaged", ("settings_damaged", Some(&file), None)),
             (
@@ -6423,7 +6462,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_first_native_qbittorrent_install_takes_a_downloads_folder() {
-        let (_t, dir) = plain_tmp();
+        let name = "companions::tests::a_first_native_qbittorrent_install_takes_a_downloads_folder";
+        let Some((_t, dir, people)) = with_a_home_of_its_own(name) else {
+            return;
+        };
         let s = native_in(&dir);
         let (qbt, prowlarr) = (
             CompanionId::parse("qbittorrent").unwrap(),
@@ -6444,6 +6486,13 @@ mod tests {
             })
         };
         assert_eq!(check(&qbt, None), refused("downloads_required"));
+        // Its account's home, what holds it and what's hidden in it, each a
+        // path that's fine by its form.
+        for bad in [people.join("me"), people.clone(), people.join("link")] {
+            assert!(HostPath::parse(bad.to_str().unwrap()).is_ok());
+            assert_eq!(check(&qbt, Some(&bad)), refused("bad_downloads"), "{bad:?}");
+        }
+        assert!(check(&qbt, Some(&people.join("me/dl"))).is_ok());
         let real = std::fs::canonicalize(&outside).unwrap();
         assert_eq!(
             check(&qbt, Some(&outside)),
@@ -6492,6 +6541,76 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
         assert!(!writable(&file));
         assert!(!writable(&dir.join("missing")));
+    }
+
+    /// Starts anything, and notes the downloads folder saved as it does.
+    #[cfg(unix)]
+    struct Folders(Arc<Mutex<Store>>, Mutex<Vec<Option<PathBuf>>>);
+
+    #[cfg(unix)]
+    impl Run for Folders {
+        fn start(&self, l: Launch) -> BoxFuture<'_, Result<(), &'static str>> {
+            let saved = downloads_row(&self.0, &l.id);
+            self.1.lock().unwrap().push(saved);
+            Box::pin(async { Ok(()) })
+        }
+        fn healthy<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
+            Box::pin(async { true })
+        }
+        fn stop<'a>(&'a self, _: &'a CompanionId) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn ready_run(&self, _: &CompanionId) -> Option<u64> {
+            None
+        }
+        fn recheck<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
+            Box::pin(async { true })
+        }
+        fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
+            None
+        }
+    }
+
+    /// After an update refused at its start, the earlier version is started
+    /// with its own downloads folder again. After any other failure, and a
+    /// first install's, the folder is only put back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_refused_at_its_start_goes_back_to_its_own_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
+        installed(&s, dir.path(), "qbittorrent").await;
+        stored(&s, "qbittorrent", Field::WebUiPassword);
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        let store = s.rows.0.clone();
+        drop(s);
+        let run = Arc::new(Folders(store.clone(), Mutex::default()));
+        let (m, _) = manager_with(
+            dir.path().to_path_buf(),
+            store.clone(),
+            pinned(),
+            NATIVE,
+            run.clone(),
+            Arc::new(Unwired),
+        )
+        .unwrap();
+        for (step, previous, starts) in [
+            ("start", Some("/srv/own"), true),
+            ("start", None, false),
+            ("health", Some("/srv/own"), false),
+        ] {
+            save_downloads(&store, &qbt, Some("/srv/new")).unwrap();
+            let previous = previous.map(str::to_owned);
+            let e = ManagerError::Step {
+                step,
+                code: DOWNLOADS_HOME,
+            };
+            put_back(&m, store.clone(), qbt.clone(), previous.clone(), &e).await;
+            let previous = previous.map(PathBuf::from);
+            assert_eq!(downloads_row(&store, &qbt), previous);
+            let with = std::mem::take(&mut *run.1.lock().unwrap());
+            assert_eq!(with, Vec::from_iter(starts.then_some(previous)), "{step}");
+        }
     }
 
     /// CMP-02: the saved folder reaches each start (its grant) and each
@@ -6651,6 +6770,32 @@ mod tests {
         let t = tempfile::Builder::new().prefix("t").tempdir().unwrap();
         let p = std::fs::canonicalize(t.path()).unwrap();
         (t, p)
+    }
+
+    /// Runs the test `name` again in a process of its own whose `HOME` is
+    /// `<people>/me`: there, a temporary folder and `<people>`; here,
+    /// `None`, once it passed.
+    #[cfg(unix)]
+    fn with_a_home_of_its_own(name: &str) -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
+        const AGAIN: &str = "LODESTAR_TEST_OWN_HOME";
+        if let Some(people) = std::env::var_os(AGAIN) {
+            let (t, dir) = plain_tmp();
+            return Some((t, dir, people.into()));
+        }
+        let (_t, dir) = plain_tmp();
+        for d in ["me/.config", "me/dl"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::os::unix::fs::symlink(dir.join("me/.config"), dir.join("link")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("HOME", dir.join("me"))
+            .env(AGAIN, &dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        None
     }
 
     #[cfg(unix)]

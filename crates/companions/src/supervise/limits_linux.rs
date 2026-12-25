@@ -40,6 +40,7 @@ use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit};
 
+use super::limits::reaches_home;
 use super::limits::{
     Applied, Folders, Launcher, Level, Limits, LimitsError, Mechanism, Report, Sandboxed,
 };
@@ -448,13 +449,18 @@ struct Views {
     own: View,
     home: View,
     install: View,
+    /// The home folders of Lodestar's account.
+    homes: Vec<View>,
 }
 
 /// What a writable grant, seen as `(dev, path)`, would reach that the
 /// path checks refuse: the data folder (or a folder holding it), the
 /// data folder outside the companion's own, the companion's own folder
-/// itself, or its home or install folder. `in_home` skips the home rule
-/// for what lies inside home, which home's own grant covers.
+/// itself, its home or install folder, or a home folder of Lodestar's
+/// account ([`reaches_home`]). `in_home` skips the home rule for what lies
+/// inside the companion's home, which home's own grant covers. What lies
+/// in the companion's own folder is that folder's to judge, wherever the
+/// data folder is.
 fn clash(v: &Views, dev: &str, p: &Path, in_home: bool) -> Option<LimitsError> {
     let on = |w: &View| w.0 == dev;
     let (data, own) = (&v.data.1, &v.own.1);
@@ -464,7 +470,12 @@ fn clash(v: &Views, dev: &str, p: &Path, in_home: bool) -> Option<LimitsError> {
     let inside = (on(&v.install) && p.starts_with(&v.install.1))
         || (on(&v.own) && p == own)
         || (!in_home && on(&v.home) && p.starts_with(&v.home.1));
-    inside.then_some(LimitsError::DownloadsInsideCompanion)
+    if inside {
+        return Some(LimitsError::DownloadsInsideCompanion);
+    }
+    let own = on(&v.own) && p.starts_with(own);
+    let homes = v.homes.iter().any(|h| on(h) && reaches_home(&h.1, p));
+    (homes && !own).then_some(LimitsError::DownloadsHome)
 }
 
 /// The path checks again, on the filesystem itself, for each writable
@@ -478,9 +489,10 @@ pub(crate) fn mounts_ok(
     data: &Path,
     own: &Path,
     install: &Path,
+    homes: &[PathBuf],
 ) -> Result<(), LimitsError> {
     let table = std::fs::read("/proc/self/mountinfo").map_err(|_| LimitsError::MountsUnreadable)?;
-    mounts_ok_in(&table, downloads, home, data, own, install)
+    mounts_ok_in(&table, downloads, home, data, own, install, homes)
 }
 
 fn mounts_ok_in(
@@ -490,6 +502,7 @@ fn mounts_ok_in(
     data: &Path,
     own: &Path,
     install: &Path,
+    homes: &[PathBuf],
 ) -> Result<(), LimitsError> {
     let view = |p: &Path| fs_view(table, p).ok_or(LimitsError::MountsUnreadable);
     let v = Views {
@@ -497,6 +510,7 @@ fn mounts_ok_in(
         own: view(own)?,
         home: view(home)?,
         install: view(install)?,
+        homes: homes.iter().map(|h| view(h)).collect::<Result<_, _>>()?,
     };
     let grants = downloads
         .map(|d| (d, false))
@@ -953,6 +967,7 @@ mod tests {
                 Path::new("/var/lib/lodestar"),
                 own,
                 &own.join("5.0.3"),
+                &[],
             )
         };
         let overlap = Err(LimitsError::DownloadsOverlapData);
@@ -1018,6 +1033,7 @@ mod tests {
                 Path::new("/var/lib/lodestar"),
                 own,
                 &own.join("5.0.3"),
+                &[],
             )
         };
         assert_eq!(run("/srv/dl"), Ok(()));
@@ -1035,6 +1051,7 @@ mod tests {
                 Path::new("/var/lib/lodestar"),
                 own,
                 &own.join("5.0.3"),
+                &[],
             ),
             overlap
         );
@@ -1047,6 +1064,7 @@ mod tests {
                 Path::new("/var/lib/lodestar"),
                 own,
                 &own.join("5.0.3"),
+                &[],
             ),
             Ok(())
         );
@@ -1054,6 +1072,60 @@ mod tests {
         assert_eq!(
             fs_view(&latin1, Path::new(OsStr::from_bytes(b"/media/caf\xe9/x"))),
             Some(("8:33".to_owned(), PathBuf::from("/x")))
+        );
+    }
+
+    /// X-cmp-home-guard: a home folder is found at every place it's
+    /// mounted, and below the downloads folder.
+    #[test]
+    fn a_home_folder_is_caught_at_its_other_mounts() {
+        // /home/me is on `/`; /mnt/alias shows /home. /people is a disk of
+        // its own that holds `you`, also mounted at /srv/all/people.
+        let base = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                    2 1 8:1 /home /mnt/alias rw - ext4 /dev/sda1 rw\n\
+                    3 1 8:17 / /people rw - ext4 /dev/sdb1 rw\n";
+        let at = |table: &str, data: &str, dl: &str| {
+            let own = Path::new(data).join("companions/q");
+            mounts_ok_in(
+                table.as_bytes(),
+                Some(Path::new(dl)),
+                &own.join("home"),
+                Path::new(data),
+                &own,
+                &own.join("5.0.3"),
+                &["/home/me".into(), "/people/you".into()],
+            )
+        };
+        let check = |table: &str, dl: &str| at(table, "/var/lib/lodestar", dl);
+        let refused = Err(LimitsError::DownloadsHome);
+        for bad in ["/mnt/alias/me", "/mnt/alias", "/mnt/alias/me/.config/x"] {
+            assert_eq!(check(base, bad), refused, "{bad}");
+        }
+        for good in ["/mnt/alias/me/dl", "/mnt/alias/other", "/people/dl", "/srv"] {
+            assert_eq!(check(base, good), Ok(()), "{good}");
+        }
+        // Mounted below the downloads folder: the home itself, a folder that
+        // holds it, a hidden folder in it, and an ordinary one.
+        for (root, want) in [
+            ("8:1 /home/me", refused),
+            ("8:17 /", refused),
+            ("8:17 /you/.ssh", refused),
+            ("8:17 /you/films", Ok(())),
+        ] {
+            let table = format!("{base}4 1 {root} /srv/all/x rw - ext4 /dev/x rw\n");
+            assert_eq!(check(&table, "/srv/all"), want, "{root}");
+            // Below the companion's own home too.
+            let home = "/var/lib/lodestar/companions/q/home/x";
+            let table = format!("{base}4 1 {root} {home} rw - ext4 /dev/x rw\n");
+            assert_eq!(check(&table, "/srv/dl"), want, "{root}");
+        }
+        // The data folder in a hidden folder of the home, as when you run
+        // Lodestar yourself: its companions still start.
+        let hidden = "/home/me/.local/share/lodestar";
+        assert_eq!(at(base, hidden, "/home/me/dl"), Ok(()));
+        assert_eq!(
+            at(base, hidden, "/mnt/alias/me"),
+            Err(LimitsError::DownloadsOverlapData)
         );
     }
 

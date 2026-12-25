@@ -586,7 +586,8 @@ const eventNamesLimits = {
 	// runner §2.26, X-sec-SD-24: measured 6800 B with the four check events, + 10%, rounded up to 64 B.
 	workers: '7488 B',
 	api: '650 B',
-	companions: '1160 B',
+	// X-cmp-home-guard (runner grant, 2026-12-25): 1,160 → 1,164 B, measured 1,164 B: a failed start too.
+	companions: '1164 B',
 	// runner §2.26, X-tls-root-load-event: measured 1220 B with the two root-load events, + 300 B.
 	integrations: '1520 B',
 	// runner §2.26, X-healthz-count-async: measured 3432 B with the torrents-counted event and the
@@ -1811,8 +1812,9 @@ export default [
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
 	// couldn't be saved (X-sec-S6-05-b); 3.52 kB with one for settings that weren't confirmed and a
 	// fuller warning (X-cmp-pins); 3,537 B with what to do about one that couldn't be saved (runner
-	// grant, 2026-12-25).
-	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3537 B'),
+	// grant, 2026-12-25). + the reason for a refused downloads folder (X-cmp-home-guard, runner
+	// grant, 2026-12-25): 3,537 → 3,729 B, measured 3,729 B.
+	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3729 B'),
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
 	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
 	// 7,715 B with `main`'s newer Vite.

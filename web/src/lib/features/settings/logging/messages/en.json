@@ -534,7 +534,7 @@
 	"settings_logging_ev_companions_installed_n": "Companion installed",
 	"settings_logging_ev_companions_installed_h": "A companion was installed or updated.",
 	"settings_logging_ev_companions_install_failed_n": "Companion install failed",
-	"settings_logging_ev_companions_install_failed_h": "A companion install stopped and was undone.",
+	"settings_logging_ev_companions_install_failed_h": "An install or start failed. An install is undone.",
 	"settings_logging_ev_companions_rolled_back_n": "Companion update undone",
 	"settings_logging_ev_companions_rolled_back_h": "An update failed; the old version runs again.",
 	"settings_logging_ev_companions_removed_n": "Companion removed",
