@@ -166,7 +166,13 @@
 	{#await import('./MissingAlert.svelte') then Missing}
 		<Missing.default />
 	{:catch}
-		<div class={PAGE_FRAME}><Banner kind="error">{m.alerts_error_load()}</Banner></div>
+		<div class={PAGE_FRAME}>
+			<div class="al-missing">
+				<h1 class={PAGE_H1} tabindex="-1">{m.alerts_not_found_title()}</h1>
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- alertsPath() resolves -->
+				<a href={alertsPath()} class="btn btn-primary">{m.alerts_back()}</a>
+			</div>
+		</div>
 	{/await}
 {:else}
 	<div class={PAGE_FRAME} data-page-frame="">

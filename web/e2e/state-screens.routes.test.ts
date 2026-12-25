@@ -1,5 +1,10 @@
 // One screen for "this isn't here" and "can't reach Lodestar" (X-va-page-frame-a; VA-034, 096, 120).
 import type { Page } from '@playwright/test';
+import { crawlerFixture, overviewFixture } from '../src/lib/features/insights/overview/fixtures';
+import {
+	SettingsBackend,
+	type MockLike
+} from '../src/lib/features/settings/form/testing/e2e-backend';
 import { crawlerEvent, engage, liveEvents } from './support/events-server';
 import type { OpenApiMock } from './mock/openapi-mock';
 import { expect as base, test } from './support/test';
@@ -32,10 +37,10 @@ const MISSING: {
 	},
 	{
 		name: 'an Insights stage',
-		path: '/insights/zzword?range=30d',
+		path: '/insights/zzword?range=30d&zz=1',
 		title: 'Page not found',
 		back: 'Go to Insights',
-		to: /^\/insights\?range=30d(&|$)/
+		to: /^\/insights\?range=30d$/
 	},
 	{
 		name: 'a Settings screen',
@@ -123,6 +128,14 @@ async function serverGone(page: Page, events: { drop(): Promise<void> }) {
 	});
 	await events.drop();
 }
+/** How far the title's text is from the middle of the window. */
+const offCentre = (page: Page) =>
+	screenOf(page).evaluate((el) => {
+		const range = document.createRange();
+		range.selectNodeContents(el.querySelector('h1')!);
+		const box = range.getBoundingClientRect();
+		return Math.abs(box.left - (document.documentElement.clientWidth - box.right));
+	});
 const lost = (page: Page) => page.getByTestId('reconnecting-banner');
 
 for (const width of [390, 1366])
@@ -247,12 +260,14 @@ for (const path of ['/insights/zzword', '/settings/zzword', '/help/zzword', '/al
 
 for (const [name, odd] of [
 	['very long', 'zzword'.repeat(300)],
+	['with a bracket in its query', 'zzword?range=[30d]&q=[zzword]'],
 	['with markup and a right-to-left mark', encodeURIComponent('\u202ezzword<img src=x>"&')]
 ] as const)
-	for (const part of ['', '/insights', '/settings', '/help', '/alerts', '/t'])
-		test(`an address ${name} isn’t shown, ${part || 'top level'}`, async ({ page, go }) => {
+	for (const part of ['', '/constructor', '/insights', '/settings', '/help', '/alerts', '/t'])
+		test(`an address ${name} isn’t shown, ${part || 'top level'}`, async ({ page }) => {
 			await page.setViewportSize({ width: 320, height: 800 });
-			await go(`${part}/${odd}`);
+			// Not `go()`, which would encode the brackets.
+			await page.goto(`${part}/${odd}`);
 			await expect(screenOf(page)).toBeVisible();
 			expect(await page.locator('body').innerText()).not.toMatch(/zzword|<img/);
 			await expect(page).toHaveTitle('Page not found');
@@ -261,3 +276,160 @@ for (const [name, odd] of [
 				await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
 			).toBeLessThanOrEqual(0);
 		});
+
+/** Goes there inside the app, as a link would. */
+const visit = (page: Page, to: string) =>
+	page.evaluate((href) => {
+		const a = document.createElement('a');
+		a.href = href;
+		document.querySelector('#main')!.append(a);
+		a.click();
+	}, to);
+const said = (page: Page) => page.locator('#svelte-announcer');
+
+for (const m of MISSING.filter((m) => m.path !== '/zzword'))
+	for (const how of ['the step back', 'Back'])
+		test(`${m.name} that isn’t there leaves its title behind with ${how}`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			m.mock?.(mock);
+			// Alerts and the pages a step back leads to.
+			mock.on('listSavedSearches', []);
+			mock.on('getInsightsOverview', overviewFixture());
+			mock.on('getCrawler', crawlerFixture());
+			if (m.path.startsWith('/settings'))
+				new SettingsBackend({ sections: [] } as never, []).attach(mock as unknown as MockLike);
+			await go('/alerts');
+			await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
+			await visit(page, m.path);
+			await expect(screenOf(page)).toBeVisible();
+			await expect(page).toHaveTitle(new RegExp(`^${m.title}`));
+			if (how === 'Back') await page.goBack();
+			else await screenOf(page).getByRole('link').click();
+			await expect(screenOf(page)).toHaveCount(0);
+			await expect(page).not.toHaveTitle(new RegExp(`^${m.title}`));
+			await expect(page).toHaveTitle(/Lodestar$/);
+			await expect(said(page)).toHaveText(/Lodestar$/);
+		});
+
+test('a missing alert or torrent is said, as it comes after the navigation', async ({
+	page,
+	go,
+	mock
+}) => {
+	for (const m of MISSING.filter((m) => m.mock)) {
+		m.mock!(mock);
+		await go(m.path);
+		await expect(page.getByRole('main').getByRole('alert')).toContainText(m.title);
+	}
+});
+
+/** Fails the chunks whose code has `text`, and says whether one was asked for. */
+async function without(page: Page, text: RegExp) {
+	const cut: string[] = [];
+	await page.route('**/_app/immutable/chunks/*.js', async (route) => {
+		const response = await route.fetch();
+		const body = await response.text();
+		if (!text.test(body)) return route.fulfill({ response, body });
+		cut.push(route.request().url());
+		return route.abort();
+	});
+	return cut;
+}
+
+test('a deleted alert says so and leads back, even if its screen can’t load', async ({
+	page,
+	go,
+	mock
+}) => {
+	MISSING.find((m) => m.path === '/alerts/77')!.mock!(mock);
+	const cut = await without(page, /state-screen/);
+	await go('/alerts/77');
+	await expect(
+		page.getByRole('heading', { level: 1, name: "This alert doesn't exist any more" })
+	).toBeVisible();
+	expect(cut.length).toBeGreaterThan(0);
+	await expect(
+		page.getByRole('main').getByRole('link', { name: 'Back to Alerts' })
+	).toHaveAttribute('href', /^\/alerts(\?|$)/);
+});
+
+test('without the part that draws the picture, the text is in the middle', async ({ page, go }) => {
+	await page.setViewportSize({ width: 1366, height: 800 });
+	const cut = await without(page, /data-scene/);
+	await go('/zzword');
+	await expect(screenOf(page).getByRole('heading', { level: 1 })).toHaveText('Page not found');
+	await expect.poll(() => cut.length).toBeGreaterThan(0);
+	await expect.poll(() => offCentre(page)).toBeLessThanOrEqual(2);
+});
+
+test('in a short, wide window, where there is no picture, the text is in the middle', async ({
+	page,
+	go
+}) => {
+	await page.setViewportSize({ width: 1366, height: 560 });
+	await go('/zzword');
+	await expect(screenOf(page).getByRole('heading', { level: 1 })).toHaveText('Page not found');
+	await expect(screenOf(page).locator('img')).toBeHidden();
+	expect(await offCentre(page)).toBeLessThanOrEqual(2);
+});
+
+test('with illustrations off, the text never moves', async ({ page, go }) => {
+	await page.setViewportSize({ width: 1366, height: 800 });
+	await page.addInitScript(() => {
+		localStorage.setItem('lodestar.appearance', JSON.stringify({ illustrations: false }));
+		const seen: number[] = [];
+		Object.assign(window, { seen });
+		const look = () => {
+			const h1 = document.querySelector('[data-testid="state-screen"] h1');
+			if (h1) seen.push(Math.round(h1.getBoundingClientRect().left));
+			requestAnimationFrame(look);
+		};
+		requestAnimationFrame(look);
+	});
+	// The part that draws the picture comes late, if it's asked for: the text must not have waited for it.
+	let release = () => {};
+	const held = new Promise<void>((done) => (release = done));
+	await page.route('**/_app/immutable/chunks/*.js', async (route) => {
+		const response = await route.fetch();
+		const body = await response.text();
+		if (/data-scene/.test(body)) await held;
+		await route.fulfill({ response, body });
+	});
+	await go('/zzword');
+	const seen = () => page.evaluate(() => (window as unknown as { seen: number[] }).seen);
+	await expect.poll(async () => (await seen()).length).toBeGreaterThan(5);
+	release();
+	const early = (await seen()).length;
+	await expect.poll(async () => (await seen()).length).toBeGreaterThan(early + 30);
+	expect(new Set(await seen()).size).toBe(1);
+});
+
+test('with the server gone, the plain stand-in isn’t shown before the screen', async ({
+	page,
+	go,
+	mock
+}) => {
+	mock.on('listSavedSearches', []);
+	const events = await liveEvents(page, crawlerEvent());
+	await go('/alerts');
+	await engage(page);
+	await expect(page.getByTestId('status-pill')).toHaveAttribute('data-state', 'crawling');
+	await page.evaluate(() => {
+		const alerts: Element[] = [];
+		Object.assign(window, { alerts });
+		new MutationObserver((all) => {
+			for (const { addedNodes } of all)
+				for (const n of addedNodes)
+					if (n instanceof Element)
+						for (const a of [n, ...n.querySelectorAll('*')])
+							if (a.matches('[role="alert"]')) alerts.push(a);
+		}).observe(document.querySelector('#main')!, { childList: true, subtree: true });
+	});
+	await serverGone(page, events);
+	await visit(page, '/compare');
+	await expect(page.getByTestId('offline-status')).toHaveText(/^Trying again in/);
+	expect(await page.evaluate(() => (window as unknown as { alerts: [] }).alerts.length)).toBe(1);
+});
