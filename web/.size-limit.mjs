@@ -2054,7 +2054,9 @@ export default [
 	// measured 45,010 B; limit = measured + ~1%.
 	// X-va-dialogs (runner grant, 2026-12-23): 45.46 KB → 45,712 B, measured 45,712 B: the same modal
 	// changes as Settings companions parts.
-	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45712 B'),
+	// X-workers-say-so (runner §2.26, 2026-12-25): 45,712 → 45,898 B, measured 45,878 B: what the CPU and
+	// memory limits do, and longer texts for a drained and an offline worker, in en and zh.
+	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45898 B'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
 	// X-crfix-companions part 2 (runner §2.26): 27.5 → 29.25 KB, measured 29.06 kB (+1.65 kB): the
 	// same install dialog's downloads folder (CMP-02).

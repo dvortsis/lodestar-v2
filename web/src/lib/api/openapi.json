@@ -30007,6 +30007,7 @@
           "cpu_permille",
           "dht",
           "display_name",
+          "drained",
           "external_ips",
           "fetched",
           "id",
@@ -30075,6 +30076,10 @@
               "null"
             ],
             "description": "The name the admin gave it here (`PATCH`), shown in place of\n`name`; null when none is set. `name` and `id` don't change."
+          },
+          "drained": {
+            "type": "boolean",
+            "description": "A drain stands and the worker isn't connected: it stops again each\ntime it starts, until it's resumed or the main Lodestar restarts (a\ndrain isn't saved; a pause is). `status` then says `offline`, or\n`quarantined` for one that is quarantined too."
           },
           "external_ips": {
             "type": "array",
@@ -30205,7 +30210,7 @@
           "down_kbps": {
             "type": "integer",
             "format": "int32",
-            "description": "Download cap in kB/s.",
+            "description": "Download cap in kB/s. Not supported yet: a saved one changes nothing.",
             "minimum": 0
           },
           "ram_mb": {
@@ -30217,7 +30222,47 @@
           "up_kbps": {
             "type": "integer",
             "format": "int32",
-            "description": "Upload cap in kB/s.",
+            "description": "Upload cap in kB/s. Not supported yet: a saved one changes nothing.",
+            "minimum": 0
+          }
+        }
+      },
+      "WorkerBudgetPatch": {
+        "type": "object",
+        "description": "A worker's resource budget as a `PATCH` sets it.",
+        "required": [
+          "cpu_permille",
+          "ram_mb"
+        ],
+        "properties": {
+          "cpu_permille": {
+            "type": "integer",
+            "format": "int32",
+            "description": "CPU share in ‰, 1–1000.",
+            "minimum": 0
+          },
+          "down_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Not supported yet: leave it out. A value is refused (422).",
+            "minimum": 0
+          },
+          "ram_mb": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Memory cap in MB.",
+            "minimum": 0
+          },
+          "up_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Not supported yet: leave it out. A value is refused (422).",
             "minimum": 0
           }
         }
@@ -30244,12 +30289,12 @@
         "properties": {
           "allowed": {
             "type": "boolean",
-            "description": "\"Allow workers\" is on and the cluster port is serving."
+            "description": "Workers are on (`[cluster] enabled`) and the cluster port is serving."
           },
           "offline": {
             "type": "integer",
             "format": "int64",
-            "description": "Of `workers`, how many are offline. Counted here, with `skewed`, so\nevery screen shows the server's number (`docs/metrics.md`).",
+            "description": "Of `workers`, how many are offline and not `drained`: one that was\ntold to stop is no problem to report. Counted here, with `skewed`, so\nevery screen shows the server's number (`docs/metrics.md`).",
             "minimum": 0
           },
           "skewed": {
@@ -30265,7 +30310,7 @@
               },
               {
                 "$ref": "#/components/schemas/ClusterStartFailure",
-                "description": "Why the cluster port couldn't open, while \"Allow workers\" is on and\nit's being tried again; null otherwise (X-cluster-start-retry). While\nit's set, `allowed` is false: the port isn't serving."
+                "description": "Why the cluster port couldn't open, while workers are on and\nit's being tried again; null otherwise (X-cluster-start-retry). While\nit's set, `allowed` is false: the port isn't serving."
               }
             ]
           },
@@ -30280,10 +30325,10 @@
       },
       "WorkerPatch": {
         "type": "object",
-        "description": "`PATCH /workers/{id}`: any of these; absent fields are kept. `budget`\nis sent whole, all four fields.",
+        "description": "`PATCH /workers/{id}`: any of these; absent fields are kept. `budget`\nis sent whole, both fields.",
         "properties": {
           "budget": {
-            "$ref": "#/components/schemas/WorkerBudget"
+            "$ref": "#/components/schemas/WorkerBudgetPatch"
           },
           "dht": {
             "$ref": "#/components/schemas/DhtPin"
