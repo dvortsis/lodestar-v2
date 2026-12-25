@@ -136,6 +136,25 @@ describe('Toaster', () => {
 		expect(screen.getByRole('link', { name: 'View' })).toBeTruthy();
 	});
 
+	it('keeps a press on it from what closes on an outside press, except on its link', () => {
+		render(Toaster, { dismissLabel: 'Close' });
+		toast.push({ text: 'Alert created', action: { label: 'View', href: '/alerts/7' } });
+		flushSync();
+		const outside = vi.fn();
+		document.addEventListener('pointerdown', outside);
+		const press = (el: Element, type = 'pointerdown') =>
+			el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+		press(screen.getByText('Alert created'));
+		press(screen.getByRole('button', { name: 'Close' }));
+		expect(outside).not.toHaveBeenCalled();
+		press(screen.getByRole('link', { name: 'View' }));
+		expect(outside).toHaveBeenCalledTimes(1);
+		document.removeEventListener('pointerdown', outside);
+		// Dismiss leaves focus where it is. The text can still be selected.
+		expect(press(screen.getByRole('button', { name: 'Close' }), 'mousedown')).toBe(false);
+		expect(press(screen.getByText('Alert created'), 'mousedown')).toBe(true);
+	});
+
 	it('dismiss button has a name and removes the toast', async () => {
 		render(Toaster, { dismissLabel: 'Close notification' });
 		toast.push({ text: 'Saved' });
