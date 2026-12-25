@@ -1711,15 +1711,20 @@ impl Guided {
     }
 
     /// Sends the watch the companions as stored now. Run at the end of the
-    /// write that changed them, so a dropped request still updates it.
-    /// Blocking.
-    fn relist(&self) -> impl FnOnce(&Mutex<Store>) + Send + 'static {
+    /// write that changed `id`'s rows, so a dropped request still updates
+    /// it. If they can't be read back, `id` leaves the list and the others
+    /// stay: what the list said of it no longer holds. Blocking.
+    fn relist(&self, id: &CompanionId) -> impl FnOnce(&Mutex<Store>) + Send + 'static {
         let (added, cat, rt) = (self.added.clone(), self.catalogue, self.runtime);
-        move |s| {
-            // A read that fails keeps the list as it was.
-            if let Some(l) = listed(s, cat, rt) {
+        let id = id.clone();
+        move |s| match listed(s, cat, rt) {
+            Some(l) => {
                 added.send_replace(l);
             }
+            None => added.send_modify(|l| {
+                l.confirmed.retain(|(c, _)| *c != id);
+                l.unconfirmed.retain(|(c, _)| *c != id);
+            }),
         }
     }
 
@@ -1932,7 +1937,7 @@ impl CompanionsGuidedApi for Guided {
             self.unplan();
             let key = guided::target_key(&e.id);
             let row = StoredTarget::of(&target).to_row();
-            let relist = self.relist();
+            let relist = self.relist(&e.id);
             self.write(one, move |s| {
                 let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
                 s.lock()
@@ -2225,7 +2230,7 @@ impl CompanionsGuidedApi for Guided {
                     .map(|f| CredentialKey::new(e.id.clone(), *f).row_key()),
             );
             let gone = keys.clone();
-            let relist = self.relist();
+            let relist = self.relist(&e.id);
             let _one = self
                 .write(one, move |s| {
                     let keys: Vec<&str> = gone.iter().map(String::as_str).collect();

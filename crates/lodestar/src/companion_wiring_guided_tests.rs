@@ -2288,6 +2288,66 @@ async fn an_added_address_is_watched_and_is_sent_no_credential() {
         .unwrap();
 }
 
+/// Removing a companion ends its checks, and the gate stops counting it,
+/// also when the companions' rows can't be read back after the removal.
+/// Another one's place in the list stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_companion_leaves_the_list_when_its_rows_cant_be_read_back() {
+    use lodestar_pipeline::requires::Snapshot::Known;
+    for confirmed in [true, false] {
+        let (addr, _, _) = recording(Answers::Qbittorrent).await;
+        let target = guided::target_key(&qbt());
+        let row = format!(r#"{{"kind":"url","url":"http://{addr}"}}"#);
+        let origin = guided::origin_key(&qbt());
+        let mut rows = vec![(target.as_str(), row.as_str())];
+        if confirmed {
+            rows.push((origin.as_str(), "confirmed"));
+        }
+        let mut w = watching_over(&rows).await;
+        w.sees(CompanionSeen::Answers).await;
+        let counted = |g: &lodestar_pipeline::requires::Snapshot| matches!(g, Known(p) if p.companions.contains_key("qbittorrent"));
+        if confirmed {
+            tokio::time::timeout(DEADLINE, w.gate.wait_for(counted))
+                .await
+                .expect("a confirmed companion wasn't counted")
+                .unwrap();
+        }
+        let other = (
+            CompanionId::parse("prowlarr").unwrap(),
+            Target::Loopback(lodestar_companions::inputs::PortNumber::new(9696).unwrap()),
+        );
+        w.wired
+            .added
+            .send_modify(|l| l.confirmed.push(other.clone()));
+        // The removal leaves a row whose key isn't text, so reading the
+        // companions' rows back fails.
+        lodestar_store::rusqlite::Connection::open(w.f.dir.path().join("db"))
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER unreadable AFTER DELETE ON settings WHEN old.key = '{target}'
+                 BEGIN INSERT INTO settings (key, value)
+                 VALUES ('companions.' || CAST(X'FF' AS TEXT), ''); END;"
+            ))
+            .unwrap();
+        w.f.guided.forget("qbittorrent".into()).await.unwrap();
+        assert!(texts(&w.f.store).is_err(), "the rows were read back");
+        let left = w.wired.added.borrow().clone();
+        assert_eq!((left.confirmed, left.unconfirmed), (vec![other], vec![]));
+        let mut watched = w.wired.watched.clone();
+        tokio::time::timeout(
+            DEADLINE,
+            watched.wait_for(|w| w.iter().all(|(id, _)| *id != qbt())),
+        )
+        .await
+        .expect("a removed companion was still watched")
+        .unwrap();
+        tokio::time::timeout(DEADLINE, w.gate.wait_for(|g| !counted(g)))
+            .await
+            .expect("the gate still counted a removed companion")
+            .unwrap();
+    }
+}
+
 /// The gate for sources, the managed download client and "Already added"
 /// know only confirmed companions: one that answers at an address you added
 /// changes none of them.
