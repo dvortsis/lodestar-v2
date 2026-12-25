@@ -59,9 +59,10 @@ describe('wizard shell', () => {
 			'2. Setup token · Done',
 			'3. Admin password · Done'
 		]);
-		expect(screen.getByTestId('wizard-place').textContent?.trim()).toBe(
-			'Step 4 of 12 · Network check'
-		);
+		const place = screen.getByTestId('wizard-place');
+		expect(place.textContent?.trim()).toBe('Step 4 of 12 · Network check');
+		// The list says the same to a screen reader, which would otherwise hear it twice.
+		expect(place.getAttribute('aria-hidden')).toBe('true');
 		expect(screen.getByTestId('wizard-step-network').textContent).toContain('4. Network check');
 		expect(screen.getByTestId('wizard-step-network').getAttribute('aria-current')).toBe('step');
 		expect(screen.getByTestId('wizard-step-how').getAttribute('data-state')).toBe('later');

@@ -195,6 +195,7 @@ test.describe('first-run wizard', () => {
 		await kbd.tabTo(page.getByRole('button', { name: 'Save and continue' }));
 		await kbd.press('Enter');
 		await expect(h2(page, 'Done')).toBeFocused();
+		await expect(page.getByTestId('wizard-place')).toHaveText('Step 12 of 12 · Done');
 		expect(backend.patches.at(-1)).toEqual({ updates: { if_revision: 1, mode: 'notify' } });
 		await expect(
 			page.getByTestId('wizard-skipped').getByRole('link', { name: 'Storage & retention' })
@@ -325,6 +326,9 @@ test.describe('first-run wizard', () => {
 				names: lis.map((li) => li.textContent!.replace(/\s+/g, ' ').trim()),
 				placeFits:
 					place.scrollWidth <= place.clientWidth && place.getBoundingClientRect().right <= 320,
+				placeLines: Math.round(
+					place.getBoundingClientRect().height / parseFloat(getComputedStyle(place).lineHeight)
+				),
 				page: document.documentElement.scrollWidth - document.documentElement.clientWidth
 			};
 		});
@@ -343,6 +347,7 @@ test.describe('first-run wizard', () => {
 			'7. Storage & retention · Current step'
 		);
 		expect(m.placeFits).toBe(true);
+		expect(m.placeLines).toBe(1);
 		expect(m.page).toBeLessThanOrEqual(0);
 	});
 });
