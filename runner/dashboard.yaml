@@ -1182,6 +1182,7 @@ placement:
   - X-filter17-fix
   - X-filter19-fix
   - X-filter19-fix-b
+  - X-filter19-fix-c
   - X-list-held-notice
   - X-sec-S4-15-17-18
   - X-sec-link-inputs
