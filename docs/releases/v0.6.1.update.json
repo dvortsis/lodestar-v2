@@ -1,0 +1,9 @@
+{
+  "level": "fix",
+  "security": true,
+  "manual_steps": false,
+  "min_from": "0.6.0",
+  "migrates": true,
+  "reindex": false,
+  "reindex_bytes": 0
+}

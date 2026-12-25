@@ -1695,6 +1695,71 @@ mod tests {
         assert!(s.store.promoted_due(i64::MAX, 10).unwrap().is_empty());
     }
 
+    /// Info hashes that can't be looked up fail the promoted torrent's
+    /// pass, and its row stays queued: the alert arrives once the store
+    /// reads again, and once only (X-index-bytes).
+    #[test]
+    fn a_promoted_torrent_waits_out_a_failed_hash_look_up() {
+        use lodestar_search::hashes::{Hash, HashIds, Resolved};
+        #[derive(Default)]
+        struct Flaky(AtomicBool, Resolved);
+        impl HashIds for Flaky {
+            fn ids(
+                &self,
+                hashes: &[Hash],
+                cancel: &CancelToken,
+            ) -> lodestar_search::Result<Resolved> {
+                if self.0.load(Ordering::Relaxed) {
+                    return Err(lodestar_store::Error::Invalid("injected").into());
+                }
+                self.1.ids(hashes, cancel)
+            }
+        }
+        let (mut s, item, promo, _) = promo_setup();
+        let raw = info("Promo.Even");
+        let hash = lodestar_metainfo::Info::parse(&raw).unwrap().v1.unwrap();
+        let w = s.index.watermark().unwrap();
+        let by_hash = save(&mut s.store, "by hash", &format!("hash:{hash}"), w);
+        let ids = Arc::new(Flaky(
+            AtomicBool::new(true),
+            Resolved::from([(hash.0, vec![item as u64])]),
+        ));
+        s.index = s.index.clone().with_hash_ids(ids.clone());
+        assert_eq!(
+            promote(&mut s.store, item, "Promo.Even", 0),
+            Promoted::Kept(item)
+        );
+        index_all(&s.index, &mut s.store);
+        let through = s.index.watermark().unwrap();
+        let mut seen = Seen::default();
+        let mut try_run = |s: &mut Setup| {
+            run_once(
+                &s.index,
+                &mut s.store,
+                None,
+                through,
+                &quick(),
+                NOW,
+                &mut seen,
+            )
+        };
+        assert!(try_run(&mut s).is_err());
+        assert!(alert_ids(&s.store, by_hash).is_empty());
+        assert_eq!(
+            s.store.promoted_due(i64::MAX, 10).unwrap().len(),
+            1,
+            "queued"
+        );
+
+        ids.0.store(false, Ordering::Relaxed);
+        for _ in 0..2 {
+            try_run(&mut s).unwrap();
+            assert_eq!(alert_ids(&s.store, by_hash), vec![item]);
+            assert_eq!(alert_ids(&s.store, promo), vec![item]);
+            assert!(s.store.promoted_due(i64::MAX, 10).unwrap().is_empty());
+        }
+    }
+
     /// The runner's case: the index's log seq passed the promotion before
     /// its ids reached the promoted one (a rebuild from empty, a backlog).
     #[test]
@@ -2082,6 +2147,16 @@ mod tests {
         assert!(seen.held.contains_key(&(HELD_CAP as i64 + 1)));
     }
 
+    /// The on-disk index under `dir`, resolving info hashes in the store
+    /// there, as the server's does.
+    fn open_on_disk(dir: &std::path::Path) -> SearchIndex {
+        let ids =
+            lodestar_search::hashes::StoreHashes::open(&dir.join("t.db"), StoreConfig::default());
+        SearchIndex::open(&lodestar_search::index_dir(dir))
+            .unwrap()
+            .with_hash_ids(Arc::new(ids.unwrap()))
+    }
+
     /// A store and an on-disk index (so it can be reopened mid-backfill)
     /// with an unverified item `Promo.Even` (id 1) below 20 indexed
     /// torrents. Every fixture torrent is one 2 GB file, so all share one
@@ -2092,7 +2167,7 @@ mod tests {
         let mut store = Store::open(&db, StoreConfig::default()).unwrap();
         let item = unverified(&mut store, "Promo.Even");
         add(&mut store, &names(0, 20));
-        let index = SearchIndex::open(&lodestar_search::index_dir(dir.path())).unwrap();
+        let index = open_on_disk(dir.path());
         index_all(&index, &mut store);
         assert!(index.watermark().unwrap() > item);
         let s = Setup {
@@ -2117,8 +2192,7 @@ mod tests {
     fn start_backfill(s: &mut Setup) {
         let gens = lodestar_search::Generations::current();
         let next = gens.get("payload_sig").unwrap() + 1;
-        s.index = SearchIndex::open(&lodestar_search::index_dir(s._dir.path()))
-            .unwrap()
+        s.index = open_on_disk(s._dir.path())
             .with_generations(gens.with("payload_sig", next))
             .unwrap();
         assert_backfilling(&s.index);
@@ -2367,7 +2441,7 @@ mod tests {
             .map(|i| unverified(&mut store, &format!("Promo.{i}")))
             .collect();
         add(&mut store, &names(0, 20));
-        let index = SearchIndex::open(&lodestar_search::index_dir(dir.path())).unwrap();
+        let index = open_on_disk(dir.path());
         index_all(&index, &mut store);
         let mut s = Setup {
             _dir: dir,

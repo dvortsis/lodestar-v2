@@ -28,8 +28,13 @@
 		wasLocked = locked;
 	});
 
+	// `not_set_up` is no error to show: the form is already on its way to /setup.
 	const failure = $derived(
-		form.state.name === 'error' && !form.state.failure.field ? form.state.failure : null
+		form.state.name === 'error' &&
+			!form.state.failure.field &&
+			form.state.failure.kind !== 'not_set_up'
+			? form.state.failure
+			: null
 	);
 </script>
 

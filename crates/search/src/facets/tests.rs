@@ -84,12 +84,13 @@ fn doc(i: u64) -> TorrentDoc {
     );
     TorrentDoc {
         id: i + 1,
-        hashes: Vec::new(),
         name: name.clone(),
         path_entries: vec![format!("{name}.{}", exts[0])],
         exts,
         flags: bits,
         size: 1 << (10 + i % 32),
+        filter_size: None,
+        filter_files: None,
         files: 1 + i % 7,
         largest: 1 << (10 + i % 32),
         piece_len: 1 << 16,
@@ -1223,7 +1224,11 @@ mod rebuild {
                 }
             }
             w.add_document(d).unwrap();
-            for fd in crate::files::file_docs(id as u64, &tree) {
+            for fd in crate::files::file_docs(
+                id as u64,
+                &tree,
+                lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+            ) {
                 fw.add_document(fd.to_document(file_fields)).unwrap();
             }
         }

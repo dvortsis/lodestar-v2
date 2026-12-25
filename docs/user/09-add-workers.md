@@ -1,6 +1,6 @@
 # Chapter 9: Add workers
 
-This chapter adds a second computer that crawls for your Lodestar, on Docker, Unraid, Linux or Windows. **Workers come with Lodestar 1.0.** v0.6.0 leaves them out, so nothing in this chapter works there.
+This chapter adds a second computer that crawls for your Lodestar, on Docker, Unraid, Linux or Windows. **Workers come with Lodestar 1.0.** v0.6.1 leaves them out, so nothing in this chapter works there.
 
 > [!NOTE]
 > **What you will learn**
@@ -14,7 +14,7 @@ This chapter adds a second computer that crawls for your Lodestar, on Docker, Un
 <!-- index: worker; coordinator; main Lodestar; different network; DHT coverage -->
 
 > [!IMPORTANT]
-> **Comes with 1.0.** v0.6.0 has no **Settings → Workers** screen, and `lodestar worker` refuses to run. Both the main Lodestar and the worker need 1.0, and the two must run the same cluster protocol (section 9.9).
+> **Comes with 1.0.** v0.6.1 has no **Settings → Workers** screen, and `lodestar worker` refuses to run. Both the main Lodestar and the worker need 1.0, and the two must run the same cluster protocol (section 9.9).
 
 A worker is a second computer that crawls for your Lodestar and sends what it finds back. The Lodestar that keeps your library is the **[coordinator](glossary.md#coordinator)**. This guide calls it the main Lodestar.
 
@@ -161,7 +161,7 @@ First make the token:
 *Figure 9.2: The Add a worker dialog with Docker selected. The token is an example, not a real one.*
 
 > [!IMPORTANT]
-> **Use a version with workers.** Workers come with 1.0. The install steps in chapters 2 and 4 name v0.6.0, which leaves them out.
+> **Use a version with workers.** Workers come with 1.0. The install steps in chapters 2 and 4 name v0.6.1, which leaves them out.
 
 > [!TIP]
 > **Recommended:** copy the address and token into the settings below. With Compose, use the file below and ignore the token line in the dialog's **Compose** box, so the token isn't written in a file.
@@ -315,6 +315,8 @@ Open **Settings → Workers** on the main Lodestar. Each row shows whether a wor
 **The actions.** Pause stops new work and keeps what the worker holds. [Drain](glossary.md#drain) finishes what it holds, then stops. Resume undoes either. Quarantine holds a worker you don't trust, and releasing it asks for your password.
 
 **The budget.** Each worker has its own limits, because it has its own connection and CPU. Set **Intensity** to **Low**, **Balanced** or **Aggressive**. Balanced is the default. Aggressive opens many more connections, and some home routers can't track that many. **Crawl the DHT** set to **Off** keeps the worker fetching and processing, but stops its own crawling.
+
+Set a worker's intensity here, in the main Lodestar. The worker doesn't use the **Intensity** field of its Unraid template, or `LODESTAR_INTENSITY`.
 
 **The status pill.** The pill at the top of every page shows the fleet after the searchable count. It gives how many workers are running, and how many are paused or offline. It also gives the torrents per hour the whole cluster stored in the last full hour. It shows only while the pill shows its count.
 

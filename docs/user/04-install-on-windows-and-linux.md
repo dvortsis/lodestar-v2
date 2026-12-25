@@ -1,6 +1,6 @@
 # Chapter 4: Install on Windows and Linux
 
-Install v0.6.0 from the published Windows or Linux downloads. Check the download first, then choose a service or a portable run. The last two sections explain two warnings Lodestar can show about your PC.
+Install v0.6.1 from the published Windows or Linux downloads. Check the download first, then choose a service or a portable run. The last two sections explain two warnings Lodestar can show about your PC.
 
 > [!NOTE]
 > **What you will learn**
@@ -21,7 +21,7 @@ That is why you verify the file yourself before you run it.
 ## 4.2 Check the download before you run it
 <!-- index: checksum; Get-FileHash; SHA-256 -->
 
-A [checksum](glossary.md#checksum) is a short fingerprint of a file. If the file changes by one byte, the fingerprint changes. Download Lodestar only from the project's official release page: [v0.6.0 downloads](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.0).
+A [checksum](glossary.md#checksum) is a short fingerprint of a file. If the file changes by one byte, the fingerprint changes. Download Lodestar only from the project's official release page: [v0.6.1 downloads](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.1).
 
 > [!WARNING]
 > Don't run an installer from a mirror, forum post or re-upload. Get it from the official release page instead.
@@ -54,13 +54,13 @@ To check a download on Linux:
 
    **Result:** The line for your file ends in `OK`.
 
-The checksum checks file integrity. The signature checks that the checksum list was signed with the project's release key. v0.6.0 includes `SHA256SUMS.minisig`. The public key has ID `02910813433E81E0`. With [minisign](https://jedisct1.github.io/minisign/) installed, check the signature before relying on the checksums:
+The checksum checks file integrity. The signature checks that the checksum list was signed with the project's release key. v0.6.1 includes `SHA256SUMS.minisig`. The public key has ID `02910813433E81E0`. With [minisign](https://jedisct1.github.io/minisign/) installed, check the signature before relying on the checksums:
 
 1. Open a terminal in a folder that holds `SHA256SUMS` and `SHA256SUMS.minisig`.
 2. Download the public key. In Windows PowerShell, use `curl.exe` in place of `curl`:
 
     ```bash
-    curl --fail --silent --show-error --location --remote-name https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.0/packaging/keys/lodestar-release.pub
+    curl --fail --silent --show-error --location --remote-name https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.1/packaging/keys/lodestar-release.pub
     ```
 
 3. Run:
@@ -85,12 +85,12 @@ If the hashes differ, stop. Delete the file and download it again from the offic
 ## 4.4 Install on Windows
 <!-- index: Windows; MSI; portable ZIP; Windows service; Defender; uninstall; REMOVE_DATA -->
 
-Choose a download from the [v0.6.0 release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.0). Both Windows packages require `x86_64`.
+Choose a download from the [v0.6.1 release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.1). Both Windows packages require `x86_64`.
 
 | Option | When to use it |
 |---|---|
-| **MSI installer (recommended)** | Run Lodestar as a service that starts with Windows, with firewall rules and a Start-menu shortcut. Download `lodestar-0.6.0-x86_64.msi`. |
-| Portable ZIP | Try Lodestar without installing anything. Download `lodestar-0.6.0-x86_64-windows-portable.zip`. |
+| **MSI installer (recommended)** | Run Lodestar as a service that starts with Windows, with firewall rules and a Start-menu shortcut. Download `lodestar-0.6.1-x86_64.msi`. |
+| Portable ZIP | Try Lodestar without installing anything. Download `lodestar-0.6.1-x86_64-windows-portable.zip`. |
 
 ### Install the MSI
 
@@ -116,7 +116,7 @@ The installer shows a welcome page, the licence, one **Options** page, then **Re
 ![Windows installer options showing both optional checkboxes left unchecked](images/windows-options-illustration.svg)
 *Figure 4.1: Recommended Windows installer options. Illustration, not a live screenshot.*
 
-You can also set the options from the command line, for an unattended install. The two properties are `DEFENDER_EXCLUSION=1` and `WEB_FIREWALL=1`, for example `msiexec /i lodestar-0.6.0-x86_64.msi DEFENDER_EXCLUSION=1`. You can add or remove the Defender exclusion later in **Windows Security → Virus & threat protection → Manage settings → Exclusions**.
+You can also set the options from the command line, for an unattended install. The two properties are `DEFENDER_EXCLUSION=1` and `WEB_FIREWALL=1`, for example `msiexec /i lodestar-0.6.1-x86_64.msi DEFENDER_EXCLUSION=1`. You can add or remove the Defender exclusion later in **Windows Security → Virus & threat protection → Manage settings → Exclusions**.
 
 ### What the installer sets up
 
@@ -156,7 +156,7 @@ To delete the data as well, uninstall from an elevated PowerShell with `REMOVE_D
 
 ```powershell
 cd "$HOME\Downloads"
-msiexec /x lodestar-0.6.0-x86_64.msi REMOVE_DATA=1
+msiexec /x lodestar-0.6.1-x86_64.msi REMOVE_DATA=1
 ```
 
 If you already uninstalled and want the data gone now, install the same MSI again, then run this command.
@@ -207,7 +207,7 @@ The web page answers on this PC only. To open it from another trusted computer o
 ## 4.5 Install on Linux
 <!-- index: Linux; systemd; service; tarball; journalctl -->
 
-Download `lodestar-0.6.0-x86_64-linux-musl.tar.gz` for Intel or AMD Linux, or `lodestar-0.6.0-aarch64-linux-musl.tar.gz` for ARM64 Linux. Each holds one program, `lodestar`, with the web page built in, plus `lodestar.service`, `README.txt` and `LICENSE`. It needs no other packages.
+Download `lodestar-0.6.1-x86_64-linux-musl.tar.gz` for Intel or AMD Linux, or `lodestar-0.6.1-aarch64-linux-musl.tar.gz` for ARM64 Linux. Each holds one program, `lodestar`, with the web page built in, plus `lodestar.service`, `README.txt` and `LICENSE`. It needs no other packages.
 
 **Recommended:** use the included systemd service for an installation that starts at boot. The unit is hardened: it runs as an unprivileged dynamic user (`DynamicUser=yes`), with no extra privileges and a read-only system.
 
@@ -217,12 +217,14 @@ To install the Linux service:
 2. Open a terminal in that folder and extract the archive:
 
     ```bash
-    tar -xzf lodestar-0.6.0-<arch>-linux-musl.tar.gz
-    cd lodestar-0.6.0-<arch>-linux-musl
+    tar -xzf lodestar-0.6.1-<arch>-linux-musl.tar.gz
+    cd lodestar-0.6.1-<arch>-linux-musl
     ```
 
    Replace `<arch>` in both commands with `x86_64` or `aarch64`, matching your download.
-3. In the same terminal, install the program and service:
+3. **On a rented server,** follow [section 3.1](03-keep-lodestar-safe.md#on-a-rented-server) for this step: started as below, the web page answers on the internet.
+
+   In the same terminal, install the program and service:
 
     ```bash
     sudo install -m 0755 lodestar /usr/local/bin/lodestar
@@ -241,7 +243,7 @@ To install the Linux service:
 5. Open `http://localhost:8090/` on that machine, or `http://<server-ip>:8090/` on your trusted home network, and complete setup.
    **Result:** You sign in and can search the local index.
 
-Replace `<server-ip>` with your server's address. If a firewall on the server blocks the web page, allow `8090/tcp` only from your trusted home network. Never forward it on your router. `6881/udp` is the DHT port; forwarding it is optional and shows your IP address to DHT peers.
+Replace `<server-ip>` with your server's address. If a firewall on the server blocks the web page, allow `8090/tcp` only from your trusted home network. Never forward it on your router. `6881/udp` is the DHT port; forwarding it is optional and opens that port to the internet.
 
 Day to day:
 
@@ -366,7 +368,7 @@ Then restart Lodestar, because the change applies at the next start:
 <!-- index: updates; Windows update; Install now; install window; rollback; probation; Restart now; Event Viewer; update helper; previous.exe; signed list; event ID 901; event ID 900; An update can't be rolled back; Lodestar didn't install the update -->
 
 > [!NOTE]
-> v0.5.1 can't update itself. To update it to v0.6.0, install the newer MSI over the old one by hand. For the portable ZIP, replace everything in its folder except `data`. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first. From v0.6.0 on, the steps in this section work.
+> v0.5.1 can't update itself. To update it to v0.6.1, install the newer MSI over the old one by hand. For the portable ZIP, replace everything in its folder except `data`. Take a [backup](03-keep-lodestar-safe.md#37-back-up-and-restore) first. From v0.6.0 on, the steps in this section work.
 
 A newer Lodestar can check for updates and install one, either when you press **Install now** or by itself inside the [install window](glossary.md#install-window). It goes back by itself if the new version doesn't start properly. This works for the MSI service and the portable ZIP. For the Docker and Linux ways of updating, and the command line, see [Upgrades and Backups](../operations.md#7-upgrades-and-backups).
 

@@ -1,6 +1,6 @@
 # Chapter 8: Add companions
 
-This chapter sets up the helper programs Lodestar can run beside itself, such as a download client, on Docker, Unraid, Windows and Linux. **Companions come with Lodestar 1.0.** v0.6.0 leaves them out, so nothing in this chapter works there.
+This chapter sets up the helper programs Lodestar can run beside itself, such as a download client, on Docker, Unraid, Windows and Linux. **Companions come with Lodestar 1.0.** v0.6.1 leaves them out, so nothing in this chapter works there.
 
 > [!NOTE]
 > **What you will learn**
@@ -14,7 +14,7 @@ This chapter sets up the helper programs Lodestar can run beside itself, such as
 <!-- index: companion; qBittorrent; Prowlarr; gluetun; download client; catalogue; Settings, Companions -->
 
 > [!IMPORTANT]
-> **Comes with 1.0.** v0.6.0 has no **Settings → Companions** screen, and `lodestar companion` refuses to run.
+> **Comes with 1.0.** v0.6.1 has no **Settings → Companions** screen, and `lodestar companion` refuses to run.
 
 A companion is a separate program that Lodestar works with. Lodestar finds it, configures it and checks that it still answers. It never bundles one inside its own download.
 

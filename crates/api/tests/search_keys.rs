@@ -181,7 +181,10 @@ fn fixture(ts: &[T], stale_index: bool) -> Fixture {
         let plain: Vec<T> = ts.iter().map(|x| t(x.name)).collect();
         build(&dir.path().join("twin.db"), &plain).0
     });
-    let index = SearchIndex::in_memory().unwrap();
+    let ids = lodestar_search::hashes::StoreHashes::open(&db, StoreConfig::default()).unwrap();
+    let index = SearchIndex::in_memory()
+        .unwrap()
+        .with_hash_ids(Arc::new(ids));
     {
         let mut w = index.writer(15 << 20).unwrap();
         w.catch_up(twin.as_mut().unwrap_or(&mut store), 100_000)

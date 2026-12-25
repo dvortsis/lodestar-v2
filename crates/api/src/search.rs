@@ -31,8 +31,9 @@ use crate::dto::events::RebuildPhase;
 use crate::dto::search::{
     ClauseRemoval, CollapseMode, CollapseUnavailable, CompositionShare, ExplainHit, ExplainPhase2,
     ExplainPriors, ExplainWeights, IndexCatchUp, IndexRebuild, NaturalChip, NaturalProposal,
-    ParseQuery, ParseResponse, SearchExplain, SearchHiddenCount, SearchHit, SearchIndexState,
-    SearchNotice, SearchRecovery, SearchRequest, SearchResponse, UnpopulatedField,
+    ParseQuery, ParseResponse, SearchCoreGate, SearchExplain, SearchHiddenCount, SearchHit,
+    SearchIndexState, SearchNotice, SearchRecovery, SearchRequest, SearchResponse,
+    UnpopulatedField,
 };
 use crate::dto::suggest::CharRange;
 use crate::error::{ApiError, ApiResult, internal};
@@ -1630,12 +1631,14 @@ pub(crate) async fn index_state(
         let now = unix_now();
         let index = search.index();
         let searchable = index.num_docs();
-        let (growth, max_id) = {
+        let (growth, max_id, gate) = {
             let store = reader.lock().expect("reader lock");
-            // `max_id` is one seek of the rowid b-tree, never a count.
+            // `max_id` is one seek of the rowid b-tree, never a count, and
+            // the gate is one more and a few settings by key.
             (
                 growth(&store, now).map_err(internal)?,
                 store.max_id().map_err(internal)?,
+                store.core_gate_progress().map_err(internal)?,
             )
         };
         let progress = search.progress();
@@ -1648,15 +1651,24 @@ pub(crate) async fn index_state(
             .filter(|_| progress.is_none())
             .map(|st| st.watermark.load(std::sync::atomic::Ordering::Relaxed));
         let catching_up = catch_up_of(searchable, max_id, watermark, stored);
-        Ok(axum::Json(state_of(
-            searchable,
-            growth,
-            progress,
-            catching_up,
-            index.missing_fields(),
-            &index.unpopulated(),
-            now,
-        )))
+        Ok(axum::Json(SearchIndexState {
+            core_gate: gate.map(|g| {
+                let g = crate::insights::core_gate_progress(&g);
+                SearchCoreGate {
+                    phase: g.phase,
+                    progress: g.progress,
+                }
+            }),
+            ..state_of(
+                searchable,
+                growth,
+                progress,
+                catching_up,
+                index.missing_fields(),
+                &index.unpopulated(),
+                now,
+            )
+        }))
     })
     .await
     .map_err(internal)?
@@ -1730,6 +1742,7 @@ fn state_of(
     SearchIndexState {
         catching_up,
         cold_start: searchable < COLD_START_BELOW && !filling,
+        core_gate: None,
         growing: searchable < GROWING_BELOW && !filling,
         growth_hours,
         growth_per_hour,

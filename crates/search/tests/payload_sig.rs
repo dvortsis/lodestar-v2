@@ -9,6 +9,7 @@ use std::path::Path;
 
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
+use lodestar_search::hashes::{Hash, HashIds, Resolved, StoreHashes};
 use lodestar_search::tokenizer::{NAME_TOKENIZER, NameTokenizer};
 use lodestar_search::{Availability, SearchIndex, index_dir, parse, query::sig_hex};
 use lodestar_store::{NewTorrent, SourceId, Store, StoreConfig, flags};
@@ -146,8 +147,39 @@ fn visible(index: &SearchIndex, q: &str, adult: bool) -> usize {
         .len()
 }
 
+/// The index in `dir`, resolving info hashes in the store beside it
+/// (`s.db` in the folder both are under), as a server's does.
+fn open(dir: &Path) -> lodestar_search::Result<SearchIndex> {
+    let db = dir
+        .ancestors()
+        .map(|a| a.join("s.db"))
+        .find(|db| db.exists())
+        .expect("a store beside the index");
+    let ids = StoreHashes::open(&db, StoreConfig::default())?;
+    Ok(SearchIndex::open(dir)?.with_hash_ids(std::sync::Arc::new(WithAdult(ids))))
+}
+
+/// The store's hashes, and [`ADULT_HASH`], whose torrent only the index
+/// has ([`add_adult_clone`]).
+struct WithAdult(StoreHashes);
+
+impl HashIds for WithAdult {
+    fn ids(
+        &self,
+        hashes: &[Hash],
+        cancel: &lodestar_search::CancelToken,
+    ) -> lodestar_search::Result<Resolved> {
+        let mut found = self.0.ids(hashes, cancel)?;
+        let adult = ADULT_HASH.parse::<lodestar_metainfo::InfoHash>().unwrap().0;
+        if hashes.contains(&adult) {
+            found.insert(adult, vec![99]);
+        }
+        Ok(found)
+    }
+}
+
 fn complete_index(root: &Path, store: &mut Store) -> SearchIndex {
-    let index = SearchIndex::open(&index_dir(root)).unwrap();
+    let index = open(&index_dir(root)).unwrap();
     let mut w = index.writer(HEAP).unwrap();
     while w.catch_up(store, 1000).unwrap() > 0 {}
     w.commit().unwrap();
@@ -264,16 +296,13 @@ fn the_backfill_resumes_after_a_restart_and_reports_sig_partial_meanwhile() {
     // The build from before GS-0: no producer, so nothing to walk, and
     // `sig:` finds nothing a search could trust.
     let old = lodestar_search::Generations::current().with("payload_sig", 0);
-    let index = SearchIndex::open(&dir)
-        .unwrap()
-        .with_generations(old)
-        .unwrap();
+    let index = open(&dir).unwrap().with_generations(old).unwrap();
     assert_eq!(index.availability("payload_sig"), Availability::NoProducer);
     assert_eq!(count(&index, &by_sig), 0);
     drop(index);
 
     // This build: the field walks the 30 torrents.
-    let index = SearchIndex::open(&dir).unwrap();
+    let index = open(&dir).unwrap();
     let backfilling = |done| Availability::Backfilling {
         done,
         upto: N as i64,
@@ -325,7 +354,7 @@ fn the_backfill_resumes_after_a_restart_and_reports_sig_partial_meanwhile() {
     drop(w);
     drop(index);
 
-    let index = SearchIndex::open(&dir).unwrap();
+    let index = open(&dir).unwrap();
     assert_eq!(
         index.availability("payload_sig"),
         backfilling(12),
@@ -364,16 +393,18 @@ fn the_backfill_resumes_after_a_restart_and_reports_sig_partial_meanwhile() {
     assert_eq!(w.catch_up_counted(&mut store, 10).unwrap().backfilled, 0);
     drop(w);
     drop(index);
-    let index = SearchIndex::open(&dir).unwrap();
+    let index = open(&dir).unwrap();
     assert_eq!(index.availability("payload_sig"), Availability::Ready);
     assert_eq!(count(&index, &by_sig), 10);
 }
+
+/// The hash of the torrent [`add_adult_clone`] adds, as id 99.
+const ADULT_HASH: &str = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
 
 /// Adds an Adult torrent with payload 0 under its own hash, a renamed
 /// clone of torrents that aren't Adult, to the index under `dir`, and
 /// returns its hash.
 fn add_adult_clone(dir: &Path, store: &mut Store) -> &'static str {
-    let adult_hash = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
     {
         let raw = tantivy::Index::open_in_dir(dir).unwrap();
         raw.tokenizers()
@@ -387,7 +418,6 @@ fn add_adult_clone(dir: &Path, store: &mut Store) -> &'static str {
         let tree = store.files(4).unwrap().unwrap();
         let mut doc = lodestar_search::TorrentDoc::new(&row, &tree);
         doc.id = 99;
-        doc.hashes = vec![adult_hash.parse().unwrap()];
         doc.enriched.tags = vec!["type:adult".into()];
         let (_, f) = lodestar_search::schema::build();
         let mut w = raw.writer::<TantivyDocument>(HEAP).unwrap();
@@ -396,7 +426,7 @@ fn add_adult_clone(dir: &Path, store: &mut Store) -> &'static str {
         prepared.set_payload(&payload);
         prepared.commit().unwrap();
     }
-    adult_hash
+    ADULT_HASH
 }
 
 /// B13's rule: a torrent the request may not see looks exactly like one
@@ -408,7 +438,7 @@ fn a_withheld_reference_answers_as_an_unknown_hash() {
     let (mut store, infos) = store(tmp.path());
     drop(complete_index(tmp.path(), &mut store));
     let adult_hash = add_adult_clone(&dir, &mut store);
-    let index = SearchIndex::open(&dir).unwrap();
+    let index = open(&dir).unwrap();
     let unknown = "sig:0123456789abcdef0123456789abcdef01234567";
     let hidden = format!("sig:{}", hash(&infos, 0));
     let adult = format!("sig:{adult_hash}");
@@ -455,7 +485,7 @@ fn a_lease_from_mid_walk_keeps_its_answer() {
     let (mut store, infos) = store(tmp.path());
     drop(complete_index(tmp.path(), &mut store));
     unpopulate(&dir, &mut store);
-    let index = SearchIndex::open(&dir).unwrap();
+    let index = open(&dir).unwrap();
     let mut w = index.writer(HEAP).unwrap();
     assert_eq!(w.catch_up_counted(&mut store, 12).unwrap().backfilled, 12);
     w.commit().unwrap();
@@ -497,7 +527,7 @@ fn alerts_never_resolve_a_withheld_reference() {
         "sig:{}",
         add_adult_clone(&index_dir(tmp.path()), &mut store)
     );
-    let index = SearchIndex::open(&index_dir(tmp.path())).unwrap();
+    let index = open(&index_dir(tmp.path())).unwrap();
     let alerts = |q: &str| {
         let node = parse(q).unwrap();
         let due = [lodestar_search::Due {
@@ -547,7 +577,7 @@ fn an_alert_waits_for_the_backfill_and_loses_no_clone() {
     let (mut store, infos) = store(tmp.path());
     drop(complete_index(tmp.path(), &mut store));
     unpopulate(&dir, &mut store);
-    let index = SearchIndex::open(&dir).unwrap();
+    let index = open(&dir).unwrap();
     let percolate = |q: &str, watermark: i64| {
         let node = parse(q).unwrap();
         let due = [lodestar_search::Due {
@@ -640,7 +670,7 @@ fn one_id_passes_hold_forward_runs_but_not_promoted_ones() {
     let (mut store, infos) = store(tmp.path());
     drop(complete_index(tmp.path(), &mut store));
     unpopulate(&dir, &mut store);
-    let index = SearchIndex::open(&dir).unwrap();
+    let index = open(&dir).unwrap();
     let mut w = index.writer(HEAP).unwrap();
     assert_eq!(w.catch_up_counted(&mut store, 12).unwrap().backfilled, 12);
     w.commit().unwrap();

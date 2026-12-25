@@ -1101,14 +1101,17 @@ placement:
   - X-setup-texts
   - X-va-legal-summary-guide
   - X-va-dialogs
+  - X-toast-over-dialog
   - X-va-insights-phone
   - X-va-theme-gates
   - X-va-page-frame
+  - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
   - X-search-retry-focus
   - X-search-style-retry
   - X-auth-ended-session
+  - X-auth-ended-session-b
   - X-files-tab-matched
   - X-upload-answer
   - X-restart-page-load
@@ -2169,7 +2172,9 @@ roadmap:
     - M8-SEC-8
     - M8-DOC-1
     - M8-DOC-2
-    - M8-DOC-3a
+    - M8-DOC-3a-1
+    - M8-DOC-3a-2
+    - M8-DOC-3a-3
     - M8-DOC-3b
     - M8-DOC-4
   - id: v1
