@@ -697,6 +697,7 @@ placement:
   - X-settings-doc-check
   - X-workers-say-so
   - X-rollback-guide
+  - X-upgrade-smoke-main
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs

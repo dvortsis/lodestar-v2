@@ -76,6 +76,9 @@ jobs:
       # The import pilot's size figures (X-index-bytes-1m); stdlib only and
       # instant, so here, where every PR runs, rather than behind a filter.
       - run: python3 -m unittest discover -s docs/operations/imports/pilots/smoke -p 'test_*.py'
+      # The update test's rows and libraries are whole and committed
+      # (X-upgrade-smoke-main), before the packages that need them are built.
+      - run: python3 -I packaging/smoke/test_released.py
       # The Linux unit's address families, as the owner set them (§2.113,
       # X-systemd-netlink); stdlib and instant, so it catches any slice's edit.
       - name: systemd unit families
