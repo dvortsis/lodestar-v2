@@ -19,7 +19,6 @@
 	"settings_shell_changed_only": "仅显示已更改的设置",
 	"settings_shell_no_changed": "此分区没有已更改的设置。",
 	"settings_shell_advanced": "高级（{count}）",
-	"settings_shell_unavailable": "此版本尚不支持该设置页面。",
 	"settings_shell_server_unavailable": "此服务器不提供该分区的设置。",
 	"settings_shell_network_readonly": "此版本中的网络设置为只读。此处尚不支持地址恢复和连接检查。",
 	"settings_shell_guarded_readonly": "需要单独确认流程的设置在此页面中为只读。",

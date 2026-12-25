@@ -5,6 +5,21 @@
 	import StateScreen from '$lib/shell/StateScreen.svelte';
 
 	const notFound = $derived(page.status === 404);
+	// One step back: the part of the app the address is in, or Search. Insights keeps its range. The
+	// words are this view's own: sharing the navigation's would split them off the top bar's chunk.
+	const PARTS: Record<string, () => string> = {
+		discover: m.shell_state_to_discover,
+		alerts: m.shell_state_to_alerts,
+		insights: m.shell_state_to_insights,
+		settings: m.shell_state_to_settings,
+		help: m.shell_state_to_help
+	};
+	const part = $derived(page.url.pathname.split('/')[1]!);
+	const known = $derived(notFound && Object.hasOwn(PARTS, part));
+	const range = $derived.by(() => {
+		const kept = [...page.url.searchParams].filter(([k]) => ['range', 'from', 'to'].includes(k));
+		return known && part === 'insights' && kept.length ? `?${new URLSearchParams(kept)}` : '';
+	});
 </script>
 
 <svelte:head
@@ -19,7 +34,11 @@
 	scene={notFound ? 'empty_state_explore' : undefined}
 >
 	{#snippet actions()}
-		<a href={resolve('/search')} class="btn btn-primary">{m.shell_state_home()}</a>
+		<!-- eslint-disable svelte/no-navigation-without-resolve -- the path is resolved; the range goes after it, as resolve() reads brackets -->
+		<a href={resolve((known ? `/${part}` : '/search') as '/search') + range} class="btn btn-primary"
+			>{known ? PARTS[part]!() : m.shell_state_home()}</a
+		>
+		<!-- eslint-enable svelte/no-navigation-without-resolve -->
 		{#if !notFound}
 			<a href="{resolve('/help')}/problem" class="btn btn-ghost">{m.help_problem_link()}</a>
 			<button

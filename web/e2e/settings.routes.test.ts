@@ -137,9 +137,7 @@ test('desktop navigation, field labels and unknown destinations', async ({ page,
 	await expect(page.getByText(/Network settings are read-only/)).toBeVisible();
 	expect(mock.calls('patchSettingsBatch')).toHaveLength(0);
 	await go('/settings/does-not-exist');
-	await expect(
-		page.getByText('This Settings screen is not available in this build.')
-	).toBeVisible();
+	await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
 });
 
 test('mobile list-detail navigation preserves density and fits the viewport', async ({
