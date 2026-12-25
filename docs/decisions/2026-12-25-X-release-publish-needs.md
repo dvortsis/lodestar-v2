@@ -8,9 +8,9 @@
 
 **A skipped or cancelled job counts as not done.** `build-arm64` depends on a job that's skipped on every tag, which would skip the draft too, so its condition needs `!cancelled()`. That turns off GitHub's own rule that every needed job succeeded; each success is therefore asked for by name.
 
-**Four approvals instead of three** (runner, 2026-12-25), and about 10 minutes more per release. One approval covers every job that waits in the environment at that moment, so images and draft waiting together meant one click for both. In a line, each approval stands for one thing. One environment per stage would do the same with more settings and copies of the signing key; it isn't needed.
+**Four approvals instead of three** (runner, 2026-12-25), and about 10 minutes more per release when each is given at once, about 20 when the owner would have given the first two together. On v0.6.1 the Windows job took 18 minutes and the images 21. One approval covers every job that waits in the environment at that moment, so images and draft waiting together meant one click for both. In a line, each approval stands for one thing. One environment per stage would do the same with more settings and copies of the signing key; it isn't needed.
 
-**The nightly's images** come about 20 minutes later: the job now waits until the package jobs have ended. They don't have to succeed, as before. A second job for the nightly would have been a second place with `packages: write`.
+**The nightly's images** come 5 to 30 minutes later (6, 14 and 27 by the times of the last three): the job now waits until the package jobs have ended. They don't have to succeed, as before. A second job for the nightly would have been a second place with `packages: write`.
 
 **The web UI build is kept 14 days,** like the packages, not 1 (runner, 2026-12-25). The Windows job waits for the owner before it reads it, so an approval a day later would have failed.
 

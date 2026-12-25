@@ -13,7 +13,7 @@ Only the owner approves, on the run's page: **Review deployments**, tick `releas
 | 3 | `publish (amd64 + arm64)` | the draft | **The Docker images:** `:X.Y.Z`, and `:X.Y` and `:latest` when this is the newest version of its line and of all. Docker users can update from here on. |
 | 4 | `publish release and update manifest` | the images | **The GitHub release, then the signed update list.** Installed copies see the update from here on. |
 
-- **One approval covers every job that waits in the environment at that moment.** GitHub asks for the environment, not for the job. The four jobs therefore never wait together, and `runner_guard.py` fails a change that would let two of them.
+- **One approval covers every job that waits in the environment at that moment.** GitHub asks for the environment, not for the job (seen on v0.6.1: one approval started the Windows job and the images within 14 seconds). The four jobs therefore never wait together, and `runner_guard.py` fails a change that would let two of them.
 - **Before approval 3,** read the draft: its text, files and checksums are also on the run's page. Until then nothing is released: no image tag, no release page, no update.
 - **The run's own files aren't a release.** As for every run in a public repository, anyone signed in to GitHub can download what the package jobs built from the run's page, for 14 days.
 - **Give all four approvals within 14 days of the tag.** The run's files are kept that long. After that, a job that needs them fails, and only **Re-run all jobs** builds them again.
@@ -22,7 +22,7 @@ Only the owner approves, on the run's page: **Review deployments**, tick `releas
 
 **A release candidate (`vX.Y.Z-rc.N`)** takes the same four approvals. Its images get only their own tag: `:latest` and `:X.Y` stay where they are. The run doesn't publish its draft. Either publish it by hand and then give approval 4, which adds it to the Beta update list, or reject approval 4, which ends the run. Don't leave it waiting: it may hold up the weekly renewal of the update lists, which takes turns with this job.
 
-**The nightly** has no draft. Its images wait until the package jobs have ended, about 20 minutes later than before, and go out whatever the packages came to. The smoke test and the arm64 build must still pass. It uses the `nightly` environment.
+**The nightly** has no draft. Its images wait until the package jobs have ended, 5 to 30 minutes later than before (measured on three nightlies; it depends on how busy the runners are), and go out whatever the packages came to. The smoke test and the arm64 build must still pass. It uses the `nightly` environment.
 
 ## When a job fails
 
