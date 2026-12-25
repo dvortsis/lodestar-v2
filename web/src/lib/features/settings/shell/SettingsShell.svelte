@@ -103,7 +103,7 @@
 				<label class="flex flex-col gap-2 text-small">
 					{m.settings_shell_filter_sections()}
 					<input
-						class="input ls-focus w-full"
+						class="input ls-focus w-full border-field-border"
 						type="search"
 						bind:value={query}
 						bind:this={input}

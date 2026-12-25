@@ -10,3 +10,5 @@ Package VP-6 of the visual audit of 2026-12-22, in two pull requests. This one: 
   - **Companions** has its screen entry only for now (runner): another slice is changing it.
 - **When nothing matches, a link goes to Help.** §10.10.3 wants a search of the help pages, which Help doesn't have.
 - **Touch targets:** "Back to Settings" and the links that stand alone on the Overview, Logging, Updates, About and Add torrent files are at least 44 px. Links inside a sentence stay as they are.
+- **The search box has the fields' own border** (VA-039), as every other field.
+- **Sizes** (runner, §2.26): "Settings find" 6,241 → 9,314 B, loaded only when someone searches. It holds both languages, as every chunk with messages does. Each Settings first view grows by about 172 B, most of it the scrolling list.

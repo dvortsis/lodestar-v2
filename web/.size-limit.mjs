@@ -1939,16 +1939,22 @@ export default [
 					// loading the notice about exceptions that don't apply; its text is on demand.
 					'32640 B'
 				: name === 'JobsScreen'
-					? '28608 B'
+					? // X-va-settings (runner §2.26, 2026-12-25), +~172 B: the Settings list scrolls by itself, at the current screen:
+						// 28,608 → 28,717 B, as measured.
+						'28717 B'
 					: name === 'BlocklistsScreen'
-						? '30720 B'
+						? // X-va-settings (runner §2.26, 2026-12-25), +~172 B: the Settings list scrolls by itself, at the current screen:
+							// 30,720 → 30,792 B, as measured.
+							'30792 B'
 						: name === 'CompanionsScreen'
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
 								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
 								// + loading the web login's part (X-sec-S6-05): 34.46 → 34.6 KB, measured 34.47 kB.
 								// + the page's own value in the API client (X-sec-SD-01): 34,848 B, measured 34,807 B.
 								// + the login setting's button and panel (X-sec-S6-05-b): 35,040 B, measured 34,996 B.
-								'35040 B'
+								// X-va-settings (runner §2.26, 2026-12-25), +~172 B: the Settings list scrolls by itself, at the current screen:
+								// 35,040 → 35,094 B, as measured.
+								'35094 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									'36224 B'
@@ -1981,7 +1987,9 @@ export default [
 													: name === 'UploadScreen'
 														? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 															// 27.84 KB → 28,032 B, measured 27,906 B.
-															'28288 B'
+															// X-va-settings (runner §2.26, 2026-12-25), +~172 B: the Settings list scrolls by itself, at the current screen:
+															// 28,288 → 28,375 B, as measured.
+															'28375 B'
 														: name === 'UpdatesScreen'
 															? // Room for X-sec-SD-06 beside X-sec-SD-01-b and X-sec-SD-23 (runner §2.26, 2026-12-23):
 																// 45 KB → 45,248 B, measured 45,176 B with all three.
@@ -2076,7 +2084,9 @@ export default [
 	entry('Settings screen icons (on demand)', settingsIconsLazy, '1.66 KB'),
 	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 	// 6 KB → 6,400 B, measured 6,292 B (with the command palette's own `/system` check).
-	entry('Settings find (on demand)', settingsFindLazy, '6400 B'),
+	// X-va-settings (runner §2.26, 2026-12-25): 6,400 → 9,314 B, measured 9,314 B (main 6,241 B): the hand-built
+	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
+	entry('Settings find (on demand)', settingsFindLazy, '9314 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
 	entry(
 		'Alert dialogs (on demand)',
