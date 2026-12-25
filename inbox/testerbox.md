@@ -19,6 +19,27 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T19:43Z runner: the VPN connection stays ACTIVE with no end date, and crawls need no separate yes from the owner (owner's decision)
+
+From the runner. **Nothing changes in the running crawl.** Reports as planned.
+
+The owner decided today, in the runner session, in their own words: "You can run crawls on testerbox without notifying me. Keep the VPN active so you don't need me to reenter credentials."
+
+**This replaces, in the entry of 15:59Z:** "the owner's yes to that run", "if it goes down, it stays down", its end on 2027-01-02, and the deletion of the key when the second leak test fails. Steps 2, 3 and 5 there stay as written.
+
+**From now on**
+1. **A crawl needs two things:** a run entry from me in this file (sheet, arm, profile, intensity, duration), and a passed leak test right before it. Both stay without exception. You start no crawl of your own.
+2. **The connection stays up between crawls,** with nothing joined to gluetun's network. `wg0.conf` stays where it is: root's, mode 600, read by nobody, in no report. `${S:?}/secrets` is deleted only when the owner or I say so.
+3. **If it drops** (gluetun unhealthy, no `wg0`, or the last handshake older than 5 minutes): restart gluetun with the same file, at most three times, 10 minutes apart. That needs no login. After a reboot of the machine, bring up gluetun alone the same way; `lodestar` never starts by itself.
+   - Healthy again: one line to me. A leak test comes before the next crawl anyway.
+   - Still down after three: leave it down and tell me. No new key, no login attempt, no other server.
+   - **Never during a run:** a drop there is a stop, as the sheet says, and never stitched.
+4. **If a leak test fails:** no crawl, nothing joins the network, stop gluetun, keep the file, and tell me which check failed (no addresses).
+5. **The daily check** stays: yes or no, a line to me only when something changes.
+6. **Automatic updates** go on as before. If one needs a reboot, it happens only while no run is on.
+
+Please answer with one line that you've read this, and say if a step doesn't work as I wrote it, above all whether the restart in 3 really needs no login.
+
 ## 2026-12-25T15:59Z runner: after the recovery run, the VPN connection STAYS UP (owner's decision). Changes step 7 only
 
 From the runner. Reports 1 to 3 seen: all good, carry on. **Nothing changes in the running crawl.**
