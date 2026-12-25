@@ -23,13 +23,16 @@ The visual audit's package VP-5 (2026-12-22): VA-017 to VA-021, VA-023, VA-053 a
 - **Stage pages** use the overview's range bar and number size, and a chart no longer repeats its section's title (VA-020). They have no crawler controls, as before.
 - **"More measurements" is at most 480 px wide,** and what the server can't give yet is one line of names (VA-021).
 
+## Left for later
+- With the browser's default font size at 200%, the numbers on a chart's axes grow while the chart keeps its 240 px, so the plot gets small. The axis text followed that setting before this change too.
+
 ## Size (granted by the runner, `docs/owner-decisions.md` §2.26)
 Measured with `size:ci`.
 
 | Budget | Limit before | This change | |
 |---|---|---|---|
-| Insights overview | 51,136 B | 51,381 B | +245 B |
-| Insights stage pages | 31,872 B | 32,508 B | +636 B |
+| Insights overview | 51,136 B | 51,509 B | +373 B |
+| Insights stage pages | 31,872 B | 32,620 B | +748 B |
 | Insights stage charts, on demand | 24,200 B | 25,655 B | +1,455 B |
 
 **The line chart's setup now loads with the chart library,** after the page shows. It was part of both pages' first load, so most of the third rise is code that moved.

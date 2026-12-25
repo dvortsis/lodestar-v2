@@ -2444,7 +2444,8 @@ export default [
 		// and "Earlier" edge-bin gap; LinkedBars' own bar colour comes along.
 		// X-va-insights-phone (runner grant, 2026-12-24): 31,872 → 32,508 B, measured 32,508 B (+636 B): the overview's
 		// range bar, "so far", the previous period and one line for what isn't measured; the line chart's setup moved out.
-		'32508 B'
+		// Then (runner grant, 2026-12-25) 32,508 → 32,620 B, measured 32,620 B (+112 B): the bar and the rows wrap at large text.
+		'32620 B'
 	),
 	// X-insights-story-stages (runner §2.26): the overview's first view, `/insights`: its own JS and CSS,
 	// the panels that mount after first paint included. uPlot, the print layout (loaded after mount) and
@@ -2474,7 +2475,9 @@ export default [
 		// X-sec-SD-01 (runner §2.26): 51,072 → 51,136 B, measured 51,083 B: a refused download opens as a page.
 		// X-va-insights-phone (runner grant, 2026-12-24): 51,136 → 51,381 B, measured 51,381 B (+245 B): the one-row bar on
 		// narrow screens and "so far"; the line chart's setup moved out.
-		'51381 B'
+		// Then (runner grant, 2026-12-25) 51,381 → 51,509 B, measured 51,509 B (+128 B): the same, and a failed Pause says so in
+		// the row that stays.
+		'51509 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
