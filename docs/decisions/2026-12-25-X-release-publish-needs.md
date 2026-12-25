@@ -1,6 +1,6 @@
 # X-release-publish-needs: a tag's images wait for every package and the draft
 
-**What:** on a tag, the jobs that wait for the owner form one line: Windows package → draft release → images → release and update manifest. Until now the images waited only for the Docker smoke and the arm64 build, so they could be public, `:latest` included, before the Windows package was even built.
+**What:** on a tag, the jobs that wait for the owner form one line: Windows package → draft release → images → release and update manifest. Until now the images waited only for the Docker smoke and the arm64 build, so they could be public, `:latest` included, before the Windows package was even built. In v0.6.0's run they went out while the ARM tarball was red, about 4 hours before the draft existed.
 
 - **The draft** (`package-release`) also needs `smoke` and `build-arm64`. Its condition names the success of each of its seven jobs.
 - **The images** (`publish`) also need the draft's success on a tag.

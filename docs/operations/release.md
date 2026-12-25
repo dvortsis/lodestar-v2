@@ -4,19 +4,21 @@ What the owner sees after pushing a tag `vX.Y.Z`, what each approval makes publi
 
 ## The line
 
-Only the owner approves, on the run's page: **Review deployments**, tick `release`, **Approve and deploy**.
+Only the owner approves, on the run's page: **Review deployments**, tick `release`, **Approve and deploy**. A job that needs it shows as **Waiting**. Nothing else happens until then, for hours if need be: v0.6.1's draft waited 7 hours.
 
-| | Job that waits | Starts after | What your approval makes public |
-|---|---|---|---|
-| 1 | `MSI and portable zip (windows x86_64)` | the version check and the web UI build | **No release.** It builds and tests the Windows packages. The attestation job then runs by itself and records every package's checksum in GitHub's public attestation log. |
-| 2 | `draft GitHub release` | every package, the attestation, the Docker smoke test (upgrades included) and the arm64 build, all green | **Nothing.** It signs `SHA256SUMS` and makes a draft that only people with write access to the repository see. |
-| 3 | `publish (amd64 + arm64)` | the draft | **The Docker images:** `:X.Y.Z`, and `:X.Y` and `:latest` when this is the newest version of its line and of all. Docker users can update from here on. |
-| 4 | `publish release and update manifest` | the images | **The GitHub release, then the signed update list.** Installed copies see the update from here on. |
+| | Job that waits | Starts after | What your approval makes public | Runs for |
+|---|---|---|---|---|
+| 1 | `MSI and portable zip (windows x86_64)` | the version check and the web UI build | **No release.** It builds and tests the Windows packages. The attestation job then runs by itself and records every package's checksum in GitHub's public attestation log. | 18 min |
+| 2 | `draft GitHub release` | every package, the attestation, the Docker smoke test (upgrades included) and the arm64 build, all green | **Nothing.** It signs `SHA256SUMS` and makes a draft that only people with write access to the repository see. | Under 1 min |
+| 3 | `publish (amd64 + arm64)` | the draft | **The Docker images:** `:X.Y.Z`, and `:X.Y` and `:latest` when this is the newest version of its line and of all. Docker users can update from here on. | 21 min |
+| 4 | `publish release and update manifest` | the images | **The GitHub release, then the signed update list.** Installed copies see the update from here on. | Under 1 min |
+
+The times are v0.6.1's. Approval 1 can be given about 2 minutes after the tag, and the draft waits for you about 20 minutes after approval 1. Given at once, all four take about 45 minutes.
 
 - **One approval covers every job that waits in the environment at that moment.** GitHub asks for the environment, not for the job (seen on v0.6.1: one approval started the Windows job and the images within 14 seconds). The four jobs therefore never wait together, and `runner_guard.py` fails a change that would let two of them.
 - **Before approval 3,** read the draft: its text, files and checksums are also on the run's page. Until then nothing is released: no image tag, no release page, no update.
 - **The run's own files aren't a release.** As for every run in a public repository, anyone signed in to GitHub can download what the package jobs built from the run's page, for 14 days.
-- **Give all four approvals within 14 days of the tag.** The run's files are kept that long. After that, a job that needs them fails, and only **Re-run all jobs** builds them again.
+- **Give all four approvals within 14 days of the tag.** The run's files are kept that long. After that, a job that needs them fails, and only **Re-run all jobs** builds them again. GitHub offers that for 30 days after the tag, and cancels a job that has waited 30 days.
 - **Don't edit or publish a final version's draft by hand.** The last job compares it with the tagged commit and the run's files, and refuses a changed one.
 - **A skipped or cancelled job counts as not done.** The draft and the images then don't run, and approvals 2 to 4 are never asked. If approval 1 is still waiting, approve or reject it: the run can't be re-run before it has ended.
 
@@ -43,3 +45,10 @@ Read the failure first. **Re-run failed jobs** (top right on the run's page) kee
 - The digest differs from the first try's, so anyone who pulled in between sees one more update of the same version.
 
 **Re-running `draft GitHub release` on its own** (its page, **Re-run job**) also runs the images' job and the last one again, with an approval each. Before approval 3 that costs nothing. After it, the images are built again under the same version, with a new digest. It's the way to put back a draft that was edited by hand. Once the release is published, the job refuses to touch it.
+
+## What this rests on
+
+- **Seen on real runs:** one approval starts every waiting job (v0.6.1). **Re-run failed jobs** keeps what passed and runs the rest (v0.6.0, v0.6.0-rc.1). Rejecting the last approval ends the run and changes nothing (v0.6.0-rc.1).
+- **From GitHub's documentation:** a re-run includes the jobs that depend on the ones you re-run; the 30-day limits; who can download a run's files.
+- **From the workflow and its tests:** the order, what each job needs, which tags move, and what the last job refuses.
+- **Expected, not confirmed:** that a job asks for its approval again in a re-run, that a run can't be re-run while a job still waits, and that a waiting last job holds up the weekly renewal. The four approvals in this order and the images job failing while tagging haven't happened yet. After the first release on this line, correct this page from its run.
