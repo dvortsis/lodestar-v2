@@ -1,7 +1,7 @@
 // Settings → Overview (§10.10.3): what needs attention, and what differs from the default.
 // Pure: the screen fetches, this decides. The settings API sends no default *values* (its schema
-// has none), so "changed from default" is `source !== 'default'`, the same test as the field's
-// modified marker, and a row says where the value comes from rather than what the default was.
+// has none) but says of each value whether it's the default (`is_default`). A row says where the value
+// comes from rather than what the default was.
 import type { components } from '$lib/api/schema';
 import type { FieldKey, FieldSpec, SectionValues, SettingSource } from '../form/types';
 
@@ -38,7 +38,7 @@ export function changedFromDefault(
 	for (const section of values) {
 		for (const [name, v] of Object.entries(section.fields)) {
 			const spec = specOf(`${section.section}.${name}` as FieldKey);
-			if (!spec || v.source === 'default') continue;
+			if (!spec || v.source === 'default' || v.is_default) continue;
 			const screen = screenOf(section.section);
 			const id = screen ?? section.section;
 			let group = groups.get(id);

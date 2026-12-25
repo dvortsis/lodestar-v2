@@ -11,8 +11,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import { statusIcons, statusInk } from '$lib/ui/status';
-	import { displayValue } from '../form/display';
-	import { fieldLabel, loadMessages, settingText } from '../form/messages';
+	import { loadMessages, settingText } from '../form/messages';
 	import { fieldAnchor, loadSettingsIndex } from '../form/schema';
 	import { getSection } from '../form/requests';
 	import type { SectionValues } from '../form/types';
@@ -38,6 +37,7 @@
 	let start = $state<StartRow[]>();
 	let attention = $state<Attention[]>();
 	let groups = $state<Group[]>();
+	let words = $state.raw<typeof import('./names')>(); // the rows' names and values
 	let attentionFailed = $state(false);
 	let changedFailed = $state(false);
 	let attempt = $state(0);
@@ -89,10 +89,12 @@
 		void (async () => {
 			const index = await loadSettingsIndex();
 			const names = index.sections.map((s) => s.section);
-			const [values] = await Promise.all([
+			const [values, named] = await Promise.all([
 				Promise.all(names.map((s) => getSection(s, ctl.signal))),
-				loadMessages(names)
+				import('./names'),
+				loadMessages([...names, 'logoutput'])
 			]);
+			words = named;
 			// The skipped first-run steps are the wizard's own progress, kept in this tab.
 			const skipped = skippedSteps();
 			start = startHere(values as SectionValues[], skipped);
@@ -345,6 +347,10 @@
 				</h3>
 				<ul class="flex flex-col divide-y divide-field-border">
 					{#each g.rows as r (r.spec.key)}
+						{@const name = words!.nameOf(r.spec)}
+						{@const value = r.secret
+							? { text: m.settings_overview_secret_set(), code: false }
+							: words!.valueOf(r.spec, r.value)}
 						<li
 							class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2"
 							data-testid="changed-row"
@@ -352,18 +358,13 @@
 							{#if g.linked}
 								<a
 									class="target ls-focus text-primary underline"
-									href={href(`/settings/${g.id}#${fieldAnchor(r.spec.key)}`)}
-									>{fieldLabel(r.spec)}</a
+									href={href(`/settings/${g.id}#${fieldAnchor(r.spec.key)}`)}>{name}</a
 								>
 							{:else}
-								<span>{fieldLabel(r.spec)}</span>
+								<span>{name}</span>
 							{/if}
 							<span class="min-w-0 break-words">
-								<span class="font-mono"
-									>{r.secret
-										? m.settings_overview_secret_set()
-										: displayValue(r.spec, r.value)}</span
-								>
+								<span class={value.code ? 'font-mono' : undefined}>{value.text}</span>
 								<span class="text-small text-muted-text">· {sourceText(r)}</span>
 							</span>
 						</li>
