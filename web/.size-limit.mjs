@@ -1968,8 +1968,8 @@ export default [
 								// + the login setting's button and panel (X-sec-S6-05-b): 35,040 B, measured 34,996 B.
 								// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 								// 35,040 → 35,180 B, measured 35,159 B.
-								// X-va-settings-b (runner §2.26, 2026-12-25): 35,180 → 35,208 B, measured 35,196 B.
-								'35208 B'
+								// X-va-settings-b (runner §2.26, 2026-12-25): 35,180 → 35,217 B, measured 35,205 B.
+								'35217 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
@@ -2109,9 +2109,9 @@ export default [
 	// 6 KB → 6,400 B, measured 6,292 B (with the command palette's own `/system` check).
 	// X-va-settings (runner §2.26, 2026-12-25): 6,400 → 9,931 B, measured 9,919 B (main 6,241 B): the hand-built
 	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
-	// X-va-settings-b (runner §2.26, 2026-12-25): 9,931 → 9,951 B, measured 9,939 B: a scroll in the
-	// frame in which something loads is the person's too.
-	entry('Settings find (on demand)', settingsFindLazy, '9951 B'),
+	// X-va-settings-b (runner §2.26, 2026-12-25): 9,931 → 9,984 B, measured 9,972 B: a scroll in the
+	// frame in which something loads is the person's too; one that a shorter page makes isn't.
+	entry('Settings find (on demand)', settingsFindLazy, '9984 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
 	entry(
 		'Alert dialogs (on demand)',
