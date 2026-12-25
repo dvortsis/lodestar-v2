@@ -3,7 +3,7 @@
 Playwright + axe + an OpenAPI mock, plus Lighthouse CI. Architecture §10.17; budgets §10.1.
 Chromium only. Locally it is the preinstalled one in `/opt/pw-browsers`: **never run `playwright install`**. CI runs in the pinned Playwright container, which ships the browser. Locally, snapshot tests have no valid baselines (see Snapshots): use `--ignore-snapshots` for everything else.
 
-**Port:** the preview server uses port 4173. Set `PW_PORT=<port>` to use another, so parallel worktrees don't reach each other's servers; the preview runs with `--strictPort`, so a busy port fails instead of moving.
+**Port:** the preview server uses port 4173. Set `PW_PORT=<port>` to use another, so parallel worktrees don't reach each other's servers; the preview runs with `--strictPort`, so a busy port fails instead of moving. **One run per checkout:** Vite refuses a second preview or build in the same folder, whatever its port ("Found another Vite preview process"), so run two at once from two worktrees.
 
 **Cloud sessions:** the preinstalled Chromium is a different build from the one `@playwright/test` pins, so point Playwright at it with `PW_CHROMIUM_PATH` (no symlink folder, no `PLAYWRIGHT_BROWSERS_PATH`):
 
