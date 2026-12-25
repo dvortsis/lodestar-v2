@@ -3100,15 +3100,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn tcp_connection_failures_are_connect_errors() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let (_held, addr) = crate::refused::refused_addr();
         let r = ScriptedResolver::new(&[("local.example", &[&["127.0.0.1"]])]);
         assert_eq!(
             connect_tcp_with(
                 &*r,
                 "local.example",
-                port,
+                addr.port(),
                 NetPolicy::loopback_for_tests(),
                 Duration::from_secs(5)
             )

@@ -1321,11 +1321,9 @@ mod tests {
         );
 
         // Nothing listening.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let (_held, addr) = crate::refused::refused_addr();
         let out = deliver(
-            &email(&config(port, SmtpSecurity::StartTls)),
+            &email(&config(addr.port(), SmtpSecurity::StartTls)),
             &alert(),
             &FAST,
         )
