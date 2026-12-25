@@ -561,7 +561,8 @@ const eventNamesComponents = componentIds(
 const eventNamesLimits = {
 	// runner §2.26, X-gluetun-restart-recover: measured 6460 B with the two network-watch events, + 10%.
 	// runner §2.26, X-nightly-off-v1: measured 7.14 kB (size:ci) with the update-channel-moved event.
-	system: '7150 B',
+	// runner §2.26, X-sec-SD-12: measured 7.28 kB with the rollback's credentials event.
+	system: '7300 B',
 	// runner §2.26, X-sec-SD-01: measured 1715 B with the old-page sign-in event, rounded up to 64 B.
 	auth: '1728 B',
 	// runner §2.26, X-vpn-bind: measured 1174 B with the bootstrap-name event, rounded up to 64 B.
@@ -2005,7 +2006,9 @@ export default [
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
 	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.
 	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43.18 KB'),
-	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6 KB'),
+	// X-sec-SD-12 (runner §2.26): 6 → 6.2 KB, measured 6.17 kB: what a changed address does to the
+	// saved credentials and the source, before and after the save.
+	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6.2 KB'),
 	// WK-16: a worker's drawer with its budget form, and the add, release, revoke and purge dialogs,
 	// measured 45,010 B; limit = measured + ~1%.
 	// X-va-dialogs (runner grant, 2026-12-23): 45.46 KB → 45,712 B, measured 45,712 B: the same modal

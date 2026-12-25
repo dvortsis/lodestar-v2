@@ -375,6 +375,33 @@ fn nothing_prints_the_key() {
 
 const CANON: &str = r#"{"agents":3,"manager":"jackett","url":"http://p.example:9117/sub"}"#;
 
+/// The address its key is for, as parsed: another spelling of it, or any
+/// other setting, isn't another address.
+#[test]
+fn the_saved_address_is_read_as_parsed() {
+    let p = Prowlarr::unconfigured(key());
+    let of = |json: &str| p.saved_addresses(Some(json)).unwrap();
+    let base = ["http://p.example:9117/sub"];
+    assert_eq!(of(CANON), base);
+    assert_eq!(
+        of(r#"{"url":" HTTP://P.example:9117/sub/","manager":"prowlarr","agents":1}"#),
+        base
+    );
+    for other in [
+        "http://p.example:9117",
+        "http://p.example:9118/sub",
+        "https://p.example:9117/sub",
+        "http://q.example:9117/sub",
+    ] {
+        let json = format!(r#"{{"url":"{other}","manager":"jackett"}}"#);
+        assert_ne!(of(&json), base, "{other}");
+    }
+    // None saved, or none that a start would use.
+    let none: [String; 0] = [];
+    assert_eq!(p.saved_addresses(None).unwrap(), none);
+    assert_eq!(of("{}"), none);
+}
+
 #[test]
 fn settings_save_in_one_form_that_reads_back_the_same() {
     let p = Prowlarr::unconfigured(key());

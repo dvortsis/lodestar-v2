@@ -8863,7 +8863,7 @@
           "crawler"
         ],
         "summary": "Enables or disables a source, or sets its priority. A priority\napplies at once; enabling or disabling at the next start.",
-        "description": "A `none` source is a toggle. A `restricted` or `overlay` source is\nturned on only when the request sends `\"consent\"` naming its class and\nthe `\"consent_version\"` `GET /sources` gives for it, exactly, unless an\nacceptance of that version is already stored, and the admin\n`\"password\"` every time: otherwise `409 consent_required` or `428\nconfirm_required`, and nothing is saved. A new consent text or address\nlist changes the version, and the source asks again. Enabling an\n`external` or `account` source is refused with `400 invalid_setting` on\n`enabled`, before its consent, acknowledgement or credentials are looked\nat, whatever the request sends: this version can't turn it on yet. A\n`\"password\"` sent with the enable is checked first (`401` when it's\nwrong). `needs` and `credential_spec` say what the source needs, and\ncredentials can be stored and removed meanwhile (`PATCH\n/sources/{id}/credentials`). Disabling works for every class.\n\nAgents, egress and the schedule apply at the next start; changing\negress needs the admin `\"password\"` (`428 confirm_required`), and the\n`interface` and `bind_address` routes are refused (`409\nroute_unavailable`). `config` sets the source's settings, for a source\nwhose `editable` lists it: a JSON object of at most 16 KiB, shaped by\nits `config_schema`, that the source's own rules check (`400\ninvalid_config` names the rule, never a value). Changing an `account`\nsource's `config` needs the admin `\"password\"` (`428\nconfirm_required`, `401` when it's wrong). It applies at the next\nstart; a torrent cache whose new list holds an address its\nacknowledgement doesn't is switched off there. A purge isn't a field:\nit's `POST /sources/{id}/purge` (`409 not_editable` here).",
+        "description": "A `none` source is a toggle. A `restricted` or `overlay` source is\nturned on only when the request sends `\"consent\"` naming its class and\nthe `\"consent_version\"` `GET /sources` gives for it, exactly, unless an\nacceptance of that version is already stored, and the admin\n`\"password\"` every time: otherwise `409 consent_required` or `428\nconfirm_required`, and nothing is saved. A new consent text or address\nlist changes the version, and the source asks again. Enabling an\n`external` or `account` source is refused with `400 invalid_setting` on\n`enabled`, before its consent, acknowledgement or credentials are looked\nat, whatever the request sends: this version can't turn it on yet. A\n`\"password\"` sent with the enable is checked first (`401` when it's\nwrong). `needs` and `credential_spec` say what the source needs, and\ncredentials can be stored and removed meanwhile (`PATCH\n/sources/{id}/credentials`). Disabling works for every class.\n\nAgents, egress and the schedule apply at the next start; changing\negress needs the admin `\"password\"` (`428 confirm_required`), and the\n`interface` and `bind_address` routes are refused (`409\nroute_unavailable`). `config` sets the source's settings, for a source\nwhose `editable` lists it: a JSON object of at most 16 KiB, shaped by\nits `config_schema`, that the source's own rules check (`400\ninvalid_config` names the rule, never a value). Changing an `account`\nsource's `config` needs the admin `\"password\"` (`428\nconfirm_required`, `401` when it's wrong). It applies at the next\nstart; a torrent cache whose new list holds an address its\nacknowledgement doesn't is switched off there.\n\nA saved credential is only ever sent where it was saved for. A route\nto another proxy, or to none, removes the proxy's login; an indexer\nmanager's `config` with another address removes its API key. A route\nthrough another proxy, or a proxy switched on or off, also removes the\ncredentials of a source with an address that isn't `https`, because the\nproxy could read them. An `account` source that loses what it needs is\nturned off. `credentials_removed` names what went: enter it\nagain with `PATCH /sources/{id}/credentials`. A purge isn't a field:\nit's `POST /sources/{id}/purge` (`409 not_editable` here).",
         "operationId": "patchSource",
         "parameters": [
           {
@@ -26456,6 +26456,7 @@
           "consent_version",
           "credential_spec",
           "credentials",
+          "credentials_removed",
           "editable",
           "egress",
           "enabled",
@@ -26594,6 +26595,13 @@
               "type": "string"
             },
             "description": "The names of its stored credentials; their values are never\nreturned."
+          },
+          "credentials_removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of the credentials this change removed, because they were\nsaved for the proxy or the address it replaced: enter them again.\nEmpty in every other answer."
           },
           "editable": {
             "type": "array",
@@ -27128,6 +27136,7 @@
               "consent_version": "",
               "credential_spec": [],
               "credentials": [],
+              "credentials_removed": [],
               "editable": [
                 "agents",
                 "egress",

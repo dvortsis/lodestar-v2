@@ -116,6 +116,7 @@ pub use schema::{PACKS_DEFAULTS_KEY, PACKS_FRESH_KEY, SNAPSHOT_MARGIN, latest_sc
 pub use settings::RawSetting;
 pub use sources::{
     MAX_SOURCES, QueueHolder, QueuedKey, SourceId, SourceRow, SourceSetting, SourceState,
+    SourceWrites,
 };
 pub use subscriptions::{ListCounts, NewSubscription, Refresh, Subscription};
 pub use swarm::{
