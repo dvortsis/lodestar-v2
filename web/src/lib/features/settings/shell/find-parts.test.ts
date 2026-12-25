@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { m } from '$lib/paraglide/messages.js';
-import { setLocale } from '$lib/paraglide/runtime.js';
+import { getLocale, setLocale } from '$lib/paraglide/runtime.js';
 import { HAND_BUILT_FIELDS, PARTS } from './find-parts';
 import { screens } from './screens';
 
@@ -52,7 +52,8 @@ const SCREEN_LABEL: Readonly<Record<string, () => string>> = {
 	'security-cookies': m.settings_security_cookies_heading,
 	// Its heading is "Lodestar 0.6.1", so the search has a word of its own.
 	'about-version': m.settings_updates_history_col_version,
-	'about-support': m.settings_about_support_open,
+	// True in a fork too, whose About has no support line: the search doesn't know the repository.
+	'about-support': () => (getLocale() === 'zh' ? '支持本项目' : 'Support this project'),
 	'about-build': m.settings_about_build,
 	'about-install': m.settings_about_install,
 	'about-formats': m.settings_about_formats,

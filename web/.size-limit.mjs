@@ -2122,7 +2122,7 @@ export default [
 	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
 	// X-va-settings-b (runner §2.26, 2026-12-25): 9,931 → 9,984 B, measured 9,972 B: a scroll in the
 	// frame in which something loads is the person's too; one that a shorter page makes isn't.
-	// X-about-support (runner §2.26, 2026-12-25): 9,984 → 10,227 B, measured 10,215 B: About's Version, Support on Ko-fi and
+	// X-about-support (runner §2.26, 2026-12-25): 9,984 → 10,227 B, measured 10,224 B: About's Version, Support this project and
 	// Build details, with more search words for its other parts (en, zh).
 	entry('Settings find (on demand)', settingsFindLazy, '10227 B'),
 	// X-va-page-frame-a: with the full-page state screen it shows.

@@ -62,7 +62,7 @@
 	"settings_find_part_security_proxy": "受信任代理登录 | 反向代理 标头 单点登录 Authelia",
 	"settings_find_part_security_cookies": "安全 Cookie",
 	"settings_find_part_about_version": "版本 | 发行 版本号",
-	"settings_find_part_about_support": "在 Ko-fi 上支持 | 捐赠 赞助 打赏 咖啡 donate support",
+	"settings_find_part_about_support": "支持本项目 | Ko-fi 捐赠 赞助 打赏 咖啡 donate support",
 	"settings_find_part_about_build": "构建信息 | 提交 目标平台 Rust",
 	"settings_find_part_about_install": "此安装 | 数据文件夹 数据目录 路径 数据库 端口",
 	"settings_find_part_about_formats": "数据格式 | 存储 架构 索引 版本",

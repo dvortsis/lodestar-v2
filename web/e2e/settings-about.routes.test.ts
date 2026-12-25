@@ -134,9 +134,9 @@ test('the file-system warning shows without opening anything', async ({ page, go
 
 for (const [query, name, id] of [
 	['version', 'Version', 'about-version'],
-	['support', 'Support on Ko-fi', 'about-support'],
-	['donate', 'Support on Ko-fi', 'about-support'],
-	['ko-fi', 'Support on Ko-fi', 'about-support'],
+	['support', 'Support this project', 'about-support'],
+	['donate', 'Support this project', 'about-support'],
+	['ko-fi', 'Support this project', 'about-support'],
 	// Inside the folded details.
 	['data directory', 'This installation', 'about-install'],
 	['store schema', 'Data formats', 'about-formats'],

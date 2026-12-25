@@ -62,7 +62,7 @@
 	"settings_find_part_security_proxy": "Trusted proxy sign-in | reverse header SSO Authelia",
 	"settings_find_part_security_cookies": "Secure cookies",
 	"settings_find_part_about_version": "Version | release number",
-	"settings_find_part_about_support": "Support on Ko-fi | donate donation coffee sponsor tip",
+	"settings_find_part_about_support": "Support this project | Ko-fi donate donation coffee sponsor tip",
 	"settings_find_part_about_build": "Build details | commit target Rust",
 	"settings_find_part_about_install": "This installation | data folder directory path database port",
 	"settings_find_part_about_formats": "Data formats | store schema index version",
