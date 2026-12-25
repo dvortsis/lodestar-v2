@@ -711,6 +711,7 @@ placement:
   - X-pseudo-discover-clip
   - X-flake-row-actions-size
   - X-flake-ingest-bench-folder
+  - X-flake-torrent-cache-promoted
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
