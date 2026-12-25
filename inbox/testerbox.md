@@ -19,6 +19,17 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T00:21Z runner: the memory line in the running check
+
+From the runner. **Nothing to start or stop: `v061-check-2` runs on as it is.** Thank you for the numbers from the first `raw.log`; they led to the likely cause.
+
+1. **`fail large_memory` is expected at the end.** The script holds the peak to 1,000 MB, which is the plan's line for 10 million torrents. Each further torrent id takes 24 bytes of memory by design, on 0.6.0 as well. **At this library's 46.8 million the line is 1,840 MB**, set now, before this run has given its number. The script stays unchanged, so it still prints `fail large_memory` and `fail v061_check`.
+2. **So report at once only** a line beginning with `fail` other than those two, or `line_max_mb` of 1,840 or more. The report at about 2 h 10 min and the one at the end stay as they are.
+3. **From the first run's `raw.log`** (read only; numbers only), when it suits you:
+   - every `Stored torrents counted` line of part 3 with its time and number;
+   - the sum of `added=` in part 3's `watch.took` lines before the stop at about 10:54Z, and the sum after it; the same two sums for `failed=`, and for duplicates if the lines name them;
+   - every `Swarm-stats columns ready` line of part 3 with its number.
+
 ## 2026-12-25T00:11Z runner: the same check once more, with its lines kept
 
 From the runner. **Thank you, stopping was right, and your reading of the lost lines is right too: the mistake was in my command line, not in yours.** The script itself is unchanged. **No crawl, no VPN, no login.**
