@@ -5,13 +5,13 @@
 
 Run it after the release run ended, or any time later. It only reads, and needs
 `gh` and `minisign`. It looks at what a user gets:
-- the release: published, by the release run, "latest" when it's the highest;
+- the release: published, by the release run, "latest" exactly when it's the highest;
 - its files: exactly the packages of this version, downloaded and compared with
   SHA256SUMS, whose signature by the release key was made for this tag;
 - each package's build record (attestation): made by release.yml, from this tag
   and its commit;
 - the images: :X.Y.Z, and :X.Y and :latest when this is the newest version of
-  its line and of all, all one image, with a build record of its own;
+  its line and of all, all one image for amd64 and arm64, with a build record;
 - both update lists: signed by the release key, not expired, offering this
   version with these files and the tagged commit's metadata.
 
@@ -21,6 +21,7 @@ is wrong but something couldn't be found out.
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import re
 import subprocess
@@ -40,6 +41,10 @@ PUB = ROOT / "packaging/keys/lodestar-release.pub"
 FRESHNESS = ROOT / "packaging/keys/lodestar-freshness.pub"
 WORKFLOW = ".github/workflows/release.yml"
 SIGSTORE = "https://raw.githubusercontent.com/sigstore/root-signing/main/targets/trusted_root.json"
+# Its SHA-256. When Sigstore changes the file: read what changed, then set the new one.
+SIGSTORE_SHA256 = "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
+INDEX, IMAGE = "application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json"
+PLATFORMS = ("linux/amd64", "linux/arm64")
 OK, WRONG, UNKNOWN = "ok", "NO", "??"
 TARGETS = {"x86_64-unknown-linux-musl": "lodestar-{v}-x86_64-linux-musl",
            "aarch64-unknown-linux-musl": "lodestar-{v}-aarch64-linux-musl"}
@@ -64,25 +69,26 @@ def check_release(api, tag):
     """The release, and the published final versions' tags."""
     r, highest = p.the_release(api, tag)
     p.need(not r["draft"], "it's still a draft.")
-    if highest:
-        latest = json.loads(api(f"{p.REPO}/releases/latest"))["tag_name"]
-        p.need(latest == tag, f"GitHub calls {latest} the latest release, not {tag}.")
+    latest = json.loads(api(f"{p.REPO}/releases/latest"))["tag_name"]
+    p.need((latest == tag) == highest, f"GitHub calls {latest} the latest release, "
+                                       f"{'not ' + tag if highest else 'though a newer version is out'}.")
     return r
 
 
 def check_files(api, verify, tag, release, folder):
-    """Downloads every file into `folder` and compares it. The packages' SHA-256."""
+    """Downloads every file into `folder` and compares it. The packages' SHA-256 and size."""
     want = packages(tag[1:])
     assets = p.assets_of(api, release["id"])
     names = sorted(a[0] for a in assets)
     expected = sorted([*want, *(f"{n}.sha256" for n in want), p.SUMS, p.SIGNATURE])
     p.need(names == expected, f"missing: {sorted(set(expected) - set(names))}; not this version's: "
                               f"{sorted(set(names) - set(expected))}.")
-    data = {}
+    data, sizes = {}, {}
     for name, asset, _, _, _, _, uploader in assets:
         p.need(uploader == p.BOT, f"the release run didn't upload {name}.")
         got = api(f"{p.REPO}/releases/assets/{asset}", "-H", "Accept: application/octet-stream")
         (folder / name).write_bytes(got)
+        sizes[name] = len(got)
         data[name] = hashlib.sha256(got).hexdigest() if name in want else got
     p.need(verify(PUB, data[p.SUMS], data[p.SIGNATURE]) == f"Lodestar {tag} {p.SUMS}",
            f"{p.SUMS} is signed, but not for {tag}.")
@@ -94,9 +100,9 @@ def check_files(api, verify, tag, release, folder):
     p.need(sorted(sums) == want, f"{p.SUMS} doesn't list exactly the packages.")
     for name in want:
         p.need(data[name] == sums[name], f"{name} isn't the file in {p.SUMS}.")
-        own = data[f"{name}.sha256"].decode("ascii", errors="replace").split()
-        p.need(own and own[0] == sums[name], f"{name}.sha256 names another checksum.")
-    return sums
+        own = p.SUM_LINE.fullmatch(data[f"{name}.sha256"].decode("ascii", errors="replace").rstrip("\r\n"))
+        p.need(own and own.groups() == (sums[name], name), f"{name}.sha256 names another checksum or file.")
+    return {name: (sums[name], sizes[name]) for name in want}
 
 
 def check_record(bundles, digest, tag, commit):
@@ -124,12 +130,17 @@ def records(api, digest):
 
 def trusted_root(run=subprocess.run):
     """Sigstore's trust file and where it came from: through its own update
-    servers, or, where a network blocks those, from its repository on GitHub."""
+    servers, or, when that fails, the one file from its repository on GitHub
+    that this script knows."""
     done = run(["gh", "attestation", "trusted-root"], capture_output=True, text=True, check=False)
     if done.returncode == 0 and done.stdout.strip():
         return done.stdout, "Sigstore's own servers"
     with urllib.request.urlopen(SIGSTORE, timeout=60) as answer:
-        return json.dumps(json.loads(answer.read())) + "\n", "Sigstore's repository on GitHub, not its own servers"
+        got = answer.read()
+    why = (done.stderr.strip() or f"no output, exit {done.returncode}")[-300:]
+    p.need(hashlib.sha256(got).hexdigest() == SIGSTORE_SHA256,
+           f"gh couldn't get it ({why}), and the one in Sigstore's repository on GitHub isn't the one this script knows.")
+    return json.dumps(json.loads(got)) + "\n", f"Sigstore's repository on GitHub, by its known SHA-256. That's weaker: gh said: {why}"
 
 
 def signed_record(path, tag, commit, bundles, root, run=subprocess.run):
@@ -146,14 +157,14 @@ def signed_record(path, tag, commit, bundles, root, run=subprocess.run):
     p.need(done.returncode == 0, f"{path.name}: its build record doesn't verify: {done.stderr.strip()[-300:]}")
 
 
-def registry(tag):
-    """What ghcr.io serves for an image tag (its index, whose SHA-256 is the
-    image's digest), or None when there is none."""
-    name, kinds = p.REPOSITORY, "application/vnd.oci.image.index.v1+json"
+def registry(ref):
+    """What ghcr.io serves for an image's tag (its index, whose SHA-256 is the
+    image's digest) or for the digest of one platform's, or None."""
+    name, kinds = p.REPOSITORY, IMAGE if ref.startswith("sha256:") else INDEX
     try:
         with urllib.request.urlopen(f"https://ghcr.io/token?scope=repository:{name}:pull", timeout=60) as r:
             token = json.load(r)["token"]
-        ask = urllib.request.Request(f"https://ghcr.io/v2/{name}/manifests/{tag}",
+        ask = urllib.request.Request(f"https://ghcr.io/v2/{name}/manifests/{ref}",
                                      headers={"Authorization": f"Bearer {token}", "Accept": kinds})
         with urllib.request.urlopen(ask, timeout=60) as r:
             return r.read()
@@ -168,19 +179,26 @@ def check_images(ask, tag, highest, of_line):
     v = tag[1:]
     image = ask(v)
     p.need(image, f"there's no image :{v}.")
+    built = {f"{m['platform']['os']}/{m['platform']['architecture']}": m["digest"] for m in json.loads(image)["manifests"]}
+    for platform in PLATFORMS:
+        p.need(platform in built, f":{v} has no image for {platform}.")
+        one = ask(built[platform])
+        p.need(one and "sha256:" + hashlib.sha256(one).hexdigest() == built[platform], f":{v}'s image for {platform} isn't there.")
     for other, wanted in ((v.rsplit(".", 1)[0], of_line), ("latest", highest)):
         got = ask(other)
         p.need((got == image) == wanted, f":{other} is {'another image' if wanted else 'this image, though a newer version is out'}.")
     return image
 
 
-def check_list(raw, channel, verify, tag, sums, meta, highest, now):
+def check_list(raw, channel, verify, tag, files, meta, highest, now):
     """An update list offers this version. Returns the days until it lapses."""
     env = u.strict_json(raw)
     body = base64.b64decode(env["manifest"]["body"], validate=True)
     verify(PUB, body, env["manifest"]["minisig"].encode())
     m = u.strict_json(body)
-    p.need(m["type"] == "lodestar-manifest" and m["channel"] == channel, f"it isn't the {channel} list.")
+    p.need(m["type"] == "lodestar-manifest" and m["format"] == 1 and m["channel"] == channel, f"it isn't the {channel} list, format 1.")
+    early = [r["version"] for r in m["releases"] if u.is_prerelease(r["version"])]
+    p.need(channel == "beta" or not early, f"it offers {', '.join(early)}: a candidate is only for beta.")
     expires = m["expires"]
     if env.get("freshness"):
         # The weekly renewal, for exactly this list.
@@ -192,16 +210,17 @@ def check_list(raw, channel, verify, tag, sums, meta, highest, now):
     p.need(expires > now, "it has lapsed.")
     mine = [r for r in m["releases"] if r["version"] == tag[1:]]
     p.need(len(mine) == 1 and not mine[0]["withdrawn"], f"it doesn't offer {tag[1:]}.")
+    mine = u.normalise_release(mine[0], f"the entry of {tag[1:]}")
     if highest:
         top = max((r["version"] for r in m["releases"] if not r["withdrawn"]), key=u.version_key)
         p.need(top == tag[1:] or u.is_prerelease(top), f"it offers {top} as the newest.")
     for key, value in meta.items():
-        p.need(mine[0].get(key) == value, f"it says {key} = {mine[0].get(key)!r}, the tagged commit {value!r}.")
+        p.need(mine[key] == value, f"it says {key} = {mine[key]!r}, the tagged commit {value!r}.")
     base = f"https://github.com/{p.REPOSITORY}/releases/download/{tag}/"
     want = {(t, "binary"): name.format(v=tag[1:]) for t, name in TARGETS.items()}
     want |= {("x86_64-pc-windows-msvc", kind): name.format(v=tag[1:]) for kind, name in WINDOWS.items()}
-    got = {(a["target"], a["kind"]): (a["url"], a["sha256"]) for a in mine[0]["artifacts"]}
-    p.need(got == {k: (base + n, sums[n]) for k, n in want.items()}, "its files aren't this release's.")
+    got = {(a["target"], a["kind"]): (a["url"], a["sha256"], a["size"]) for a in mine["artifacts"]}
+    p.need(got == {k: (base + n, *files[n]) for k, n in want.items()}, "its files aren't this release's.")
     return (expires - now) // 86400
 
 
@@ -219,11 +238,12 @@ def look(tag, api, verify, ask, trust, signed, now, folder):
             detail = got[name] if isinstance(got[name], str) and " " in got[name] else ""
             results.append((OK, name, detail))
         except p.Refused as e:
-            # What GitHub didn't answer isn't known; the rest is a finding.
-            state = UNKNOWN if str(e).startswith(("GitHub didn't answer", "GitHub refused")) else WRONG
+            # What GitHub didn't answer isn't known. "There is none" is an answer.
+            silent = str(e).startswith(("GitHub didn't answer", "GitHub refused")) and not re.search(r"\(HTTP (404|422)\)", str(e))
+            state = UNKNOWN if silent else WRONG
             results.append((state, name, str(e)))
-        except OSError as e:
-            results.append((UNKNOWN, name, f"no answer: {e}"))
+        except (OSError, http.client.HTTPException) as e:
+            results.append((UNKNOWN, name, f"no answer: {e!r}"))
         except (KeyError, TypeError, ValueError, u.Refused) as e:
             results.append((WRONG, name, f"it can't be read: {e}"))
 
@@ -263,8 +283,8 @@ def look(tag, api, verify, ask, trust, signed, now, folder):
     part(images, ["published versions"], image)
     try:
         got["trust"] = trust()
-    except (OSError, ValueError) as e:
-        results.append((UNKNOWN, "Sigstore's trust file", f"it can't be fetched, so the build records aren't checked: {e}"))
+    except (OSError, ValueError, http.client.HTTPException, p.Refused) as e:
+        results.append((UNKNOWN, "Sigstore's trust file", f"it can't be had, so the build records aren't checked: {e}"))
     part("the packages' build records", ["the tag", sums, "trust"],
          lambda: all_records([folder / n for n in sorted(got[sums])]))
     part("the image's build record", ["the tag", images, "trust"], lambda: all_records([got[images]]))

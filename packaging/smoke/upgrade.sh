@@ -100,4 +100,4 @@ while read -r version library digest _ <&3; do
 done 3<<<"$rows"
 echo "from, changed the format, rebuilt the index:"
 cat "$did"
-if [ -n "${2:-}" ]; then python3 -I "$root/packaging/smoke/claims.py" "$2" "$did"; fi
+python3 -I "$root/packaging/smoke/claims.py" "$did" ${2:+"$2"}

@@ -139,9 +139,7 @@ foreach ($r in $released) {
 }
 Write-Host 'from, changed the format, rebuilt the index:'
 $did | Write-Host
-if ($Tag) {
-  $file = Join-Path $logs 'update-did.txt'
-  Set-Content -Path $file -Value $did -Encoding ascii
-  & $py.Source -I (Join-Path $PSScriptRoot 'claims.py') $Tag $file
-  Assert ($LASTEXITCODE -eq 0) "$Tag's metadata doesn't say what the update does"
-}
+$file = Join-Path $logs 'update-did.txt'
+Set-Content -Path $file -Value $did -Encoding ascii
+& $py.Source -I (Join-Path $PSScriptRoot 'claims.py') $file @(if ($Tag) { $Tag })
+Assert ($LASTEXITCODE -eq 0) "the release's metadata doesn't say what the update does"
