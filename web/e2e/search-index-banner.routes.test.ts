@@ -210,7 +210,7 @@ for (const [name, answer] of [
 	});
 }
 
-test('a longer live line waits for a moment without rows at 360 px', async ({ page, go, mock }) => {
+test('a longer live line waits over the rows at 360 px', async ({ page, go, mock }) => {
 	await setUp(page, 360, 1);
 	// Remembered without a rate; the live answer has one (and a digit more): a longer line.
 	await seed(page, 9_800, null);
@@ -340,6 +340,181 @@ for (const width of [390, 1440]) {
 		await expect(page.getByTestId('results-recheck')).toContainText('42% done');
 	});
 }
+
+/** Rows whose hashes tell the queries apart: 1 to 3 for "lantern", from 11 for "amber", 21 "cobalt". */
+const FROM = { lantern: 0, amber: 10, cobalt: 20 };
+const rowsOf = (ast: unknown) => {
+	const word = JSON.stringify(ast);
+	const from = Object.entries(FROM).find(([w]) => word.includes(w))?.[1] ?? 0;
+	return body(hits(3, from), { total: 3 });
+};
+/** Every frame from now on: the first row's id with the line above it, each new pair once. */
+const watchFrames = (page: Page) =>
+	page.evaluate(() => {
+		const seen: string[] = ((window as unknown as { __seen: string[] }).__seen = []);
+		const look = () => {
+			const first = document.querySelector('#results [data-hash]')?.getAttribute('data-hash');
+			const line = document.querySelector(
+				'[data-testid=results-recheck], [data-testid=results-cold-start], [data-testid=results-loading]'
+			);
+			const pair = `${first ? parseInt(first.slice(-4).replace(/a/g, '0'), 16) : '-'} ${
+				/\d[\d,]*%?/.exec(line?.textContent ?? '')?.[0] ?? 'none'
+			}`;
+			if (seen.at(-1) !== pair) seen.push(pair);
+			requestAnimationFrame(look);
+		};
+		look();
+	});
+const seenFrames = (page: Page) =>
+	page.evaluate(() => (window as unknown as { __seen: string[] }).__seen);
+
+for (const width of [390, 1440]) {
+	test(`the rows wait for a late recheck line's code at ${width} px`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await setUp(page, width, 1);
+		// A slow link on a first visit: the line's code lands well after the 1 s wait for the answer.
+		await page.route('**/_app/immutable/**/*.js', async (route) => {
+			try {
+				const res = await route.fetch();
+				const js = await res.body();
+				if (js.includes('results-recheck')) await new Promise((done) => setTimeout(done, 2500));
+				await route.fulfill({ response: res, body: js });
+			} catch {
+				// A fetch that failed under load goes to the network as it is; a closed page ignores this.
+				await route.continue().catch(() => {});
+			}
+		});
+		rowsUnlessNothing(mock);
+		mock.on('searchIndexState', recheck(0.42));
+		await go('/search?q=lantern');
+		await watchFrames(page);
+		await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+		await expect(page.getByTestId('results-recheck')).toContainText('42% done');
+		await frames(page);
+		expect(await seenFrames(page)).not.toContain('1 none');
+		expect((await shift(page)).mine).toBe(0);
+	});
+
+	test(`the recheck line follows searches that all match, with their rows, at ${width} px`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await setUp(page, width, 1);
+		// A search answers once /search/state has: the line and the rows can change together.
+		let told = Promise.resolve();
+		server(mock, (async (sent: { ast: unknown }) => {
+			await told;
+			return rowsOf(sent.ast);
+		}) as never);
+		mock.on('searchIndexState', recheck(0.42));
+		await go('/search?q=lantern');
+		await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+		const line = page.getByTestId('results-recheck');
+		await expect(line).toContainText('42% done');
+		await watchFrames(page);
+		const next = async (text: string, state: ReturnType<typeof indexState>) => {
+			mock.on('searchIndexState', state);
+			told = page
+				.waitForResponse((r) => r.url().includes('/search/state'))
+				.then(() => frames(page)) as Promise<void>;
+			await query(page, text);
+			await expect(row(page, FROM[text as keyof typeof FROM] + 1)).toBeVisible({ timeout: 30_000 });
+		};
+		await next('amber', recheck(0.6));
+		await expect(line).toContainText('60% done');
+		// The check is over, and no search came back empty: the line goes with these rows.
+		await next('cobalt', indexState(5_000_000));
+		await expect(line).toHaveCount(0);
+		await frames(page);
+		// No frame had one query's rows under another's line.
+		expect(await seenFrames(page)).toEqual(['1 42%', '11 60%', '21 none']);
+		// And later searches don't ask.
+		const asked = mock.calls('searchIndexState').length;
+		told = Promise.resolve();
+		await query(page, 'lantern');
+		await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+		expect(mock.calls('searchIndexState')).toHaveLength(asked);
+	});
+
+	test(`"still loading" waits for a new query's rows where the recheck line is, at ${width} px`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		await setUp(page, width, 1);
+		server(mock, (sent) => rowsOf(sent.ast));
+		mock.on('searchIndexState', recheck(0.42));
+		await go('/search?q=lantern');
+		await expect(page.getByTestId('results-recheck')).toContainText('42% done', {
+			timeout: 30_000
+		});
+		await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+		// The next search's read answers after its rows.
+		const release = lateState(
+			mock,
+			0,
+			indexState(84_210, {
+				catching_up: { searchable: 84_210, total: 200_000, total_approx: false }
+			})
+		);
+		await query(page, 'amber');
+		await expect(row(page, 11)).toBeVisible({ timeout: 30_000 });
+		const before = (await row(page, 11).boundingBox())!.y;
+		const answered = page.waitForResponse((r) => r.url().includes('/search/state'));
+		release();
+		await answered;
+		await frames(page);
+		await expect(page.getByTestId('results-recheck')).toContainText('42% done');
+		expect((await row(page, 11).boundingBox())!.y).toBe(before);
+		await query(page, 'cobalt');
+		await expect(row(page, 21)).toBeVisible({ timeout: 30_000 });
+		await expect(page.getByTestId('results-recheck')).toHaveCount(0);
+		await expect(page.getByText('84,210 of 200,000')).toBeVisible();
+	});
+}
+
+test('a late "still growing" waits through more rows and a reload of the query, then comes with a new query\'s rows', async ({
+	page,
+	go,
+	mock
+}) => {
+	await setUp(page, 1440, 1);
+	let expired = false;
+	server(mock, (sent) => {
+		if (!JSON.stringify(sent.ast).includes('lantern')) return rowsOf(sent.ast);
+		if (sent.cursor === 'c2') {
+			expired = true;
+			return { status: 410, body: { error: { code: 'cursor_expired', message: 'gone' } } };
+		}
+		return sent.cursor === 'c1'
+			? body(hits(50, 50), { total: 150, next_cursor: 'c2' })
+			: body(hits(50), { total: 150, next_cursor: expired ? null : 'c1' });
+	});
+	const release = lateState(mock, 84_210);
+	await go('/search?q=lantern');
+	await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+	release();
+	await expect.poll(() => kept(page), { timeout: 30_000 }).not.toBeNull();
+	await watchFrames(page);
+	// More rows, then an expired list that starts again from the top: the same query.
+	await expect(async () => {
+		await page.mouse.move(700, 500);
+		await page.mouse.wheel(0, 4000);
+		expect(expired).toBe(true);
+	}).toPass({ timeout: 30_000 });
+	await expect(page.getByTestId('results-cold-start')).toHaveCount(0);
+	await query(page, 'amber');
+	await expect(row(page, 11)).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByTestId('results-cold-start')).toContainText('84,210');
+	await frames(page);
+	const seen = await seenFrames(page);
+	expect(seen.at(-1)).toBe('11 84,210');
+	expect(seen.slice(0, -1).every((x) => x.endsWith(' none'))).toBe(true);
+});
 
 test("the search home doesn't show the recheck line", async ({ page, go, mock }) => {
 	server(mock, () => body(hits(3)));

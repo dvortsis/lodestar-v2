@@ -21,8 +21,9 @@
 		 *  remembered figures (`index-memory.ts`). */
 		state: Pick<IndexState, 'searchable_torrents' | 'growth_per_hour'> | null;
 		full?: boolean;
-		/** Rows are on screen: the growing line may not get longer (it could wrap and move them). */
-		hold?: boolean;
+		/** The query whose rows are on screen: over them the growing line keeps its text (another
+		 *  could wrap and move them). */
+		hold?: string | null;
 		focusBar: () => void;
 		/** Reads `/search/state` again: while the index is still loading, as its count moves. */
 		refresh?: () => unknown;
@@ -46,11 +47,14 @@
 				})
 			: m.search_state_growing({ count: formatCount(count, locale) });
 	// X-index-banner-late: while rows are on screen the line keeps its text (a longer or shorter one
-	// could wrap or unwrap and move them); new figures show at the next moment without rows.
+	// could wrap or unwrap and move them); new figures show with a new query's rows, or without rows.
 	const text = $derived(growing(figures?.searchable_torrents ?? 0));
-	let last = ''; // what the line showed last: a plain variable, so the rule below reads it untracked
+	// What the line showed last, and over which query: plain, so the rule below reads them untracked.
+	let last = '';
+	let over: typeof hold;
 	const line = $derived.by(() => {
-		if (!hold || !last) last = text;
+		if (!hold || hold !== over) last = text;
+		over = hold;
 		return last;
 	});
 	// X-index-ready-partial: while the index is still loading, read its state again with each crawler
