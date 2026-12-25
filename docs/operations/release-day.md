@@ -86,22 +86,24 @@ The same script and the same clicks, with `v1.0.0-rc.1` as the version. A releas
 | The update from every released version works, on Windows and in Docker | That installed copies on the Stable channel see the update |
 | The packages, the signatures and the images are made as they will be for 1.0.0 | The check of the release text, which only a final version needs |
 
-**At approval 4, reject it:** **Review deployments**, tick `release`, **Reject**. The run ends and shows as failed; that's expected. The images stay public under `:1.0.0-rc.1` for the tests, and nobody is offered the candidate.
+**At approval 4, reject it:** **Review deployments**, tick `release`, **Reject**. **The run then ends red. That's expected and isn't a fault:** nothing needs a re-run. The images stay public under `:1.0.0-rc.1` for the tests, and nobody is offered the candidate.
 
-The other way offers the candidate to everyone on the Beta channel: publish the draft by hand as a pre-release, then give approval 4. It would also prove the update list. But it changes the library of everyone who installs it, and going back needs the copy saved before the update. Do it only if the runner asks for it.
+The other way offers the candidate to everyone on the Beta channel: publish the draft by hand as a pre-release, then give approval 4. It would also prove the update list. But it changes the library of everyone who installs it, and going back needs the copy saved before the update. The rehearsal doesn't need it.
 
 Don't leave approval 4 waiting. It may hold up the weekly renewal of the update lists.
 
 ## Between the candidate and the release
 
-These tests need the candidate and run on testerbox, one after another. You don't have to start a crawl there.
+These tests need the candidate and run on testerbox, one after another. A session starts them and reads the results.
 
 | Test | Takes about |
 |---|---|
-| The 24-hour Linux test (6 hours of pause and half an hour of warm-up come first) | 1½ days |
-| The crawl, measured again | 1½ days |
+| The 24-hour Linux test and the crawl, measured again: one run for both, after 6 hours of pause and a warm-up | 1½ days |
 | The comparison with bitmagnet | 1 day |
+| The 10M benchmark and the search-quality run | 1 day together (an estimate, to be measured in the rehearsal) |
+| Reserve, for one run that has to be repeated | 1 day |
 
-- **Together:** about 4 days when everything passes the first time. The 10M benchmark and the search-quality run use the same machine and come on top; the runner tells you when.
-- **At the same time, on your Windows PC:** the Windows test, about 32 hours ([its page](../soak/v1-windows.md)).
+- **Together:** about 3½ days, or 4½ with the reserve.
+- **At the same time, on other machines:** the Windows test (about 32 hours, [its page](../soak/v1-windows.md)), a first-time installation by someone who follows only the guide, and the installation on Unraid. They add no days.
+- **Yours:** the Windows test and the installation on Unraid, on your own machines. On testerbox, only a new VPN login, if the connection was lost for long.
 - **If a test finds something that must be fixed,** there's a second candidate, `v1.0.0-rc.2`, and the tests it affects run again.
