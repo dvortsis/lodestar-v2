@@ -19,6 +19,7 @@ export const source = (over: Partial<Source> & { id: number; name: string }): So
 	consent_version: '',
 	credential_spec: [],
 	credentials: [],
+	credentials_removed: [],
 	editable: ['agents', 'egress', 'enabled', 'priority', 'schedule'],
 	egress: { live: null, setting: { route: 'direct' }, warnings: [] },
 	enabled: false,

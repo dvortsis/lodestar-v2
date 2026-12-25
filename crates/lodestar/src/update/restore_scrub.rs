@@ -15,6 +15,7 @@
 //! deletion, hold and purge the store it replaces recorded. A scrub that
 //! fails refuses the snapshot: the caller keeps the live store.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -23,6 +24,7 @@ use lodestar_store::open::{Access, open_file};
 use lodestar_store::rusqlite::{Connection, OptionalExtension};
 use lodestar_store::snapshots;
 
+use super::log_events::ROLLBACK_CREDENTIALS_REMOVED;
 use crate::cli::util;
 
 /// What a restore does to the settings ([`snapshots::purge_for_restore`]),
@@ -83,9 +85,19 @@ pub fn scrub(live_db: &Path, snapshot: &Path, now: i64) -> Result<(), String> {
     })
 }
 
+/// Logs each of `plugins` ([`snapshots::losing_credentials`]), by the
+/// name this build knows it under.
+pub fn log_lost_credentials(plugins: &BTreeSet<String>) {
+    for plugin in plugins {
+        let known = lodestar_sources_plugins::catalogue::manifests().find(|m| m.id == plugin);
+        let plugin = known.map_or("unknown", |m| m.id);
+        lodestar_log::log_event!(ROLLBACK_CREDENTIALS_REMOVED, plugin = plugin);
+    }
+}
+
 fn scrub_inner(live_db: &Path, snapshot: &Path, now: i64) -> Result<(), String> {
     let live = util::open_read_only(live_db).map_err(|e| e.to_string())?;
-    {
+    let lost = {
         let copy = open_file(snapshot, Access::ReadWrite, Duration::ZERO)
             .map_err(|e| format!("opening {}: {e}", snapshot.display()))?;
         let holds = |c: &Connection| has_table(c, "cs_hashes");
@@ -97,11 +109,14 @@ fn scrub_inner(live_db: &Path, snapshot: &Path, now: i64) -> Result<(), String> 
         }
         lodestar_pipeline::invalidate_hot(&copy)
             .map_err(|e| format!("marking the hot-column snapshot stale: {e}"))?;
+        let lost = snapshots::losing_credentials(&copy, &live)
+            .map_err(|e| format!("reading the settings of {}: {e}", snapshot.display()))?;
         copy.close()
             .map_err(|(_, e)| format!("closing {}: {e}", snapshot.display()))?;
-    }
+        lost
+    };
     match snapshots::purge_for_restore(&live, snapshot, now) {
-        Ok(Some(_)) => {}
+        Ok(Some(_)) => log_lost_credentials(&lost),
         Ok(None) => {
             return Err(format!(
                 "this version can't remove deleted torrents from {}",
