@@ -15,6 +15,7 @@
 
 mod api_keys;
 mod blob_check;
+pub mod claim_sigs;
 pub mod claims;
 mod collections;
 mod compress;

@@ -487,7 +487,8 @@ pub struct PendingJudged {
 
 /// Judges, by today's filter, up to `limit` of the stored torrents waiting
 /// to be judged after id `after` (or as many as [`BATCH_TIME`] allows, at
-/// least one), in one transaction: one it holds back is deleted with its
+/// least one), the claims on each first, then the torrents by their own
+/// details in one transaction: one it holds back is deleted with its
 /// hold written, any other gets exactly the marks today's rules give it
 /// and is served again. Only an engine that has caught up with the store's
 /// lists judges them. A torrent that can't be judged is held, as in the
@@ -499,6 +500,7 @@ pub fn judge_pending(
     after: i64,
     limit: usize,
     ctx: &Backfill<'_>,
+    reenrich: Option<&std::sync::atomic::AtomicBool>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
 ) -> Result<Option<PendingJudged>, Error> {
     judge_pending_with(
@@ -507,6 +509,7 @@ pub fn judge_pending(
         after,
         limit,
         ctx,
+        reenrich,
         mark,
         &rejudge_core_views,
         BATCH_TIME,
@@ -524,6 +527,7 @@ pub(crate) fn judge_pending_with(
     after: i64,
     limit: usize,
     ctx: &Backfill<'_>,
+    reenrich: Option<&std::sync::atomic::AtomicBool>,
     mark: &dyn Fn(&Store, &[[u8; 20]]),
     judge: &Judge<'_>,
     batch_time: Duration,
@@ -553,7 +557,20 @@ pub(crate) fn judge_pending_with(
             ..PendingJudged::default()
         }));
     }
-    let b = judge_ids(store, &ids, after, 0, &engine, ctx, judge, batch_time)?;
+    let claims = crate::unverified::Ctx {
+        sealer: ctx.sealer,
+        quarantine_secs: ctx.quarantine_secs,
+        adult: ctx.adult,
+        reenrich,
+        ..Default::default()
+    };
+    let Some(ids) = claims_first(store, filter, &engine, &ids, claims, mark, batch_time)? else {
+        return Ok(Some(PendingJudged {
+            rejected: true,
+            ..PendingJudged::default()
+        }));
+    };
+    let b = judge_ids(store, ids, after, 0, &engine, ctx, judge, batch_time)?;
     if b.tripped() {
         let holds = b.read_holds();
         let applied = apply_holds(store, generation, epochs(&engine), &holds, ctx, mark)?;
@@ -577,6 +594,33 @@ pub(crate) fn judge_pending_with(
         last: b.last,
         ..PendingJudged::default()
     }))
+}
+
+/// Judges the claims on the torrents `ids`, which wait to be judged, for as
+/// long as `time` allows, at least one's. Gives those it did, the only ones
+/// whose own details are to be judged now: that serves them again. `None`
+/// when the rules changed part-way.
+pub(crate) fn claims_first<'a>(
+    store: &mut Store,
+    filter: &Handle,
+    engine: &Engine,
+    ids: &'a [i64],
+    ctx: crate::unverified::Ctx<'_>,
+    mark: &dyn Fn(&Store, &[[u8; 20]]),
+    time: Duration,
+) -> Result<Option<&'a [i64]>, Error> {
+    let started = Instant::now();
+    let mut through = 0;
+    for &id in ids {
+        if through > 0 && started.elapsed() >= time {
+            break;
+        }
+        if crate::unverified::judge_claims_of(store, filter, engine, id, ctx, mark)?.is_none() {
+            return Ok(None);
+        }
+        through += 1;
+    }
+    Ok(Some(&ids[..through]))
 }
 
 /// The pass's phase once both phases are done and only ranges the breaker

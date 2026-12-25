@@ -1186,6 +1186,17 @@ impl Store {
         Ok(out)
     }
 
+    /// The sources with a claim on stored torrent `torrent_id`, as stored.
+    pub fn claim_sources(&self, torrent_id: i64) -> Result<Vec<i64>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT source_id FROM torrent_claims WHERE torrent_id = ?1 ORDER BY source_id",
+            )?
+            .query_map([torrent_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Takes claims that can't be judged off a stored torrent, in one
     /// transaction: the one stored under `source`, which won't read, or
     /// with `None` every one, because the torrent's own row won't. That

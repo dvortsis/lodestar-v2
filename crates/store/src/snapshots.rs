@@ -409,7 +409,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The newest schema version this table knows. A new migration must
     /// say here what its schema means for the purge.
-    pub(crate) const KNOWN_THROUGH: i64 = 27;
+    pub(crate) const KNOWN_THROUGH: i64 = 28;
 
     /// Per schema version (see the PR's table and `docs/decisions`):
     ///
@@ -534,6 +534,8 @@ impl Plan {
             // loses what's under a held hash's partner.
             // V27 (X-filter06-07-09-fix) adds counts to each list version and
             // a mark to each list, no hashes or names: nothing more to purge.
+            // V28 (X-claims-index) adds the signatures of claims' file
+            // lists, which its triggers take out with the claims.
             15..=Self::KNOWN_THROUGH => Some(Plan {
                 torrents: true,
                 filter: true,
@@ -7212,6 +7214,7 @@ mod tests {
             std::fs::create_dir_all(&at).unwrap();
             *keep.borrow_mut() = Some(hold_as_backup(&at));
             let other = Connection::open(&path).unwrap();
+            crate::claim_sigs::register(&other).unwrap();
             other
                 .execute("VACUUM INTO ?1", [at.join(backups::DB).to_string_lossy()])
                 .unwrap();

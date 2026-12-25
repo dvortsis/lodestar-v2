@@ -6,9 +6,11 @@
 //! change to the core that the claims weren't looked through since starts
 //! a scan for every key. A scan only computes signatures; a claim that
 //! matches is judged as the ordinary sweep judges it
-//! ([`unverified::refile_step`]). That sweep still goes through every
-//! claim under a new engine and after a start, so a scan that an error or
-//! a restart cuts short leaves nothing unjudged.
+//! ([`unverified::refile_step`]). Once the store's table of signatures is
+//! filled, it says which torrents have one, and only theirs are read. That
+//! sweep still goes through every claim under a new engine and after a
+//! start, so a scan that an error or a restart cuts short leaves nothing
+//! unjudged.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -26,6 +28,9 @@ const PAGE: usize = lodestar_store::unverified::MAX_PAGE;
 const SHARE: usize = PAGE / THREADS;
 /// Threads a step computes signatures on.
 const THREADS: usize = 4;
+/// Torrents the table of signatures may answer with: past it, every claim
+/// is read.
+const MAX_FOUND: usize = 1_000_000;
 
 #[derive(Debug, Default)]
 pub(crate) struct KeyScan {
@@ -57,6 +62,9 @@ struct Scan {
     /// A page held something that won't read: how many claims are still to
     /// be read one at a time, to find it.
     single: usize,
+    /// The torrents with a claim that matches, when the store's table of
+    /// signatures had them all: theirs are judged, and no page is read.
+    found: Option<std::vec::IntoIter<i64>>,
 }
 
 impl KeyScan {
@@ -137,8 +145,11 @@ pub(crate) fn step(
         if keys.is_empty() {
             state.covered = Some(engine.core_epoch);
         } else {
+            let sought: Vec<u64> = keys.iter().copied().collect();
+            let found = store.torrents_claimed_with(&sought, MAX_FOUND)?;
             state.scan = Some(Scan {
                 epoch: engine.core_epoch,
+                found: found.filter(|f| f.len() < MAX_FOUND).map(Vec::into_iter),
                 keys,
                 after: (0, lodestar_store::MAX_SOURCES - 1),
                 single: 0,
@@ -146,6 +157,26 @@ pub(crate) fn step(
         }
         return Ok(0);
     };
+    let time = state.time.unwrap_or(crate::core_rejudge::BATCH_TIME);
+    let started = Instant::now();
+    if let Some(found) = &mut scan.found {
+        let mut removed = 0;
+        while let Some(id) = found.as_slice().first().copied() {
+            let judged = unverified::judge_claims_of(store, filter, &engine, id, ctx, mark)?;
+            // The rules changed: the same one again, under the new ones.
+            let Some(n) = judged else {
+                return Ok(removed);
+            };
+            removed += n;
+            found.next();
+            if started.elapsed() >= time {
+                return Ok(removed);
+            }
+        }
+        state.covered = Some(scan.epoch);
+        state.scan = None;
+        return Ok(removed);
+    }
     let size = if scan.single > 0 {
         1
     } else {
@@ -173,8 +204,6 @@ pub(crate) fn step(
         return Ok(0);
     };
     let mut removed = 0;
-    let time = state.time.unwrap_or(crate::core_rejudge::BATCH_TIME);
-    let started = Instant::now();
     for i in matches(&page, &scan.keys) {
         // From the claim before it, so it's the one read.
         let before = match i.checked_sub(1).map(|i| &page[i]) {

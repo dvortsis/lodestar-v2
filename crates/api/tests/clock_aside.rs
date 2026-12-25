@@ -197,7 +197,8 @@ fn judge_waiting(api: &FiltersApi) {
     let mut after = 0;
     for _ in 0..16 {
         let Some(b) =
-            core_rejudge::judge_pending(&mut store, handle, after, 64, &ctx, &|_, _| {}).unwrap()
+            core_rejudge::judge_pending(&mut store, handle, after, 64, &ctx, None, &|_, _| {})
+                .unwrap()
         else {
             return;
         };
