@@ -2,6 +2,7 @@
 
 | Version | Date | Change |
 |---|---|---|
+| 4.3 | 2026-12-25T00:11:00Z | The guide covers v0.6.1: download links, image tags and file names. The "newer than v0.6.0" marks now say v0.6.1. New parts: "Update from v0.6.0 to v0.6.1" in section 3.5 and "Go back to v0.6.0" in section 3.7, with how to pick the right saved copy when there are several. |
 | 4.2 | 2026-12-24T05:39:00Z | Section 2.5: newer than v0.6.0, the Legal Notice step opens on a short summary, with the full text one click away, and asks the same way when it shows again after an update. New Figure 2.3 shows the step, and the token step's picture, now Figure 2.4, is retaken. Section 1.2 and the project README said that setup shows the notice after the token; it comes first. Section 3.5: the name of the button on the notice after the update. |
 | 4.1 | 2026-12-24T05:16:00Z | Section 2.3: new part "If the data folder belongs to another user": when Lodestar can't take the folder over, what the log says (newer than v0.6.0), and what to do in each case, with the checks to make before changing an owner on Unraid and Docker. Section 6.1: a row for it. |
 | 4.0 | 2026-12-23T07:00:00Z | The guide covers v0.6.0. Download links, image tags and file names name it, and the "newer than v0.5.1" marks are gone. The security notice says to update, and to back up first. New parts: "Update from v0.5.1 to v0.6.0" in section 3.5 and "Go back to v0.5.1" in section 3.7. Chapters 8 and 9: companions and workers come with 1.0; v0.6.0 leaves them out. |

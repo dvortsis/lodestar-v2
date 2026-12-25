@@ -1,6 +1,6 @@
 # Release screenshots and pending captures
 
-This guide targets v0.6.0. Existing Search, detail, Discover and Insights images were generated from mock fixtures by `npm run docs:shots`. They are examples, not captures of the published binary. Refresh them against v0.6.0 before treating them as exact release evidence.
+This guide targets v0.6.1. Existing Search, detail, Discover and Insights images were generated from mock fixtures by `npm run docs:shots`. They are examples, not captures of the published binary. Refresh them against v0.6.1 before treating them as exact release evidence.
 
 The setup illustration uses labels from `web/src/lib/features/auth/messages/en.json` and step order from `SetupForm.svelte` at tag v0.5.1. The Windows illustration uses `packaging/windows/main.wxs` at that tag. Both are stamped illustrations. Unraid illustrations use the template fields.
 
@@ -9,7 +9,7 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 2.1 | Unraid Add Container with Repository pinned to `0.5.1` and Data on the pool | Owner | Pending host capture; `unraid-template-illustration.svg` shows the main fields |
 | 2.3 | PUID 99 and PGID 100 in Advanced View | Owner | Pending host capture; `unraid-puid-pgid-illustration.svg` (its source stamp is `lodestar.xml:28-31` since the unused Hot path and Cold path fields were removed) |
 | 2.5 | Container log with setup token redacted | Owner | Pending host capture |
-| 2.5 | Setup: the Legal Notice step with its summary | Mock fixtures | Present (`setup-notice.png`, Figure 2.3, from `npm run docs:shots`); newer than v0.6.0 |
+| 2.5 | Setup: the Legal Notice step with its summary | Mock fixtures | Present (`setup-notice.png`, Figure 2.3, from `npm run docs:shots`); newer than v0.6.1 |
 | 2.5 | Setup: the token step | Mock fixtures | Present (`setup-screen.png`, Figure 2.4, from `npm run docs:shots`) |
 | 3.3 | Settings → Crawler, VPN interface with `wg0` typed in and its note | Mock fixtures | Present (`settings-vpn-interface.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 3.3 | Insights and the status pill showing VPN down, with the reason | Mock fixtures | Present (`insights-vpn-down.png`, from `npm run docs:shots`); newer than v0.5.1 |

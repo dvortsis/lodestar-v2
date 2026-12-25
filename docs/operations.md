@@ -12,7 +12,7 @@ How to install, run and look after Lodestar. It follows `docs/architecture.md`
 not built yet; don't rely on it. Unmarked statements describe the code on
 `main` today.
 
-**Published release: v0.6.0.** The [release setup guide](user/README.md) covers it step by step. This page also describes what's on `main`, which is ahead of that release. Workers and companions come with 1.0: v0.6.0 leaves them out, and `lodestar worker` and `lodestar companion` refuse to run there.
+**Published release: v0.6.1.** The [release setup guide](user/README.md) covers it step by step. This page also describes what's on `main`, which is ahead of that release. Workers and companions come with 1.0: v0.6.1 leaves them out, and `lodestar worker` and `lodestar companion` refuse to run there.
 
 ## 1. What Exists Today
 
@@ -62,7 +62,7 @@ timestamps are UTC today. Details: `packaging/docker/README.md`.
 ### Docker
 
 The image is `ghcr.io/dvortsis/lodestar-v2`, for `amd64` and `arm64`. Pin a
-version tag such as `:0.6.0` so an update happens when you choose; `:latest`
+version tag such as `:0.6.1` so an update happens when you choose; `:latest`
 follows each stable release and `:nightly` is built daily from `main` and isn't
 tested between releases.
 
@@ -94,7 +94,7 @@ Templates are in `packaging/unraid/`:
   See `lodestar worker` in §10.
 
 The templates default to `latest`. Set **Repository** to a version tag such as
-`ghcr.io/dvortsis/lodestar-v2:0.6.0` to stay on that version.
+`ghcr.io/dvortsis/lodestar-v2:0.6.1` to stay on that version.
 Until Community Applications lists Lodestar **(planned)**, copy the XML file to
 `/boot/config/plugins/dockerMan/templates-user/` on the server, then add the
 container from **Docker → Add Container → Template**.

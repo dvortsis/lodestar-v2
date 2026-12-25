@@ -1,6 +1,6 @@
 # Chapter 9: Add workers
 
-This chapter adds a second computer that crawls for your Lodestar, on Docker, Unraid, Linux or Windows. **Workers come with Lodestar 1.0.** v0.6.0 leaves them out, so nothing in this chapter works there.
+This chapter adds a second computer that crawls for your Lodestar, on Docker, Unraid, Linux or Windows. **Workers come with Lodestar 1.0.** v0.6.1 leaves them out, so nothing in this chapter works there.
 
 > [!NOTE]
 > **What you will learn**
@@ -14,7 +14,7 @@ This chapter adds a second computer that crawls for your Lodestar, on Docker, Un
 <!-- index: worker; coordinator; main Lodestar; different network; DHT coverage -->
 
 > [!IMPORTANT]
-> **Comes with 1.0.** v0.6.0 has no **Settings → Workers** screen, and `lodestar worker` refuses to run. Both the main Lodestar and the worker need 1.0, and the two must run the same cluster protocol (section 9.9).
+> **Comes with 1.0.** v0.6.1 has no **Settings → Workers** screen, and `lodestar worker` refuses to run. Both the main Lodestar and the worker need 1.0, and the two must run the same cluster protocol (section 9.9).
 
 A worker is a second computer that crawls for your Lodestar and sends what it finds back. The Lodestar that keeps your library is the **[coordinator](glossary.md#coordinator)**. This guide calls it the main Lodestar.
 
@@ -161,7 +161,7 @@ First make the token:
 *Figure 9.2: The Add a worker dialog with Docker selected. The token is an example, not a real one.*
 
 > [!IMPORTANT]
-> **Use a version with workers.** Workers come with 1.0. The install steps in chapters 2 and 4 name v0.6.0, which leaves them out.
+> **Use a version with workers.** Workers come with 1.0. The install steps in chapters 2 and 4 name v0.6.1, which leaves them out.
 
 > [!TIP]
 > **Recommended:** copy the address and token into the settings below. With Compose, use the file below and ignore the token line in the dialog's **Compose** box, so the token isn't written in a file.
