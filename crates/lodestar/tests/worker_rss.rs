@@ -19,11 +19,10 @@
 //! window start; the worker's `VmRSS` is read every 200 ms through it, and
 //! the leases are checked again at its end.
 //!
-//! **The DHT stays off** (no live network in tests), so its memory is an
-//! allowance: 60 MiB, plan Q5's bound for the DHT and its routing tables,
-//! which WK-10c's measured breakdown carries as "bounded by construction"
-//! (`docs/decisions/2026-11-08-WK-10c.md`). The gate: peak + 60 MiB ≤
-//! 256 MB, read as 256,000,000 bytes (the architecture says MB; the
+//! **The DHT stays off** (no live network in tests), so its memory is
+//! added: 135 MB, what `lodestar-dht`'s `memory` test holds the same node
+//! to with its tables full, on a scripted network. The gate: peak + 135 MB
+//! ≤ 256 MB, read as 256,000,000 bytes (the architecture says MB; the
 //! decimal reading is the stricter one).
 //!
 //! Linux only (`/proc/<pid>/status`), and a measurement: ignored in the
@@ -54,14 +53,17 @@ use lodestar_pipeline::wire::filter_snapshot::{
 use lodestar_store::{SourceId, Store, StoreConfig};
 
 const DEADLINE: Duration = Duration::from_secs(60);
+/// Far longer than the worker takes to answer a grant on loopback.
+const SETTLED: Duration = Duration::from_secs(3);
 const WINDOW: Duration = Duration::from_secs(30);
 const KEYS: u32 = DEFAULT_POOL_CAP;
 /// Q6: the owner's corpus.
 const STORED: u64 = 50_000_000;
 /// The budget, in the architecture's unit (MB), as bytes.
 const BUDGET: u64 = 256_000_000;
-/// Plan Q5's bound for the DHT and its routing tables (WK-10c).
-const DHT_ALLOWANCE: u64 = 60 << 20;
+/// The most a DHT node adds while it runs: `PEAK` in `lodestar-dht`'s
+/// `tests/memory.rs`, which measures it.
+const DHT: u64 = 135_000_000;
 
 /// What the worker acknowledged, per snapshot kind and version: the
 /// chunks seen.
@@ -308,32 +310,55 @@ async fn worker_rss_at_defaults_and_the_owners_corpus() {
             }
         })
         .collect();
-    for part in claims.chunks(4096) {
-        for a in authority.claim_batch(WorkerId::LOCAL, part, now, None, None) {
-            assert!(
-                matches!(
-                    a,
-                    BatchAnswer::Claimed {
-                        claimed: Claimed::Granted(_),
-                        ..
-                    }
-                ),
-                "{a:?}"
-            );
+    let offer = |claims: &[Claim]| {
+        for part in claims.chunks(4096) {
+            for a in authority.claim_batch(WorkerId::LOCAL, part, now, None, None) {
+                assert!(
+                    matches!(
+                        a,
+                        BatchAnswer::Claimed {
+                            claimed: Claimed::Granted(_),
+                            ..
+                        }
+                    ),
+                    "{a:?}"
+                );
+            }
         }
-    }
-    assert_eq!(authority.evict(WorkerId::LOCAL), KEYS as usize);
+        assert_eq!(authority.evict(WorkerId::LOCAL), claims.len());
+    };
+    offer(&claims);
     assert_eq!(authority.pending(), KEYS as usize);
+    // Ticks come far faster here than `serve`'s, so the queue into the
+    // worker's pool fills, and the worker answers what doesn't fit as lost.
+    // Those keys are offered again, until it has held them all for longer
+    // than an answer takes.
     let start = Instant::now();
-    while authority.pending() > 0 {
-        assert!(start.elapsed() < DEADLINE * 3, "re-grants stalled");
+    let mut whole: Option<Instant> = None;
+    while whole.is_none_or(|t| t.elapsed() < SETTLED) {
+        assert!(
+            start.elapsed() < DEADLINE * 3,
+            "the worker holds {} keys",
+            authority.held_by(w)
+        );
         // Each tick re-grants what waits, as far as the worker's queue
         // takes it; the next waits for room.
         wait_async("room in the worker's queue", DEADLINE, || {
             server.queued_bytes(w).is_some_and(|b| b < 1 << 20)
         })
         .await;
+        if authority.held_by(w) == KEYS as usize {
+            whole.get_or_insert_with(Instant::now);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
+        whole = None;
         server.tick().await;
+        if authority.pending() == 0 {
+            let lost = |c: &&Claim| authority.get(&c.key).is_none();
+            let lost: Vec<Claim> = claims.iter().filter(lost).cloned().collect();
+            offer(&lost);
+        }
     }
     // The worker's leases as the coordinator has them, and the losses and
     // hand-backs reported since the re-grants: a key the worker dropped
@@ -386,20 +411,19 @@ async fn worker_rss_at_defaults_and_the_owners_corpus() {
         (KEYS as usize, 0, 0),
         "the worker still holds all 50,000 keys at the window's end"
     );
-    let total = peak + DHT_ALLOWANCE;
+    let total = peak + DHT;
     println!(
         "worker RSS: peak {} B ({:.1} MiB, {:.1} MB) over {samples} samples; \
-         + DHT allowance {} B (60 MiB) = {} B ({:.1} MB) against {BUDGET} B (256 MB)",
+         + the DHT's {DHT} B = {} B ({:.1} MB) against {BUDGET} B (256 MB)",
         peak,
         peak as f64 / f64::from(1 << 20),
         peak as f64 / 1e6,
-        DHT_ALLOWANCE,
         total,
         total as f64 / 1e6
     );
     assert!(
         total <= BUDGET,
-        "§19.8 worker RSS: {total} B with the DHT allowance > {BUDGET} B"
+        "§19.8 worker RSS: {total} B with the DHT > {BUDGET} B"
     );
     server.shutdown();
 }

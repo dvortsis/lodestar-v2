@@ -373,6 +373,82 @@ fn join_only_joins_exits_and_refuses_a_joined_folder() {
     assert!(exit.success(), "{exit:?}: {log}");
 }
 
+/// The value of `name` in the environment `pid` was started with.
+#[cfg(target_os = "linux")]
+fn started_with(pid: u32, name: &str) -> Option<String> {
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+    let environ = String::from_utf8_lossy(&environ).into_owned();
+    let mut vars = environ.split('\0').filter_map(|v| v.split_once('='));
+    vars.find(|(k, _)| *k == name).map(|(_, v)| v.to_owned())
+}
+
+/// A worker starts itself again once, in the same process, with the
+/// allocator giving memory back sooner; a value of yours stands. Where it
+/// can't, it says so in one line and goes on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worker_gives_memory_back_sooner() {
+    use std::os::unix::fs::PermissionsExt;
+    const DELAY: &str = "MIMALLOC_PURGE_DELAY";
+    // Takes the connection and never answers, so the worker waits.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}", silent.local_addr().unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+    let coord_dir = tempfile::tempdir().unwrap();
+    let token_file = tmp.path().join("join-token");
+    std::fs::write(&token_file, make_token(coord_dir.path(), "w")).unwrap();
+    // A binary replaced by a file that can't be started: the running one's
+    // name ends as Linux names a removed one.
+    let replaced = tmp.path().join("lodestar (deleted)");
+    std::fs::copy(env!("CARGO_BIN_EXE_lodestar"), &replaced).unwrap();
+    let new = tmp.path().join("lodestar");
+    std::fs::write(&new, "no program").unwrap();
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let own = Path::new(env!("CARGO_BIN_EXE_lodestar"));
+    for (n, (exe, yours, runs_with, said)) in [
+        (own, None, Some("10"), 0),
+        (own, Some("500"), Some("500"), 0),
+        (&*replaced, None, None, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let data = tmp.path().join(format!("w{n}"));
+        let mut cmd = Command::new(exe);
+        cmd.args(["worker", "--join", &url, "--token-file"])
+            .arg(&token_file)
+            .arg("--data")
+            .arg(&data)
+            .env("LODESTAR_DATA_DIR", &data)
+            .env("LODESTAR_LOG", "debug")
+            .env_remove("LODESTAR_TOKEN")
+            .env_remove(DELAY);
+        if let Some(ms) = yours {
+            cmd.env(DELAY, ms);
+        }
+        let mut p = spawn(cmd);
+        // It reached the network: the start is behind it.
+        silent.set_nonblocking(true).unwrap();
+        let start = std::time::Instant::now();
+        let held = loop {
+            if let Ok((held, _)) = silent.accept() {
+                break held;
+            }
+            assert!(start.elapsed() < DEADLINE, "case {n}: never connected");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let pid = p.child.id();
+        assert_eq!(started_with(pid, DELAY).as_deref(), runs_with, "case {n}");
+        p.child.kill().unwrap();
+        p.child.wait().unwrap();
+        drop(held);
+        let log = p.log.join().unwrap();
+        let lines = log.matches("couldn't start again with").count();
+        assert_eq!(lines, said, "case {n}: {log}");
+    }
+}
+
 /// `--data` and `LODESTAR_DATA_DIR` naming different folders is refused
 /// before anything is created or owned.
 #[test]
