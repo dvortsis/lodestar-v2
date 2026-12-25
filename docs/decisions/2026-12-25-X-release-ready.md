@@ -2,9 +2,10 @@
 
 - **One check before the tag:** `.github/scripts/release_ready.py vX.Y.Z COMMIT` says READY, NOT READY or NOT KNOWN. A tag can't be moved, and until now a miss showed only once it was public.
 - **It has no list of its own.** It takes the steps of `release.yml`'s first job from the commit to be tagged and runs them there, in a throwaway checkout. So it can't drift from what the release refuses. It knows the keys of the workflow, the job and its steps that it can follow. Any other gives NOT KNOWN, and a test fails until it's taught.
-- **The steps get nothing else of the session:** no token, and no setting that GitHub doesn't have either. A commit that is on neither `main` nor a release line isn't run at all.
+- **The steps get nothing else of the session:** no token, and no setting that GitHub doesn't have either. A commit that is on neither `main` nor a release line isn't run at all, with one exception (next).
+- **The commit to tag is the head of the last pull request against the release line** (runner, 2026-12-25). `e2e-ok` runs only for a pull request, so a merge commit never has it. The check says "READY, once the line is moved" for that head while the pull request is open and the line can be moved to it by fast-forward. The owner's script moves the line and makes the tag together.
 - **It goes on after a refusal,** so one run names everything that's missing.
-- **What isn't settled is never a yes:** no answer or half a list, a clone that differs from origin, a check with a run still going, runs of different events that disagree, a check that never ran there, or a pull request's run that tested a merge and not the commit.
+- **What isn't settled is never a yes:** no answer or half a list, a clone that differs from origin, a check with a run still going, runs of different events that disagree, a check that never ran there, or a pull request's run that may have tested a merge and not the commit, also because its base was changed later. Runs of a fork don't count.
 - **It only reads.** No tag, no push, no release; a test pins the commands it runs.
 - **One command sets the version:** `.github/scripts/set_version.py`. It changes `Cargo.toml`, both lock files and `openapi.json`, and with `--release` the Unraid templates. It doesn't change what people read: a sentence that names a version may be about the release before. It lists those places instead.
 

@@ -18,18 +18,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_ready as r  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-STEPS = """      - name: line
+STEPS = f"""      - name: {r.ON_LINE}
         run: git merge-base --is-ancestor HEAD origin/main
       - name: where
         env:
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{{{ github.event_name }}}}
         run: |
           [ "$GITHUB_REF $GITHUB_REF_NAME $EVENT" = "refs/tags/v1.0.0 v1.0.0 push" ]
           [ "$GITHUB_SHA" = "$(git rev-parse HEAD)" ]
           [ -f Cargo.toml ] && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ]
           [ "$SHARED" = yes ] && echo x >>"$GITHUB_OUTPUT"
       - name: bare
-        run: '[ -z "${GH_TOKEN:-}${LODESTAR_ANY:-}" ]'
+        run: '[ -z "${{GH_TOKEN:-}}${{LODESTAR_ANY:-}}" ]'
 """
 FLOW = "name: Release\non: push\nenv:\n  SHARED: 'yes'\njobs:\n  package-gate:\n    runs-on: ubuntu-latest\n    steps:\n" \
        "      - uses: actions/checkout@x\n        with:\n          fetch-depth: 0\n"
@@ -60,9 +60,10 @@ class Repository(unittest.TestCase):
         here = os.getcwd()
         self.addCleanup(os.chdir, here)
         os.chdir(self.dir)
-        self.runs = [self.run_(f, i) for i, f in enumerate(r.REQUIRED.values(), 1)]
+        self.runs = [self.run_(f, i, "pull_request" if f == "e2e.yml" else "push") for i, f in enumerate(r.REQUIRED.values(), 1)]
         self.results = [self.result(n, i) for i, n in enumerate(r.REQUIRED, 1)]
-        self.pulls = [{"head": {"sha": self.sha}, "base": {"ref": "release/v1.0", "sha": self.sha}}]
+        self.pulls = [{"number": 5, "state": "closed", "head": {"sha": self.sha}, "base": {"ref": "release/v1.0", "sha": self.sha}}]
+        self.events = [{"event": "labeled"}, {"event": "base_ref_deleted"}]
         self.breaks = lambda cmd: False
         self.real = r.run
 
@@ -76,7 +77,8 @@ class Repository(unittest.TestCase):
 
     def run_(self, file, suite, event="workflow_dispatch", status="completed", number=1):
         return {"path": f".github/workflows/{file}", "event": event, "status": status, "run_number": number,
-                "check_suite_id": suite, "head_branch": "slice/x"}
+                "check_suite_id": suite, "head_branch": "slice/x", "conclusion": "success",
+                "head_repository": {"full_name": r.REPOSITORY}}
 
     def result(self, name, suite, conclusion="success"):
         return {"name": name, "conclusion": conclusion, "check_suite": {"id": suite}}
@@ -88,7 +90,7 @@ class Repository(unittest.TestCase):
             return self.real(*cmd, **kw)
         page = int(cmd[2].rsplit("=", 1)[1])
         for word, key, items in (("actions/runs", "workflow_runs", self.runs), ("check-runs", "check_runs", self.results),
-                                 ("pulls?", None, self.pulls)):
+                                 ("pulls?", None, self.pulls), ("issues/5/events", None, self.events)):
             if word in cmd[2]:
                 part = items[(page - 1) * 100:page * 100]
                 return subprocess.CompletedProcess(cmd, 0, json.dumps(
@@ -112,7 +114,7 @@ class Repository(unittest.TestCase):
         results = self.look()
         self.assertEqual(self.code(results), 0, results)
         self.assertEqual([n for _, n, _ in results], [
-            "this clone is up to date", "line", "where", "bare", "main carries a higher version", "the tag is free",
+            "this clone is up to date", r.ON_LINE, "where", "bare", "main carries a higher version", "the tag is free",
             "check ci-ok", "check web-ok", "check e2e-ok", "check runner-guard"])
         self.assertEqual(git(self.dir, "worktree", "list").count("\n"), 0)
 
@@ -142,9 +144,74 @@ class Repository(unittest.TestCase):
 
     def test_a_commit_off_the_lines_is_not_run(self):
         self.commit(self.dir, "1.0.0", "      - name: mine\n        run: touch ../ran\n")
-        states = self.states(commit=git(self.dir, "rev-parse", "HEAD"))
-        self.assertEqual(states["the commit is on main or a release line"], r.REFUSED)
-        self.assertNotIn("mine", states)
+        self.sha = self.pulls[0]["head"]["sha"] = git(self.dir, "rev-parse", "HEAD")
+        name = "the commit is on main or a release line"
+
+        def off(want=r.REFUSED):
+            states = self.states()
+            self.assertEqual(states[name], want)
+            self.assertNotIn("mine", states)
+        off()  # its pull request is closed
+        self.pulls[0]["state"] = "open"
+        for ref in ("main", "slice/y", "release/v9.9"):  # ahead of it, no line, not on origin
+            self.pulls[0]["base"]["ref"] = ref
+            off()
+        self.pulls[0]["base"]["ref"] = "release/v1.0"
+        self.pulls[0]["head"]["sha"] = "f" * 40
+        off()
+        self.pulls[0]["head"]["sha"] = self.sha
+        for run in self.runs:
+            run["head_repository"] = {"full_name": "x/fork"}
+        off()
+        for word in ("actions/runs", "pulls?"):
+            self.runs = [self.run_("e2e.yml", 3, "pull_request")]
+            self.breaks = lambda c, word=word: word in c[-1]
+            off(r.UNKNOWN)
+        self.breaks = lambda c: False
+        self.assertIn("mine", self.states())
+
+    def test_a_pull_requests_head_is_ready_before_the_line_is_moved_to_it(self):
+        git(self.dir, "commit", "-q", "--allow-empty", "-m", "the last one")
+        self.sha = self.pulls[0]["head"]["sha"] = git(self.dir, "rev-parse", "HEAD")
+        self.pulls[0]["state"] = "open"
+        results = self.look()
+        self.assertEqual(self.code(results), 0, results)
+        self.assertEqual([(n, why) for s, n, why in results if s != r.OK],
+                         [(r.ON_LINE, "only after release/v1.0 is moved to this commit, by fast-forward")])
+        self.assertEqual(next(s for s, n, _ in results if n == r.ON_LINE), r.LATER)
+        # The line has moved on by itself: a fast-forward isn't possible any more.
+        git(self.origin, "checkout", "-q", "release/v1.0")
+        self.commit(self.origin, "1.0.1")
+        subprocess.run(r.FETCH, shell=True, check=True, capture_output=True)
+        self.assertEqual(self.states()["the commit is on main or a release line"], r.REFUSED)
+        self.assertEqual(self.states()["check e2e-ok"], r.UNKNOWN)
+
+    def test_only_a_release_line_is_moved_to_a_pull_requests_head(self):
+        git(self.origin, "branch", "slice/y", "main")
+        git(self.dir, "checkout", "-q", "main")
+        git(self.dir, "commit", "-q", "--allow-empty", "-m", "on top of main")
+        self.sha = self.pulls[0]["head"]["sha"] = git(self.dir, "rev-parse", "HEAD")
+        self.pulls[0]["state"] = "open"
+        for ref, want in (("main", r.REFUSED), ("slice/y", r.REFUSED), ("release/v1.0", None)):
+            self.pulls[0]["base"]["ref"] = ref
+            self.assertEqual(self.states().get("the commit is on main or a release line"), want, ref)
+
+    def test_another_refusal_stays_one_on_a_pull_requests_head(self):
+        self.commit(self.dir, "1.0.0", STEPS + "      - name: mine\n        run: 'false'\n")
+        self.sha = self.pulls[0]["head"]["sha"] = git(self.dir, "rev-parse", "HEAD")
+        self.pulls[0]["state"] = "open"
+        self.assertEqual(self.states()["mine"], r.REFUSED)
+        self.assertEqual(self.code(self.look()), 1)
+
+    def test_a_pull_request_whose_base_was_changed_doesnt_count(self):
+        # GitHub names only the present base; the run may have tested a merge with the old one.
+        self.assertEqual(self.states()["check e2e-ok"], r.OK)
+        for event in ("base_ref_changed", "base_ref_force_pushed", "automatic_base_change_succeeded"):
+            self.events = [{"event": "labeled"}] * 100 + [{"event": event}]
+            self.assertEqual(self.states()["check e2e-ok"], r.UNKNOWN)
+        self.events = []
+        self.breaks = lambda c: "issues/5/events" in c[-1]
+        self.assertEqual(self.states()["check e2e-ok"], r.UNKNOWN)
 
     def test_a_clone_behind_origin_settles_nothing(self):
         name = "this clone is up to date"
@@ -206,6 +273,30 @@ class Checks(unittest.TestCase):
                 results.append({"name": "ci-ok", "conclusion": conclusion, "check_suite": {"id": i}})
         return next(s for s, n, _ in r.checks(all_, results, True) if n == "check ci-ok")
 
+    def test_every_result_of_a_run_counts(self):
+        run = {"path": ".github/workflows/ci.yml", "event": "push", "status": "completed", "run_number": 1, "check_suite_id": 1}
+        for ends, want in ((("success", "success"), r.OK), (("success", "failure"), r.UNKNOWN), (("failure", "failure"), r.REFUSED),
+                           (("success", None), r.UNKNOWN)):
+            results = [{"name": "ci-ok", "conclusion": e, "check_suite": {"id": 1}} for e in ends]
+            self.assertEqual(next(s for s, n, _ in r.checks([run], results, True) if n == "check ci-ok"), want)
+
+    def test_e2e_ok_comes_only_from_a_pull_request(self):
+        def state(*runs):
+            """For (event, the run's conclusion, e2e-ok's conclusion) runs."""
+            all_ = [{"path": ".github/workflows/e2e.yml", "event": event, "status": "completed", "run_number": 1,
+                     "check_suite_id": i, "conclusion": run} for i, (event, run, _) in enumerate(runs)]
+            results = [{"name": "e2e-ok", "conclusion": end, "check_suite": {"id": i}} for i, (_, _, end) in enumerate(runs)]
+            return next((s, why) for s, n, why in r.checks(all_, results, True) if n == "check e2e-ok")
+        pull, night = ("pull_request", "success", "success"), ("schedule", "success", "skipped")
+        self.assertEqual(state(pull)[0], r.OK)
+        self.assertEqual(state(pull, night)[0], r.OK)
+        self.assertEqual(state(pull, ("schedule", "failure", "skipped"))[0], r.UNKNOWN)
+        self.assertEqual(state(("schedule", "failure", "skipped"))[0], r.REFUSED)
+        for runs in ((), (night,)):
+            got, why = state(*runs)
+            self.assertEqual(got, r.UNKNOWN)
+            self.assertIn("a new pull request against the release line", why)
+
     def test_one_run(self):
         self.assertEqual(self.state(("push", "completed", "success", 1)), r.OK)
         for bad in ("failure", "cancelled", "skipped", "timed_out", "neutral"):
@@ -259,6 +350,15 @@ class Workflow(unittest.TestCase):
                 self.assertIsNotNone(r.steps_env(step.get("env")))
                 self.assertNotIn("${{", step["run"])
 
+    def test_what_it_says_of_the_workflows_holds(self):
+        import yaml
+        steps = yaml.safe_load((ROOT / r.WORKFLOW).read_text(encoding="utf-8"))["jobs"][r.JOB]["steps"]
+        self.assertIn(r.ON_LINE, [s.get("name") for s in steps])
+        for name, file in r.REQUIRED.items():
+            jobs = yaml.safe_load((ROOT / ".github/workflows" / file).read_text(encoding="utf-8"))["jobs"].values()
+            cond = next(str(j.get("if", "")) for j in jobs if j.get("name") == name)
+            self.assertEqual("github.event_name == 'pull_request'" in cond, name == r.PULL_REQUEST_ONLY, name)
+
     def gate(self, steps, top="", job="", tag="v1.2.3"):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, r.WORKFLOW)
@@ -303,10 +403,14 @@ class Workflow(unittest.TestCase):
 class Verdict(unittest.TestCase):
     def test_ready_only_when_all_is_known_and_fine(self):
         ok, no, unknown = (r.OK, "a", ""), (r.REFUSED, "b", "why"), (r.UNKNOWN, "c", "")
-        for results, want in (([ok], 0), ([ok, unknown], 2), ([ok, no, unknown], 1), ([], 2)):
+        later = (r.LATER, "d", "")
+        for results, want in (([ok], 0), ([ok, later], 0), ([later, unknown], 2), ([later, no], 1), ([ok, unknown], 2),
+                              ([ok, no, unknown], 1), ([], 2)):
             with self.subTest(results), contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(r.show(results, "v1.2.3", "c"), want)
-                self.assertEqual(out.getvalue().strip().splitlines()[-1].startswith("READY"), want == 0)
+                last = out.getvalue().strip().splitlines()[-1]
+                self.assertEqual(last.startswith("READY"), want == 0)
+                self.assertEqual("once the line is moved" in last, results == [ok, later])
 
     def test_it_only_reads(self):
         # Everything it runs itself. `gh api` without a method or a field is a GET.

@@ -10,7 +10,8 @@ What a tag is refused for is written down once, in release.yml's first job
 (package-gate). This runs that job's own steps, as they are in the commit to be
 tagged, in a throwaway checkout of it, with the tag to come in place of the real
 one. Unlike the job it goes on after a refusal, so one run names everything. A
-commit that is on neither main nor a release line isn't run at all.
+commit must be on main or a release line, or be the head of an open pull request
+that a release line can be moved to by fast-forward; no other is run at all.
 Then it asks whether main has moved on to a higher version, whether the tag is
 free, and whether the checks that a merge needs succeeded on this commit.
 
@@ -32,6 +33,9 @@ WORKFLOW = ".github/workflows/release.yml"
 JOB = "package-gate"
 # What a merge into main and a release line need (CLAUDE.md, "Merging"), and the workflow each is in.
 REQUIRED = {"ci-ok": "ci.yml", "web-ok": "web.yml", "e2e-ok": "e2e.yml", "runner-guard": "runner-guard.yml"}
+PULL_REQUEST_ONLY = "e2e-ok"  # e2e.yml skips it for every other event
+BASE_CHANGED = {"base_ref_changed", "base_ref_force_pushed", "automatic_base_change_succeeded"}
+ON_LINE = "Tag is on main or a release line"  # package-gate's step
 LINE = re.compile(r"refs/heads/(main|release/v\d+\.\d+(\.\d+)?)")
 FETCH = ("git fetch --prune origin '+refs/heads/main:refs/remotes/origin/main' "
          "'+refs/heads/release/*:refs/remotes/origin/release/*' '+refs/tags/v*:refs/tags/v*'")
@@ -39,7 +43,7 @@ FETCH = ("git fetch --prune origin '+refs/heads/main:refs/remotes/origin/main' "
 KNOWN = {"workflow": {"name", "on", True, "permissions", "concurrency", "env", "jobs"},
          "job": {"name", "runs-on", "timeout-minutes", "outputs", "steps"},
          "run step": {"name", "id", "if", "env", "run"}, "checkout": {"name", "uses", "with"}}
-OK, REFUSED, UNKNOWN = "ok", "NO", "??"
+OK, REFUSED, UNKNOWN, LATER = "ok", "NO", "??", "--"
 
 
 def run(*cmd, **kw):
@@ -226,27 +230,48 @@ def checks(runs, results, tests_commit):
             continue
         if "pull_request" in latest and not tests_commit:
             del latest["pull_request"]
-            by_hand = "its pull request's run tested a merge, not this commit: run it by hand on the release line"
+            why = "its pull request's run may have tested a merge, not this commit"
         else:
-            by_hand = "it never ran on this commit"
-        ends = {event: next((c["conclusion"] for c in results if c["name"] == name
-                             and c["check_suite"]["id"] == r["check_suite_id"]), "no result")
-                for event, r in latest.items()}
-        if not ends:
-            yield UNKNOWN, title, by_hand
-        elif set(ends.values()) == {"success"}:
+            why = "no pull request's run on this commit" if name == PULL_REQUEST_ONLY else "it never ran on this commit"
+        ends = {}
+        for event, r in latest.items():
+            if name == PULL_REQUEST_ONLY and event != "pull_request":
+                ends[event] = {str(r["conclusion"])}
+            else:
+                ends[event] = {str(c["conclusion"]) for c in results if c["name"] == name
+                               and c["check_suite"]["id"] == r["check_suite_id"]} or {"no result"}
+        said = set().union(*ends.values())
+        if said - {"success"}:
+            yield (UNKNOWN if said & {"success", "no result"} else REFUSED, title,
+                   ", ".join(f"{event}: {' and '.join(sorted(end))}" for event, end in sorted(ends.items())))
+        elif not ends or (name == PULL_REQUEST_ONLY and "pull_request" not in ends):
+            yield UNKNOWN, title, f"{why}: it needs a new pull request against the release line, with a new commit that has the whole line in it"
+        else:
             yield OK, title, ""
-        else:
-            said = ", ".join(f"{event}: {end}" for event, end in sorted(ends.items()))
-            yield UNKNOWN if "success" in ends.values() or "no result" in ends.values() else REFUSED, title, said
 
 
 def tested_itself(commit, pulls, origin):
     """Whether every pull request with this head has a base that the commit
-    holds already: then the merge GitHub tested is the commit."""
+    holds already: then the merge GitHub tested is the commit. GitHub names only
+    the present base, so one whose base was ever changed doesn't count."""
+    def same_base(number):
+        events = listed(f"issues/{number}/events?", None)
+        return events is not None and not any(e["event"] in BASE_CHANGED for e in events)
     mine = [p for p in pulls or [] if p["head"]["sha"] == commit]
     return bool(mine) and all(
-        ancestor(origin.get(f"refs/heads/{p['base']['ref']}", p["base"]["sha"]), commit) for p in mine)
+        ancestor(origin.get(f"refs/heads/{p['base']['ref']}", p["base"]["sha"]), commit) and same_base(p["number"])
+        for p in mine)
+
+
+def line_to_move(commit, pulls, origin):
+    """The release line an open pull request with this head is against, when
+    the line can be moved to the commit by fast-forward; else None."""
+    for p in pulls or []:
+        ref = f"refs/heads/{p['base']['ref']}"
+        if (p["head"]["sha"] == commit and p["state"] == "open" and LINE.fullmatch(ref)
+                and p["base"]["ref"] != "main" and ref in origin and ancestor(origin[ref], commit)):
+            return p["base"]["ref"]
+    return None
 
 
 def look(tag, commit):
@@ -256,13 +281,27 @@ def look(tag, commit):
     here = run("git", "for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin/", "refs/tags/")
     ours = {n.replace("refs/remotes/origin/", "refs/heads/"): s for n, s in refs(here.stdout).items()}
     out = list(current(origin, ours))
+    runs = listed(f"actions/runs?head_sha={commit}&", "workflow_runs")
+    if runs is not None:  # a fork's runs say nothing about this repository's branches
+        runs = [r for r in runs if (r["head_repository"] or {}).get("full_name") == REPOSITORY]
+    # By the runs' branches: a commit's own list leaves out a closed pull request.
+    pulls = None if runs is None else []
+    for branch in sorted({r["head_branch"] for r in runs or [] if r["event"] == "pull_request"}):
+        found = listed(f"pulls?state=all&head={REPOSITORY.split('/')[0]}:{urllib.parse.quote(branch)}&", None)
+        pulls = None if found is None or pulls is None else pulls + found
     lines = [ancestor(commit, sha) for name, sha in origin.items() if LINE.fullmatch(name)]
     if True in lines:
         out += own_checks(tag, commit)
-    elif lines and None not in lines:
-        out.append((REFUSED, "the commit is on main or a release line", "it's on neither, so nothing of it was run"))
+    elif lines and None not in lines and (line := line_to_move(commit, pulls, origin)):
+        for state, name, detail in own_checks(tag, commit):
+            if name == ON_LINE and state == REFUSED:
+                state, detail = LATER, f"only after {line} is moved to this commit, by fast-forward"
+            out.append((state, name, detail))
+    elif lines and None not in lines and pulls is not None:
+        out.append((REFUSED, "the commit is on main or a release line", "it's on neither, and no open pull request's "
+                    "checks were run on it that a release line can be moved to. So nothing of it was run"))
     else:
-        out.append((UNKNOWN, "the commit is on main or a release line", f"git can't tell. Run this first:\n{FETCH}"))
+        out.append((UNKNOWN, "the commit is on main or a release line", f"git or GitHub can't tell. Run this first:\n{FETCH}"))
     cargo = run("git", "show", "refs/remotes/origin/main:Cargo.toml")
     out += main_ahead(tag, cargo.stdout if cargo.returncode == 0 else None)
     if not any(n.startswith("refs/tags/v") for n in origin):
@@ -271,12 +310,6 @@ def look(tag, commit):
         out.append((REFUSED, "the tag is free", f"{tag} exists already. A tag is never moved: take the next version"))
     else:
         out.append((OK, "the tag is free", ""))
-    runs = listed(f"actions/runs?head_sha={commit}&", "workflow_runs")
-    # By the runs' branches: a commit's own list leaves out a closed pull request.
-    pulls = []
-    for branch in sorted({r["head_branch"] for r in runs or [] if r["event"] == "pull_request"}):
-        found = listed(f"pulls?state=all&head={REPOSITORY.split('/')[0]}:{urllib.parse.quote(branch)}&", None)
-        pulls = None if found is None or pulls is None else pulls + found
     out += checks(runs, listed(f"commits/{commit}/check-runs?", "check_runs"), tested_itself(commit, pulls, origin))
     return out
 
@@ -288,7 +321,7 @@ def show(results, tag, commit):
             print(f"      {line}")
     states = {state for state, _, _ in results}
     word, code = (("NOT READY", 1) if REFUSED in states else ("NOT KNOWN", 2) if UNKNOWN in states or not results
-                  else ("READY", 0))
+                  else ("READY, once the line is moved" if LATER in states else "READY", 0))
     print(f"\n{word}: {tag} on {commit}")
     return code
 
