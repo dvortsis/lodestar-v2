@@ -8,3 +8,6 @@
 - **The other steps:**
   - `/setup` has no such gap: none of its requests needs a session, and a setup finished elsewhere already goes to sign-in.
   - `/welcome` goes to sign-in at the next request after the session ends. But its first check passed over a pending notice and showed the wizard until a request was refused. It now goes to the notice at once and comes back after it.
+- **After the review (X-auth-ended-session-b):**
+  - The notice is loaded again after signing back in, so a new version is confirmed once, not twice.
+  - Nothing says "Something went wrong on the server" on the way to `/setup` any more.
