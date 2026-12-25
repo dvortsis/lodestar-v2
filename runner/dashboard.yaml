@@ -1121,6 +1121,7 @@ placement:
   - X-va-settings-b
   - X-va-page-frame
   - X-va-page-frame-a
+  - X-search-route-room
   - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note

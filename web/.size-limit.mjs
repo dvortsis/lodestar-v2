@@ -1568,7 +1568,9 @@ if (flowsCarried.length)
 export default [
 	// X-zero-rescue (runner §2.26): 45,000 → 45,056 B, measured 45,002 B (+2 B), rounded up to 64 B: the bar reports the caret to the error line while its suggestions are open.
 	// X-search-style-retry (runner, 2026-12-24): 45,120 → 44,800 B, measured 44,780 B: Vite 8.4.5's bundler.
-	entry('Search route JS (initial)', search.js, '44800 B'),
+	// X-search-route-room (runner, 2026-12-25): 44,800 → 43,117 B, measured 42,867 B. The 250 B over the measure are on
+	// purpose, here and in "Total first load": room for the fixes 1.0 still needs. Don't lower it to the measured size.
+	entry('Search route JS (initial)', search.js, '43117 B'),
 	// LEGAL-1 (runner §2.26): +64 B for the Legal Notice's box and its token (measured 19.67 KB on
 	// the tree with main merged, residue 16 B, rounded up to 64 B). Still under the §10.1 20 KB.
 	// X-results-drawer-adaptive (runner §2.26): +2 B for --results-min-width-drawer (19,722 B).
@@ -1601,10 +1603,11 @@ export default [
 	// size, rounded up to 64 B, so that what is saved isn't lost unseen. X-va-theme-gates (runner,
 	// 2026-12-25): measured 81,744 B with the disabled controls' rules and a visible field border.
 	// X-va-page-frame (runner grant, 2026-12-25): 81,792 → 81,857 B, measured 81,845 B: the centred frame, and a title per page.
+	// X-search-route-room (runner, 2026-12-25): 81,857 → 80,192 B, measured 79,942 B, with 250 B of room on purpose.
 	entry(
 		'Total first load',
 		['build/index.html', ...search.js, ...search.css, ...firstPaintFonts],
-		'81857 B'
+		'80192 B'
 	),
 	// Latin subset of Atkinson Hyperlegible Next, fetched at first layout; a preload costs LCP (§10.1).
 	entry('Fonts on first paint', firstPaintFonts, '35 KB'),
