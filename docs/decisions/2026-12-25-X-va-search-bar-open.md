@@ -18,4 +18,8 @@ VA-004 and VA-012 of the visual audit (`docs/reviews/2026-12-22-comprehensive-au
 - **8 px between the toolbar and the "Index still growing" banner,** which touched where the Filters button isn't beside the toolbar.
 - **On a phone the first result starts up to 34 px lower** than before the first click: 26 for the buttons under touch, 8 for the gap (22 in all with a mouse). `search-toolbar-rail.routes.test.ts` allows for it: 371 px at 320 and 360 px, 349 before.
 
+## One count from X-va-small-marks
+
+- **A floor list that waits for a decision says "Entries: 1",** not "1 entries". `2026-12-25-X-va-small-marks.md` left it for want of a few bytes; the runner granted them (2026-12-25).
+
 - **Owns:** `web/src/lib/features/search/query/**`, `web/src/lib/features/search/assist/**`, `web/src/lib/features/search/toolbar/{toolbar.css,ResultsToolbar.svelte}`, `web/src/lib/features/search/collapse/GroupToggle.svelte`, `web/src/lib/features/search/results/commands.ts`, their tests, `web/e2e/{search-bar-open,search-toolbar-rail,results-scroll}.routes.test.ts`, the Search pictures, two entries of `web/.size-limit.mjs`, its plan entry and placement, this file.
