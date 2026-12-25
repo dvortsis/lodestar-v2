@@ -1,3 +1,4 @@
+import { discoverFixture } from '../../src/lib/features/insights/stages/fixtures';
 import type { Page } from '@playwright/test';
 import { HASH, mockTorrent } from '../detail.fixtures';
 import type { OpenApiMock } from '../mock/openapi-mock';
@@ -108,7 +109,12 @@ export const ROUTES: RouteCase[] = [
 			m.on('getCrawler', crawlerFixture());
 		}
 	},
-	{ name: 'insights-stage', path: '/insights/harvest' },
+	{
+		name: 'insights-stage',
+		path: '/insights/discover',
+		heading: 'Discover',
+		mock: (m) => m.on('getInsightsDiscover', discoverFixture())
+	},
 	{
 		name: 'compare',
 		path: `/compare?h=${'a'.repeat(40)},${'b'.repeat(40)}`,

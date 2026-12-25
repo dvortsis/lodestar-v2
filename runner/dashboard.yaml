@@ -694,7 +694,9 @@ placement:
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
+  - X-workers-say-so
   - X-rollback-guide
+  - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
@@ -714,8 +716,10 @@ placement:
   - X-flake-ingest-bench-folder
   - X-flake-torrent-cache-promoted
   - X-flake-peer-check-port
+  - X-flake-insights-table-toggle
   - X-bench-open-vocab
   - X-ci-ok-allowlist
+  - X-ci-e2e-shards
   - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race
@@ -1109,6 +1113,7 @@ placement:
   - X-va-wizard-stepper
   - X-va-small-marks
   - X-va-settings
+  - X-va-settings-b
   - X-va-page-frame
   - X-va-page-frame-a
   - X-search-recheck-line

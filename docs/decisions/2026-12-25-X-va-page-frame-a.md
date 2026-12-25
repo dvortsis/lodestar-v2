@@ -13,7 +13,7 @@ There were four looks for it. Now there is one, the illustrated state screen.
 
 ## A server that can't be reached (VA-034)
 
-- **An illustration that can't load leaves no frame** and no empty room, on every screen that has one.
+- **An illustration that can't load leaves no frame,** on every screen that has one. On this state screen it leaves no empty room either: the text moves to the middle. The empty states of Search, Alerts, Compare, Discover and Insights keep their text at the left from 1024 px.
 - **The page says it once.** The "Lost contact" banner is hidden, from screen readers too, only while the page under it says "Can't reach Lodestar" itself. On a page that was already open, the banner stays.
 - **A screen reader hears it.** This screen comes some time after the navigation, when the server hasn't answered, so its title and text are an alert. A slow answer can make a screen reader say the title twice: better than not at all.
 
@@ -23,7 +23,7 @@ A page that isn't found says so in the tab's title as the navigation ends, so a 
 
 ## Size (granted by the runner, `docs/owner-decisions.md` §2.26)
 
-Search's first view is 36 B smaller. The two "gone" pages load only when needed and have their own entries.
+Search's first view is 12 B smaller. The two "gone" pages load only when needed and have their own entries.
 
 | Budget                                | Limit before | Measured | Limit now |
 | ------------------------------------- | ------------ | -------- | --------- |
@@ -33,7 +33,7 @@ Search's first view is 36 B smaller. The two "gone" pages load only when needed 
 | Insights overview                     | 51,712 B     | 51,762 B | 51,770 B  |
 | Search results                        | 48,476 B     | 48,485 B | 48,488 B  |
 | Detail drawer                         | 29,027 B     | 29,040 B | 29,048 B  |
-| Alert that is gone, on demand         | new          | 4,005 B  | 4,016 B   |
+| Alert that is gone, on demand         | new          | 3,455 B  | 3,466 B   |
 | Torrent that is gone, on demand       | new          | 3,289 B  | 3,296 B   |
 
 **12 Settings screens' first views** grow by about 65 B each, with limits of measured + 12 B. It's one shared part counted twelve times: the framework's `error` helper, which the Settings route needs to answer an unknown screen as not found. A reader loads it once. Loading it only then measured larger (+168 B).

@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 import test_ci_ok
-from test_ci_ok import CiOkScriptTest, OtherAggregatesTest, PinTest, UntestedTest  # noqa: F401 (run here, in every changes job)
+from test_ci_ok import CiOkScriptTest, E2eShardsTest, OtherAggregatesTest, PinTest, UntestedTest  # noqa: F401 (run here, in every changes job)
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / "workflows"
 PR_ONLY = "${{ github.event_name == 'pull_request' }}"

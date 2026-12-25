@@ -21,7 +21,8 @@
 		offline: { icon: IconOffline, ink: statusInk.warning, text: m.workers_status_offline },
 		quarantined: { icon: IconQuarantined, ink: statusInk.error, text: m.workers_status_quarantined }
 	} as const;
-	const look = $derived(LOOK[w.status]);
+	const DRAINED = { icon: IconDraining, ink: statusInk.info, text: m.workers_status_drained };
+	const look = $derived(w.status === 'offline' && w.drained ? DRAINED : LOOK[w.status]);
 </script>
 
 <span class="inline-flex flex-wrap items-center gap-x-3 gap-y-1" data-status={w.status}>

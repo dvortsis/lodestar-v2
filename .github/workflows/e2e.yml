@@ -1,7 +1,8 @@
 name: E2E
 
 # PR run: Riverstone light/dark × 7 breakpoints × 2 densities, the rotating 6 themes, reduced
-# motion and keyboard-only projects (axe everywhere; baselines for key screens), then Lighthouse CI.
+# motion and keyboard-only projects (axe everywhere; baselines for key screens), split over three
+# jobs side by side, then Lighthouse CI.
 # Nightly / manual: the `all-themes` project (axe on every route + key-screen baselines, 48 themes)
 # and the `pseudo` project (pseudo-locale build: overflow, clipping, hard-coded English).
 # Marker: on a same-repo PR carrying web/e2e/.update-snapshots, the fixture jobs also run, to
@@ -68,12 +69,21 @@ jobs:
           if [ -f web/e2e/.update-snapshots ]; then echo "marker=true" >> "$GITHUB_OUTPUT"; else echo "marker=false" >> "$GITHUB_OUTPUT"; fi
 
   e2e:
-    name: playwright (core, matrix, sample, motion, keyboard)
+    # core, matrix, sample, motion and keyboard: every project of a pull request, in parts.
+    name: playwright (${{ matrix.shard }} of ${{ strategy.job-total }})
     needs: changes
     if: >-
       needs.changes.result == 'success' &&
       ((github.event_name == 'pull_request' && needs.changes.outputs.applies == 'true') ||
        (github.event_name == 'workflow_dispatch' && inputs.update_snapshots))
+    strategy:
+      # Every part runs to its end, so one run shows every failure.
+      fail-fast: false
+      matrix:
+        # Three parts side by side, each about a third of the tests (X-ci-e2e-shards). A run that
+        # regenerates baselines is one job: it uploads every picture in the tree, so parts would
+        # overwrite each other's new pictures with old ones.
+        shard: ${{ fromJSON((needs.changes.outputs.marker == 'true' || inputs.update_snapshots) && '[1]' || '[1, 2, 3]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container:
@@ -92,14 +102,17 @@ jobs:
         # `web/e2e/.update-snapshots` (a marker file) or the dispatch input regenerates the baselines.
         env:
           UPDATE_SNAPSHOTS: ${{ inputs.update_snapshots }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
         run: |
           if [ -f e2e/.update-snapshots ] || [ "$UPDATE_SNAPSHOTS" = "true" ]; then
+            [ "$SHARDS" = 1 ] || { echo "::error::baselines are regenerated in one job, not $SHARDS"; exit 1; }
             echo "UPDATE=1" >> "$GITHUB_ENV"
             echo "updated=true" >> "$GITHUB_OUTPUT"
             # all-themes too: it owns the 46-theme baseline set, of which a PR run checks only 6.
             E2E_ALL_THEMES=1 npx playwright test --update-snapshots
           else
-            npx playwright test
+            npx playwright test --shard="$SHARD/$SHARDS"
           fi
       - name: Upload regenerated baselines
         if: env.UPDATE == '1'
@@ -113,7 +126,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           # test-results holds the expected/actual/diff images of every failed snapshot.
           path: |
             web/playwright-report
@@ -295,6 +308,7 @@ jobs:
           case "$FIXTURE" in success|skipped) ;; *) echo "fixture job result is '$FIXTURE'"; exit 1 ;; esac
           case "$BASELINES" in skipped) ;; *) echo "commit-baselines result '$BASELINES' (expected skipped)"; exit 1 ;; esac
           if [ "$APPLIES" = true ]; then
+            # The combined result of every part: `success` only when each one passed.
             [ "$E2E" = success ] || { echo "e2e applies but its job result is '$E2E'"; exit 1; }
             [ "$LIGHTHOUSE" = success ] || { echo "lighthouse applies but its job result is '$LIGHTHOUSE'"; exit 1; }
           else

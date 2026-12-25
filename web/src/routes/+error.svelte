@@ -59,6 +59,7 @@
 		}
 		phase = 'probing';
 		let gone = false;
+		let late: ReturnType<typeof setTimeout> | undefined;
 		void serverAnswers().then((up) => {
 			if (gone) return;
 			if (up) {
@@ -68,9 +69,12 @@
 			phase = 'offline';
 			say(m.shell_fallback_offline_title());
 			void import('$lib/shell/ConnectionView.svelte').then(
-				(mod) => (Connection = mod.default),
+				// Too late once the plain markup stands in: the message isn't said twice.
+				(mod) => Connection === undefined && (Connection = mod.default),
 				() => (Connection = null) // the plain markup below stands in
 			);
+			// A server that hangs leaves the import open: don't wait for it with an empty page.
+			late = setTimeout(() => (Connection ??= null), 1000);
 			watch = watchServer({
 				probe: () => serverAnswers(),
 				// A route whose code failed to import stays failed for this page's lifetime, so a
@@ -88,6 +92,7 @@
 		addEventListener('online', online);
 		return () => {
 			gone = true;
+			clearTimeout(late);
 			watch?.stop();
 			watch = undefined;
 			unsay();
