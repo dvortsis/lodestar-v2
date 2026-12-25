@@ -168,6 +168,7 @@ describe('LoginForm', () => {
 		await fireEvent.input(password(), { target: { value: 'correct horse' } });
 		await fireEvent.click(submit());
 		await waitFor(() => expect(nav.toSetup).toHaveBeenCalledOnce());
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
 	it('says when the server is unreachable', async () => {
@@ -619,6 +620,24 @@ describe('NoticeGate', () => {
 		await waitFor(() => expect(nav.toSetup).toHaveBeenCalledOnce());
 		expect(currentSession()).toBe('setup_required');
 		expect(onsignedout).not.toHaveBeenCalled();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('asks for the notice again after the session ended on it', async () => {
+		replies = [fail(401, 'login_required')];
+		notices = [
+			{ status: 200, body: NOTICE },
+			{ status: 200, body: { ...NOTICE, version: 3, summary: '- **Three.** New.' } }
+		];
+		const onsignedout = vi.fn();
+		const first = render(NoticeGate, { next: '/', onsignedout });
+		await screen.findByRole('region', { name: SUMMARY });
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
+		await waitFor(() => expect(onsignedout).toHaveBeenCalledOnce());
+		first.unmount();
+		render(NoticeGate, { next: '/' });
+		expect(await screen.findByText('Three.')).toBeTruthy();
 	});
 
 	it("opens the full text under the page's heading, one level down", async () => {

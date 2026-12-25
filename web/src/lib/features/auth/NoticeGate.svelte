@@ -49,6 +49,8 @@
 		}
 		const failure = form.state.name === 'error' ? form.state.failure.kind : undefined;
 		if (failure === 'signed_out') {
+			// The notice may change before they're back: ask for it again then.
+			resetNoticeCache();
 			setSession('signed_out');
 			onsignedout?.();
 		} else if (failure === 'not_set_up') {
