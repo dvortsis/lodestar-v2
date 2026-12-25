@@ -18,6 +18,7 @@
 		type TreeIndex
 	} from './tree-model';
 	import './lists.css';
+	import { typeahead } from './typeahead';
 
 	interface Props {
 		nodes: FlatNode[];
@@ -149,6 +150,7 @@
 			}
 		};
 	}
+	const find = typeahead((i: number) => node(i).name);
 </script>
 
 <VirtualList
@@ -160,7 +162,7 @@
 	role="tree"
 	estimateSize={rowHeight}
 	multiselectable={checkable}
-	getText={(i) => node(i).name}
+	{find}
 	itemAttrs={(i) => attrs(i)}
 	{onKey}
 	onActivate={(_, i) => {

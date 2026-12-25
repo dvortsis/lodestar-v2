@@ -89,7 +89,12 @@
 	}
 </script>
 
-<Dialog bind:open title={m.shell_palette_title()} closeLabel={m.shell_palette_close()}>
+<Dialog
+	bind:open
+	placement="top"
+	title={m.shell_palette_title()}
+	closeLabel={m.shell_palette_close()}
+>
 	<div bind:this={wrap} class="flex flex-col gap-3">
 		<Input
 			role="combobox"

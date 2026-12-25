@@ -453,6 +453,7 @@ fn an_import_hold_over_a_stored_torrent_keeps_no_signature() {
             hits: &hits,
             marks: 0,
             matched: Some(h),
+            core_beneath: false,
         },
     })];
     s.commit_import_batch(&ImportBatch {

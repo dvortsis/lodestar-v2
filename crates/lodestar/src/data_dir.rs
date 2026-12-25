@@ -16,6 +16,13 @@
 use std::io;
 use std::path::Path;
 
+#[cfg(unix)]
+pub mod owner;
+#[cfg(unix)]
+use owner::Owner;
+#[cfg(unix)]
+pub use owner::Role;
+
 /// The mode the data folder gets on Unix.
 #[cfg(unix)]
 pub const MODE: u32 = 0o700;
@@ -69,6 +76,12 @@ pub const WORKER_MARKERS: [&std::ffi::CStr; 6] = [
     c"secrets.key",
     c"cluster",
 ];
+
+/// [`looks_like_data`] for a worker's folder ([`WORKER_MARKERS`]).
+#[cfg(target_os = "linux")]
+pub fn looks_like_a_workers(dir: rustix::fd::BorrowedFd<'_>) -> io::Result<bool> {
+    looks_like(dir, &WORKER_MARKERS)
+}
 
 /// [`looks_like_data`] with `markers`.
 #[cfg(unix)]
@@ -207,15 +220,15 @@ pub enum FolderError {
 #[cfg(unix)]
 pub fn refuse_open_to_writers(dir: &Path, prepare: Prepare) -> Result<(), FolderError> {
     use rustix::fs::{Mode, OFlags};
+    let (role, markers): (Role, &[&std::ffi::CStr]) = match prepare {
+        Prepare::Worker => (Role::Worker, &WORKER_MARKERS),
+        _ => (Role::Server, &MARKERS),
+    };
     if prepare != Prepare::No {
         ensure(dir).map_err(|source| FolderError::Create {
             path: dir.to_path_buf(),
             source,
         })?;
-        let markers: &[&std::ffi::CStr] = match prepare {
-            Prepare::Worker => &WORKER_MARKERS,
-            _ => &MARKERS,
-        };
         let was = std::fs::metadata(dir).ok();
         if tighten_with(dir, markers) == Action::Tighten {
             // Ahead of logging: one line on standard error, which the
@@ -237,10 +250,19 @@ pub fn refuse_open_to_writers(dir: &Path, prepare: Prepare) -> Result<(), Folder
         Ok(fd) => fd,
         Err(rustix::io::Errno::NOENT) if prepare == Prepare::No => return Ok(()),
         Err(e) => {
-            return Err(refused(format!(
-                "opening the data folder {}: {e}",
-                dir.display()
-            )));
+            // Closed to this account: whose it is still shows from outside.
+            let need = owner::current();
+            let theirs = rustix::fs::stat(dir)
+                .ok()
+                .filter(|st| e == rustix::io::Errno::ACCESS && st.st_uid != need.0);
+            return Err(refused(match theirs {
+                Some(st) => {
+                    let owner = Owner(st.st_uid, st.st_gid);
+                    let found = owner::Found::Folder(owner);
+                    owner::message(dir, &found, need, role)
+                }
+                None => format!("opening the data folder {}: {e}", dir.display()),
+            }));
         }
     };
     let st =
@@ -250,24 +272,28 @@ pub fn refuse_open_to_writers(dir: &Path, prepare: Prepare) -> Result<(), Folder
         reason = "st_mode is u16 on some Unix targets"
     )]
     let mode = st.st_mode as u32;
-    judge(dir, mode, st.st_uid, rustix::process::geteuid().as_raw()).map_err(refused)
+    let need = owner::current();
+    if anothers(st.st_uid, need.0) {
+        let found = owner::folder(dir, Owner(st.st_uid, st.st_gid), markers);
+        return Err(refused(owner::message(dir, &found, need, role)));
+    }
+    judge(dir, mode).map_err(refused)
 }
 
-/// The decision for a data folder owned by `owner`, with mode `mode`,
-/// when Lodestar runs as `euid`.
+/// Whether a data folder owned by `owner` is refused as another account's
+/// when Lodestar runs as `euid`. Root can act on any account's folder
+/// already, so the owner rule is for an unprivileged run (`sudo`
+/// maintenance runs as root only when it keeps root: `PUID=0`).
 #[cfg(unix)]
-fn judge(dir: &Path, mode: u32, owner: u32, euid: u32) -> Result<(), String> {
+fn anothers(owner: u32, euid: u32) -> bool {
+    owner != euid && owner != 0 && euid != 0
+}
+
+/// The decision for a data folder with mode `mode` whose owner is fine
+/// ([`anothers`]).
+#[cfg(unix)]
+fn judge(dir: &Path, mode: u32) -> Result<(), String> {
     let shown = dir.display();
-    // Root can act on any account's folder already, so the owner rule is
-    // for an unprivileged run (`sudo` maintenance runs as root only when
-    // it keeps root: `PUID=0`).
-    if owner != euid && owner != 0 && euid != 0 {
-        return Err(format!(
-            "the data folder {shown} belongs to another account (uid {owner}). Give it to \
-             Lodestar's user (for example with chown), or point Lodestar at a folder of its \
-             own, then try again."
-        ));
-    }
     if mode & 0o022 == 0 {
         return Ok(());
     }
@@ -492,21 +518,17 @@ mod tests {
             (0o40702, "rwx----w-"),
             (0o41702, "rwx----wT"),
         ] {
-            for owner in [7, 0] {
-                let e = judge(dir, mode, owner, 7).unwrap_err();
-                assert!(e.contains(&format!("(permissions {shown})")), "{e}");
-                assert!(e.contains("chmod go-w /srv/lodestar"), "{e}");
-                assert!(e.contains("mount options"), "{e}");
-            }
+            let e = judge(dir, mode).unwrap_err();
+            assert!(e.contains(&format!("(permissions {shown})")), "{e}");
+            assert!(e.contains("chmod go-w /srv/lodestar"), "{e}");
+            assert!(e.contains("mount options"), "{e}");
         }
         for mode in [0o40700, 0o40750, 0o40755, 0o41755] {
-            assert_eq!(judge(dir, mode, 7, 7), Ok(()), "{mode:o}");
-            assert_eq!(judge(dir, mode, 0, 7), Ok(()), "{mode:o}");
-            let e = judge(dir, mode, 8, 7).unwrap_err();
-            assert!(e.contains("belongs to another account (uid 8)"), "{e}");
-            // Run as root, the owner doesn't decide.
-            assert_eq!(judge(dir, mode, 8, 0), Ok(()), "{mode:o}");
+            assert_eq!(judge(dir, mode), Ok(()), "{mode:o}");
         }
+        assert!(!anothers(7, 7) && !anothers(0, 7) && anothers(8, 7));
+        // Run as root, the owner doesn't decide.
+        assert!(!anothers(8, 0));
     }
 
     #[cfg(unix)]

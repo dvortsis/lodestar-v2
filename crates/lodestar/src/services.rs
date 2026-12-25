@@ -121,6 +121,23 @@ impl std::error::Error for CreateDataDir {
     }
 }
 
+/// `auth.json` couldn't be read. It keeps the error, so whose file it is
+/// can be said (`data_dir::owner`).
+#[derive(Debug)]
+struct ReadAuth(std::io::Error);
+
+impl std::fmt::Display for ReadAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "loading auth: {}", self.0)
+    }
+}
+
+impl std::error::Error for ReadAuth {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 impl Services {
     /// Opens the data directory and starts every service. The HTTP
     /// listener is bound but serves nothing until [`Services::run`].
@@ -402,6 +419,40 @@ impl Services {
             };
         }
 
+        // The one planner (WK-14): the cluster tick syncs it (WK-10), and
+        // `/workers` saves pins and budgets into it. Made before anything
+        // dials: a worker cut off just before this start may still be
+        // dialling, so for a while the enrolled ones have their share
+        // (X-worker-cutoff-pause).
+        let placement = Arc::new(crate::cluster::placement::Placement::new(
+            config.dht.enabled,
+        ));
+        let enrolled = if crate::fixture::active() {
+            Vec::new()
+        } else {
+            let control = control.clone();
+            before_pipeline!(before_pipeline!(
+                tokio::task::spawn_blocking(move || {
+                    let store = control.lock().unwrap_or_else(|e| e.into_inner());
+                    lodestar_cluster::enrolled(
+                        &store,
+                        lodestar_cluster::Clock::now_secs(&lodestar_cluster::SystemClock),
+                    )
+                })
+                .await
+            ))
+        };
+        let first_share = (!enrolled.is_empty()).then(|| {
+            let heartbeat = lodestar_cluster::ServerConfig::default().heartbeat;
+            let after = lodestar_cluster::cutoff::hand_over(heartbeat);
+            placement.expect(enrolled, std::time::Instant::now(), after);
+            placement.coordinator().politeness
+        });
+        if let Some(share) = first_share {
+            let cap = crate::worker::runtime::ShareCap(share);
+            pipeline_config.pool.ip_cap = lodestar_sources::IpCap(Some(Arc::new(cap)));
+        }
+
         let mut plugins: Vec<Arc<dyn SourcePlugin>> = Vec::new();
         let mut dht_stats = None;
         let mut dht_node = None;
@@ -416,6 +467,9 @@ impl Services {
             dht_config.held = Some(lodestar_dht::node::HeldFilter::new(holds));
             dht_config.paused = crawl_settings.paused;
             dht_config.guard = vpn.clone();
+            if let Some(share) = first_share {
+                dht_config.sample_interval_scale = share.bep51_interval_scale;
+            }
             // CR-4 (`dht.utp`): fetches try uTP first over a socket that
             // shares the DHT's port; the DHT attaches its sockets when it
             // binds and hands it the uTP datagrams. Off leaves both alone.
@@ -487,7 +541,7 @@ impl Services {
                 config.http.secure_cookies,
             )
             .map(|a| a.on_port(port))
-            .map_err(|e| format!("loading auth: {e}"))
+            .map_err(ReadAuth)
         ));
         // The way back in after a proxy change locks you out (§12).
         let proxy_env = std::env::var(lodestar_api::auth::PROXY_AUTH_ENV).ok();
@@ -603,11 +657,6 @@ impl Services {
                 }
             };
         }
-        // The one planner (WK-14): the cluster tick syncs it (WK-10), and
-        // `/workers` saves pins and budgets into it.
-        let placement = Arc::new(crate::cluster::placement::Placement::new(
-            dht_stats.is_some(),
-        ));
         // The cluster port (WK-1, §19.6, plan Q3): until "Allow workers" is
         // on, nothing is bound and no cluster CA is opened or created. A
         // fixture is served offline, so never there.
@@ -629,7 +678,7 @@ impl Services {
             // DHT's BEP 51 scale (WK-10e).
             coordinator_share: Some(Arc::new(crate::cluster::serve::CoordinatorShare {
                 pool: pipeline.pool().clone(),
-                dht: dht_node.clone(),
+                dht: dht_source.clone(),
             })),
             // A worker's floor report reaches the built-in worker at once.
             held: Some(held.clone()),

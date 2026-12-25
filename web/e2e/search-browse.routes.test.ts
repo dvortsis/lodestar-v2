@@ -52,10 +52,11 @@ test('browse paging uses the same AST and explicit queries take precedence', asy
 	);
 	await go('/search?browse=1');
 	await expect(row(page, 1)).toBeVisible();
-	// The button is outside the virtual scroller; scrolling it into view does not
-	// reveal the list's sentinel. Exercise its explicit paging action.
-	await page.getByRole('button', { name: 'Load more torrents' }).click();
-	await expect.poll(() => resultsCalls(mock).some((r) => r.cursor === 'browse-next')).toBe(true);
+	// The page scrolls the rows, so reaching the button brings the next page by itself, and the last
+	// page takes the button away: a click here would race it (its press is a unit test's).
+	await page.getByRole('button', { name: 'Load more torrents' }).focus();
+	await expect(page.getByTestId('results-end')).toBeAttached();
+	expect(resultsCalls(mock).filter((r) => r.cursor === 'browse-next')).toHaveLength(1);
 	expect(resultsCalls(mock).every((r) => r.ast.op === 'all')).toBe(true);
 	await go('/search?browse=1&q=type:movie');
 	await expect(row(page, 1)).toBeVisible();

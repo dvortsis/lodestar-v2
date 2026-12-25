@@ -493,6 +493,7 @@ placement:
   - X-flake-dht-restored-sample
   - X-flake-web-waits
   - X-va-results-list
+  - X-va-results-list-b
   - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-plugin-panic-status
@@ -507,6 +508,7 @@ placement:
   - X-diskfull-start-message
   - X-bench-scratch-race
   - X-diskfull-folder-create
+  - X-data-folder-owner
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness
@@ -694,13 +696,17 @@ placement:
   - X-rollback-guide
   - X-requeue-size-v10
   - X-release-publish-needs
+  - X-release-download-retry
   - X-range-docset-overflow
   - X-bench-vocab-baseline
+  - X-filter-perf-1223
   - X-filter-budget-rederive
   - X-win-slow-tests
   - X-sandbox-level-log
   - X-restore-search-time
   - X-flake-snapshot-clock
+  - X-flake-cli-busy-binary
+  - X-flake-row-actions-size
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
@@ -811,6 +817,7 @@ placement:
 - ws: ws-cr-tune
   match:
   - CR-5
+  - X-recovery-sheet-2
   - X-cr-qual-sheet
   - G-cr-qual
   - CR-COMB
@@ -1085,6 +1092,7 @@ placement:
   - M8-DR
   - M8-DR-a
   - X-va-legal-summary
+  - X-va-legal-summary-guide
   - X-va-dialogs
   - X-va-insights-phone
   - X-va-theme-gates

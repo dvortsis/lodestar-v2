@@ -561,7 +561,8 @@ const eventNamesComponents = componentIds(
 const eventNamesLimits = {
 	// runner §2.26, X-gluetun-restart-recover: measured 6460 B with the two network-watch events, + 10%.
 	// runner §2.26, X-nightly-off-v1: measured 7.14 kB (size:ci) with the update-channel-moved event.
-	system: '7150 B',
+	// runner §2.26, X-sec-SD-12: measured 7.28 kB with the rollback's credentials event.
+	system: '7300 B',
 	// runner §2.26, X-sec-SD-01: measured 1715 B with the old-page sign-in event, rounded up to 64 B.
 	auth: '1728 B',
 	// runner §2.26, X-vpn-bind: measured 1174 B with the bootstrap-name event, rounded up to 64 B.
@@ -582,7 +583,8 @@ const eventNamesLimits = {
 	// rounded up to 64 B.
 	sources: '1280 B',
 	// runner §2.26, X-worker-service-log: measured 5785 B with the 18 worker progress events, + 10%.
-	workers: '6370 B',
+	// runner §2.26, X-sec-SD-24: measured 6800 B with the four check events, + 10%, rounded up to 64 B.
+	workers: '7488 B',
 	api: '650 B',
 	companions: '1160 B',
 	// runner §2.26, X-tls-root-load-event: measured 1220 B with the two root-load events, + 300 B.
@@ -1652,7 +1654,9 @@ export default [
 		}),
 		// X-va-results-list (runner grant, 2026-12-23): 35,712 → 37,028 B, measured 37,028 B (+1,316 B): the page
 		// scrolls the list, the shared row's fixes, and "Load more" in one column, which hands its focus on.
-		'37028 B'
+		// X-va-results-list-b (runner grant, 2026-12-23): 37,028 → 37,059 B, measured 37,059 B (+31 B): the shared row's hover
+		// tint, and hover actions clear of its facts.
+		'37059 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -1686,7 +1690,9 @@ export default [
 	// shown now that alerts send.
 	// X-va-results-list (runner grant, 2026-12-23): 36,416 → 37,444 B, measured 37,444 B (+1,028 B): the page scrolls the
 	// list and keeps the reader's place when alerts arrive, and the shared row's fixes.
-	routeEntry('Alert route (own JS + CSS)', alertView, '37444 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 37,444 → 37,506 B, measured 37,506 B (+62 B): the shared row's
+	// rule and hover tint, less type to find, which moved out of the list.
+	routeEntry('Alert route (own JS + CSS)', alertView, '37506 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1740,9 +1746,11 @@ export default [
 	// X-secret-set-refresh (runner §2.26, 2026-12-20): 18,438 → 18,560 B, measured 18,453 B (+15 B):
 	// the section re-read after Generate, so the routes see the secret as set at once.
 	// The listener refusal says what to do beside a companion (X-sec-SD-14): 18,578 → 18,670 B,
-	// measured 18,661 B. + what to do when a mail test is refused, in both languages (X-sec-SD-26):
-	// 18,670 → 19,170 B, measured 19,169 B.
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19170 B'),
+	// measured 18,661 B.
+	// X-va-dialogs (runner grant, 2026-12-24): 18,670 → 18,672 B, measured 18,672 B: the shared modal's changes.
+	// + what to do when a mail test is refused, in both languages (X-sec-SD-26, runner grant,
+	// 2026-12-24): 18,672 → 19,181 B, measured 19,181 B.
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19181 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(
@@ -1787,7 +1795,9 @@ export default [
 	// 0.13 of it a line that came to the templates meanwhile (X-sec-SD-09).
 	// + what they share with the login setting (X-sec-S6-05-b): 35.47 → 35.5 KB, measured 35.47 kB;
 	// the route editor 6 → 6.15 KB, measured 6.11 kB.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35.5 KB'),
+	// X-va-dialogs (runner grant, 2026-12-23): 35.5 KB → 35,732 B, measured 35,732 B: the shared modal's
+	// backdrop, stacked footer, layers and keyboard scrolling.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35732 B'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
@@ -1980,7 +1990,9 @@ export default [
 	// there); Block dialog +1.4 KB. Was 34.4 KB.
 	// X-safety-undo-danger (runner §2.26): +133 B for Undo's loosening derivation and its Apply
 	// label (measured 36,031 B); the pack panels' +1 B is chunk-hash and gzip drift (7,912 B).
-	entry('Filters dialogs (on demand)', filtersDialogsLazy, '36.04 KB'),
+	// X-va-dialogs (runner grant, 2026-12-23): 36.04 KB → 36,272 B, measured 36,272 B: the same modal
+	// changes as Settings companions parts.
+	entry('Filters dialogs (on demand)', filtersDialogsLazy, '36272 B'),
 	entry('Filters review queue (on demand)', filtersQueueLazy, '3.1 KB'),
 	// X-safety-toggles (runner §2.26): the rules' and packs' names, measured 4,013 B; it replaces
 	// "Filters pack descriptions" (1.6 KB). The packs list (1,557 B) and the pack panels (7,907 B)
@@ -1996,16 +2008,22 @@ export default [
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
 	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.
 	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43.18 KB'),
-	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6 KB'),
+	// X-sec-SD-12 (runner §2.26): 6 → 6.2 KB, measured 6.17 kB: what a changed address does to the
+	// saved credentials and the source, before and after the save.
+	entry('Sources config dialog (on demand)', sourcesConfigLazy, '6.2 KB'),
 	// WK-16: a worker's drawer with its budget form, and the add, release, revoke and purge dialogs,
 	// measured 45,010 B; limit = measured + ~1%.
-	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45.46 KB'),
+	// X-va-dialogs (runner grant, 2026-12-23): 45.46 KB → 45,712 B, measured 45,712 B: the same modal
+	// changes as Settings companions parts.
+	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45712 B'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
 	// X-crfix-companions part 2 (runner §2.26): 27.5 → 29.25 KB, measured 29.06 kB (+1.65 kB): the
 	// same install dialog's downloads folder (CMP-02).
 	// + the install sandbox notice (X-sec-S6-16): 29.25 → 31.18 KB, measured 30.93 kB.
 	// + the restart's sandbox acceptance (X-companion-sandbox-start): 31.18 → 31.48 KB, measured 31.23 kB.
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31.48 KB'),
+	// X-va-dialogs (runner grant, 2026-12-23): 31.48 KB → 31,543 B, measured 31,543 B: the same modal
+	// changes as Settings companions parts.
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31543 B'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.
@@ -2171,7 +2189,9 @@ export default [
 	// X-va-results-list (runner grant, 2026-12-23): 45,842 → 48,270 B, measured 48,270 B (+2,428 B): the page scrolls
 	// the rows, still virtualised, and keeps the reader's place; the toolbar and filter rail stay on screen;
 	// rows that cut no fact, two lines in a narrow Compact row, and rows that grow with the text.
-	entry('Search results (lazy)', resultsFirst, '48270 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 48,270 → 48,330 B, measured 48,330 B (+60 B): the same, and
+	// grouped rows that keep their facts beside the drawer.
+	entry('Search results (lazy)', resultsFirst, '48330 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2267,7 +2287,9 @@ export default [
 	// GS-5 (runner §2.26): +1 B of shared-chunk noise (no live-banner code changed), rounded up to 0.01 KB.
 	// RX-2 (runner §2.26): 2,589 → 2,596 B measured (+7 B): the "N new results" probe says nothing
 	// for a search whose pattern ran out of time (its count can be too high). Limit at measured + 32 B.
-	entry('Search live banner (lazy)', liveLazy, '2628 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 2,628 → 2,644 B, measured 2,644 B (+16 B): the banner stays when
+	// the details drawer closes.
+	entry('Search live banner (lazy)', liveLazy, '2644 B'),
 	// Raised by the runner (§2.26): +21 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, SRC-17: the Unverified badge on a card (8,300 B → 8,364 B; measured 5 B over).
 	// X-ui-guards (runner §2.26): 8,303 → 7,965 B with Bold icons, as the live banner; rounded up at 0.01 kB.
@@ -2330,7 +2352,10 @@ export default [
 	// runner's records PR restates it to 28.5 KB (§2.26, X-crfix-ci-tests TEST-05). This gate is the figure.
 	// X-va-results-list (runner grant, 2026-12-23): 28,864 → 28,879 B, measured 28,879 B (+15 B): the drawer stays in the
 	// window beside a page that scrolls.
-	entry('Detail drawer (own JS + CSS)', drawerView, '28879 B'),
+	// X-va-results-list-b (runner grant, 2026-12-23): 28,879 → 28,880 B, measured 28,880 B (+1 B): chunk names.
+	// X-va-dialogs (runner grant, 2026-12-23): 28,880 → 29,003 B, measured 29,003 B: the same modal changes
+	// as Settings companions parts.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29003 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
@@ -2370,7 +2395,7 @@ export default [
 		// X-gs-followups: 47.87 → 47.44 KB, measured 47,433 B. Related no longer imports open.ts (the
 		// drawer hands it the open function), and the siblings loader Parsed and Related now share
 		// counts in Related's entry. Earlier, GS-4 (runner §2.26): 47.49 → 47.87 KB for that import.
-		'51370 B' // X-va-results-list (runner grant, 2026-12-23): 51,137 → 51,370 B, measured 51,370 B (51,117 B on main): the file tree's list takes a page-scroll module (it passes none). Earlier: runner §2.26, X-dra-blockers: measured 51,105 B with the stacked tracker rows and focusable scroller, + 32 B (was 50,720 B). Earlier: X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
+		'51493 B' // X-va-dialogs (runner grant, 2026-12-23): 51,370 → 51,493 B, measured 51,493 B: the same modal changes as Settings companions parts. Earlier: X-va-results-list (runner grant, 2026-12-23): 51,137 → 51,370 B, measured 51,370 B (51,117 B on main): the file tree's list takes a page-scroll module (it passes none). Earlier: runner §2.26, X-dra-blockers: measured 51,105 B with the stacked tracker rows and focusable scroller, + 32 B (was 50,720 B). Earlier: X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
 		// (§2.26): the event client and SSE (visibility-events.ts) moved here from the drawer and /t
 		// first views (-2.2 KB each). Alone they compress worse (+0.25 KB net here), and the magnet
 		// error toasts add ~0.17 KB. Was 34.5 KB.

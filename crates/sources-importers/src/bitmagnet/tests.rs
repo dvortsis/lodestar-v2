@@ -214,6 +214,7 @@ fn rows_missing_a_name_or_size_are_kept_as_candidates() {
                 hits: &[],
                 marks: 0,
                 matched: None,
+                core_beneath: false,
             })
             .privacy,
             Privacy::Private

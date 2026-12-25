@@ -2408,3 +2408,482 @@ async fn source_state_cases() {
     assert!(!ran.load(Ordering::SeqCst), "it ran");
     pipeline.shutdown().await.unwrap();
 }
+
+// ---------------------------------------------------------------------
+// A saved credential goes only where it was saved for.
+// ---------------------------------------------------------------------
+
+fn route_to(route: lodestar_pipeline::control::EgressSetting) -> SourceChange {
+    SourceChange {
+        egress: Some(route),
+        password_confirmed: true,
+        ..SourceChange::default()
+    }
+}
+
+fn proxy_login() -> Vec<(String, Option<Secret>)> {
+    vec![
+        (
+            consent::SOCKS5_USERNAME.into(),
+            Some(Secret::new("proxy-user")),
+        ),
+        (
+            consent::SOCKS5_PASSWORD.into(),
+            Some(Secret::new("proxy-pass")),
+        ),
+    ]
+}
+
+const PROXY_NAMES: [&str; 2] = [consent::SOCKS5_PASSWORD, consent::SOCKS5_USERNAME];
+
+/// Which changes of route keep the proxy's login, and that a change that
+/// stops half-way (a crash, a full disk) leaves the old route with its
+/// login.
+#[tokio::test]
+async fn a_route_change_keeps_or_removes_the_proxy_login() {
+    use lodestar_pipeline::control::EgressSetting;
+    use lodestar_sources::{ProxySpec, SocksDns};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let (feed, _) = probe_with("feed", Consent::None, true);
+    let (pipeline, control, store) = started(&db, feed).await;
+    let creds = SourceCredentials::with_keys(store, Arc::new(SecretStore::from_key(&[3; 32])));
+    let id = pipeline.sources()[0].id;
+    let to = |host: &str, port, dns| {
+        EgressSetting::Socks5(ProxySpec {
+            host: host.into(),
+            port,
+            dns,
+        })
+    };
+    let first = || to("vpn.example", 1080, None);
+    for (saved, new, keeps) in [
+        (None, first(), true),
+        (Some(EgressSetting::Direct), first(), true),
+        (Some(first()), first(), true),
+        (
+            Some(first()),
+            to("vpn.example", 1080, Some(SocksDns::Proxy)),
+            true,
+        ),
+        (Some(first()), to("VPN.example", 1080, None), true),
+        (Some(first()), to("vpn.example", 1081, None), false),
+        (Some(first()), to("other.example", 1080, None), false),
+        (Some(first()), EgressSetting::Direct, false),
+    ] {
+        {
+            let store = control.store();
+            let mut store = store.lock().unwrap();
+            let text = saved.as_ref().map(EgressSetting::encode);
+            store
+                .set_source_settings(
+                    id,
+                    &[(lodestar_store::SourceSetting::Egress, text.as_deref())],
+                )
+                .unwrap();
+        }
+        control
+            .update_credentials(id, &creds, proxy_login())
+            .await
+            .unwrap();
+        let view = control
+            .update_source(id, route_to(new.clone()))
+            .await
+            .unwrap();
+        let (left, gone): (&[&str], &[&str]) = if keeps {
+            (&PROXY_NAMES, &[])
+        } else {
+            (&[], &PROXY_NAMES)
+        };
+        assert_eq!(view.credentials, left, "{saved:?} {new:?}");
+        assert_eq!(view.credentials_removed, gone, "{saved:?} {new:?}");
+        // The route isn't its class's, so it stays on; and only that answer
+        // names what went.
+        assert_eq!(view.state, SourceState::Enabled);
+        assert!(control.sources().unwrap()[0].credentials_removed.is_empty());
+    }
+    let set = |text: &str| {
+        let store = control.store();
+        let mut store = store.lock().unwrap();
+        store
+            .set_source_settings(id, &[(lodestar_store::SourceSetting::Egress, Some(text))])
+            .unwrap();
+    };
+    // A route that can't be read: whose login it was isn't known.
+    set("interface wg0");
+    control
+        .update_credentials(id, &creds, proxy_login())
+        .await
+        .unwrap();
+    let view = control.update_source(id, route_to(first())).await.unwrap();
+    assert_eq!(view.credentials_removed, PROXY_NAMES);
+    // Stopped after the route is written: neither change lands.
+    control
+        .update_credentials(id, &creds, proxy_login())
+        .await
+        .unwrap();
+    control
+        .store()
+        .lock()
+        .unwrap()
+        .connection()
+        .execute_batch(
+            "CREATE TEMP TRIGGER stop BEFORE DELETE ON main.settings \
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
+        )
+        .unwrap();
+    let r = control
+        .update_source(id, route_to(to("other.example", 1080, None)))
+        .await;
+    assert!(matches!(r, Err(SourceError::Store(_))), "{r:?}");
+    let view = control.sources().unwrap().remove(0);
+    assert_eq!(view.settings.egress, Ok(first()));
+    assert_eq!(view.credentials, PROXY_NAMES);
+    pipeline.shutdown().await.unwrap();
+}
+
+/// A source whose settings name its address, as Prowlarr's do: they're the
+/// address itself, and "?" is one its plugin can't read. `false`: a plugin
+/// that doesn't say which address its settings name.
+struct Addressed(Manifest, bool);
+
+impl SourcePlugin for Addressed {
+    fn manifest(&self) -> &Manifest {
+        &self.0
+    }
+
+    fn policy(&self) -> &lodestar_sources::Policy {
+        &PROBE_POLICY
+    }
+
+    fn config_editable(&self) -> bool {
+        true
+    }
+
+    fn check_config(&self, json: &str) -> Result<String, lodestar_sources::ConfigRefusal> {
+        Ok(json.to_owned())
+    }
+
+    fn saved_addresses(&self, config: Option<&str>) -> Option<Vec<String>> {
+        // What follows a space isn't the address.
+        let address = config.and_then(|c| c.split(' ').next());
+        let address = address.filter(|a| *a != "?");
+        self.1
+            .then(|| address.into_iter().map(str::to_owned).collect())
+    }
+
+    fn run(&self, mut ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
+        Box::pin(async move {
+            ctx.shutdown.requested().await;
+            Ok(())
+        })
+    }
+}
+
+/// The credentials a source declares go only to the address its settings
+/// named: another address removes them, which turns an Account source off
+/// and stops it at once. The proxy's login isn't one of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_address_removes_the_credentials_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    let manifest = probe("acct", Consent::Account).0.manifest.clone();
+    let (pipeline, control, store) = started(&db, Arc::new(Addressed(manifest, true))).await;
+    let id = pipeline.sources()[0].id;
+    let creds =
+        SourceCredentials::with_keys(store.clone(), Arc::new(SecretStore::from_key(&[3; 32])));
+    let save = |config: &str| SourceChange {
+        config: Some(config.to_owned()),
+        password_confirmed: true,
+        ..SourceChange::default()
+    };
+    let mut all = proxy_login();
+    all.push(("api_key".into(), Some(Secret::new("the-key"))));
+    all.push(("k0".into(), Some(Secret::new("another"))));
+    // The key first, then the first address: it stays, also when anything
+    // but the address changes.
+    control.update_credentials(id, &creds, all).await.unwrap();
+    for config in ["http://one.lan", "http://one.lan agents=3"] {
+        let view = control.update_source(id, save(config)).await.unwrap();
+        assert_eq!(view.credentials.len(), 4, "{config}");
+        assert!(view.credentials_removed.is_empty(), "{config}");
+    }
+    // Turned on in the store, whatever this build's consent gate says.
+    store.lock().unwrap().enable_source(id, None).unwrap();
+    let view = control
+        .update_source(id, save("http://two.lan"))
+        .await
+        .unwrap();
+    assert_eq!(view.credentials_removed, ["api_key", "k0"]);
+    assert_eq!(view.credentials, PROXY_NAMES);
+    assert_eq!(view.state, SourceState::Disabled);
+    assert!(view.stopped);
+    // Turning it on in the same change doesn't get past it either.
+    let r = control
+        .update_source(
+            id,
+            SourceChange {
+                enabled: Some(true),
+                ..save("http://three.lan")
+            },
+        )
+        .await;
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(stored(&db, "acct"), SourceState::Disabled);
+    // Saved settings that name no address: whose key it is isn't known.
+    store
+        .lock()
+        .unwrap()
+        .set_source_settings(id, &[(lodestar_store::SourceSetting::Config, Some("?"))])
+        .unwrap();
+    let key = vec![("api_key".into(), Some(Secret::new("the-key")))];
+    control.update_credentials(id, &creds, key).await.unwrap();
+    let view = control
+        .update_source(id, save("http://two.lan"))
+        .await
+        .unwrap();
+    assert_eq!(view.credentials_removed, ["api_key"]);
+    pipeline.shutdown().await.unwrap();
+}
+
+const KEYS: [&str; 2] = ["api_key", "k0"];
+
+/// An Account source `plugin` whose settings name its address (`says`: and
+/// that says so), with its keys and a proxy login saved, on. (Turned on in
+/// the store, whatever this build's consent gate says.)
+async fn addressed(
+    dir: &tempfile::TempDir,
+    plugin: &'static str,
+    says: bool,
+) -> (Pipeline, Control, SourceCredentials) {
+    let manifest = probe(plugin, Consent::Account).0.manifest.clone();
+    let db = dir.path().join("t.db");
+    let (pipeline, control, store) = started(&db, Arc::new(Addressed(manifest, says))).await;
+    let creds = SourceCredentials::with_keys(store, Arc::new(SecretStore::from_key(&[3; 32])));
+    all_saved(&pipeline, &control, &creds).await;
+    (pipeline, control, creds)
+}
+
+/// Saves both keys and the proxy login, and turns the source on.
+async fn all_saved(pipeline: &Pipeline, control: &Control, creds: &SourceCredentials) {
+    let id = pipeline.sources()[0].id;
+    let mut all = proxy_login();
+    all.extend(KEYS.map(|k| (k.to_owned(), Some(Secret::new("the-key")))));
+    control.update_credentials(id, creds, all).await.unwrap();
+    let store = control.store();
+    store.lock().unwrap().enable_source(id, None).unwrap();
+}
+
+fn save_config(config: &str) -> SourceChange {
+    SourceChange {
+        config: Some(config.to_owned()),
+        password_confirmed: true,
+        ..SourceChange::default()
+    }
+}
+
+fn set_saved(
+    control: &Control,
+    id: lodestar_store::SourceId,
+    key: lodestar_store::SourceSetting,
+    text: Option<&str>,
+) {
+    let store = control.store();
+    let mut store = store.lock().unwrap();
+    store.set_source_settings(id, &[(key, text)]).unwrap();
+}
+
+/// A plugin that doesn't say which address its settings name: any change
+/// of them removes its credentials, and only a change does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_whose_address_isnt_said_count_as_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let (pipeline, control, _) = addressed(&dir, "acct", false).await;
+    let id = pipeline.sources()[0].id;
+    for same in ["https://one.lan", "https://one.lan"] {
+        let view = control.update_source(id, save_config(same)).await.unwrap();
+        assert!(view.credentials_removed.is_empty());
+        assert_eq!(view.state, SourceState::Enabled);
+    }
+    let change = save_config("https://one.lan agents=3");
+    let view = control.update_source(id, change).await.unwrap();
+    assert_eq!(view.credentials_removed, KEYS);
+    assert_eq!(view.state, SourceState::Disabled);
+    pipeline.shutdown().await.unwrap();
+}
+
+/// Another proxy, one more or one less removes the credentials of a source
+/// whose address isn't `https`, or can't be told, which turns it off. An
+/// `https` one keeps them, and so does the same proxy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_proxy_removes_the_credentials_unless_the_address_is_https() {
+    use lodestar_pipeline::control::EgressSetting;
+    use lodestar_sources::{ProxySpec, SocksDns};
+    use lodestar_store::SourceSetting::{Config, Egress};
+    let to = |host: &str, dns| {
+        EgressSetting::Socks5(ProxySpec {
+            host: host.into(),
+            port: 1080,
+            dns,
+        })
+    };
+    let (a, b) = (to("a.example", None), to("b.example", None));
+    let direct = EgressSetting::Direct;
+    let by_name = to("A.example", Some(SocksDns::Proxy));
+    for says in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (pipeline, control, creds) = addressed(&dir, "acct", says).await;
+        let id = pipeline.sources()[0].id;
+        for (config, clear) in [
+            (Some("http://one.lan"), true),
+            (Some("https://one.lan"), !says),
+            (Some("?"), true),
+            (None, !says),
+        ] {
+            for (saved, new, moves) in [
+                (None, &direct, false),
+                (None, &a, true),
+                // Off, and on again.
+                (Some(a.encode()), &direct, true),
+                (Some(direct.encode()), &a, true),
+                (Some(a.encode()), &a, false),
+                (Some(a.encode()), &by_name, false),
+                (Some(a.encode()), &b, true),
+                (Some("interface wg0".to_owned()), &direct, true),
+            ] {
+                set_saved(&control, id, Config, config);
+                set_saved(&control, id, Egress, saved.as_deref());
+                all_saved(&pipeline, &control, &creds).await;
+                let view = control
+                    .update_source(id, route_to(new.clone()))
+                    .await
+                    .unwrap();
+                let case = format!("says={says} {config:?} {saved:?} {new:?}");
+                let gone = clear && moves;
+                for key in KEYS {
+                    let has = |v: &[String]| v.iter().any(|n| n == key);
+                    assert_eq!(has(&view.credentials_removed), gone, "{case}");
+                    assert_eq!(has(&view.credentials), !gone, "{case}");
+                }
+                let state = match gone {
+                    true => SourceState::Disabled,
+                    false => SourceState::Enabled,
+                };
+                assert_eq!(view.state, state, "{case}");
+            }
+        }
+        pipeline.shutdown().await.unwrap();
+    }
+}
+
+/// A source whose settings can't be written: the addresses in its manifest
+/// say whether another proxy could read its credentials.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_proxy_goes_by_the_manifest_without_settings() {
+    use lodestar_sources::{Endpoint, ProxySpec};
+    const HTTPS: Endpoint = Endpoint {
+        protocol: "https",
+        host: "one.example",
+    };
+    const HTTP: Endpoint = Endpoint {
+        protocol: "http",
+        host: "api.one.example:9001",
+    };
+    for (endpoints, gone) in [(&[HTTPS][..], false), (&[HTTPS, HTTP][..], true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = probe("acct", Consent::Account).0.manifest.clone();
+        manifest.endpoints = endpoints;
+        let plugin = Arc::new(Probe {
+            manifest,
+            ran: Arc::new(AtomicBool::new(false)),
+        });
+        let (pipeline, control, store) = started(&dir.path().join("t.db"), plugin).await;
+        let creds = SourceCredentials::with_keys(store, Arc::new(SecretStore::from_key(&[3; 32])));
+        all_saved(&pipeline, &control, &creds).await;
+        let proxy = lodestar_pipeline::control::EgressSetting::Socks5(ProxySpec {
+            host: "a.example".into(),
+            port: 1080,
+            dns: None,
+        });
+        let id = pipeline.sources()[0].id;
+        let view = control.update_source(id, route_to(proxy)).await.unwrap();
+        let want: &[&str] = if gone { &KEYS } else { &[] };
+        assert_eq!(view.credentials_removed, want, "{endpoints:?}");
+        pipeline.shutdown().await.unwrap();
+    }
+}
+
+/// A hand-over to another address removes the other credentials the source
+/// declares; one to the same address leaves them. The proxy's login stays
+/// either way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_over_to_another_address_removes_the_other_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let (pipeline, control, creds) = addressed(&dir, "acct", true).await;
+    let id = pipeline.sources()[0].id;
+    let mut before = None;
+    for (config, left) in [
+        ("http://one.lan", 4),
+        ("http://one.lan agents=3", 4),
+        ("http://two.lan", 3),
+    ] {
+        let key = ("api_key", Secret::new(config));
+        let row = ("companions.test.handed", config.to_owned());
+        let done = control
+            .hand_over_source(id, &creds, before.clone(), config.to_owned(), key, row)
+            .await;
+        assert!(matches!(done, Ok(true)), "{config}: {done:?}");
+        let view = control.sources().unwrap().remove(0);
+        assert_eq!(view.credentials.len(), left, "{config}");
+        assert_eq!(view.credentials.iter().any(|n| n == "k0"), left == 4);
+        let saved = creds.get("acct", "api_key").unwrap().unwrap();
+        assert_eq!(saved.expose(), config);
+        before = Some(config.to_owned());
+    }
+    pipeline.shutdown().await.unwrap();
+}
+
+/// The source changes logged in this test binary, each as its whole line.
+struct Lines(Mutex<Vec<String>>);
+
+impl lodestar_log::Sink for Lines {
+    fn record(&self, r: &lodestar_log::Record<'_>) {
+        if r.event.id == lodestar_pipeline::log_events::SOURCE_STATE_CHANGED::EVENT.id {
+            let line = r.text(lodestar_log::Mask::NONE, None);
+            self.0.lock().unwrap().push(line);
+        }
+    }
+}
+
+/// The log says why a source went off with its credentials, and gives no
+/// reason when you turn it off. (Other tests log too: only this one uses
+/// its plugin's id.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_log_says_the_credentials_were_removed() {
+    static LINES: Lines = Lines(Mutex::new(Vec::new()));
+    lodestar_log::set_sink(&LINES).expect("the only sink in this test binary");
+    lodestar_pipeline::log_events::SOURCE_STATE_CHANGED::EVENT.set_on(true);
+    let dir = tempfile::tempdir().unwrap();
+    let (pipeline, control, creds) = addressed(&dir, "logged-acct", true).await;
+    let id = pipeline.sources()[0].id;
+    let reasons = || -> Vec<bool> {
+        let lines = LINES.0.lock().unwrap();
+        let mine = lines.iter().filter(|l| l.contains("logged-acct"));
+        mine.map(|l| l.contains("credentials_removed")).collect()
+    };
+    for config in ["http://one.lan", "http://two.lan"] {
+        control
+            .update_source(id, save_config(config))
+            .await
+            .unwrap();
+    }
+    assert_eq!(reasons(), [true]);
+    all_saved(&pipeline, &control, &creds).await;
+    let off = SourceChange {
+        enabled: Some(false),
+        ..SourceChange::default()
+    };
+    control.update_source(id, off).await.unwrap();
+    assert_eq!(reasons(), [true, false]);
+    pipeline.shutdown().await.unwrap();
+}

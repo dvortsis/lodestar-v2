@@ -373,6 +373,7 @@ pub fn import(store: &mut Store, marker: &str, source: SourceId) -> (i64, String
             hits: &[],
             marks: 0,
             matched: None,
+            core_beneath: false,
         },
     })];
     let r = store

@@ -80,6 +80,7 @@ fn imported(store: &mut Store, names: &[String]) -> ImportJob {
                         hits: &[],
                         marks: 0,
                         matched: None,
+                        core_beneath: false,
                     },
                 })
             })
@@ -284,6 +285,54 @@ fn a_class_rule_makes_an_adult_hold() {
     let after = store.import_job(job.id).unwrap().unwrap();
     assert_eq!((after.open_candidates, after.counters.quarantined), (1, 1));
     assert!(after.counters.conserved());
+}
+
+/// A rule of yours that drops leaves a torrent you corrected stored, unless
+/// the child-safety core holds the record beneath it.
+#[test]
+fn a_drop_rule_over_a_core_hold_takes_a_corrected_torrent() {
+    let name = "Studiox Rolea one two three four five six seven eight nine Lexa";
+    for (adult, kept) in [(false, true), (true, false)] {
+        let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+        imported(&mut store, &[name.to_owned()]);
+        // The torrent, stored under the hash paired with the record's.
+        let other = [0x5a; 20];
+        store
+            .connection()
+            .execute(
+                "INSERT INTO swarm_pair_keys (k, sealed)
+                 VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))",
+                [&hash(1)[..], &other[..]],
+            )
+            .unwrap();
+        store
+            .connection()
+            .execute(
+                "INSERT INTO torrents (info_hash, name, size, piece_len, piece_count,
+                     file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                 VALUES (?1, 'Plain Film', 1, 1, 1, 1, 1, ?2, 0, 0, 0)",
+                lodestar_store::rusqlite::params![
+                    &other[..],
+                    lodestar_store::flags::IMPORTED | lodestar_store::flags::FILES_PARTIAL
+                ],
+            )
+            .unwrap();
+        let id = store.find(&InfoHash(other)).unwrap().unwrap();
+        let own = lodestar_store::ClassCorrection {
+            adult: None,
+            not_junk: true,
+        };
+        assert!(store.set_correction(id, own).unwrap());
+        let filter = stand_in();
+        drop_rule(&filter, "studiox");
+        if adult {
+            filter.update_engine(|e| e.load_class_rules(&[(1, "studiox".into(), true)]));
+        }
+        sweep(&mut store, &filter, None, 10);
+        assert_eq!(store.torrent_any(id).unwrap().is_some(), kept, "{adult}");
+        assert_eq!(store.held_among(&[hash(1)]).unwrap(), [!kept], "{adult}");
+        assert!(store.waiting_candidates(0, 10).unwrap().is_empty());
+    }
 }
 
 /// The import driver and the sweep share one judgement

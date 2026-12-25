@@ -877,6 +877,8 @@ mod tests {
         s.set_core_switch("CS-3a", true).unwrap();
         assert_eq!(s.unread_shown(None).unwrap(), 0, "the badge");
         assert!(s.shown_alerts(a, None, 10, None, false).unwrap().is_empty());
+        // The claims are judged: the re-judge alone moves it.
+        s.set_core_gate_claims(crate::GATE_DONE, i64::MAX).unwrap();
         let pass = s.core_rejudge_due(1).unwrap().unwrap();
         let second = crate::CorePass {
             phase: 2,
