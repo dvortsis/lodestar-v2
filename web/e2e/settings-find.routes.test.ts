@@ -14,6 +14,11 @@ import {
 
 const expect = baseExpect.configure({ timeout: 10_000 });
 
+/** Waits until the page has drawn what was just done to it, its scroll events included. */
+const drawn = (page: Page) =>
+	page.evaluate(
+		() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+	);
 const box = (page: Page) => page.locator('.settings-navigation input');
 /** Searches for `text` and opens the first result, which is `label`. */
 async function open(page: Page, text: string, label: string) {
@@ -87,9 +92,7 @@ test.describe('Settings search: going there', () => {
 		await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
 		release();
 		await expect(page.getByText('App 12')).toBeAttached();
-		await page.evaluate(
-			() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
-		);
+		await drawn(page);
 		expect(await page.evaluate(() => scrollY)).toBe(0);
 		await expect(box(page)).toBeFocused();
 	});
@@ -104,9 +107,7 @@ test.describe('Settings search: going there', () => {
 		await page.evaluate(() => scrollTo(0, 0));
 		release();
 		await expect(page.getByText('App 12')).toBeAttached();
-		await page.evaluate(
-			() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
-		);
+		await drawn(page);
 		expect(await page.evaluate(() => scrollY)).toBe(0);
 	});
 

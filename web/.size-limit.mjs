@@ -2108,7 +2108,9 @@ export default [
 	// 6 KB → 6,400 B, measured 6,292 B (with the command palette's own `/system` check).
 	// X-va-settings (runner §2.26, 2026-12-25): 6,400 → 9,931 B, measured 9,919 B (main 6,241 B): the hand-built
 	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
-	entry('Settings find (on demand)', settingsFindLazy, '9931 B'),
+	// X-va-settings-b (runner §2.26, 2026-12-25): 9,931 → 9,951 B, measured 9,939 B: a scroll in the
+	// frame in which something loads is the person's too.
+	entry('Settings find (on demand)', settingsFindLazy, '9951 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
 	entry(
 		'Alert dialogs (on demand)',

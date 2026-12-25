@@ -332,6 +332,12 @@ describe('going to a place', () => {
 		window.dispatchEvent(new Event('scroll'));
 		expect(scrolled).toHaveLength(3);
 		expect(await change()).toBe(1);
+		// Both in one frame: scrolled to the top while something loaded above.
+		vi.stubGlobal('scrollY', 0);
+		at['security-password'] = 2000;
+		window.dispatchEvent(new Event('scroll'));
+		expect(scrolled).toHaveLength(3);
+		expect(await change()).toBe(0);
 	});
 
 	it('gives the focus back when what had it is drawn anew', async () => {
