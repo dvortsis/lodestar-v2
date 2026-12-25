@@ -29,6 +29,8 @@
 	"compare_diff_title": "文件比较",
 	"compare_diff_partial_note": "仅列出只有一个种子拥有、或所有种子都拥有的文件。部分种子拥有的文件不会列出。",
 	"compare_diff_truncated": "列表已截短:打开种子可查看全部文件。",
+	"compare_diff_show_all": "显示全部 {count} 个",
+	"compare_diff_show_first": "仅显示前 {count} 个",
 	"compare_only_in": "仅在 {letter} 中",
 	"compare_in_both": "两者共有",
 	"compare_in_all": "全部共有",

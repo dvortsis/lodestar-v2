@@ -41,9 +41,9 @@ for (const mode of ['light', 'dark'] as const) {
 			const table = page.getByTestId('compare-table');
 			await expect(table).toBeVisible();
 			await expect(table.getByRole('columnheader')).toHaveCount(3);
-			await expect(page.getByTestId('compare-differs')).toHaveCount(2);
+			await expect(page.getByTestId('compare-differs')).toHaveCount(7);
 			await expect(page.getByTestId('compare-row-attr-res')).toContainText('differs');
-			await expect(page.getByTestId('compare-row-size')).not.toContainText('differs');
+			await expect(page.getByTestId('compare-row-size')).toContainText('differs');
 			await expect(page.getByTestId('compare-composition-1-bar')).toHaveAttribute(
 				'aria-label',
 				'80% video, 20% audio'
@@ -213,7 +213,12 @@ test('a 2,000-row truncated list opens, scrolls to its last row and links to the
 	await expect(page.getByTestId('compare-diff-only-0-count')).toHaveText('12,345 files');
 	await section.locator('summary').click();
 	const rows = section.getByRole('listitem');
+	await expect(rows).toHaveCount(50);
+	const more = section.getByRole('button', { name: 'Show all 2,000' });
+	await more.focus();
+	await page.keyboard.press('Enter');
 	await expect(rows).toHaveCount(2000);
+	await expect(section.getByRole('button', { name: 'Show only the first 50' })).toBeFocused();
 	await rows.last().scrollIntoViewIfNeeded();
 	await expect(rows.last()).toBeInViewport();
 	await expect(page.getByTestId('compare-diff-only-0-truncated').getByRole('link')).toHaveAttribute(

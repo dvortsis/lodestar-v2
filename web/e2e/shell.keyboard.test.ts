@@ -22,6 +22,11 @@ test('Tab reaches the skip link first, then the logo and the five destinations i
 	const names: string[] = [];
 	for (let i = 0; i < 7; i++) {
 		await kbd.press('Tab');
+		// The skip link has room round its words while it shows.
+		if (i === 0)
+			expect(await page.evaluate(() => getComputedStyle(document.activeElement!).padding)).toBe(
+				'8px 16px'
+			);
 		names.push(
 			await page.evaluate(
 				() =>

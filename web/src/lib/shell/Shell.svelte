@@ -153,7 +153,7 @@
 	<a
 		href="#main"
 		onclick={skip}
-		class="sr-only rounded-field bg-primary px-4 py-2 text-primary-content focus:not-sr-only focus:fixed focus:start-2 focus:top-2 focus:z-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid"
+		class="sr-only rounded-field bg-primary text-primary-content focus:not-sr-only focus:px-4 focus:py-2 focus:fixed focus:start-2 focus:top-2 focus:z-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary focus-visible:outline-solid"
 		>{m.shell_skip_to_content()}</a
 	>
 	{#if Chrome}

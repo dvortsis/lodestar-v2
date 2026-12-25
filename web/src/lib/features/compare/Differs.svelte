@@ -12,6 +12,7 @@
 	.cmp-differs {
 		display: inline-flex;
 		align-items: center;
+		vertical-align: bottom;
 		gap: calc(var(--spacing) * 1);
 		font-size: var(--text-small);
 		line-height: var(--text-small--line-height);
