@@ -242,16 +242,6 @@ impl Case {
         }
     }
 
-    /// What the allocator can't show: the smaller copy of the list of
-    /// folders while it grows (24 bytes each).
-    fn hidden(&self) -> usize {
-        let folders = |t: &Shape| match t.layout {
-            Layout::Tree => t.segments,
-            _ => t.files * (t.segments - 1),
-        };
-        self.torrents.iter().map(folders).max().unwrap_or(0) as usize * 24
-    }
-
     /// [`Case::measured`] for every case of [`Case::all`], in order, as many
     /// at once as there are processors.
     pub fn measure_all(name: &str) -> Vec<Vec<usize>> {
@@ -573,8 +563,9 @@ async fn run(infos: HashMap<InfoHash, Vec<u8>>, again: bool) -> [usize; 2] {
 }
 
 /// Runs `case`, with what `start` returns alive meanwhile, and prints what
-/// `grew` makes of it, how many were sent, how many were left to the
-/// main node, [`Case::hidden`], and how many there were. What's set up once isn't the torrents': done before `start`.
+/// `grew` makes of it, how many were sent, how many were left to the main
+/// node, and how many there were. What's set up once isn't the torrents':
+/// done before `start`.
 pub fn measure<T>(case: Case, start: impl FnOnce() -> T, grew: impl FnOnce(T) -> usize) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -593,5 +584,5 @@ pub fn measure<T>(case: Case, start: impl FnOnce() -> T, grew: impl FnOnce(T) ->
     let started = start();
     let [sent, left] = rt.block_on(run(infos, case.again));
     let (grew, all) = (grew(started), case.torrents.len());
-    println!("MEASURED {grew} {sent} {left} {} {all}", case.hidden());
+    println!("MEASURED {grew} {sent} {left} {all}");
 }

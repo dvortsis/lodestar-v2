@@ -58,6 +58,7 @@ use lodestar_store::{
 
 use super::{Error, Reader, Result, ResultRecord, ResultsBatch, Writer};
 use crate::StoreFilter;
+use crate::source_adult::TooHeavy;
 use crate::stages::{Closed, Outbox, Reports, Results, Weigh};
 
 /// The filter snapshot's format version; the only one this build reads.
@@ -881,13 +882,17 @@ pub enum Judged {
     /// It breaks the `Results` codec's rules, so the coordinator would
     /// refuse it: report the lease lost as [`Loss::Invalid`].
     Invalid { key: InfoHash, token: Token },
-    /// Judging it again in each of its readings would take more than a
-    /// worker's room ([`WORKER_JUDGED`]), and nothing holds it as it's
-    /// kept: report the lease lost as [`Loss::Oversize`], which hands the
-    /// key to the main node.
+    /// This worker can't judge it again in full, for the reason in `why`,
+    /// such as weighing more than its room ([`WORKER_JUDGED`]): report the
+    /// lease lost as [`Loss::Oversize`], which hands the key to the main
+    /// node.
     ///
     /// [`WORKER_JUDGED`]: lodestar_sources::parse::WORKER_JUDGED
-    TooHeavy { key: InfoHash, token: Token },
+    TooHeavy {
+        key: InfoHash,
+        token: Token,
+        why: TooHeavy,
+    },
     /// Its record is larger than one message to the coordinator holds
     /// ([`MAX_SEALED`]): report the lease lost as [`Loss::Oversize`], as for
     /// one too heavy.
@@ -908,7 +913,11 @@ impl std::fmt::Debug for Judged {
                 .finish_non_exhaustive(),
             Judged::Send(o) => f.debug_tuple("Send").field(o).finish(),
             Judged::Invalid { key, .. } => f.debug_struct("Invalid").field("key", key).finish(),
-            Judged::TooHeavy { key, .. } => f.debug_struct("TooHeavy").field("key", key).finish(),
+            Judged::TooHeavy { key, why, .. } => f
+                .debug_struct("TooHeavy")
+                .field("key", key)
+                .field("why", why)
+                .finish(),
             Judged::TooLarge { key, .. } => f.debug_struct("TooLarge").field("key", key).finish(),
             Judged::NotReady { key, .. } => f.debug_struct("NotReady").field("key", key).finish(),
         }
@@ -1052,10 +1061,11 @@ impl Judge {
             self.counts.rejudged.fetch_add(1, Ordering::Relaxed);
             match crate::writer::rejudge_within(&engine, &mut r, at, now, cap) {
                 Ok(v) => r.verdict = v,
-                Err(crate::source_adult::TooHeavy) => {
+                Err(why) => {
                     return Judged::TooHeavy {
                         key: r.key,
                         token: r.token,
+                        why,
                     };
                 }
             }
@@ -1180,7 +1190,7 @@ impl<O: Outbox<SealedRecord>> Outbox<Results> for Judging<O> {
                 lost(&key, token, Loss::Invalid);
                 None
             }
-            Judged::TooHeavy { key, token } | Judged::TooLarge { key, token } => {
+            Judged::TooHeavy { key, token, .. } | Judged::TooLarge { key, token } => {
                 lost(&key, token, Loss::Oversize);
                 None
             }
@@ -1760,18 +1770,33 @@ mod tests {
                 j.counts.held.load(Ordering::Relaxed),
             )
         };
-        let none = Some(JudgedCap { most: 1, twice: 1 });
+        let none = Some(JudgedCap {
+            most: 1,
+            twice: 1,
+            ..JudgedCap::WORKER
+        });
         for query in [&*word, "caf\u{e9}"] {
             let (_, judged, held) = after(query, None);
             assert!(matches!(judged, Judged::Send(_)) && held == 1, "{judged:?}");
         }
         let (_, judged, held) = after("caf\u{e9}", none);
         assert!(matches!(judged, Judged::Send(_)) && held == 1, "{judged:?}");
-        for query in [&*word, "elsewhere"] {
-            let (key, judged, held) = after(query, none);
+        let no_memory = Some(JudgedCap {
+            share: 1,
+            ..JudgedCap::WORKER_AGAIN
+        });
+        for (query, cap, reason) in [
+            (&*word, none, TooHeavy::Weight),
+            ("elsewhere", none, TooHeavy::Weight),
+            (&*word, no_memory, TooHeavy::Memory),
+            ("elsewhere", no_memory, TooHeavy::Memory),
+            // Not even what holds it as it's kept.
+            ("caf\u{e9}", no_memory, TooHeavy::Memory),
+        ] {
+            let (key, judged, held) = after(query, cap);
             match judged {
-                Judged::TooHeavy { key: k, token } => {
-                    assert_eq!((k, token, held), (key, Token(42), 0));
+                Judged::TooHeavy { key: k, token, why } => {
+                    assert_eq!((k, token, held, why), (key, Token(42), 0, reason));
                 }
                 other => panic!("{other:?}"),
             }
@@ -1830,7 +1855,11 @@ mod tests {
         }
         let (raw, _, _) = crate::readings::legacy_torrent();
         let mut judge = judge_with(&snapshot(Vec::new()));
-        judge.judged_cap = JudgedCap { most: 1, twice: 1 };
+        judge.judged_cap = JudgedCap {
+            most: 1,
+            twice: 1,
+            ..JudgedCap::WORKER
+        };
         let r = prepared_from(&judge.filter().current(), &raw);
         let key = r.key;
         assert!(judge.install(&snapshot(Vec::new()), 6).is_empty());

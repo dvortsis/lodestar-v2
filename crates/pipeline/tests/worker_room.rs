@@ -1,6 +1,7 @@
 //! What a remote worker holds of torrents, from the parse to the result
 //! being sent, sealing included, is within its room ([`WORKER_ROOM`]): the
-//! live bytes, counted by the allocator, for generated torrents of every
+//! live bytes, counted by the allocator (a buffer that grows as its old and
+//! its new block together), for generated torrents of every
 //! text, word length, depth and size, alone and in a row. What's too much
 //! for it is left to the main node.
 //!
@@ -10,10 +11,11 @@
 mod room;
 
 use lodestar_pipeline::parse::{WORKER_KEPT, WORKER_ROOM, WORKER_TORRENT};
+use peak_alloc::PeakAlloc;
 use room::Case;
 
 #[global_allocator]
-static ALLOC: dhat::Alloc = dhat::Alloc;
+static ALLOC: PeakAlloc = PeakAlloc;
 
 #[test]
 fn measure_one_case() {
@@ -22,14 +24,11 @@ fn measure_one_case() {
     };
     room::measure(
         case,
-        // Counts only what's allocated from here on.
         || {
-            dhat::Profiler::builder()
-                .testing()
-                .trim_backtraces(Some(1))
-                .build()
+            ALLOC.reset_peak_usage();
+            ALLOC.current_usage()
         },
-        |_counting| dhat::HeapStats::get().max_bytes,
+        |before| ALLOC.peak_usage() - before,
     );
 }
 
@@ -40,11 +39,9 @@ fn a_worker_keeps_to_its_room() {
     }
     let (mut sent, mut left) = (0, 0);
     for (n, measured) in Case::measure_all("measure_one_case").iter().enumerate() {
-        let [live, s, l, hidden, all] = measured[..] else {
-            panic!("five numbers");
+        let [live, s, l, all] = measured[..] else {
+            panic!("four numbers");
         };
-        // Nothing was left: the folders' list was made whole.
-        let live = if l == 0 { live + hidden } else { live };
         let room = if all == 1 {
             WORKER_TORRENT
         } else {

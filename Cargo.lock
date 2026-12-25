@@ -1934,6 +1934,7 @@ dependencies = [
  "lodestar-release-parser",
  "lodestar-search",
  "lodestar-store",
+ "peak_alloc",
  "proptest",
  "unicode-normalization",
 ]
@@ -2028,7 +2029,6 @@ dependencies = [
 name = "lodestar-pipeline"
 version = "0.5.0"
 dependencies = [
- "dhat",
  "libc",
  "lodestar-bencode",
  "lodestar-classify",
@@ -2046,6 +2046,7 @@ dependencies = [
  "lodestar-store",
  "lodestar-tracker-scrape",
  "mimalloc",
+ "peak_alloc",
  "proptest",
  "sha1",
  "sha2",
@@ -2566,6 +2567,12 @@ dependencies = [
  "digest",
  "hmac",
 ]
+
+[[package]]
+name = "peak_alloc"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccc90935a8dd139fdf341762773687a1e361d3f54b396a55d9dd1f7001e484bb"
 
 [[package]]
 name = "percent-encoding"

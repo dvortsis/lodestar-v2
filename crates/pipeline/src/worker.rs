@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use lodestar_classify::{Classification, FileInfo};
 
-use crate::source_adult::AdultSources;
+use crate::source_adult::{AdultSources, TooHeavy};
 use lodestar_cluster::{Token, WorkerId};
 use lodestar_filter::{Engine, Facts, Handle, Item, Trail, Verdict};
 use lodestar_metainfo::InfoHash;
@@ -761,8 +761,20 @@ pub struct OversizeCounts {
     pub parse: AtomicU64,
     /// The judgment: too heavy to judge in each of its readings.
     pub judgment: AtomicU64,
+    /// The judgment too: it would have held more than its share of memory.
+    pub memory: AtomicU64,
     /// The result: more than one message to the main node holds.
     pub result: AtomicU64,
+}
+
+impl OversizeCounts {
+    /// Where a torrent this node didn't judge is counted.
+    pub fn not_judged(&self, why: TooHeavy) -> &AtomicU64 {
+        match why {
+            TooHeavy::Weight | TooHeavy::Budget => &self.judgment,
+            TooHeavy::Memory => &self.memory,
+        }
+    }
 }
 
 /// A prepared torrent with what the filter made of it.
@@ -877,8 +889,8 @@ fn prepare_one(
         &other,
         (weighs, parses.judged_cap()),
     )
-    .map_err(|crate::source_adult::TooHeavy| {
-        oversize.judgment.fetch_add(1, Ordering::Relaxed);
+    .map_err(|why| {
+        oversize.not_judged(why).fetch_add(1, Ordering::Relaxed);
         Loss::Oversize
     })?;
     if fix.is_some() {
@@ -1827,8 +1839,11 @@ mod tests {
         );
         // Too heavy for this node to judge in both: it's no result, unless
         // the name it's kept under is held.
-        let capped =
-            Parses::main(16 << 20).judging_within(crate::parse::JudgedCap { most: 1, twice: 1 });
+        let capped = Parses::main(16 << 20).judging_within(crate::parse::JudgedCap {
+            most: 1,
+            twice: 1,
+            ..crate::parse::JudgedCap::WORKER
+        });
         let counts = OversizeCounts::default();
         let past = |preparer: &mut Preparer, engine: &Engine| {
             prepare_one(preparer, engine, &capped, &counts, &fk, false)

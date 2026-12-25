@@ -70,6 +70,9 @@ pub const WORKER_JUDGING: usize = 12 << 20;
 pub const WORKER_JUDGED_TWICE: usize = 2 << 20;
 /// What a judgment under twice the budget uses beside the torrent.
 const WORKER_JUDGING_TWICE: usize = 24 << 20;
+/// The part of either that doesn't grow with how many texts are read: the
+/// filter's tables of words and characters, and what one text needs.
+pub const WORKER_JUDGING_OWN: usize = 2 << 20;
 // Under either budget the parts are the room: none changes alone.
 const _: () = {
     assert!(WORKER_RESULTS + WORKER_KEPT + WORKER_TORRENT == WORKER_ROOM);
@@ -87,6 +90,11 @@ pub struct JudgedCap {
     pub most: usize,
     /// Under twice that budget.
     pub twice: usize,
+    /// The memory a judgment may take for what grows with the texts it
+    /// reads (`lodestar_filter::memory`), under the filter's own budget and
+    /// under twice that.
+    pub share: usize,
+    pub share_twice: usize,
 }
 
 impl JudgedCap {
@@ -94,22 +102,25 @@ impl JudgedCap {
     pub const WORKER: JudgedCap = JudgedCap {
         most: WORKER_JUDGED,
         twice: WORKER_JUDGED_TWICE,
+        share: WORKER_JUDGING - WORKER_JUDGING_OWN,
+        share_twice: WORKER_JUDGING_TWICE - WORKER_JUDGING_OWN,
     };
     /// A worker's second judgment, under a newer filter. Another torrent
     /// may wait for its results to be sent, so it never takes more than the
     /// filter's own budget.
     pub const WORKER_AGAIN: JudgedCap = JudgedCap {
-        most: WORKER_JUDGED,
         twice: 0,
+        ..JudgedCap::WORKER
     };
 
     /// How many times the filter's budget a torrent that weighs `weighs` is
-    /// judged under in its other reading, or `None` for one too heavy.
-    pub fn budget_scale(self, weighs: usize) -> Option<u64> {
+    /// judged under in its other reading, with what share of memory, or
+    /// `None` for one too heavy.
+    pub fn judged_under(self, weighs: usize) -> Option<(u64, usize)> {
         match weighs {
             w if w > self.most => None,
-            w if w > self.twice => Some(1),
-            _ => Some(2),
+            w if w > self.twice => Some((1, self.share)),
+            _ => Some((2, self.share_twice)),
         }
     }
 }

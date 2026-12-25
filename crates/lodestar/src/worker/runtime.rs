@@ -46,6 +46,8 @@ use lodestar_metainfo::InfoHash;
 use lodestar_pipeline::gate::GateStats;
 use lodestar_pipeline::parse::WORKER_RESULTS;
 use lodestar_pipeline::source_adult::AdultSources;
+#[cfg(test)]
+use lodestar_pipeline::source_adult::TooHeavy;
 use lodestar_pipeline::stages::{
     ByteBudget, ByteReceiver, ByteSender, Charge, Closed, Held, Inbox, OUTBOUND_BYTES, Outbox,
     OversizeCounts, Queues, Reports, Results, Weigh, WorkerLeases, WorkerStages, byte_queue,
@@ -1707,8 +1709,8 @@ fn to_send(s: &Shared, reports: &Arc<dyn Reports>, judged: Judged) -> Option<Sea
         Judged::Dropped { key, token, .. } => (key, token, Loss::Blocked),
         Judged::Invalid { key, token } => (key, token, Loss::Invalid),
         // For the main node to judge in full.
-        Judged::TooHeavy { key, token } => {
-            bump(&s.counts.oversize.judgment);
+        Judged::TooHeavy { key, token, why } => {
+            bump(s.counts.oversize.not_judged(why));
             (key, token, Loss::Oversize)
         }
         Judged::TooLarge { key, token } => {
@@ -3389,31 +3391,53 @@ pub(crate) mod tests {
         let reports: Arc<dyn Reports> = told.clone();
         let rule = lodestar_filter::RuleRef::List(1);
         type Made = Box<dyn Fn(InfoHash, Token) -> Judged>;
-        let cases: [(Made, Loss, [u64; 2]); 5] = [
+        let cases: [(Made, Loss, [u64; 3]); 7] = [
             (
                 Box::new(move |key, token| Judged::Dropped { key, token, rule }),
                 Loss::Blocked,
-                [0, 0],
+                [0, 0, 0],
             ),
             (
                 Box::new(|key, token| Judged::Invalid { key, token }),
                 Loss::Invalid,
-                [0, 0],
+                [0, 0, 0],
             ),
             (
                 Box::new(|key, token| Judged::NotReady { key, token }),
                 Loss::GaveUp,
-                [0, 0],
+                [0, 0, 0],
             ),
             (
-                Box::new(|key, token| Judged::TooHeavy { key, token }),
+                Box::new(|key, token| Judged::TooHeavy {
+                    key,
+                    token,
+                    why: TooHeavy::Weight,
+                }),
                 Loss::Oversize,
-                [1, 0],
+                [1, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::TooHeavy {
+                    key,
+                    token,
+                    why: TooHeavy::Budget,
+                }),
+                Loss::Oversize,
+                [2, 0, 0],
+            ),
+            (
+                Box::new(|key, token| Judged::TooHeavy {
+                    key,
+                    token,
+                    why: TooHeavy::Memory,
+                }),
+                Loss::Oversize,
+                [2, 1, 0],
             ),
             (
                 Box::new(|key, token| Judged::TooLarge { key, token }),
                 Loss::Oversize,
-                [1, 1],
+                [2, 1, 1],
             ),
         ];
         for (n, (made, loss, counted)) in cases.into_iter().enumerate() {
@@ -3425,7 +3449,7 @@ pub(crate) mod tests {
             assert_eq!(leases.pending_len(), 0, "{loss:?}");
             assert_eq!(std::mem::take(&mut *lock(&told.0)), [(key, token, loss)]);
             let o = &rt.counts().oversize;
-            let now = [&o.judgment, &o.result].map(|n| n.load(Ordering::Relaxed));
+            let now = [&o.judgment, &o.memory, &o.result].map(|n| n.load(Ordering::Relaxed));
             assert_eq!(now, counted, "{loss:?}");
         }
         rt.shutdown().await;
@@ -3457,8 +3481,8 @@ pub(crate) mod tests {
         until("counted", || {
             let o = &rt.counts().oversize;
             let of = |n: &AtomicU64| n.load(Ordering::Relaxed);
-            let seen = [&o.fetch, &o.parse, &o.judgment, &o.result].map(of);
-            (seen == [0, 1, 0, 0], seen)
+            let seen = [&o.fetch, &o.parse, &o.judgment, &o.memory, &o.result].map(of);
+            (seen == [0, 1, 0, 0, 0], seen)
         })
         .await;
         rt.shutdown().await;
