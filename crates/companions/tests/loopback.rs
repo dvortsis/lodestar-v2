@@ -36,12 +36,14 @@ fn listening_program() {
     }
 }
 
-/// Beside the server, a program that runs from the companions' folder isn't
-/// the user's own: neither as the listener on a port nor as the other end of
-/// a connection. The same program from another folder is.
+/// Beside the server, a companion's program isn't the user's own, neither as
+/// the listener nor as the other end of a connection; the user's own program
+/// is. As root in a container whose first process hides its program, it reads
+/// `Unverified`: it needs a namespace and a session of its own there
+/// (`unshare --pid --fork --mount-proc setsid -w`).
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn beside_the_server_a_real_program_is_told_by_its_folder() {
+async fn beside_the_server_a_real_companions_program_isnt_your_own() {
     use lodestar_companions::loopback::PeerGuard;
     use std::io::{BufRead, BufReader};
     let dir = tempfile::tempdir().unwrap();

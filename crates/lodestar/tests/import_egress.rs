@@ -288,11 +288,23 @@ fn listening_program() {
     }
 }
 
-/// A command doesn't sign in to a program that runs from the companions'
-/// folder: it isn't even connected to.
+/// Killed and reaped when dropped.
+#[cfg(target_os = "linux")]
+struct Killed(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A command doesn't sign in to a companion's program: it isn't even
+/// connected to.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_program_in_the_companions_folder_gets_no_connection() {
+fn a_companions_program_gets_no_connection() {
     use std::io::{BufRead, BufReader, ErrorKind};
     let data = Data::new();
     let folder = data.path().join("companions/x");
@@ -307,7 +319,7 @@ fn a_program_in_the_companions_folder_gets_no_connection() {
     let until = std::time::Instant::now() + Duration::from_secs(20);
     let mut child = loop {
         match cmd.spawn() {
-            Ok(c) => break c,
+            Ok(c) => break Killed(c),
             Err(e)
                 if e.kind() == ErrorKind::ExecutableFileBusy
                     && std::time::Instant::now() < until =>
@@ -317,7 +329,7 @@ fn a_program_in_the_companions_folder_gets_no_connection() {
             Err(e) => panic!("{e}"),
         }
     };
-    let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut said = BufReader::new(child.0.stdout.take().unwrap()).lines();
     let mut line = |start: &str| loop {
         let l = said.next().expect("it ended").unwrap();
         if let Some((_, rest)) = l.split_once(start) {
@@ -345,8 +357,6 @@ fn a_program_in_the_companions_folder_gets_no_connection() {
     let mut c = TcpStream::connect(("127.0.0.1", port.parse().unwrap())).unwrap();
     c.write_all(b"last").unwrap();
     let first = line("bytes ");
-    let _ = child.kill();
-    let _ = child.wait();
     assert!(!o.status.success());
     assert!(text(&o).contains("listener_untrusted"), "{}", text(&o));
     assert_eq!(first, "4");

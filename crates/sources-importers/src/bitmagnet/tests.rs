@@ -1082,7 +1082,7 @@ fn the_sign_in_messages_name_the_ways_out() {
         SignInRefusal::Other,
     ] {
         let text = Refusal::SignIn(why).to_string();
-        for part in ["SCRAM", "password_encryption", "again", "TLS"] {
+        for part in ["SCRAM", "password_encryption", "again", "connect with TLS"] {
             assert!(text.contains(part), "{part}: {text}");
         }
         // The restore checker has no TLS to offer.
