@@ -304,12 +304,6 @@ class Lodestar(Web):
             self._page = r.json()["page_value"]
         return r
 
-    def beside(self) -> "Lodestar":
-        """The same session for another thread."""
-        other = Lodestar(self.base, self.password)
-        other._opener, other._page = self._opener, self._page
-        return other
-
     def set_up(self, token: str, notice: int) -> Answer:
         return self._enter("/setup", {"token": token, "password": self.password, "notice_version": notice})
 

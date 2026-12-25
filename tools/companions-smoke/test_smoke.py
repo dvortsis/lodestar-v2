@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lib  # noqa: E402
 import smoke  # noqa: E402
+import start  # noqa: E402
 
 SS = """LISTEN 0 512 127.0.0.1:9696 0.0.0.0:*
 LISTEN 0 512 [::1]:9696 [::]:*
@@ -326,6 +327,35 @@ class Writes(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(answer)))
         self.end_headers()
         self.wfile.write(answer)
+
+
+class Starts(unittest.TestCase):
+    def test_the_launchers_lists_are_read_from_its_source(self):
+        source = smoke.LAUNCHER.read_text()
+        self.assertIn("/usr", start.listed(source, "SYSTEM_EXEC"))
+        self.assertIn("/proc", start.listed(source, "SYSTEM_READ"))
+        self.assertNotIn("/tmp", start.listed(source, "SYSTEM_READ") + start.listed(source, "SYSTEM_EXEC"))
+        self.assertIn(f'"{start.PLAN}"', source)
+
+    def test_the_plan_is_encoded_as_the_launcher_reads_it(self):
+        source = 'const SYSTEM_EXEC: &[&str] = &["/usr"];\nconst SYSTEM_READ: &[&str] = &["/nonexistent"];'
+        data = Path("/d")
+        got = start.plan(data, data / "companions/q", data / "companions/q/5/p", ["-a=é"], "partial", source, (Path("/tmp"),))
+        self.assertEqual(got, "1n4:4096l7:partialw20:/d/companions/q/homew4:/tmpx17:/d/companions/q/5x4:/usrd2:/de19:/d/companions/q/5/pa5:-a=é")
+
+    def test_only_refused_calls_are_listed_the_last_of_each(self):
+        trace = """12 openat(AT_FDCWD, "/tmp/x", O_RDWR) = -1 EACCES (Permission denied)
+12 openat(AT_FDCWD, "/nope", O_RDONLY) = -1 ENOENT (No such file or directory)
+13 connect(3, {}, 16) = -1 EPERM (Operation not permitted)
+14 openat(AT_FDCWD, "/tmp/x", O_RDWR) = -1 EACCES (Permission denied)
+14 openat(AT_FDCWD, "/ok", O_RDONLY) = 3
+"""
+        self.assertEqual(start.refused_calls(trace), [
+            "connect(3, {}, 16) EPERM (Operation not permitted)", 'openat(AT_FDCWD, "/tmp/x", O_RDWR) EACCES (Permission denied)'])
+
+    def test_how_a_program_ended_is_named(self):
+        self.assertEqual([start.ending(c) for c in (None, 0, 137, -6)],
+                         ["still running", "ended with code 0", "ended with code 137", "ended by signal SIGABRT"])
 
 
 class Client(unittest.TestCase):

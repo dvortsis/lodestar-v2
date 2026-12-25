@@ -65,6 +65,9 @@ jobs:
       # As a release is built, but for this machine's own target.
       - name: Build Lodestar
         run: cargo build --locked --release -p lodestar --bin lodestar --no-default-features --features web
+      # Only for the report of an install that failed (start.py).
+      - name: strace
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends strace
       # Longer than a run that passes: after a failed install it looks for
       # the line of the unit that it fails under.
       - name: smoke
