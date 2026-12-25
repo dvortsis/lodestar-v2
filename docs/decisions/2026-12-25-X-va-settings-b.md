@@ -11,4 +11,5 @@ The second half of package VP-6 of the visual audit of 2026-12-22: headings (VA-
 - **Values are words too:** a time instead of seconds for "until", "Set" for a list of keys, and Mono only for an address or a path.
 - **A changed setting is listed under the screen that has it** (runner), and its name links there: Language & region's fields, for one, were under Appearance. A test checks that every link opens a screen with that setting.
   - **Six have no link,** because no Settings screen sets them: `content.torznab_adult`, `content.stremio_adult`, `logging.event_log_errors`, `logging.temporary_verbosity`, `logging.temporary_until`, and `preferences.group_versions`, which Search's own page sets.
-- **Sizes** (runner, §2.26): the Overview's first view 33,749 → 36,446 B, 177 B of it for the links; the limits of Blocklists, Filters and Sources are set to the measured figures.
+- **In the list of screens, a group's heading stays at the top** while its screens scroll (runner), so a list that starts scrolled shows there is more above. A link the focus goes to stays clear of it.
+- **Sizes** (runner, §2.26): the Overview's first view 33,759 → 36,493 B, 177 B of it for the links. The heading that stays adds about 38 B to every Settings first view. The limits this exceeded are set to the measured figures and 12 B of room.

@@ -148,6 +148,12 @@
 			/* `--above`: what is above it on the page (find-keys.ts); until then, the top bar. */
 			max-height: max(20rem, calc(100dvh - var(--above, 81px) - var(--spacing) * 6));
 		}
+		/* A group's heading stays at the top while its screens scroll, so it shows there is more above. */
+		.settings-list h2 {
+			position: sticky;
+			top: calc(var(--spacing) * -1);
+			background: var(--color-base-200);
+		}
 		/* The room at its sides is for the focus rings, which the box would cut off. */
 		.settings-list {
 			min-height: 0;
@@ -155,6 +161,8 @@
 			padding: var(--spacing);
 			overflow-y: auto;
 			overscroll-behavior: contain;
+			/* Room for the group's heading above a link the focus goes to. */
+			scroll-padding-top: calc(var(--spacing) * 8);
 		}
 	}
 </style>

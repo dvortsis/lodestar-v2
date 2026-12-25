@@ -174,6 +174,29 @@ test.describe('keyboard: Settings search', () => {
 		});
 	});
 
+	test('the heading of a group stays in view, and never covers the focus', async ({
+		page,
+		go,
+		kbd
+	}) => {
+		await page.setViewportSize({ width: 1366, height: 768 });
+		await go('/settings/general');
+		const nav = page.locator('.settings-navigation');
+		const link = (name: string) => nav.getByRole('link', { name, exact: true });
+		await expect(link('General')).toBeInViewport({ ratio: 1 });
+		// The list starts scrolled: the group its first visible screen is in says so.
+		await expect(nav.getByRole('heading', { name: 'Connections' })).toBeInViewport({ ratio: 1 });
+		await link('General').focus();
+		for (let i = 0; i < 12; i++) await kbd.press('Shift+Tab');
+		const covered = await page.evaluate(() => {
+			const el = document.activeElement!;
+			const top = el.getBoundingClientRect().top;
+			const heading = el.parentElement!.querySelector('h2')!.getBoundingClientRect();
+			return top < heading.bottom;
+		});
+		expect(covered).toBe(false);
+	});
+
 	test('Start here names each basic with one action', async ({ page, go }) => {
 		await go('/settings');
 		const rows = page.getByTestId('start-row');
