@@ -724,3 +724,28 @@ Answering the runner's four questions from the audit, each with its recommendati
 - X-update-notice-guide (slot 3, after the next release): ready locally; also changes the notice's title from "revoked" to "replaced" in both languages (1.0). When it's on main, tell slot 5 (X-update-notice-linux uses the same title).
 - X-upgrade-smoke-main (slot 3): released versions are one entry each in packaging/smoke/released.json; the large-library check with a memory line by library size goes in with it.
 - X-sec-SD-21: third review done, fixes asked for; it relands on a new branch.
+- #1717 X-stop-checkpoint: fresh review says MERGE (log left behind 10 of 16 without, 0 of 13 with); one wording round asked for, then merge when green.
+- #1720 X-pseudo-discover-clip: read and approved at aca45902; merges after #1707, with main brought in once. Cause: the nightly check measured during the rows' first movement; nothing is cut off.
+- #1721 X-va-table-end: approved at 7c94ab13; merges when green; sizes named in its text.
+- r66: new slice X-flake-dialog-keys (1.0, slot 7): "The dialog keyboard test waits for the scroll to end before the next key"; owns web/e2e/dialogs.routes.test.ts and its decisions file.
+- r66: docs/operations/imports/pilots/50m/RESULTS.md's "165 MB idle" leaves out memory moved to swap (the pilot adds RssAnon and RssShmem only); add a note, and let pilot.py record VmSwap.
+- #1722 X-sec-SD-26: approved at 84373d8a; merges when green. Connection screens 18,672 → 19,181 B.
+- #1717 X-stop-checkpoint: approved at 8fcc9681 (wording round read); merges when green.
+- Size grants 2026-12-25 for X-cmp-home-guard-r2 (name to the owner): login and failure panel 3,520 → 3,711 B, Settings companions parts 35,732 → 35,808, Sources companion chip and setup 31,543 → 31,619, logging event names (companions) 1,160 → 1,164, wizard steps 64,044.
+- X-flake-dialog-keys also covers dialogs.routes.test.ts:106 (seen on #1711; its browser job was started again once).
+- The worker's 256 MB line stays for the peak (owner condition with wkq3: back to the owner over 256 MB at the owner's library size). X-worker-memory-return: measure the DHT's real share (in-process network), smaller send queues, the 10 ms delay; if it doesn't fit, ask the owner.
+- X-flake-dialog-keys goes up on slice/X-va-results-list after #1721; then #1711 brings main in once (its browser job failed twice on these tests; its CI run was cancelled 01:37Z).
+- The memory comparison (tools/v061-memory.sh) starts on testerbox by itself after v061-check-2.
+- 2026-12-25: #1721 X-va-table-end merged (a910b814). Main's CI run there cancelled: superseded by the merges that follow; not a cut point.
+- X-claims-index pushed without PR at 0ad94fa7 (schema V28; 24 files, +1,295); fresh review started 02:26Z. r66: its entry (owns as slot 4 drafted: crates/store/src/{claim_sigs,schema,filter}.rs, crates/pipeline/src/{writer,core_rejudge,key_scan,unverified}.rs, its decisions file) and placement; X-filter17-fix's note: store version V29 if this lands first.
+- v061-check-2 at 02:22Z: no fail; memory with swap 1,515 MiB (1,736 at 00:41Z); re-check at 12.06M after 105 min.
+- 2026-12-25T02:39Z, slot 2's measurement of a worker's DHT (in-memory network, 7 simulated hours, Balanced): live 57.5 MB in hours 1 to 6, 87.8 in hour 7; resident peak while running 119 MB (IPv4) and 131 (IPv6), against the 62.9 MB (60 MiB) allowed in worker_rss.rs. Nearly all of it is the sampler's table of 200,000 cooling nodes, whose hash maps double once. `serve` runs the same sampler.
+- r66: new slice X-sampler-table-compact (1.0, slot 2, after X-worker-memory-return, before G-cr-qual): "The sampler's cooldown table takes a fixed, smaller amount of memory"; same places, rules and order; compared with the old one; no `unsafe`. X-worker-memory-return puts the measured DHT part in place of the 60 MiB. To tell the owner: a worker's ordinary figure is higher than the 183 MB named on 12-25.
+- #1720 X-pseudo-discover-clip: head 7c5f1988 (plan entries moved, nothing else); #1723 X-flake-dialog-keys approved, moving its entries the same way.
+- X-claims-index: fresh review of 0ad94fa7 says MERGE AFTER FIXES (no regression against main); one round with slot 4, then the same reviewer (af920ccccfe3df702).
+- X-search-style-retry pushed without PR at 541d47f6 (Vite 8.4.5; six limits as measured); fresh review running (aa0088b7da4936c00); its PR after #1720 with main brought in.
+- X-cmp-pins-r2 pushed without PR at 847676f1; third read running (a2441c54b33d9ffe9); PR text approved with one change.
+- #1695 M8-CI: no re-run of the old merge commit; main is brought in once after #1707 and #1720, on the runner's word.
+- Size grants 2026-12-25 for X-va-insights-phone (name to the owner; they replace the earlier figures): Insights overview 51,509 B, stage pages 32,620 B; stage charts 25,655 unchanged.
+- r66: small new slice after 1.0 unless an audit needs it sooner, X-chart-axes-large-text: at 200 % default font the axis text grows while the plot keeps 240 px, so the plot gets small.
+- 2026-12-25: #1720 X-pseudo-discover-clip merged (a460c660); main's CI run there cancelled (superseded). Next nightly shows whether the all-themes job is green.

@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-25T00:38:48Z",
+  "updated_at": "2026-12-25T03:38:42Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-25T00:38:48Z",
+  "last_heartbeat": "2026-12-25T03:38:42Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,14 +11940,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-25T00:38:48Z",
+    "updated": "2026-12-25T03:38:42Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-stop-checkpoint",
         "role": "build",
         "agent": "claude",
-        "doing": "A clean stop leaves an empty write-ahead log: ready for review. A private content-filter fix is merged next",
+        "doing": "A clean stop leaves an empty write-ahead log: approved and in GitHub's tests. A private content-filter fix is close to merging",
         "since": "2026-12-25T00:11:25Z",
         "status": "active",
         "owner": "runner",
@@ -11958,7 +11958,7 @@
         "slice": "X-sec-SD-21",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for workers is being reworked after its third review. The smaller search index is being tested on the newest code",
+        "doing": "A private fix for workers is built and in its last checks before its next review. Worker memory follows",
         "since": "2026-12-25T00:11:25Z",
         "status": "active",
         "owner": "runner",
@@ -11969,7 +11969,7 @@
         "slice": "X-release-publish-job",
         "role": "build",
         "agent": "claude",
-        "doing": "Version 0.6.1: GitHub's tests are green, the check on the test machine runs once more, and the guide's change comes next",
+        "doing": "Version 0.6.1: GitHub's tests are green. The check on the test machine runs, then a memory comparison with 0.6.0",
         "since": "2026-12-24T05:39:52Z",
         "status": "active",
         "owner": "runner",
@@ -11980,7 +11980,7 @@
         "slice": "X-claims-index",
         "role": "build",
         "agent": "claude",
-        "doing": "A database index for the content-filter area is being built and measured",
+        "doing": "A database index for the content-filter area: one round of changes after its first review",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11988,11 +11988,11 @@
       },
       {
         "slot": 5,
-        "slice": "X-flake-ingest-bench-folder",
+        "slice": "X-search-style-retry",
         "role": "build",
         "agent": "claude",
-        "doing": "Styles that load again after a failure are ready and wait for one merge. The long checks for 1.0 wait for free test machines",
-        "since": "2026-12-24T05:39:52Z",
+        "doing": "Styles that load again after a failure: in review. The long checks for 1.0 wait for free test machines",
+        "since": "2026-12-25T03:38:42Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
@@ -12002,7 +12002,7 @@
         "slice": "X-cmp-pins",
         "role": "build",
         "agent": "claude",
-        "doing": "Private fixes for e-mail and helper apps. Newer versions of the helper apps are in their last round",
+        "doing": "Newer versions of the helper apps: one last round after their third review. A private e-mail fix is in GitHub's tests",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12010,13 +12010,13 @@
       },
       {
         "slot": 7,
-        "slice": "X-va-table-end",
+        "slice": "X-va-insights-phone",
         "role": "build",
         "agent": "claude",
-        "doing": "The end of the table view is in its last browser tests before its pull request. Insights on phones follows",
+        "doing": "Insights on phones is ready and waits for one merge. A fix for two unsteady dialog tests is in GitHub's tests",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-24T05:39:52Z",
+        "since": "2026-12-25T03:38:42Z",
         "status": "active"
       },
       {
@@ -12024,7 +12024,7 @@
         "slice": "X-setup-texts",
         "role": "build",
         "agent": "claude",
-        "doing": "The setup texts match what Lodestar does: approved and in GitHub's tests. The guide for 1.0 follows",
+        "doing": "The setup texts match what Lodestar does: about to merge. A line in search about a running re-check follows",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-25T00:11:25Z",
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-25T00:38:48Z",
+  "heartbeat": "2026-12-25T03:38:42Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
