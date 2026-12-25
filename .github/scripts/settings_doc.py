@@ -27,21 +27,25 @@ GOLDEN = "crates/lodestar/src/settings/golden/"
 MESSAGES = "web/src/lib/features/**/messages/en.json"
 
 # Settings without a row, by reason. The appendix's first paragraph sends the
-# reader to each screen for them.
+# reader to the screens for those a screen has.
 LEFT_OUT = {
     "read-only, and the template's Data row covers it": ["general.data_dir"],
     "the Web UI row covers the port; the address stays as it is": ["network.http_bind"],
-    "for tracking down a problem": [
-        "network.dht_enabled", "transport.utp", "transport.fallback_to_tcp",
-        "crawler.timeout_secs", "crawler.max_metadata_mib", "trackers.dht_scrape",
-        "trackers.interval_secs", "trackers.http_interval_secs",
+    "no screen sets it yet": [
+        "content.torznab_adult", "content.stremio_adult",
+        "transport.utp", "transport.fallback_to_tcp",
+        "logging.temporary_verbosity", "logging.temporary_until", "logging.event_log_errors",
+    ],
+    "a limit or a switch to leave alone; its screen explains it": [
+        "network.dht_enabled", "crawler.timeout_secs", "crawler.max_metadata_mib",
+        "trackers.dht_scrape", "trackers.interval_secs", "trackers.http_interval_secs",
         "storage.mmap_mib", "storage.archive_raw", "search.heap_mib",
     ],
-    "chapter 7 sets it up step by step": [
-        "content.torznab_adult", "content.stremio_adult", "integrations.default_client",
+    "the Download clients row names it": ["integrations.default_client"],
+    "another app's address and key; its screen explains them": [
         "integrations.torznab_url", "integrations.torznab_api_key",
     ],
-    "a channel's own details; section 5.4 sets them up": [
+    "a channel's own details; its screen explains them, and section 5.4 sets a channel up": [
         "notifications.ntfy_url", "notifications.ntfy_token", "notifications.ntfy_priority",
         "notifications.ntfy_allow_private", "notifications.discord_url",
         "notifications.email_host", "notifications.email_port", "notifications.email_security",
@@ -50,20 +54,21 @@ LEFT_OUT = {
         "notifications.email_allow_private", "notifications.webhook_url",
         "notifications.webhook_allow_private", "notifications.webhook_secret",
     ],
-    "explained on its screen": ["insights.query_logging", "insights.query_retention_days"],
+    "what Insights records; its screen explains it": [
+        "insights.query_logging", "insights.query_retention_days",
+    ],
     "a matter of taste": [
         "preferences.theme", "preferences.theme_dark", "preferences.mode",
         "preferences.density", "preferences.motion", "preferences.illustrations",
         "preferences.shortcuts", "preferences.shortcut_keys", "preferences.language",
         "preferences.time_zone", "preferences.first_day_of_week", "preferences.group_versions",
     ],
-    "log detail for tracking down a problem; its screen explains it": [
-        "logging.events", "logging.temporary_verbosity", "logging.temporary_until",
-        "logging.components", "logging.libraries", "logging.data_until", "logging.kinds",
-        "logging.peer_activity_until", "logging.change_details_until",
+    "log detail for tracking down a problem; its screen has it": [
+        "logging.events", "logging.components", "logging.libraries", "logging.data_until",
+        "logging.kinds", "logging.peer_activity_until", "logging.change_details_until",
         "logging.console_format", "logging.console_detail", "logging.console_level",
         "logging.file_folder", "logging.file_level", "logging.file_size_mib",
-        "logging.file_count", "logging.file_total_mib", "logging.event_log_errors",
+        "logging.file_count", "logging.file_total_mib",
     ],
 }
 
