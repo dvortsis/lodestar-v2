@@ -3,8 +3,10 @@
 # (runner/README.md, "Who merges"). The runner creates ~/.lodestar-runner
 # when it starts; slice sessions and other sessions don't have it, so their
 # merge, auto-merge and push-to-main calls are refused here. Exit 2 blocks
-# the call and shows the message to the session. Any other failure lets the
-# call through, so a broken hook can't stall the runner. (A bash syntax error
+# the call and shows the message to the session. When the guard can't read a
+# call (no jq or Python, a reading that fails), it refuses what names a push,
+# gh, GitHub or a guarded setting, and lets the rest through, so a broken
+# hook can't stall the runner. (A bash syntax error
 # would exit 2 and block every call; CI runs `bash -n` on this file and
 # .github/scripts/test_merge_guard.py.)
 #
@@ -18,8 +20,7 @@
 # instruction is refused for every session but the runner (X-sec-S5-08-09).
 # It reads the command as shell words (TAG_CHECK, Python's shlex, including
 # the commands inside `sh -c "..."`), and refuses a ref, a path or a flag it
-# can't read (X-sec-SD-18-20); without python3 it lets the call through, like
-# any other failure here, but for the commands it exists to read.
+# can't read (X-sec-SD-18-20).
 #
 # The tools of a GitHub MCP server are judged by the same rules
 # (X-guard-mcp-tools): reads and a session's ordinary writes go through,
@@ -32,13 +33,22 @@ refuse_tag() {
   exit 2
 }
 
+# What the guard refuses to let through unread, besides pushes and gh.
+GUARDED='publish_release|api\.github\.com|graphql|remote\..*(push|mirror)|--mirror|followtags|alias\.'
+
 if ! tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null); then
-  # No jq, or no JSON: refuse a call that names git, gh, curl or GitHub, as
-  # written there (a line's start is `\n`).
-  if printf '%s' "$input" | grep -Eiq -e '(^|[^[:alnum:]_.-]|\\[nrt])(git|gh|push|curl|wget)([^[:alnum:]_-]|$)' \
-       -e 'publish_release|api\.github\.com|graphql|mcp__[^"]*github|mcp__[^"]*__(merge_pull|push_files|create_branch)'; then
-    refuse_tag "the guard couldn't read this call."
+  # No jq, or no JSON: refuse what names a push, gh, GitHub or a guarded
+  # setting, as written there (a line's start is `\n`), and another server's
+  # tool that names a repository. Reading and committing still work.
+  why="the guard couldn't read this call."
+  command -v jq >/dev/null || why="jq is missing, so the guard couldn't read this call: install jq."
+  if printf '%s' "$input" | grep -Eiq -e '(^|[^[:alnum:]_.-]|\\[nrt])(gh|push|send-pack)([^[:alnum:]_-]|$)' \
+       -e "$GUARDED" -e 'mcp__[^"]*github'; then
+    refuse_tag "$why"
   fi
+  case "$input" in *mcp__*)
+    case "$input" in *'"owner"'*) case "$input" in *'"repo"'*) refuse_tag "$why" ;; esac ;; esac ;;
+  esac
   exit 0
 fi
 
@@ -333,7 +343,9 @@ def is_main(part):
 NAMELESS = "this session may not run a git or gh command named by a variable or a brace group; write it out."
 FED = "this session may not run a git or gh command whose words xargs or parallel supply."
 # Judged only for a command the shell runs as it stands (Command.run).
-IF_RUN = {NAMELESS, FED}
+SEND_PACK = "this session may not run git send-pack; use git push."
+SEND_PACK_IF_RUN = SEND_PACK + " Write its text to a file if you only mention it."
+IF_RUN = {NAMELESS, FED, SEND_PACK_IF_RUN}
 CONFIG = "this session may not set push.followTags, a remote's push refspecs, a mirror or an alias that pushes."
 
 
@@ -374,7 +386,11 @@ def check_git(args, fed):
     if sub == "remote" and any(long_option(r, ("mirror",)) for r in rest):
         return CONFIG
     if sub == "send-pack":
-        return "this session may not run git send-pack; use git push."
+        words = positionals(rest, {"--receive-pack", "--exec"})
+        if not words:
+            return None
+        # In a text that only mentions it, the next word is seldom a remote.
+        return SEND_PACK if re.search(r"[/:]|^(origin|upstream)$", words[0]) else SEND_PACK_IF_RUN
     if sub == "subtree":
         words = positionals(rest, {"-P", "--prefix", "-m", "--message", "-b", "--branch", "--onto", "--annotate"})
         if words[:1] != ["push"]:
@@ -761,7 +777,8 @@ def strictest(reasons):
 
 def write_to(branch):
     """The refusal for a write to `branch`; none named means the default one."""
-    if not isinstance(branch, str) or not branch.strip() or is_main(branch.strip().lower()):
+    branch = branch.strip() if isinstance(branch, str) else ""
+    if not branch or is_main(branch.lower()):
         return ("merge", "this session may not write to main; name another branch.")
     if unreadable(branch):
         return ("merge", "this session may not write to a branch the guard can't read; write its name out.")
@@ -790,7 +807,7 @@ def check_tool(name, args):
         if any(b.lstrip().startswith(INSTRUCTION) for b in bodies(args)):
             return INSTRUCTION_REFUSAL
         return None
-    return f"this session may not use the GitHub tool {name}, which the guard doesn't know; use `gh api`."
+    return f"this session may not use the GitHub tool {name}, which the guard doesn't know; use `gh api` if the guard allows it there."
 
 
 COMMENT_TOOLS = {
@@ -873,7 +890,9 @@ def check_path(endpoint, method, fields, input_src, whole):
         return ("merge", "this session may not write to main.")
     if re.search(r"(^|/)merge-upstream$", path):
         named = [f.split("=", 1)[1] for f in fields if f.startswith("branch=")]
-        return write_to(named[-1] if named and input_src is None else "")
+        if not named or input_src is not None or any(b.startswith("@") for b in named):
+            return write_to("")
+        return strictest(write_to(b) for b in named)
     if re.search(r"(^|/)contents(/|$)", path):
         # No branch means the default one, main. The query counts too.
         query = urllib.parse.parse_qsl(endpoint.partition("?")[2].partition("#")[0], keep_blank_values=True)
@@ -1039,12 +1058,15 @@ case "$tool" in mcp__*)
   case "${tool%__*}" in
     *[Gg][Ii][Tt][Hh][Uu][Bb]*) ;;
     *)
-      # Another server's tool of the same name: GitHub's only if it names a repository.
-      printf '%s' "$input" | jq -e '.tool_input | has("owner") and has("repo")' >/dev/null 2>&1 || exit 0 ;;
+      # Another server's tool: these names are GitHub's; any other counts only if it names a repository.
+      case "$name" in
+        merge_pull_request | enable_pr_auto_merge | push_files | create_or_update_file) ;;
+        *) printf '%s' "$input" | jq -e '.tool_input | has("owner") and has("repo")' >/dev/null 2>&1 || exit 0 ;;
+      esac ;;
   esac
   case "$name" in
     # Reads, what a session does with its own pull request, and the sessions' own tools.
-    get_* | list_* | search_* | *_read | subscribe_pr_activity | unsubscribe_pr_activity) exit 0 ;;
+    get_* | list_* | search_* | *_read | *_get | *_list | subscribe_pr_activity | unsubscribe_pr_activity) exit 0 ;;
     add_repo | register_repo_root | send_message | create_session) exit 0 ;;
     create_pull_request | update_pull_request | update_pull_request_branch | resolve_review_thread) exit 0 ;;
   esac
@@ -1071,10 +1093,10 @@ if [ "$tool" = Bash ]; then
       # The reader failed or took too long: refuse whatever names git, gh or
       # curl. Without python3 it can't run at all: refuse what names a push,
       # gh or a guarded setting or path, so reading and committing still work.
-      named='gh|push'
-      command -v python3 >/dev/null && named='git|gh|push|curl|wget'
+      named='gh|push|send-pack'
+      command -v python3 >/dev/null && named='git|gh|push|send-pack|curl|wget'
       if printf '%s\n' "$cmd" | grep -Eiq -e "(^|[^[:alnum:]_.-])($named)([^[:alnum:]_-]|\$)" \
-           -e 'publish_release|api\.github\.com|graphql|remote\..*(push|mirror)|--mirror|followtags|alias\.'; then
+           -e "$GUARDED"; then
         refuse_tag "the guard couldn't read this command."
       fi ;;
   esac

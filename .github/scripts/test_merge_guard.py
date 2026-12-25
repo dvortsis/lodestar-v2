@@ -273,6 +273,9 @@ TAG_OR_RELEASE = [
     'gh api -X POST "$URL" x',
     # Other ways to send a ref, and other writes to a repository.
     "git send-pack origin slice/x",
+    "git send-pack https://github.com/o/r.git HEAD:refs/tags/v1.0.0",
+    "git send-pack backup slice/x",
+    "gh api -X POST repos/o/r/merge-upstream -f branch=release/v1.0 -f branch=slice/x",
     "git subtree push --prefix=docs origin v1.0.0",
     "git subtree push -P docs origin release/v1.0",
     "gh api -X POST repos/o/r/merge-upstream -f branch=release/v1.0",
@@ -446,6 +449,8 @@ ALLOWED = [
     "git commit -m 'a\u00a0b' && git push origin slice/x",
     'gh api -R o/r repos/o/r/pulls/7',
     "git subtree split --prefix=docs -b x",
+    'grep -rn "git send-pack" .',
+    'git commit -m "Refuse git send-pack in the guard"',
     "git subtree push --prefix=docs origin slice/x",
     "gh api -X POST repos/o/r/merge-upstream -f branch=slice/x",
     "gh api repos/o/r/deployments",
@@ -606,6 +611,8 @@ MAIN_OR_MERGE = [
     "git subtree push --prefix docs origin main",
     "gh api -X POST repos/o/r/merge-upstream -f branch=main",
     "gh api -X POST repos/o/r/merge-upstream",
+    "gh api -X POST repos/o/r/merge-upstream -f branch=main -f branch=slice/x",
+    "gh api -X POST repos/o/r/merge-upstream -F branch=@b.txt",
     "gh api -X PUT repos/o/r/pulls/12/merge -f 'commit_title=Merge #12: a\u00a0b c'",
     "curl -X PUT https://api.github.com/repos/o/r/pulls/12/merge",
     "cat <<'E'\nit's a note\nE\nbash -c 'echo a # b\ngit push origin main' # it's",
@@ -811,7 +818,8 @@ class MergeGuard(unittest.TestCase):
         repo = {"owner": "o", "repo": "r"}
         told = {"body": "\n operator-instruction v1\nid: a"}
         cases = [  # tool, input, exit as session, exit as runner
-            ("list_pull_requests", {}, 0, 0), ("get_check_run", {}, 0, 0), ("pull_request_read", {}, 0, 0),
+            ("list_pull_requests", {}, 0, 0), ("get_check_run", {}, 0, 0),
+            ("actions_get", {}, 0, 0), ("projects_list", {}, 0, 0), ("pull_request_read", {}, 0, 0),
             ("subscribe_pr_activity", {}, 0, 0), ("unsubscribe_pr_activity", {}, 0, 0),
             ("create_pull_request", {"head": "slice/x", "base": "main"}, 0, 0), ("update_pull_request", {}, 0, 0),
             ("merge_pull_request", {}, 2, 0), ("enable_pr_auto_merge", {}, 2, 0),
@@ -824,7 +832,7 @@ class MergeGuard(unittest.TestCase):
         for tool in ("push_files", "create_or_update_file", "delete_file", "create_branch"):
             cases += [(tool, {"branch": b}, *want) for b, want in (
                 ("slice/x", (0, 0)), ("main", (2, 0)), ("refs/heads/main", (2, 0)), ("heads/Main", (2, 0)), ("", (2, 0)),
-                (None, (2, 0)), (7, (2, 0)), ("release/v1.0", (2, 2)), ("refs/heads/release/v1.0", (2, 2)),
+                (None, (2, 0)), (7, (2, 0)), ("release/v1.0", (2, 2)), (" release/v1.0", (2, 2)), (" main ", (2, 0)), ("refs/heads/release/v1.0", (2, 2)),
                 ("refs/tags/x", (2, 2)), ("$B", (2, 0)))]
             cases.append((tool, {}, 2, 0))
         for server in ("github", "GitHub_Work", "0a1b-2c"):
@@ -835,6 +843,9 @@ class MergeGuard(unittest.TestCase):
                         got = run_hook(home, call)
                         self.assertEqual(got.returncode, want, got.stderr)
         # Another product's tool of the same name.
+        for tool in ("merge_pull_request", "enable_pr_auto_merge", "push_files", "create_or_update_file"):
+            call = {"tool_name": f"mcp__0a1b-2c__{tool}", "tool_input": {"branch": "main"}}
+            self.assertEqual(run_hook(self.session, call).returncode, 2)
         for tool in ("create_branch", "delete_file", "made_up"):
             call = {"tool_name": f"mcp__drive__{tool}", "tool_input": {"path": "main"}}
             self.assertEqual(run_hook(self.session, call).returncode, 0)
@@ -856,15 +867,20 @@ class MergeGuard(unittest.TestCase):
         env = self.failing_reader("nojq", "exit 1\n")
         (Path(env["PATH"]) / "jq").unlink()
         calls = [(bash_call(cmd), want) for cmd, want in (
-            ("git push origin v1.0.0", 2), ("cd /tmp\ngh pr merge 12", 2), ("curl -s https://example.invalid", 2),
-            ("cargo test --workspace", 0), ("ls digits", 0))]
+            ("git push origin v1.0.0", 2), ("cd /tmp\ngh pr merge 12", 2), ("git send-pack origin HEAD:refs/tags/x", 2),
+            ("git config alias.p push", 2), ("curl -X POST https://api.github.com/repos/o/r/releases", 2),
+            ("git status", 0), ("git commit -m x", 0), ("cargo test --workspace", 0), ("ls digits", 0))]
         calls += [({"tool_name": "mcp__github__get_me", "tool_input": {}}, 2),
                   ({"tool_name": "mcp__drive__delete_file", "tool_input": {}}, 0)]
+        calls += [({"tool_name": f"mcp__0a1b-2c__{tool}", "tool_input": {"owner": "o", "repo": "r"}}, 2) for tool in (
+            "create_or_update_file", "delete_file", "create_release", "enable_pr_auto_merge", "run_workflow")]
         for call, want in calls:
             with self.subTest(call=call):
                 got = subprocess.run(["bash", str(HOOK)], input=json.dumps(call), capture_output=True, text=True,
                                      env=env, timeout=40)
                 self.assertEqual(got.returncode, want, got.stderr)
+                if want:
+                    self.assertIn("jq is missing", got.stderr)
 
     def test_without_python_github_reads_go_on_and_the_rest_is_refused(self):
         env = self.failing_reader("nopython", "exit 1\n")
@@ -967,7 +983,7 @@ class MergeGuard(unittest.TestCase):
                     "gh api -iXPUT repos/o/r/x", "gh api repos/o/r/pulls/12", "gh pr view 12",
                     "curl -X PUT https://api.github.com/repos/o/r/x",
                     "git config remote.origin.push 'refs/tags/*'", "git config remote.origin.mirror true",
-                    "git config alias.p push"]:
+                    "git config alias.p push", "git send-pack origin HEAD:refs/tags/v1.0.0"]:
             with self.subTest(cmd=cmd):
                 got = run(cmd)
                 self.assertEqual(got.returncode, 2, got.stderr)
