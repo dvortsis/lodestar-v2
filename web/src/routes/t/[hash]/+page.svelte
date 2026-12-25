@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PAGE_BODY_WIDE, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
+	import { PAGE_BODY, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
 	// /t/{hash} as a full page (a direct link, or "Open full page"). From Search it is a drawer
 	// instead (features/detail/DetailHost). The page is the shared frame (ui/layout), up to 80 rem; its header and summary keep --manuscript-width.
 	import { onMount, untrack } from 'svelte';
@@ -13,6 +13,7 @@
 	import { DetailModel } from '$lib/features/detail/model.svelte';
 	import '$lib/features/detail/detail.css';
 	import '$lib/features/detail/page.css';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 
 	let { data } = $props();
 	const model = new DetailModel();
@@ -52,16 +53,16 @@
 				() => {}
 			)
 	);
-</script>
 
-<svelte:head><title>{showBidi(model.title) || m.torrent()} · Lodestar</title></svelte:head>
+	pageTitle(() => showBidi(model.title) || m.torrent());
+</script>
 
 {#if missing && Missing !== null}
 	{#if Missing}<Missing back={resolve('/search') + search} />{/if}
 {:else}
 	<div class={PAGE_FRAME} data-page-frame="">
-		<div class={PAGE_BODY_WIDE}>
-			<div class="contents ls-detail-page">
+		<div class={PAGE_BODY}>
+			<div class="ls-detail-page flex w-full max-w-7xl flex-col gap-4">
 				<!-- eslint-disable svelte/no-navigation-without-resolve -- resolve('/search') plus the page's own query string -->
 				<a
 					class="ls-focus link ls-detail-back"

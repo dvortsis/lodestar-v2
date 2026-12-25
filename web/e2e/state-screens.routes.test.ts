@@ -473,3 +473,44 @@ test('with a server that hangs, the page still says so, and only once', async ({
 		true
 	);
 });
+
+test('a page whose code fails says so in its title, and takes it along', async ({
+	page,
+	go,
+	mock
+}) => {
+	mock.on('listSavedSearches', []);
+	await go('/alerts');
+	await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
+	await page.route('**/_app/immutable/nodes/*.js', (route) => route.abort());
+	await visit(page, '/compare');
+	await expect(page.getByRole('heading', { level: 1, name: 'Something went wrong' })).toBeVisible();
+	await expect(page).toHaveTitle('Something went wrong');
+	// Read out as the navigation ended, before the server had answered: not the page before it.
+	await expect(said(page)).toHaveText('Lodestar');
+	await page.goBack();
+	await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
+	await expect(page).toHaveTitle('Alerts · Lodestar');
+	await expect(said(page)).toHaveText('Alerts · Lodestar');
+});
+
+test('quick moves through a torrent’s page leave Alerts its own title', async ({
+	page,
+	go,
+	mock
+}) => {
+	mock.on('listSavedSearches', []);
+	mock.error('getTorrent', 404, 'torrent_not_found');
+	await go('/alerts');
+	await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
+	for (let time = 0; time < 5; time++) {
+		await visit(page, `/t/${'c'.repeat(40)}`);
+		await page.waitForURL(/\/t\//);
+		await page.evaluate(() => history.back());
+		await page.waitForURL(/\/alerts/);
+	}
+	await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
+	await expect(page).toHaveTitle('Alerts · Lodestar');
+	await page.waitForLoadState('networkidle');
+	expect(await page.title()).toBe('Alerts · Lodestar');
+});

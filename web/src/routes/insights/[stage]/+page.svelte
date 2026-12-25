@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Component } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 
 	// The stage page loads as its own chunk, so this route's entry stays small (as /insights does).
 	let { data } = $props();
@@ -15,6 +16,8 @@
 			() => (failed = true)
 		);
 	});
+
+	pageTitle(() => m.insights_overview_title());
 </script>
 
 {#if StagePage}

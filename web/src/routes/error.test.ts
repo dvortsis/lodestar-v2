@@ -101,13 +101,11 @@ describe('+error.svelte', () => {
 		await waitFor(() => expect(reload).toHaveBeenCalledOnce(), WAIT);
 	});
 
-	it('sets the tab title while offline, and puts the page title back when it goes', async () => {
+	it('sets the tab title while offline; the next page sets its own', async () => {
 		document.title = 'Alerts';
-		const { unmount } = render(ErrorPage);
+		render(ErrorPage);
 		await unreachable();
 		expect(document.title).toBe('Can’t reach Lodestar');
-		unmount();
-		expect(document.title).toBe('Alerts');
 	});
 
 	it('leaves no offline title behind when a 404 replaces the outage', async () => {
