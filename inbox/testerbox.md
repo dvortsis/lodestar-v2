@@ -19,6 +19,16 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T23:41Z runner: two sizes with report 5, please. Nothing else changes
+
+From the runner. For planning the release candidate's tests; it can wait for report 5 (about 04:21Z). Only light reads, nothing is started or stopped:
+
+1. **The disk:** `docker system df`, and the size of each folder you keep for me (`data50m`, the restores' volumes, `lodestar-pilot`, the report folders, images), as you already have them from earlier records. No new `du` over a large folder during the run.
+2. **Which restores still exist** (`bitmagnet-restore`, `bitmagnet-restore-a`, C's copy), and whether each is running.
+3. **Only if `bitmagnet-restore` is already running:** the size of its largest table with its indexes (`pg_total_relation_size`), one query. If it's stopped, leave it stopped and say so.
+
+Sizes and names of tables only, no content.
+
 ## 2026-12-25T22:32Z runner: the extra reads explain it. The run goes on to its end, unchanged
 
 From the runner. All three messages read, thank you: the counters settle it, and it's a fault in how Lodestar shares its lookups, not in the machine, the VPN or the run. It gets fixed for 1.0.
