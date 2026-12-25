@@ -1,20 +1,38 @@
 /* The /t/[hash] page. Only that route imports it, so the drawer doesn't carry it. The width,
-   gutters and heading come from the page frame (ui/layout); the summary keeps its measure. */
-.ls-detail-page [data-section='summary'] {
-	max-width: var(--manuscript-width);
+   gutters and heading come from the page frame (ui/layout). */
+/* One label column for every list on the page (DR-a-14). */
+.ls-detail-page .ls-detail-facts {
+	grid-template-columns: minmax(0, min(9rem, 40%)) minmax(0, 1fr);
 }
-
-.ls-detail-back {
-	align-self: start;
-	width: fit-content;
-}
-@media (pointer: coarse) {
-	.ls-detail-back {
-		display: inline-flex;
-		align-items: center;
-		min-block-size: var(--target-min);
+/* From 64rem the summary stands at the right of the rest (VA-013); it stays first in the DOM, so it
+   is read and reached first. In print, when zoomed and in a narrower window it is one column. The rest
+   stops at 60rem, so a file's size stays near its name. */
+@media screen and (width >= 64rem) {
+	.ls-detail-page .ls-detail {
+		display: grid;
+		grid-template-columns: minmax(0, 60rem) minmax(20rem, 1fr);
+		grid-auto-flow: dense;
+		align-items: start;
+		column-gap: calc(var(--spacing) * 8);
+	}
+	.ls-detail-page .ls-detail-facts {
+		grid-template-columns: 9rem minmax(0, 1fr);
+	}
+	.ls-detail-page .ls-detail > * {
+		grid-column: 1 / -1;
+	}
+	.ls-detail-page .ls-detail > [data-section='summary'] {
+		grid-column: 2;
+	}
+	.ls-detail-page .ls-detail > .ls-detail-main {
+		display: flex;
+		flex-direction: column;
+		gap: calc(var(--spacing) * 6);
+		grid-column: 1;
+		min-width: 0;
 	}
 }
+
 /* The actions take their own row under the title on a phone (focus order follows the screen). */
 .ls-detail-page-actions {
 	flex-basis: 100%;
