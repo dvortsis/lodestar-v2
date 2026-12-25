@@ -42,6 +42,7 @@ function Stop-Lodestar {
   Stop-Service Lodestar -ErrorAction SilentlyContinue
   (Get-Service Lodestar).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
   $end = Get-CimInstance Win32_Service -Filter "Name='Lodestar'"
+  Write-Host "the service ended with $($end.ExitCode)"
   Assert ($end.ExitCode -in 0, 1077) "the service ended with $($end.ExitCode) (service code $($end.ServiceSpecificExitCode))"
 }
 # A start that crashes at once can go unseen here: the service starts itself again after 60
