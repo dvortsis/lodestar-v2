@@ -715,6 +715,7 @@ placement:
   - X-flake-ingest-bench-folder
   - X-flake-torrent-cache-promoted
   - X-flake-peer-check-port
+  - X-flake-insights-table-toggle
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
@@ -1106,7 +1107,10 @@ placement:
   - X-toast-over-dialog
   - X-va-insights-phone
   - X-va-theme-gates
+  - X-va-switch-on
+  - X-va-wizard-stepper
   - X-va-settings
+  - X-va-settings-b
   - X-va-page-frame
   - X-search-recheck-line
   - X-va-table-end

@@ -228,7 +228,7 @@
 	/>
 	<p class="text-small text-muted-text">{m.settings_outputs_torznab_categories()}</p>
 
-	<h3 class="font-semibold">{m.settings_outputs_keys_heading()}</h3>
+	<h3 class="text-body font-semibold">{m.settings_outputs_keys_heading()}</h3>
 	<p class="text-muted-text">{m.settings_outputs_keys_help()}</p>
 	{#if keys === 'failed'}
 		<p class="flex flex-wrap items-center gap-3">
@@ -297,7 +297,7 @@
 		aria-labelledby="outputs-key-new"
 		onsubmit={create}
 	>
-		<h3 id="outputs-key-new" class="font-semibold">{m.settings_outputs_new_heading()}</h3>
+		<h3 id="outputs-key-new" class="text-body font-semibold">{m.settings_outputs_new_heading()}</h3>
 		<Field
 			label={m.settings_outputs_new_name()}
 			help={m.settings_outputs_new_name_help()}

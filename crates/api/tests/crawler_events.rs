@@ -51,6 +51,7 @@ impl SettingsApi for FakeSettings {
                 .map(|(k, v)| {
                     let value = SettingValue {
                         env: None,
+                        is_default: false,
                         read_only: false,
                         restart_required: false,
                         secrets_set: Vec::new(),

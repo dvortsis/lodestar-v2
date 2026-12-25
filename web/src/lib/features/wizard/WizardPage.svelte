@@ -163,12 +163,20 @@
 		<p class="text-body text-muted-text">{m.wizard_lead()}</p>
 	</header>
 
-	<nav aria-label={m.wizard_progress()}>
-		<ol class="flex flex-wrap gap-4 text-small" data-testid="wizard-progress">
+	<nav aria-label={m.wizard_progress()} class="flex flex-col gap-2 text-small">
+		<!-- Where you are, in one line, over a row of numbered marks. The marks' names and states are for
+		     screen readers, which get the place from the list, so the line is hidden from them. -->
+		<p class="font-semibold text-base-content" aria-hidden="true" data-testid="wizard-place">
+			{m.wizard_place({
+				step: formatCount(SETUP_STEPS.length + index + 1),
+				total: formatCount(rows.length),
+				title: titles[progress.step]()
+			})}
+		</p>
+		<ol class="flex flex-wrap gap-2" data-testid="wizard-progress">
 			{#each rows as r, i (r.id)}
 				{@const Icon = statusIcon[r.s]}
 				{@const now = r.s === 'current'}
-				{@const quiet = now ? '' : 'wz-x'}
 				<li
 					class="flex items-center gap-1 {now
 						? 'font-semibold text-base-content'
@@ -179,7 +187,8 @@
 				>
 					<Icon aria-hidden="true" />
 					<span
-						>{formatCount(i + 1)}<span class={quiet}>. {r.title} · {statusText[r.s]()}</span></span
+						>{formatCount(i + 1)}<span class="sr-only">. {r.title} · {statusText[r.s]()}</span
+						></span
 					>
 				</li>
 			{/each}
@@ -233,21 +242,6 @@
 </div>
 
 <style>
-	/* Below 640 px: numbered marks, with the name and status for screen readers only, except the
-	   current step, which reads in full on its own line. From 640 px the list reads in full. */
-	@media (width < 40rem) {
-		.wz-x {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
-			white-space: nowrap;
-		}
-		[aria-current] {
-			flex-basis: 100%;
-		}
-	}
 	/* The step heading takes focus on each step; the ring hugs its text, like the page heading. */
 	#wizard-heading:focus-visible {
 		outline: var(--focus-ring-width) solid var(--color-primary);
