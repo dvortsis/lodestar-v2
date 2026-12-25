@@ -51,6 +51,12 @@ while read -r version digest library <&3; do
   as_root chown -R 65532:65532 "$data"
 
   echo "--- v$version"
+  # Its digest pins it, so another try is safe.
+  for try in 1 2 3 4; do
+    if docker image inspect "$old" >/dev/null 2>&1 || docker pull --quiet "$old"; then break; fi
+    [ "$try" -lt 4 ] || { echo "::error::v$version's image couldn't be downloaded"; exit 1; }
+    sleep $((try * 10))
+  done
   serve "$old"
   [ -z "$(saved)" ] || { echo "::error::the $library library already holds a saved copy"; exit 1; }
   echo "--- this release, over v$version"

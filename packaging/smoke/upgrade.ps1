@@ -47,7 +47,7 @@ foreach ($r in $released) {
   Assert (-not (Test-Path $dataDir)) "$dataDir already exists"
 
   $old = Join-Path $logs "lodestar-$v-x86_64.msi"
-  Invoke-WebRequest -UseBasicParsing -OutFile $old "https://github.com/dvortsis/lodestar-v2/releases/download/v$v/lodestar-$v-x86_64.msi"
+  Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 10 -OutFile $old "https://github.com/dvortsis/lodestar-v2/releases/download/v$v/lodestar-$v-x86_64.msi"
   $hash = (Get-FileHash $old -Algorithm SHA256).Hash.ToLower()
   Assert ($hash -eq $r.msi) "the v$v MSI's checksum is $hash"
 
