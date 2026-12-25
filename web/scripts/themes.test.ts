@@ -747,10 +747,10 @@ describe('every theme family passes the gates (docs/themes.md, 24 families)', ()
 		for (const c of ['checkbox', 'radio', 'toggle', 'range', 'input', 'select', 'textarea'])
 			expect(rule[1]!.split(', ')).toContain(`.${c}`);
 		const alpha = Number(rule[2]) / 100;
-		// A field's value fades once, with the field; its placeholder is fainter than a value.
+		// What a field shows, its placeholder included, fades once, with the field.
 		const fields = /:is\(\.select, \.input, \.textarea\):disabled \{([^]*?)\n\t\}/.exec(css)![1]!;
 		expect(fields).toContain('color: inherit;');
-		expect(fields).toMatch(/&::placeholder \{\s*opacity: 60%;/);
+		expect(fields).toMatch(/&::placeholder \{\s*opacity: 1;/);
 		for (const { theme, tokens } of compiled)
 			for (const ground of ['--color-base-100', '--color-base-200'] as const) {
 				const [over, under] = [tokens['--color-field-border'], tokens[ground]].map(parseHex);
