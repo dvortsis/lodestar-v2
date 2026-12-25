@@ -139,12 +139,12 @@ describe('patchOf', () => {
 		expect(patchOf(w, draftOf(w))).toEqual({ patch: null });
 	});
 
-	it('sends only what changed, with the budget whole', () => {
+	it('sends only what changed, with both budget fields', () => {
 		const d = { ...draftOf(w), intensity: 'low' as const, ram_mb: ' 256 ' };
 		expect(patchOf(w, d)).toEqual({
 			patch: {
 				intensity: 'low',
-				budget: { cpu_permille: 1000, down_kbps: 0, up_kbps: 0, ram_mb: 256 }
+				budget: { cpu_permille: 1000, ram_mb: 256 }
 			}
 		});
 		expect(patchOf(w, { ...draftOf(w), dht: 'off', pool_cap: '8' })).toEqual({
@@ -153,12 +153,12 @@ describe('patchOf', () => {
 	});
 
 	it('names each field out of range, with its range', () => {
-		const d = { ...draftOf(w), cpu_permille: '0', pool_cap: '1.5', up_kbps: '-1' };
+		const d = { ...draftOf(w), cpu_permille: '0', pool_cap: '1.5', ram_mb: '-1' };
 		expect(patchOf(w, d)).toEqual({
 			errors: {
 				cpu_permille: { min: 1, max: 1000 },
 				pool_cap: { min: 1, max: 1_000_000 },
-				up_kbps: { min: 0, max: 4_294_967_295 }
+				ram_mb: { min: 0, max: 4_294_967_295 }
 			}
 		});
 	});

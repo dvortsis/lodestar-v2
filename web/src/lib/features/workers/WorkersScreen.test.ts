@@ -145,6 +145,32 @@ describe('Workers screen: the drawer', () => {
 		expect(writes().map((w) => `${w.method} ${w.path}`)).toEqual(['POST /workers/1/pause']);
 	});
 
+	it('offers Resume for a drained worker that is offline, and says why it stays stopped', async () => {
+		const drained = worker(1, { name: 'alpha', status: 'offline', drained: true });
+		setup(list([drained]));
+		net.on('POST /workers/{id}/resume', { body: { ...drained, drained: false } });
+		const drawer = await openDrawer('alpha');
+		expect(text(drawer.querySelector('[data-status]')!)).toBe('Drained');
+		expect(within(drawer).getByText(/stops again each time it starts/)).toBeTruthy();
+		await fireEvent.click(within(drawer).getByRole('button', { name: 'Resume' }));
+		await waitFor(() => expect(text(drawer.querySelector('[data-status]')!)).toBe('Offline'));
+		expect(within(drawer).queryByRole('button', { name: 'Resume' })).toBeNull();
+		expect(writes().map((w) => w.path)).toEqual(['/workers/1/resume']);
+	});
+
+	it.each([
+		['admin', 'By an admin'],
+		['reverify_failed', "A spot check of its results didn't match"],
+		['unreadable', "Its saved state couldn't be read"]
+	] as const)('says why a worker is quarantined: %s', async (reason, words) => {
+		const since = reason === 'unreadable' ? null : 1;
+		setup(
+			list([worker(1, { name: 'alpha', status: 'quarantined', quarantine: { reason, since } })])
+		);
+		const drawer = await openDrawer('alpha');
+		expect(text(drawer.querySelector('[data-fact="quarantine"]')!)).toContain(words);
+	});
+
 	it('says the worker stopped crawling on its own while its VPN is down', async () => {
 		setup(list([worker(1, { name: 'alpha', vpn_down: true })]));
 		const drawer = await openDrawer('alpha');

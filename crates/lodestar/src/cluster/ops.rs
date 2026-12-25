@@ -208,8 +208,6 @@ impl Saved {
         if let Some(b) = p.budget {
             self.cpu_permille = b.cpu_permille;
             self.ram_mb = b.ram_mb;
-            self.up_kbps = b.up_kbps;
-            self.down_kbps = b.down_kbps;
         }
         if let Some(cap) = p.pool_cap {
             self.pool_cap = cap;
@@ -613,6 +611,7 @@ impl Workers {
                 DhtPin::Off => PinDto::Off,
             },
             display_name: lock(&self.labels).get(&w).cloned(),
+            drained: st.is_some_and(|s| s.draining && !s.connected),
             external_ips: st
                 .map(|s| s.external_ips.iter().map(ToString::to_string).collect())
                 .unwrap_or_default(),
@@ -1655,6 +1654,41 @@ mod tests {
         c.stop().await;
     }
 
+    /// A drain outlives the worker's session: the list says so while it's
+    /// offline, and a resume then ends it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drained_worker_that_left_can_be_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = coordinator(dir.path(), true).await;
+        let (creds, _) = c.join("w1").await;
+        let w = creds.worker();
+        let s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Online).await;
+        assert!(!c.workers.drain(w.0).await.unwrap().drained);
+        drop(s);
+        assert!(c.wait_status(w, StatusDto::Offline).await.drained);
+        // It came back meanwhile: it drains again, and one resume ends that.
+        let s = c.connect(&creds).await;
+        assert!(!c.wait_status(w, StatusDto::Draining).await.drained);
+        assert_eq!(
+            c.workers.resume(w.0).await.unwrap().status,
+            StatusDto::Online
+        );
+        drop(s);
+        assert!(!c.wait_status(w, StatusDto::Offline).await.drained);
+        // Resumed while it's away: it comes back to work.
+        let s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Online).await;
+        c.workers.drain(w.0).await.unwrap();
+        drop(s);
+        c.wait_status(w, StatusDto::Offline).await;
+        let back = c.workers.resume(w.0).await.unwrap();
+        assert!(!back.drained && back.status == StatusDto::Offline);
+        let _s = c.connect(&creds).await;
+        c.wait_status(w, StatusDto::Online).await;
+        c.stop().await;
+    }
+
     /// Claims `n` keys (first byte 200, then the index) and reports each
     /// one a floor drop (`Lost(Blocked)`) under its token.
     async fn report_floor_drops(s: &WorkerSession, n: usize) {
@@ -1932,11 +1966,10 @@ mod tests {
         let s = c.connect(&creds).await;
         c.wait_status(w, StatusDto::Online).await;
         let patch = WorkerPatch {
-            budget: Some(WorkerBudget {
+            budget: Some(lodestar_api::dto::workers::WorkerBudgetPatch {
                 cpu_permille: 250,
-                down_kbps: 4000,
                 ram_mb: 512,
-                up_kbps: 1000,
+                ..Default::default()
             }),
             dht: Some(PinDto::Off),
             intensity: Some(WorkerIntensity::Low),
@@ -1962,7 +1995,12 @@ mod tests {
                 1234,
                 PinDto::Off,
                 WorkerIntensity::Low,
-                patch.budget.unwrap()
+                WorkerBudget {
+                    cpu_permille: 250,
+                    down_kbps: 0,
+                    ram_mb: 512,
+                    up_kbps: 0,
+                }
             )
         );
         let mut s = c.connect(&creds).await;
@@ -1976,7 +2014,7 @@ mod tests {
         c.workers.placement().sync(&server.snapshot(), &server);
         let a = c.workers.placement().assignment(w).expect("planned");
         assert_eq!((a.pool_cap, a.dht), (1234, None));
-        assert_eq!(a.budget.up_kbps, 1000);
+        assert_eq!(a.budget.ram_mb, 512);
         c.stop().await;
     }
 

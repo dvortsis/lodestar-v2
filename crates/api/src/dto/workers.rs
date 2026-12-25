@@ -82,12 +82,27 @@ pub enum WorkerIntensity {
 pub struct WorkerBudget {
     /// CPU share in ‰, 1–1000.
     pub cpu_permille: u16,
-    /// Download cap in kB/s.
+    /// Download cap in kB/s. Not supported yet: a saved one changes nothing.
     pub down_kbps: u32,
     /// Memory cap in MB.
     pub ram_mb: u32,
-    /// Upload cap in kB/s.
+    /// Upload cap in kB/s. Not supported yet: a saved one changes nothing.
     pub up_kbps: u32,
+}
+
+/// A worker's resource budget as a `PATCH` sets it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkerBudgetPatch {
+    /// CPU share in ‰, 1–1000.
+    pub cpu_permille: u16,
+    /// Not supported yet: leave it out. A value is refused (422).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down_kbps: Option<u32>,
+    /// Memory cap in MB.
+    pub ram_mb: u32,
+    /// Not supported yet: leave it out. A value is refused (422).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_kbps: Option<u32>,
 }
 
 /// One worker. Live values are null while it has not connected since the
@@ -115,6 +130,10 @@ pub struct Worker {
     /// `name`; null when none is set. `name` and `id` don't change.
     #[schema(required = true)]
     pub display_name: Option<String>,
+    /// A drain stands and the worker isn't connected (`status` can only
+    /// say `offline`): it handed its work back and stopped, and would stop
+    /// again each time it starts, until it's resumed.
+    pub drained: bool,
     /// The public addresses the worker reported for itself (its egress),
     /// at most 8. Never a peer's.
     pub external_ips: Vec<String>,
@@ -394,13 +413,13 @@ pub struct WorkerRevoked {
 }
 
 /// `PATCH /workers/{id}`: any of these; absent fields are kept. `budget`
-/// is sent whole, all four fields.
+/// is sent whole, both fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub budget: Option<WorkerBudget>,
+    pub budget: Option<WorkerBudgetPatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub dht: Option<DhtPin>,

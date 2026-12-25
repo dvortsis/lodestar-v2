@@ -97,8 +97,6 @@
 	]);
 	const caps = $derived([
 		{ key: 'cpu_permille', label: m.workers_cpu_cap(), help: m.workers_cpu_cap_help(), unit: '' },
-		{ key: 'down_kbps', label: m.workers_down_cap(), help: '', unit: m.workers_kbps() },
-		{ key: 'up_kbps', label: m.workers_up_cap(), help: '', unit: m.workers_kbps() },
 		{ key: 'ram_mb', label: m.workers_ram_cap(), help: '', unit: m.workers_mb() }
 	] as const);
 </script>

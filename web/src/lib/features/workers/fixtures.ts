@@ -25,6 +25,7 @@ export function worker(id: number, over: Partial<Worker> = {}): Worker {
 		quarantine: null,
 		connected_since: null,
 		display_name: null,
+		drained: false,
 		version: null,
 		vpn_down: false,
 		...over

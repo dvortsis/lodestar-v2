@@ -1079,7 +1079,7 @@ lodestar_log::catalogue! {
         id: "cluster.listening",
         component: Workers,
         level: Info,
-        message: "Allow workers is on: the cluster port is listening",
+        message: "Workers are on: the cluster port is listening",
         fields: { address: Label },
     }
     /// The cluster port closed ("Allow workers" turned off, a reseal, or

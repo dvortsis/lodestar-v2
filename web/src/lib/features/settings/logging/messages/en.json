@@ -384,7 +384,7 @@
 	"settings_logging_ev_app_stopped_cleanly_n": "Stopped cleanly",
 	"settings_logging_ev_app_stopped_cleanly_h": "Lodestar finished shutting down without problems.",
 	"settings_logging_ev_cluster_listening_n": "Cluster port open",
-	"settings_logging_ev_cluster_listening_h": "Allow workers is on, and the port remote workers connect to is listening.",
+	"settings_logging_ev_cluster_listening_h": "Workers are on, and the port remote workers connect to is listening.",
 	"settings_logging_ev_cluster_closed_n": "Cluster port closed",
 	"settings_logging_ev_cluster_closed_h": "The port remote workers connect to closed: Allow workers was turned off, the keys were resealed, or Lodestar stopped.",
 	"settings_logging_ev_cluster_start_failed_n": "Cluster port didn't open",

@@ -42,8 +42,8 @@ use utoipa::OpenApi;
 use crate::dto::error::ErrorEnvelope;
 use crate::dto::jobs::{BackgroundJob, WorkerPurgeJob, WorkerPurgeStage};
 use crate::dto::workers::{
-    CreateWorkerToken, JoinCommands, Worker, WorkerBudget, WorkerList, WorkerPatch,
-    WorkerPurgePreview, WorkerPurgeRequest, WorkerRelease, WorkerRevoked, WorkerTokenCreated,
+    CreateWorkerToken, JoinCommands, Worker, WorkerList, WorkerPatch, WorkerPurgePreview,
+    WorkerPurgeRequest, WorkerRelease, WorkerRevoked, WorkerTokenCreated,
 };
 use crate::error::{ApiError, ApiResult, internal};
 use crate::extract::{self, ClientIp, Path, Query, same_origin_json};
@@ -171,7 +171,7 @@ impl From<WorkersError> for ApiError {
         match e {
             WorkersError::Off => conflict(
                 "workers_off",
-                "Turn on Allow workers first: there's no cluster port to join.",
+                "Workers are off, so there's no port to join. Set enabled = true under [cluster] in config.toml, then restart Lodestar.",
             ),
             WorkersError::UnknownWorker => ApiError::new(
                 StatusCode::NOT_FOUND,
@@ -956,34 +956,35 @@ fn out_of_range(field: &'static str, low: u64, high: u64) -> ApiError {
 
 /// Every range a `PATCH` can set.
 fn check_patch(p: &WorkerPatch) -> ApiResult<()> {
-    if let Some(WorkerBudget {
-        cpu_permille,
-        down_kbps,
-        ram_mb,
-        up_kbps,
-    }) = p.budget
-    {
-        let r = |range: &std::ops::RangeInclusive<u32>, v: u32, field| {
-            if range.contains(&v) {
-                Ok(())
-            } else {
-                Err(out_of_range(
-                    field,
-                    u64::from(*range.start()),
-                    u64::from(*range.end()),
-                ))
-            }
-        };
-        if !CPU_PERMILLE.contains(&cpu_permille) {
+    if let Some(b) = p.budget {
+        if !CPU_PERMILLE.contains(&b.cpu_permille) {
             return Err(out_of_range(
                 "budget.cpu_permille",
                 u64::from(*CPU_PERMILLE.start()),
                 u64::from(*CPU_PERMILLE.end()),
             ));
         }
-        r(&RAM_MB, ram_mb, "budget.ram_mb")?;
-        r(&KBPS, up_kbps, "budget.up_kbps")?;
-        r(&KBPS, down_kbps, "budget.down_kbps")?;
+        if !RAM_MB.contains(&b.ram_mb) {
+            return Err(out_of_range(
+                "budget.ram_mb",
+                u64::from(*RAM_MB.start()),
+                u64::from(*RAM_MB.end()),
+            ));
+        }
+        // Nothing applies a byte rate yet, so none is taken.
+        for (rate, field) in [
+            (b.up_kbps, "budget.up_kbps"),
+            (b.down_kbps, "budget.down_kbps"),
+        ] {
+            if rate.is_some() {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_value",
+                    format!("{field} isn't supported yet; leave it out."),
+                )
+                .field(field));
+            }
+        }
     }
     if let Some(cap) = p.pool_cap
         && !POOL_CAP.contains(&cap)
@@ -1002,6 +1003,7 @@ mod tests {
     use axum::http::HeaderValue;
 
     use super::*;
+    use crate::dto::workers::WorkerBudgetPatch;
 
     fn host(h: &str) -> String {
         let mut m = HeaderMap::new();
@@ -1041,7 +1043,7 @@ mod tests {
     #[test]
     fn patch_ranges() {
         let budget = |cpu, ram, up, down| WorkerPatch {
-            budget: Some(WorkerBudget {
+            budget: Some(WorkerBudgetPatch {
                 cpu_permille: cpu,
                 ram_mb: ram,
                 up_kbps: up,
@@ -1049,14 +1051,15 @@ mod tests {
             }),
             ..WorkerPatch::default()
         };
-        assert!(check_patch(&budget(1, 0, 0, 0)).is_ok());
-        assert!(check_patch(&budget(1000, 1_048_576, 10_000_000, 10_000_000)).is_ok());
+        assert!(check_patch(&budget(1, 0, None, None)).is_ok());
+        assert!(check_patch(&budget(1000, 1_048_576, None, None)).is_ok());
         for (p, field) in [
-            (budget(0, 0, 0, 0), "budget.cpu_permille"),
-            (budget(1001, 0, 0, 0), "budget.cpu_permille"),
-            (budget(1, 1_048_577, 0, 0), "budget.ram_mb"),
-            (budget(1, 0, 10_000_001, 0), "budget.up_kbps"),
-            (budget(1, 0, 0, 10_000_001), "budget.down_kbps"),
+            (budget(0, 0, None, None), "budget.cpu_permille"),
+            (budget(1001, 0, None, None), "budget.cpu_permille"),
+            (budget(1, 1_048_577, None, None), "budget.ram_mb"),
+            // Not supported yet, 0 included.
+            (budget(1, 0, Some(0), None), "budget.up_kbps"),
+            (budget(1, 0, None, Some(4000)), "budget.down_kbps"),
             (
                 WorkerPatch {
                     pool_cap: Some(0),
