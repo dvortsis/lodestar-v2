@@ -359,6 +359,7 @@ pub struct ClauseRemoval {
 #[schema(example = json!({
     "catching_up": null,
     "cold_start": false,
+    "core_gate": null,
     "growing": true,
     "growth_hours": 24.0,
     "growth_per_hour": 2104.5,
@@ -382,6 +383,13 @@ pub struct SearchIndexState {
     /// Fewer than 1,000 searchable torrents, and not `catching_up`: the
     /// full-page "The index is still growing" state (§10.19).
     pub cold_start: bool,
+    /// Stored torrents are being checked again after a rules change, and
+    /// search shows only those already checked: how far along. Null when
+    /// they aren't.
+    /// Always sent; optional in the schema so older clients and fixtures
+    /// stay valid.
+    #[serde(default)]
+    pub core_gate: Option<SearchCoreGate>,
     /// Fewer than 1,000,000 searchable torrents, and not `catching_up`:
     /// the "still growing" banner (decision S-search-2a).
     pub growing: bool,
@@ -412,6 +420,19 @@ pub struct SearchIndexState {
     pub unpopulated: Vec<UnpopulatedField>,
     /// Unix seconds these numbers were read.
     pub updated_at: i64,
+}
+
+/// `/search/state`'s `core_gate`: what the search page's line needs of the
+/// Insights exception's `CoreGateProgress`, under the same names. The ids
+/// and the failures stay there.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SearchCoreGate {
+    /// 1 while the likeliest are checked first; 2 while every torrent is.
+    pub phase: u8,
+    /// Phase 2 only: the share done, in whole percent, 0 to 0.99. Absent
+    /// in phase 1, and while no torrent is stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
 }
 
 /// A rebuild's progress, as `event: rebuild` sends it, with when it

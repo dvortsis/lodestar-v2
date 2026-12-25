@@ -24466,6 +24466,29 @@
           "updated_at": 1700000200
         }
       },
+      "SearchCoreGate": {
+        "type": "object",
+        "description": "`/search/state`'s `core_gate`: what the search page's line needs of the\nInsights exception's `CoreGateProgress`, under the same names. The ids\nand the failures stay there.",
+        "required": [
+          "phase"
+        ],
+        "properties": {
+          "phase": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 while the likeliest are checked first; 2 while every torrent is.",
+            "minimum": 0
+          },
+          "progress": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Phase 2 only: the share done, in whole percent, 0 to 0.99. Absent\nin phase 1, and while no torrent is stored."
+          }
+        }
+      },
       "SearchExplain": {
         "type": "object",
         "description": "How a first page was ranked (`?explain=1`, architecture §8). Field\nnames are stable. Relevance is `(phase1 + phase2.name + phase2.title)`\ntimes each of `priors` (to float rounding); a prior the ranking\ndoesn't apply is null, and counts as 1. The other phase-2 features\naren't part of ranking yet and are null.",
@@ -24908,6 +24931,17 @@
             "type": "boolean",
             "description": "Fewer than 1,000 searchable torrents, and not `catching_up`: the\nfull-page \"The index is still growing\" state (§10.19)."
           },
+          "core_gate": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SearchCoreGate",
+                "description": "Stored torrents are being checked again after a rules change, and\nsearch shows only those already checked: how far along. Null when\nthey aren't.\nAlways sent; optional in the schema so older clients and fixtures\nstay valid."
+              }
+            ]
+          },
           "growing": {
             "type": "boolean",
             "description": "Fewer than 1,000,000 searchable torrents, and not `catching_up`:\nthe \"still growing\" banner (decision S-search-2a)."
@@ -24965,6 +24999,7 @@
         "example": {
           "catching_up": null,
           "cold_start": false,
+          "core_gate": null,
           "growing": true,
           "growth_hours": 24.0,
           "growth_per_hour": 2104.5,

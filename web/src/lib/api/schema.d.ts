@@ -9370,6 +9370,24 @@ export interface components {
             updated_at: number;
         };
         /**
+         * @description `/search/state`'s `core_gate`: what the search page's line needs of the
+         *     Insights exception's `CoreGateProgress`, under the same names. The ids
+         *     and the failures stay there.
+         */
+        SearchCoreGate: {
+            /**
+             * Format: int32
+             * @description 1 while the likeliest are checked first; 2 while every torrent is.
+             */
+            phase: number;
+            /**
+             * Format: double
+             * @description Phase 2 only: the share done, in whole percent, 0 to 0.99. Absent
+             *     in phase 1, and while no torrent is stored.
+             */
+            progress?: number | null;
+        };
+        /**
          * @description How a first page was ranked (`?explain=1`, architecture §8). Field
          *     names are stable. Relevance is `(phase1 + phase2.name + phase2.title)`
          *     times each of `priors` (to float rounding); a prior the ranking
@@ -9649,6 +9667,7 @@ export interface components {
          * @example {
          *       "catching_up": null,
          *       "cold_start": false,
+         *       "core_gate": null,
          *       "growing": true,
          *       "growth_hours": 24,
          *       "growth_per_hour": 2104.5,
@@ -9673,6 +9692,7 @@ export interface components {
              *     full-page "The index is still growing" state (§10.19).
              */
             cold_start: boolean;
+            core_gate?: null | components["schemas"]["SearchCoreGate"];
             /**
              * @description Fewer than 1,000,000 searchable torrents, and not `catching_up`:
              *     the "still growing" banner (decision S-search-2a).
