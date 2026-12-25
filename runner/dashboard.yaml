@@ -706,6 +706,7 @@ placement:
   - X-sandbox-level-log
   - X-restore-search-time
   - X-flake-snapshot-clock
+  - X-flake-dialog-keys
   - X-flake-cli-busy-binary
   - X-pseudo-discover-clip
   - X-flake-row-actions-size
@@ -1101,10 +1102,11 @@ placement:
   - X-va-insights-phone
   - X-va-theme-gates
   - X-va-page-frame
+  - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
   - X-search-retry-focus
-  - X-search-recheck-line
+  - X-search-style-retry
   - X-files-tab-matched
   - X-upload-answer
   - X-restart-page-load

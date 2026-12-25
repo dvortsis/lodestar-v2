@@ -85,6 +85,7 @@ jobs:
       # checks them (X-workflow-tests-filter).
       - run: python3 .github/scripts/test_workflow_concurrency.py
       - run: python3 -I .github/scripts/test_macos_nightly.py
+      - run: python3 -I .github/scripts/test_gates_v1.py
       # One compiler for CI, the release packages and the image (INFRA-08):
       # rust-toolchain.toml names an exact version; the Dockerfile's build
       # image tag and every stable toolchain step in the workflows name the
@@ -667,6 +668,19 @@ jobs:
           if ! grep -qF "refused: privileged, nothing started" cmp-root.log \
             || ! grep -qF "test result: ok. 1 passed" cmp-root.log; then
             echo "::error::the companion refusal didn't run as root"; exit 1
+          fi
+      # The part of tests/mail.rs with a second account needs root, and the
+      # whole test a private address of this computer (X-sec-SD-26).
+      - name: mail listener check as root
+        if: runner.os == 'Linux' && matrix.shard == 'bins'
+        run: |
+          bin=$(cargo test --workspace --test mail --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.name == "mail") | .executable')
+          sudo -n ip addr add 10.99.99.1/32 dev lo
+          trap 'sudo -n ip addr del 10.99.99.1/32 dev lo' EXIT
+          sudo -n "$bin" --test-threads=1 --nocapture 2>&1 | tee mail-root.log
+          if grep -q skipped mail-root.log || ! grep -qF "test result: ok. 3 passed" mail-root.log; then
+            echo "::error::the mail listener check skipped or failed as root"; exit 1
           fi
 
   # Index and store size against the owner's §3 budgets, on 50k seeded
