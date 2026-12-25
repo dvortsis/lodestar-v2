@@ -44,7 +44,11 @@ check fails when:
   final version's tag only, checked first, without the signing key
   (publish_release_problems, release_caller_problems);
 - release.yml's `publish` doesn't push by digest, check, attest and only
-  then tag, in that order (publish_order_problems);
+  then tag, in that order (publish_order_problems), or a tag's images don't
+  wait for its draft release, which waits for every build, test and the
+  attestation (PUBLISH_IF, DRAFT_IF);
+- two release.yml jobs can wait for the owner's approval at the same time
+  (approval_problems);
 - release.yml or status-connector-deploy.yml loses one of the settings that
   keep publishing and deploying on the reviewed path (see release_problems
   and deploy_problems; X-sec-S5-05-07).
@@ -120,10 +124,13 @@ DOCKER_PINNED = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")
 RELEASE = "release.yml"
 PUBLISH_JOB = "publish"
 PUBLISH_ENV = "${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightly' }}"
-# publish's condition, whitespace collapsed: tags and main only, never a pull request.
+# publish's condition, whitespace collapsed: tags and main only, never a pull
+# request, and on a tag only once the draft release is made (X-release-publish-needs).
 PUBLISH_IF = ("!cancelled() && needs.smoke.result == 'success' && needs.build-arm64.result == 'success' && "
               "needs.package-gate.result == 'success' && github.event_name != 'pull_request' && "
-              "(startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')")
+              "((startsWith(github.ref, 'refs/tags/v') && needs.package-release.result == 'success') || "
+              "(github.ref == 'refs/heads/main' && needs.package-release.result == 'skipped'))")
+PUBLISH_NEEDS = {"smoke", "build-arm64", "package-gate", "package-release"}
 # The packages' provenance (X-aud-release-provenance): the one other release.yml
 # job that may hold id-token and attestations write. It runs no repository
 # code, only these actions and its own shell steps, for tags and main only.
@@ -186,11 +193,20 @@ cat "$RUNNER_TEMP/subjects.sha256"
 ATTEST_WITH = {"subject-checksums": "${{ runner.temp }}/subjects.sha256"}
 # What it attests: every package job's files and the SBOMs.
 ATTEST_NEEDS = {"package-gate", "package-web", "package-sbom", "package-linux", "package-windows"}
-# The draft release: only once the attestation succeeded, from per-artifact
-# folders merged by DRAFT_MERGE_RUN, which refuses two files of one name.
+# The draft release: only once every build, test and the attestation
+# succeeded, each by name (a skipped or cancelled job is no success), from
+# per-artifact folders merged by DRAFT_MERGE_RUN, which refuses two files of
+# one name.
 DRAFT_JOB = "package-release"
-DRAFT_IF = ("github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && "
-            "needs.package-gate.outputs.run == 'true' && needs.package-attest.result == 'success'")
+DRAFT_WAITS = ("smoke", "build-arm64", "package-linux", "package-windows", "package-sbom", ATTEST_JOB)
+DRAFT_IF = ("!cancelled() && github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && "
+            "needs.package-gate.result == 'success' && needs.package-gate.outputs.run == 'true' && "
+            + " && ".join(f"needs.{j}.result == 'success'" for j in DRAFT_WAITS))
+# The environment a tag's jobs wait in for the owner's approval.
+OWNER_ENV = "release"
+WINDOWS_JOB = "package-windows"
+WINDOWS_ENV = ("${{ startsWith(github.ref, 'refs/tags/v') && 'release' || "
+               "(github.event_name != 'pull_request' && 'nightly' || '') }}")
 DRAFT_DOWNLOAD_WITH = {"pattern": "package-{linux-*,windows,sbom-*}", "path": "artifacts"}
 DRAFT_MERGE_RUN = """\
 set -euo pipefail
@@ -665,10 +681,11 @@ def attest_problems(jobs):
 
 
 def draft_problems(jobs):
-    """A draft release holds only attested files: package-release needs
-    package-attest and runs only on its success (DRAFT_IF), and takes each
-    artifact into its own folder before DRAFT_MERGE_RUN puts them in one,
-    refusing two files of one name."""
+    """A draft release holds only attested files, of a version whose Docker
+    smoke and arm64 build passed too: package-release needs package-attest
+    and DRAFT_WAITS' other jobs, runs only on the success of each (DRAFT_IF),
+    and takes each artifact into its own folder before DRAFT_MERGE_RUN puts
+    them in one, refusing two files of one name."""
     where = f"{RELEASE}: job {DRAFT_JOB}"
     job = jobs.get(DRAFT_JOB)
     if job is None:
@@ -676,6 +693,9 @@ def draft_problems(jobs):
     out = []
     if ATTEST_JOB not in needs_of(job):
         out.append(f"{RELEASE}: job {DRAFT_JOB} needs {ATTEST_JOB}: a draft release holds only attested files")
+    missing = {"package-gate", *DRAFT_WAITS} - set(needs_of(job))
+    if missing:
+        out.append(f"{where} needs {sorted(missing)}: a draft is made once everything is built and tested")
     if " ".join(str(job.get("if", "")).split()) != DRAFT_IF:
         out.append(f"{where} needs if: {DRAFT_IF}")
     steps = steps_of(job)
@@ -697,6 +717,40 @@ def draft_problems(jobs):
 def needs_of(job):
     n = job.get("needs") or []
     return [n] if isinstance(n, str) else [str(x) for x in n] if isinstance(n, list) else []
+
+
+def approval_problems(jobs):
+    """One approval covers every job that waits in the environment at that
+    moment, so of any two jobs that use the owner's on a tag, one must need
+    the other, directly or through others: then no two ever wait together.
+    Only a plain name other than `release` (GitHub ignores its case) counts
+    as another environment: any expression counts as the owner's."""
+    def above(job_id):
+        seen, todo = set(), needs_of(jobs.get(job_id) or {})
+        while todo:
+            d = todo.pop()
+            if d not in seen:
+                seen.add(d)
+                todo += needs_of(jobs.get(d) or {})
+        return seen
+    out, waiting = [], []
+    for job_id, job in jobs.items():
+        env = job.get("environment")
+        env = str(env.get("name", "")) if isinstance(env, dict) else str(env or "")
+        if "uses" in job:
+            out.append(f"{RELEASE}: job {job_id} calls another workflow, whose jobs could wait for the owner unseen")
+        if "${{" not in env and env.strip().casefold() != OWNER_ENV:
+            continue
+        waiting.append(job_id)
+        if "strategy" in job:
+            out.append(f"{RELEASE}: job {job_id} waits for the owner, so it can't have a strategy: its copies would "
+                       "wait together")
+    for i, a in enumerate(waiting):
+        for b in waiting[i + 1:]:
+            if a not in above(b) and b not in above(a):
+                out.append(f"{RELEASE}: jobs {a} and {b} can wait for the owner at the same time, and one approval "
+                           "would start both: one must need the other")
+    return out
 
 
 def release_problems(wf):
@@ -750,14 +804,21 @@ def release_problems(wf):
     # Publishing: tags and main only, in its environment, with no cache.
     if " ".join(str(publish.get("if", "")).split()) != PUBLISH_IF:
         out.append(f"{name}: job {PUBLISH_JOB} needs if: {PUBLISH_IF}")
+    missing = PUBLISH_NEEDS - set(needs_of(publish))
+    if missing:
+        out.append(f"{name}: job {PUBLISH_JOB} needs {sorted(missing)}: a tag's images wait for its draft release")
     if str(publish.get("environment", "")).strip() != PUBLISH_ENV:
         out.append(f"{name}: job {PUBLISH_JOB} needs environment: {PUBLISH_ENV}")
+    for job_id, want in ((WINDOWS_JOB, WINDOWS_ENV), (DRAFT_JOB, OWNER_ENV)):
+        if str((jobs.get(job_id) or {}).get("environment", "")).strip() != want:
+            out.append(f"{name}: job {job_id} needs environment: {want}")
     for step in steps_of(publish):
         if str(step.get("uses", "")).startswith("docker/build-push-action@"):
             w = step.get("with") or {}
             if "cache-from" in w or "cache-to" in w or w.get("no-cache") is not True:
                 out.append(f"{name}: job {PUBLISH_JOB} builds with no-cache: true and no cache-from or cache-to")
     out += publish_order_problems(publish)
+    out += approval_problems(jobs)
     out += attest_problems(jobs)
     out += release_settings_problems(wf, jobs)
     out += publish_release_problems(jobs)

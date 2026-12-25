@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -570,17 +571,24 @@ class Release(unittest.TestCase):
 
     def test_publish_runs_for_tags_and_main_only(self):
         text = real("release.yml")
-        cond = "      (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')\n"
+        tag = "      ((startsWith(github.ref, 'refs/tags/v') && needs.package-release.result == 'success') ||\n"
+        main = "       (github.ref == 'refs/heads/main' && needs.package-release.result == 'skipped'))\n"
+        cond = tag + main
         for new in ["      true\n", "      (startsWith(github.ref, 'refs/tags/') || true)\n",
-                    "      (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/'))\n"]:
+                    # As it was: a tag's images without its draft release.
+                    "      (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')\n",
+                    tag.replace("== 'success'", "!= 'failure'") + main,
+                    tag.replace("== 'success'", "!= 'skipped'") + main,
+                    tag + main.replace("github.ref == 'refs/heads/main'", "startsWith(github.ref, 'refs/heads/')"),
+                    # Without the ref a tag whose draft was skipped would pass.
+                    tag + main.replace("github.ref == 'refs/heads/main' && ", "")]:
             with self.subTest(new=new):
                 self.assertTrue(any("needs if" in p for p in self.problems(swap(text, cond, new))))
         whole = text[text.index("  publish:\n"):]
         old_if = whole[whole.index("    if: >-\n"):whole.index("    runs-on:")]
         self.assertTrue(self.problems(swap(text, old_if, "    if: true\n")))
         # Reflowing the same condition is fine.
-        self.assertEqual(self.problems(swap(text, cond, "      (startsWith(github.ref, 'refs/tags/v') ||\n"
-                                                         "       github.ref == 'refs/heads/main')\n")), [])
+        self.assertEqual(self.problems(swap(text, cond, cond.replace(" &&", "\n        &&"))), [])
 
     def test_publish_tags_only_the_checked_and_attested_digest(self):
         text = real("release.yml")
@@ -674,7 +682,9 @@ class Release(unittest.TestCase):
                                                 f"    if: \"{fn}needs.package-gate.outputs.run == 'true'\"")))))
         # publish keeps !cancelled() because it names the success of gated jobs it needs.
         old = ("      needs.smoke.result == 'success' && needs.build-arm64.result == 'success' &&\n"
-               "      needs.package-gate.result == 'success' &&\n")
+               "      needs.package-gate.result == 'success' &&\n"
+               "      github.event_name != 'pull_request' &&\n"
+               "      ((startsWith(github.ref, 'refs/tags/v') && needs.package-release.result == 'success') ||\n")
         self.assertTrue(any("status function" in p for p in self.problems(swap(text, old, ""))))
 
     def test_the_tag_check_comes_first_with_full_history(self):
@@ -729,7 +739,8 @@ class PackageAttest(unittest.TestCase):
     def test_the_real_job_passes_and_the_draft_needs_it(self):
         text = real("release.yml")
         self.assertEqual(self.problems(text), [])
-        needs = "    needs: [package-gate, package-linux, package-windows, package-sbom, package-attest]\n"
+        needs = ("    needs: [package-gate, smoke, build-arm64, package-linux, package-windows, package-sbom, "
+                 "package-attest]\n")
         self.assertTrue(any("package-release needs package-attest" in p for p in self.problems(
             swap(text, needs, needs.replace(", package-attest", "")))))
         self.assertTrue(any("needs the package-attest job" in p for p in self.problems(
@@ -801,16 +812,16 @@ class PackageAttest(unittest.TestCase):
 
     def test_the_draft_runs_only_once_the_attestation_succeeded(self):
         text = real("release.yml")
-        cond = "      needs.package-gate.outputs.run == 'true' &&\n      needs.package-attest.result == 'success'\n"
-        for new in ["      needs.package-gate.outputs.run == 'true'\n",
-                    "      needs.package-gate.outputs.run == 'true' &&\n      needs.package-attest.result != 'failure'\n",
-                    "      needs.package-gate.outputs.run == 'true' &&\n      needs.package-attest.result == 'success' || "
-                    "!cancelled()\n"]:
+        sbom = "      needs.package-sbom.result == 'success'"
+        cond = sbom + " &&\n      needs.package-attest.result == 'success'\n"
+        for new in [sbom + "\n",
+                    sbom + " &&\n      needs.package-attest.result != 'failure'\n",
+                    sbom + " &&\n      needs.package-attest.result == 'success' || !cancelled()\n"]:
             with self.subTest(new=new):
                 self.assertTrue(any("package-release needs if" in p for p in self.problems(swap(text, cond, new))))
-        head = "    if: >-\n      github.event_name != 'pull_request' &&\n      startsWith(github.ref, 'refs/tags/v') &&\n"
+        head = "    if: >-\n      !cancelled() &&\n      github.event_name != 'pull_request' &&\n      startsWith("
         self.assertTrue(any("package-release needs if" in p for p in self.problems(
-            swap(text, head, head.replace("      github.event_name", "      !cancelled() && github.event_name")))))
+            swap(text, head, head.replace("!cancelled()", "always()")))))
 
     def test_no_step_env_or_other_actions_commit(self):
         dl = "          pattern: package-{linux-*,windows,sbom-*}\n          path: dist\n"
@@ -1040,6 +1051,135 @@ class PackageAttest(unittest.TestCase):
         for new_job in (job.replace(step, ""), job + step.replace(name, "      - name: again\n")):
             with self.subTest(attestations=new_job.count("attest-build-provenance@")):
                 self.assertTrue(any("exactly three steps" in p for p in self.problems(swap(text, job, new_job))))
+
+
+class TagLine(unittest.TestCase):
+    """A tag's jobs form one line: Windows package, draft release, images,
+    release and update manifest (X-release-publish-needs)."""
+
+    # What the draft release waits for.
+    DRAFT_WAITS = ("package-gate", "smoke", "build-arm64", "package-linux", "package-windows", "package-sbom",
+                   "package-attest")
+    NOT_DONE = ("failure", "cancelled", "skipped")
+
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+        cls.text = real("release.yml")
+        cls.jobs = yaml.safe_load(cls.text)["jobs"]
+
+    def problems(self, text):
+        return g.check_workflow("release.yml", text)
+
+    def runs(self, job, ref, event="push", cancelled=False, **results):
+        """Whether GitHub would start `job`, from the file's own condition:
+        every job it needs succeeded but for `results` (`_` for `-`). A
+        result that the condition asks for without needing the job is empty,
+        as on GitHub."""
+        needs = {j: "success" for j in g.needs_of(self.jobs[job])}
+        for name, result in results.items():
+            self.assertIn(name.replace("_", "-"), needs)
+            needs[name.replace("_", "-")] = result
+        cond = " ".join(self.jobs[job]["if"].split())
+        for old, new in (("!cancelled()", str(not cancelled)), ("&&", " and "), ("||", " or "),
+                         ("github.event_name", repr(event)), ("github.ref", repr(ref)),
+                         ("needs.package-gate.outputs.run", "'true'")):
+            cond = cond.replace(old, new)
+        cond = re.sub(r"needs\.([a-z0-9-]+)\.result", lambda m: repr(needs.get(m[1], "")), cond)
+        cond = re.sub(r"startsWith\(('[^']*'), ('[^']*')\)", r"\1.startswith(\2)", cond)
+        # Nothing but the words above may be left, or this isn't what GitHub sees.
+        self.assertNotIn("\\", cond)
+        left = re.sub(r"'[^']*'|\.startswith\(|\b(and|or|True|False)\b|==|!=|[() ]", "", cond)
+        self.assertEqual(left, "", cond)
+        return eval(cond, {"__builtins__": {}})  # noqa: S307 - the repo's own condition, checked just above
+
+    def test_the_draft_runs_only_when_every_job_before_it_succeeded(self):
+        for ref in ("refs/tags/v0.7.0", "refs/tags/v0.7.0-rc.1"):
+            self.assertTrue(self.runs("package-release", ref))
+            self.assertFalse(self.runs("package-release", ref, cancelled=True))
+            for name in self.DRAFT_WAITS:
+                for result in self.NOT_DONE:
+                    with self.subTest(ref=ref, job=name, result=result):
+                        self.assertFalse(self.runs("package-release", ref, **{name.replace("-", "_"): result}))
+        self.assertFalse(self.runs("package-release", "refs/heads/main", "schedule"))
+        self.assertFalse(self.runs("package-release", "refs/pull/1/merge", "pull_request"))
+
+    def test_a_tags_images_run_only_when_its_draft_succeeded(self):
+        # A pre-release takes the same line. That it moves neither :latest nor
+        # :X.Y is test_update_manifest.py's test_a_pre_release_takes_neither.
+        for ref in ("refs/tags/v0.7.0", "refs/tags/v0.7.0-rc.1"):
+            self.assertTrue(self.runs("publish", ref))
+            self.assertFalse(self.runs("publish", ref, cancelled=True))
+            for name in ("package-release", "smoke", "build-arm64", "package-gate"):
+                for result in self.NOT_DONE:
+                    with self.subTest(ref=ref, job=name, result=result):
+                        self.assertFalse(self.runs("publish", ref, **{name.replace("-", "_"): result}))
+
+    def test_the_nightlys_images_run_without_a_draft(self):
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertTrue(self.runs("publish", "refs/heads/main", event, package_release="skipped"))
+            for name in ("smoke", "build_arm64", "package_gate"):
+                for result in self.NOT_DONE:
+                    with self.subTest(event=event, job=name, result=result):
+                        self.assertFalse(self.runs("publish", "refs/heads/main", event, package_release="skipped",
+                                                   **{name: result}))
+        for ref, event in (("refs/pull/1/merge", "pull_request"), ("refs/heads/other", "workflow_dispatch")):
+            for draft in ("success", "skipped"):
+                self.assertFalse(self.runs("publish", ref, event, package_release=draft))
+
+    def test_the_draft_names_and_needs_each_job(self):
+        needs = "    needs: [package-gate, smoke, build-arm64, package-linux, package-windows, package-sbom, " \
+                "package-attest]\n"
+        for name in self.DRAFT_WAITS:
+            with self.subTest(job=name):
+                fewer = [j for j in self.DRAFT_WAITS if j != name]
+                self.assertTrue(any("package-release needs" in p and name in p for p in self.problems(
+                    swap(self.text, needs, f"    needs: [{', '.join(fewer)}]\n"))))
+        start = self.text.index("  package-release:\n")
+        draft = self.text[start:self.text.index("    runs-on:", start)]
+        for name in self.DRAFT_WAITS:
+            line = f"      needs.{name}.result == 'success'"
+            for new in (line.replace("== 'success'", "!= 'failure'"), line.replace("== 'success'", "!= 'cancelled'"),
+                        line.replace("== 'success'", "!= 'skipped'"), "      true"):
+                with self.subTest(job=name, new=new):
+                    self.assertTrue(any("package-release needs if" in p for p in self.problems(
+                        swap(self.text, draft, swap(draft, line, new)))))
+
+    def test_the_images_need_the_draft(self):
+        needs = "    needs: [smoke, build-arm64, package-gate, package-release]\n"
+        found = self.problems(swap(self.text, needs, needs.replace(", package-release", "")))
+        self.assertTrue(any("job publish needs ['package-release']" in p for p in found), found)
+        # Then the images and the draft would wait for the owner together.
+        self.assertTrue(any("at the same time" in p for p in found), found)
+
+    def test_the_package_and_draft_jobs_keep_their_environment(self):
+        for job, env in ((g.WINDOWS_JOB, g.WINDOWS_ENV), (g.DRAFT_JOB, g.OWNER_ENV)):
+            start = self.text.index(f"  {job}:\n")
+            head = self.text[start:self.text.index("    steps:\n", start)]
+            for new in ("", "    environment: nightly\n"):
+                with self.subTest(job=job, new=new):
+                    self.assertTrue(any(f"job {job} needs environment" in p for p in self.problems(
+                        swap(self.text, head, swap(head, f"    environment: {env}\n", new)))))
+
+    def test_no_two_jobs_wait_for_the_owner_together(self):
+        def jobs(**envs):
+            return {name: {"environment": env, "needs": needs} for name, (env, needs) in envs.items()}
+        tag = "${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightly' }}"
+        for env in ("release", "Release", " release ", tag, {"name": "release"}, {"name": tag}, "${{ vars.ENV }}",
+                    tag.replace("'release'", "'Release'"), "${{ format('rel{0}', 'ease') }}", "rel${{ 'ease' }}",
+                    "${{ vars.ENV || 'nightly' }}", "${{ 'nightly' }}"):
+            with self.subTest(env=env):
+                self.assertTrue(g.approval_problems(jobs(a=(env, []), b=("release", []))))
+                self.assertTrue(g.approval_problems(jobs(a=(env, "c"), b=("release", "c"), c=("", []))))
+                self.assertEqual(g.approval_problems(jobs(a=(env, []), b=("release", "a"))), [])
+                self.assertEqual(g.approval_problems(jobs(a=(env, []), c=("", ["a"]), b=("release", ["c"]))), [])
+        self.assertEqual(g.approval_problems(jobs(a=("nightly", []), b=("release", []))), [])
+        self.assertTrue(any("strategy" in p for p in g.approval_problems(
+            {"a": {"environment": "release", "strategy": {"matrix": {"x": [1, 2]}}}})))
+        self.assertTrue(any("calls another workflow" in p for p in g.approval_problems(
+            {"a": {"uses": "./.github/workflows/x.yml"}})))
+        # Jobs that need each other in a ring never start; the walk must end.
+        self.assertEqual(g.approval_problems(jobs(a=("release", "b"), b=("release", "a"))), [])
 
 
 class AttestSubjects(unittest.TestCase):
