@@ -92,7 +92,7 @@
 	"settings_companions_own_failed": "{name} 没有确认新的登录。请确认它正在运行，然后重试。",
 	"settings_companions_failed": "{name} 没有启动",
 	"settings_companions_failed_login": "{name} 的网页不需要登录就能打开，因此 Lodestar 停止了它。请选择“重启”再试一次。如果再次发生，请报告此问题。",
-	"settings_companions_failed_saving": "Lodestar 无法保存 {name} 的登录设置，因此停止了它。请确认 Lodestar 数据所在的磁盘未满，然后选择“重启”。",
+	"settings_companions_failed_saving": "Lodestar 无法保存 {name} 的登录设置，因此停止了它。请确认 Lodestar 数据所在的磁盘未满。然后重新设置它的登录设置，再选择“重启”。",
 	"settings_companions_failed_confirming": "{name} 没有运行，因为 Lodestar 无法确认它的设置。请选择“重启”再试一次。如果再次发生，请关闭占用其端口的其他程序，并查看它的日志。",
 	"settings_companions_failed_setting": "{name} 拒绝了它自己的一项设置：{setting}。要将该设置恢复正常：",
 	"settings_companions_failed_open": "用文本编辑器打开此文件：",

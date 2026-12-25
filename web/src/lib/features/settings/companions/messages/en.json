@@ -92,7 +92,7 @@
 	"settings_companions_own_failed": "{name} didn't confirm the new login. Make sure it's running, then try again.",
 	"settings_companions_failed": "{name} didn't start",
 	"settings_companions_failed_login": "Lodestar stopped {name} because its web page opened without a login. Choose Restart to try again. If it happens again, please report it.",
-	"settings_companions_failed_saving": "Lodestar stopped {name} because it couldn't save its login setting. Make sure the disk Lodestar's data is on isn't full, then choose Restart.",
+	"settings_companions_failed_saving": "Lodestar stopped {name} because it couldn't save its login setting. Make sure the disk Lodestar's data is on isn't full. Then set its login setting again, and choose Restart.",
 	"settings_companions_failed_confirming": "{name} isn't running because Lodestar couldn't confirm its settings. Choose Restart to try again. If it happens again, close any other program that uses its port, and look at its log.",
 	"settings_companions_failed_setting": "{name} refused one of its own settings: {setting}. To put that setting back to normal:",
 	"settings_companions_failed_open": "Open this file in a text editor:",

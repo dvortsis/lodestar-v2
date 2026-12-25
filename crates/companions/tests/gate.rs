@@ -2195,9 +2195,12 @@ async fn always_that_cant_be_saved_stops_it() {
     assert_eq!(failed.unwrap_err().code(), "store");
     assert!(w.run.status.lock().unwrap().is_none(), "it's stopped");
     assert_eq!(m.not_configured(&id), Some("store"));
-    // With room again, it's taken.
+    // With room again, it's taken, and holds once it's started.
     assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(false));
-    assert_eq!(m.login_ask(&id), LoginAsk::Always);
+    assert!(w.run.status.lock().unwrap().is_none(), "it isn't started");
+    let pending = m.restart(&id).await.unwrap();
+    pending.finished().await.unwrap();
+    assert_eq!((m.login_ask(&id), open_to(&w)), (LoginAsk::Always, None));
 }
 
 /// One that was held as everyone was to be asked, and begins to start before

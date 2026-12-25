@@ -1809,12 +1809,9 @@ export default [
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
 	// couldn't be saved (X-sec-S6-05-b); 3.52 kB with one for settings that weren't confirmed and a
-	// fuller warning (X-cmp-pins).
-	entry(
-		'Settings companions login and failure (on demand)',
-		settingsCompanionsLoginLazy,
-		'3.52 KB'
-	),
+	// fuller warning (X-cmp-pins); 3,537 B with what to do about one that couldn't be saved (runner
+	// grant, 2026-12-25).
+	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3537 B'),
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
 	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
 	// 7,715 B with `main`'s newer Vite.

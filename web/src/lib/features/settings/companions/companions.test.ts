@@ -449,7 +449,7 @@ describe('a start that failed', () => {
 		companions[1] = failed({ code: 'login_not_saved', file: null, setting: null });
 		await open();
 		await until(() => expect(text()).toContain("couldn't save its login setting"));
-		expect(text()).toContain("isn't full");
+		expect(text()).toContain("isn't full. Then set its login setting again, and choose Restart.");
 	});
 	it('says what to try when its settings could not be confirmed', async () => {
 		companions[1] = failed({ code: 'not_confirmed', file: null, setting: null });
