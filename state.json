@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-25T18:38:49Z",
+  "updated_at": "2026-12-25T21:41:35Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-25T18:38:49Z",
+  "last_heartbeat": "2026-12-25T21:41:35Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9534,10 +9534,10 @@
         "status": "watch; act if it repeats in CI"
       }
     ],
-    "last_heartbeat_note": "2026-12-25T18:40Z: be772bb7 passed every test; 0ab141c1 and f7eeefdf run, nothing failed. macOS, fuzz, E2E and release nightlies green.",
+    "last_heartbeat_note": "2026-12-25T21:41Z: 7055ef92 passed every test; 9ff084aa runs, nothing failed. macOS, fuzz, E2E and release nightlies green.",
     "last_green": {
-      "commit": "be772bb7",
-      "at": "2026-12-25T18:40Z",
+      "commit": "7055ef92",
+      "at": "2026-12-25T21:41Z",
       "note": "full CI and web green"
     }
   },
@@ -11940,58 +11940,58 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-25T18:38:49Z",
+    "updated": "2026-12-25T21:41:35Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-funnel-crash-reconcile",
+        "slice": "X-ci-windows-lib",
         "role": "build",
         "agent": "claude",
-        "doing": "Counts that stay right after a crash: its review's points are fixed, in the full tests before the push. Faster Windows tests next",
-        "since": "2026-12-25T09:38:21Z",
+        "doing": "Faster Windows tests: with a reviewer. Late results counted right after a crash: in its last checks",
+        "since": "2026-12-25T21:41:35Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
       },
       {
         "slot": 2,
-        "slice": "X-sec-SD-21",
+        "slice": "X-worker-memory-return",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for workers: reviewed, one more test, then its pull request. Two small worker memory changes wait for it",
-        "since": "2026-12-25T00:11:25Z",
+        "doing": "A worker gives freed memory back at once: with a reviewer. A smaller crawler table follows on top of it",
+        "since": "2026-12-25T21:41:35Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn8rS1ftrSjA1hGU236"
       },
       {
         "slot": 3,
-        "slice": "X-upgrade-smoke-main",
+        "slice": "X-release-ready",
         "role": "build",
         "agent": "claude",
-        "doing": "Every release is tested as an update from each published version: approved, final tests. Checks around the release next",
-        "since": "2026-12-25T18:38:49Z",
+        "doing": "One check before a release is tagged: approved, in its last checks. The page for the release day is drafted",
+        "since": "2026-12-25T21:41:35Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
       },
       {
         "slot": 4,
-        "slice": "X-va-small-marks",
+        "slice": "X-va-search-bar-open",
         "role": "build",
         "agent": "claude",
-        "doing": "Small corrections to badges and counts: being updated to main. The search bar's buttons wait for the page layout",
+        "doing": "Search's buttons always in view: built, waits for the page layout to land",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
-        "since": "2026-12-25T18:38:49Z"
+        "since": "2026-12-25T21:41:35Z"
       },
       {
         "slot": 5,
         "slice": "X-cmp-add-watch",
         "role": "build",
         "agent": "claude",
-        "doing": "Watching an app you added by its address: with its reviewer. The guide's chapters 8 and 9 are being written",
+        "doing": "Watching an app you added by its address: approved, goes in after the page layout. The guide's chapters 8 and 9 follow",
         "since": "2026-12-25T18:38:49Z",
         "status": "active",
         "owner": "runner",
@@ -12002,7 +12002,7 @@
         "slice": "X-cmp-first-start",
         "role": "build",
         "agent": "claude",
-        "doing": "Prowlarr and qBittorrent under the Linux service: cause found, fix in its checks. A private fix is pushed first",
+        "doing": "Prowlarr and qBittorrent under the Linux service: with a reviewer",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12013,7 +12013,7 @@
         "slice": "X-va-page-frame",
         "role": "build",
         "agent": "claude",
-        "doing": "One page width and header on every page: being updated to main, then its review",
+        "doing": "One page width and header on every page: checks green, second look at the review's points",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-25T12:38:46Z",
@@ -12021,13 +12021,13 @@
       },
       {
         "slot": 8,
-        "slice": "M8-DR",
+        "slice": "X-about-support",
         "role": "build",
         "agent": "claude",
-        "doing": "The design review for 1.0 is prepared and waits for the last screen changes",
+        "doing": "An About page with version, links and support: built, waits for the page layout to land",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-25T18:38:49Z",
+        "since": "2026-12-25T21:41:35Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-25T18:38:49Z",
+  "heartbeat": "2026-12-25T21:41:35Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13221,7 +13221,7 @@
     ]
   },
   "next_pick": {
-    "note": "2026-12-25T18:40Z: all eight slots are busy. Next, in order: the private security fixes; X-funnel-crash-reconcile (-b), X-ci-windows-lib (slot 1); X-va-page-frame's parts, X-va-small-marks and X-va-search-bar-open, then M8-DR and X-guide-shots-refresh; X-cmp-first-start, X-cmp-service-folder, X-cmp-update-folder, X-cmp-real-smoke-win (slot 6); X-cmp-add-watch and M8-DOC-3b-2 (slot 5); X-release-ready, X-release-verify, X-release-sheet (slot 3); X-worker-prepare-panic (slot 2); X-consent-gate-lift-account; M8-DOC-3a-3; small slices from the runner's notes.",
+    "note": "2026-12-25T21:41Z: all eight slots are busy. Next, in order: X-va-page-frame part 2, then X-cmp-add-watch, X-about-support, X-va-search-bar-open and part 3, M8-DR and X-guide-shots-refresh; X-worker-memory-return, X-sampler-table-compact, then the 24 h crawler qualification (G-cr-qual) on testerbox after the recovery crawl ends; X-cmp-first-start, X-cmp-service-folder, X-cmp-update-folder, X-cmp-real-smoke (-win); X-ci-windows-lib, X-funnel-crash-reconcile-b; X-release-ready, X-release-verify, X-release-sheet; X-worker-prepare-panic; M8-DOC-3b-2, -3b-3, M8-DOC-3a-3; X-vs-bitmagnet-testerbox; X-consent-gate-lift-account; small slices from the runner's notes.",
     "unheld": true
   },
   "merge_order": [],
