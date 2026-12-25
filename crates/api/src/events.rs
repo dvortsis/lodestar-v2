@@ -723,7 +723,8 @@ impl EventHub {
     /// frames with heartbeats between, until it goes away, the hub closes,
     /// a newer stream of its session replaces it, a frame waits longer
     /// than [`EventsConfig::send_timeout`] for room, or `signed_in` (asked
-    /// at each heartbeat) says its session has ended. The client's task
+    /// at each heartbeat, however busy the stream or slow the client) says
+    /// its session has ended. The client's task
     /// holds `slot`, so it's released when the task ends, whether or not
     /// the server still holds the body.
     fn stream(
@@ -741,45 +742,30 @@ impl EventHub {
             .then(|| self.live.watch(session))
             .flatten();
         let every = self.live.config().every;
-        let (out, rx) = mpsc::channel::<Bytes>(self.config.queue.max(1));
-        let mut closed = self.closed.subscribe();
+        let (tx, rx) = mpsc::channel::<Bytes>(self.config.queue.max(1));
+        let closed = self.closed.subscribe();
         let heartbeat = self.config.heartbeat;
         let send_timeout = self.config.send_timeout;
         let retry = Bytes::from(format!("retry: {}\n\n", self.config.retry.as_millis()));
         tokio::spawn(async move {
-            // Held here, not by the body: a server that can't write to the
-            // socket stops polling the body, and would hold the slot with it.
-            let slot = slot;
-            // Gives up when the hub closes, the stream is replaced, or the
-            // client hasn't made room within `send_timeout`.
-            let send = |frame: Bytes, closed: &watch::Receiver<bool>| {
-                let out = out.clone();
-                let mut closed = closed.clone();
-                let slot = &slot;
-                async move {
-                    tokio::select! {
-                        biased;
-                        _ = closed.wait_for(|c| *c) => Sent::Stop,
-                        () = slot.replaced() => Sent::Replaced,
-                        sent = tokio::time::timeout(send_timeout, out.send(frame)) => {
-                            match sent {
-                                Ok(Ok(())) => Sent::Ok,
-                                _ => Sent::Stop,
-                            }
-                        }
-                    }
-                }
+            let start = tokio::time::Instant::now() + heartbeat;
+            let mut beat = tokio::time::interval_at(start, heartbeat);
+            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut out = Out {
+                tx,
+                closed,
+                slot,
+                send_timeout,
+                beat,
+                signed_in,
             };
             // True when a newer stream of the session took the slot.
             let replaced = 'run: {
-                match send(retry, &closed).await {
+                match out.send(retry).await {
                     Sent::Ok => {}
                     Sent::Stop => break 'run false,
                     Sent::Replaced => break 'run true,
                 }
-                let start = tokio::time::Instant::now() + heartbeat;
-                let mut beat = tokio::time::interval_at(start, heartbeat);
-                beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 // Live counts: a change marks them due; they go out no sooner
                 // than `next_live`, so counts in between are combined.
                 // Due at once: a count may have grown before this connection.
@@ -789,9 +775,20 @@ impl EventHub {
                 loop {
                     let frames = tokio::select! {
                         biased;
-                        _ = closed.wait_for(|c| *c) => break 'run false,
-                        () = slot.replaced() => break 'run true,
-                        () = out.closed() => break 'run false,
+                        _ = out.closed.wait_for(|c| *c) => break 'run false,
+                        () = out.slot.replaced() => break 'run true,
+                        () = out.tx.closed() => break 'run false,
+                        // Before the events: a steady flow of them must
+                        // never put it off.
+                        _ = out.beat.tick() => {
+                            // Expired, signed out, or the password changed
+                            // (which ends every other session): the stream
+                            // ends with it.
+                            if !(out.signed_in)() {
+                                break 'run false;
+                            }
+                            vec![Bytes::from_static(b": keep-alive\n\n")]
+                        }
                         item = sub.next() => match item {
                             Some(Item::Event(s)) => vec![s.frame.clone()],
                             Some(Item::Resync(reason)) => {
@@ -818,17 +815,9 @@ impl EventHub {
                                 .map(|e| frame(None, &Event::SearchLive(e)))
                                 .collect()
                         }
-                        _ = beat.tick() => {
-                            // Expired, or the password changed (which ends
-                            // every other session): the stream ends with it.
-                            if !signed_in() {
-                                break 'run false;
-                            }
-                            vec![Bytes::from_static(b": keep-alive\n\n")]
-                        }
                     };
                     for frame in frames {
-                        match send(frame, &closed).await {
+                        match out.send(frame).await {
                             Sent::Ok => {}
                             Sent::Stop => break 'run false,
                             Sent::Replaced => break 'run true,
@@ -840,7 +829,7 @@ impl EventHub {
             // takes a slot back), if there's room: one that isn't reading
             // gets nothing. Its next stream's `retry:` resets the wait.
             if replaced {
-                let _ = out.try_send(Bytes::from_static(REPLACED_FRAME));
+                let _ = out.tx.try_send(Bytes::from_static(REPLACED_FRAME));
             }
         });
         Body::from_stream(Frames { rx })
@@ -886,6 +875,48 @@ enum Sent {
     Stop,
     /// A newer stream of the session took the slot.
     Replaced,
+}
+
+/// The way to one client: its queue, its slot and its session's clock.
+/// The client's task holds it, not the body: a server that can't write to
+/// the socket stops polling the body, and would hold the slot with it.
+struct Out<F> {
+    tx: mpsc::Sender<Bytes>,
+    closed: watch::Receiver<bool>,
+    slot: Slot,
+    send_timeout: Duration,
+    beat: tokio::time::Interval,
+    signed_in: F,
+}
+
+impl<F: Fn() -> bool> Out<F> {
+    /// Sends `frame`. Gives up when the hub closes, the stream is
+    /// replaced, the client hasn't made room within `send_timeout`, or a
+    /// heartbeat meanwhile finds its session ended.
+    async fn send(&mut self, frame: Bytes) -> Sent {
+        let give_up = tokio::time::sleep(self.send_timeout);
+        tokio::pin!(give_up);
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.closed.wait_for(|c| *c) => return Sent::Stop,
+                () = self.slot.replaced() => return Sent::Replaced,
+                room = self.tx.reserve() => return match room {
+                    Ok(room) => {
+                        room.send(frame);
+                        Sent::Ok
+                    }
+                    Err(_) => Sent::Stop,
+                },
+                () = &mut give_up => return Sent::Stop,
+                _ = self.beat.tick() => {
+                    if !(self.signed_in)() {
+                        return Sent::Stop;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The last frame of a replaced stream: a `retry:` of 30 s, so with more
@@ -1479,6 +1510,68 @@ mod tests {
             start.elapsed()
         );
         assert!(lock(&h.slots).per_session.is_empty());
+        drop(body);
+    }
+
+    /// Events that never pause, and a client that reads one frame a second.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_stream_still_checks_its_session() {
+        let config = EventsConfig {
+            queue: 1,
+            ..EventsConfig::default()
+        };
+        let heartbeat = config.heartbeat;
+        let h = hub(config);
+        let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let signed_in = {
+            let live = live.clone();
+            move || live.load(Ordering::Relaxed)
+        };
+        let mut body = h
+            .stream(h.acquire(1).unwrap(), all(), None, signed_in)
+            .into_data_stream();
+        let start = tokio::time::Instant::now();
+        let mut ended = None;
+        loop {
+            // More events than it reads: one is always waiting.
+            for _ in 0..3 {
+                h.publish(&torrents(1)).unwrap();
+            }
+            if next_chunk(&mut body).await.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // It stays open while the session does.
+            if ended.is_none() && start.elapsed() > heartbeat * 3 {
+                live.store(false, Ordering::Relaxed);
+                ended = Some(tokio::time::Instant::now());
+            }
+            if let Some(at) = ended {
+                assert!(at.elapsed() < heartbeat * 2, "still open");
+            }
+        }
+        assert!(ended.is_some(), "ended while signed in");
+        assert_eq!(h.streams(), 0);
+    }
+
+    /// The check goes on while a frame waits for room.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_waiting_for_room_still_checks_its_session() {
+        let config = EventsConfig {
+            queue: 1,
+            ..EventsConfig::default()
+        };
+        let (heartbeat, timeout) = (config.heartbeat, config.send_timeout);
+        assert!(heartbeat * 3 / 2 < timeout);
+        let h = hub(config);
+        let body = h.stream(h.acquire(1).unwrap(), all(), None, || false);
+        let start = tokio::time::Instant::now();
+        // `retry:` fills the queue; the first event waits for room.
+        h.publish(&torrents(1)).unwrap();
+        while h.streams() != 0 {
+            assert!(start.elapsed() < heartbeat * 3 / 2, "still held");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         drop(body);
     }
 

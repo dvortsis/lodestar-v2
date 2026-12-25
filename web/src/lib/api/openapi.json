@@ -5907,7 +5907,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Clears the session cookie. The body is ignored but must be JSON.",
+        "summary": "Ends the session the cookie names and clears the cookie. Other sessions\ngo on. The body is ignored but must be JSON.",
         "operationId": "logout",
         "requestBody": {
           "description": "Any JSON, such as `{}`.",
@@ -5935,6 +5935,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The session has ended and the cookie is cleared, but that couldn't be saved (`sign_out_not_saved`). Free up disk space, then sign out other sessions.",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Clears the session cookie."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }

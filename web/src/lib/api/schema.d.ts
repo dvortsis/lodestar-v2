@@ -1557,7 +1557,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Clears the session cookie. The body is ignored but must be JSON. */
+        /**
+         * Ends the session the cookie names and clears the cookie. Other sessions
+         *     go on. The body is ignored but must be JSON.
+         */
         post: operations["logout"];
         delete?: never;
         options?: never;
@@ -16733,6 +16736,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            /** @description The session has ended and the cookie is cleared, but that couldn't be saved (`sign_out_not_saved`). Free up disk space, then sign out other sessions. */
+            500: {
+                headers: {
+                    /** @description Clears the session cookie. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];
