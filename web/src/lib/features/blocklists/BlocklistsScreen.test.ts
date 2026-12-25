@@ -79,9 +79,7 @@ describe('blocklist subscriptions', () => {
 		const list = connected(4);
 		setup(
 			subscriptions({
-				connected: [
-					{ ...list, updated_at: 1_790_000_000, figures: { ...list.figures, measured: true } }
-				]
+				connected: [{ ...list, figures: { ...list.figures, measured: true } }]
 			})
 		);
 		const text = (await screen.findByTestId('list-4-figures')).textContent!.trim();
