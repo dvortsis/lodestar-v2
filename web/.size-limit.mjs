@@ -567,7 +567,8 @@ const eventNamesLimits = {
 	// runner §2.26, X-sec-SD-12: measured 7.28 kB with the rollback's credentials event.
 	system: '7300 B',
 	// runner §2.26, X-sec-SD-01: measured 1715 B with the old-page sign-in event, rounded up to 64 B.
-	auth: '1728 B',
+	// runner §2.26, X-sec-SD-22: measured 1812 B with the full-list event, rounded up to 64 B.
+	auth: '1856 B',
 	// runner §2.26, X-vpn-bind: measured 1174 B with the bootstrap-name event, rounded up to 64 B.
 	// runner §2.26, X-vpn-logs: measured 1364 B with the other-interface event, rounded up to 64 B.
 	dht: '1408 B',
@@ -589,7 +590,8 @@ const eventNamesLimits = {
 	// runner §2.26, X-sec-SD-24: measured 6800 B with the four check events, + 10%, rounded up to 64 B.
 	workers: '7488 B',
 	api: '650 B',
-	companions: '1160 B',
+	// X-cmp-home-guard (runner grant, 2026-12-25): 1,160 → 1,164 B, measured 1,164 B: a failed start too.
+	companions: '1164 B',
 	// runner §2.26, X-tls-root-load-event: measured 1220 B with the two root-load events, + 300 B.
 	integrations: '1520 B',
 	// runner §2.26, X-healthz-count-async: measured 3432 B with the torrents-counted event and the
@@ -1725,7 +1727,8 @@ export default [
 	// X-crfix-web (runner §2.26, 2026-12-05): +135 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
 	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 	// 33.71 KB → 33,792 B, measured 33,722 B.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '34048 B'),
+	// X-va-settings (runner §2.26, 2026-12-25), +~200 B: the scrolling list → 34,122 B, measured 34,110 B.
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '34122 B'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1816,8 +1819,9 @@ export default [
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
 	// couldn't be saved (X-sec-S6-05-b); 3.52 kB with one for settings that weren't confirmed and a
 	// fuller warning (X-cmp-pins); 3,537 B with what to do about one that couldn't be saved (runner
-	// grant, 2026-12-25).
-	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3537 B'),
+	// grant, 2026-12-25). + the reason for a refused downloads folder (X-cmp-home-guard, runner
+	// grant, 2026-12-25): 3,537 → 3,729 B, measured 3,729 B.
+	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3729 B'),
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
 	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
 	// 7,715 B with `main`'s newer Vite.
@@ -1946,21 +1950,29 @@ export default [
 					// measured 32,080 B.
 					// X-filter16-fix (runner §2.26): 32,192 → 32,330 B, measured 32,298 B (main 32,116 B), for
 					// loading the notice about exceptions that don't apply; its text is on demand.
-					'32640 B'
+					// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 32,707 B, measured 32,695 B.
+					'32707 B'
 				: name === 'JobsScreen'
-					? '28620 B' // X-va-page-frame-a (runner grant, 2026-12-25): 28,608 → 28,620 B, measured 28,610 B: an unknown address is the not-found page
+					? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
+						// 28,608 → 28,789 B, measured 28,777 B.
+						'28789 B'
 					: name === 'BlocklistsScreen'
-						? '30720 B'
+						? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
+							// 30,720 → 30,864 B, measured 30,852 B.
+							'30864 B'
 						: name === 'CompanionsScreen'
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
 								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
 								// + loading the web login's part (X-sec-S6-05): 34.46 → 34.6 KB, measured 34.47 kB.
 								// + the page's own value in the API client (X-sec-SD-01): 34,848 B, measured 34,807 B.
 								// + the login setting's button and panel (X-sec-S6-05-b): 35,040 B, measured 34,996 B.
-								'35040 B'
+								// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
+								// 35,040 → 35,180 B, measured 35,159 B.
+								'35180 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
-									'36224 B'
+									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
+									'36280 B'
 								: name === 'NotificationsScreen'
 									? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.51 KB → 46,548 B, measured
 										// 46,548 B (+38 B): the form engine's own control for a server-made secret.
@@ -1990,7 +2002,9 @@ export default [
 													: name === 'UploadScreen'
 														? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 															// 27.84 KB → 28,032 B, measured 27,906 B.
-															'28288 B'
+															// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
+															// 28,288 → 28,447 B, measured 28,435 B.
+															'28447 B'
 														: name === 'UpdatesScreen'
 															? // Room for X-sec-SD-06 beside X-sec-SD-01-b and X-sec-SD-23 (runner §2.26, 2026-12-23):
 																// 45 KB → 45,248 B, measured 45,176 B with all three.
@@ -2085,7 +2099,9 @@ export default [
 	entry('Settings screen icons (on demand)', settingsIconsLazy, '1.66 KB'),
 	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 	// 6 KB → 6,400 B, measured 6,292 B (with the command palette's own `/system` check).
-	entry('Settings find (on demand)', settingsFindLazy, '6400 B'),
+	// X-va-settings (runner §2.26, 2026-12-25): 6,400 → 9,931 B, measured 9,919 B (main 6,241 B): the hand-built
+	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
+	entry('Settings find (on demand)', settingsFindLazy, '9931 B'),
 	// X-va-page-frame-a: with the full-page state screen it shows.
 	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '4016 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.

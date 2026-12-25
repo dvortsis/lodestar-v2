@@ -3,8 +3,9 @@
 // below 1024 px the page reads in that order in the DOM itself. Which copy shows at which width is
 // CSS (jsdom applies no media queries); the e2e spec `settings-overview-narrow.keyboard.test.ts`
 // checks that, with the Tab order, in a browser.
-import { expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { render, waitFor } from '@testing-library/svelte';
+import { stubLayout } from '$lib/ui/lists/testing/layout';
 import IconGear from '~icons/ph/gear-bold';
 import { screens } from '../shell/screens';
 import OverviewScreen from './OverviewScreen.svelte';
@@ -12,7 +13,11 @@ import ShellWithOverview from './testing/ShellWithOverview.svelte';
 
 const page = vi.hoisted(() => ({ url: new URL('http://x/settings'), params: {} }));
 vi.mock('$app/state', () => ({ page }));
-vi.mock('$app/navigation', () => ({ goto: vi.fn(() => Promise.resolve()) }));
+beforeAll(() => stubLayout());
+vi.mock('$app/navigation', () => ({
+	goto: vi.fn(() => Promise.resolve()),
+	afterNavigate: vi.fn()
+}));
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
 // The reads never answer: the sections render their headings and loading lines, which is all the
 // order needs.

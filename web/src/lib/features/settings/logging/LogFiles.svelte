@@ -195,7 +195,7 @@
 				{/if}
 				<!-- eslint-disable svelte/no-navigation-without-resolve -- an API download, not a page -->
 				<a
-					class="underline"
+					class="target underline"
 					href={archiveHref}
 					download
 					onclick={ticketed}
@@ -218,7 +218,7 @@
 							>{/if}
 						<!-- eslint-disable svelte/no-navigation-without-resolve -- an API download, not a page -->
 						<a
-							class="ms-auto underline"
+							class="target ms-auto underline"
 							href={fileHref(f)}
 							download
 							onclick={ticketed}

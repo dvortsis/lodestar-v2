@@ -1557,7 +1557,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Clears the session cookie. The body is ignored but must be JSON. */
+        /**
+         * Ends the session the cookie names and clears the cookie. Other sessions
+         *     go on. The body is ignored but must be JSON.
+         */
         post: operations["logout"];
         delete?: never;
         options?: never;
@@ -4513,6 +4516,8 @@ export interface components {
              *     login, as on a full disk),
              *     `not_confirmed` (Lodestar couldn't check or set its settings in
              *     time, or something else answered on its port),
+             *     `downloads_home` (its downloads folder is a home folder, holds one or
+             *     is hidden in one),
              *     `api_key_missing` (Lodestar has no key for it: make a new one) or
              *     `settings_damaged` (its settings file can't be read).
              */
@@ -16733,6 +16738,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            /** @description The session has ended and the cookie is cleared, but that couldn't be saved (`sign_out_not_saved`). Free up disk space, then sign out other sessions. */
+            500: {
+                headers: {
+                    /** @description Clears the session cookie. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];

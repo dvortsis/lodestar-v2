@@ -70,6 +70,10 @@ The block of temporary local ports Windows hands out to outgoing connections. Lo
 
 A PowerShell window opened with **Run as administrator**. Windows asks you to confirm. Only an elevated window can read Lodestar's private Windows data folder.
 
+## Feed token
+
+A secret at the end of a feed's address that lets a feed reader read your alert feeds, and nothing else. Lodestar shows it once.
+
 ## FUSE
 
 The layer behind Unraid's `/mnt/user` paths. It adds overhead that databases notice.

@@ -475,7 +475,8 @@ fn downloads_refusal(code: &str) -> String {
              may write to it (the guide's section 8.5)"
             .into(),
         _ => "--downloads: give a full path like /srv/downloads, using only letters, digits, \
-             spaces and - _ . (not a system folder or a home folder itself)"
+             spaces and - _ . (not a system folder, a home folder, a folder that holds one or a hidden folder in one; a \
+             folder inside it, like Downloads, is fine)"
             .into(),
     }
 }

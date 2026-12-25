@@ -1685,6 +1685,9 @@ async fn a_failed_start_gives_its_own_reason() {
     refused().await;
     *w.run.refuse.lock().unwrap() = Some("not_started");
     assert_eq!(restart().await, None, "it never got to its settings");
+    // One whose downloads folder is a home folder says so, until it starts.
+    *w.run.refuse.lock().unwrap() = Some("downloads_home");
+    assert_eq!(restart().await, Some("downloads_home"));
     *w.run.refuse.lock().unwrap() = None;
 
     refused().await;

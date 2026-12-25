@@ -8,6 +8,7 @@
 	"auth_password_label": "Password",
 	"auth_logout": "Sign out",
 	"auth_logout_failed": "Couldn't sign out: Lodestar isn't responding. Check that it's running, then try again.",
+	"auth_logout_unsaved": "You're signed out in this browser. Lodestar couldn't save that, so free up disk space and sign out other sessions once you're back in.",
 	"auth_setup_title": "Set up Lodestar",
 	"auth_setup_lead": "Verify access, then set a password.",
 	"auth_setup_crawler_waits": "The crawler doesn't connect to the network until setup is done. It then starts on its own.",

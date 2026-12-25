@@ -1,12 +1,15 @@
 // The session as the shell sees it, and the hooks W9's shell installs (see README.md).
 // Deliberately free of components and brand assets: the shell imports this on first load.
-import { api, onLoginRequired, onSessionOk } from '$lib/api/client';
+import { api, ApiError, keepPage, onLoginRequired, onSessionOk } from '$lib/api/client';
 import { clearDetailCaches } from '$lib/features/detail/cache';
 import { toLogin, toLoginFrom, toSetup } from './nav';
 
 export type SessionStatus = 'unknown' | 'signed_in' | 'signed_out' | 'setup_required';
 
-const session = $state<{ status: SessionStatus }>({ status: 'unknown' });
+const session = $state<{ status: SessionStatus; unsaved: boolean }>({
+	status: 'unknown',
+	unsaved: false
+});
 
 // --- Settings drafts and the sign-in (X-session-draft-keep) ------------------------------------
 // The Settings form keeps an unsaved draft in `sessionStorage` across a sign-in that a session
@@ -121,6 +124,11 @@ export function currentSession(): SessionStatus {
 	return session.status;
 }
 
+/** This tab signed out, but the server couldn't save it: the sign-in page says so. */
+export function signOutUnsaved(): boolean {
+	return session.unsaved;
+}
+
 /** Records what a request showed about the session (the forms and the hooks below call it). */
 export function setSession(status: SessionStatus): void {
 	// However it's learned (a 401, GET /auth, a refused sign-in), an instance that needs its
@@ -200,13 +208,37 @@ export function rearmSignIn(): void {
  * drafts may be kept again, and the session is signed in.
  */
 export function signedIn(): void {
+	session.unsaved = false;
 	setSignIn(null);
 	setSession('signed_in');
 }
 
-/** Ends the session and goes to the sign-in page. Rejects (staying put) if the server can't be reached. */
+/**
+ * Ends the session and goes to the sign-in page, which says so if the server couldn't save it
+ * (`signOutUnsaved`). Rejects (staying put) if the server can't be reached.
+ */
 export async function logout(): Promise<void> {
-	await api.post('/logout', { body: {} });
+	const send = () => api.post('/logout', { body: {} });
+	const unsaved = (e: unknown) => e instanceof ApiError && e.code === 'sign_out_not_saved';
+	session.unsaved = false;
+	let cut = false;
+	try {
+		// Once more after any other error: the answer may have been lost on its way, after the session
+		// ended. A repeat then says it's done, so a 500 whose code didn't arrive counts as unsaved.
+		await send().catch((e) => {
+			if (unsaved(e)) throw e;
+			cut = e instanceof ApiError && e.code === 'http_500';
+			return send();
+		});
+	} catch (e) {
+		if (!unsaved(e)) throw e;
+		cut = true;
+	}
+	if (cut) {
+		// This browser is signed out all the same: its cookie is cleared, and so is the page's value.
+		keepPage('');
+		session.unsaved = true;
+	}
 	// Signing out ends whatever was staged in this tab: nothing is kept for the next sign-in, and
 	// no draft can be written again until it (a pending debounce, a form torn down later).
 	setSignIn('signedout');

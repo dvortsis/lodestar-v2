@@ -1,6 +1,6 @@
 # Chapter 7: Connect other apps
 
-This chapter lets Prowlarr, Sonarr and Radarr search Lodestar, and copies your torrents into [bitmagnet](glossary.md#bitmagnet).
+This chapter lets Prowlarr, Sonarr and Radarr search Lodestar, puts an alert in your feed reader, and copies your torrents into [bitmagnet](glossary.md#bitmagnet).
 
 > [!NOTE]
 > **What you will learn**
@@ -8,6 +8,7 @@ This chapter lets Prowlarr, Sonarr and Radarr search Lodestar, and copies your t
 > - Connect Prowlarr to Lodestar, and Sonarr or Radarr through it.
 > - Add the categories Sonarr misses when you connect it directly.
 > - Read the errors the apps show, and fix each one.
+> - Follow an alert in a feed reader.
 > - Export your torrents to bitmagnet and check the file is complete.
 
 ## 7.1 Know what other apps can take from Lodestar
@@ -22,19 +23,22 @@ Both leave out the same things, whatever you ask for:
 
 - torrents from private sources and private trackers;
 - hidden torrents (your filter rules apply);
-- unverified torrents;
+- unverified torrents (torrents you imported from another indexer are included);
 - anything blocklisted or removed.
 
-Adult torrents are left out too. The bitmagnet export can include them when you turn that on (section 7.7). The settings screens have no switch for adult results in Torznab yet **(planned)**.
+Adult torrents are left out too. The bitmagnet export can include them when you turn that on (section 7.8). The settings screens have no switch for adult results in Torznab yet **(planned)**.
 
 Torznab results are magnet links only. Your download client needs its [DHT](glossary.md#dht) turned on to fetch them.
+
+> [!NOTE]
+> **Settings → Integrations** has a **Torznab address** too. That one is for another app's address, not Lodestar's. To let apps search Lodestar, use **Outputs**.
 
 ## 7.2 Create a Torznab key
 <!-- index: Torznab key; API key; password dialog; key rotation -->
 
 A Torznab key lets one app search Lodestar, and nothing else. It isn't your password, and it can't sign in to the web UI or change settings.
 
-Lodestar keeps only a hash of each key, so it shows a key once, when you create it. Make one key per app, named after the app. Then you can revoke one without breaking the others.
+Lodestar keeps only a hash of each key, so it shows a key once, when you create or regenerate it. Make one key per app, named after the app. Then you can revoke one without breaking the others.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/outputs-dark.png">
@@ -68,7 +72,7 @@ Prowlarr is an app that manages indexers for Sonarr and Radarr. Connect Lodestar
 | **Through Prowlarr (recommended)** | One Lodestar key, kept in Prowlarr. Sonarr and Radarr reach Lodestar through Prowlarr and get the right categories by themselves. |
 | Directly in Sonarr or Radarr | One key per app, and you set the categories yourself (section 7.4). |
 
-The address to use is on **Settings → Outputs**, under **Torznab address**. It looks like `http://<server-ip>:8090/api/v1/torznab`. Here `<server-ip>` is the address of the computer running Lodestar, and `8090` is the web UI port you set when you installed it.
+The address to use is on **Settings → Outputs**, under **Torznab address**. It looks like `http://<server-ip>:8090/api/v1/torznab`. Here `<server-ip>` is the address of the computer running Lodestar, and `8090` is the web UI port you set when you installed it. The screen fills in the address you opened Lodestar at. If that says `localhost` and the app runs elsewhere, put the server's address in its place.
 
 > [!WARNING]
 > Prowlarr reaches Lodestar on the web UI port, `8090`. Keep that port off the internet: run Prowlarr on the same network, or reach it over a [VPN](glossary.md#vpn) ([section 3.1](03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)). Never forward `8090` on your router.
@@ -132,8 +136,8 @@ Lodestar files each torrent under a [Newznab category](glossary.md#newznab-categ
 
 | Category | What Lodestar lists there | Sonarr's default |
 |---|---|---|
-| `5000` TV | Shows whose resolution isn't in the name | Missing: add it |
-| `5045` TV UHD | 4K shows | Missing: add it |
+| `5000` TV | Every show, also those whose resolution isn't in the name | Missing: add it |
+| `5045` TV UHD | 4K and 8K shows | Missing: add it |
 | `5030` TV SD, `5040` TV HD | Shows in standard or high definition | Included |
 
 These are category numbers, not ports. Lodestar serves Torznab on its web UI port, `8090` by default.
@@ -147,17 +151,18 @@ Prowlarr, Sonarr and Radarr show Lodestar's errors in their own long messages, w
 
 | The message contains | What it means | What to do |
 |---|---|---|
-| **invalid credentials**, **Invalid API key**, `[401:Unauthorized]` or `[403:Forbidden]` | The key is wrong, expired, revoked or regenerated, or it lacks Torznab access | Create a new key on **Settings → Outputs** and paste it into the app |
-| `[429:TooManyRequests]` | The app asked too often, or this address tried too many wrong keys | Wait a few minutes. The app pauses Lodestar for a while, then tries again by itself |
-| `[503:ServiceUnavailable]` | Search is turned off in Lodestar | Turn on **Enable search** in **Settings → Search & ranking**, then restart Lodestar |
+| **invalid credentials**, **Invalid API key**, `[401:Unauthorized]` or `[403:Forbidden]` | The key is wrong, revoked or regenerated, or it lacks Torznab access | Create a new key on **Settings → Outputs** and paste it into the app |
+| `[429:TooManyRequests]` | The app asked too often, or its address tried too many wrong keys | If the key is wrong, paste the right one: it works at once. If it's right, wait a few minutes. The app pauses Lodestar for a while, then tries again by itself |
+| `[503:ServiceUnavailable]` | Lodestar can't search right now: it's too busy, the search took too long, or search is turned off | Wait a minute and test again. If it stays, check that **Enable search** is on in **Settings → Search & ranking**. If you had to turn it on, restart Lodestar |
 | **timed out**, **Connection refused**, **connection failure** or **DNS** | The app can't reach Lodestar at that address | Check the address and port from the app's computer or container. Inside a container, don't use `localhost` (section 7.3) |
 | `[421:MisdirectedRequest]` | The app reaches Lodestar by a name Lodestar doesn't know | Use Lodestar's IP address, or add the name ([section 3.1](03-keep-lodestar-safe.md#open-lodestar-by-a-name)) |
 | `[404:NotFound]` | The URL or the API Path is wrong | Set **URL** to the **Torznab address** and **API Path** to `/api` |
+| Words such as **invalid** or **XML**, but no number from this table | The URL probably reaches Lodestar's web page, not Torznab | Check that **URL** ends in `/api/v1/torznab` |
 | **no results** | Lodestar has nothing in those categories yet | Wait until Lodestar has indexed some shows or movies, then test again |
 
-Both search being off and a timeout say **server is unavailable**. Look for `[503:ServiceUnavailable]` (search is off) or **timed out** (the app can't reach Lodestar).
+Both a 503 and a timeout say **server is unavailable**. Look for `[503:ServiceUnavailable]` (Lodestar answered, but can't search now) or **timed out** (the app can't reach Lodestar).
 
-Keys made on **Settings → Outputs** always have Torznab access. A key from **Settings → Security** without the Torznab scope gets the credentials error.
+Keys made on **Settings → Outputs** always have Torznab access. For a key made on **Settings → Security**, tick **Torznab** under **What it can reach**. Without it, the app shows the credentials error.
 
 ## 7.6 Regenerate or revoke a key
 <!-- index: regenerate key; revoke key; leaked key -->
@@ -177,9 +182,35 @@ To regenerate a key:
 
 To stop an app for good, select **Revoke** instead, then **Revoke key**. This can't be undone: to connect the app again, create a new key.
 
-For keys with other access, or any other app's key, open **Settings → Security**.
+Keys without Torznab access, and feed tokens, are on **Settings → Security**.
 
-## 7.7 Export your torrents to bitmagnet
+## 7.7 Follow an alert in a feed reader
+<!-- index: RSS feed; feed reader; feed token; feed address -->
+
+An alert can have an RSS feed: a page that a feed reader, or a torrent client that reads feeds, checks for news. It lists the alert's 50 newest matches, each with its magnet link. Private and hidden torrents are left out. Adult torrents follow **Show adult content**.
+
+You turn the feed on when you create the alert. An alert you already have can't get one later: create it again.
+
+1. On **Search**, search for what you want to follow, and select **Create alert**.
+2. Give it a **Name**, tick **RSS feed**, then select **Create alert** ([section 5.4](05-use-lodestar.md#create-an-alert-from-a-search)).
+3. Open the alert on **Alerts**, and copy its **RSS feed address**, such as `/api/v1/feeds/12`.
+4. Go to **Settings → Security**. Under **New key or token**, enter a **Name**, such as your feed reader's.
+5. Under **Kind**, choose **Feed token: reads every feed, nothing else**. Select **Create…** and confirm with your password.
+   **Result:** The [feed token](glossary.md#feed-token) shows once. Copy it.
+6. In the feed reader, add this address, with your server's address, the alert's number and your token:
+
+   ```text
+   http://<server-ip>:8090/api/v1/feeds/12?token=<token>
+   ```
+
+   **Result:** The reader shows the alert's matches. A new alert starts empty.
+
+> [!WARNING]
+> The whole address is a secret: whoever has it can read all your feeds. Use a feed reader on your own network, and never forward `8090` to reach one on the internet. If the address leaks, revoke the token on **Settings → Security** and create a new one.
+
+If the reader says **404** or "not found", check the number in the address, and that the alert's page shows an **RSS feed address**. If it says **401**, the token is wrong or revoked: create a new one, and change the address in the reader.
+
+## 7.8 Export your torrents to bitmagnet
 <!-- index: bitmagnet export; Include adult torrents; Jobs; incomplete export -->
 
 bitmagnet is another torrent indexer. The export gives it Lodestar's torrents as a file in bitmagnet's import format. bitmagnet then looks up each torrent on the DHT itself.
@@ -188,7 +219,9 @@ bitmagnet is another torrent indexer. The export gives it Lodestar's torrents as
 
 The **Include adult torrents** switch on **Settings → Outputs** decides only what exports hold. It's separate from **Show adult content** in Appearance.
 
-**Recommended:** Off, the default. Turn it on only if you're 18 or older and want them in bitmagnet. It asks you to confirm first, because bitmagnet will look each one up on the DHT.
+It also applies when you select several results on **Search** and choose **Export** or **Copy magnets**.
+
+**Recommended:** Off, the default. Turn it on only if you're 18 or older and want them in your exports. It asks you to confirm first, because bitmagnet will look each one up on the DHT.
 
 To undo, turn it off again; it asks nothing. Files you already downloaded keep their adult torrents, so delete them if you don't want those in bitmagnet.
 
@@ -205,7 +238,7 @@ To export your torrents:
 2. Select **Download export**.
    **Result:** Your browser saves a file named like `lodestar-export-20261112-093015.bitmagnet.ndjson`, and the screen shows the progress.
 3. Wait until the screen says **Done** with the number of torrents in the file.
-   **Result:** The file is complete.
+   **Result:** The file is complete, unless a line under it says it stopped at the limit.
 
 What the screen says when it ends:
 
@@ -215,11 +248,11 @@ What the screen says when it ends:
 | **The file stopped at the limit of 1,000,000 torrents, so it isn't complete.** | Import what you have. The rest can't come in this file. |
 | **The export was cancelled** or **The export failed** | Delete the file, then select **Download export** again. |
 | **Lodestar couldn't find this export's progress.** | Open **Jobs** in Settings. If no file downloaded, try again. |
-| **Paused at … torrents. Resume it in Jobs.** | Resume it in **Settings → Jobs**, and keep the browser open while it finishes. |
+| **Paused at … torrents. Resume it in Jobs.** | Resume it in **Settings → Jobs** within 10 minutes, or it fails. Keep the browser open while it finishes. |
 | **Lodestar couldn't update this export's progress. It may still be running.** | Check **Settings → Jobs**. Import the file only once the job shows it's done. |
 
 > [!WARNING]
-> Never import a file from a cancelled or failed export. It ends partway through, and nothing inside the file says so: only the screen does.
+> Never import a file from a cancelled or failed export. It ends partway through, and nothing inside the file says so. Go by the screen, or by your browser saying that the download failed. Delete the file and export again instead.
 
 Exports also appear in **Settings → Jobs**, where you can pause, resume or cancel one.
 
@@ -243,7 +276,7 @@ Plain `curl` in PowerShell runs a different command that doesn't understand `--d
 
 **Result:** bitmagnet prints how many items it imported, then `import complete`.
 
-## 7.8 Check your understanding
+## 7.9 Check your understanding
 
 1. Why make a separate key for each app instead of sharing one?
 2. You connect Sonarr directly and it never finds 4K shows. What do you change?
@@ -255,6 +288,7 @@ Plain `curl` in PowerShell runs a different command that doesn't understand `--d
 > - Connect Prowlarr, and let it pass Lodestar to Sonarr and Radarr.
 > - Leave **API Path** at `/api`, and use the **Torznab address** as the URL.
 > - Make one key per app. Regenerate any key that leaks.
+> - Keep a feed's address secret: the token is in it.
 > - Connected directly, Sonarr needs categories `5000` and `5045` added.
 > - Import a bitmagnet export only after the screen says **Done**.
 
