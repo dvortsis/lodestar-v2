@@ -242,13 +242,13 @@ test.describe('first-run wizard', () => {
 			() => document.documentElement.scrollWidth - document.documentElement.clientWidth
 		);
 		expect(overflow).toBeLessThanOrEqual(0);
-		// The step list is compact on a phone: numbered marks in about two lines, with the current
-		// step named in full; every step keeps its name and status for a screen reader.
+		// The marks take about two lines on a phone; every step keeps its name and status for a
+		// screen reader.
 		const list = page.getByTestId('wizard-progress');
 		expect((await list.boundingBox())!.height).toBeLessThan(110);
 		await expect(page.getByTestId('wizard-step-network')).toContainText('4. Network check');
 		await expect(page.getByTestId('wizard-step-how')).toContainText('5. How it works · Not yet');
-		// The name is visually hidden on a phone (1 px box), not just off screen.
+		// The name is visually hidden (1 px box), not just off screen.
 		expect(
 			(await page.getByTestId('wizard-step-how').locator('span span').boundingBox())!.width
 		).toBeLessThanOrEqual(1);
@@ -256,29 +256,30 @@ test.describe('first-run wizard', () => {
 		await expectNoA11yViolations(page);
 	});
 
-	test('from 640 px the step list reads in full, numbered 1 to 12; at 639 px it is compact', async ({
+	test('one line says where you are, over one row of marks, at every width', async ({
 		page,
 		go
 	}) => {
-		await page.setViewportSize({ width: 640, height: 800 });
 		await go('/welcome');
 		await expect(h2(page, 'Network check')).toBeVisible();
-		await expect(page.getByTestId('wizard-progress').locator('li').first()).toContainText(
-			'1. Legal Notice · Done'
-		);
-		await expect(page.getByTestId('wizard-step-how')).toContainText('5. How it works · Not yet');
-		await expect(page.getByText('12. Done · Not yet')).toBeVisible();
-		// At 640 px the name is real text, not a 1 px visually hidden box.
+		const place = page.getByTestId('wizard-place');
+		const list = page.getByTestId('wizard-progress');
 		const name = page.getByTestId('wizard-step-how').locator('span span');
-		expect((await name.boundingBox())!.width).toBeGreaterThan(40);
-		// One pixel narrower, the compact layout takes over.
-		await page.setViewportSize({ width: 639, height: 800 });
-		await expect
-			.poll(async () => (await name.boundingBox())!.width, { timeout: 10_000 })
-			.toBeLessThanOrEqual(1);
+		for (const width of [640, 1366, 2560]) {
+			await page.setViewportSize({ width, height: 800 });
+			await expect(place).toHaveText('Step 4 of 12 · Network check');
+			// The marks are in one row, and their names are for screen readers only.
+			await expect
+				.poll(async () => (await list.boundingBox())!.height, { timeout: 10_000 })
+				.toBeLessThan(32);
+			expect((await name.boundingBox())!.width, `${width} px`).toBeLessThanOrEqual(1);
+			await expect(page.getByTestId('wizard-step-how')).toContainText('5. How it works · Not yet');
+		}
+		await page.getByRole('button', { name: 'Skip this step' }).click();
+		await expect(place).toHaveText('Step 5 of 12 · How it works');
 	});
 
-	test('phone stepper: icons differ in shape and pass 3:1, names carry number and status, the current step is whole at 320 px', async ({
+	test('stepper: icons differ in shape and pass 3:1, names carry number and status, the line fits at 320 px', async ({
 		page,
 		go
 	}) => {
@@ -317,12 +318,13 @@ test.describe('first-run wizard', () => {
 				const [a, b] = [lum(getComputedStyle(svg).color), lum(bgOf(svg))].sort((x, y) => y - x);
 				return (a! + 0.05) / (b! + 0.05);
 			};
-			const cur = state('current') as HTMLElement;
+			const place = document.querySelector<HTMLElement>('[data-testid="wizard-place"]')!;
 			return {
 				shapes: ['done', 'current', 'later', 'skipped'].map((st) => icon(st).innerHTML),
 				ratios: ['done', 'current', 'later', 'skipped'].map(ratio),
 				names: lis.map((li) => li.textContent!.replace(/\s+/g, ' ').trim()),
-				currentFits: cur.scrollWidth <= cur.clientWidth && cur.getBoundingClientRect().right <= 320,
+				placeFits:
+					place.scrollWidth <= place.clientWidth && place.getBoundingClientRect().right <= 320,
 				page: document.documentElement.scrollWidth - document.documentElement.clientWidth
 			};
 		});
@@ -335,11 +337,12 @@ test.describe('first-run wizard', () => {
 		expect(m.names[5]).toBe('6. Crawl intensity · Done'); // before the current step
 		expect(m.names[7]).toBe('8. Download client · Not yet');
 		expect(m.names).toHaveLength(12);
-		// (d) the current step is spelled out and not cut at 320 px.
+		// (d) the line names the current step and isn't cut at 320 px.
+		await expect(page.getByTestId('wizard-place')).toHaveText('Step 7 of 12 · Storage & retention');
 		await expect(page.getByTestId('wizard-step-storage')).toContainText(
 			'7. Storage & retention · Current step'
 		);
-		expect(m.currentFits).toBe(true);
+		expect(m.placeFits).toBe(true);
 		expect(m.page).toBeLessThanOrEqual(0);
 	});
 });
