@@ -1345,6 +1345,10 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     assert_eq!(pass(&mut store), Some(due));
     assert!(kept(&store, specific));
     engine.core_epoch = store.filter_state().unwrap().core_epoch;
+    // No torrent here has a claim: the re-judge alone moves the gate.
+    store
+        .set_core_gate_claims(lodestar_store::GATE_DONE, engine.core_epoch)
+        .unwrap();
     let filter = Handle::new(engine);
     run(&mut store, &filter, &sealer, 2);
     assert!(!stored(&store, specific));
@@ -1358,6 +1362,9 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     assert!(pass(&mut store).is_some());
     let epoch = store.filter_state().unwrap().core_epoch;
     filter.update_engine(|e| e.core_epoch = epoch);
+    store
+        .set_core_gate_claims(lodestar_store::GATE_DONE, epoch)
+        .unwrap();
     run(&mut store, &filter, &sealer, 2);
     assert!(stored(&store, vague) && stored(&store, plain));
     assert_eq!(pass(&mut store), None);

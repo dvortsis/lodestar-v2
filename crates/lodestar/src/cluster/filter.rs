@@ -459,6 +459,7 @@ mod tests {
             session: None,
             draining: false,
             paused: false,
+            stopped: false,
             offset_ms: 0,
             skewed: false,
             leases: 0,

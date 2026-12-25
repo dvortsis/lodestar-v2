@@ -148,34 +148,66 @@ pub const CORE_UNREADABLE_KEY: &str = "filter.core.unreadable";
 pub const CORE_EPOCH_KEY: &str = "filter.core.epoch";
 /// Set by a change that makes the core hold more (a core rule switched
 /// on, an override list entry taken out) until the core re-judge it puts
-/// due has gone over every stored torrent in its second phase: meanwhile
-/// the store serves only the torrents up to [`CORE_GATE_AFTER_KEY`]
-/// ([`CoreGate`]). Its value is when it was set.
+/// due has gone over every stored torrent in its second phase and the
+/// claims on every one are judged again: meanwhile the store serves only
+/// the torrents up to the lower of [`CORE_GATE_AFTER_KEY`] and
+/// [`CORE_GATE_CLAIMS_KEY`] ([`CoreGate`]). Its value is when it was set.
 pub const CORE_GATE_KEY: &str = "filter.core.gate";
 /// While [`CORE_GATE_KEY`] is set: the highest torrent id the core
 /// re-judge has judged in a second phase that started at the first stored
-/// torrent. The change that sets the gate sets it to 0; another filter
-/// change that starts the re-judge again keeps it.
+/// torrent, or [`GATE_DONE`] once it has judged every one. The change that
+/// sets the gate sets it to 0; another filter change that starts the
+/// re-judge again keeps it.
 pub const CORE_GATE_AFTER_KEY: &str = "filter.core.gate.after";
+/// While [`CORE_GATE_KEY`] is set: the torrent id up to which the claims
+/// other sources made on stored torrents have been judged under the gate,
+/// or [`GATE_DONE`] once all have ([`Store::set_core_gate_claims`]). Set
+/// to 0 and kept as [`CORE_GATE_AFTER_KEY`] is; missing or unreadable, it
+/// counts as 0, so nothing is served.
+pub const CORE_GATE_CLAIMS_KEY: &str = "filter.core.gate.claims";
+/// A gate's place past every torrent: that side is done.
+pub const GATE_DONE: i64 = i64::MAX;
+/// While [`CORE_GATE_KEY`] is set: how many times in a row judging the
+/// claims failed, and when the first of them did.
+pub const CORE_GATE_CLAIMS_FAILED_KEY: &str = "filter.core.gate.claims.failed";
+pub const CORE_GATE_CLAIMS_FAILED_SINCE_KEY: &str = "filter.core.gate.claims.failed_since";
 /// While [`CORE_GATE_KEY`] is set: how many times in a row putting aside
 /// what wouldn't read in a batch the breaker stopped failed
 /// ([`Store::put_aside_under_gate`]), and when the first of them did.
 pub const CORE_GATE_FAILED_KEY: &str = "filter.core.gate.failed";
 pub const CORE_GATE_FAILED_SINCE_KEY: &str = "filter.core.gate.failed_since";
-/// Failures in a row ([`CORE_GATE_FAILED_KEY`]) from which status says
-/// the core re-judge is stuck ([`CoreGate::stalled`]).
+/// Failures in a row ([`CORE_GATE_FAILED_KEY`],
+/// [`CORE_GATE_CLAIMS_FAILED_KEY`]) from which status says the core
+/// re-judge is stuck ([`CoreGate::stalled`]).
 pub const CORE_GATE_STALL_AFTER: i64 = 3;
+
+/// The highest torrent id the store serves while [`CORE_GATE_KEY`] is set,
+/// in SQL: the lower of the gate's two places ([`CORE_GATE_AFTER_KEY`],
+/// [`CORE_GATE_CLAIMS_KEY`]). The one place they're read together.
+macro_rules! core_gate_through_sql {
+    () => {
+        "min(coalesce((SELECT CAST(value AS INTEGER) FROM settings \
+                       WHERE key = 'filter.core.gate.after'), 0), \
+             coalesce((SELECT CAST(value AS INTEGER) FROM settings \
+                       WHERE key = 'filter.core.gate.claims'), 0))"
+    };
+}
+
+pub(crate) use core_gate_through_sql;
 
 /// The condition, in SQL, under which the store serves a row of
 /// `torrents` aliased `t` as far as [`CORE_GATE_KEY`] goes: the gate
-/// isn't set, or the row's id is at most [`CORE_GATE_AFTER_KEY`].
+/// isn't set, or the row's id is at most the lower of its two places.
 /// [`Store::serves`] and every reader that serves stored torrents in SQL
 /// read the gate with it ([`CORE_GATE_SQL`]).
 macro_rules! core_gate_sql {
     () => {
-        "(NOT EXISTS (SELECT 1 FROM settings WHERE key = 'filter.core.gate') \
-         OR t.id <= coalesce((SELECT CAST(value AS INTEGER) FROM settings \
-                              WHERE key = 'filter.core.gate.after'), 0))"
+        concat!(
+            "(NOT EXISTS (SELECT 1 FROM settings WHERE key = 'filter.core.gate') \
+              OR t.id <= ",
+            $crate::filter::core_gate_through_sql!(),
+            ")"
+        )
     };
 }
 pub(crate) use core_gate_sql;
@@ -189,16 +221,17 @@ pub const CORE_GATE_SQL: &str = core_gate_sql!();
 pub struct CoreGate {
     /// 1: the torrents it judges first; 2: every other.
     pub phase: i64,
-    /// The store serves the torrents up to this id
-    /// ([`CORE_GATE_AFTER_KEY`]).
+    /// The store serves the torrents up to this id: the lower of the
+    /// gate's two places ([`CORE_GATE_AFTER_KEY`],
+    /// [`CORE_GATE_CLAIMS_KEY`]).
     pub after: i64,
     /// The highest stored torrent id.
     pub max_id: i64,
     /// When the gate was set, in Unix seconds.
     pub since: i64,
-    /// Once putting aside what wouldn't read has failed
-    /// [`CORE_GATE_STALL_AFTER`] times in a row: when the first of them
-    /// failed, and how many have.
+    /// Once putting aside what wouldn't read, or judging the claims, has
+    /// failed [`CORE_GATE_STALL_AFTER`] times in a row: when the first of
+    /// them failed, and how many have.
     pub stalled: Option<(i64, i64)>,
 }
 
@@ -309,7 +342,7 @@ pub(crate) fn core_due_from_start(c: &Connection) -> rusqlite::Result<()> {
 
 /// Sets [`CORE_GATE_KEY`] in `c`'s transaction, with the core re-judge
 /// put due ([`core_due_from_start`]) and nothing served past id 0 until
-/// it judges it.
+/// it and the claims on it are judged.
 pub(crate) fn gate_core(c: &Connection) -> rusqlite::Result<()> {
     core_due_from_start(c)?;
     // Its value is when it was set, kept through later changes.
@@ -319,11 +352,57 @@ pub(crate) fn gate_core(c: &Connection) -> rusqlite::Result<()> {
          ON CONFLICT (key) DO NOTHING",
         [CORE_GATE_KEY],
     )?;
+    for key in [CORE_GATE_AFTER_KEY, CORE_GATE_CLAIMS_KEY] {
+        c.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, 0)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key],
+        )?;
+    }
+    Ok(())
+}
+
+/// A gate place as stored, or 0.
+fn gate_place(c: &Connection, key: &str) -> rusqlite::Result<i64> {
+    Ok(c.query_row(
+        "SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1",
+        [key],
+        |r| r.get::<_, Option<i64>>(0),
+    )
+    .optional()?
+    .flatten()
+    .unwrap_or(0))
+}
+
+fn gated(c: &Connection) -> rusqlite::Result<bool> {
+    Ok(c.query_row(
+        "SELECT 1 FROM settings WHERE key = ?1",
+        [CORE_GATE_KEY],
+        |_| Ok(()),
+    )
+    .optional()?
+    .is_some())
+}
+
+/// Moves the gate's place `key` ([`CORE_GATE_AFTER_KEY`] or
+/// [`CORE_GATE_CLAIMS_KEY`]) up to `through`, in `c`'s transaction, while
+/// the gate is set. It lifts once both places are [`GATE_DONE`], and never
+/// before: the only place that lifts it.
+fn move_gate(c: &Connection, key: &str, through: i64) -> rusqlite::Result<()> {
+    if !gated(c)? {
+        return Ok(());
+    }
+    let place = gate_place(c, key)?.max(through);
     c.execute(
-        "INSERT INTO settings (key, value) VALUES (?1, 0)
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        [CORE_GATE_AFTER_KEY],
+        params![key, place],
     )?;
+    if gate_place(c, CORE_GATE_AFTER_KEY)? == GATE_DONE
+        && gate_place(c, CORE_GATE_CLAIMS_KEY)? == GATE_DONE
+    {
+        lift_gate(c)?;
+    }
     Ok(())
 }
 
@@ -385,13 +464,35 @@ pub(crate) fn gate_differs(copy: &Connection, live: &Connection) -> rusqlite::Re
     Ok(gated || passing)
 }
 
-/// Lifts [`CORE_GATE_KEY`] in `c`'s transaction.
+/// Counts a failure in a row under `failed`, and when the first was under
+/// `since`, while the gate is set.
+fn count_gate_failure(c: &Connection, failed: &str, since: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO settings (key, value)
+         SELECT ?1, CAST(strftime('%s', 'now') AS INTEGER)
+         WHERE EXISTS (SELECT 1 FROM settings WHERE key = ?2)
+         ON CONFLICT (key) DO NOTHING",
+        params![since, CORE_GATE_KEY],
+    )?;
+    c.execute(
+        "INSERT INTO settings (key, value)
+         SELECT ?1, 1 WHERE EXISTS (SELECT 1 FROM settings WHERE key = ?2)
+         ON CONFLICT (key) DO UPDATE SET value = value + 1",
+        params![failed, CORE_GATE_KEY],
+    )?;
+    Ok(())
+}
+
+/// Lifts [`CORE_GATE_KEY`] in `c`'s transaction ([`move_gate`]).
 fn lift_gate(c: &Connection) -> rusqlite::Result<()> {
     for key in [
         CORE_GATE_KEY,
         CORE_GATE_AFTER_KEY,
+        CORE_GATE_CLAIMS_KEY,
         CORE_GATE_FAILED_KEY,
         CORE_GATE_FAILED_SINCE_KEY,
+        CORE_GATE_CLAIMS_FAILED_KEY,
+        CORE_GATE_CLAIMS_FAILED_SINCE_KEY,
     ] {
         c.execute("DELETE FROM settings WHERE key = ?1", [key])?;
     }
@@ -440,7 +541,9 @@ impl Store {
             put_setting(&tx, CORE_JUDGED_KEY, version)?;
         }
         let epoch = get(CORE_EPOCH_KEY)?.unwrap_or(0);
-        let gated = get(CORE_GATE_KEY)?.is_some();
+        // Under the gate, every torrent, unless a pass has been over every
+        // one and the gate waits only for the claims.
+        let gated = gated(&tx)? && gate_place(&tx, CORE_GATE_AFTER_KEY)? != GATE_DONE;
         let pass = get(CORE_PASS_KEY)?;
         let due = if pass == Some(version) {
             // A pass under way: on from its place.
@@ -454,8 +557,8 @@ impl Store {
                 epoch,
             })
         } else if judged < version || gated {
-            // Under the core gate, from the first stored torrent: only a
-            // pass over every one lifts it.
+            // Under the core gate, from the first stored torrent: it needs
+            // a pass over every one.
             Some(CorePass::starting(0))
         } else {
             let seen = get(CORE_SEEN_KEY)?.unwrap_or(0);
@@ -499,18 +602,10 @@ impl Store {
             }
             Err(e) => {
                 // Counted where it can be: the error is what's returned.
-                let _ = self.conn.execute(
-                    "INSERT INTO settings (key, value)
-                     SELECT ?1, CAST(strftime('%s', 'now') AS INTEGER)
-                     WHERE EXISTS (SELECT 1 FROM settings WHERE key = ?2)
-                     ON CONFLICT (key) DO NOTHING",
-                    params![CORE_GATE_FAILED_SINCE_KEY, CORE_GATE_KEY],
-                );
-                let _ = self.conn.execute(
-                    "INSERT INTO settings (key, value)
-                     SELECT ?1, 1 WHERE EXISTS (SELECT 1 FROM settings WHERE key = ?2)
-                     ON CONFLICT (key) DO UPDATE SET value = value + 1",
-                    params![CORE_GATE_FAILED_KEY, CORE_GATE_KEY],
+                let _ = count_gate_failure(
+                    &self.conn,
+                    CORE_GATE_FAILED_KEY,
+                    CORE_GATE_FAILED_SINCE_KEY,
                 );
                 Err(e)
             }
@@ -553,16 +648,76 @@ impl Store {
             .conn
             .prepare_cached("SELECT coalesce(max(id), 0) FROM torrents")?
             .query_row([], |r| r.get(0))?;
-        Ok(Some(CoreGate {
-            phase: get(CORE_PHASE_KEY)?.unwrap_or(1),
-            after: get(CORE_GATE_AFTER_KEY)?.unwrap_or(0),
-            max_id,
-            since,
-            stalled: match (get(CORE_GATE_FAILED_SINCE_KEY)?, get(CORE_GATE_FAILED_KEY)?) {
+        let after = self
+            .conn
+            .prepare_cached(concat!("SELECT ", core_gate_through_sql!()))?
+            .query_row([], |r| r.get(0))?;
+        let stalled = |since: &str, failed: &str| -> Result<Option<(i64, i64)>> {
+            Ok(match (get(since)?, get(failed)?) {
                 (Some(at), Some(n)) if n >= CORE_GATE_STALL_AFTER => Some((at, n)),
                 _ => None,
-            },
+            })
+        };
+        // A pass that's been over every torrent has no phase left, and only
+        // the claims move the gate.
+        let phase = if gate_place(&self.conn, CORE_GATE_AFTER_KEY)? == GATE_DONE {
+            2
+        } else {
+            get(CORE_PHASE_KEY)?.unwrap_or(1)
+        };
+        Ok(Some(CoreGate {
+            phase,
+            after,
+            max_id,
+            since,
+            stalled: stalled(CORE_GATE_FAILED_SINCE_KEY, CORE_GATE_FAILED_KEY)?.or(stalled(
+                CORE_GATE_CLAIMS_FAILED_SINCE_KEY,
+                CORE_GATE_CLAIMS_FAILED_KEY,
+            )?),
         }))
+    }
+
+    /// Where judging the claims on stored torrents stands under the gate:
+    /// the id up to which they're judged ([`CORE_GATE_CLAIMS_KEY`]).
+    /// `None` when the gate isn't set or they all are.
+    pub fn core_gate_claims(&self) -> Result<Option<i64>> {
+        if !gated(&self.conn)? {
+            return Ok(None);
+        }
+        let place = gate_place(&self.conn, CORE_GATE_CLAIMS_KEY)?;
+        Ok((place != GATE_DONE).then_some(place))
+    }
+
+    /// Records that the claims on every stored torrent up to id `through`
+    /// ([`GATE_DONE`]: on every one) were judged by an engine loaded at
+    /// core epoch `epoch` ([`CORE_EPOCH_KEY`]). `false`, with nothing
+    /// recorded, when the core changed since: they're judged again by the
+    /// engine that has read the change.
+    pub fn set_core_gate_claims(&mut self, through: i64, epoch: i64) -> Result<bool> {
+        let tx = crate::begin_write(&mut self.conn)?;
+        if gate_place(&tx, CORE_EPOCH_KEY)? > epoch {
+            return Ok(false);
+        }
+        move_gate(&tx, CORE_GATE_CLAIMS_KEY, through)?;
+        for key in [
+            CORE_GATE_CLAIMS_FAILED_KEY,
+            CORE_GATE_CLAIMS_FAILED_SINCE_KEY,
+        ] {
+            tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Counts a failed try at judging the claims under the gate, for
+    /// status ([`CoreGate::stalled`]). The gate stays where it is.
+    pub fn note_gate_claims_failed(&self) -> Result<()> {
+        count_gate_failure(
+            &self.conn,
+            CORE_GATE_CLAIMS_FAILED_KEY,
+            CORE_GATE_CLAIMS_FAILED_SINCE_KEY,
+        )?;
+        Ok(())
     }
 
     /// Whether `pass` was read under the current [`CORE_EPOCH_KEY`].
@@ -585,8 +740,8 @@ impl Store {
     ///
     /// Under the core gate, a second phase from the first stored torrent
     /// raises [`CORE_GATE_AFTER_KEY`] to `pass.after`, and the phase after
-    /// it, which judges again only the ranges the breaker stopped, lifts
-    /// the gate.
+    /// it, which judges again only the ranges the breaker stopped, to
+    /// [`GATE_DONE`].
     pub fn set_core_rejudge(&mut self, version: i64, pass: &CorePass) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         if !Store::core_epoch_is(&tx, pass.epoch)? {
@@ -604,29 +759,18 @@ impl Store {
         for (key, value) in CORE_PASS_KEYS.into_iter().zip(values) {
             put_setting(&tx, key, value)?;
         }
-        let gated: bool = tx
-            .query_row(
-                "SELECT 1 FROM settings WHERE key = ?1",
-                [CORE_GATE_KEY],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if gated && pass.phase == 2 && pass.start == 0 {
-            tx.execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT (key) DO UPDATE SET value = max(value, excluded.value)",
-                params![CORE_GATE_AFTER_KEY, pass.after],
-            )?;
-        } else if gated && pass.phase > 2 {
-            lift_gate(&tx)?;
+        if pass.phase == 2 && pass.start == 0 {
+            move_gate(&tx, CORE_GATE_AFTER_KEY, pass.after)?;
+        } else if pass.phase > 2 {
+            move_gate(&tx, CORE_GATE_AFTER_KEY, GATE_DONE)?;
         }
         tx.commit()?;
         Ok(())
     }
 
     /// Records that every stored torrent was judged by `version`, up to
-    /// the highest id stored now, and the pass's place and totals go.
+    /// the highest id stored now, and the pass's place and totals go. The
+    /// core gate, when set, then waits only for the claims.
     pub fn finish_core_rejudge(&mut self, version: i64) -> Result<()> {
         let epoch = self.setting_i64(CORE_EPOCH_KEY)?.unwrap_or(0);
         self.finish_core_rejudge_from(version, epoch).map(|_| ())
@@ -646,7 +790,7 @@ impl Store {
         for key in CORE_PASS_KEYS {
             tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
         }
-        lift_gate(&tx)?;
+        move_gate(&tx, CORE_GATE_AFTER_KEY, GATE_DONE)?;
         tx.commit()?;
         Ok(true)
     }
@@ -1469,6 +1613,15 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// The CS-8a payload signatures.
+    pub fn cs_sigs(&self) -> Result<Vec<u64>> {
+        let mut stmt = self.conn.prepare_cached("SELECT sig FROM cs_sigs")?;
+        let sigs = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+        Ok(sigs
+            .map(|s| s.map(|s| s as u64))
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Adds a CS-8a payload signature. A new one sets the core gate in the

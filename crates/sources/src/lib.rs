@@ -41,8 +41,8 @@ pub use plugin::{
     Terminal,
 };
 pub use pool::{
-    FetchedKey, Fetcher, IpCap, Outside, PeerIpCap, PeerWireFetcher, PoolConfig, PoolHandle,
-    PoolIo, PoolStats,
+    DialGate, FetchedKey, Fetcher, IpCap, Outside, PeerIpCap, PeerWireFetcher, PoolConfig,
+    PoolHandle, PoolIo, PoolStats,
 };
 pub use state::{MemoryState, PluginState, StateError};
 pub use ws::{NoWs, Reconnect, Roots, WsConnect, WsError, WsLimits, WsMessage, WsStream};

@@ -283,7 +283,14 @@ fn prowlarr_still_handed(store: &Mutex<Store>) -> Result<bool, ()> {
         .map_err(|_| ())?
         .source_secret_names("prowlarr")
         .map_err(|_| ())?;
-    Ok(names.iter().any(|n| n == "api_key"))
+    if names.iter().any(|n| n == "api_key") {
+        return Ok(true);
+    }
+    if config.is_none() {
+        // It names no address and came with no key: nothing was handed.
+        crate::companion_wiring::set_marker(store, None)?;
+    }
+    Ok(false)
 }
 
 impl ApiConfigure for Releasing {
@@ -504,7 +511,7 @@ async fn start_with(
     // server side is trusted (`lodestar_companions::loopback::PeerGuard`).
     // Set once per process, like the gate.
     let approved = Arc::new(Approved::new());
-    let peer = Arc::new(peer_guard(approved.clone()));
+    let peer = Arc::new(peer_guard(approved.clone(), bindings.clone()));
     let _ = lodestar_integrations::net::set_peer_check(peer.clone());
     let http = CompanionHttp::new().ok().map(|h| {
         Arc::new(
@@ -626,9 +633,13 @@ async fn start_with(
     })
 }
 
-/// The process's peer check, over `approved`.
-fn peer_guard(approved: Arc<Approved>) -> lodestar_companions::loopback::PeerGuard {
-    let guard = lodestar_companions::loopback::PeerGuard::new(approved);
+/// The process's peer check, over `approved` and the companions Lodestar
+/// runs.
+fn peer_guard(
+    approved: Arc<Approved>,
+    bindings: Arc<Bindings>,
+) -> lodestar_companions::loopback::PeerGuard {
+    let guard = lodestar_companions::loopback::PeerGuard::new(approved).with_bindings(bindings);
     // Tests' servers run in this process; where the system can't tell
     // (macOS, where no companion runs natively), they're taken as its own.
     #[cfg(all(test, not(any(target_os = "linux", windows))))]
@@ -659,6 +670,7 @@ pub(crate) fn own_peer(
             bound: remote.ip(),
             account: Some(own.clone()),
             program: None,
+            kin: lodestar_companions::loopback::Kin::Apart,
         }],
         own,
         console: None,
@@ -4689,6 +4701,25 @@ mod tests {
             .unwrap();
     }
 
+    /// The command line's removal of a Prowlarr whose marker stands beside
+    /// no address: refused while the source has a key, which came with it;
+    /// with none, nothing was handed and the marker goes.
+    #[test]
+    fn a_marker_beside_no_address_goes_once_there_is_no_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = store(dir.path());
+        let marked = || crate::companion_wiring::source_and_marker(&st).unwrap().1;
+        crate::companion_wiring::set_marker(&st, Some("http://127.0.0.1:9696")).unwrap();
+        set_row(&st, "sources.secret.prowlarr/api_key", "sealed");
+        assert_eq!(prowlarr_still_handed(&st), Ok(true));
+        assert!(marked().is_some());
+        let gone = ["sources.secret.prowlarr/api_key"];
+        let cleared = st.lock().unwrap().update_settings_text(&[], &gone);
+        cleared.unwrap();
+        assert_eq!(prowlarr_still_handed(&st), Ok(false));
+        assert_eq!(marked(), None);
+    }
+
     /// Q18: a companion's route is set from the plugin it serves the first
     /// time it's needed, then kept as its own: the plugin's later changes
     /// don't move it, and its own row wins.
@@ -4918,6 +4949,7 @@ mod tests {
                             bound: remote.ip(),
                             account: Some(held.clone()),
                             program: None,
+                            kin: lodestar_companions::loopback::Kin::Apart,
                         }],
                         console: None,
                     })
@@ -4996,17 +5028,20 @@ mod tests {
         });
         let approved = Arc::new(Approved::new());
         // Every connection's server side is held by another account.
-        let guard = peer_guard(approved.clone()).with_read(Arc::new(|_, remote, _| {
-            Some(Listening {
-                own: Account::Uid(7),
-                holders: vec![Holder {
-                    bound: remote.ip(),
-                    account: Some(OTHER),
-                    program: None,
-                }],
-                console: None,
-            })
-        }));
+        let guard = peer_guard(approved.clone(), Arc::new(Bindings::new())).with_read(Arc::new(
+            |_, remote, _| {
+                Some(Listening {
+                    own: Account::Uid(7),
+                    holders: vec![Holder {
+                        bound: remote.ip(),
+                        account: Some(OTHER),
+                        program: None,
+                        kin: lodestar_companions::loopback::Kin::Apart,
+                    }],
+                    console: None,
+                })
+            },
+        ));
         let client = GuardedClient::new(
             NetPolicy::download_client(),
             std::time::Duration::from_secs(15),

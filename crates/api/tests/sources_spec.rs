@@ -118,6 +118,7 @@ impl StoreOps {
             companion_need: None,
             needs: (account && names.is_empty()).then_some(SourceNeed::Credentials),
             credentials: names,
+            credentials_removed: Vec::new(),
             editable: Vec::new(),
             egress: SourceEgress {
                 live: Some(EgressLive {

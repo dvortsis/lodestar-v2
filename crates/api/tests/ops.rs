@@ -151,6 +151,7 @@ fn dht_source() -> Source {
         consent_version: String::new(),
         credential_spec: Vec::new(),
         credentials: Vec::new(),
+        credentials_removed: Vec::new(),
         editable: ["agents", "egress", "enabled", "priority", "schedule"]
             .map(String::from)
             .to_vec(),

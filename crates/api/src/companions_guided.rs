@@ -160,7 +160,7 @@ impl From<GuidedError> for ApiError {
             } => ApiError::new(
                 StatusCode::CONFLICT,
                 LISTENER_UNTRUSTED,
-                "More than one other program is listening on the companion's port, so Lodestar won't send the password there.",
+                "More than one other program, or a companion Lodestar runs, is listening on this port, so Lodestar won't send the password there. Make sure your own app is running and is the only one on this port.",
             ),
             GuidedError::Listener { .. } => ApiError::new(
                 StatusCode::CONFLICT,

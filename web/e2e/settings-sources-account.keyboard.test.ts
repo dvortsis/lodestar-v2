@@ -143,6 +143,57 @@ test.describe('keyboard: Sources account and purge', () => {
 		await expect(toggle).toBeFocused();
 	});
 
+	test('Settings: another address removes the saved key, and the dialog says so', async ({
+		page,
+		go,
+		kbd,
+		mock
+	}) => {
+		const indexer = source({
+			...tracker,
+			id: 6,
+			name: 'Indexer',
+			enabled: true,
+			needs: null,
+			editable: ['config', 'enabled', 'priority'],
+			credentials: ['api_key'],
+			config: { url: 'http://old.example' },
+			config_schema: {
+				type: 'object',
+				required: ['url'],
+				properties: { url: { type: 'string', title: 'Address' } }
+			}
+		});
+		sources = [dht, indexer];
+		const sent: unknown[] = [];
+		const on = mock.on.bind(mock) as (id: string, f: unknown) => unknown;
+		on('patchSource', (req: { postDataJSON(): unknown }) => {
+			sent.push(req.postDataJSON());
+			const now = { ...indexer, enabled: false, credentials: [] };
+			sources = [dht, now];
+			return { status: 200, body: { ...now, credentials_removed: ['api_key'] } };
+		});
+		await go('/settings/sources');
+		const expand = page.getByTestId('source-6-expand');
+		await kbd.tabTo(expand, 60);
+		await kbd.press('Enter');
+		await kbd.tabTo(page.getByTestId('source-6-settings'), 20);
+		await kbd.press('Enter');
+		const dialog = page.getByRole('dialog', { name: 'Indexer settings' });
+		await expect(dialog.getByTestId('cfg-key-note')).toContainText('turns the source off');
+		await dialog.getByLabel('Address').fill('http://new.example');
+		await dialog.getByTestId('cfg-password').fill(PASSWORD);
+		await dialog.getByTestId('cfg-save').focus();
+		await page.keyboard.press('Enter');
+		await expect(dialog.getByTestId('cfg-removed')).toContainText('the source was turned off');
+		await expect(dialog.getByTestId('cfg-password')).toBeHidden();
+		await expect(dialog.getByTestId('cfg-cancel')).toBeFocused();
+		expect(sent).toEqual([{ config: { url: 'http://new.example' }, password: PASSWORD }]);
+		await expectNoA11yViolations(page);
+		await page.keyboard.press('Enter');
+		await expect(dialog).toBeHidden();
+	});
+
 	test('Purge shows the counts before the password is asked', async ({ page, go, kbd }) => {
 		await go('/settings/sources');
 		// Purge sits in the row's detail: open it first (X-sources-restructure).

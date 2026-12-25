@@ -159,6 +159,11 @@ impl Bindings {
         Some(s.run)
     }
 
+    /// The process id of the child running on `port` now, if one is.
+    pub fn process(&self, port: u16) -> Option<u32> {
+        self.attempt(port)?.2
+    }
+
     /// Marks run `run` ready under the current claim, with no listener
     /// check: for tests of what readiness lets through.
     #[cfg(any(test, feature = "testing"))]
