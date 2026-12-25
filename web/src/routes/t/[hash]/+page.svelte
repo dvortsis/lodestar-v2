@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { PAGE_BODY, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
 	// /t/{hash} as a full page (a direct link, or "Open full page"). From Search it is a drawer
-	// instead (features/detail/DetailHost). The page is the shared frame (ui/layout), up to 80 rem; its header and summary keep --manuscript-width.
+	// instead (features/detail/DetailHost). The page is the shared frame (ui/layout); its own content stops at 80 rem, its header and summary at --manuscript-width.
 	import { onMount, untrack } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -54,7 +54,8 @@
 			)
 	);
 
-	pageTitle(() => showBidi(model.title) || m.torrent());
+	// Here, not in MissingTorrent: a title set there would stay on the next torrent's page.
+	pageTitle(() => (missing ? m.detail_not_found_title() : showBidi(model.title) || m.torrent()));
 </script>
 
 {#if missing && Missing !== null}

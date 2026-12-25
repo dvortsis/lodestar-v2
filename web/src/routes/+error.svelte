@@ -18,6 +18,7 @@
 	);
 
 	const notFound = $derived(page.status === 404);
+	const title = (text: string) => (document.title = `${text} · Lodestar`);
 
 	// A 5xx may be the server failing, or nothing answering at all (the route's code or data could not
 	// be fetched). Ask the server: only when the request itself fails is this a connection problem.
@@ -41,7 +42,7 @@
 		if (page.status < 500) {
 			phase = 'ok';
 			// Now, not with the screen: kit announces the title as the navigation ends.
-			if (notFound) document.title = m.shell_fallback_not_found_title();
+			if (notFound) title(m.shell_fallback_not_found_title());
 			return;
 		}
 		phase = 'probing';
@@ -53,11 +54,11 @@
 			if (gone) return;
 			if (up) {
 				phase = 'ok';
-				document.title = m.shell_fallback_error_title();
+				title(m.shell_fallback_error_title());
 				return;
 			}
 			phase = 'offline';
-			document.title = m.shell_fallback_offline_title();
+			title(m.shell_fallback_offline_title());
 			void import('$lib/shell/ConnectionView.svelte').then(
 				// Too late once the plain markup stands in: the message isn't said twice.
 				(mod) => Connection === undefined && (Connection = mod.default),

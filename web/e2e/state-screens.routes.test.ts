@@ -7,6 +7,7 @@ import {
 } from '../src/lib/features/settings/form/testing/e2e-backend';
 import { crawlerEvent, engage, liveEvents } from './support/events-server';
 import type { OpenApiMock } from './mock/openapi-mock';
+import { HASH, detail, hit, mockTorrent } from './detail.fixtures';
 import { expect as base, test } from './support/test';
 import { enlargeText } from './support/text-size';
 
@@ -93,7 +94,7 @@ for (const width of [390, 1366])
 			const main = page.getByRole('main');
 			const heading = main.getByRole('heading', { level: 1 });
 			await expect(heading).toHaveText(m.title);
-			await expect(page).toHaveTitle(new RegExp(`^${m.title}`));
+			await expect(page).toHaveTitle(`${m.title} · Lodestar`);
 			await expect(screenOf(page)).toHaveCount(1);
 			// One step, back to where the reader was.
 			const steps = screenOf(page).getByRole('link');
@@ -249,10 +250,10 @@ for (const path of ['/insights/zzword', '/settings/zzword', '/help/zzword', '/al
 		}, path);
 		await page.keyboard.press('Enter');
 		await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
-		await expect(page).toHaveTitle('Page not found');
+		await expect(page).toHaveTitle('Page not found · Lodestar');
 		expect(await page.evaluate(() => 'same' in window)).toBe(true);
 		// Said by its title, and the next Tab is the way back.
-		await expect(page.locator('#svelte-announcer')).toHaveText('Page not found');
+		await expect(page.locator('#svelte-announcer')).toHaveText('Page not found · Lodestar');
 		await expect(page.getByRole('main')).toBeFocused();
 		await page.keyboard.press('Tab');
 		await expect(screenOf(page).getByRole('link')).toBeFocused();
@@ -270,7 +271,7 @@ for (const [name, odd] of [
 			await page.goto(`${part}/${odd}`);
 			await expect(screenOf(page)).toBeVisible();
 			expect(await page.locator('body').innerText()).not.toMatch(/zzword|<img/);
-			await expect(page).toHaveTitle('Page not found');
+			await expect(page).toHaveTitle('Page not found · Lodestar');
 			await expect(screenOf(page).getByRole('link')).not.toHaveAttribute('href', /zzword/);
 			expect(
 				await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
@@ -305,14 +306,45 @@ for (const m of MISSING.filter((m) => m.path !== '/zzword'))
 			await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
 			await visit(page, m.path);
 			await expect(screenOf(page)).toBeVisible();
-			await expect(page).toHaveTitle(new RegExp(`^${m.title}`));
+			await expect(page).toHaveTitle(`${m.title} · Lodestar`);
 			if (how === 'Back') await page.goBack();
 			else await screenOf(page).getByRole('link').click();
 			await expect(screenOf(page)).toHaveCount(0);
-			await expect(page).not.toHaveTitle(new RegExp(`^${m.title}`));
+			await expect(page).not.toHaveTitle(`${m.title} · Lodestar`);
 			await expect(page).toHaveTitle(/Lodestar$/);
 			await expect(said(page)).toHaveText(/Lodestar$/);
 		});
+
+test('a torrent after one that isn’t there has its own title, and is read out by it', async ({
+	page,
+	go,
+	mock
+}) => {
+	mockTorrent(mock, detail(), hit());
+	mock.on('getTorrent', (request) => {
+		const url = request.url();
+		if (url.includes(HASH)) return { status: 200, body: detail() };
+		return url.includes('c'.repeat(40))
+			? { status: 404, body: { error: { code: 'torrent_not_found', message: 'x' } } }
+			: { status: 500, body: { error: { code: 'internal', message: 'x' } } };
+	});
+	const missing = "This torrent isn't in the index · Lodestar";
+	await go(`/t/${HASH}`);
+	await expect(page).toHaveTitle('Show · Lodestar');
+	await visit(page, `/t/${'c'.repeat(40)}`);
+	await expect(page).toHaveTitle(missing);
+	await page.goBack();
+	await expect(page.getByTestId('detail-size')).toBeVisible();
+	await expect(page).toHaveTitle('Show · Lodestar');
+	await expect(said(page)).not.toHaveText(missing);
+	// Nor does one that fails to load keep it.
+	await page.goForward();
+	await expect(page).toHaveTitle(missing);
+	await visit(page, `/t/${'d'.repeat(40)}`);
+	await expect(screenOf(page)).toHaveCount(0);
+	await expect(page).toHaveTitle('Torrent · Lodestar');
+	await expect(said(page)).not.toHaveText(missing);
+});
 
 test('a missing alert or torrent is said, as it comes after the navigation', async ({
 	page,
@@ -485,7 +517,7 @@ test('a page whose code fails says so in its title, and takes it along', async (
 	await page.route('**/_app/immutable/nodes/*.js', (route) => route.abort());
 	await visit(page, '/compare');
 	await expect(page.getByRole('heading', { level: 1, name: 'Something went wrong' })).toBeVisible();
-	await expect(page).toHaveTitle('Something went wrong');
+	await expect(page).toHaveTitle('Something went wrong · Lodestar');
 	// Read out as the navigation ended, before the server had answered: not the page before it.
 	await expect(said(page)).toHaveText('Lodestar');
 	await page.goBack();

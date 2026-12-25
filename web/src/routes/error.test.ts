@@ -105,7 +105,7 @@ describe('+error.svelte', () => {
 		document.title = 'Alerts';
 		render(ErrorPage);
 		await unreachable();
-		expect(document.title).toBe('Can’t reach Lodestar');
+		expect(document.title).toBe('Can’t reach Lodestar · Lodestar');
 	});
 
 	it('leaves no offline title behind when a 404 replaces the outage', async () => {
@@ -115,7 +115,7 @@ describe('+error.svelte', () => {
 		setPage(404, '/nope');
 		await tick();
 		await screen.findByRole('heading', { name: 'Page not found' }, WAIT);
-		await waitFor(() => expect(document.title).toBe('Page not found'), WAIT);
+		await waitFor(() => expect(document.title).toBe('Page not found · Lodestar'), WAIT);
 	});
 
 	it('leaves a title the next page set alone', async () => {

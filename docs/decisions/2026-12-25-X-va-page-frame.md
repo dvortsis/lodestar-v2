@@ -17,13 +17,13 @@ This takes back "left-aligned, never centred" (X-page-frame, 2026-11-21), a runn
 - **The order:** a way back above the row; the title; the page's actions; Help last, at the row's end; a line on what the page is for under it, 16 px everywhere.
 - **Search has no Help link:** Syntax is the help there, and Help is in the menu.
 - **In Settings, Help stays in the side list,** one link for all its screens.
-- **An alert's page has a way back to Alerts,** and its state, channel and actions share a row.
+- **An alert's page has a way back to Alerts,** also when the alert can't be loaded, and its state, channel and actions share a row.
 - **About shows its title,** which was for screen readers only. Filters' title is as large as the others, and Keyboard's column is as wide as every Settings screen's.
 - **Help's index is one 720 px column.**
 
 ## Titles
 
-Every page sets its own tab title, "… · Lodestar", so none keeps the last page's, and a screen reader hears the right one on arrival. A page whose code loads later sets it in its route. It's a small function, not `<svelte:head>`, whose helper costs about 170 B on each route. The two "gone" pages no longer give the earlier title back when the reader leaves (X-va-page-frame-a), since the next page always sets its own.
+Every page sets its own tab title, "… · Lodestar", so none keeps the last page's, and a screen reader hears the right one on arrival. The error pages do too. An Insights stage's is "Discover · Insights · Lodestar", as Discover is also a page of its own. A page whose code loads later sets it in its route. It's a small function, not `<svelte:head>`, whose helper costs about 170 B on each route. The two "gone" pages no longer give the earlier title back when the reader leaves (X-va-page-frame-a), since the next page always sets its own.
 
 ## Small things found on the way
 

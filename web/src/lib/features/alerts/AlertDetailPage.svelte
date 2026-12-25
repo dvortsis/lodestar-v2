@@ -165,6 +165,11 @@
 	pageTitle(() => showBidi(d.search?.name ?? m.alerts_title()));
 </script>
 
+{#snippet back()}
+	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- alertsPath() resolves -->
+	<a class="link ls-focus target w-fit" href={alertsPath()}>{m.alerts_back()}</a>
+{/snippet}
+
 {#if !d.search && d.error?.code === 'saved_search_not_found'}
 	<!-- Loaded only then. -->
 	{#await import('./MissingAlert.svelte') then Missing}
@@ -183,6 +188,7 @@
 		<section class={PAGE_BODY} aria-busy={d.loading || undefined}>
 			{#if d.error && !d.search}
 				<div class="al-missing">
+					{@render back()}
 					<h1 class={PAGE_H1} tabindex="-1">{m.alerts_title()}</h1>
 					<Banner kind="error">
 						{m.alerts_error_load()}
@@ -193,8 +199,7 @@
 				</div>
 			{:else}
 				<header class="al-header">
-					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- alertsPath() resolves -->
-					<a class="link ls-focus target w-fit" href={alertsPath()}>{m.alerts_back()}</a>
+					{@render back()}
 					<div class={PAGE_HEADER}>
 						<div class="al-title-row">
 							<h1 class={PAGE_H1} tabindex="-1" data-testid="alert-name">

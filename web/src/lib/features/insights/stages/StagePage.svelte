@@ -64,7 +64,6 @@
 		type StageResponse,
 		type Table
 	} from './model';
-	import { pageTitle } from '$lib/shell/page-title.svelte';
 
 	let { stage }: { stage: StageId } = $props();
 
@@ -307,8 +306,6 @@
 	/** Measurements the server can't give yet share one line (VA-021). */
 	const lacking = $derived(model?.more.filter((x) => x.value === null) ?? []);
 	const hasPrev = (x: Metric) => query.compare && x.previous !== undefined;
-
-	pageTitle(() => names[stage]());
 </script>
 
 {#snippet metricValue(x: Metric)}

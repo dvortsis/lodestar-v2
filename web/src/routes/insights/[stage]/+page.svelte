@@ -17,7 +17,15 @@
 		);
 	});
 
-	pageTitle(() => m.insights_overview_title());
+	const names = {
+		discover: m.insights_stage_discover,
+		fetch: m.insights_stage_fetch,
+		understand: m.insights_stage_understand,
+		index: m.insights_stage_index,
+		serve: m.insights_stage_serve
+	};
+	// With "Insights", as Discover is a page of its own too.
+	pageTitle(() => `${names[stage]()} · ${m.insights_overview_title()}`);
 </script>
 
 {#if StagePage}
