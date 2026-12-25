@@ -25,7 +25,7 @@ Everything below is built on `main`. Anything still missing is marked **(planned
 | Linux | Tarballs for `x86_64` and `aarch64`, with a systemd unit (§2). |
 | Windows | An `x86_64` MSI that installs a service, and a portable ZIP (§2). |
 | Settings | The app's **Settings** pages, `config.toml`, the `LODESTAR_*` variables below, and `lodestar settings` for when the app can't be reached (§8, §10). |
-| Workers | `lodestar worker` and the Unraid worker template (it says it requires Lodestar v0.6 or later). The main Lodestar accepts workers only when `[cluster] enabled = true` is set in `config.toml`; it is off by default, and then nothing listens on `8091/tcp`. |
+| Workers | `lodestar worker` and the Unraid worker template (from 1.0). The main Lodestar accepts workers only when `[cluster] enabled = true` is set in `config.toml`; it is off by default, and then nothing listens on `8091/tcp`. |
 | Not built yet | **(planned)**: a Community Applications listing; incoming peer connections on `6881/tcp`; a Settings screen for the web address; a Settings screen for worker join tokens; and updates that install by themselves on Windows (§7). |
 
 Common environment variables (the update settings have their own `LODESTAR_UPDATES*` family; `lodestar --help` lists the main ones):

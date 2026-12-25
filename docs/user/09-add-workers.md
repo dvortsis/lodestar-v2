@@ -29,7 +29,14 @@ The returns also shrink: after a handful of addresses, new ones add less. **Insi
 
 **What a worker shows to others.** A worker crawls from its own network's public address, so [DHT](glossary.md#dht) peers see that address. Get the agreement of whoever owns that network.
 
-The main Lodestar's VPN doesn't cover a worker. In this release a worker with **VPN interface** set refuses to start, so [that setting](03-keep-lodestar-safe.md#route-b-use-a-system-wide-vpn) can't hide it. To hide a worker's address, put that computer behind a VPN of its own, as [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) describes for the main Lodestar.
+The main Lodestar's VPN doesn't cover a worker, and neither does its **[VPN interface](glossary.md#vpn-interface)** setting. To hide a worker's address, put that computer behind a VPN of its own, as [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) describes for the main Lodestar.
+
+Outside Docker, a worker can also be held to its own VPN's [network interface](glossary.md#network-interface):
+
+- **Linux:** add `--interface wg0` to its command each time you start it, with your interface's name.
+- **Windows:** add `interface = "<the VPN adapter's name>"` under `[dht]` in the worker's `C:\ProgramData\Lodestar\config.toml`. Then restart the Lodestar service.
+
+While that interface is down, the worker stops crawling and never falls back to the normal route. Its connection to the main Lodestar keeps the usual route.
 
 ## 9.2 Keep the cluster port private
 <!-- index: cluster port; 8091; overlay network; Tailscale; WireGuard; join token -->
@@ -66,12 +73,18 @@ In words: each worker opens one connection to the main Lodestar. That connection
 - **Keep it private** until the worker has joined. Don't paste it into a chat or a ticket. Never put it in a file you share.
 - **To cancel an unused token,** let it expire. To remove a worker that already joined, revoke it (section 9.8).
 
-A worker receives only the data it needs. That is a record of which torrents you already have, its assignments and its leases. It also gets sealed credentials for any account source you assign to it. It can't read your database, search or the web page.
+A worker receives only the data it needs:
+
+- a record of which torrents you already have;
+- a copy of your content filters, with your own rules;
+- its assignments and its leases.
+
+Sources never run on a worker, so it gets none of their logins. It can't read your database, search or the web page. Your own filter rules can say something about you, and so can the record of your torrents. So run workers only with people you trust.
 
 ## 9.3 Turn on workers and publish the cluster port
-<!-- index: Allow workers; enabled; [cluster]; config.toml; Cluster (TCP); listen; Windows Firewall rule -->
+<!-- index: enabled; [cluster]; config.toml; Cluster (TCP); listen; Windows Firewall rule -->
 
-Workers are off until you turn them on. The main Lodestar then opens the cluster port and creates the keys it needs for workers.
+Workers are off until you turn them on in a file: no screen has a switch for it. The main Lodestar then opens the cluster port and creates the keys it needs for workers.
 
 **Step 1: find `config.toml`.** It lives in the main Lodestar's data folder:
 
@@ -136,13 +149,6 @@ New-NetFirewallRule -DisplayName "Lodestar cluster (8091/tcp)" -Direction Inboun
 
 **Result:** the command prints the new rule. Windows may count a WireGuard or Tailscale tunnel as a **Public** network, which `-Profile Private` blocks. If workers can't connect over the tunnel, replace `-Profile Private` with `-Profile Any` and add `-RemoteAddress 100.64.0.0/10` (Tailscale) or your tunnel's range, so only the tunnel can reach the port. To undo it, run `Remove-NetFirewallRule -DisplayName "Lodestar cluster (8091/tcp)"`.
 
-<details>
-<summary>Why edit a file when the Unraid template mentions a switch?</summary>
-
-The Unraid template and the example Compose file say to turn on **Allow workers** in **Settings → Workers**. The screen in this version has no such switch. It says to set `enabled = true` under `[cluster]` in `config.toml`, and that is what works. A later release may add the switch.
-
-</details>
-
 ## 9.4 Add a worker with Docker or Unraid
 <!-- index: Lodestar-worker template; compose.worker.yml; LODESTAR_JOIN; LODESTAR_TOKEN; docker run; State path -->
 
@@ -180,6 +186,8 @@ docker run -d --name lodestar-cabin --restart unless-stopped \
 - `-p 6882:6881/udp` publishes the worker's DHT port, which is [UDP](glossary.md#udp). Host port `6882` lets it run beside a main Lodestar that uses `6881`.
 - `-v lodestar-cabin:/data` keeps the worker's certificate and its [spool](glossary.md#spool). Use a volume of its own, never the main Lodestar's data.
 - `worker` at the end starts worker mode. Without it, the image starts a main Lodestar.
+
+For a second worker on the same computer, make a new token. Use another name after both `--name` and `-v`, and another host port, such as `6883:6881/udp`.
 
 **Result:** the container starts, joins and keeps running. On the main Lodestar, the dialog changes to **`cabin` has joined.**
 
@@ -260,9 +268,11 @@ The token goes in through standard input, never on the command line. Anything on
 
 Start it again later with `lodestar worker --data "$HOME/lodestar-worker"`. It reads the saved certificate and needs no token.
 
+If a main Lodestar or another program on this computer already uses UDP `6881`, give the worker another port. Put `LODESTAR_DHT_PORT=6882` and a space in front of `lodestar worker`, each time you start it.
+
 Give `--data` every time. Without it, the worker uses `$LODESTAR_DATA_DIR`, or a `data` folder in the folder you ran it from, and says it hasn't joined. Choose a folder of its own. The worker refuses a folder that holds a main Lodestar's database.
 
-To stop the worker cleanly, press `Ctrl+C`. It hands its current work back to the main Lodestar first.
+To stop the worker cleanly, press `Ctrl+C`. It hands its current work back to the main Lodestar first. If the main Lodestar can't be reached, the worker keeps what it had fetched and sends it at the next start.
 
 ## 9.6 Add a worker on Windows
 <!-- index: Join an existing Lodestar as a worker; installer wizard; Windows worker -->
@@ -287,7 +297,7 @@ Setup uses the token once and then deletes it. It isn't saved on the PC, and it 
 To move a worker to another main Lodestar, remove it in **Settings → Workers**, uninstall it with `REMOVE_DATA=1` as in [section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows), and install it again.
 
 ## 9.7 Watch your workers
-<!-- index: Settings, Workers; status pill; Online; Draining; Paused; Offline; Quarantined; Clock off; Insights, By worker; Marginal gain -->
+<!-- index: Settings, Workers; status pill; Online; Draining; Drained; VPN down; Paused; Offline; Quarantined; Fetch pool; CPU share; Memory limit; Clock off; Insights, By worker; Marginal gain -->
 
 Open **Settings → Workers** on the main Lodestar. Each row shows whether a worker is healthy. Workers with problems come first.
 
@@ -300,10 +310,12 @@ Open **Settings → Workers** on the main Lodestar. Each row shows whether a wor
 | Status | What it means | What to do |
 |---|---|---|
 | **Online** | Connected and working. | Nothing. |
-| **Draining** | Finishing the work it holds, then stopping. | Wait, or select **Resume** to undo it. |
+| **Draining** | Handing its work back, then stopping. | Wait until it says **Drained**. **Resume** doesn't keep it running: it lets the worker work again once you start it. |
+| **Drained** | You told it to [drain](glossary.md#drain), and it stopped. It stops again each time it starts. | To use it again, select **Resume**, then start it. |
 | **Paused** | Holds its work and takes no new work. | Select **Resume** when ready. |
-| **Offline** | Not connected. It keeps crawling into its **spool** and catches up when it reconnects. | Check that the worker is running and can reach the cluster port (section 9.9). |
-| **Quarantined** | You, or Lodestar, held it. It gets no work, and anything it sends is refused. | Release it only if you know why it was held. |
+| **VPN down** | The VPN interface you gave the worker is down. It stays connected but crawls nothing. | Bring that computer's VPN back. The worker goes on by itself. |
+| **Offline** | Not connected. It crawls nothing meanwhile. What it had already fetched waits in its **spool**, for up to a day, and is sent when it reconnects. | Check that the worker is running and can reach the cluster port (section 9.9). |
+| **Quarantined** | You held it, or Lodestar did. It gets no work, and anything it sends is refused. | Select its name: the details say why. If a result it sent didn't match what your server found, release it only if you trust that computer and whoever runs it. |
 | **Clock off** | Its clock is more than a minute away from the main Lodestar's. | Turn on automatic time (NTP) on that computer. |
 
 **Select a worker's name** to open its details. They cover where it crawls from, its work per minute, CPU and memory use, spool, clock and leases. A [lease](glossary.md#lease) is the main Lodestar's grant of one torrent key to one worker. No two workers fetch the same one.
@@ -312,9 +324,22 @@ Open **Settings → Workers** on the main Lodestar. Each row shows whether a wor
 
 *Figure 9.4: A worker's details, with its actions and its own budget.*
 
-**The actions.** Pause stops new work and keeps what the worker holds. [Drain](glossary.md#drain) finishes what it holds, then stops. Resume undoes either. Quarantine holds a worker you don't trust, and releasing it asks for your password.
+**The actions.** Pause stops new work and keeps what the worker holds. [Drain](glossary.md#drain) hands its work back and stops the worker. Resume ends either. A worker that is already draining still stops, so start it again. Quarantine holds a worker you don't trust, and releasing it asks for your password.
 
-**The budget.** Each worker has its own limits, because it has its own connection and CPU. Set **Intensity** to **Low**, **Balanced** or **Aggressive**. Balanced is the default. Aggressive opens many more connections, and some home routers can't track that many. **Crawl the DHT** set to **Off** keeps the worker fetching and processing, but stops its own crawling.
+> [!NOTE]
+> **With `docker run` or Compose, a drained worker starts again and again.** It drains and stops, and Docker starts it once more, because of `unless-stopped`. Select **Resume**, and it goes back to work within a few minutes. To keep it off, stop the container on that computer.
+>
+> **On Unraid, it stays stopped.** Select **Resume**, then start it.
+>
+> A restart of the main Lodestar ends a drain too. A pause stays.
+
+**The budget.** Each worker has its own limits, because it has its own connection and CPU. Set **Intensity** to **Low**, **Balanced** or **Aggressive**. Balanced is the default. Aggressive sends about five times as many DHT requests, which can overload some home routers. **Crawl the DHT** set to **Off** keeps the worker fetching and processing, but stops its own crawling.
+
+The other fields are for a small computer. Leave them as they are unless you have a reason:
+
+- **Fetch pool:** how many torrent keys the worker may hold at once.
+- **CPU share:** in thousandths. 500 or less holds the worker to Balanced, and 250 or less to Low. Above 500 changes nothing.
+- **Memory limit:** makes the fetch pool smaller to fit. A limit lower than the worker needs can't be kept. 0 means no limit.
 
 Set a worker's intensity here, in the main Lodestar. The worker doesn't use the **Intensity** field of its Unraid template, or `LODESTAR_INTENSITY`.
 
@@ -325,14 +350,14 @@ Set a worker's intensity here, in the main Lodestar. The worker doesn't use the 
 The **Discover** stage also has **Marginal gain ≈**. It counts keys a worker found that no other worker claimed. A worker on a new network usually adds more. A worker with a near-zero gain adds little, and may be a candidate to remove.
 
 ## 9.8 Remove or replace a worker
-<!-- index: Drain; Revoke; Purge; replace a worker; leases; spool -->
+<!-- index: Drain; Revoke; Purge; update a worker; replace a worker; leases; spool -->
 
 Choose the gentlest action that does what you need.
 
 | You want to | Use | What happens to its work |
 |---|---|---|
 | Stop it for a while | **Pause**, then **Resume** | It keeps what it holds and takes no more. |
-| Stop it cleanly | **Drain** | It finishes the work it holds, then stops. It must be online. |
+| Stop it cleanly | **Drain** | It hands its work back, then stops. It must be online. To use it again, select **Resume**, then start it. |
 | Remove it for good | **Revoke** | Its certificate stops working at once. The leases it holds go to your other workers. |
 | Remove it and delete what it stored | **Purge data from this worker** | It is revoked, and every torrent it stored is deleted. This can't be undone. |
 
@@ -344,7 +369,11 @@ Choose the gentlest action that does what you need.
 3. Select **Revoke `cabin`**.
    **Result:** the worker leaves the list. Its connection closes within a few seconds.
 
-To use that computer as a worker again, join it again with a new token. A container joins from `LODESTAR_TOKEN` only while its folder has no credentials, so delete its old volume or data folder first.
+**Join a worker again.** Do this after a revoke, or when its certificate has expired. The worker still has its old certificate, so that goes first:
+
+- **Docker, Compose or Unraid:** delete its old volume or data folder. Then add it as in section 9.4, with a new token.
+- **Linux:** use a new folder after `--data`, and a new token, as in section 9.5.
+- **Windows:** uninstall it with `REMOVE_DATA=1` as in [section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows). Then install it again with a new token (section 9.6).
 
 > [!WARNING]
 > **A revoked worker leaves the list, so you can't purge its data from here.** To delete what it stored, purge it instead. A purge revokes it too.
@@ -353,13 +382,23 @@ To use that computer as a worker again, join it again with a new token. A contai
 
 **Replace a worker.** Revoke the old one. Add the new one with a new name and a new token. Two workers can't share one data folder or one certificate. A second one that connects with the same credentials stops the first.
 
+**Update a worker.** A worker never updates itself. Update the main Lodestar first, then each worker. Its certificate and name stay.
+
+| How the worker runs | How to update it |
+|---|---|
+| `docker run` | Run `docker pull ghcr.io/dvortsis/lodestar-v2:latest`. Remove the container with `docker rm -f lodestar-cabin`, then run its command again without the token. Keep the volume. |
+| Docker Compose | In the folder with the file, run `docker compose -f compose.worker.yml pull`, then `docker compose -f compose.worker.yml up -d`. |
+| Unraid | Open **Docker**, select **Check for Updates**, then **apply update** on the worker. |
+| Linux | Stop the worker, install the new `lodestar` program as in section 9.5, and start it again. |
+| Windows | Run the new installer. It keeps the PC a worker. |
+
 > [!TIP]
-> **Recommended:** drain a worker before you shut its computer down for long. It hands its work back, and nothing waits for the lease to expire.
+> **Recommended:** drain a worker before you shut its computer down for long. It hands its work back, and nothing waits for the lease to expire. Select **Resume** before you start it again.
 
 ## 9.9 Fix a problem
 <!-- index: join refused; worker offline; clock skew; version skew; protocol version; port in use; Workers are off; revoked worker -->
 
-A worker prints its messages to its own log. With `docker run`, run `docker logs lodestar-<name>`. With Compose, run `docker compose -f compose.worker.yml logs`. On Unraid, open the container's log. On Linux, it prints in the terminal.
+A worker prints its messages to its own log. With `docker run`, run `docker logs lodestar-<name>`. With Compose, run `docker compose -f compose.worker.yml logs`. On Unraid, open the container's log. On Linux, it prints in the terminal. On Windows, open `C:\Windows\Temp\lodestar-service.log` as an administrator for the reason it stopped, and `C:\ProgramData\Lodestar\logs\lodestar.log` for the rest.
 
 | Problem | What to do |
 |---|---|
@@ -375,14 +414,15 @@ A worker prints its messages to its own log. With `docker run`, run `docker logs
 | **--join needs the token** | Add `--token-file -`, and pipe the token in as in section 9.5. |
 | **LODESTAR_TOKEN is set, but not the coordinator's address** | Set `LODESTAR_JOIN` to the main Lodestar's address, such as `https://192.168.1.10:8091`. |
 | **LODESTAR_TOKEN is still set, but this worker has already joined, so it's ignored.** | Remove the token from the container's settings. It works only once. |
-| **this worker was removed from the cluster, so it stopped.** | It was revoked. Make a new token and join again (section 9.8). |
-| **this worker's certificate expired (it was offline too long to renew it), so it stopped.** | Make a new token and join again. |
+| **this worker was removed from the cluster, so it stopped.** | It was revoked. Join it again (section 9.8, "Join a worker again"). |
+| **this worker's certificate expired (it was offline too long to renew it), so it stopped.** | Join it again (section 9.8, "Join a worker again"). |
 | **another worker with these credentials connected, so this one stopped.** | Run one copy per data folder. Don't copy a joined folder to another computer. |
 | **the coordinator runs cluster protocol N, which this version doesn't speak. Update Lodestar on this machine to the coordinator's version.** | Update the worker to the same version as the main Lodestar. See version skew below. |
 | **this machine's clock is N s off the coordinator's; set it to update automatically (NTP)** | Turn on automatic time on the worker. The Workers screen shows **Clock off** for it. |
 | **the cluster port always uses TLS: write https://, not http://** | Start the address with `https://`. |
 | **… is a coordinator's data folder. Give the worker a folder of its own with --data.** | You pointed the worker at the main Lodestar's data. Use a new folder. |
-| A worker shows **Offline** | Check that it is running and can reach the cluster port. It keeps crawling into its spool and catches up when it reconnects. Too long offline and its certificate expires. |
+| A worker shows **Offline** | Check that it is running and can reach the cluster port. It sends what it had fetched when it reconnects. Its certificate lasts three days and is renewed halfway, so after a day and a half away it can expire. Then join it again (section 9.8, "Join a worker again"). |
+| A worker says it's draining and stops each time it starts | It was told to drain. On the main Lodestar, select its name under **Settings → Workers**, then **Resume**, and start it again. |
 
 **Clock skew.** A worker stamps what it finds with its own clock. The main Lodestar measures the difference and corrects for it. Over a minute apart, the Workers screen shows **Clock off** and the log says so. Turn on automatic time (NTP) on that computer.
 

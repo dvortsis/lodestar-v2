@@ -193,11 +193,13 @@ You turn the feed on when you create the alert. An alert you already have can't 
 
 1. On **Search**, search for what you want to follow, and select **Create alert**.
 2. Give it a **Name**, tick **RSS feed**, then select **Create alert** ([section 5.4](05-use-lodestar.md#create-an-alert-from-a-search)).
-3. Open the alert on **Alerts**, and copy its **RSS feed address**, such as `/api/v1/feeds/12`.
+3. Open the alert on **Alerts**. Beside **RSS feed address**, select **Copy** **(newer than v0.6.1)**, then paste the address into a note.
+   **Result:** You have the feed's whole address, such as `http://192.168.1.50:8090/api/v1/feeds/12`. If it starts with `localhost` or `127.0.0.1` and the feed reader runs on another computer, put your server's address there instead.
+   v0.6.1 shows only the end of it, such as `/api/v1/feeds/12`. Put `http://<server-ip>:8090` in front.
 4. Go to **Settings → Security**. Under **New key or token**, enter a **Name**, such as your feed reader's.
 5. Under **Kind**, choose **Feed token: reads every feed, nothing else**. Select **Create…** and confirm with your password.
    **Result:** The [feed token](glossary.md#feed-token) shows once. Copy it.
-6. In the feed reader, add this address, with your server's address, the alert's number and your token:
+6. In the feed reader, add the address from step 3, with `?token=` and your token at its end:
 
    ```text
    http://<server-ip>:8090/api/v1/feeds/12?token=<token>
@@ -208,7 +210,7 @@ You turn the feed on when you create the alert. An alert you already have can't 
 > [!WARNING]
 > The whole address is a secret: whoever has it can read all your feeds. Use a feed reader on your own network, and never forward `8090` to reach one on the internet. If the address leaks, revoke the token on **Settings → Security** and create a new one.
 
-If the reader says **404** or "not found", check the number in the address, and that the alert's page shows an **RSS feed address**. If it says **401**, the token is wrong or revoked: create a new one, and change the address in the reader.
+If the reader says **404** or "not found", copy the address again and compare it. Also check that the alert's page shows an **RSS feed address**. If it says **401**, the token is wrong or revoked: create a new one, and change the address in the reader.
 
 ## 7.8 Export your torrents to bitmagnet
 <!-- index: bitmagnet export; Include adult torrents; Jobs; incomplete export -->
