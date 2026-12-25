@@ -185,7 +185,7 @@ async fn settings_endpoints() {
     let network = golden(&f, "settings_network", get("/api/v1/settings/network", c)).await;
     assert_eq!(
         network["fields"]["dht_port"],
-        json!({ "env": "LODESTAR_DHT_PORT", "read_only": true, "restart_required": true, "source": "env", "value": 7000 })
+        json!({ "env": "LODESTAR_DHT_PORT", "is_default": false, "read_only": true, "restart_required": true, "source": "env", "value": 7000 })
     );
     golden(&f, "settings_general", get("/api/v1/settings/general", c)).await;
     golden(&f, "settings_updates", get("/api/v1/settings/updates", c)).await;

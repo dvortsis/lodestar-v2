@@ -39,7 +39,7 @@
 	aria-labelledby="pack-h-{pack.id}"
 	data-testid="pack-panel-{pack.id}"
 >
-	<h3 id="pack-h-{pack.id}" class="text-small font-semibold">
+	<h3 id="pack-h-{pack.id}" class="text-body font-semibold">
 		<button
 			type="button"
 			class="flex items-center gap-2 rounded-field text-start {FOCUS_RING} {TARGET_MIN}"

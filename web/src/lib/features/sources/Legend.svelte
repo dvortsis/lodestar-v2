@@ -12,7 +12,7 @@
 	aria-labelledby="sources-legend-h"
 	data-testid="sources-legend"
 >
-	<h2 id="sources-legend-h" class="text-small font-semibold">{m.sources_legend_heading()}</h2>
+	<h2 id="sources-legend-h" class="text-body-lg font-semibold">{m.sources_legend_heading()}</h2>
 	<p class="text-small text-muted-text">{m.sources_legend_intro()}</p>
 	<dl class="flex flex-col gap-2 text-small">
 		{#each CONSENT_CLASSES as c (c)}

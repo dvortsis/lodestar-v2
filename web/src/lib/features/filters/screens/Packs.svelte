@@ -19,7 +19,7 @@
 </script>
 
 <section class="flex flex-col gap-3" aria-labelledby="filters-packs-h">
-	<h2 id="filters-packs-h" class="text-small font-semibold">{m.filters_packs_heading()}</h2>
+	<h2 id="filters-packs-h" class="text-body-lg font-semibold">{m.filters_packs_heading()}</h2>
 	<ul class="flex flex-col gap-2" data-testid="filters-packs">
 		{#each o.packs as p (p.id)}
 			{@const name = nameOf(p.id)}

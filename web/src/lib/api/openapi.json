@@ -25861,6 +25861,10 @@
             ],
             "description": "The variable that set it when `source` is `env`; null otherwise."
           },
+          "is_default": {
+            "type": "boolean",
+            "description": "The value is the default, wherever it's set. For a field that holds\na secret: none is set; nothing is compared.\nAlways sent; optional in the schema so older clients and fixtures\nstay valid."
+          },
           "read_only": {
             "type": "boolean",
             "description": "Can't be changed in the app: set by the environment, or never\neditable here."

@@ -10206,6 +10206,13 @@ export interface components {
             /** @description The variable that set it when `source` is `env`; null otherwise. */
             env: string | null;
             /**
+             * @description The value is the default, wherever it's set. For a field that holds
+             *     a secret: none is set; nothing is compared.
+             *     Always sent; optional in the schema so older clients and fixtures
+             *     stay valid.
+             */
+            is_default?: boolean;
+            /**
              * @description Can't be changed in the app: set by the environment, or never
              *     editable here.
              */
