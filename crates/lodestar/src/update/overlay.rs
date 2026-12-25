@@ -265,6 +265,23 @@ fn hash(file: &mut File) -> std::io::Result<(Sha256, u64)> {
     Ok((Sha256(h.finalize().into()), len))
 }
 
+/// The SHA-256 of the file this process runs from: the one it was started
+/// with, whatever is at its path now. `None` when it can't be read.
+pub fn running_sha256() -> Option<Sha256> {
+    exe_sha256("self")
+}
+
+/// [`running_sha256`] of the process `pid` (`self` for this one).
+pub(super) fn exe_sha256(pid: &str) -> Option<Sha256> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let exe = format!("/proc/{pid}/exe");
+    let mut exe = layout::options().read(true).open(exe).ok()?;
+    let (sha256, len) = hash(&mut exe).ok()?;
+    (len <= max_binary()).then_some(sha256)
+}
+
 fn is_executable(file: &File) -> bool {
     use std::os::unix::fs::PermissionsExt;
     file.metadata()
