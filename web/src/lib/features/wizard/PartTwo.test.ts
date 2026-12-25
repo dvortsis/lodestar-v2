@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe('rule-pack step, fresh install (RP-DEF): every pack on, opt out', () => {
-	it('shows all five packs checked, as the server has them on', async () => {
+	it('shows every pack checked, as the server has them on', async () => {
 		start('packs');
 		await heading('Rule packs');
 		for (const id of PACK_IDS) {

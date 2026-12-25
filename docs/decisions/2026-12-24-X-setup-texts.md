@@ -3,8 +3,9 @@
 From the check of the user guide against the code (M8-DOC-3a-1). Texts that people read while they set Lodestar up said things that aren't so.
 
 - **The Unraid templates change in their descriptions only.** No port, path, default or field changes.
-  - **Cluster (TCP)** and **Companion files** say what comes with 1.0.
-  - **DHT / peers** and the worker's **DHT** no longer advise forwarding the port. They say what the guide says: it isn't needed, it gives better reach, and it shows your IP address to other nodes.
+  - **Cluster (TCP)** says that it comes with 1.0. **Companion files** says what Lodestar saves there: one file, gluetun's post-rules.
+  - **DHT / peers** and the worker's **DHT** no longer advise forwarding the port. They say that it isn't needed, that it gives better reach and that it opens the port to the internet. Other nodes see your IP address either way, unless you use a VPN. `docs/operations.md` says the same.
+  - The worker's **Intensity** says that a worker doesn't use it: the main Lodestar sets each worker's intensity.
   - **Intensity** says that the app can't change the setting while the field has a value.
 - **The worker template requires Lodestar v1.0,** not v0.6: the 0.6 releases leave workers out. `packaging/unraid/validate.py` holds the same minimum, so a template pinned to an older release fails its check. The next release from `main` is 1.0, and any further 0.6.x comes from its own release line.
 - **An empty `LODESTAR_INTENSITY` counts as not set.** It stopped the start before, so nobody can depend on it. The app's own setting then applies, which gives Unraid users a way to choose it in the app. `LODESTAR_WATCH_DIR`, `LODESTAR_HTTP_ALLOWED_HOSTS` and `LODESTAR_DATA_DIR` already work this way.
