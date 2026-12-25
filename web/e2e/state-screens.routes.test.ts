@@ -433,3 +433,43 @@ test('with the server gone, the plain stand-in isn’t shown before the screen',
 	await expect(page.getByTestId('offline-status')).toHaveText(/^Trying again in/);
 	expect(await page.evaluate(() => (window as unknown as { alerts: [] }).alerts.length)).toBe(1);
 });
+
+test('with a server that hangs, the page still says so, and only once', async ({
+	page,
+	go,
+	mock
+}) => {
+	mock.on('listSavedSearches', []);
+	await go('/alerts');
+	await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
+	// The screen's own part never answers; the rest is refused, so the page asked for can't load.
+	let release = () => {};
+	const held = new Promise<void>((done) => (release = done));
+	let asked = '';
+	await page.route('**/_app/version.json', (route) => route.abort('connectionrefused'));
+	await page.route('**/_app/immutable/nodes/*.js', (route) => route.abort('connectionrefused'));
+	await page.route('**/_app/immutable/chunks/*.js', async (route) => {
+		const response = await route.fetch();
+		const body = await response.text();
+		if (!body.includes('reconnecting-banner')) return route.fulfill({ response, body });
+		asked = route.request().url();
+		await held;
+		return route.fulfill({ response, body });
+	});
+	await visit(page, '/compare');
+	const alert = page.getByRole('main').getByRole('alert');
+	await expect(page.getByRole('heading', { level: 1, name: 'Can’t reach Lodestar' })).toBeVisible();
+	await expect(page.getByTestId('offline-status')).toHaveText(/^Trying again in/);
+	expect(asked).not.toBe('');
+	// It comes after all: what has been said stays, and isn't said again.
+	await alert.evaluate((el) => Object.assign(window, { first: el }));
+	release();
+	// The page's own import of that part has now settled, and what waited for it has run.
+	await page.evaluate(async (url) => {
+		await import(url);
+		await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+	}, asked);
+	expect(await alert.evaluate((el) => (window as unknown as { first: Element }).first === el)).toBe(
+		true
+	);
+});

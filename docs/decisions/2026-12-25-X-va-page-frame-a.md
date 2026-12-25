@@ -33,7 +33,7 @@ Search's first view is 36 B smaller. The two "gone" pages load only when needed 
 | Insights overview                     | 51,712 B     | 51,762 B | 51,770 B  |
 | Search results                        | 48,476 B     | 48,485 B | 48,488 B  |
 | Detail drawer                         | 29,027 B     | 29,040 B | 29,048 B  |
-| Alert that is gone, on demand         | new          | 4,005 B  | 4,016 B   |
+| Alert that is gone, on demand         | new          | 3,455 B  | 3,466 B   |
 | Torrent that is gone, on demand       | new          | 3,289 B  | 3,296 B   |
 
 **12 Settings screens' first views** grow by about 65 B each, with limits of measured + 12 B. It's one shared part counted twelve times: the framework's `error` helper, which the Settings route needs to answer an unknown screen as not found. A reader loads it once. Loading it only then measured larger (+168 B).

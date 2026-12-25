@@ -2107,7 +2107,7 @@ export default [
 	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
 	entry('Settings find (on demand)', settingsFindLazy, '9931 B'),
 	// X-va-page-frame-a: with the full-page state screen it shows.
-	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '4016 B'),
+	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '3466 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
 	entry(
 		'Alert dialogs (on demand)',
