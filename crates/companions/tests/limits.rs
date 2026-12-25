@@ -71,6 +71,12 @@ fn fake_companion() {
                 "READ_OTHER {}",
                 read(data.join("companions").join("prowlarr").join("config.xml"))
             );
+            #[cfg(target_os = "linux")]
+            {
+                use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+                let got = openat2(CWD, ".", OFlags::PATH, Mode::empty(), ResolveFlags::empty());
+                let _ = writeln!(out, "OPENAT2 {:?}", got.err());
+            }
             let wrote = std::fs::write("probe.txt", b"x").is_ok();
             let _ = writeln!(out, "WRITE_HOME {}", if wrote { "ok" } else { "denied" });
         }
@@ -88,8 +94,28 @@ fn fake_companion() {
 fn fake_launcher() {
     #[cfg(target_os = "linux")]
     if std::env::var_os(lodestar_companions::supervise::limits_linux::PLAN_ENV).is_some() {
+        if std::env::var_os("FAKE_SYSTEMD").is_some() {
+            without_openat2();
+        }
         std::process::exit(lodestar_companions::supervise::limits_linux::run_launcher());
     }
+}
+
+/// Answers `openat2` with `ENOSYS` from here on, in this process and what it
+/// starts, as systemd does in a service with `RestrictSUIDSGID=`.
+#[cfg(target_os = "linux")]
+fn without_openat2() {
+    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter};
+    /// The same on every architecture.
+    const OPENAT2: i64 = 437;
+    let filter = SeccompFilter::new(
+        [(OPENAT2, Vec::new())].into(),
+        SeccompAction::Allow,
+        SeccompAction::Errno(rustix::io::Errno::NOSYS.raw_os_error() as u32),
+        std::env::consts::ARCH.try_into().unwrap(),
+    );
+    let program: BpfProgram = filter.unwrap().try_into().unwrap();
+    apply_filter(&program).unwrap();
 }
 
 fn id(s: &str) -> CompanionId {
@@ -430,16 +456,24 @@ mod linux {
     }
 
     async fn run_one(s: &Setup, sb: &Sandbox, mode: &str) -> (Supervisor, LogRing) {
+        run_one_with(s, sb, mode, &[]).await
+    }
+
+    /// The same with `set` in its environment.
+    async fn run_one_with(
+        s: &Setup,
+        sb: &Sandbox,
+        mode: &str,
+        set: &[&str],
+    ) -> (Supervisor, LogRing) {
         let mut sup = Supervisor::new(s.data.clone(), sb.hook(), fast())
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         let (mode, data) = (OsString::from(mode), s.data.clone().into_os_string());
-        let raw = spec(
-            &s.data,
-            "qbittorrent",
-            s.exe.clone(),
-            &[("FAKE_MODE", &mode), ("FAKE_DATA", &data)],
-        );
+        let one = OsString::from("1");
+        let mut env = vec![("FAKE_MODE", &mode), ("FAKE_DATA", &data)];
+        env.extend(set.iter().map(|k| (*k, &one)));
+        let raw = spec(&s.data, "qbittorrent", s.exe.clone(), &env);
         let (wrapped, _) = sb
             .prepare(
                 raw,
@@ -488,6 +522,51 @@ mod linux {
             }
         }
         sup.shutdown().await;
+    }
+
+    /// Under Lodestar's own systemd unit `openat2` isn't there
+    /// ([`without_openat2`]). A companion starts all the same, and is as
+    /// confined: its launcher, its sandbox and containment on, as shipped.
+    /// In a process of its own, since containment takes every other child
+    /// of the process for a stray.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_companion_starts_where_systemd_takes_openat2_away() {
+        use lodestar_companions::supervise::contain;
+        const NAME: &str = "linux::a_companion_starts_where_systemd_takes_openat2_away";
+        if std::env::var_os("LODESTAR_TEST_CONTAINED").is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env("LODESTAR_TEST_CONTAINED", "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            let why = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{why}"
+            );
+            return;
+        }
+        contain::enable();
+        let s = setup("qbittorrent");
+        let sb = sandbox(Limits::default());
+        let (sup, ring) = run_one_with(&s, &sb, "probe", &["FAKE_SYSTEMD"]).await;
+        let lines = wait_lines(&ring, "WRITE_HOME", 1).await;
+        assert_eq!(lines, ["WRITE_HOME ok"]);
+        let mut want = vec!["OPENAT2 Some(Os { code: 38"];
+        if landlock_enforced(&s, &sb) {
+            want.extend(["READ_DATA denied", "READ_RUN denied", "READ_OTHER denied"]);
+        }
+        let all = ring.lines();
+        for want in want {
+            assert!(all.iter().any(|l| l.starts_with(want)), "{want:?}: {all:?}");
+        }
+        assert!(contain::is_on() && contain::start());
+        sup.shutdown().await;
+        assert_eq!(
+            contain::sweep(contain::SWEEP_WAIT),
+            contain::Swept::default()
+        );
     }
 
     fn landlock_enforced(s: &Setup, sb: &Sandbox) -> bool {

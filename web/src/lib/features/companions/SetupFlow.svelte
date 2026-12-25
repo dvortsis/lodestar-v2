@@ -4,7 +4,13 @@
 	// request carries only the offer's version and SHA-256; the server decides.
 	import { onDestroy, onMount } from 'svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
-	import { failureWords, needsFreshOffer, type InstallOffer } from '../settings/companions/logic';
+	import {
+		failureWords,
+		isStart,
+		needsFreshOffer,
+		type InstallOffer
+	} from '../settings/companions/logic';
+	import { ApiError } from '$lib/api/client';
 	import { CompanionsStore } from '../settings/companions/store.svelte';
 	import InstallDialog from '../settings/companions/InstallDialog.svelte';
 
@@ -56,6 +62,13 @@
 			// A closed dialog shows nothing: this says it instead, and stays until the next attempt.
 			if (closedWhileBusy) {
 				error = failureWords(e);
+				if (e instanceof ApiError && isStart(e.code)) {
+					const { code } = e;
+					void import('../settings/companions/start').then(
+						(s) => (error = s.startWords(code)),
+						() => {}
+					);
+				}
 				offer = null;
 			} else if (needsFreshOffer(e)) {
 				// The offer again, kept with the refusal so the fresh dialog says why too.

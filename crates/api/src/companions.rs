@@ -242,6 +242,15 @@ fn refusal_message(code: &str) -> &'static str {
         "login_restart_failed" => {
             "The companion didn't start with that setting, so everyone still has to sign in. Check that it's running, then try again."
         }
+        "start_no_answer" => {
+            "The companion started but didn't answer, so nothing was changed. Its log may say why. Then try again."
+        }
+        "start_ended" => {
+            "The companion started and stopped by itself, so nothing was changed. Its log may say why. Then try again."
+        }
+        "start_not_made" => {
+            "Lodestar couldn't start the companion, so nothing was changed. Make sure no other program uses its port, then try again."
+        }
         "login_not_saved" => {
             "Lodestar couldn't save the setting, so it stopped the companion. Make sure the disk Lodestar's data is on isn't full, then choose again who has to sign in."
         }

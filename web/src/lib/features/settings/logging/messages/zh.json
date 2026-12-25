@@ -537,6 +537,8 @@
 	"settings_logging_ev_companions_installed_h": "伴随程序已安装或更新。",
 	"settings_logging_ev_companions_install_failed_n": "伴随程序安装失败",
 	"settings_logging_ev_companions_install_failed_h": "安装或启动失败。安装会撤销。",
+	"settings_logging_ev_companions_start_failed_n": "伴随程序没有启动",
+	"settings_logging_ev_companions_start_failed_h": "伴随程序启动失败。它自己的日志可能会说明原因。",
 	"settings_logging_ev_companions_rolled_back_n": "伴随程序更新已撤销",
 	"settings_logging_ev_companions_rolled_back_h": "更新失败，已恢复旧版本。",
 	"settings_logging_ev_companions_removed_n": "伴随程序已移除",

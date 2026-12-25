@@ -46,8 +46,8 @@ use lodestar_companions::log_events::INSTALL_FAILED;
 use lodestar_companions::loopback::Approved;
 use lodestar_companions::manager::{
     Api, ApiConfigure, DOWNLOADS_HOME, Downloader, Health, Host, InstallToken, Launch, Manager,
-    ManagerError, Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, STORE_FAILED, Snapshot,
-    Supervised, field_of, fields_of, monitored,
+    ManagerError, Outcome, Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, STORE_FAILED,
+    Snapshot, Supervised, field_of, fields_of, monitored,
 };
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::egress::Follows;
@@ -138,6 +138,7 @@ fn failure_of(code: &str, home: &Path) -> Option<CompanionFailure> {
     let file = || Some(shown_path(&home.join("config.xml")));
     let (code, file, setting) = match code {
         prowlarr::LOGIN_NOT_ASKED | KEY_MISSING | DOWNLOADS_HOME => (code, None, None),
+        "start_not_made" | "start_ended" | "start_no_answer" => (code, None, None),
         STORE_FAILED => ("login_not_saved", None, None),
         SETTINGS_DAMAGED => (code, file(), None),
         _ => {
@@ -168,6 +169,13 @@ fn failure_shown(code: &str, supervised: bool, home: &Path) -> Option<CompanionF
             setting: None,
         })
     })
+}
+
+/// Whether a row shows `f`. An install whose first start failed was undone
+/// (it isn't `ours`), and its row still says why until the next try. One you
+/// run yourself isn't Lodestar's to explain.
+fn failure_on_row(f: &CompanionFailure, ours: bool, runs: CompanionRuns) -> bool {
+    ours || runs == CompanionRuns::Lodestar && f.code.starts_with("start_")
 }
 
 /// This platform, and whether it's a container. Stricter than the About
@@ -874,6 +882,9 @@ impl Run for Wiring {
     fn refusal(&self, id: &CompanionId) -> Option<&'static str> {
         self.supervised.get().and_then(|s| s.refusal(id))
     }
+    fn outcome(&self, id: &CompanionId) -> Option<Outcome> {
+        self.supervised.get().and_then(|s| s.outcome(id))
+    }
 }
 
 impl ApiConfigure for Wiring {
@@ -1533,6 +1544,12 @@ fn refused(e: ManagerError) -> CompanionsError {
             step: "login",
             code: STORE_FAILED,
         } => CompanionsError::Refused("login_not_saved"),
+        // It was started and never answered: undone, and the code says how
+        // far it got.
+        ManagerError::Step {
+            step: "health",
+            code: code @ ("start_not_made" | "start_ended" | "start_no_answer"),
+        } => CompanionsError::Refused(code),
         // A new password for its web login: yours to change in it, or it
         // didn't take the new one (it isn't running, say).
         ManagerError::Step {
@@ -1778,7 +1795,9 @@ impl Service {
                 .and(present.as_ref())
                 .map(|p| health(p.health)),
             egress,
-            failure: ours.then(|| self.failure(&e.id)).flatten(),
+            failure: self
+                .failure(&e.id)
+                .filter(|f| failure_on_row(f, ours, runs)),
             id: e.id.as_str().to_owned(),
             installed: installed.map(|v| v.as_str().to_owned()),
             interface,
@@ -2763,7 +2782,13 @@ impl CompanionsApi for Service {
         Box::pin(async move {
             let e = self.entry(&id)?;
             self.off(move |s| {
-                if !s.installed(&e.id)? {
+                // An install undone because its first start failed: what it
+                // said is kept until it's started again, and may say why.
+                let undone = s
+                    .manager
+                    .not_configured(&e.id)
+                    .is_some_and(|c| c.starts_with("start_"));
+                if !undone && !s.installed(&e.id)? {
                     return Err(CompanionsError::Refused("not_installed"));
                 }
                 let lines = s.live.logs(&e.id)?;
@@ -3226,9 +3251,9 @@ pub(crate) mod post_rules {
         if root.starts_with(&data) || data.starts_with(root) || parent.starts_with(&data) {
             return Err(NativeError::Data);
         }
-        // The parent opened with no link anywhere on the way, where the
-        // kernel can (openat2): the check above and this open then name the
-        // same folder, and the folder is made and opened in it.
+        // The parent opened with no link anywhere on the way (Linux): the
+        // check above and this open then name the same folder, and the
+        // folder is made and opened in it.
         let name = root.file_name().ok_or(NativeError::Link)?;
         let link = |e: Errno| match e {
             Errno::LOOP | Errno::NOTDIR => NativeError::Link,
@@ -3283,27 +3308,13 @@ pub(crate) mod post_rules {
         }
     }
 
-    /// Opens the folder `path` with no symbolic link anywhere on the way
-    /// (`openat2` with `RESOLVE_NO_SYMLINKS`). `None` where the kernel or
-    /// the platform has no `openat2`: the caller's own checks then stand
-    /// alone.
+    /// Opens the folder `path` with no symbolic link anywhere on the way, as
+    /// a companion's sandbox opens what it grants. `None` off Linux: the
+    /// caller's own checks then stand alone.
     pub(crate) fn open_no_links(path: &Path) -> Result<Option<OwnedFd>, Errno> {
         #[cfg(target_os = "linux")]
         {
-            use rustix::fs::ResolveFlags;
-            match rustix::fs::openat2(
-                rustix::fs::CWD,
-                path,
-                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-                ResolveFlags::NO_SYMLINKS,
-            ) {
-                Ok(fd) => Ok(Some(fd)),
-                // No openat2, or a seccomp filter refusing it: the other
-                // checks stand alone, as on older kernels.
-                Err(Errno::NOSYS | Errno::PERM) => Ok(None),
-                Err(e) => Err(e),
-            }
+            lodestar_companions::supervise::limits_linux::open_no_links(path, true).map(Some)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -5209,6 +5220,7 @@ mod tests {
             state: lodestar_companions::supervise::State::Running,
             restarts: 0,
             last_exit: None,
+            not_started: None,
             run: 1,
             up: true,
             pid: None,
@@ -6543,6 +6555,31 @@ mod tests {
         assert!(!writable(&dir.join("missing")));
     }
 
+    /// How far a start got is the answer to the install and what the row
+    /// says, also once the install is undone; nothing else outlasts it.
+    #[test]
+    fn an_undone_install_still_says_why() {
+        let home = Path::new("/data/home");
+        for code in ["start_not_made", "start_ended", "start_no_answer"] {
+            let e = ManagerError::Step {
+                step: "health",
+                code,
+            };
+            assert_eq!(super::refused(e), CompanionsError::Refused(code));
+            // Lodestar still trying to start it hides nothing.
+            for supervised in [false, true] {
+                let f = failure_shown(code, supervised, home).unwrap();
+                assert_eq!((f.code.as_str(), &f.file, &f.setting), (code, &None, &None));
+                assert!(failure_on_row(&f, true, CompanionRuns::Lodestar));
+                assert!(failure_on_row(&f, false, CompanionRuns::Lodestar));
+                assert!(!failure_on_row(&f, false, CompanionRuns::Yours));
+            }
+        }
+        let f = failure_shown("unhealthy", false, home).unwrap();
+        assert!(failure_on_row(&f, true, CompanionRuns::Lodestar));
+        assert!(!failure_on_row(&f, false, CompanionRuns::Lodestar));
+    }
+
     /// Starts anything, and notes the downloads folder saved as it does.
     #[cfg(unix)]
     struct Folders(Arc<Mutex<Store>>, Mutex<Vec<Option<PathBuf>>>);
@@ -6905,21 +6942,18 @@ mod tests {
         assert!(!root.join("gluetun").exists(), "nothing is made in it");
     }
 
-    /// A link anywhere in the parent's path is refused by the open itself
-    /// (openat2), not only by the earlier comparison.
+    /// A link anywhere in the parent's path is refused by the open itself,
+    /// not only by the earlier comparison.
     #[cfg(target_os = "linux")]
     #[test]
     fn natively_no_link_is_followed_on_the_way() {
         let (_t, dir) = plain_tmp();
         md(dir.join("real/inner")).unwrap();
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
-        assert!(post_rules::open_no_links(&dir.join("real/inner")).is_ok());
-        match post_rules::open_no_links(&dir.join("link/inner")) {
-            // Kernels without openat2 fall back to the other checks.
-            Ok(None) => {}
-            Ok(Some(_)) => panic!("followed a link"),
-            Err(e) => assert_eq!(e, rustix::io::Errno::LOOP),
-        }
+        let real = post_rules::open_no_links(&dir.join("real/inner"));
+        assert!(real.unwrap().is_some());
+        let link = post_rules::open_no_links(&dir.join("link/inner"));
+        assert_eq!(link.err(), Some(rustix::io::Errno::LOOP));
     }
 
     #[cfg(unix)]

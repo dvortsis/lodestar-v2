@@ -440,6 +440,9 @@ const settingsCompanionsRoute = [/features\/settings\/companions\/Route\.svelte$
 const settingsCompanionsLogin = [/features\/settings\/companions\/(Login|Failure)\.svelte$/];
 // And whom that login is asked of (X-sec-S6-05-b), which opens from its row.
 const settingsCompanionsAsk = [/features\/settings\/companions\/LoginAsk\.svelte$/];
+// How far a start got, in words (X-cmp-first-start): it loads once a start has failed, for the row, the
+// install dialog, Sources' setup and the wizard, so each of those stops at it. Its own entry below.
+const companionsStart = [/features\/settings\/companions\/start\.ts$/];
 // Outputs (OUT-2): the icon and purpose line load after the first view, like Companions'; its
 // 18+ dialog and Security's key flows (through `key-flows.ts`) load on the first press that needs them.
 const settingsOutputsModules = [/features\/settings\/outputs\/icon\.ts$/];
@@ -588,7 +591,8 @@ const eventNamesLimits = {
 	workers: '7488 B',
 	api: '650 B',
 	// X-cmp-home-guard (runner grant, 2026-12-25): 1,160 → 1,164 B, measured 1,164 B: a failed start too.
-	companions: '1164 B',
+	// X-cmp-first-start (runner grant, 2026-12-25): 1,164 → 1,254 B, measured 1,242 B: a start that failed.
+	companions: '1254 B',
 	// runner §2.26, X-tls-root-load-event: measured 1220 B with the two root-load events, + 300 B.
 	integrations: '1520 B',
 	// runner §2.26, X-healthz-count-async: measured 3432 B with the torrents-counted event and the
@@ -957,12 +961,12 @@ const settingsWorkersModulesLazy = requireMeasuredJs(
 const companionsFirstView =
 	settingsHandBuilt.find(({ name }) => name === 'CompanionsScreen')?.files ?? [];
 // Both stop at Security's password dialog (the route editor's save), measured in Security's parts.
-const companionsPartsOf = (keep) => [
+const companionsPartsOf = (keep, stop = companionsStart) => [
 	...new Set(
 		Object.keys(manifest)
 			.filter(keep)
 			.flatMap((key) =>
-				ownChunk(key, [...settingsOnDemand, ...settingsEdit, ...settingsSecurity], false, [
+				ownChunk(key, [...settingsOnDemand, ...settingsEdit, ...settingsSecurity, ...stop], false, [
 					...settingsShellView,
 					...companionsFirstView
 				])
@@ -978,6 +982,10 @@ const settingsCompanionsPartsLazy = requireMeasuredJs(
 			!settingsCompanionsLogin.some((re) => re.test(key)) &&
 			!settingsCompanionsAsk.some((re) => re.test(key))
 	)
+);
+const companionsStartLazy = requireMeasuredJs(
+	'Companions start failure (on demand)',
+	companionsPartsOf((key) => companionsStart.some((re) => re.test(key)), [])
 );
 const settingsCompanionsAskLazy = requireMeasuredJs(
 	'Settings companions login setting (on demand)',
@@ -1116,7 +1124,7 @@ const sourcesConfigLazy = (() => {
 const sourcesCompanionLazy = filtersLazy({
 	name: 'Sources companion chip and setup (on demand)',
 	keys: sourcesCompanion,
-	stop: [...sourcesLater, ...sourcesConfig]
+	stop: [...sourcesLater, ...sourcesConfig, ...companionsStart]
 });
 const filtersPackImpactLazy = filtersLazy({
 	name: 'Filters pack impact (on demand)',
@@ -1430,7 +1438,13 @@ const wizardLazy = requireMeasuredJs('Wizard steps (on demand)', [
 			.flatMap((key) =>
 				ownChunk(
 					key,
-					[...settingsOnDemand, ...settingsEdit, ...settingsMessages, ...listenerStep],
+					[
+						...settingsOnDemand,
+						...settingsEdit,
+						...settingsMessages,
+						...listenerStep,
+						...companionsStart
+					],
 					false,
 					wizardFirst
 				)
@@ -1809,7 +1823,9 @@ export default [
 	// the route editor 6 → 6.15 KB, measured 6.11 kB.
 	// X-va-dialogs (runner grant, 2026-12-23): 35.5 KB → 35,732 B, measured 35,732 B: the shared modal's
 	// backdrop, stacked footer, layers and keyboard scrolling.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35732 B'),
+	// X-cmp-first-start (runner grant, 2026-12-25): 35,732 → 35,879 B, measured 35,867 B: the install dialog
+	// loads why a start failed.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35879 B'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
@@ -1817,11 +1833,15 @@ export default [
 	// fuller warning (X-cmp-pins); 3,537 B with what to do about one that couldn't be saved (runner
 	// grant, 2026-12-25). + the reason for a refused downloads folder (X-cmp-home-guard, runner
 	// grant, 2026-12-25): 3,537 → 3,729 B, measured 3,729 B.
-	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3729 B'),
+	// X-cmp-first-start (runner grant, 2026-12-25): 3,729 → 4,005 B, measured 3,993 B: the row loads it too.
+	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '4005 B'),
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
 	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
 	// 7,715 B with `main`'s newer Vite.
 	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7715 B'),
+	// How far a start got (X-cmp-first-start): the three sentences in en and zh,
+	// measured 660 B.
+	entry('Companions start failure (on demand)', companionsStartLazy, '672 B'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
@@ -1964,7 +1984,9 @@ export default [
 								// + the login setting's button and panel (X-sec-S6-05-b): 35,040 B, measured 34,996 B.
 								// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 								// 35,040 → 35,180 B, measured 35,159 B.
-								'35180 B'
+								// X-cmp-first-start (runner grant, 2026-12-25): 35,180 → 35,212 B, measured
+								// 35,200 B: Logs for an install that was undone.
+								'35212 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
@@ -2050,7 +2072,9 @@ export default [
 	// + the restart's sandbox acceptance (X-companion-sandbox-start): 31.18 → 31.48 KB, measured 31.23 kB.
 	// X-va-dialogs (runner grant, 2026-12-23): 31.48 KB → 31,543 B, measured 31,543 B: the same modal
 	// changes as Settings companions parts.
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31543 B'),
+	// X-cmp-first-start (runner grant, 2026-12-25): 31,543 → 31,954 B, measured 31,942 B: the same dialog, and
+	// why a start failed once it's closed.
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31954 B'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.
@@ -2554,7 +2578,9 @@ export default [
 	// + the listener steps on the client cards (X-sec-S6-18b, runner §2.26): 62.24 → 63.96 KB,
 	// measured 63.71 kB.
 	// + the listener refusal's longer sentence (X-sec-SD-14): 63.96 → 63.98 KB, measured 63.97 kB.
-	entry('Wizard steps (on demand)', wizardLazy, '63.98 KB'),
+	// X-cmp-first-start (runner grant, 2026-12-25): 63.98 KB → 64,420 B, measured 64,408 B: the qBittorrent
+	// step loads why a start failed, and offers to try again.
+	entry('Wizard steps (on demand)', wizardLazy, '64420 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

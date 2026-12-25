@@ -177,6 +177,9 @@ pub struct Status {
     pub restarts: u32,
     /// How its last run ended: its exit code, or 128 + the signal.
     pub last_exit: Option<i32>,
+    /// Why its last start wasn't made: the [`SpawnError`] code. Cleared
+    /// once a process starts.
+    pub not_started: Option<&'static str>,
     /// Which run of it this is: one more at each start of the process, so
     /// a restart is told apart from the run before (`bind`). Its own
     /// health checks moving it between running and unhealthy don't change
@@ -405,6 +408,7 @@ impl Supervisor {
             state: if held { State::Held } else { State::Starting },
             restarts: 0,
             last_exit: None,
+            not_started: None,
             run: 0,
             up: false,
             pid: None,
@@ -635,6 +639,7 @@ async fn supervise(
             .await
             .unwrap_or(Err(SpawnError::Start(std::io::ErrorKind::Other)))
         };
+        status.send_modify(|s| s.not_started = spawned.as_ref().err().map(SpawnError::code));
         let ended = match spawned {
             Ok(started) => {
                 let (ended, left) =

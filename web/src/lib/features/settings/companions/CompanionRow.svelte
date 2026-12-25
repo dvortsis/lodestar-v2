@@ -104,7 +104,8 @@
 		} catch (e) {
 			installFail = e;
 			// A closed dialog shows nothing: the row says it instead.
-			if (closedWhileBusy) error = failureWords(e);
+			// Unless it does already, as why it didn't start.
+			if (closedWhileBusy) error = c.failure ? '' : failureWords(e);
 			else if (needsFreshOffer(e)) await refreshOffer();
 		} finally {
 			busy = null;
@@ -256,10 +257,13 @@
 				>{m.settings_companions_restart()}</Button
 			>
 		{/if}
-		{#if installed}
+		{#if installed || c.failure}
+			<!-- What an install that was undone said is kept too. -->
 			<Button dense aria-expanded={panel === 'logs'} onclick={() => toggle('logs')}
 				>{m.settings_companions_logs()}</Button
 			>
+		{/if}
+		{#if installed}
 			<Button dense variant="danger" loading={busy === 'plan'} onclick={openRemoval}
 				>{m.settings_companions_remove()}</Button
 			>

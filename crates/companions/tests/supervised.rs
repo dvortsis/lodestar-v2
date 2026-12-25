@@ -15,7 +15,9 @@ use lodestar_companions::adapter::{Limits as ProbeLimits, RequestPath};
 use lodestar_companions::configure::{InterfaceName, Socks5Proxy};
 use lodestar_companions::detect::CompanionHttp;
 use lodestar_companions::inputs::{CompanionId, PortNumber};
-use lodestar_companions::manager::{Launch, Prelaunch, Routes, Run, Supervised, launch_env};
+use lodestar_companions::manager::{
+    Launch, Outcome, Prelaunch, Routes, Run, Supervised, launch_env,
+};
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::egress::Route;
 use lodestar_companions::supervise::{Launcher, Limits, Sandbox, State, Supervisor, Timings};
@@ -80,13 +82,17 @@ impl World {
     }
 
     async fn supervised_with(&self, bindings: Option<Arc<Bindings>>) -> Supervised {
+        self.supervised_at(bindings, Timings::default()).await
+    }
+
+    async fn supervised_at(&self, bindings: Option<Arc<Bindings>>, t: Timings) -> Supervised {
         let launcher = Launcher {
             exe: std::env::current_exe().unwrap(),
             args: Vec::new(),
         };
         let sandbox = Sandbox::new(Limits::default(), launcher).unwrap();
         let data = self.data.path().to_path_buf();
-        let sup = Supervisor::new(data.clone(), sandbox.hook(), Timings::default())
+        let sup = Supervisor::new(data.clone(), sandbox.hook(), t)
             .await
             .unwrap();
         let s = Supervised::new(
@@ -226,6 +232,31 @@ async fn each_start_checks_the_downloads_folder_it_names() {
     let l = w.launch("prowlarr", 9696);
     let id = l.id.clone();
     s.start(l).await.unwrap();
+    s.stop(&id).await;
+}
+
+/// A program that can't be started is told as soon as the supervisor gives
+/// up on it, with why, not after the health check's whole deadline.
+#[tokio::test]
+async fn a_start_that_is_never_made_is_told_early() {
+    let w = World::new(Some(RouteKind::Direct));
+    let quick = Timings {
+        backoff_start: std::time::Duration::from_millis(1),
+        backoff_cap: std::time::Duration::from_millis(2),
+        ..Timings::default()
+    };
+    let s = w.supervised_at(None, quick).await;
+    w.state.send_replace(RouteState::Up);
+    let mut l = w.launch("prowlarr", 9696);
+    l.prepare = Some(Arc::new(|| false));
+    let (id, target) = (l.id.clone(), l.target.clone());
+    assert_eq!(s.outcome(&id), None);
+    s.start(l).await.unwrap();
+    let healthy = tokio::time::timeout(std::time::Duration::from_secs(60), s.healthy(&id, &target));
+    assert!(!healthy.await.expect("it waited for the whole deadline"));
+    let told = s.outcome(&id).unwrap();
+    assert!(matches!(told, Outcome::NotStarted(_)), "{told:?}");
+    assert_eq!(told.code(), "start_not_made");
     s.stop(&id).await;
 }
 

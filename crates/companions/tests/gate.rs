@@ -528,6 +528,7 @@ impl Run for Recorder {
             state: State::Running,
             restarts: 0,
             last_exit: None,
+            not_started: None,
             run: 0,
             up: true,
             pid: None,

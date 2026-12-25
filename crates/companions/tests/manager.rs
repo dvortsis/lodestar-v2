@@ -23,7 +23,7 @@ use lodestar_companions::inputs::PortNumber;
 use lodestar_companions::layout::Install;
 use lodestar_companions::manager::{
     ApiConfigure, DOWNLOADS_HOME, Downloader, Fault, Health, Host, InstallToken, Launch, Manager,
-    ManagerError, Parts, Refusal, RowError, Rows, Run, SandboxStatus,
+    ManagerError, Outcome, Parts, Refusal, RowError, Rows, Run, SandboxStatus,
 };
 use lodestar_companions::sandbox_record;
 use lodestar_companions::state::{self, Step};
@@ -220,6 +220,8 @@ struct FakeRun {
     /// next run right after it: a restart before the follow begins.
     restart_after_check: AtomicBool,
     opened: tokio::sync::Notify,
+    /// What a start that fails its health is said to have come to.
+    outcome: Mutex<Option<Outcome>>,
 }
 
 impl FakeRun {
@@ -238,6 +240,7 @@ fn status(state: State) -> Status {
         state,
         restarts: 0,
         last_exit: None,
+        not_started: None,
         run: 0,
         up: false,
         pid: None,
@@ -339,6 +342,9 @@ impl Run for FakeRun {
             Some((b, p)) => b.ready_run(p),
             None => self.status(id).map(|s| s.borrow().run),
         }
+    }
+    fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
+        *self.outcome.lock().unwrap()
     }
 }
 
@@ -1199,6 +1205,42 @@ async fn a_failed_update_rolls_back_and_restarts_the_previous_version() {
         assert_eq!(*w.run.started.lock().unwrap(), ["5.0.2", "5.0.3", "5.0.2"]);
         assert_eq!(w.rows.keys().len(), 1);
     }
+}
+
+/// What became of a start that never got well is the install's answer, and
+/// its row keeps it until it's started again. The log has the reason and the
+/// exit code, not what the program said.
+#[tokio::test]
+async fn a_start_that_never_got_well_says_how_far_it_got() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.2"), LINUX);
+    let qbt = CompanionId::parse("qbittorrent").unwrap();
+    w.run.sick.store(true, Ordering::SeqCst);
+    for (outcome, code) in [
+        (Some(Outcome::Silent), "start_no_answer"),
+        (Some(Outcome::Ended(134)), "start_ended"),
+        (Some(Outcome::NotStarted("start_failed")), "start_not_made"),
+        (None, "unhealthy"),
+    ] {
+        *w.run.outcome.lock().unwrap() = outcome;
+        let e = m.install(&token("5.0.2")).await.unwrap_err();
+        assert_eq!(
+            e,
+            ManagerError::Step {
+                step: "health",
+                code
+            }
+        );
+        let shown = outcome.map(|_| code);
+        assert_eq!(m.not_configured(&qbt), shown);
+        assert_eq!(w.on_disk(), None);
+    }
+    *w.run.outcome.lock().unwrap() = Some(Outcome::Silent);
+    m.install(&token("5.0.2")).await.unwrap_err();
+    w.run.sick.store(false, Ordering::SeqCst);
+    m.install(&token("5.0.2")).await.unwrap();
+    assert_eq!(m.not_configured(&qbt), None);
 }
 
 /// A start that refuses the downloads folder fails the install with that

@@ -54,7 +54,7 @@ use crate::fetch::{self, FetchError, Guarded, Verified};
 use crate::inputs::{CompanionId, Version};
 use crate::layout::{Install, LayoutError};
 use crate::log_events::{
-    INSTALL_FAILED, INSTALLED, RECOVERED, REMOVED, ROLLED_BACK, SANDBOX_DROPPED,
+    INSTALL_FAILED, INSTALLED, RECOVERED, REMOVED, ROLLED_BACK, SANDBOX_DROPPED, START_FAILED,
 };
 use crate::login_ask::{self, LoginAsk};
 use crate::sandbox_record::{self, SandboxRecord};
@@ -368,6 +368,44 @@ pub trait Run: Send + Sync {
     /// so: a code for the log (`listener_not_ours`, `listener_missing`,
     /// `listener_unverified`).
     fn refusal(&self, id: &CompanionId) -> Option<&'static str>;
+    /// What became of a start that never passed health. `None`: it isn't
+    /// known here. A runner that wraps another passes it on.
+    fn outcome(&self, _id: &CompanionId) -> Option<Outcome> {
+        None
+    }
+}
+
+/// What became of a start that never passed health.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// No process was started, with the supervisor's code for why.
+    NotStarted(&'static str),
+    /// It ended by itself: its exit code, or 128 + the signal.
+    Ended(i32),
+    /// It's running and didn't answer on its port.
+    Silent,
+}
+
+impl Outcome {
+    /// Its code in a failed start: for the row, the answer to an install
+    /// and the log.
+    pub fn code(self) -> &'static str {
+        match self {
+            Outcome::NotStarted(_) => "start_not_made",
+            Outcome::Ended(_) => "start_ended",
+            Outcome::Silent => "start_no_answer",
+        }
+    }
+
+    /// Of the supervisor's state. One that's running now but ended before
+    /// is one that ends: it's being started again and again.
+    fn of(s: &Status) -> Outcome {
+        match (s.not_started, s.last_exit) {
+            (Some(code), _) => Outcome::NotStarted(code),
+            (None, Some(exit)) => Outcome::Ended(exit),
+            (None, None) => Outcome::Silent,
+        }
+    }
 }
 
 /// Configuring an installed companion through its API (CMP-8b); [`Api`]
@@ -2013,7 +2051,32 @@ impl Manager {
                 e
             })?;
         if !m.p.run.healthy(id, target).await {
-            return Err(failed("health")(m.p.run.refusal(id).unwrap_or("unhealthy")));
+            // The listener's refusal first: something did answer there.
+            let code = match (m.p.run.refusal(id), m.p.run.outcome(id)) {
+                (Some(code), _) => code,
+                (None, Some(o)) => {
+                    let (reason, exit) = match o {
+                        Outcome::NotStarted(code) => (code, 0),
+                        Outcome::Ended(exit) => (o.code(), exit.unsigned_abs().into()),
+                        Outcome::Silent => (o.code(), 0),
+                    };
+                    // Its own words stay out of the log: they're in its ring.
+                    lodestar_log::log_event!(
+                        START_FAILED,
+                        companion = m.label(id),
+                        reason = reason,
+                        exit = lodestar_log::Count(exit)
+                    );
+                    o.code()
+                }
+                (None, None) => "unhealthy",
+            };
+            let e = failed("health")(code);
+            // The row says so, until it's started again or gets well.
+            if code.starts_with("start_") {
+                m.set_unset(id, Some(&e));
+            }
+            return Err(e);
         }
         Ok(())
     }
@@ -2400,6 +2463,8 @@ impl Manager {
         let id = &entry.id;
         fault!(self.0, Before(Step::Stopped));
         self.halt(id).await;
+        // Why it didn't start went with it.
+        self.0.set_unset(id, None);
         self.off(move |m| m.end_remove(id, &rec)).await
     }
 
@@ -4146,7 +4211,15 @@ impl Run for Supervised {
             // started there is running, and marks that run ready.
             let bound = self.bindings.as_ref().zip(port);
             let deadline = tokio::time::Instant::now() + HEALTH_DEADLINE;
+            let status = self.running().get(id).and_then(|r| r.status.clone());
             while tokio::time::Instant::now() < deadline {
+                // It waits for you, so nothing will answer.
+                if status
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.borrow().state, State::NeedsAttention(_)))
+                {
+                    return false;
+                }
                 if route
                     .as_ref()
                     .is_some_and(|r| matches!(*r.borrow(), RouteState::Down(_)))
@@ -4217,6 +4290,20 @@ impl Run for Supervised {
     fn refusal(&self, id: &CompanionId) -> Option<&'static str> {
         let port = self.running().get(id).and_then(|r| r.port)?;
         self.bindings.as_ref()?.refusal(port)
+    }
+
+    /// Nothing of one held for its route, or about to be: it wasn't to
+    /// start.
+    fn outcome(&self, id: &CompanionId) -> Option<Outcome> {
+        let (status, route) = self
+            .running()
+            .get(id)
+            .and_then(|r| Some((r.status.clone()?, r.route.clone())))?;
+        if route.is_some_and(|r| matches!(*r.borrow(), RouteState::Down(_))) {
+            return None;
+        }
+        let s = *status.borrow();
+        (s.state != State::Held).then(|| Outcome::of(&s))
     }
 
     /// Bound to its port: the run found ready there, if any, so a restart

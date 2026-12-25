@@ -396,6 +396,7 @@ async fn nothing_starts_until_its_preparation_worked() {
     })
     .await;
     assert_eq!((s.restarts, s.last_exit), (5, None), "it never ran");
+    assert_eq!(s.not_started, Some("start_failed"));
     assert_eq!(asked.load(Ordering::SeqCst), 5);
 
     ready.store(1, Ordering::SeqCst);
@@ -406,7 +407,7 @@ async fn nothing_starts_until_its_preparation_worked() {
         s.restarts == 10 && matches!(s.state, State::NeedsAttention(_))
     })
     .await;
-    assert_eq!(s.last_exit, Some(3), "it ran");
+    assert_eq!((s.last_exit, s.not_started), (Some(3), None), "it ran");
     assert_eq!(asked.load(Ordering::SeqCst), 10, "once before each run");
     sup.shutdown().await;
 }

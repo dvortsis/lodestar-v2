@@ -1011,6 +1011,7 @@ placement:
   - X-cmp-handover-followups
   - X-cmp-egress-api
   - X-cmp-real-smoke
+  - X-cmp-first-start
   - X-cmp-privilege-refusal-ci
   - X-gluetun-leak
   - X-gluetun-leak-cmp
