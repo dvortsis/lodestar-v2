@@ -231,6 +231,8 @@ describe('going to a place', () => {
 	};
 	/** Where each element is in the window, by id; the page itself doesn't scroll here. */
 	const at: Record<string, number> = {};
+	/** The page's height, which jsdom has as 0: every scroll would be at its end. */
+	let height = 0;
 	const scrolled: string[] = [];
 	/** What was outlined, with the last frame's colour. */
 	const outlined: [HTMLElement, unknown][] = [];
@@ -239,6 +241,8 @@ describe('going to a place', () => {
 
 	beforeEach(() => {
 		frames = [];
+		height = 10_000;
+		vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockImplementation(() => height);
 		scrolled.length = 0;
 		outlined.length = 0;
 		let n = 0;
@@ -332,6 +336,47 @@ describe('going to a place', () => {
 		window.dispatchEvent(new Event('scroll'));
 		expect(scrolled).toHaveLength(3);
 		expect(await change()).toBe(1);
+		// Both in one frame: scrolled to the top while something loaded above.
+		vi.stubGlobal('scrollY', 0);
+		at['security-password'] = 2000;
+		window.dispatchEvent(new Event('scroll'));
+		expect(scrolled).toHaveLength(3);
+		expect(await change()).toBe(0);
+	});
+
+	it('stops at a scroll the other way from what loads, however short', async () => {
+		document.body.innerHTML = password;
+		vi.stubGlobal('scrollY', 1000);
+		at['security-password'] = 300;
+		go('security-password');
+		vi.stubGlobal('scrollY', 900);
+		at['security-password'] = 900; // 500 px further down the page
+		expect(await change()).toBe(1);
+		expect(scrolled).toHaveLength(1);
+		expect(await change()).toBe(0);
+	});
+
+	it('goes on when a page that got shorter pulled the scroll back, not when the person scrolled to its end', async () => {
+		document.body.innerHTML = password;
+		vi.stubGlobal('innerHeight', 800);
+		vi.stubGlobal('scrollY', 1000);
+		at['security-password'] = 300;
+		go('security-password');
+		height = 1700; // 900 + 800: the end of the page
+		vi.stubGlobal('scrollY', 900);
+		at['security-password'] = 400;
+		window.dispatchEvent(new Event('scroll'));
+		at['security-password'] = 1400;
+		expect(await change()).toBe(1);
+		expect(scrolled).toHaveLength(2);
+		// Scrolled down to the end.
+		height = 5000;
+		vi.stubGlobal('scrollY', 4200);
+		at['security-password'] = 2300 - 4200;
+		window.dispatchEvent(new Event('scroll'));
+		at['security-password'] = 1400;
+		expect(await change()).toBe(0);
+		expect(scrolled).toHaveLength(2);
 	});
 
 	it('gives the focus back when what had it is drawn anew', async () => {

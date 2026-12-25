@@ -186,6 +186,17 @@
 			opacity: 1;
 		}
 	}
+	/* A switch that is on has a filled track. Its knob is all border, a box of no size of its own:
+	   forced colours drop the fill, and leave a solid knob there, not the hollow one of a switch that
+	   is off. */
+	.toggle:checked {
+		background-color: currentColor;
+		&::before {
+			height: 0;
+			width: 0;
+			border: 0.5rem solid var(--color-base-100);
+		}
+	}
 	.btn:is(:disabled, [aria-disabled='true']) {
 		color: color-mix(in oklab, var(--color-base-content) 60%, transparent);
 	}

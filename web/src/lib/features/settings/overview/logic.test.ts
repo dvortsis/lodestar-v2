@@ -56,6 +56,21 @@ describe('changedFromDefault', () => {
 		]);
 	});
 
+	it('leaves out a value that equals the default, wherever it is set', () => {
+		const groups = changedFromDefault(
+			specOf,
+			[
+				section('crawler', {
+					intensity: { ...v('balanced', 'db'), is_default: true },
+					paused: { ...v(true, 'env', 'LODESTAR_PAUSED'), is_default: false }
+				}),
+				section('mystery', { x: { ...v(1, 'file'), is_default: true } })
+			],
+			screenOf
+		);
+		expect(groups.map((g) => g.rows.map((r) => r.spec.name))).toEqual([['paused']]);
+	});
+
 	it('never carries a secret value', () => {
 		const [g] = changedFromDefault(
 			specOf,

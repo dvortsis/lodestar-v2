@@ -119,7 +119,9 @@
 	{/if}
 	<div class="flex flex-col gap-8" data-testid="blocklists-screen">
 		<section class="flex flex-col gap-3" aria-labelledby="blocklists-mine-h">
-			<h2 id="blocklists-mine-h" class="text-small font-semibold">{m.blocklists_mine_heading()}</h2>
+			<h2 id="blocklists-mine-h" class="text-body-lg font-semibold">
+				{m.blocklists_mine_heading()}
+			</h2>
 			{#if d.connected.length === 0}
 				<EmptyState
 					headingLevel={3}
@@ -219,7 +221,7 @@
 		</section>
 
 		<section class="flex flex-col gap-3" aria-labelledby="blocklists-catalog-h">
-			<h2 id="blocklists-catalog-h" class="text-small font-semibold">
+			<h2 id="blocklists-catalog-h" class="text-body-lg font-semibold">
 				{m.blocklists_catalog_heading()}
 			</h2>
 			<p class="text-muted-text">{m.blocklists_catalog_help()}</p>

@@ -64,7 +64,7 @@
 
 <h1 class={PAGE_H1} tabindex="-1">{m.settings_companions_title()}</h1>
 <section class="flex flex-col gap-4" aria-labelledby="companions-heading">
-	<h2 id="companions-heading" class="text-small font-semibold">
+	<h2 id="companions-heading" class="text-body-lg font-semibold">
 		{m.settings_companions_heading()}
 	</h2>
 	<p class="text-small text-muted-text">{m.settings_companions_intro()}</p>
@@ -87,7 +87,7 @@
 		</ul>
 
 		<div class="flex flex-col gap-3" data-add>
-			<h3 class="text-small font-semibold">{m.settings_companions_add_heading()}</h3>
+			<h3 class="text-body font-semibold">{m.settings_companions_add_heading()}</h3>
 			<p class="text-small text-muted-text">{m.settings_companions_add_help()}</p>
 			<div>
 				<Button dense loading={busy} onclick={detect}>{m.settings_companions_detect()}</Button>

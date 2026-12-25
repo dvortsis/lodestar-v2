@@ -1,7 +1,7 @@
 // Settings → Overview (§10.10.3): what needs attention, and what differs from the default.
 // Pure: the screen fetches, this decides. The settings API sends no default *values* (its schema
-// has none), so "changed from default" is `source !== 'default'`, the same test as the field's
-// modified marker, and a row says where the value comes from rather than what the default was.
+// has none) but says of each value whether it's the default (`is_default`). A row says where the value
+// comes from rather than what the default was.
 import type { components } from '$lib/api/schema';
 import type { FieldKey, FieldSpec, SectionValues, SettingSource } from '../form/types';
 
@@ -18,7 +18,28 @@ export interface ChangedRow {
 	secret: boolean;
 	source: Exclude<SettingSource, 'default'>;
 	env: string | null;
+	/** No Settings screen sets it, so its name is no link. */
+	unset: boolean;
 }
+
+/** Where a setting is, when that isn't the screen of its section: the first that matches its key. */
+const PLACE: readonly (readonly [RegExp, string])[] = [
+	[/(export|stremio|torznab)_adult$/, 'outputs'],
+	[/^preferences\.(first|lang|time)/, 'language'],
+	[/^preferences\.short/, 'keyboard'],
+	[/^preferences\.group_v/, 'search'],
+	[/^(content|preferences)/, 'appearance'],
+	[/^watch/, 'import']
+];
+/** The settings no Settings screen offers: Search's own page has the grouping, nothing the others. */
+const NO_CONTROL = /(stremio|torznab)_adult$|group_v|^logging\.(event_|temporary)/;
+
+/** The screen that has a setting (or a section): `PLACE`, else `screenOf` its section. */
+export const placeOf = (
+	key: string,
+	screenOf: (section: string) => string | undefined
+): string | undefined =>
+	PLACE.find(([keys]) => keys.test(key))?.[1] ?? screenOf(key.split('.')[0]!);
 
 export interface ChangedGroup {
 	/** The screen's id, or the section's name when no screen shows it. */
@@ -36,10 +57,11 @@ export function changedFromDefault(
 ): ChangedGroup[] {
 	const groups = new Map<string, ChangedGroup>();
 	for (const section of values) {
+		const clients = section.fields.clients?.value as { id: string; name: string }[] | undefined;
 		for (const [name, v] of Object.entries(section.fields)) {
 			const spec = specOf(`${section.section}.${name}` as FieldKey);
-			if (!spec || v.source === 'default') continue;
-			const screen = screenOf(section.section);
+			if (!spec || v.source === 'default' || v.is_default) continue;
+			const screen = placeOf(spec.key, screenOf);
 			const id = screen ?? section.section;
 			let group = groups.get(id);
 			if (!group) groups.set(id, (group = { id, linked: screen !== undefined, rows: [] }));
@@ -49,7 +71,15 @@ export function changedFromDefault(
 				secret,
 				source: v.source,
 				env: v.env,
-				...(secret ? {} : { value: v.value })
+				unset: NO_CONTROL.test(spec.key),
+				// The default client is saved by its id; the row says its name.
+				...(secret
+					? {}
+					: {
+							value:
+								(name === 'default_client' && clients?.find((c) => c.id === v.value)?.name) ||
+								v.value
+						})
 			});
 		}
 	}
