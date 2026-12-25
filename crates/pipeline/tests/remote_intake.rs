@@ -1831,14 +1831,15 @@ async fn a_row_the_start_didnt_give_back_is_updated_before_a_grant() {
         }
     })
     .await;
-    assert_eq!(row_holder(&rows, key), Some(None), "the row names nobody");
+    // Gone with the loss, or there still, naming nobody.
+    assert_eq!(row_holder(&rows, key).flatten(), None);
     rig.pipeline.shutdown().await.unwrap();
 }
 
-/// A saved row the start leaves out, its key being stored, names nobody
-/// once the pipeline runs.
+/// A saved row the start leaves out, its key being stored, is gone once the
+/// pipeline runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_row_the_start_leaves_out_names_nobody() {
+async fn a_row_the_start_leaves_out_is_gone() {
     let rig = Rig::new(&[], 0).await;
     let t = prepared(&rig.worker_store, &info("Left.Out.2026.mkv", GIB));
     let key = t.info_hash;
@@ -1853,7 +1854,7 @@ async fn a_row_the_start_leaves_out_names_nobody() {
     let mut store = pipeline.shutdown().await.unwrap();
     store.save_fetch_queue(&[held_row(key, token.0)]).unwrap();
     let pipeline = Pipeline::start(config(), store, vec![]).await.unwrap();
-    assert_eq!(row_holder(&reader(&db), key), Some(None));
+    assert_eq!(row_holder(&reader(&db), key), None);
     pipeline.shutdown().await.unwrap();
 }
 
@@ -1913,7 +1914,8 @@ async fn updates_of_saved_rows_share_writes() {
             .unwrap_or(0)
     };
     until("the leases are saved", || {
-        store.load_fetch_queue().unwrap().len() == usize::from(KEYS)
+        let rows = store.load_fetch_queue().unwrap();
+        rows.iter().filter(|q| q.held.is_some()).count() == usize::from(KEYS)
     })
     .await;
     for c in &claims {
@@ -3094,7 +3096,11 @@ async fn a_saved_row_for_a_stored_key_is_not_restored() {
     until("its lease ends", || !authority.in_flight(&key)).await;
     let Rig { db, pipeline, .. } = rig;
     let mut store = pipeline.shutdown().await.unwrap();
-    // The row the race leaves: taken while the lease was still held.
+    // The row the race leaves in a queue an older build saved, whose counts
+    // were flushed apart from it: taken while the lease was still held.
+    store
+        .set_setting_i64(lodestar_pipeline::QUEUE_COUNTED_SETTING, 0)
+        .unwrap();
     store
         .save_fetch_queue(&[QueuedKey {
             info_hash: key,

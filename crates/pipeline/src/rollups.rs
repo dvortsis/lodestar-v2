@@ -71,7 +71,7 @@ pub mod metric {
     /// key = `Loss` code), at the hour the writer flushed it (within its
     /// 5 s cadence). `stages.fetch` reads dim `Stage::Fetched`. Hours
     /// before `insights_state.funnel_events_since_hour` weren't counted.
-    pub const FUNNEL_EVENTS: u32 = 14;
+    pub const FUNNEL_EVENTS: u32 = lodestar_store::FUNNEL_EVENTS;
     /// Searchable torrents deleted (a filter relabel, `delete_torrents`,
     /// retention), a lifecycle event (§10.9.3), at the hour of the delete
     /// (dim = content type, or `UNCLASSIFIED`; key 0). Written by the
@@ -338,6 +338,14 @@ mod tests {
     use lodestar_store::Aggregation;
 
     use super::*;
+
+    /// The store's own codes for the funnel are the pipeline's.
+    #[test]
+    fn the_stores_funnel_codes_are_ours() {
+        use lodestar_sources::Stage;
+        assert_eq!(lodestar_store::HARVESTED_STAGE, Stage::Harvested as u8);
+        assert_eq!(metric::FUNNEL_EVENTS, 14);
+    }
 
     /// Every code from 1 to the highest has a kind; only the gauge is
     /// `Last`.

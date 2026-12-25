@@ -11,7 +11,8 @@ use lodestar_store::claims::Claims;
 use lodestar_store::snapshots::purge_for_restore;
 use lodestar_store::unverified::{Network, NewUnverified, PurgeCursor};
 use lodestar_store::{
-    Prepared, PreparedTorrent, QueuedKey, SourceId, SourceState, Store, StoreConfig, WriteBatch,
+    Prepared, PreparedTorrent, QueueDelta, QueuedKey, SourceId, SourceState, Store, StoreConfig,
+    WriteBatch,
 };
 use rusqlite::{Connection, params};
 
@@ -297,6 +298,59 @@ fn a_source_purge_reaches_older_snapshots() {
     // Done, and marked so: the next pass has nothing of it to do.
     let again = store.purge_snapshots(T + 2 * DAY, i64::MIN);
     assert!(again.purged.is_empty(), "{again:?}");
+}
+
+/// The saved queue's changes since its last save are rows of `settings`: no
+/// key a purged source found or lost there is left, nor when they can't be
+/// read. Another source's stay, unless they can't.
+#[test]
+fn a_source_purge_reaches_the_queues_changes() {
+    let damage = [
+        "value",
+        "substr(value, 1, 50)",
+        "CAST(x'02' || substr(value, 2) AS BLOB)",
+    ];
+    for damage in damage {
+        let mut s = scene();
+        let queued = |b: u8, source| QueuedKey {
+            info_hash: lodestar_metainfo::InfoHash([b; 20]),
+            source,
+            cohort: 0,
+            strategy: 0,
+            priority: 0,
+            attempts: 0,
+            private_source: false,
+            held: None,
+        };
+        let added = [queued(0x63, s.nyaa), queued(0x64, s.prowlarr)];
+        let ended = [(lodestar_metainfo::InfoHash([0x61; 20]), s.nyaa)];
+        s.store
+            .write(&WriteBatch {
+                queue: QueueDelta {
+                    ended: &ended,
+                    added: &added,
+                },
+                ..WriteBatch::default()
+            })
+            .unwrap();
+        let sql =
+            format!("UPDATE settings SET value = {damage} WHERE key LIKE 'fetch_queue_log:%'");
+        assert_eq!(s.store.connection().execute(&sql, []).unwrap(), 1);
+        let snap = snapshot(&s.store, &s.db, T);
+        let holds = |b: u8| {
+            let bytes = std::fs::read(&snap).unwrap();
+            bytes.windows(20).any(|w| w == [b; 20])
+        };
+        assert!(holds(0x61) && holds(0x63), "{damage}");
+        purge(&mut s.store, s.nyaa, T + DAY);
+        let r = s.store.purge_snapshots(T + 2 * DAY, i64::MIN);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_none(&snap, s.nyaa);
+        assert_others_kept(&snap, s.prowlarr);
+        assert!(!holds(0x61) && !holds(0x63), "{damage}");
+        assert!(holds(0x62));
+        assert_eq!(holds(0x64), damage == "value", "{damage}");
+    }
 }
 
 #[test]

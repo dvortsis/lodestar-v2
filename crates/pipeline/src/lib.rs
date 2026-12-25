@@ -19,6 +19,7 @@
 //! backpressure that keeps memory flat.
 
 pub mod adult_enrich;
+mod books;
 pub mod change_scan;
 pub mod control;
 mod coordinator;
@@ -66,8 +67,8 @@ use lodestar_filter::{
 use lodestar_peer_wire::FetchOptions;
 use lodestar_sources::pool::PeerWireFetcher;
 use lodestar_sources::{
-    Discovery, Emitter, Fetcher, FunnelCounts, Kind, Loss, Manifest, PluginError, PoolConfig,
-    PoolHandle, PoolStats, Priority, Shutdown, SourceCtx, SourcePlugin,
+    Discovery, Emitter, Fetcher, Funnel, FunnelCounts, Kind, Loss, Manifest, PluginError,
+    PoolConfig, PoolHandle, PoolStats, Priority, Shutdown, SourceCtx, SourcePlugin, Stage,
 };
 use lodestar_store::{
     Event, FilterState, HotColumns, QueuedKey, RuleSet, SourceId, SourceState, Store, StoreConfig,
@@ -103,31 +104,105 @@ pub mod event {
 
 const FIRST_RUN_SETTING: &str = "first_run_at";
 
-/// The lease-token epoch the last start took (X-cluster-reconcile-keys):
-/// the next takes a later one, so no token is ever issued twice, even in
-/// the same second or after a restore raised the epoch.
-pub const EPOCH_FLOOR_SETTING: &str = "lease_epoch_floor";
+/// The lease-token epoch the last start took, and the run that keeps the
+/// saved queue's rows with the funnel's counts ([`books`]): the queue is as
+/// the counts say only while the two are the same epoch. A build that
+/// doesn't keep them so takes an epoch of its own at its start, before it
+/// counts anything, and leaves the second alone.
+pub use lodestar_store::{EPOCH_FLOOR_SETTING, QUEUE_COUNTED_SETTING};
 
 /// This run's lease-token epoch: its start second, unless an earlier run
 /// took that one or later ([`EPOCH_FLOOR_SETTING`]) or a saved holder's
 /// token is from that one or later; then one past the latest of those.
 /// Saved as the next start's floor, on disk even if the power is lost,
 /// before any token is issued.
-fn run_epoch(store: &mut Store, queue: &[QueuedKey], now: i64) -> Result<u32, Error> {
-    let floor = store
-        .setting_i64(EPOCH_FLOOR_SETTING)?
-        .and_then(|f| u32::try_from(f).ok());
+fn run_epoch(floor: Option<i64>, queue: &[QueuedKey], now: i64) -> u32 {
+    let floor = floor.and_then(|f| u32::try_from(f).ok());
     let held = queue
         .iter()
         .filter_map(|q| q.held)
         .map(|h| (h.token >> 32) as u32)
         .max();
     let after = |e: Option<u32>| e.map_or(0, |e| e.saturating_add(1));
-    let epoch = (now.clamp(0, i64::from(u32::MAX)) as u32)
+    (now.clamp(0, i64::from(u32::MAX)) as u32)
         .max(after(floor))
-        .max(after(held));
-    store.set_setting_i64_durably(EPOCH_FLOOR_SETTING, i64::from(epoch))?;
-    Ok(epoch)
+        .max(after(held))
+}
+
+/// Takes over the saved queue: the keys to lease again, and this run's
+/// epoch.
+///
+/// First, a row whose key is stored is counted and removed
+/// ([`Store::settle_fetch_queue`]), so it's neither fetched nor counted
+/// again. Then, in one durable transaction, the other rows left out go, with
+/// the counts of their ends, and the queue becomes this run's.
+fn start_queue(
+    store: &mut Store,
+    finders: &std::collections::HashSet<SourceId>,
+    states: &HashMap<SourceId, SourceState>,
+    now: i64,
+) -> Result<(Vec<QueuedKey>, u32), Error> {
+    store.settle_fetch_queue(Stage::Stored as u8)?;
+    let floor = store.setting_i64(EPOCH_FLOOR_SETTING)?;
+    let mark = store.setting_i64(QUEUE_COUNTED_SETTING)?;
+    let counted = floor.is_some() && mark == floor;
+    if mark == Some(0) {
+        lodestar_log::log_event!(log_events::QUEUE_CHANGES_DROPPED);
+    }
+    let mut left_out = Vec::new();
+    let ends = FunnelCounts::default();
+    let end = |q: &QueuedKey, stage, loss| {
+        if counted {
+            ends.record(q.cohort, q.source, stage, loss);
+        }
+    };
+    let mut queue = store.load_fetch_queue()?;
+    queue.retain(|q| {
+        // Refetches are queued afresh from the store by the verify feeder,
+        // which saves its walk below the keys it has in flight, so a saved
+        // one whose import was removed while the server was stopped isn't
+        // fetched into a new, crawled-looking row (and one saved before
+        // they had their own cohort doesn't land in the funnel). None is
+        // saved any more; one from an older queue is matched by strategy
+        // code and owner ([`saved_refetch`]): `REFETCH_COHORT`, or, for
+        // queues saved before it, a peer finder's key (refetches were
+        // queued under one). A plugin's own strategy codes are its own, so
+        // a non-finder's keys under 200 stay.
+        let keep = if !in_funnel(q.cohort) || (!counted && saved_refetch(q, finders)) {
+            false
+        } else if !counted && matches!(store.find(&q.info_hash), Ok(Some(_))) {
+            // Settled above in a queue that's counted.
+            false
+        } else {
+            match states.get(&q.source) {
+                // Its counts are gone, so its keys have no find to end.
+                Some(SourceState::Purged) => false,
+                // The writer would refuse what's fetched for it, and end it
+                // so.
+                Some(SourceState::Disabled) if counted => {
+                    end(q, Stage::Lost, Some(Loss::Evicted));
+                    false
+                }
+                _ => true,
+            }
+        };
+        if !keep {
+            left_out.push(q.info_hash);
+        }
+        keep
+    });
+    let epoch = run_epoch(floor, &queue, now);
+    let ends = ends.drain();
+    store.start_fetch_queue(
+        &left_out,
+        &ends,
+        &rollups::funnel_events(&ends, now),
+        &[
+            (EPOCH_FLOOR_SETTING, i64::from(epoch)),
+            (QUEUE_COUNTED_SETTING, i64::from(epoch)),
+        ],
+    )?;
+    Ok((queue, epoch))
 }
 /// How long a plugin gets to stop before it's aborted, unless the config
 /// says otherwise ([`PipelineConfig::plugin_stop_timeout`]).
@@ -942,6 +1017,11 @@ impl Pipeline {
             funnel.clone(),
             rollups.clone(),
         ));
+        let private_sources = remote::private_sources(
+            (registered.iter().zip(&plugins))
+                .map(|((id, ..), p)| (*id, p.manifest().finds_private)),
+        );
+        coordinator.books.set_private_sources(private_sources);
         let leases = Arc::new(WorkerLeases::default());
         let mut prior = Vec::new();
         // A saved key held (tombstoned or quarantined) or blocked by the
@@ -1328,13 +1408,10 @@ impl Pipeline {
             // keys), so any earlier run's token is late unless held.
             epoch: coordinator.authority().epoch(),
             prior: remote::Prior::new(prior, started_at),
-            private_sources: remote::private_sources(
-                sources
-                    .iter()
-                    .map(|s| (s.id, s.plugin.manifest().finds_private)),
-            ),
+            private_sources,
         }));
         remote.wait_for_fill(&have);
+        remote.set_books(coordinator.books.clone());
         let (pool, pool_task, prepare) = (stages.pool, stages.pool_task, stages.prepare);
         if let Some((fetcher, finders)) = refetch {
             let refetch = reverify::PoolRefetch {
@@ -1589,6 +1666,8 @@ impl Pipeline {
             have: have.clone(),
             funnel,
             rollups,
+            owed: Default::default(),
+            flushed: None,
             filter: config.filter.clone(),
             sealer: config.sealer.clone(),
             parses: parses.clone(),
@@ -2067,44 +2146,13 @@ fn prepare(
             now
         }
     };
-    let mut queue = store.load_fetch_queue()?;
-    let saved_holders: Vec<_> = queue
-        .iter()
-        .filter(|q| q.held.is_some())
-        .map(|q| q.info_hash)
-        .collect();
-    // A key committed after its row was saved is stored: not restored, so
-    // it's neither fetched nor counted again. A remote result still in the
-    // writer's queue at shutdown leaves one (its lease was held when the
-    // rows were taken), and so can a crash between a commit and the next
-    // save (WK-9b).
-    queue.retain(|q| !matches!(store.find(&q.info_hash), Ok(Some(_))));
-    // Refetches are queued afresh from the store by the verify feeder,
-    // which saves its walk below the keys it has in flight, so a saved one
-    // whose import was removed while the server was stopped isn't fetched
-    // into a new, crawled-looking row (and one saved before they had their
-    // own cohort doesn't land in the funnel). Matched by strategy code and
-    // owner: `REFETCH_COHORT`, or, for queues saved before it, a peer
-    // finder's key (refetches were queued under one). A plugin's own
-    // strategy codes are its own, so a non-finder's keys under 200 stay.
     let finders: std::collections::HashSet<SourceId> = manifests
         .iter()
         .zip(&ids)
         .filter(|(m, _)| m.peer_finder)
         .map(|(_, id)| *id)
         .collect();
-    queue.retain(|q| !saved_refetch(q, &finders));
-    // A row left out here names no holder either from now on: the saved
-    // rows stay until the first save (`LeaseAuthority::follow_saves`).
-    let kept: std::collections::HashSet<_> = queue.iter().map(|q| q.info_hash).collect();
-    let left_out: Vec<_> = saved_holders
-        .into_iter()
-        .filter(|k| !kept.contains(k))
-        .collect();
-    if !left_out.is_empty() {
-        store.clear_queue_holders(&left_out)?;
-    }
-    let epoch = run_epoch(&mut store, &queue, now)?;
+    let (queue, epoch) = start_queue(&mut store, &finders, &states, now)?;
     // Every start: whatever is stored under a held hash (the floor, a
     // tombstone, quarantine) is deleted before anything is queued from the
     // store, and before the API serves anything (it starts after the
@@ -2604,11 +2652,12 @@ async fn intake(mut io: Intake, mut shutdown: Shutdown) {
             strategy: d.found.strategy,
             at: d.at,
         };
+        let private = d.found.private_source;
         // Known-bad keys are claimed (so the harvest is counted once) and
         // lost straight away, never fetched (§20.3, §20.5.2).
         let key = d.found.key.0;
         let refuse = io.held.contains(&key) || io.filter.current().blocked_hash(&[key]).is_some();
-        match io.coordinator.claim(WorkerId::LOCAL, claim, unix_now()) {
+        match io.coordinator.claim_found(claim, private, unix_now()) {
             Claimed::Granted(token) if refuse => {
                 io.stats.refused.fetch_add(1, Ordering::Relaxed);
                 io.coordinator.lost(&d.found.key, token, Loss::Blocked);
