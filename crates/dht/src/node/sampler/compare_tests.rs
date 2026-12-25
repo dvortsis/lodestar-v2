@@ -1,0 +1,253 @@
+//! The packed sampler against the one it replaced ([`Reference`]): the same
+//! operations give the same answers, in the same order, at every step.
+
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV6};
+
+use proptest::prelude::*;
+
+use super::reference::Sampler as Reference;
+use super::*;
+use crate::compact::NodeId;
+
+#[derive(Debug, Clone)]
+enum Op {
+    Offer(SocketAddr),
+    /// Takes the next candidate and samples it.
+    Sample,
+    /// Samples an address nobody offered.
+    Reserve(SocketAddr),
+    Complete(u8, u32, u8),
+    Unsupported(u8),
+    Fail(u8, bool),
+    Abort(u8),
+    /// A late answer under another token, which changes nothing.
+    Stale(u8),
+    Restore(SocketAddr, u32),
+    Advance(u32),
+    Seal(u32),
+}
+
+/// Few enough addresses that they meet again, of every written form.
+fn addr() -> impl Strategy<Value = SocketAddr> {
+    let port = 1..4u16;
+    prop_oneof![
+        6 => (0..3u8, 0..6u8, port.clone())
+            .prop_map(|(net, host, port)| ([93, 184, net, host], port).into()),
+        4 => (0..2u16, 0..3u16, 0..4u16, port.clone()).prop_map(|(site, net, host, port)| {
+            (Ipv6Addr::new(0x2a01, 0, site, net, 0, 0, 0, host), port).into()
+        }),
+        1 => (0..3u8, port.clone()).prop_map(|(host, port)| {
+            (Ipv4Addr::new(93, 184, 0, host).to_ipv6_mapped(), port).into()
+        }),
+        1 => (1..3u32, port.clone()).prop_map(|(scope, port)| {
+            SocketAddrV6::new(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1), port, 0, scope).into()
+        }),
+        1 => port.prop_map(|port| (Ipv4Addr::LOCALHOST, port).into()),
+    ]
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => addr().prop_map(Op::Offer),
+        8 => Just(Op::Sample),
+        2 => addr().prop_map(Op::Reserve),
+        6 => (any::<u8>(), 0..30_000u32, 0..10u8).prop_map(|(i, s, k)| Op::Complete(i, s, k)),
+        1 => any::<u8>().prop_map(Op::Unsupported),
+        5 => (any::<u8>(), any::<bool>()).prop_map(|(i, reply)| Op::Fail(i, reply)),
+        2 => any::<u8>().prop_map(Op::Abort),
+        1 => any::<u8>().prop_map(Op::Stale),
+        1 => (addr(), 1..30_000u32).prop_map(|(a, s)| Op::Restore(a, s)),
+        5 => prop_oneof![1..5u32, 100..400u32, 5_000..30_000u32].prop_map(Op::Advance),
+        1 => (1..30_000u32).prop_map(Op::Seal),
+    ]
+}
+
+/// Both samplers, given the same calls.
+struct Both {
+    new: Sampler,
+    old: Reference,
+}
+
+macro_rules! both {
+    ($both:expr, $($call:tt)*) => {{
+        let (new, old) = ($both.new.$($call)*, $both.old.$($call)*);
+        prop_assert_eq!(&new, &old);
+        new
+    }};
+}
+
+impl Both {
+    fn same(&mut self, now: Instant) -> Result<(), TestCaseError> {
+        both!(self, known());
+        both!(self, cooling());
+        both!(self, inflight());
+        both!(self, struck());
+        both!(self, saturated());
+        both!(self, frontier_len());
+        both!(self, cooling_by_reason());
+        both!(self, recount_cooling());
+        both!(self, streak_events());
+        both!(self, live_streaks());
+        both!(self, restored_counts());
+        both!(self, spill_counts());
+        both!(self, spill_used());
+        both!(self, full_time(now, true));
+        let mut new: Vec<_> = self.new.restrictions(now).collect();
+        let mut old: Vec<_> = self.old.restrictions(now).collect();
+        new.sort_unstable();
+        old.sort_unstable();
+        prop_assert_eq!(new, old);
+        Ok(())
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+    #[test]
+    fn packed_and_plain_agree(
+        ops in proptest::collection::vec(op(), 1..200),
+        capacity in 1..24usize,
+        split in any::<bool>(),
+        escalate in any::<bool>(),
+    ) {
+        let start = Instant::now();
+        let mut now = start;
+        let keys = [7, 11];
+        let mut b = if split {
+            Both {
+                new: Sampler::split_with_capacity(capacity)
+                    .with_escalation(escalate)
+                    .with_spill_keys(keys, start),
+                old: Reference::split_with_capacity(capacity)
+                    .with_escalation(escalate)
+                    .with_spill_keys(keys, start),
+            }
+        } else {
+            Both {
+                new: Sampler::with_capacity(capacity).with_escalation(escalate),
+                old: Reference::with_capacity(capacity).with_escalation(escalate),
+            }
+        };
+        let mut token = 0;
+        let mut flying: Vec<(SocketAddr, u64)> = Vec::new();
+        for op in ops {
+            match op {
+                Op::Offer(addr) => {
+                    let id = NodeId([addr.port() as u8; 20]);
+                    both!(b, offer(NodeInfo { id, addr }, now));
+                }
+                Op::Sample => {
+                    if let Some(n) = both!(b, next(now)) {
+                        token += 1;
+                        if both!(b, reserve(n.addr, token, now)) {
+                            flying.push((n.addr, token));
+                        }
+                    }
+                }
+                Op::Reserve(addr) => {
+                    token += 1;
+                    if both!(b, reserve(addr, token, now)) {
+                        flying.push((addr, token));
+                    }
+                }
+                Op::Complete(i, secs, scale) if !flying.is_empty() => {
+                    let (a, t) = flying.remove(usize::from(i) % flying.len());
+                    let wait = Duration::from_secs(u64::from(secs));
+                    both!(b, complete_scaled(a, t, wait, scale, now));
+                }
+                Op::Unsupported(i) if !flying.is_empty() => {
+                    let (a, t) = flying.remove(usize::from(i) % flying.len());
+                    both!(b, complete_unsupported(a, t, now));
+                }
+                Op::Fail(i, reply) if !flying.is_empty() => {
+                    let (a, t) = flying.remove(usize::from(i) % flying.len());
+                    if reply {
+                        both!(b, fail_reply(a, t, MAX_INTERVAL, now));
+                    } else {
+                        both!(b, fail(a, t, MAX_INTERVAL, now));
+                    }
+                }
+                Op::Abort(i) if !flying.is_empty() => {
+                    let (a, t) = flying.remove(usize::from(i) % flying.len());
+                    both!(b, abort(a, t));
+                }
+                Op::Stale(i) if !flying.is_empty() => {
+                    let (a, t) = flying[usize::from(i) % flying.len()];
+                    prop_assert!(!both!(b, abort(a, t + 1_000_000)));
+                    prop_assert!(!both!(b, complete(a, t + 1_000_000, MIN_INTERVAL, now)));
+                }
+                Op::Restore(a, secs) if flying.is_empty() => {
+                    let until = now + Duration::from_secs(u64::from(secs));
+                    both!(b, restore(a, until));
+                }
+                Op::Advance(secs) => {
+                    now += Duration::from_secs(u64::from(secs));
+                    both!(b, prune(now));
+                }
+                Op::Seal(secs) => {
+                    let until = now + Duration::from_secs(u64::from(secs));
+                    both!(b, seal_in_flight(until));
+                    // A clean stop: which of the sealed ones comes first
+                    // was never defined, and nothing follows it.
+                    b.same(now)?;
+                    break;
+                }
+                _ => {}
+            }
+            b.same(now)?;
+        }
+    }
+}
+
+/// Every table full of addresses that share nothing, so each one counts
+/// for itself in every table, and all of them replaced several times over:
+/// the heap is the bound to the byte from the first node on, and the
+/// longest search stays short.
+#[test]
+fn a_full_sampler_takes_its_bound_and_no_more() {
+    let mut s = Sampler::default();
+    assert_eq!(s.heap_bytes(), 0, "nothing before the first node");
+    let mut now = Instant::now();
+    let node = |i: u32| {
+        let (hi, lo) = ((i >> 16) as u16, i as u16);
+        NodeInfo {
+            id: NodeId([1; 20]),
+            addr: (Ipv6Addr::new(0x2a01, hi, lo, 0, 0, 0, 0, 1), 6881).into(),
+        }
+    };
+    let (mut offered, mut token) = (0, 0);
+    let mut longest = (0, 0);
+    for _ in 0..4 {
+        while s.known() < MAX_KNOWN {
+            while s.offer(node(offered), now) {
+                offered += 1;
+            }
+            assert_eq!(s.frontier_len(), MAX_FRONTIER);
+            while let Some(n) = s.next(now) {
+                token += 1;
+                assert!(s.reserve(n.addr, token, now));
+                assert_eq!(s.heap_bytes(), BYTES);
+                if token % 2 == 0 {
+                    assert!(s.complete(n.addr, token, MAX_INTERVAL, now));
+                } else {
+                    assert!(s.fail(n.addr, token, MAX_INTERVAL, now));
+                }
+            }
+        }
+        while s.offer(node(offered), now) {
+            offered += 1;
+        }
+        assert_eq!((s.known(), s.frontier_len()), (MAX_KNOWN, MAX_FRONTIER));
+        assert_eq!(s.heap_bytes(), BYTES);
+        let (record, count) = s.longest_searches();
+        longest = (longest.0.max(record), longest.1.max(count));
+        now += MAX_INTERVAL;
+        while s.cooling() > MAX_KNOWN / 2 {
+            s.prune(now);
+        }
+    }
+    println!("{BYTES} bytes; the longest searches: {longest:?} buckets");
+    // The keys are random, so the bounds leave room: a longer one has no
+    // chance worth naming.
+    assert!(longest.0 <= 200 && longest.1 <= 1000, "{longest:?} buckets");
+}

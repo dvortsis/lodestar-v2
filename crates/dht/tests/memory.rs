@@ -13,7 +13,7 @@
 //! binary's allocator and a worker's purge delay.
 //!
 //! Linux only (`/proc/self/status`), and a measurement of minutes: ignored
-//! in the workspace run. One family a run, each in its own process, as the
+//! in the workspace run. One node a run, each in its own process, as the
 //! highest resident size is the process's:
 //!
 //! ```text
@@ -21,7 +21,8 @@
 //!   --features testing-maps --test memory -- --ignored --nocapture ipv4
 //! ```
 //!
-//! and the same with `ipv6`.
+//! and the same with `ipv6`, and with `main_node`: the main process's, on
+//! IPv4, which answers with what it stores.
 #![cfg(target_os = "linux")]
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -36,10 +37,10 @@ use lodestar_network_policy::allows;
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// The most either family's node added to the process while running,
-/// measured 2026-12-25 (IPv6, 131 MB), and a little over.
+/// The most a node may add to the process while running. Measured
+/// 2026-12-25: 49 MB (IPv6).
 /// `lodestar`'s `worker_rss` test counts the same for a worker's DHT.
-const PEAK: u64 = 135_000_000;
+const PEAK: u64 = 55_000_000;
 
 const HOURS: u64 = 7;
 /// One address in this many is a node.
@@ -217,7 +218,7 @@ fn status(key: &str) -> u64 {
     kib * 1024
 }
 
-async fn measure(v6: bool) {
+async fn measure(v6: bool, worker: bool) {
     let dir = std::env::temp_dir().join(format!("lodestar-dht-memory-{}", std::process::id()));
     let (state, witness) = (dir.join("state"), dir.join("witness"));
     std::fs::create_dir_all(&state).unwrap();
@@ -231,12 +232,13 @@ async fn measure(v6: bool) {
         "93.184.216.34:6881"
     };
     let me: SocketAddr = me.parse().unwrap();
-    // A worker's node: it holds every hash, and keeps its state.
+    // A worker's node holds every hash, so it gives none out. Both keep
+    // their state.
     let config = Config {
         bootstrap: routers.iter().map(|n| n.addr.to_string()).collect(),
         state_path: Some(state.join("dht-state.bin")),
         restart: Some(RestartConfig::new(Some(witness))),
-        held: Some(HeldFilter::new(|_| true)),
+        held: worker.then(|| HeldFilter::new(|_| true)),
         sample_start_delay: Some(Duration::ZERO),
         ..Config::default()
     };
@@ -301,11 +303,17 @@ async fn measure(v6: bool) {
 #[tokio::test(start_paused = true)]
 #[ignore = "a measurement of minutes, in release"]
 async fn ipv4() {
-    measure(false).await;
+    measure(false, true).await;
 }
 
 #[tokio::test(start_paused = true)]
 #[ignore = "a measurement of minutes, in release"]
 async fn ipv6() {
-    measure(true).await;
+    measure(true, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "a measurement of minutes, in release"]
+async fn main_node() {
+    measure(false, false).await;
 }
