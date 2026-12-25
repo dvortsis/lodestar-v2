@@ -16,8 +16,8 @@ use lodestar_sources::pool::{
     address_caps, spawn, wait_caps, wanted_ceiling, wanted_floor,
 };
 use lodestar_sources::{
-    BoxFuture, Discovery, FetchedKey, Fetcher, Found, Funnel, FunnelCounts, Loss, Outside,
-    PeerIpCap, PoolConfig, PoolHandle, PoolIo, Shutdown, Stage,
+    BoxFuture, DialGate, Discovery, FetchedKey, Fetcher, Found, Funnel, FunnelCounts, Loss,
+    Outside, PeerIpCap, PoolConfig, PoolHandle, PoolIo, Shutdown, Stage,
 };
 use lodestar_store::{QueuedKey, SourceId};
 use tokio::sync::{mpsc, watch};
@@ -2367,6 +2367,91 @@ async fn late_peer_replies_are_ignored() {
     h.send(reply);
     assert_eq!(h.out.recv().await.unwrap().key, key(9));
     assert_eq!(h.funnel.total(Stage::Harvested, None), 1);
+    h.stop().await;
+}
+
+/// A gate that shuts stops the dials at once, before any pause arrives, and
+/// loses nothing; once it's open again the pool goes on by itself.
+#[tokio::test(start_paused = true)]
+async fn a_shut_gate_dials_nothing_and_loses_nothing() {
+    let open = Arc::new(AtomicBool::new(false));
+    let gate = open.clone();
+    let cfg = PoolConfig {
+        gate: DialGate(Some(Arc::new(move || gate.load(Ordering::Acquire)))),
+        ..config()
+    };
+    let mut h = Harness::start(cfg, &[], vec![]);
+    for round in 0..3u8 {
+        open.store(false, Ordering::Release);
+        for n in 0..2 {
+            let key = u32::from(10 * round + n);
+            h.send(found(0, key, vec![peer(n + 1, 1)]));
+        }
+        sleep(Duration::from_secs(3_600)).await;
+        h.send(found(0, 100 + u32::from(round), vec![]));
+        sleep(Duration::from_secs(60)).await;
+        let before = 2 * usize::from(round);
+        assert_eq!(h.fake.started.lock().unwrap().len(), before, "dialled");
+        assert!(h.drain_lookups().is_empty(), "looked up");
+        open.store(true, Ordering::Release);
+        // Nobody says so: it finds out.
+        sleep(Duration::from_secs(2)).await;
+        // An earlier round's key may be asked for again beside it.
+        let asked = h.drain_lookups();
+        assert!(asked.contains(&key(100 + u32::from(round))), "{asked:?}");
+        for _ in 0..2 {
+            h.out.recv().await.unwrap();
+        }
+    }
+    let stats = h.handle.stats();
+    let lost: u64 = stats.lost.iter().map(|n| n.load(Ordering::Relaxed)).sum();
+    assert_eq!(lost, 0);
+    h.stop().await;
+}
+
+/// A shut gate is a pause for a fetch from outside too: none is dialled, one
+/// that waited since before is told, and it counts in
+/// [`PoolHandle::pauses`], beside the crawler's own.
+#[tokio::test(start_paused = true)]
+async fn a_shut_gate_lends_no_connection() {
+    let open = Arc::new(AtomicBool::new(true));
+    let gate = open.clone();
+    let cfg = PoolConfig {
+        gate: DialGate(Some(Arc::new(move || gate.load(Ordering::Acquire)))),
+        max_sockets: 1,
+        ..config()
+    };
+    let mut h = Harness::start(cfg, &[], vec![]);
+    h.script(peer(1, 1), 30_000, Ok(()));
+    h.send(found(0, 1, vec![peer(1, 1)]));
+    until("the socket taken", || keys_started(&h) == [key(1)]).await;
+    let waiting = outside(&h, 100, peer(2, 1), PATIENT);
+    h.handle.queued().await;
+    assert_eq!(h.handle.pauses(), (false, 0));
+    open.store(false, Ordering::Release);
+    // Something it hears of has it look.
+    h.handle.queued().await;
+    let start = Instant::now();
+    assert_eq!(waiting.await.unwrap(), Outside::NotNow);
+    assert!(start.elapsed() < PATIENT / 2, "told at the pause");
+    assert_eq!(h.handle.pauses(), (true, 1));
+    let late = outside(&h, 101, peer(2, 1), PATIENT);
+    assert_eq!(late.await.unwrap(), Outside::NotNow);
+    // Paused as well, and resumed: still shut, and one pause in all.
+    for paused in [true, false] {
+        h.handle.set_paused(paused).await;
+        h.handle.queued().await;
+        assert_eq!(h.handle.pauses(), (true, 1));
+    }
+    assert_eq!(h.out.recv().await.unwrap().key, key(1));
+    // Nor with a connection free.
+    let free = outside(&h, 103, peer(2, 1), PATIENT);
+    assert_eq!(free.await.unwrap(), Outside::NotNow);
+    assert_eq!(keys_started(&h), [key(1)], "nothing else dialled");
+    open.store(true, Ordering::Release);
+    until("it finds out", || h.handle.pauses() == (false, 2)).await;
+    let again = outside(&h, 102, peer(2, 1), PATIENT);
+    assert_eq!(again.await.unwrap(), dict_of(102));
     h.stop().await;
 }
 

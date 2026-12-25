@@ -88,6 +88,9 @@ Rules from the §10.18 "Derived token" table.
 | `--color-selected` | Selected/active row and item tint | `#E7EDF0` | `#30434D` | text on it ≥ 4.5:1 |
 
 - `divider` from §10.18 is **`--color-base-300`** (§1), not a second token.
+- **`--color-backdrop`** (X-va-dialogs) is what a modal lays over the page: the text colour at 40%
+  in light mode, black at 50% in dark mode, where the text colour would light the page up. It's one
+  rule in `tokens.css` for every theme, custom ones included; the compiler doesn't emit it.
 - `info`/`success`/`warning`/`error` from §10.18 are the daisyUI tokens in §1.
 - The brand `muted` (`#61787D`, 4.30:1 on background) is not emitted: one
   muted-text token serves both surfaces (§10.18).

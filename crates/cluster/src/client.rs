@@ -15,7 +15,7 @@
 //! NAT or VPN mapping, a firewall that starts discarding) then ends in
 //! seconds, not when the kernel gives up retransmitting (CLUSTER-03).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -28,6 +28,7 @@ use tokio_rustls::TlsConnector;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::clock::{Clock, ClockTime};
+use crate::cutoff::{Contact, SILENT_BEATS, Sent};
 use crate::frame::{self, MAX_JOIN_REPLY};
 use crate::link::{BoxIo, Link, LinkError, WorkerLink, ws_config};
 use crate::proto::*;
@@ -360,6 +361,7 @@ pub struct WorkerSession {
     bytes: Arc<Semaphore>,
     budget: usize,
     leases: Arc<AtomicU32>,
+    contact: Contact,
     reply_timeout: Duration,
 }
 
@@ -378,6 +380,7 @@ impl WorkerSession {
         clock: Arc<dyn Clock>,
         config: WorkerConfig,
     ) -> Result<WorkerSession, ClientError> {
+        let sent = Sent::now();
         // Bounded, as every send is: a dead path would hold it for as long
         // as TCP retries.
         timeout(config.reply_timeout, link.send(ToCoordinator::Hello(hello)))
@@ -413,6 +416,10 @@ impl WorkerSession {
         let budget = config.event_queue_bytes.clamp(1, u32::MAX as usize);
         let bytes = Arc::new(Semaphore::new(budget));
         let leases = Arc::new(AtomicU32::new(0));
+        let every = config
+            .auto_heartbeat
+            .then(|| Duration::from_millis(u64::from(welcome.heartbeat_ms.max(100))));
+        let contact = Contact::new(sent, every);
         let driver = Driver {
             link,
             clock,
@@ -427,6 +434,8 @@ impl WorkerSession {
             ttl_ms: i64::from(welcome.lease_ttl_secs).saturating_mul(1000),
             claims: HashMap::new(),
             heartbeats: HashMap::new(),
+            unanswered: VecDeque::new(),
+            contact: contact.clone(),
             reconciling: None,
             minor: welcome.minor,
             ended: Vec::new(),
@@ -441,9 +450,6 @@ impl WorkerSession {
             waited: false,
             dead: false,
         };
-        let every = config
-            .auto_heartbeat
-            .then(|| Duration::from_millis(u64::from(welcome.heartbeat_ms.max(100))));
         tokio::spawn(driver.run(every));
         Ok(WorkerSession {
             welcome,
@@ -452,6 +458,7 @@ impl WorkerSession {
             bytes,
             budget,
             leases,
+            contact,
             reply_timeout: config.reply_timeout,
         })
     }
@@ -468,6 +475,7 @@ impl WorkerSession {
         SessionHandle {
             commands: self.commands.clone(),
             leases: self.leases.clone(),
+            contact: self.contact.clone(),
             reply_timeout: self.reply_timeout,
             minor: self.welcome.minor,
         }
@@ -609,6 +617,7 @@ impl WorkerSession {
 pub struct SessionHandle {
     commands: mpsc::Sender<Command>,
     leases: Arc<AtomicU32>,
+    contact: Contact,
     reply_timeout: Duration,
     /// The coordinator's minor (`Welcome`): which messages it knows.
     minor: u16,
@@ -683,6 +692,16 @@ impl SessionHandle {
         self.commands.is_closed()
     }
 
+    /// Whether the worker may dial: the session stands and its coordinator
+    /// answered lately ([`Contact`]).
+    pub fn may_dial(&self) -> bool {
+        !self.is_closed() && self.contact.live()
+    }
+
+    pub fn contact(&self) -> &Contact {
+        &self.contact
+    }
+
     /// Whether `other` is a handle to the same session.
     pub fn same_session(&self, other: &SessionHandle) -> bool {
         self.commands.same_channel(&other.commands)
@@ -705,12 +724,9 @@ impl SessionHandle {
 
 type ClaimReply = oneshot::Sender<Vec<GrantItem>>;
 
-/// Heartbeat intervals ([`Welcome::heartbeat_ms`], at least 100 ms) the
-/// worker waits for a frame from the coordinator, and for a send or the
-/// final close to go through, before it ends the session: the
-/// coordinator's own rule (`ServerConfig::heartbeat_timeout_beats`, and its
-/// send timeout). 15 s with the default 5 s heartbeat.
-const SILENT_BEATS: u32 = 3;
+/// Heartbeats a worker remembers as sent and not answered, at most. The
+/// session ends long before there are as many ([`SILENT_BEATS`]).
+const UNANSWERED: usize = 64;
 
 /// A lease this session doesn't keep, answered as lost (the reason the
 /// fetch pool gives a key it had no room for).
@@ -724,7 +740,11 @@ fn lost_item(key: [u8; 20], token: u64) -> OutcomeItem {
     }
 }
 
-/// [`SILENT_BEATS`] intervals of `heartbeat_ms`.
+/// [`SILENT_BEATS`] intervals of `heartbeat_ms` (at least 100 ms): how long
+/// the worker waits for a frame from the coordinator, and for a send or the
+/// final close to go through, before it ends the session. It's the
+/// coordinator's own rule (`ServerConfig::heartbeat_timeout_beats`, and its
+/// send timeout). 15 s with the default 5 s heartbeat.
 fn silent_for(heartbeat_ms: u32) -> Duration {
     Duration::from_millis(u64::from(heartbeat_ms.max(100))) * SILENT_BEATS
 }
@@ -766,6 +786,10 @@ struct Driver {
     /// Claims awaiting their reply, with the keys each asked for.
     claims: HashMap<u64, (ClaimReply, Vec<[u8; 20]>)>,
     heartbeats: HashMap<u64, oneshot::Sender<HeartbeatAck>>,
+    /// When each heartbeat not answered yet was sent, oldest first: at most
+    /// [`UNANSWERED`].
+    unanswered: VecDeque<(u64, Sent)>,
+    contact: Contact,
     renewal: Option<oneshot::Sender<Result<JoinGrant, RenewRefusal>>>,
     next_batch: u64,
     seq: u64,
@@ -955,6 +979,10 @@ impl Driver {
         if let Some(reply) = reply {
             self.heartbeats.insert(self.seq, reply);
         }
+        if self.unanswered.len() >= UNANSWERED {
+            self.unanswered.pop_front();
+        }
+        self.unanswered.push_back((self.seq, Sent::now()));
         let hb = Heartbeat {
             seq: self.seq,
             sent_ms: self.clock.now_ms(),
@@ -1111,6 +1139,14 @@ impl Driver {
                     seq: ack.seq,
                     received_ms: self.clock.now_ms(),
                 });
+                // An answer to one says as much of those before it, and one
+                // to none that's waiting says nothing.
+                let mut unanswered = self.unanswered.iter();
+                if let Some(i) = unanswered.position(|(seq, _)| *seq == ack.seq)
+                    && let Some((_, sent)) = self.unanswered.drain(..=i).next_back()
+                {
+                    self.contact.answered(sent);
+                }
                 if let Some(reply) = self.heartbeats.remove(&ack.seq) {
                     let _ = reply.send(ack);
                 }
@@ -1547,6 +1583,65 @@ mod liveness {
             }
         );
         session.unwrap()
+    }
+
+    /// The worker may dial until two intervals after the last heartbeat
+    /// that was answered went out, whatever else arrives; again with the
+    /// next answer, on the same session; and its end is an interval later.
+    #[tokio::test(start_paused = true)]
+    async fn dialling_ends_before_the_session_and_resumes_with_an_answer() {
+        const BEAT: Duration = Duration::from_secs(5);
+        let (mut coord, worker) = local_pair(64);
+        let mut s = started(&mut coord, worker, 5_000, true).await;
+        let contact = s.handle().contact().clone();
+        let next = async |coord: &mut CoordinatorLink| loop {
+            match coord.recv().await {
+                Ok(Some(ToCoordinator::Heartbeat(hb))) => return hb.seq,
+                Ok(Some(_)) => {}
+                other => panic!("no heartbeat: {other:?}"),
+            }
+        };
+        let ack = async |coord: &mut CoordinatorLink, seq| {
+            let ack = HeartbeatAck {
+                seq,
+                coordinator_ms: 0,
+                offset_ms: 0,
+                skewed: false,
+                leases: 0,
+            };
+            coord.send(ToWorker::HeartbeatAck(ack)).await.unwrap();
+        };
+        // Bounded: on this clock a wait for what never comes has no end.
+        let turns = async |contact: &Contact, was| {
+            let turned = timeout(Duration::from_secs(60), contact.changed_from(was));
+            turned.await.expect("no change");
+        };
+        for _ in 0..3 {
+            let answered = next(&mut coord).await;
+            let sent = Instant::now();
+            ack(&mut coord, answered).await;
+            // The next one is kept waiting. An unknown answer is none.
+            let late = next(&mut coord).await;
+            ack(&mut coord, 9_999).await;
+            turns(&contact, true).await;
+            assert_eq!(sent.elapsed(), 2 * BEAT);
+            assert!(!s.handle().is_closed() && !s.handle().may_dial());
+            ack(&mut coord, late).await;
+            turns(&contact, false).await;
+            assert!(s.handle().may_dial());
+            // Counted from when that one went out: it's old already.
+            turns(&contact, true).await;
+            assert_eq!(sent.elapsed(), 3 * BEAT);
+            let now = next(&mut coord).await;
+            ack(&mut coord, now).await;
+            turns(&contact, false).await;
+        }
+        let cut = Instant::now();
+        turns(&contact, true).await;
+        assert!(!s.handle().is_closed());
+        ended(&mut s, 3 * BEAT).await;
+        assert_eq!(cut.elapsed(), 3 * BEAT);
+        assert!(!s.handle().may_dial());
     }
 
     /// The session's next event within `within`, which must be its end.

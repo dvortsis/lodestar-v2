@@ -508,6 +508,7 @@ placement:
   - X-diskfull-start-message
   - X-bench-scratch-race
   - X-diskfull-folder-create
+  - X-data-folder-owner
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness
@@ -706,6 +707,7 @@ placement:
   - X-restore-search-time
   - X-flake-snapshot-clock
   - X-flake-cli-busy-binary
+  - X-flake-row-actions-size
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
@@ -816,6 +818,7 @@ placement:
 - ws: ws-cr-tune
   match:
   - CR-5
+  - X-recovery-sheet-2
   - X-cr-qual-sheet
   - G-cr-qual
   - CR-COMB
@@ -1090,6 +1093,7 @@ placement:
   - M8-DR
   - M8-DR-a
   - X-va-legal-summary
+  - X-va-legal-summary-guide
   - X-va-dialogs
   - X-va-insights-phone
   - X-va-theme-gates

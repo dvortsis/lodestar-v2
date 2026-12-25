@@ -192,6 +192,8 @@ pub struct PoolConfig {
     /// never dials before it has it; `None` (the default) is `per_ip`
     /// alone. [`PoolHandle::set_ip_cap`] changes it.
     pub ip_cap: IpCap,
+    /// Whether it may dial now; `None` (the default) is always.
+    pub gate: DialGate,
     /// Keys queued or in flight; beyond this the oldest idle key is evicted.
     pub max_pending: usize,
     pub max_peers_per_key: usize,
@@ -1252,6 +1254,7 @@ impl Default for PoolConfig {
             max_sockets: 400,
             per_ip: 2,
             ip_cap: IpCap::default(),
+            gate: DialGate::default(),
             max_pending: 200_000,
             max_peers_per_key: 32,
             max_lookups: 256,
@@ -1436,6 +1439,29 @@ impl std::fmt::Debug for IpCap {
         } else {
             "IpCap(None)"
         })
+    }
+}
+
+/// Whether the pool may dial now, asked before each round of dials, so it
+/// must be cheap: `None` is always. While it says no, nothing is dialled or
+/// looked up and nothing dropped, as in a pause ([`PoolHandle::set_paused`]).
+/// It stops the pool at once, where a pause has to arrive first. The pool
+/// looks again every second while it's shut.
+#[derive(Clone, Default)]
+pub struct DialGate(pub Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+/// How often a pool whose gate is shut looks whether it opened.
+const GATE_LOOK: Duration = Duration::from_secs(1);
+
+impl DialGate {
+    fn open(&self) -> bool {
+        self.0.as_ref().is_none_or(|open| open())
+    }
+}
+
+impl std::fmt::Debug for DialGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("DialGate").field(&self.0.is_some()).finish()
     }
 }
 
@@ -1631,8 +1657,9 @@ impl PoolHandle {
         }
     }
 
-    /// Whether the pool is paused, and how often it was: the same twice,
-    /// and not paused, it ran all the time between.
+    /// Whether the pool is paused, by [`set_paused`](Self::set_paused) or a
+    /// shut [`PoolConfig::gate`], and how often it was: the same twice, and
+    /// not paused, it ran all the time between.
     pub fn pauses(&self) -> (bool, u64) {
         let n = self.stats.pauses.load(Ordering::Acquire);
         (n % 2 == 1, n)
@@ -1729,6 +1756,7 @@ pub fn spawn(
         lookups: 0,
         requests: RequestMap::default(),
         per_ip: HashMap::new(),
+        shut: false,
         lent: 0,
         back: back_tx,
         crawls_turn: false,
@@ -2519,6 +2547,8 @@ struct Pool {
     lookups: usize,
     requests: RequestMap,
     per_ip: HashMap<IpAddr, usize>,
+    /// [`PoolConfig::gate`] was shut at the last dispatch.
+    shut: bool,
     /// Connections lent out ([`DialSlot`]), counted in `per_ip` too, and
     /// where they come back.
     lent: usize,
@@ -2697,6 +2727,8 @@ impl Pool {
                     }
                 }
                 _ = replies.tick(), if !self.requests.is_empty() => self.poll_replies(),
+                // Nothing tells the pool that its gate opened.
+                () = tokio::time::sleep(GATE_LOOK), if self.shut && !self.cfg.paused => {}
                 Some(cmd) = cmds.recv() => self.on_cmd(cmd),
                 (finder, permit) = admission::acquire(credit.clone()), if credit.is_some() => {
                     self.stats.admission_wakeups.fetch_add(1, Ordering::Relaxed);
@@ -2872,14 +2904,9 @@ impl Pool {
             }
             Cmd::SetIpCap(cap) => self.cfg.ip_cap = IpCap(cap),
             Cmd::SetPaused(paused) => {
-                if self.cfg.paused != paused {
-                    self.stats.pauses.fetch_add(1, Ordering::Release);
-                }
+                let was = self.held_back();
                 self.cfg.paused = paused;
-                if paused {
-                    // Nobody waits through a pause.
-                    self.dials.clear();
-                }
+                self.count_pause(was);
                 // A paused pool grants nothing, so it keeps no permit back.
                 if paused && let Some(a) = &mut self.admission {
                     let unused = a.drop_held();
@@ -3362,6 +3389,7 @@ impl Pool {
             self.wanted_backlog.push_back(key);
             return;
         }
+        let held_back = self.held_back();
         let e = self.entries.get_mut(&key).expect("present");
         if e.state == State::LookupQueued {
             self.waiting -= 1;
@@ -3371,7 +3399,7 @@ impl Pool {
         // admission): its share is bounded by [`Pool::wanted_may_look_up`].
         let permitted = !e.private && self.admission.as_ref().is_some_and(Admission::active);
         let coordinated = !wanted && permitted;
-        if self.cfg.paused || self.lookups >= self.cfg.max_lookups {
+        if held_back || self.lookups >= self.cfg.max_lookups {
             // `drain_admission` only grants while neither holds.
             debug_assert!(grant.is_none(), "a grant while paused or at the cap");
             if coordinated {
@@ -3661,7 +3689,7 @@ impl Pool {
     /// wait for one and the pool could use it.
     fn credit_target(&self) -> Option<admission::WaitTarget> {
         let a = self.admission.as_ref()?;
-        if self.cfg.paused
+        if self.held_back()
             || self.lookups >= self.cfg.max_lookups
             || !(a.has_waiters() || self.wanted_starved)
         {
@@ -4125,6 +4153,12 @@ impl Pool {
         }
     }
 
+    /// Nothing may be started: paused, or the gate was shut at this turn's
+    /// dispatch.
+    fn held_back(&self) -> bool {
+        self.cfg.paused || self.shut
+    }
+
     /// Lends a connection to each one waiting that may have it, before the
     /// pool's own next dial: the first freed is theirs, up to half of them
     /// all. One whose address is at its cap stays in line and holds up
@@ -4185,8 +4219,21 @@ impl Pool {
         }
     }
 
+    /// Counts a pause or a resume in [`PoolHandle::pauses`], if there was
+    /// one since it was `held_back`: a gate that shuts is one too.
+    fn count_pause(&self, held_back: bool) {
+        if held_back != self.held_back() {
+            self.stats.pauses.fetch_add(1, Ordering::Release);
+        }
+    }
+
     fn dispatch_round(&mut self) {
-        if self.cfg.paused {
+        let was = self.held_back();
+        self.shut = !self.cfg.gate.open();
+        self.count_pause(was);
+        if self.held_back() {
+            // Nobody waits through a pause.
+            self.dials.clear();
             return;
         }
         // With one socket for both, they take turns while both want it.
@@ -4413,7 +4460,7 @@ impl Pool {
     /// crawl key always takes a free slot first otherwise, and a wanted
     /// lookup lasts at most `lookup_wait`, so none is ever taken back.
     fn wanted_may_look_up(&mut self) -> bool {
-        if self.cfg.paused || self.lookups >= self.cfg.max_lookups {
+        if self.held_back() || self.lookups >= self.cfg.max_lookups {
             return false;
         }
         let out = self.wanted_out.len();

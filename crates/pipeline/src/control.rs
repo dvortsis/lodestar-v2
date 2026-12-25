@@ -35,7 +35,9 @@ use std::time::Duration;
 use lodestar_dht::node::{ExternalVotes, Intensity, StatsSnapshot};
 use lodestar_sources::consent::{self, Ack, CredentialRefusal, Need, Secret, SourceCredentials};
 use lodestar_sources::{Consent, Priority, ProxySpec, SocksDns, SourcePlugin, Stage, Window};
-use lodestar_store::{Event, SourceId, SourceSetting, SourceState, Store, WriteBatch};
+use lodestar_store::{
+    Event, SourceId, SourceSetting, SourceState, SourceWrites, Store, WriteBatch,
+};
 use tokio::time::Instant;
 
 use lodestar_network_policy::iface::{Down, State as VpnState};
@@ -540,6 +542,9 @@ pub struct SourceView {
     pub consent_version: String,
     /// The names of its stored credentials. Never their values.
     pub credentials: Vec<String>,
+    /// The names the change that gave this view removed, because its route
+    /// or address is another one now. Empty in every other view.
+    pub credentials_removed: Vec<String>,
     /// Its egress, schedule and agents as saved (they apply at the next
     /// start).
     pub settings: SourceSettings,
@@ -662,6 +667,9 @@ pub const REASON_TEXT_UNAPPROVED: &str = "consent_text_unapproved";
 /// endpoints changed since it was acknowledged, its credentials are gone,
 /// or it was enabled some other way.
 pub const REASON_LAPSED: &str = "consent_lapsed";
+/// Why a change of a source's address or proxy switched it off: the
+/// credentials it needs were saved for the one before it, and went with it.
+pub const REASON_CREDENTIALS_REMOVED: &str = "credentials_removed";
 
 /// Switches off, at a start and before anything runs, every enabled
 /// source that may not run (both start checks live here; the name is
@@ -741,7 +749,8 @@ fn off_reason(approved: bool, need: Option<Need>) -> Option<&'static str> {
 ///    refusal, before anything else is looked at.
 /// 2. No purge under way (`purge_pending`, SRC-14b).
 /// 3. Its class condition ([`consent::need_with`] against `spec`, the
-///    plugin's declared credentials): Account's credentials stored, or for
+///    plugin's declared credentials): Account's credentials stored, and
+///    left by this change ([`Held`]), or for
 ///    External, Restricted and Overlay an accepted acknowledgement that
 ///    covers the current text version and addresses, either `stored` or
 ///    named exactly by `change`.
@@ -753,7 +762,7 @@ fn enable_decision(
     manifest: &lodestar_sources::Manifest,
     spec: &[consent::CredentialSpec],
     stored: Option<&Ack>,
-    credentials: &[String],
+    credentials: Held<'_>,
     change: &SourceChange,
 ) -> Result<Option<String>, SourceError> {
     if !approved {
@@ -771,7 +780,7 @@ fn enable_decision(
         });
     }
     let mut ack = None;
-    match consent::need_with(manifest, spec, stored, credentials) {
+    match consent::need_with(manifest, spec, stored, &credentials.left()) {
         None => {}
         Some(Need::Credentials) => return Err(SourceError::CredentialsRequired),
         Some(Need::Endpoints | Need::Consent) => {
@@ -794,6 +803,23 @@ fn enable_decision(
         return Err(SourceError::PasswordRequired);
     }
     Ok(ack)
+}
+
+/// The names of a source's stored credentials, and of those a change
+/// removes.
+#[derive(Clone, Copy)]
+struct Held<'a> {
+    names: &'a [String],
+    dropped: &'a [String],
+}
+
+impl Held<'_> {
+    /// The names as they'll be once the change is saved.
+    fn left(self) -> Vec<String> {
+        let mut left = self.names.to_vec();
+        left.retain(|n| !self.dropped.contains(n));
+        left
+    }
 }
 
 /// The largest settings document `PATCH /sources/{id}` takes, in bytes.
@@ -1459,6 +1485,7 @@ impl Control {
                     need,
                     consent_version: consent::version(&status.manifest),
                     credentials,
+                    credentials_removed: Vec::new(),
                     settings,
                     egress_warnings,
                     purge_pending,
@@ -1527,7 +1554,7 @@ impl Control {
         };
         let this = self.clone();
         let rt = tokio::runtime::Handle::current();
-        let disabled = tokio::task::spawn_blocking(move || {
+        let (disabled, dropped) = tokio::task::spawn_blocking(move || {
             let mut store = this.inner.store.lock().expect("store lock");
             // A source with no state row can't be switched on or off:
             // there's nothing to record the change in. Refused before
@@ -1538,6 +1565,13 @@ impl Control {
                 .find(|r| r.id == id)
                 .ok_or(SourceError::Unknown)?
                 .state;
+            let names = store.source_secret_names(manifest.id)?;
+            let dropped =
+                this.outdated_credentials(&store, &manifest, id, &change, config.as_deref())?;
+            let held = Held {
+                names: &names,
+                dropped: &dropped,
+            };
             let mut ack = None;
             let state = match change.enabled {
                 Some(true) if current != SourceState::Enabled => {
@@ -1545,14 +1579,13 @@ impl Control {
                         .source_consent(manifest.id)?
                         .as_deref()
                         .and_then(Ack::decode);
-                    let names = store.source_secret_names(manifest.id)?;
                     ack = enable_decision(
                         consent_text_approved(manifest.consent),
                         store.source_purge_started(manifest.id)?.is_some(),
                         &manifest,
                         this.policy(id)?.credentials,
                         stored.as_ref(),
-                        &names,
+                        held,
                         &change,
                     )?;
                     Some(SourceState::Enabled)
@@ -1578,30 +1611,59 @@ impl Control {
                 let value = format!("\"{}\"", priority_name(p));
                 store.set_settings_text(&[(key.as_str(), value.as_str())])?;
             }
-            if !settings.is_empty() {
+            // One that's on and loses what its class needs goes off in the
+            // same write, as when the credential itself is removed.
+            let lapsed = state.is_none()
+                && current == SourceState::Enabled
+                && !dropped.is_empty()
+                && this.lapses(&store, &manifest, id, held)?;
+            let state = if lapsed {
+                Some(SourceState::Disabled)
+            } else {
+                state
+            };
+            let off = state.filter(|s| *s != SourceState::Enabled);
+            if !settings.is_empty() || off.is_some() {
                 let changes: Vec<(SourceSetting, Option<&str>)> = settings
                     .iter()
                     .map(|(k, v)| (*k, Some(v.as_str())))
                     .collect();
-                store.set_source_settings(id, &changes)?;
+                let remove: Vec<&str> = dropped.iter().map(String::as_str).collect();
+                store.change_source(
+                    id,
+                    &SourceWrites {
+                        settings: &changes,
+                        secrets_remove: &remove,
+                        state: off,
+                        ..SourceWrites::default()
+                    },
+                )?;
             }
             if let Some(state) = state {
                 if state == SourceState::Enabled {
                     store.enable_source(id, ack.as_deref())?;
-                } else {
-                    store.set_source_state(id, state)?;
                 }
-                lodestar_log::log_event!(
-                    crate::log_events::SOURCE_STATE_CHANGED,
-                    plugin = manifest.id,
-                    state = crate::log_events::state(state)
-                );
+                if lapsed {
+                    lodestar_log::log_event!(
+                        crate::log_events::SOURCE_STATE_CHANGED,
+                        plugin = manifest.id,
+                        state = crate::log_events::state(state),
+                        reason = REASON_CREDENTIALS_REMOVED
+                    );
+                } else {
+                    lodestar_log::log_event!(
+                        crate::log_events::SOURCE_STATE_CHANGED,
+                        plugin = manifest.id,
+                        state = crate::log_events::state(state)
+                    );
+                }
             }
             // Spawned here, right after the commit, so the stop runs even
             // if the caller goes away while this waits.
-            Ok::<_, SourceError>(
+            Ok::<_, SourceError>((
                 (state == Some(SourceState::Disabled)).then(|| this.stop_disabled(&rt, id)),
-            )
+                dropped,
+            ))
         })
         .await
         .map_err(|e| SourceError::Store(Error::Join(e)))??;
@@ -1612,7 +1674,153 @@ impl Control {
             self.state().priorities.insert(id, p);
             self.inner.monitor.pool().set_weight(id, p.weight()).await;
         }
-        self.view(id).await
+        let mut view = self.view(id).await?;
+        view.credentials_removed = dropped;
+        Ok(view)
+    }
+
+    /// The names of the stored credentials that `change` would leave beside
+    /// an address they weren't saved for, so it removes them: each is only
+    /// ever sent where it was saved for, as an integration's secret is
+    /// (X-sec-S7-15).
+    /// - **The proxy login,** when the saved route is a SOCKS5 proxy (or
+    ///   can't be read) and the new one isn't the same host and port. One
+    ///   saved while the route was direct belongs to the proxy chosen next.
+    /// - **The credentials the plugin declares,** when its settings name its
+    ///   address and `config` (as it will be saved) names another. Ones
+    ///   saved before any address belong to the first one. They go too when
+    ///   the route has another proxy, one more or one less, and what the
+    ///   source sends isn't encrypted ([`Monitor::sends_in_clear`]): the
+    ///   proxy can read it.
+    fn outdated_credentials(
+        &self,
+        store: &Store,
+        manifest: &lodestar_sources::Manifest,
+        id: SourceId,
+        change: &SourceChange,
+        config: Option<&str>,
+    ) -> Result<Vec<String>, SourceError> {
+        let mut names: Vec<&str> = Vec::new();
+        let declared = self.policy(id)?.credentials.iter().map(|c| c.name);
+        let saved_config = store.source_setting(manifest.id, SourceSetting::Config)?;
+        if let Some(new) = &change.egress {
+            // None saved is a direct route.
+            let saved = match store.source_setting(manifest.id, SourceSetting::Egress)? {
+                None => Some(EgressSetting::Direct),
+                Some(text) => EgressSetting::decode(&text),
+            };
+            if !keeps_proxy_login(saved.as_ref(), new) {
+                names.extend([consent::SOCKS5_USERNAME, consent::SOCKS5_PASSWORD]);
+            }
+            if !same_proxy(saved.as_ref(), new)
+                && self
+                    .inner
+                    .monitor
+                    .sends_in_clear(id, saved_config.as_deref())
+            {
+                names.extend(declared.clone());
+            }
+        }
+        if let (Some(saved), Some(new)) = (&saved_config, config)
+            && self.address_moves(id, saved, new)
+        {
+            names.extend(declared);
+        }
+        let mut stored = store.source_secret_names(manifest.id)?;
+        stored.retain(|n| names.contains(&n.as_str()));
+        Ok(stored)
+    }
+
+    /// Whether settings `new` name another address than the `saved` ones.
+    /// Saved ones that name none (they can't be read) count as another, and
+    /// so does any change for a plugin that doesn't say what they name.
+    fn address_moves(&self, id: SourceId, saved: &str, new: &str) -> bool {
+        let of = |config| self.inner.monitor.saved_addresses(id, Some(config));
+        match (of(saved), of(new)) {
+            (Some(a), Some(b)) => a != b,
+            _ => saved != new,
+        }
+    }
+
+    /// Whether source `id`, on, no longer meets its class's condition with
+    /// the credentials a change leaves it.
+    fn lapses(
+        &self,
+        store: &Store,
+        manifest: &lodestar_sources::Manifest,
+        id: SourceId,
+        held: Held<'_>,
+    ) -> Result<bool, SourceError> {
+        let ack = store
+            .source_consent(manifest.id)?
+            .as_deref()
+            .and_then(Ack::decode);
+        let spec = self.policy(id)?.credentials;
+        Ok(consent::need_with(manifest, spec, ack.as_ref(), &held.left()).is_some())
+    }
+
+    /// Hands source `id` an address together with the credential for it,
+    /// and `row`, which names who did (a companion's hand-over): one
+    /// transaction, so a credential is never saved beside an address it
+    /// isn't for, whatever stops this. Its other declared credentials go
+    /// when the address is another one. Whether the source is on doesn't
+    /// change. `expected` is its saved settings as the caller read them:
+    /// if they've changed since, nothing is written and this is `false`.
+    pub async fn hand_over_source(
+        &self,
+        id: SourceId,
+        sealer: &SourceCredentials,
+        expected: Option<String>,
+        config: String,
+        (name, value): (&'static str, Secret),
+        row: (&'static str, String),
+    ) -> Result<bool, SourceError> {
+        let manifest = self.manifest(id)?;
+        let spec = self.policy(id)?.credentials;
+        consent::check_declared(spec, name).map_err(SourceError::Credential)?;
+        consent::check_value(name, &value).map_err(SourceError::Credential)?;
+        let config = self
+            .inner
+            .monitor
+            .check_config(id, &config)
+            .ok_or(SourceError::Unknown)?
+            .map_err(|r| SourceError::Invalid {
+                field: "config",
+                reason: r.0.to_string(),
+            })?;
+        let this = self.clone();
+        let sealer = sealer.clone();
+        tokio::task::spawn_blocking(move || {
+            // Sealed before the store's lock is taken: it may create the
+            // key file.
+            let sealed = sealer
+                .seal(manifest.id, name, &value)
+                .map_err(|_| SourceError::Sealing)?;
+            let mut store = this.inner.store.lock().expect("store lock");
+            let saved = store.source_setting(manifest.id, SourceSetting::Config)?;
+            if saved != expected {
+                return Ok(false);
+            }
+            let moves = saved.is_some_and(|s| this.address_moves(id, &s, &config));
+            let remove: Vec<&str> = spec
+                .iter()
+                .map(|c| c.name)
+                .filter(|n| moves && *n != name)
+                .collect();
+            store.change_source(
+                id,
+                &SourceWrites {
+                    settings: &[(SourceSetting::Config, Some(&config))],
+                    secrets_set: &[(name, &sealed)],
+                    secrets_remove: &remove,
+                    row: Some((row.0, &row.1)),
+                    ..SourceWrites::default()
+                },
+            )?;
+            Ok(true)
+        })
+        .await
+        .map_err(|e| SourceError::Store(Error::Join(e)))?
     }
 
     /// Stores or removes a source's credentials, sealed by `sealer` under
@@ -1877,6 +2085,26 @@ impl Control {
     }
 }
 
+/// Whether a login saved for a source's proxy stays when its route goes
+/// from `saved` (`None`: it can't be read) to `new`: only for the same
+/// proxy, whoever resolves names through it. A direct route has no proxy,
+/// so a login beside one was saved for the next.
+fn keeps_proxy_login(saved: Option<&EgressSetting>, new: &EgressSetting) -> bool {
+    matches!(saved, Some(EgressSetting::Direct)) || same_proxy(saved, new)
+}
+
+/// Whether the routes `saved` (`None`: it can't be read) and `new` go
+/// through the same proxy, or both through none.
+fn same_proxy(saved: Option<&EgressSetting>, new: &EgressSetting) -> bool {
+    match (saved, new) {
+        (Some(EgressSetting::Direct), EgressSetting::Direct) => true,
+        (Some(EgressSetting::Socks5(a)), EgressSetting::Socks5(b)) => {
+            a.host.eq_ignore_ascii_case(&b.host) && a.port == b.port
+        }
+        _ => false,
+    }
+}
+
 /// The settings `change` writes, encoded and checked against the
 /// plugin's `policy`.
 fn settings_changes(
@@ -2136,7 +2364,10 @@ mod tests {
                                         &m,
                                         SPEC,
                                         stored_ack.as_ref(),
-                                        &names,
+                                        Held {
+                                            names: &names,
+                                            dropped: &[],
+                                        },
                                         &change,
                                     );
                                     // The oracle.
@@ -2206,7 +2437,10 @@ mod tests {
                     &m,
                     SPEC,
                     Some(&Ack::of(&m)),
-                    &names,
+                    Held {
+                        names: &names,
+                        dropped: &[],
+                    },
                     &SourceChange {
                         enabled: Some(true),
                         consent: Some(class),
@@ -2219,6 +2453,35 @@ mod tests {
                     matches!(&r, Err(SourceError::Invalid { field: "enabled", reason }) if reason == CONSENT_GATE_REASON),
                     "{class:?} {names:?}: {r:?}"
                 );
+            }
+        }
+    }
+
+    const NOTHING: Held<'static> = Held {
+        names: &[],
+        dropped: &[],
+    };
+
+    /// A credential the same change removes doesn't turn its source on,
+    /// with the gate open.
+    #[test]
+    fn a_credential_the_change_removes_doesnt_count_for_the_enable() {
+        let m = matrix_manifest(Consent::Account);
+        let names = ["api_key".to_owned(), consent::SOCKS5_USERNAME.to_owned()];
+        let change = SourceChange {
+            enabled: Some(true),
+            password_confirmed: true,
+            ..SourceChange::default()
+        };
+        for (dropped, on) in [(&names[1..], true), (&names[..1], false)] {
+            let held = Held {
+                names: &names,
+                dropped,
+            };
+            let r = enable_decision(true, false, &m, &[], None, held, &change);
+            match on {
+                true => assert!(matches!(r, Ok(None)), "{r:?}"),
+                false => assert!(matches!(r, Err(SourceError::CredentialsRequired)), "{r:?}"),
             }
         }
     }
@@ -2236,7 +2499,7 @@ mod tests {
                 password_confirmed: true,
                 ..SourceChange::default()
             };
-            let r = enable_decision(true, false, &m, &[], Some(&old), &[], &bare);
+            let r = enable_decision(true, false, &m, &[], Some(&old), NOTHING, &bare);
             assert!(
                 matches!(&r, Err(SourceError::ConsentRequired { class: c, version }) if *c == class && *version == consent::version(&m)),
                 "{class:?}: {r:?}"
@@ -2248,7 +2511,7 @@ mod tests {
                 &m,
                 &[],
                 Some(&old),
-                &[],
+                NOTHING,
                 &SourceChange {
                     consent: Some(class),
                     consent_version: Some(old.version.clone()),
@@ -2265,7 +2528,7 @@ mod tests {
                 &m,
                 &[],
                 Some(&old),
-                &[],
+                NOTHING,
                 &SourceChange {
                     consent: Some(class),
                     consent_version: Some(consent::version(&m)),

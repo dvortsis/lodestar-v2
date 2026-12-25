@@ -152,6 +152,32 @@ pub enum SourceSetting {
     Config,
 }
 
+/// What [`Store::change_source`] writes to one source.
+#[derive(Default)]
+pub struct SourceWrites<'a> {
+    /// Each set (`Some`) or reset to the plugin's default (`None`).
+    pub settings: &'a [(SourceSetting, Option<&'a str>)],
+    /// Sealed credentials to store, by name.
+    pub secrets_set: &'a [(&'a str, &'a [u8])],
+    /// The names of credentials to remove.
+    pub secrets_remove: &'a [&'a str],
+    /// The source's state from here. Turning one on is
+    /// [`Store::enable_source`]'s, which checks for a purge under way.
+    pub state: Option<SourceState>,
+    /// A settings row outside the source's own (its key and value): who
+    /// wrote its address, say.
+    pub row: Option<(&'a str, &'a str)>,
+}
+
+// Settings and sealed credentials: neither is shown.
+impl std::fmt::Debug for SourceWrites<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceWrites")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SourceSetting {
     pub const ALL: [SourceSetting; 4] = [
         SourceSetting::Egress,
@@ -475,29 +501,15 @@ impl Store {
         remove: &[&str],
         state: Option<SourceState>,
     ) -> Result<()> {
-        let tx = crate::begin_write(&mut self.conn)?;
-        let prefix = secret_prefix(&plugin_of(&tx, id)?);
-        {
-            let mut upsert = tx.prepare_cached(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            )?;
-            for (name, sealed) in set {
-                upsert.execute(params![format!("{prefix}{name}"), sealed])?;
-            }
-            let mut delete = tx.prepare_cached("DELETE FROM settings WHERE key = ?1")?;
-            for name in remove {
-                delete.execute([format!("{prefix}{name}")])?;
-            }
-        }
-        if let Some(state) = state {
-            tx.execute(
-                "UPDATE sources SET state = ?2 WHERE id = ?1",
-                params![id.0, state as i64],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.change_source(
+            id,
+            &SourceWrites {
+                secrets_set: set,
+                secrets_remove: remove,
+                state,
+                ..SourceWrites::default()
+            },
+        )
     }
 
     /// One of `plugin`'s own settings, as [`Store::set_source_settings`]
@@ -513,20 +525,48 @@ impl Store {
         id: SourceId,
         changes: &[(SourceSetting, Option<&str>)],
     ) -> Result<()> {
+        self.change_source(
+            id,
+            &SourceWrites {
+                settings: changes,
+                ..SourceWrites::default()
+            },
+        )
+    }
+
+    /// Makes every write of `w` to source `id` in one transaction: all of
+    /// them land, or none does.
+    pub fn change_source(&mut self, id: SourceId, w: &SourceWrites<'_>) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         let plugin = plugin_of(&tx, id)?;
-        for (setting, value) in changes {
-            match value {
-                Some(v) => tx.execute(
-                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                    params![setting.key(&plugin), v],
-                )?,
-                None => tx.execute(
-                    "DELETE FROM settings WHERE key = ?1",
-                    [setting.key(&plugin)],
-                )?,
-            };
+        let prefix = secret_prefix(&plugin);
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            )?;
+            let mut delete = tx.prepare_cached("DELETE FROM settings WHERE key = ?1")?;
+            for (setting, value) in w.settings {
+                match value {
+                    Some(v) => upsert.execute(params![setting.key(&plugin), v])?,
+                    None => delete.execute([setting.key(&plugin)])?,
+                };
+            }
+            for (name, sealed) in w.secrets_set {
+                upsert.execute(params![format!("{prefix}{name}"), sealed])?;
+            }
+            for name in w.secrets_remove {
+                delete.execute([format!("{prefix}{name}")])?;
+            }
+            if let Some((key, value)) = w.row {
+                upsert.execute(params![key, value])?;
+            }
+        }
+        if let Some(state) = w.state {
+            tx.execute(
+                "UPDATE sources SET state = ?2 WHERE id = ?1",
+                params![id.0, state as i64],
+            )?;
         }
         tx.commit()?;
         Ok(())
