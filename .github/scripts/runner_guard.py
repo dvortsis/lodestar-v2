@@ -45,8 +45,9 @@ check fails when:
   (publish_release_problems, release_caller_problems);
 - release.yml's `publish` doesn't push by digest, check, attest and only
   then tag, in that order (publish_order_problems), or a tag's images don't
-  wait for its draft release, which waits for every build, test and the
-  attestation (PUBLISH_IF, DRAFT_IF);
+  wait for its draft release, which waits for every other job's success
+  (PUBLISH_IF, DRAFT_IF, succeeded_before_draft), or a job or step there
+  has continue-on-error;
 - two release.yml jobs can wait for the owner's approval at the same time
   (approval_problems);
 - release.yml or status-connector-deploy.yml loses one of the settings that
@@ -202,6 +203,8 @@ DRAFT_WAITS = ("smoke", "build-arm64", "package-linux", "package-windows", "pack
 DRAFT_IF = ("!cancelled() && github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v') && "
             "needs.package-gate.result == 'success' && needs.package-gate.outputs.run == 'true' && "
             + " && ".join(f"needs.{j}.result == 'success'" for j in DRAFT_WAITS))
+# Every other job of release.yml has to succeed before the draft is made.
+NOT_BEFORE_DRAFT = {"arm64-needed", "publish", "update-manifest", DRAFT_JOB}
 # The environment a tag's jobs wait in for the owner's approval.
 OWNER_ENV = "release"
 WINDOWS_JOB = "package-windows"
@@ -693,6 +696,11 @@ def draft_problems(jobs):
     out = []
     if ATTEST_JOB not in needs_of(job):
         out.append(f"{RELEASE}: job {DRAFT_JOB} needs {ATTEST_JOB}: a draft release holds only attested files")
+    held = succeeded_before_draft(jobs)
+    for job_id in jobs:
+        if job_id not in NOT_BEFORE_DRAFT and job_id not in held:
+            out.append(f"{RELEASE}: the draft release doesn't wait for job {job_id} to succeed: put it before a job "
+                       "of DRAFT_WAITS, or into DRAFT_WAITS and the draft's needs and if")
     missing = {"package-gate", *DRAFT_WAITS} - set(needs_of(job))
     if missing:
         out.append(f"{where} needs {sorted(missing)}: a draft is made once everything is built and tested")
@@ -717,6 +725,23 @@ def draft_problems(jobs):
 def needs_of(job):
     n = job.get("needs") or []
     return [n] if isinstance(n, str) else [str(x) for x in n] if isinstance(n, list) else []
+
+
+def succeeded_before_draft(jobs):
+    """The jobs whose success the draft release rests on: those DRAFT_IF
+    names, and what each of them needs in turn. A job with a status function
+    in its `if` rests only on the needs whose success it names."""
+    held, todo = set(), [j for j in ("package-gate", *DRAFT_WAITS) if j in needs_of(jobs.get(DRAFT_JOB) or {})]
+    while todo:
+        job_id = todo.pop()
+        if job_id in held:
+            continue
+        held.add(job_id)
+        job = jobs.get(job_id) or {}
+        cond = str(job.get("if", ""))
+        todo += [d for d in needs_of(job) if not STATUS_FN.search(cond)
+                 or re.search(rf"needs\.{re.escape(d)}\.result\s*==\s*'success'", cond)]
+    return held
 
 
 def approval_problems(jobs):
@@ -813,10 +838,10 @@ def release_problems(wf):
     if str(publish.get("environment", "")).strip() != PUBLISH_ENV:
         out.append(f"{name}: job {PUBLISH_JOB} needs environment: {PUBLISH_ENV}")
     # A job that may fail and still count as a success would undo the conditions.
-    for job_id in sorted({"package-gate", *DRAFT_WAITS, DRAFT_JOB, PUBLISH_JOB}):
-        if "continue-on-error" in (jobs.get(job_id) or {}):
-            out.append(f"{name}: job {job_id} can't have continue-on-error: the draft and the images wait for its "
-                       "success")
+    for job_id, job in jobs.items():
+        if any("continue-on-error" in part for part in (job, *steps_of(job))):
+            out.append(f"{name}: job {job_id} can't have continue-on-error, nor can its steps: the draft and the "
+                       "images rest on every job's success")
     for job_id, want in ((WINDOWS_JOB, WINDOWS_ENV), (DRAFT_JOB, OWNER_ENV)):
         if str((jobs.get(job_id) or {}).get("environment", "")).strip() != want:
             out.append(f"{name}: job {job_id} needs environment: {want}")

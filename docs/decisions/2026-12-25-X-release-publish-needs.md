@@ -19,7 +19,8 @@
 **The guard** (`runner_guard.py`)
 - Both conditions and the `needs` of both jobs are pinned.
 - New: of any two jobs of `release.yml` that can use the `release` environment, one must need the other, directly or through others. Any expression counts as `release`; only a plain other name doesn't. A job that waits can't have a matrix, and no job may call another workflow.
-- New: none of the jobs that the draft and the images wait for may have `continue-on-error`, which would let a failed job count as a success.
+- New: the draft must rest on the success of every other job of `release.yml`, but for the two after it and the pull-request-only `arm64-needed`. A build or test job added later has to be put before it.
+- New: no job and no step may have `continue-on-error`.
 - New: the Windows package's and the draft's environments are pinned, as the other two already were.
 - `test_runner_guard.py` evaluates the file's own conditions for each needed job failing, cancelled and skipped, on a final tag and on an `-rc` tag, and for the nightly.
 

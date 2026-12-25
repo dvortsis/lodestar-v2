@@ -1161,8 +1161,36 @@ class TagLine(unittest.TestCase):
                     self.assertTrue(any(f"job {job} needs environment" in p for p in self.problems(
                         swap(self.text, head, swap(head, f"    environment: {env}\n", new)))))
 
-    def test_a_needed_job_may_not_continue_on_error(self):
-        for job in (*self.DRAFT_WAITS, "package-release", "publish"):
+    def test_the_draft_waits_for_every_other_job(self):
+        def with_job(needs, cond="", text=self.text):
+            return text.rstrip("\n") + (f"\n\n  new-test:\n    needs: {needs}\n{cond}    runs-on: ubuntu-latest\n"
+                                        "    steps:\n      - run: 'true'\n")
+        wanted = "doesn't wait for job new-test to succeed"
+        new = with_job("package-gate")
+        self.assertTrue(any(wanted in p for p in self.problems(new)))
+        # Needed by the draft, but its success isn't in the condition: a failure wouldn't stop it.
+        needs = "    needs: [package-gate, smoke, build-arm64, package-linux, "
+        self.assertTrue(any(wanted in p for p in self.problems(swap(new, needs, needs + "new-test, "))))
+        # Needed by a job whose own condition doesn't name it.
+        arm = "    needs: [arm64-needed, package-gate]\n"
+        self.assertTrue(any(wanted in p for p in self.problems(
+            swap(new, arm, arm.replace("package-gate", "package-gate, new-test")))))
+        # Needed by a job that runs only when everything before it succeeded.
+        linux = "  package-linux:\n    name: tarball (${{ matrix.arch }})\n    needs: [package-gate, package-web]\n"
+        self.assertFalse(any(wanted in p for p in self.problems(
+            swap(new, linux, linux.replace("package-web", "package-web, new-test")))))
+
+    def test_no_job_or_step_may_continue_on_error(self):
+        for job in self.jobs:
+            start = self.text.index(f"\n  {job}:\n")
+            step = self.text.index("\n      - ", start) + 1
+            line = self.text[step:self.text.index("\n", step) + 1]
+            bad = self.text[:step] + "      - continue-on-error: true\n        " + line[8:] + self.text[step + len(line):]
+            with self.subTest(job=job, line=line):
+                self.assertTrue(any(f"job {job} can't have continue-on-error" in p for p in self.problems(bad)))
+        # package-web is waited for only through the package jobs.
+        self.assertNotIn("package-web", self.DRAFT_WAITS)
+        for job in self.jobs:
             for value in ("true", "${{ true }}"):
                 with self.subTest(job=job, value=value):
                     found = self.problems(swap(self.text, f"\n  {job}:\n",

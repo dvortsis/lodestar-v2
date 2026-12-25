@@ -4,12 +4,12 @@ What the owner sees after pushing a tag `vX.Y.Z`, what each approval makes publi
 
 ## The line
 
-Only the owner approves, on the run's page: **Review deployments**, tick `release`, **Approve and deploy**. A job that needs it shows as **Waiting**. Nothing else happens until then, for hours if need be: v0.6.1's draft waited 7 hours.
+Only the owner approves, on the run's page: **Review deployments**, tick `release`, **Approve and deploy**. A job that needs it shows as **Waiting**. Nothing becomes public until then, for hours if need be: v0.6.1's draft waited 7 hours.
 
 | | Job that waits | Starts after | What your approval makes public | Runs for |
 |---|---|---|---|---|
-| 1 | `MSI and portable zip (windows x86_64)` | the version check and the web UI build | **No release.** It builds and tests the Windows packages. The attestation job then runs by itself and records every package's checksum in GitHub's public attestation log. | 18 min |
-| 2 | `draft GitHub release` | every package, the attestation, the Docker smoke test (upgrades included) and the arm64 build, all green | **Nothing.** It signs `SHA256SUMS` and makes a draft that only people with write access to the repository see. | Under 1 min |
+| 1 | `MSI and portable zip (windows x86_64)` | the version check and the web UI build | **No release.** It builds and tests the Windows packages, the MSI's upgrade check included. The attestation job then runs by itself and records every package's checksum in GitHub's public attestation log. | 18 min |
+| 2 | `draft GitHub release` | every package, the attestation, the Docker smoke test and the arm64 build, all green | **Nothing.** It signs `SHA256SUMS` and makes a draft that only people with write access to the repository see. | Under 1 min |
 | 3 | `publish (amd64 + arm64)` | the draft | **The Docker images:** `:X.Y.Z`, and `:X.Y` and `:latest` when this is the newest version of its line and of all. Docker users can update from here on. | 21 min |
 | 4 | `publish release and update manifest` | the images | **The GitHub release, then the signed update list.** Installed copies see the update from here on. | Under 1 min |
 
@@ -18,7 +18,7 @@ The times are v0.6.1's. Approval 1 can be given about 2 minutes after the tag, a
 - **One approval covers every job that waits in the environment at that moment.** GitHub asks for the environment, not for the job (seen on v0.6.1: one approval started the Windows job and the images within 14 seconds). The four jobs therefore never wait together, and `runner_guard.py` fails a change that would let two of them.
 - **Before approval 3,** read the draft: its text, files and checksums are also on the run's page. Until then nothing is released: no image tag, no release page, no update.
 - **The run's own files aren't a release.** As for every run in a public repository, anyone signed in to GitHub can download what the package jobs built from the run's page, for 14 days.
-- **Give all four approvals within 14 days of the tag.** The run's files are kept that long. After that, a job that needs them fails, and only **Re-run all jobs** builds them again. GitHub offers that for 30 days after the tag, and cancels a job that has waited 30 days.
+- **Give all four approvals within 14 days of the tag.** The run's files are kept that long. After that, a job that needs them fails, and only **Re-run all jobs** builds them again. That's safe only while the release page isn't public (see "Once the release page is public"). GitHub offers it for 30 days after the tag. A job that has waited 30 days ends.
 - **Don't edit or publish a final version's draft by hand.** The last job compares it with the tagged commit and the run's files, and refuses a changed one.
 - **A skipped or cancelled job counts as not done.** The draft and the images then don't run, and approvals 2 to 4 are never asked. If approval 1 is still waiting, approve or reject it: the run can't be re-run before it has ended.
 
@@ -33,10 +33,10 @@ Read the failure first. **Re-run failed jobs** (top right on the run's page) kee
 | What you see | What's public | What to do |
 |---|---|---|
 | A build, a test, the attestation or approval 1's job is red | No release | Re-run failed jobs if the cause was a download or GitHub itself. A fault in the code needs a fix and a new version. |
-| `draft GitHub release` is red | No release | Re-run failed jobs. It replaces the draft's files, and a final version's text. If the message says the version is already published, stop: nothing needs this job any more. |
+| `draft GitHub release` is red | No release | Re-run failed jobs. It replaces the draft's files, and a final version's text. If the message says the version is already published, the release page is public: see "Once the release page is public". |
 | `publish (amd64 + arm64)` is red **before** the step "Tag the checked digest" | No release. An image without a tag may be in the registry; nobody gets it by a version or by `:latest`. | Re-run failed jobs. |
 | `publish (amd64 + arm64)` is red **in** the step "Tag the checked digest" | **Perhaps some of the tags,** see below | Re-run failed jobs. |
-| `publish release and update manifest` is red | The images, and perhaps the release and one or both update lists | Re-run failed jobs. If the release is already out, the job checks its files, changes nothing and goes on to the update lists. If the message says `update-manifest has <channel>.published but no <channel>.json`, an upload was cut off: a re-run alone doesn't help, so do what the message says first. |
+| `publish release and update manifest` is red | The images, and perhaps the release and one or both update lists | **Re-run failed jobs, and nothing else.** If the release is already out, the job checks its files, changes nothing and goes on to the update lists. If the message says `update-manifest has <channel>.published but no <channel>.json`, an upload was cut off: a re-run alone doesn't help, so do what the message says first. If it says that the draft was edited, this re-run fails again: follow "Re-running `draft GitHub release` on its own" below. |
 
 **When the images job fails while tagging**
 - The run is red at approval 3's job, and approval 4 is never asked. The message is `::error::<tag> is <digest>, not <digest>`, or an error from the registry.
@@ -44,11 +44,16 @@ Read the failure first. **Re-run failed jobs** (top right on the run's page) kee
 - **A re-run puts it right.** It builds the images again, checks and attests them, and sets every tag to that new digest, also the ones that had moved. Until then, someone who follows `:latest` may already have the new version without its release page.
 - The digest differs from the first try's, so anyone who pulled in between sees one more update of the same version.
 
-**Re-running `draft GitHub release` on its own** (its page, **Re-run job**) also runs the images' job and the last one again, with an approval each. Before approval 3 that costs nothing. After it, the images are built again under the same version, with a new digest. It's the way to put back a draft that was edited by hand. Once the release is published, the job refuses to touch it.
+**Once the release page is public**
+- If the update lists are still missing, use only **Re-run failed jobs** while the last job is the red one.
+- **Never use Re-run all jobs, and never re-run the draft job.** The draft job then refuses to touch the published release, the last job is skipped, and the run can't get to the update lists any more. Installed copies don't see the update.
+- If that has happened, or the run's files are gone, a new version is needed to reach them.
+
+**Re-running `draft GitHub release` on its own** (its page, **Re-run job**) also runs the images' job and the last one again, with an approval each. Before approval 3 that costs nothing. After it, the images are built again under the same version, with a new digest. It's the way to put back a draft that was edited by hand. Never do it once the release page is public (above).
 
 ## What this rests on
 
-- **Seen on real runs:** one approval starts every waiting job (v0.6.1). **Re-run failed jobs** keeps what passed and runs the rest (v0.6.0, v0.6.0-rc.1). Rejecting the last approval ends the run and changes nothing (v0.6.0-rc.1).
+- **Seen on real runs:** one approval starts every waiting job (v0.6.1). **Re-run failed jobs** keeps what passed and runs the rest (v0.6.0, v0.6.0-rc.1). A job asks for its approval again in a re-run (v0.6.0-rc.1's second attempt, v0.6.0's third). Rejecting the last approval ends the run and changes nothing (v0.6.0-rc.1).
 - **From GitHub's documentation:** a re-run includes the jobs that depend on the ones you re-run; the 30-day limits; who can download a run's files.
 - **From the workflow and its tests:** the order, what each job needs, which tags move, and what the last job refuses.
-- **Expected, not confirmed:** that a job asks for its approval again in a re-run, that a run can't be re-run while a job still waits, and that a waiting last job holds up the weekly renewal. The four approvals in this order and the images job failing while tagging haven't happened yet. After the first release on this line, correct this page from its run.
+- **Expected, not confirmed:** that a run can't be re-run while a job still waits, and that a waiting last job holds up the weekly renewal. The four approvals in this order and the images job failing while tagging haven't happened yet. After the first release on this line, correct this page from its run.
