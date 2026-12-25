@@ -7,10 +7,14 @@ import hashlib
 import io
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import publish_release as p  # noqa: E402
@@ -54,6 +58,7 @@ class World:
                               for t, k, n in kinds]}
         self.lists = {c: {"type": "lodestar-manifest", "channel": c, "expires": NOW + 10 * 86400,
                           "releases": [copy.deepcopy(mine), {**mine, "version": "1.2.2"}]} for c in ("stable", "beta")}
+        self.channel_files = [{"name": f"{c}.json", "id": c} for c in ("stable", "beta")]
         self.renewal, self.signed, self.root = None, [], ("root", "a test")
 
     def envelope(self, c):
@@ -73,7 +78,7 @@ class World:
         if path == "releases/tags/update-manifest":
             return b'{"id": 9}'
         if path.startswith("releases/9/assets"):
-            return json.dumps([{"name": "stable.json", "id": "stable"}, {"name": "beta.json", "id": "beta"}]).encode()
+            return json.dumps(self.channel_files).encode()
         if path.startswith("releases/7/assets"):
             return json.dumps([{"name": n, "id": i, "size": 1, "state": "uploaded", "updated_at": "", "digest": None,
                                 "uploader": {"login": self.uploader}} for i, n in enumerate(names)]).encode()
@@ -106,6 +111,10 @@ class World:
             return self.root
         with tempfile.TemporaryDirectory() as tmp:
             return r.look(TAG, self.api, self.verify, self.images.get, trust, signed, NOW, Path(tmp))
+
+
+def said(results, part):
+    return next(detail for state, name, detail in results if name == part and state == r.WRONG)
 
 
 def failed(results):
@@ -165,6 +174,37 @@ class Look(unittest.TestCase):
         w.statement["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"] = "d" * 40
         self.assertEqual(failed(w.look()), {packages, image})
 
+    def test_each_refusal_says_what_is_wrong(self):
+        """These would also fail further on, with a reason that doesn't help."""
+        files, images, stable = "the files and their signed checksums", "the images and their tags", "the stable update list"
+
+        def sums(change):
+            return lambda w: w.files.update({p.SUMS: change(w.files[p.SUMS])})
+
+        def newer(w):
+            w.lists["stable"]["releases"].append({**w.lists["stable"]["releases"][0], "version": "1.3.0"})
+        for part, change, words in (
+                (files, sums(lambda t: t + b"not a checksum\n"), "isn't one checksum and one new file name"),
+                (files, sums(lambda t: t + t.split(b"\n", 1)[0] + b"\n"), "isn't one checksum and one new file name"),
+                (files, sums(lambda t: t.split(b"\n", 1)[1]), "doesn't list exactly the packages"),
+                (images, lambda w: w.images.pop("1.2.3"), "no image :1.2.3"),
+                (stable, lambda w: w.lists["stable"]["releases"].pop(0), "doesn't offer 1.2.3"),
+                (stable, lambda w: w.lists["stable"]["releases"][0].update(withdrawn=True), "doesn't offer 1.2.3"),
+                (stable, newer, "offers 1.3.0 as the newest"),
+                (stable, lambda w: w.channel_files.pop(0), "has 0 files stable.json"),
+                (stable, lambda w: w.channel_files.append({"name": "stable.json", "id": "beta"}), "has 2 files stable.json")):
+            with self.subTest(words):
+                w = World()
+                change(w)
+                self.assertIn(words, said(w.look(), part))
+
+    def test_a_record_gh_refuses(self):
+        def gh(code):
+            return lambda *a, **k: subprocess.CompletedProcess(a, code, "", "no matching signature")
+        r.signed_record(Path("x"), TAG, COMMIT, [{"bundle": {}}], "root", run=gh(0))
+        with self.assertRaisesRegex(p.Refused, "x: its build record doesn't verify: no matching signature"):
+            r.signed_record(Path("x"), TAG, COMMIT, [{"bundle": {}}], "root", run=gh(1))
+
     def test_an_older_line_leaves_latest_alone(self):
         w = World(others=("v1.2.2", "v2.0.0"))
         w.latest, w.images["latest"] = "v2.0.0", b"newer"
@@ -204,6 +244,44 @@ class Look(unittest.TestCase):
         self.assertEqual(states["the packages' build records"], r.UNKNOWN)
         self.assertEqual(states["the image's build record"], r.UNKNOWN)
         self.assertEqual(w.signed, [])
+
+    def test_the_registry(self):
+        def web(answer):
+            def urlopen(ask, timeout):
+                if isinstance(ask, str):
+                    return io.BytesIO(b'{"token": "t"}')
+                self.assertTrue(ask.full_url.endswith("/manifests/1.2.3"))
+                if isinstance(answer, int):
+                    raise urllib.error.HTTPError(ask.full_url, answer, "", {}, io.BytesIO())
+                return io.BytesIO(answer)
+            return mock.patch.object(urllib.request, "urlopen", urlopen)
+        with web(b"index"):
+            self.assertEqual(r.registry("1.2.3"), b"index")
+        with web(404):
+            self.assertIsNone(r.registry("1.2.3"))
+        with web(503), self.assertRaisesRegex(OSError, "ghcr.io answered 503"):
+            r.registry("1.2.3")  # not known, rather than "no image"
+
+    def test_where_the_trust_file_comes_from(self):
+        def gh(code, out):
+            return lambda *a, **k: subprocess.CompletedProcess(a, code, out, "")
+        self.assertEqual(r.trusted_root(gh(0, "{}\n")), ("{}\n", "Sigstore's own servers"))
+        for run in (gh(1, "{}\n"), gh(0, "")):
+            with mock.patch.object(urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b'{"a": 1}')):
+                root, source = r.trusted_root(run)
+            self.assertEqual(root, '{"a": 1}\n')
+            self.assertIn("not its own servers", source)
+
+    def test_the_command(self):
+        def run(tag, results):
+            with mock.patch.object(sys, "argv", ["x", tag]), mock.patch.object(r, "look", lambda t, *a: results), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return r.main()
+        self.assertEqual(run(TAG, [(r.OK, "a", "")]), 0)
+        self.assertEqual(run(TAG, [(r.WRONG, "a", "")]), 1)
+        for tag in ("1.2.3", "v1.2", "v1.2.3-rc.1"):
+            with self.assertRaises(SystemExit):
+                run(tag, [])
 
     def test_the_last_line(self):
         ok, no, unknown = (r.OK, "a", ""), (r.WRONG, "b", "why"), (r.UNKNOWN, "c", "")
