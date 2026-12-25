@@ -19,7 +19,8 @@ import released  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARIES = ROOT / "crates/lodestar/tests/fixtures"
-ROWS = json.loads((ROOT / "packaging/smoke/released.json").read_text(encoding="utf-8"))
+ENTRIES = json.loads((ROOT / "packaging/smoke/released.json").read_text(encoding="utf-8"))
+ROWS = released.rows_of(ENTRIES)
 
 
 class Released(unittest.TestCase):
@@ -32,8 +33,12 @@ class Released(unittest.TestCase):
                 self.assertRegex(r["image"], r"\Asha256:[0-9a-f]{64}\Z")
                 self.assertRegex(r["msi"], r"\A[0-9a-f]{64}\Z")
                 self.assertRegex(r["library"], r"\Av\d+\Z")
-        versions = [tuple(map(int, r["version"].split("."))) for r in ROWS]
-        self.assertEqual(versions, sorted(set(versions)), "one row per version, oldest first")
+        for e in ENTRIES:
+            if e not in ROWS:
+                self.assertEqual(sorted(e), ["never_released", "version"])
+                self.assertGreater(len(e["never_released"]), 10, "say why it was never released")
+        versions = [released.number(e["version"]) for e in ENTRIES]
+        self.assertEqual(versions, sorted(set(versions)), "one entry per version, oldest first")
         for key in ("image", "msi", "library"):
             self.assertEqual(len({r[key] for r in ROWS}), len(ROWS), f"two rows share one {key}")
 
@@ -79,11 +84,48 @@ class Starts(unittest.TestCase):
         self.assertEqual(self.starts(["0.6.0", "0.6.1"], "v0.6.1-rc.1"), (["0.6.0"], ["0.6.1"]))
 
     def test_no_version_to_start_from_fails(self):
-        for versions, tag in ((["1.0.0"], "v0.6.0"), ([], "v0.6.0"), (["0.6.1"], "v0.6.1"),
-                              # Its own line's last release has no row yet.
-                              (["0.5.1", "0.6.1"], "v0.7.1"), (["0.6.1"], "main")):
+        for versions, tag in ((["1.0.0"], "v0.6.0"), ([], "v0.6.0"), (["0.6.1"], "v0.6.1"), (["0.6.1"], "main")):
             with self.subTest(versions=versions, tag=tag), self.assertRaises(ValueError):
                 self.starts(versions, tag)
+
+    def test_a_version_never_released_is_no_start(self):
+        rows, left_out = released.starts([{"version": "0.5.1"}, {"version": "0.5.2", "never_released": "why"}], "v0.6.0")
+        self.assertEqual(([r["version"] for r in rows], left_out), (["0.5.1"], []))
+
+
+class Forgotten(unittest.TestCase):
+    """Every older final tag has an entry."""
+
+    TAGS = ["update-manifest", "v0.5.1", "v0.5.1-rc.4", "v0.6.0", "v0.6.0-rc.1", "v0.6.1"]
+
+    def forgotten(self, versions, tag, tags):
+        return released.forgotten([{"version": v} for v in versions], tag, tags)
+
+    def test_todays_tags_all_have_a_row(self):
+        for tag in ("v0.6.2", "v0.7.0", "v1.0.0-rc.1", "v1.0.0"):
+            self.assertEqual(released.forgotten(ENTRIES, tag, self.TAGS), [])
+
+    def test_a_missing_row_is_named(self):
+        have = ["0.5.1", "0.6.0", "0.6.1"]
+        for tag, tags, want in (("v1.1.0", ["v1.0.0"], ["1.0.0"]), ("v0.6.3", ["v0.6.2"], ["0.6.2"]),
+                                ("v1.1.0-rc.1", ["v1.0.0", "v0.10.0", "v0.9.0"], ["0.9.0", "0.10.0", "1.0.0"])):
+            with self.subTest(tag):
+                self.assertEqual(self.forgotten(have, tag, self.TAGS + tags), want)
+
+    def test_newer_tags_the_tag_itself_and_pre_releases_need_none(self):
+        have = ["0.5.1", "0.6.0", "0.6.1"]
+        self.assertEqual(self.forgotten(have, "v0.6.2", self.TAGS + ["v0.6.2", "v1.0.0", "v0.6.2-rc.1"]), [])
+        # A pre-release comes before the release of its number.
+        self.assertEqual(self.forgotten(["0.5.1", "0.6.0"], "v0.6.1-rc.1", self.TAGS), [])
+
+    def test_a_version_never_released_is_excused(self):
+        entries = [{"version": "0.5.1"}, {"version": "0.6.0", "never_released": "why"}, {"version": "0.6.1"}]
+        self.assertEqual(released.forgotten(entries, "v0.7.0", self.TAGS), [])
+
+    def test_no_older_tag_means_they_werent_fetched(self):
+        for tags in ([], ["v1.0.0"], ["v0.5.1-rc.1"]):
+            with self.subTest(tags), self.assertRaises(ValueError):
+                self.forgotten(["0.5.1"], "v0.7.0", tags)
 
 
 if __name__ == "__main__":

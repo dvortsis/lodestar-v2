@@ -6,14 +6,16 @@
 
   -Msi : this release's MSI, of a higher version than every released one, as a user's update is.
          Needs an elevated shell and a PC without Lodestar.
+  -Program : the lodestar.exe that this build packed into it.
   -Tag : the tag of a release: only the versions older than it (released.py).
 
   Each library is crates/lodestar/tests/fixtures/<name>, which that released version wrote. The
   service crawls and scrapes nothing (config.toml). Every wait is a condition with a deadline.
 #>
-param([Parameter(Mandatory)][string]$Msi, [string]$Tag)
+param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$Program, [string]$Tag)
 $ErrorActionPreference = 'Stop'
 $Msi = (Resolve-Path $Msi).ProviderPath
+$newExe = (Get-FileHash $Program).Hash
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $url = 'http://127.0.0.1:8090'
 $exe = Join-Path $env:ProgramFiles 'Lodestar\lodestar.exe'
@@ -42,6 +44,8 @@ function Stop-Lodestar {
   $end = Get-CimInstance Win32_Service -Filter "Name='Lodestar'"
   Assert ($end.ExitCode -in 0, 1077) "the service ended with $($end.ExitCode) (service code $($end.ServiceSpecificExitCode))"
 }
+# A start that crashes at once can go unseen here: the service starts itself again after 60
+# seconds, and flow.py waits up to 90 for an answer.
 # $flow: what to expect of the setting and what to change it to (flow.py).
 function Test-Library([string]$what, [string[]]$flow) {
   if ((Get-Service Lodestar).Status -ne 'Running') { Start-Service Lodestar }
@@ -75,6 +79,7 @@ foreach ($r in $released) {
   Write-Host "--- v$v"
   Install $old "$v-first"
   $oldExe = (Get-FileHash $exe).Hash
+  Assert ($oldExe -ne $newExe) "v$v's MSI installed this build's lodestar.exe"
   Stop-Lodestar
   # The library in place of the empty one; the folder's own permissions are inherited.
   Get-ChildItem -LiteralPath $dataDir -Force | Remove-Item -Recurse -Force
@@ -97,8 +102,7 @@ foreach ($r in $released) {
 
   Write-Host "--- this release, installed over v$v"
   Install $Msi "$v-update"
-  $newExe = (Get-FileHash $exe).Hash
-  Assert ($newExe -ne $oldExe) "lodestar.exe is still v$v's after the update"
+  Assert ((Get-FileHash $exe).Hash -eq $newExe) "lodestar.exe isn't this build's after the update"
   # The setting came along. The copy the way back restores was made before this change.
   Test-Library 'this release' @('--expect', '5', '--set', '6')
   $setting = '5'

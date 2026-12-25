@@ -28,7 +28,15 @@ The times are v0.6.1's. Approval 1 can be given about 2 minutes after the tag, a
 
 ## After a release
 
-Add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this. If it's forgotten, the line's next patch release stops in its first job and says so.
+Add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this. If it's forgotten, the next release stops in its first job and names the missing version.
+
+**Before the next tag is made,** an agent session runs the same check on the commit to be tagged, with the tag to come. It must print one line per released version and no error:
+
+```bash
+git fetch --tags origin && git tag --list | python3 -I packaging/smoke/released.py vX.Y.Z --tags
+```
+
+A version that was tagged but never released gets an entry with the reason instead of a row: `{"version": "X.Y.Z", "never_released": "…"}`.
 
 ## When a job fails
 
