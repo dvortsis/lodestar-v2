@@ -19,7 +19,7 @@ import NoticeGate from './NoticeGate.svelte';
 import SetupForm from './SetupForm.svelte';
 import { stubLayout } from '$lib/ui/lists/testing/layout';
 import { resetNoticeCache } from './notice';
-import { SIGN_IN_KEY } from './session.svelte';
+import { currentSession, logout, SIGN_IN_KEY } from './session.svelte';
 
 const NOTICE_URL = '/api/v1/legal/notice';
 const SUMMARY = 'Summary of the Legal Notice';
@@ -168,6 +168,7 @@ describe('LoginForm', () => {
 		await fireEvent.input(password(), { target: { value: 'correct horse' } });
 		await fireEvent.click(submit());
 		await waitFor(() => expect(nav.toSetup).toHaveBeenCalledOnce());
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
 	it('says when the server is unreachable', async () => {
@@ -548,6 +549,26 @@ describe('LoginForm and the Legal Notice', () => {
 		await waitFor(() => expect(onnotice).toHaveBeenCalledOnce());
 		expect(nav.toNext).not.toHaveBeenCalled();
 	});
+
+	it('says that a sign-out was not saved, until the next sign-in', async () => {
+		const said = /couldn't save that, so free up disk space and sign out other sessions/;
+		replies = [fail(500, 'sign_out_not_saved'), ok];
+		await logout();
+		render(LoginForm, { next: '/' });
+		expect(screen.getByText(said)).toBeTruthy();
+		await fireEvent.input(screen.getByLabelText(/^Password/), { target: { value: 'right' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+		await waitFor(() => expect(screen.queryByText(said)).toBeNull());
+	});
+
+	it('takes focus when it replaced the notice, and not on first paint', async () => {
+		const first = render(LoginForm, { next: '/' });
+		await tick();
+		expect(document.activeElement).toBe(document.body);
+		first.unmount();
+		render(LoginForm, { next: '/', focusOnLoad: true });
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/^Password/)));
+	});
 });
 
 describe('NoticeGate', () => {
@@ -583,6 +604,51 @@ describe('NoticeGate', () => {
 		await waitFor(() => expect(nav.toNext).toHaveBeenCalledWith('/search?q=a'));
 		expect(calls()[0]![0]).toBe('/api/v1/legal/accept');
 		expect(sentBody()).toEqual({ version: 2 });
+	});
+
+	// The client's own 401 redirect skips `/legal/accept`, so the step answers for itself.
+	it('hands back to signing in when the session has ended', async () => {
+		replies = [fail(401, 'login_required')];
+		const onsignedout = vi.fn();
+		render(NoticeGate, { next: '/search', onsignedout });
+		await screen.findByRole('region', { name: SUMMARY });
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
+		await waitFor(() => expect(onsignedout).toHaveBeenCalledOnce());
+		expect(currentSession()).toBe('signed_out');
+		expect(nav.toNext).not.toHaveBeenCalled();
+		expect(nav.toSetup).not.toHaveBeenCalled();
+	});
+
+	it('goes to setup when the instance needs it again', async () => {
+		const gone = fail(401, 'login_required');
+		replies = [{ ...gone, body: { ...(gone.body as object), setup_required: true } }];
+		const onsignedout = vi.fn();
+		render(NoticeGate, { next: '/search', onsignedout });
+		await screen.findByRole('region', { name: SUMMARY });
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
+		await waitFor(() => expect(nav.toSetup).toHaveBeenCalledOnce());
+		expect(currentSession()).toBe('setup_required');
+		expect(onsignedout).not.toHaveBeenCalled();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('asks for the notice again after the session ended on it', async () => {
+		replies = [fail(401, 'login_required')];
+		notices = [
+			{ status: 200, body: NOTICE },
+			{ status: 200, body: { ...NOTICE, version: 3, summary: '- **Three.** New.' } }
+		];
+		const onsignedout = vi.fn();
+		const first = render(NoticeGate, { next: '/', onsignedout });
+		await screen.findByRole('region', { name: SUMMARY });
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
+		await waitFor(() => expect(onsignedout).toHaveBeenCalledOnce());
+		first.unmount();
+		render(NoticeGate, { next: '/' });
+		expect(await screen.findByText('Three.')).toBeTruthy();
 	});
 
 	it("opens the full text under the page's heading, one level down", async () => {

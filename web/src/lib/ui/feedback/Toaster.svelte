@@ -118,11 +118,23 @@
 				timer = setTimeout(() => toast.dismiss(item.id), item.timeout);
 			}
 		};
-		const on = (type: string, fn: () => void) => node.addEventListener(type, fn);
+		const on = (type: string, fn: (e: Event) => void) => node.addEventListener(type, fn);
 		on('pointerenter', () => ((hovered = true), sync()));
 		on('pointerleave', () => ((hovered = false), sync()));
 		on('focusin', () => ((focused = true), sync()));
 		on('focusout', () => ((focused = false), sync()));
+		// A toast lies over whatever is open and is no part of the page behind it: a press on it is not
+		// an outside press, which would close the dialog, sheet, popover or menu below (Bits UI listens
+		// for those on the document). Its link is one still, since it leads away. A press on Dismiss
+		// leaves focus where it is, so a popover, which closes once focus leaves it, stays too.
+		on('pointerdown', (e) => {
+			if ((e.target as Element).closest('a')) return;
+			e.stopPropagation();
+			// A swipe outside leaves Bits UI waiting for its click, and it would take the toast's. Only
+			// another press ends that wait: this one, on the document itself, is outside nothing.
+			document.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch' }));
+		});
+		on('mousedown', (e) => (e.target as Element).closest('button') && e.preventDefault());
 		sync();
 		return { destroy: () => clearTimeout(timer) };
 	}

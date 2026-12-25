@@ -10,10 +10,10 @@
 
 *Every node is a new discovery.*
 
-**v0.6.0 is available.** [Download the release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.0) · [Release notes](docs/releases/v0.6.0.md) · [Documentation](docs/README.md).
+**v0.6.1 is available.** [Download the release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.1) · [Release notes](docs/releases/v0.6.1.md) · [Documentation](docs/README.md).
 
 > [!WARNING]
-> **Update to v0.6.0 (2026-12-24):** v0.6.0 fixes security problems in v0.5.1. [Back up first](docs/user/03-keep-lodestar-safe.md#37-back-up-and-restore): v0.5.1 can't open your library after the update. The [release notes](docs/releases/v0.6.0.md) have the steps.
+> **Update to v0.6.1:** it fixes security problems in v0.6.0 and v0.5.1. [Back up first](docs/user/03-keep-lodestar-safe.md#37-back-up-and-restore): an older version can't open your library after the update. The [release notes](docs/releases/v0.6.1.md) have the steps.
 >
 > Keep Lodestar's web page (port 8090 by default) on your home network, also after the update: don't forward that port on your router or open it to the internet. To reach Lodestar away from home, use a VPN to your home network, such as WireGuard or Tailscale ([how](docs/user/03-keep-lodestar-safe.md#31-keep-the-web-ui-off-the-internet)).
 
@@ -47,7 +47,7 @@ Lodestar is a from-scratch BitTorrent DHT crawler and torrent-metadata search en
 Lodestar listens to the public BitTorrent DHT and fetches each torrent's small description (info-dictionary metadata). It parses release titles and file trees, then indexes them locally in Tantivy and SQLite.
 
 - **Metadata only.** Lodestar never downloads or shares torrent content. It disconnects from each peer as soon as the description arrives.
-- **Local and private.** Your searches run against your local index. Lodestar sends no telemetry. External search sources are not available in v0.6.0.
+- **Local and private.** Your searches run against your local index. Lodestar sends no telemetry. External search sources are not available in v0.6.1.
 - **Safe defaults.** First run prints a one-time setup token to the container log so you can set an admin password. A built-in child-safety filter stays on at all times. Rule packs are on by default in a new install, and you can switch any of them off.
 
 ## Legal
@@ -66,7 +66,7 @@ flowchart LR
   I --> S["5. Serve<br/>Web UI & REST API"]
 ```
 
-In order: **Discover** walks the DHT for infohashes and **Fetch** pulls the metadata dictionary over BEP 9. **Understand** classifies titles and file trees, **Index** commits rows to SQLite and Tantivy, and **Serve** answers searches over the web UI and REST API. Torznab is planned.
+In order: **Discover** walks the DHT for infohashes and **Fetch** pulls the metadata dictionary over BEP 9. **Understand** classifies titles and file trees, **Index** commits rows to SQLite and Tantivy, and **Serve** answers searches over the web UI, the REST API and Torznab.
 
 ## Interface tour
 
@@ -111,10 +111,10 @@ Run these commands in a terminal on your Docker host to start Lodestar with a na
 
 ```bash
 mkdir lodestar && cd lodestar
-curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.0/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/dvortsis/lodestar-v2/v0.6.1/docker-compose.yml
 ```
 
-Open `docker-compose.yml` in a text editor and set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.6.0`. Save it.
+Open `docker-compose.yml` in a text editor and set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.6.1`. Save it.
 
 The web UI then opens only on the Docker host. On a home server, save the server's home-network address in `.env` so other computers at home can open it ([Chapter 2](docs/user/02-install-lodestar-on-unraid-and-docker.md#24-install-with-docker-compose), steps 5 and 6):
 
@@ -141,7 +141,7 @@ See [Chapter 2](docs/user/02-install-lodestar-on-unraid-and-docker.md) for the U
 
 ### Windows and Linux
 
-The [v0.6.0 release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.0) includes Windows `x86_64` MSI and portable ZIP downloads, plus Linux `x86_64` and `aarch64` archives. Verify `SHA256SUMS` and its Minisign signature before installing. Windows binaries are not Authenticode-signed. Follow [Chapter 4](docs/user/04-install-on-windows-and-linux.md) for verification and installation.
+The [v0.6.1 release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.1) includes Windows `x86_64` MSI and portable ZIP downloads, plus Linux `x86_64` and `aarch64` archives. Verify `SHA256SUMS` and its Minisign signature before installing. Windows binaries are not Authenticode-signed. Follow [Chapter 4](docs/user/04-install-on-windows-and-linux.md) for verification and installation.
 
 ## Reference and architecture
 
@@ -150,7 +150,7 @@ The [v0.6.0 release](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.0
 - **Search query syntax:** [`docs/query-language.md`](docs/query-language.md)
 - **Operations and environment variables (includes development options):** [`docs/operations.md`](docs/operations.md)
 - **System architecture:** [`docs/architecture.md`](docs/architecture.md)
-- **Release notes:** [v0.6.0](docs/releases/v0.6.0.md) and [v0.5.1](docs/releases/v0.5.1.md).
+- **Release notes:** [v0.6.1](docs/releases/v0.6.1.md), [v0.6.0](docs/releases/v0.6.0.md) and [v0.5.1](docs/releases/v0.5.1.md).
 - **Brand assets and checksums:** [`brand/source/`](brand/source/) (`SHA256SUMS.txt`)
 
 ## Licence

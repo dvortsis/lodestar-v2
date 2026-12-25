@@ -2,7 +2,7 @@
 //! and enrichment record.
 
 use lodestar_classify::{Category, Classification, Composition, Record};
-use lodestar_metainfo::{InfoHash, Text};
+use lodestar_metainfo::Text;
 use lodestar_store::identify_sweep::Identified;
 use lodestar_store::{FileTree, TorrentRow, flags};
 use tantivy::TantivyDocument;
@@ -72,7 +72,6 @@ pub(crate) fn trigram_generations(on: bool) -> Generations {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TorrentDoc {
     pub id: u64,
-    pub hashes: Vec<InfoHash>,
     pub name: String,
     /// What the path field indexes: each distinct directory name once,
     /// then every file name (padding files left out). Season packs repeat
@@ -82,6 +81,11 @@ pub struct TorrentDoc {
     pub exts: Vec<String>,
     pub flags: i64,
     pub size: u64,
+    /// The filter's size, where it isn't `size` ([`Fields::filter_size`]).
+    pub filter_size: Option<u64>,
+    /// The filter's file count, where it isn't `files`
+    /// ([`Fields::filter_files`]).
+    pub filter_files: Option<u64>,
     pub files: u64,
     pub largest: u64,
     pub piece_len: u64,
@@ -472,10 +476,8 @@ impl TorrentDoc {
         let mut names = Vec::new();
         let mut largest = 0;
         let mut sizes = Vec::with_capacity(tree.files.len());
-        let padding = lodestar_classify::payload::honoured_padding(
-            &tree.files,
-            lodestar_store::hold_sig::layout(row.piece_len, row.flags),
-        );
+        let layout = lodestar_store::hold_sig::layout(row.piece_len, row.flags);
+        let padding = lodestar_classify::payload::honoured_padding(&tree.files, layout);
         // What the flags alone leave as content: CS-8a's second reading.
         let by_flags: Vec<u64> = tree
             .files
@@ -514,14 +516,7 @@ impl TorrentDoc {
         // A single-file torrent's file name is usually its name; still
         // indexed, since names and file names can differ.
         dirs.extend(names);
-        let mut hashes = vec![row.info_hash];
-        if let Some(v2) = row.info_hash_v2 {
-            let short = v2.truncated();
-            if short != row.info_hash {
-                hashes.push(short);
-            }
-        }
-        let (file_buckets, file_ext_buckets) = crate::files::covered_buckets(tree);
+        let (file_buckets, file_ext_buckets) = crate::files::covered_buckets(tree, layout);
         // A partial stored list isn't the payload, so it never confirms
         // as similar: its terms would only take places in other
         // torrents' candidate windows (the runner's review, O2).
@@ -530,16 +525,25 @@ impl TorrentDoc {
         } else {
             Vec::new()
         };
+        // Without the whole list (a partial one, or one the store refused,
+        // which comes empty) the stated size stands.
+        let whole = row.flags & flags::FILES_PARTIAL == 0 && !tree.files.is_empty();
+        let filter_size = whole
+            .then(|| sizes.iter().fold(0u64, |n, s| n.saturating_add(*s)))
+            .filter(|n| *n != row.size);
+        // The filter counts what's listed, whole or not.
+        let filter_files = Some(sizes.len() as u64).filter(|n| *n != row.file_count);
         let payload_sig = lodestar_classify::payload::payload_sig_of_sizes(sizes);
         TorrentDoc {
             id: row.id as u64,
-            hashes,
             name: row.name.clone(),
             path_entries: dirs,
             exts,
             flags: row.flags,
             size: row.size,
+            filter_size,
             files: row.file_count,
+            filter_files,
             largest,
             piece_len: row.piece_len,
             discovered_at: row.discovered_at,
@@ -570,9 +574,6 @@ impl TorrentDoc {
     fn document(&self, f: &Fields, trigrams: bool) -> TantivyDocument {
         let mut d = TantivyDocument::new();
         d.add_u64(f.id, self.id);
-        for h in &self.hashes {
-            d.add_bytes(f.hash, &h.0);
-        }
         d.add_text(f.name, &self.name);
         let (path, text) = path_fields(
             &self.name,
@@ -627,7 +628,8 @@ impl TorrentDoc {
             }
         }
         if let Some(id) = e.title_identity {
-            d.add_u64(f.title_identity, id);
+            // v10: a 32-bit term, checked against `group_key` (`key`).
+            d.add_u64(f.title_identity, f.key_term(id));
             // GS-2b: the same value in the column collapse reads (plan
             // Q8: one identity rule).
             d.add_u64(f.group_key, id);
@@ -646,7 +648,13 @@ impl TorrentDoc {
             }
         }
         d.add_u64(f.size, self.size);
+        if let Some(size) = self.filter_size {
+            d.add_u64(f.filter_size, size);
+        }
         d.add_u64(f.files, self.files);
+        if let Some(files) = self.filter_files {
+            d.add_u64(f.filter_files, files);
+        }
         d.add_u64(f.largest, self.largest);
         d.add_u64(f.piece_len, self.piece_len);
         d.add_i64(f.discovered, self.discovered_at);
@@ -665,12 +673,21 @@ impl TorrentDoc {
         }
         if let Some(sig) = self.payload_sig {
             d.add_u64(f.payload_sig, sig);
+            // v10: its 32-bit term, checked against the column (`key`).
+            // An older index's `payload_sig` is its own term.
+            if f.narrow_keys {
+                d.add_u64(f.payload_sig_key, f.key_term(sig));
+            }
         }
+        // Full width: a rare field with no column to check a narrow
+        // term against.
         if let Some(sig) = self.payload_sig_flags {
             d.add_u64(f.payload_sig_flags, sig);
         }
+        // v10: 32-bit terms; a band match is a candidate the caller
+        // confirms on the stored sizes.
         for band in &self.group_minhash {
-            d.add_u64(f.group_minhash, *band);
+            d.add_u64(f.group_minhash, f.key_term(*band));
         }
         if trigrams && let Some(grams) = trigram_tokens(&self.name) {
             d.add_pre_tokenized_text(f.name_trigram, grams);

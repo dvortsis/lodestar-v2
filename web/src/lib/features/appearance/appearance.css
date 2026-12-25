@@ -3,16 +3,18 @@
    sets a theme's own custom properties on itself, and everything inside reads them. */
 @reference "../../../app.css";
 
+/* As many columns as fit cards of 216 px at the reader's text size: three in the settings pane, fewer
+   when the text is larger. */
 .ap-grid {
 	display: grid;
-	grid-template-columns: 1fr;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 13.5rem), 1fr));
 	gap: calc(var(--spacing) * 4);
-	@variant large {
-		grid-template-columns: repeat(2, 1fr);
-	}
 }
 .ap-tile {
 	@apply flex cursor-pointer flex-col gap-2 rounded-box border border-field-border bg-base-200 p-4 text-base-content;
+}
+.ap-tile .radio {
+	@apply border-field-border;
 }
 .ap-tile:has(input:checked) {
 	@apply border-primary;
@@ -23,7 +25,9 @@
 	outline-offset: var(--focus-ring-offset);
 }
 .ap-name {
-	@apply flex flex-wrap items-center justify-between gap-2 text-body font-semibold;
+	@apply flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-body font-semibold;
+	/* A custom name may be one long word. */
+	overflow-wrap: anywhere;
 }
 .ap-row {
 	@apply flex items-center justify-between gap-2 rounded-field bg-base-100 p-2 text-small;
@@ -32,7 +36,7 @@
 	@apply rounded-selector bg-selected px-1.5 text-caption;
 }
 .ap-btn {
-	@apply rounded-field bg-primary px-2 text-caption text-primary-content;
+	@apply rounded-field bg-primary px-3 py-1.5 text-caption text-primary-content;
 }
 .ap-bar {
 	@apply flex h-2 gap-0.5;

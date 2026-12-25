@@ -317,7 +317,7 @@
 						>
 						{#if item.state === 'added' && item.hash}
 							<a
-								class="link text-small {FOCUS_RING}"
+								class="target link text-small {FOCUS_RING}"
 								href={resolve('/t/[hash]', { hash: item.hash })}
 								aria-label={m.upload_open_label({ name: item.file.name })}
 								data-testid="upload-open">{m.upload_open()}</a

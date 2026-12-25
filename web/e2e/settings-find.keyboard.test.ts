@@ -119,6 +119,101 @@ test.describe('keyboard: Settings search', () => {
 		await expect(page.locator('[data-field="crawler.paused"]').getByRole('switch')).toBeFocused();
 	});
 
+	test('a part of a hand-built screen is found by a plain word, scrolled to and focused', async ({
+		page,
+		go,
+		kbd,
+		mock
+	}) => {
+		(mock.on.bind(mock) as (id: string, f: unknown) => unknown)('listKeys', { keys: [] });
+		await go('/settings');
+		await focusBoxWithSlash(page, kbd);
+		await page.keyboard.type('sign out');
+		const first = page.getByRole('option').first();
+		await expect(first).toContainText('Sessions');
+		await expect(first).toContainText('System › Security');
+		await expect(page.getByRole('status').filter({ hasText: 'Results:' })).toBeVisible();
+		await kbd.press('Enter');
+		await expect(page).toHaveURL(/\/settings\/security#security-sessions$/);
+		const heading = page.getByRole('heading', { name: 'Sessions' });
+		await expect(heading).toBeFocused();
+		await expect(heading).toBeInViewport();
+		await expect(page.locator('section', { has: heading })).toHaveCSS('outline-style', 'solid');
+		// Nothing matches: the way to Help.
+		await page.getByRole('combobox', { name: 'Find a setting' }).fill('zzzz-nothing');
+		await expect(page.getByRole('link', { name: 'Look in Help' })).toHaveAttribute('href', '/help');
+		await expectNoA11yViolations(page);
+	});
+
+	test('the screen list scrolls in its own box and shows the current screen', async ({
+		page,
+		go,
+		mock
+	}) => {
+		(mock.on.bind(mock) as (id: string, f: unknown) => unknown)('listKeys', { keys: [] });
+		await page.setViewportSize({ width: 1366, height: 700 });
+		await go('/settings/security');
+		const current = page.getByRole('link', { name: 'Security', exact: true });
+		await expect(current).toHaveAttribute('aria-current', 'page');
+		// The list is long enough to need it, and the item comes into view without the
+		// page having moved, and without taking the focus.
+		await expect(current).toBeInViewport({ ratio: 1 });
+		expect(await page.evaluate(() => [scrollY, document.activeElement?.tagName])).toEqual([
+			0,
+			'BODY'
+		]);
+		expect(await page.locator('.settings-list').evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+		const box = (await page.locator('.settings-navigation').boundingBox())!;
+		expect(box.height).toBeLessThanOrEqual(700 - 48);
+		// The search box stays while the list scrolls.
+		await expect(page.getByRole('searchbox')).toBeInViewport({ ratio: 1 });
+		// By keyboard: the last link is reached and shown.
+		await page.getByRole('link', { name: 'About', exact: true }).focus();
+		await expect(page.getByRole('link', { name: 'About', exact: true })).toBeInViewport({
+			ratio: 1
+		});
+	});
+
+	for (const height of [500, 768])
+		test(`the heading of a group stays in view, and never covers the focus, ${height} px high`, async ({
+			page,
+			go,
+			kbd
+		}) => {
+			await page.setViewportSize({ width: 1366, height });
+			await go('/settings/general');
+			const nav = page.locator('.settings-navigation');
+			const last = nav.getByRole('link', { name: 'About', exact: true });
+			await expect(nav.getByRole('link', { name: 'General', exact: true })).toBeInViewport();
+			// The list starts scrolled: the group its first visible screen is in says so.
+			await expect
+				.poll(() =>
+					page.locator('.settings-list').evaluate((list) => {
+						const top = list.getBoundingClientRect().top;
+						return [...list.querySelectorAll('h2')].some(
+							(h) => Math.abs(h.getBoundingClientRect().top - top) < 2
+						);
+					})
+				)
+				.toBe(true);
+			// Every stop on the way back up, not only the one it ends at.
+			await last.focus();
+			const covered: string[] = [];
+			const links = await page.locator('.settings-list a').count();
+			for (let i = 1; i < links; i++) {
+				await kbd.press('Shift+Tab');
+				const under = await page.evaluate(() => {
+					const el = document.activeElement!;
+					const heading = el.parentElement!.querySelector('h2')!;
+					return el.getBoundingClientRect().top < heading.getBoundingClientRect().bottom;
+				});
+				if (under) covered.push(await page.evaluate(() => document.activeElement!.textContent!));
+			}
+			expect(links).toBeGreaterThan(20);
+			await expect(nav.getByRole('link', { name: 'Appearance', exact: true })).toBeFocused();
+			expect(covered).toEqual([]);
+		});
+
 	test('Start here names each basic with one action', async ({ page, go }) => {
 		await go('/settings');
 		const rows = page.getByTestId('start-row');
@@ -163,6 +258,37 @@ test.describe('keyboard: Settings search', () => {
 			await page.keyboard.type('pause');
 			await expect(page.getByRole('option').first()).toBeVisible();
 			await expectNoA11yViolations(page);
+		});
+
+		test.describe('by touch', () => {
+			test.use({ hasTouch: true, isMobile: true });
+			test('Back to Settings and the links beside it are 44 px targets', async ({ page, go }) => {
+				const tall = async (name: string) => {
+					const link = page.getByRole('link', { name, exact: true }).first();
+					await expect(link).toBeVisible();
+					expect((await link.boundingBox())!.height, name).toBeGreaterThanOrEqual(44);
+				};
+				await go('/settings');
+				await expect(page.getByTestId('changed-row').first()).toBeVisible();
+				// The title and Help start where the search box does.
+				const box = (await page.getByRole('searchbox').boundingBox())!.x;
+				const nav = page.locator('.settings-navigation');
+				for (const link of [nav.locator('> a').nth(0), nav.locator('> a').nth(1)]) {
+					const text = await link.evaluate((el) => {
+						const range = document.createRange();
+						range.selectNodeContents(el);
+						return range.getBoundingClientRect().left;
+					});
+					expect(Math.abs(text - box)).toBeLessThan(1);
+				}
+				await expect(page.getByTestId('start-row').first()).toHaveText(/Not set up · Set up/);
+				await tall('Choose');
+				await tall('Change');
+				for (const row of await page.getByTestId('changed-row').getByRole('link').all())
+					expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+				await go('/settings/crawler');
+				await tall('Back to Settings');
+			});
 		});
 	});
 });

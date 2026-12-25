@@ -11,8 +11,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import { statusIcons, statusInk } from '$lib/ui/status';
-	import { displayValue } from '../form/display';
-	import { fieldLabel, loadMessages, settingText } from '../form/messages';
+	import { loadMessages, settingText } from '../form/messages';
 	import { fieldAnchor, loadSettingsIndex } from '../form/schema';
 	import { getSection } from '../form/requests';
 	import type { SectionValues } from '../form/types';
@@ -20,6 +19,7 @@
 	import {
 		changedFromDefault,
 		needsAttention,
+		placeOf,
 		retryIn,
 		skippedSteps,
 		startHere,
@@ -38,6 +38,7 @@
 	let start = $state<StartRow[]>();
 	let attention = $state<Attention[]>();
 	let groups = $state<Group[]>();
+	let words = $state.raw<typeof import('./names')>(); // the rows' names and values
 	let attentionFailed = $state(false);
 	let changedFailed = $state(false);
 	let attempt = $state(0);
@@ -49,12 +50,10 @@
 	// copy is the left pane.
 	const nav = getContext<Snippet | undefined>('settings-nav');
 
-	// Sections no screen lists (`content`, `preferences`) belong to Appearance.
-	const SCREEN_OF: Record<string, string> = { content: 'appearance', preferences: 'appearance' };
-	const screenOf = (section: string) =>
+	const ownScreen = (section: string) =>
 		screens.find((s) => s.sections?.includes(section))?.id ??
-		screens.find((s) => s.id === section)?.id ??
-		SCREEN_OF[section];
+		screens.find((s) => s.id === section)?.id;
+	const screenOf = (section: string) => placeOf(section, ownScreen);
 	const titleOf = (id: string) => screens.find((s) => s.id === id)?.title() ?? id;
 
 	$effect(() => {
@@ -89,17 +88,19 @@
 		void (async () => {
 			const index = await loadSettingsIndex();
 			const names = index.sections.map((s) => s.section);
-			const [values] = await Promise.all([
+			const [values, named] = await Promise.all([
 				Promise.all(names.map((s) => getSection(s, ctl.signal))),
-				loadMessages(names)
+				import('./names'),
+				loadMessages([...names, 'logoutput'])
 			]);
+			words = named;
 			// The skipped first-run steps are the wizard's own progress, kept in this tab.
 			const skipped = skippedSteps();
 			start = startHere(values as SectionValues[], skipped);
 			groups = changedFromDefault(
 				(key) => (INERT.has(key) ? undefined : index.spec(key)),
 				values as SectionValues[],
-				screenOf
+				ownScreen
 			)
 				.map((g) => ({ ...g, title: titleOf(g.id) }))
 				.sort((a, b) => order(a.id) - order(b.id));
@@ -257,11 +258,11 @@
 						>{sentence(a)}</span
 					>
 					{#if a.href}
-						<a class="ls-focus text-primary underline" href={resolve(a.href as Route)}
+						<a class="target ls-focus text-primary underline" href={resolve(a.href as Route)}
 							>{m.settings_overview_go_logs()}</a
 						>
 					{:else if a.screen}
-						<a class="ls-focus text-primary underline" href={href(`/settings/${a.screen}`)}
+						<a class="target ls-focus text-primary underline" href={href(`/settings/${a.screen}`)}
 							>{m.settings_overview_go({ screen: titleOf(a.screen) })}</a
 						>
 					{/if}
@@ -281,14 +282,15 @@
 				{@const state = startState(r)}
 				<li
 					class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2"
+					id="start-{r.id}"
 					data-testid="start-row"
 				>
 					<span class="font-medium">{startTitle(r)}</span>
 					<span class="min-w-0 break-words">
-						{#if state}<span class="text-muted-text">{state} · </span>{/if}{#if r.guide}
+						{#if state}<span class="text-muted-text">{`${state} · `}</span>{/if}{#if r.guide}
 							<!-- eslint-disable svelte/no-navigation-without-resolve -- external https URL to the user guide, the fixed BACKUP_GUIDE -->
 							<a
-								class="ls-focus text-primary underline"
+								class="target ls-focus text-primary underline"
 								href={r.guide}
 								target="_blank"
 								rel="noopener noreferrer"
@@ -297,8 +299,9 @@
 								></a
 							>
 							<!-- eslint-enable svelte/no-navigation-without-resolve -->
-						{:else}<a class="ls-focus text-primary underline" href={href(`/settings/${r.screen}`)}
-								>{startAction(r)}</a
+						{:else}<a
+								class="target ls-focus text-primary underline"
+								href={href(`/settings/${r.screen}`)}>{startAction(r)}</a
 							>{/if}
 					</span>
 				</li>
@@ -329,7 +332,8 @@
 			<section aria-labelledby="changed-{g.id}" class="flex flex-col gap-1">
 				<h3 id="changed-{g.id}" class="font-medium">
 					{#if g.linked}
-						<a class="ls-focus text-primary underline" href={href(`/settings/${g.id}`)}>{g.title}</a
+						<a class="target ls-focus text-primary underline" href={href(`/settings/${g.id}`)}
+							>{g.title}</a
 						>
 					{:else}
 						{g.title}
@@ -342,25 +346,24 @@
 				</h3>
 				<ul class="flex flex-col divide-y divide-field-border">
 					{#each g.rows as r (r.spec.key)}
+						{@const name = words!.nameOf(r.spec)}
+						{@const value = r.secret
+							? { text: m.settings_overview_secret_set(), code: false }
+							: words!.valueOf(r.spec, r.value)}
 						<li
 							class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2"
 							data-testid="changed-row"
 						>
-							{#if g.linked}
+							{#if g.linked && !r.unset}
 								<a
-									class="ls-focus text-primary underline"
-									href={href(`/settings/${g.id}#${fieldAnchor(r.spec.key)}`)}
-									>{fieldLabel(r.spec)}</a
+									class="target ls-focus text-primary underline"
+									href={href(`/settings/${g.id}#${fieldAnchor(r.spec.key)}`)}>{name}</a
 								>
 							{:else}
-								<span>{fieldLabel(r.spec)}</span>
+								<span>{name}</span>
 							{/if}
 							<span class="min-w-0 break-words">
-								<span class="font-mono"
-									>{r.secret
-										? m.settings_overview_secret_set()
-										: displayValue(r.spec, r.value)}</span
-								>
+								<span class={value.code ? 'font-mono' : undefined}>{value.text}</span>
 								<span class="text-small text-muted-text">· {sourceText(r)}</span>
 							</span>
 						</li>

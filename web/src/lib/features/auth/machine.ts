@@ -22,6 +22,8 @@ export type FailKind =
 	| 'rate_limited'
 	/** This page is older than the server: only reloading it helps. */
 	| 'reload_page'
+	/** The session ended while the page was open: sign in again. */
+	| 'signed_out'
 	/** The Legal Notice changed since this page loaded it: show the new one. */
 	| 'notice_required'
 	| 'network'
@@ -114,6 +116,8 @@ export function classify(e: unknown, now: number): Failure {
 			return { kind: 'not_set_up' };
 		case 'notice_required':
 			return { kind: 'notice_required', field: 'notice' };
+		case 'login_required':
+			return { kind: e.setupRequired ? 'not_set_up' : 'signed_out' };
 		case 'reload_page':
 			return { kind: 'reload_page' };
 		case 'network':

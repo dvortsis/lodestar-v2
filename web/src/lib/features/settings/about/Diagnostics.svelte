@@ -44,7 +44,7 @@
 		</p>{/if}
 	<!-- eslint-disable svelte/no-navigation-without-resolve -- an external https link to the build's repository (logic.repoBase) -->
 	<a
-		class="self-start underline"
+		class="target self-start underline"
 		href={url ?? `${base}/issues/new`}
 		target="_blank"
 		rel="noopener noreferrer"

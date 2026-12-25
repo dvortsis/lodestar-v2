@@ -341,7 +341,7 @@ const PENDING_ALLOWED: [(&str, &str); 9] = [
 async fn every_route_but_the_allowed_ones_meets_the_gate() {
     let dir = tempfile::tempdir().unwrap();
     let a = set_up_then(dir.path(), NOTICE_VERSION, NOTICE_VERSION + 1).await;
-    let cookie = login(&a).await;
+    let mut cookie = login(&a).await;
     let (status, doc, _) = send(&a, get("/api/v1/openapi.json", None), None).await;
     assert_eq!(status, StatusCode::OK);
     let paths = doc["paths"].as_object().expect("paths");
@@ -374,6 +374,9 @@ async fn every_route_but_the_allowed_ones_meets_the_gate() {
             if PENDING_ALLOWED.contains(&(m, path.as_str())) {
                 allowed_seen.push((m, path.clone()));
                 assert!(!gated, "{m} {path} must stay open with the notice pending");
+                if path == "/logout" {
+                    cookie = login(&a).await; // Sign in again for the next path.
+                }
             } else {
                 assert!(gated, "{m} {path} isn't gated: {status} {body}");
             }

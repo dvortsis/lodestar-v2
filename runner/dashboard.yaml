@@ -713,8 +713,11 @@ placement:
   - X-flake-row-actions-size
   - X-flake-ingest-bench-folder
   - X-flake-torrent-cache-promoted
+  - X-flake-peer-check-port
+  - X-flake-insights-table-toggle
   - X-bench-open-vocab
   - X-ci-ok-allowlist
+  - X-ci-e2e-shards
   - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race
@@ -1101,13 +1104,21 @@ placement:
   - X-setup-texts
   - X-va-legal-summary-guide
   - X-va-dialogs
+  - X-toast-over-dialog
   - X-va-insights-phone
   - X-va-theme-gates
+  - X-va-switch-on
+  - X-va-wizard-stepper
+  - X-va-settings
+  - X-va-settings-b
   - X-va-page-frame
+  - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
   - X-search-retry-focus
   - X-search-style-retry
+  - X-auth-ended-session
+  - X-auth-ended-session-b
   - X-files-tab-matched
   - X-upload-answer
   - X-restart-page-load
@@ -1348,6 +1359,7 @@ placement:
   - X-sec-SD-14
   - X-sec-SD-15
   - X-sec-SD-18-20
+  - X-guard-mcp-tools
   - X-sec-SD-21
   - X-sec-SD-22
   - X-sec-SD-23
@@ -2168,7 +2180,9 @@ roadmap:
     - M8-SEC-8
     - M8-DOC-1
     - M8-DOC-2
-    - M8-DOC-3a
+    - M8-DOC-3a-1
+    - M8-DOC-3a-2
+    - M8-DOC-3a-3
     - M8-DOC-3b
     - M8-DOC-4
   - id: v1

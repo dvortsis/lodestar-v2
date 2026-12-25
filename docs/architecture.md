@@ -219,15 +219,15 @@ Text extracted from NFOs is indexed into an `nfo_text` field (boost ~2).
 
 ## 8. Search engine (Tantivy)
 
-**Torrent index** (one doc per torrent; only `id` and `name` are stored, and all other display data comes from SQLite by id):
+**Torrent index** (one doc per torrent; only `name` is stored, and all other display data comes from SQLite by id; `hash:` is resolved by SQLite too, so the index holds no info hashes, schema v10):
 - Text: `name` (positions, boost 3, also **stored** in the compressed docstore for regex verification and snippets without SQLite round-trips), `title` (the effective title and each alternative title, positions; a word found there adds a boost of 2 on top of the name's 3 in phase 2), `title_stem` (light stems of the title words, each once, words only, for the plurals fallback), `path_tokens` (each distinct directory name once, then every file name; **words only, without positions**, boost 1. Phrase/NEAR within one file name runs on the file index, whose `name` keeps positions. Positions here measured 372 B per torrent, over the whole index budget; see §16), `name_trigram` (for substring/infix and the regex prefilter; turned off in low-resource mode).
 - Keyword/fast fields: `ext[]`, `flag[]`, and `tag[]`, one field of `key:value` terms for `type`, `res`, `hdr`, `codec`, `audio`, `lang`, `group`, `has` and `resolved` (§16).
 - Multi-valued numbers in the inverted index: `year`, `season`, `episode` (every number of a span, so `s:2` finds an `S01-S03` pack).
-- Numeric fast fields: `size`, `file_count`, `largest_file`, `piece_len`, `junk`, `cat_{count,bytes}_{video,audio,image,document,ebook,archive,disc,software,subtitle,other}` (percentages, written only when non-zero), and later `depth` and `group_key`.
+- Numeric fast fields: `size` and `file_count` (and `filter_size` and `filter_files`, the content files' total and count, only where they differ: a filter rule's own `size:` and `files:` read them), `largest_file`, `piece_len`, `junk`, `cat_{count,bytes}_{video,audio,image,document,ebook,archive,disc,software,subtitle,other}` (percentages, written only when non-zero), and later `depth` and `group_key`.
 - Dates: `discovered_at`, `metadata_at`.
 - From hot columns (not indexed): `seeders`, `leechers`, `trackers`, `last_seen`, user flags.
 
-**File index** (one doc per file; modes: *off* / **smart (default)** / *all*. Smart indexes every file in torrents with ≤ 1,000 files, plus files ≥ 5 MB or in a non-"other" category in larger packs. Padding, `.nfo`/`.txt`/thumbs junk in big packs, and BEP 47 hidden files are skipped. Torrent-level `path_tokens` still covers everything that's skipped.) `torrent_id` (indexed, fast), `index` (the file's position, fast), `name` (positions), `dir_tokens`, `ext`, `size` (fast); `category` and `pieces_root` arrive with "same file" (M7). A file-level clause (`file:(…)`) runs here and produces the set of torrent ids with a matching file, cached per segment, which filters the torrent query. Each hit returns **"matched files"** for the UI. The API lists at most 20 of their positions (`matched_files`) and gives the exact number of indexed files that match as `matched_file_count`, so "Matched in N files" is right however many are listed. The off and all modes arrive with the settings UI; M3 builds smart (§16).
+**File index** (one doc per file; modes: *off* / **smart (default)** / *all*. Smart indexes every file in torrents with ≤ 1,000 files, plus files ≥ 5 MB or in a non-"other" category in larger packs. What counts as padding (the classifier's one rule) and `.nfo`/`.txt`/thumbs junk in big packs are skipped; every other file is content and is indexed, BEP 47 hidden files included (schema v10, X-index-bytes). Torrent-level `path_tokens` still covers everything that's skipped.) `torrent_id` (indexed, fast), `index` (the file's position, fast), `name` (positions), `dir_tokens`, `ext`, `size` (fast); `category` and `pieces_root` arrive with "same file" (M7). A file-level clause (`file:(…)`) runs here and produces the set of torrent ids with a matching file, cached per segment, which filters the torrent query. Each hit returns **"matched files"** for the UI. The API lists at most 20 of their positions (`matched_files`) and gives the exact number of indexed files that match as `matched_file_count`, so "Matched in N files" is right however many are listed. The off and all modes arrive with the settings UI; M3 builds smart (§16).
 
 **Tokenizer chain** (the most important quality lever): split on whitespace, `. _ - [ ] ( ) { } + ,` and camelCase/digit boundaries while **also emitting compound tokens** (`S01E02`, `x265`, `5.1`, `DD+`, `WEB-DL`, `24-96`). Then lowercase → ASCII/diacritic folding → CJK segmentation (Lindera/jieba, matching Lodestar's zh support). There's no stemming on names; a light English stemmer (plurals and possessives, §16) runs on a parallel `title_stem` field for "plurals and suffixes" matching (Lodestar's tier 2). It's a **fallback**: when a query finds fewer than 10 torrents, each word may also match by its stem in the title, and stem-only matches rank after exact ones.
 
@@ -1286,11 +1286,11 @@ Categorical (official, as amended): `#527F91` `#829F8A` `#C4A765` `#BF8173` `#8C
 | `accent-ink` (accent text/icons) | `#5B7763` (4.53:1) | `#A0C3A7` (as supplied) | ≥ 4.5:1 |
 | `accent` fill (selected chips, tints) | `#829F8A` with `text` on it | `#A0C3A7` with `background` on it | label contrast ≥ 4.5:1 or large/bold |
 | `muted-text` (meta, captions) | `#567079` (4.84:1 bg / 5.26:1 surface). The brand `muted` `#61787D` is only 4.30:1 on background, so it's used on surfaces only. | **`#B2C3C5`** (brand token; 9.19:1 / 7.34:1) | ≥ 4.5:1 on both |
-| `field-border` (inputs, essential boundaries) | `#8796A2` (3.04:1) | `#8C9BA7` (4.69:1) | ≥ 3:1 on surface |
+| `field-border` (inputs, essential boundaries) | `#82909C` (3.01:1 bg / 3.27:1 surface) | `#8C9BA7` (5.88:1 / 4.69:1) | ≥ 3:1 on bg and surface; a grey in every theme: the slate, or the text's hue when the theme's slate is a colour |
 | `divider` (decorative separation only) | **`#DCE4E1`** (brand `border`) | **`#354851`** (brand `border`) | no minimum; never the only cue |
 | `brand-star` (logo/compass star only, never a UI state colour) | `#D49A4A` | `#E0A95F` | brand-only; not used for meaning |
 | `hover` / `selected` tint | `#F1F5F6` / `#E7EDF0` | `#2A3B45` / `#30434D` | text on top ≥ 4.5:1 (8.7–10.6:1) |
-| `info` | = `primary-ink` | = `primary` | always icon + text |
+| `info` | = `primary-ink` | = `primary` | always icon + text; the first categorical colour's ink in a theme whose primary is within ΔE_ok 8 of its warning, if that is further from it |
 | `success` | = `accent-ink` | `#A0C3A7` | always icon + text |
 | `warning` | `#896D2A` (from `#C4A765`) | `#C4A765` (5.78:1) | ≥ 4.5:1 |
 | `error` | `#B45253` (terracotta shifted ~12° redder, more chroma) | `#DC8080` (4.75:1 surface) | ≥ 4.5:1; distinct from the software-category colour |
@@ -1329,12 +1329,13 @@ With the plum swap, all six colours are distinct under normal vision. Under colo
 
 **Theme compiler** (`web/scripts/themes.ts`, runs at build time):
 - **Input:** `themes/*.json` in the exact Riverstone schema.
-- **Derivation:** OKLCH lightness shifts only, so hues are preserved. Inks for primary/accent/status, muted text, field border, divider, tints, primary-content, light/dark data variants, and the error hue shift.
+- **Derivation:** OKLCH lightness shifts, so hues are preserved, with two exceptions: the field border of a theme whose slate is a colour, and info in a theme whose primary is close to its warning (both in the table above). Inks for primary/accent/status, muted text, field border, divider, tints, primary-content, light/dark data variants, and the error hue shift.
 - **Gates (the build fails on any):**
   - text ≥ 4.5:1 on background and surface (High Contrast requires ≥ 7:1);
-  - every `*-ink` ≥ 4.5:1;
-  - field border and focus ring ≥ 3:1;
+  - every `*-ink` ≥ 4.5:1, and info, warning and error too;
+  - field border and focus ring ≥ 3:1 on background and surface;
   - every data colour ≥ 3:1 on surface;
+  - info against warning ΔE_ok ≥ 8: a warning in a custom theme's report, and a unit test for our own themes;
   - categorical minimum pairwise ΔE_ok ≥ 5 under normal vision. Below that it's a warning, plus a deuteranopia/protanopia simulation report. Riverstone is grandfathered with the mitigations above.
 - **Output:**
   - Riverstone light + dark go into the **critical CSS** (~1.5 KB).
@@ -2090,7 +2091,7 @@ docs/               architecture.md (this plan), query-language.md, operations.m
 - **Auth follows §12:**
   - **First run:** with no password set, a one-time setup token (`XXXX-XXXX-XXXX-XXXX`) is logged at startup. Entering it with a new password (10+ characters) claims the instance, and the token is then spent.
   - **Passwords:** Argon2id at OWASP's baseline (19 MiB, 2 passes), with a random salt. They're stored in `data/auth.json` (mode 0600, written atomically) rather than in SQLite, so the API never needs the writer's connection.
-  - **Sessions** are stateless signed cookies: an expiry plus a nonce, HMAC-SHA256'd with a random 256-bit key. They last 30 days, are `HttpOnly` and `SameSite=Strict`, and get `Secure` with `http.secure_cookies`. Changing the password rotates the key, which ends every session. A session needs the cookie and the page's own value, which signing in returns and the page sends as `X-Lodestar-Page`; the value is for the port the server listens on (X-sec-SD-01).
+  - **Sessions** are signed cookies: an expiry plus a nonce, HMAC-SHA256'd with a random 256-bit key. They last 30 days, are `HttpOnly` and `SameSite=Strict`, and get `Secure` with `http.secure_cookies`. Changing the password rotates the key, which ends every session. Signing out ends one session on the server: `auth.json` lists it, as a hash of its nonce, until its last cookie would expire (X-sec-SD-22). A session needs the cookie and the page's own value, which signing in returns and the page sends as `X-Lodestar-Page`; the value is for the port the server listens on (X-sec-SD-01).
   - **Rate limit:** login, setup and password changes share a per-IP token bucket (a burst of 5, then one every 12 s). Argon2 itself runs on the blocking pool.
   - **CSRF:** writes must be `application/json`, and a present `Origin` must match `Host`.
   - **Not yet:** trusted reverse-proxy headers (so behind a proxy the limit is per proxy), API keys (with Torznab, M7) and API rate limiting beyond login.

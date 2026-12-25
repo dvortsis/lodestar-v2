@@ -204,7 +204,7 @@ class Publish(Case):
                 self.hub.release["body"] = body
                 out = self.refused("it was edited")
                 self.assertIn("re-run the job 'draft GitHub release'", out)
-                self.assertIn("each ask for the owner's approval again", out)
+                self.assertIn("each asks for the owner's approval again", out)
                 self.assertEqual(self.hub.release["body"], body)
 
     def test_the_files_are_this_runs(self):

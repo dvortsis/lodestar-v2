@@ -10,9 +10,10 @@
 //!
 //! "Smart" coverage keeps it small: every file of a torrent with at most
 //! [`SMART_ALL_FILES`] files; in larger packs, only files of at least
-//! [`SMART_MIN_SIZE`] or of a media or software category. Padding and
-//! hidden files (BEP 47) are never indexed. The torrent index's paths
-//! still cover every file.
+//! [`SMART_MIN_SIZE`] or of a media or software category. What counts as
+//! padding ([`honoured_padding`]) is never indexed; every other file is
+//! content, a hidden one (BEP 47) included. The torrent index's paths
+//! cover every content file.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
@@ -21,7 +22,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use lodestar_classify::Category;
 use lodestar_classify::ext::category_of;
-use lodestar_metainfo::{File, FileAttrs, Text};
+use lodestar_classify::payload::{Layout, honoured_padding};
+use lodestar_metainfo::{File, Text};
 use lodestar_store::FileTree;
 use tantivy::columnar::Column;
 use tantivy::index::InvertedIndexReader;
@@ -169,8 +171,13 @@ pub const MAX_FILES_WORK: usize = 64 << 20;
 /// The documents of the files of `torrent` that smart coverage indexes
 /// ([`file_docs`]), their names and folders within one
 /// [`MAX_FILES_WORK`].
-pub fn file_documents(torrent: u64, tree: &FileTree, f: &FileFields) -> Vec<TantivyDocument> {
-    let mut docs = file_docs(torrent, tree);
+pub fn file_documents(
+    torrent: u64,
+    tree: &FileTree,
+    layout: Layout,
+    f: &FileFields,
+) -> Vec<TantivyDocument> {
+    let mut docs = file_docs(torrent, tree, layout);
     within(&mut docs, &mut tokenizer::Budget::new(MAX_FILES_WORK));
     docs.iter().map(|d| d.to_document(f)).collect()
 }
@@ -244,24 +251,28 @@ pub fn bucket_floor(bucket: u64) -> u64 {
     (1 << top) | (half << (top - 1))
 }
 
-/// Padding and hidden files (BEP 47), which no index covers.
-fn skipped(f: &File) -> bool {
-    f.attrs.contains(FileAttrs::PADDING) || f.attrs.contains(FileAttrs::HIDDEN)
+/// The content files of `tree`, by position: every one that doesn't count
+/// as padding ([`honoured_padding`], the rule the classifier and the
+/// filter read files by). And whether smart coverage treats them as a
+/// large pack.
+fn content(tree: &FileTree, layout: Layout) -> (Vec<(usize, &File)>, bool) {
+    let content: Vec<_> = tree
+        .files
+        .iter()
+        .enumerate()
+        .zip(honoured_padding(&tree.files, layout))
+        .filter_map(|(f, padding)| (!padding).then_some(f))
+        .collect();
+    let pack = content.len() > SMART_ALL_FILES;
+    (content, pack)
 }
 
-/// Whether smart coverage treats `tree` as a large pack.
-fn is_pack(tree: &FileTree) -> bool {
-    tree.files.iter().filter(|f| !skipped(f)).count() > SMART_ALL_FILES
-}
-
-/// The files of a torrent that smart coverage indexes.
-pub fn file_docs(torrent: u64, tree: &FileTree) -> Vec<FileDoc> {
-    let pack = is_pack(tree);
+/// The files of a torrent that smart coverage indexes; `layout` is its
+/// row's ([`lodestar_store::hold_sig::layout`]).
+pub fn file_docs(torrent: u64, tree: &FileTree, layout: Layout) -> Vec<FileDoc> {
+    let (content, pack) = content(tree, layout);
     let mut out = Vec::new();
-    for (i, f) in tree.files.iter().enumerate() {
-        if skipped(f) {
-            continue;
-        }
+    for (i, f) in content {
         let mut segments: Vec<String> = f
             .path
             .iter()
@@ -302,11 +313,11 @@ pub fn file_docs(torrent: u64, tree: &FileTree) -> Vec<FileDoc> {
 /// so a bucket or pair term holds for a torrent exactly when one of its
 /// file documents is in that bucket, with that extension. Only each
 /// file's name is decoded, not its directories.
-pub fn covered_buckets(tree: &FileTree) -> (Vec<u64>, Vec<String>) {
-    let pack = is_pack(tree);
+pub fn covered_buckets(tree: &FileTree, layout: Layout) -> (Vec<u64>, Vec<String>) {
+    let (content, pack) = content(tree, layout);
     let mut buckets = Vec::new();
     let mut pairs = Vec::new();
-    for f in tree.files.iter().filter(|f| !skipped(f)) {
+    for (_, f) in content {
         let Some(name) = f.path.last() else {
             continue;
         };
@@ -2963,6 +2974,8 @@ fn exact_torrents(
 
 #[cfg(test)]
 mod tests {
+    use lodestar_metainfo::FileAttrs;
+
     use super::*;
     use lodestar_metainfo::TextEncoding;
     use tantivy::SegmentOrdinal;
@@ -3033,17 +3046,27 @@ mod tests {
         }
     }
 
+    /// The layout of these trees' torrents: 64 KiB pieces.
+    const LAYOUT: Layout = Layout {
+        piece_len: 1 << 16,
+        pure_v2: false,
+    };
+
     #[test]
-    fn small_torrents_index_every_real_file() {
+    fn small_torrents_index_every_content_file() {
         let t = tree(&[
             ("Album/01 Song.flac", 30 << 20, FileAttrs::empty()),
             ("Album/cover.jpg", 50_000, FileAttrs::empty()),
-            (".pad/1234", 1000, FileAttrs::PADDING),
+            // Up to the next piece: it counts as padding.
+            (".pad/1234", (1 << 16) - 50_000, FileAttrs::PADDING),
+            // Content by the rule.
+            ("Album/extra.jpg", 1000, FileAttrs::PADDING),
             ("Album/.hidden", 10, FileAttrs::HIDDEN),
         ]);
-        let docs = file_docs(7, &t);
+        let docs = file_docs(7, &t, LAYOUT);
         let names: Vec<_> = docs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["01 Song.flac", "cover.jpg"]);
+        assert_eq!(names, ["01 Song.flac", "cover.jpg", "extra.jpg", ".hidden"]);
+        assert_eq!(docs[2].index, 3, "its place in the whole list");
         assert_eq!(docs[0].dirs, ["Album"]);
         assert_eq!(docs[0].ext.as_deref(), Some("flac"));
         assert_eq!((docs[1].torrent, docs[1].index), (7, 1));
@@ -3084,7 +3107,7 @@ mod tests {
             ("Show/subs.srt", 10, FileAttrs::empty()),
         ]);
         t.files[0].pieces_root = Some([7; 32]);
-        let docs = file_docs(1, &t);
+        let docs = file_docs(1, &t, LAYOUT);
         let cats: Vec<_> = docs.iter().map(|d| d.category).collect();
         assert_eq!(cats, [Category::Video, Category::Other, Category::Subtitle]);
         assert_eq!(docs[0].pieces_root, Some([7; 32]));
@@ -3127,12 +3150,12 @@ mod tests {
             (&odd, 1 << 30, FileAttrs::empty()),
             (&long, 1 << 30, FileAttrs::empty()),
         ]);
-        let docs = file_docs(1, &t);
+        let docs = file_docs(1, &t, LAYOUT);
         let mut kept = docs.clone();
         within(&mut kept, &mut tokenizer::Budget::new(MAX_FILES_WORK));
         assert_eq!(kept, docs);
         let want: Vec<_> = docs.iter().map(|d| d.to_document(&f)).collect();
-        assert_eq!(file_documents(1, &t, &f), want);
+        assert_eq!(file_documents(1, &t, LAYOUT, &f), want);
     }
 
     /// A torrent's file names and folders are indexed within one budget,
@@ -3146,7 +3169,7 @@ mod tests {
             .iter()
             .map(|p| (p.as_str(), 1u64 << 30, FileAttrs::empty()))
             .collect();
-        let docs = file_docs(7, &tree(&refs));
+        let docs = file_docs(7, &tree(&refs), LAYOUT);
         for budget in [0, 100, 1_000] {
             let mut some = docs.clone();
             let mut b = tokenizer::Budget::new(budget);
@@ -3173,7 +3196,7 @@ mod tests {
             .iter()
             .map(|p| (p.as_str(), 1u64 << 30, FileAttrs::empty()))
             .collect();
-        let docs = file_documents(3, &tree(&refs), &f);
+        let docs = file_documents(3, &tree(&refs), LAYOUT, &f);
         assert_eq!(docs.len(), n);
         let name_of =
             |d: &TantivyDocument| d.get_first(f.name).and_then(|v| v.as_str()).map(str::len);
@@ -3195,7 +3218,7 @@ mod tests {
             .iter()
             .map(|(p, s)| (p.as_str(), *s, FileAttrs::empty()))
             .collect();
-        let names: Vec<_> = file_docs(1, &tree(&refs))
+        let names: Vec<_> = file_docs(1, &tree(&refs), LAYOUT)
             .into_iter()
             .map(|d| d.name)
             .collect();
@@ -3203,14 +3226,14 @@ mod tests {
     }
 
     /// The torrent's bucket terms come from exactly the files
-    /// `file_docs` indexes: in a small torrent every real file, in a
-    /// large pack only the big and media ones, never padding, hidden
-    /// files or a file without a path; a file without an extension has a
+    /// `file_docs` indexes: in a small torrent every content file, a
+    /// hidden one too, in a large pack only the big and media ones, never
+    /// padding or a file without a path; a file without an extension has a
     /// bucket but no pair.
     #[test]
     fn covered_buckets_are_the_file_docs() {
         let want = |t: &FileTree| {
-            let docs = file_docs(1, t);
+            let docs = file_docs(1, t, LAYOUT);
             let mut b: Vec<u64> = docs.iter().map(|d| size_code(d.size)).collect();
             let mut p: Vec<String> = docs
                 .iter()
@@ -3230,14 +3253,15 @@ mod tests {
             ("a/movie.mkv", 4 << 30, FileAttrs::empty()),
             ("a/movie.srt", 40_000, FileAttrs::empty()),
             ("README", 900, FileAttrs::empty()),
-            ("pad", 1 << 20, FileAttrs::PADDING),
+            (".pad/0", (1 << 16) - 40_900, FileAttrs::PADDING),
             ("hidden.exe", 5 << 20, FileAttrs::HIDDEN),
             ("", 7, FileAttrs::empty()),
         ]);
-        let (b, p) = covered_buckets(&small);
+        let (b, p) = covered_buckets(&small, LAYOUT);
         assert_eq!((b.clone(), p.clone()), want(&small));
         assert!(b.contains(&size_code(900)), "README has a bucket");
-        assert!(!p.iter().any(|t| t.starts_with("exe:")), "{p:?}");
+        assert!(p.iter().any(|t| t.starts_with("exe:")), "{p:?}");
+        assert!(!b.contains(&size_code((1 << 16) - 40_900)), "the padding");
         let mut files: Vec<(String, u64)> = (0..SMART_ALL_FILES + 5)
             .map(|i| (format!("pics/{i}.jpg"), 100_000 + i as u64))
             .collect();
@@ -3250,7 +3274,7 @@ mod tests {
             .map(|(p, s)| (p.as_str(), *s, FileAttrs::empty()))
             .collect();
         let pack = tree(&refs);
-        let (b, p) = covered_buckets(&pack);
+        let (b, p) = covered_buckets(&pack, LAYOUT);
         assert_eq!((b.clone(), p.clone()), want(&pack));
         assert_eq!(
             p,

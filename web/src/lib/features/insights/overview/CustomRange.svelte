@@ -12,10 +12,12 @@
 		to: string;
 		/** A server `400` for the range, shown on its field. */
 		fieldError: { field: string; message: string } | undefined;
+		/** Opened from the row that stays, maybe far down the page: bring the form into view, or into focus too. */
+		reveal?: 'see' | 'focus';
 		onapply: (from: number, to: number) => void;
 		oncancel: () => void;
 	}
-	let { from, to, fieldError, onapply, oncancel }: Props = $props();
+	let { from, to, fieldError, reveal, onapply, oncancel }: Props = $props();
 
 	// Uncontrolled inputs: the values are set once and read on submit, which keeps Svelte's value
 	// helpers out of the shared chunks.
@@ -25,6 +27,8 @@
 		untrack(() => {
 			if (fromEl) fromEl.value = from;
 			if (toEl) toEl.value = to;
+			if (reveal === 'focus') fromEl?.focus();
+			else if (reveal) fromEl?.scrollIntoView({ block: 'center' });
 		});
 	});
 	let localError = $state<'from' | 'to' | undefined>();

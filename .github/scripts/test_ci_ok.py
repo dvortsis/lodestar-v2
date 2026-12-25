@@ -38,8 +38,8 @@ def scripts(body):
     return ["\n".join(line[10:] for line in s.splitlines()) + "\n" for s in found]
 
 
-def bash(code, env, path="/usr/bin:/bin"):
-    r = subprocess.run(["bash", "-e", "-c", code], env={"PATH": path, **env}, capture_output=True, text=True)
+def bash(code, env, path="/usr/bin:/bin", shell="bash"):
+    r = subprocess.run([shell, "-e", "-c", code], env={"PATH": path, **env}, capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -572,6 +572,71 @@ class OtherAggregatesTest(unittest.TestCase):
         (code,) = scripts(job("e2e.yml", "e2e-ok"))
         self.check_words(code, self.E2E, ("CHANGES", "E2E", "BASELINES", "LIGHTHOUSE", "FIXTURE"))
         self.assertEqual(bash(code, {**self.E2E, "FIXTURE": "success"})[0], 0)
+        # Skipped passes only on a pull request the browser tests don't apply to.
+        for need in ("E2E", "LIGHTHOUSE"):
+            with self.subTest(need=need):
+                self.assertNotEqual(bash(code, {**self.E2E, need: "skipped"})[0], 0)
+
+    def test_e2e_ok_needs_every_browser_job(self):
+        body = job("e2e.yml", "e2e-ok")
+        self.assertIn("    needs: [changes, e2e, fixture, commit-baselines, lighthouse]\n", body)
+        self.assertIn("    if: always() && github.event_name == 'pull_request'\n", body)
+        self.assertIn("          E2E: ${{ needs.e2e.result }}\n", body)
+
+
+class E2eShardsTest(unittest.TestCase):
+    """The browser tests' parts are the whole suite, and pictures are made in one job
+    (docs/decisions/2026-12-25-X-ci-e2e-shards.md)."""
+
+    BODY = job("e2e.yml", "e2e")
+
+    def parts(self):
+        """(when regenerating, otherwise): the matrix's two lists."""
+        m = re.search(r"^        shard: \$\{\{ fromJSON\(\(needs\.changes\.outputs\.marker == 'true' \|\| inputs\.update_snapshots\) "
+                      r"&& '(\[.*?\])' \|\| '(\[.*?\])'\) \}\}$", self.BODY, re.M)
+        return json.loads(m.group(1)), json.loads(m.group(2))
+
+    def play(self, shard, shards, marker=False, dispatch=""):
+        """The Playwright step with a stand-in `npx`: (exit code, what it was called with)."""
+        code = next(s for s in scripts(self.BODY) if "playwright test" in s)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "e2e").mkdir()
+            if marker:
+                (tmp / "e2e" / ".update-snapshots").touch()
+            npx = tmp / "npx"
+            npx.write_text(f'#!/bin/sh\necho "$E2E_ALL_THEMES|$*" >> {tmp}/calls\n')
+            npx.chmod(0o755)
+            env = {"SHARD": str(shard), "SHARDS": str(shards), "UPDATE_SNAPSHOTS": dispatch,
+                   "GITHUB_ENV": str(tmp / "env"), "GITHUB_OUTPUT": str(tmp / "out")}
+            # `sh`, as a container's step without a `shell:` runs.
+            rc, _ = bash(f"cd {tmp}\n{code}", env, path=f"{tmp}:/usr/bin:/bin", shell="sh")
+            calls = tmp / "calls"
+            return rc, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_the_parts_together_are_the_whole_suite(self):
+        _, parts = self.parts()
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(parts, list(range(1, len(parts) + 1)))
+        # Each part is `n` of as many as there are jobs, so no list can leave one out.
+        self.assertIn("          SHARD: ${{ matrix.shard }}\n          SHARDS: ${{ strategy.job-total }}\n", self.BODY)
+        for n in parts:
+            self.assertEqual(self.play(n, len(parts)), (0, [f"|playwright test --shard={n}/{len(parts)}"]))
+        self.assertNotRegex(self.BODY, r"(?m)^        (include|exclude):")
+
+    def test_every_part_runs_to_its_end_and_has_its_own_report(self):
+        self.assertIn("      fail-fast: false\n", self.BODY)
+        self.assertNotIn("continue-on-error", self.BODY)
+        self.assertIn("          name: playwright-report-${{ matrix.shard }}\n", self.BODY)
+
+    def test_pictures_are_made_in_one_job(self):
+        self.assertEqual(self.parts()[0], [1])
+        for how in ({"marker": True}, {"dispatch": "true"}):
+            with self.subTest(**how):
+                self.assertEqual(self.play(1, 1, **how), (0, ["1|playwright test --update-snapshots"]))
+                rc, calls = self.play(1, 3, **how)
+                self.assertNotEqual(rc, 0)
+                self.assertEqual(calls, [])
 
 
 class PinTest(unittest.TestCase):

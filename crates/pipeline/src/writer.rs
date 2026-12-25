@@ -312,6 +312,8 @@ pub(crate) struct Writer {
     pub gate_claims: GateClaims,
     /// The scan for claims a new payload key matches.
     pub key_scan: KeyScan,
+    /// Filling the table of the claims' signatures.
+    pub claim_fill: ClaimFill,
     /// The verification cursor (`sources.verify_unverified`).
     pub verify: unverified::Verify,
     /// Runs between a commit's transaction and its adult reclassification
@@ -481,6 +483,52 @@ impl GateClaims {
             page: self.page,
             ..GateClaims::default()
         };
+    }
+}
+
+/// Filling the store's table of the claims' signatures with what was
+/// stored before it ([`lodestar_store::claim_sigs::Fill`]): its place is
+/// in the store, so a restart goes on from there.
+#[derive(Debug)]
+pub(crate) struct ClaimFill {
+    pub done: bool,
+    pub fill: lodestar_store::claim_sigs::Fill,
+    /// The claims a step takes: fewer after a long one, more after a
+    /// short one, so a slow disk doesn't keep the writer's other work
+    /// waiting.
+    pub page: usize,
+    pub backoff: Backoff,
+}
+
+impl Default for ClaimFill {
+    fn default() -> ClaimFill {
+        ClaimFill {
+            done: false,
+            fill: Default::default(),
+            page: ClaimFill::FIRST,
+            backoff: Backoff::default(),
+        }
+    }
+}
+
+impl ClaimFill {
+    /// The claims of the first step, and of the first after it turns from
+    /// reading to writing or back: how long one takes isn't known then.
+    const FIRST: usize = 16;
+    /// A step takes no more claims after this. Writing them to the disk
+    /// comes on top.
+    const TIME: Duration = Duration::from_millis(50);
+
+    /// The next step's claims, after one of `took`.
+    fn paced(page: usize, took: Duration) -> usize {
+        let aim = crate::core_rejudge::BATCH_TIME;
+        if took > aim / 2 {
+            (page / 2).max(1)
+        } else if took < aim / 5 {
+            (page * 2).min(lodestar_store::unverified::MAX_PAGE)
+        } else {
+            page
+        }
     }
 }
 
@@ -1057,6 +1105,7 @@ impl Writer {
                 () = std::future::ready(()), if self.core_rejudge.ready() => self.rejudge_core().await,
                 () = std::future::ready(()), if self.gate_claims.ready() => self.judge_gate_claims().await,
                 () = std::future::ready(()), if self.key_scan.ready() => self.scan_keys().await,
+                () = std::future::ready(()), if self.fills_claim_sigs() => self.fill_claim_sigs().await,
                 () = scan_wake.notified() => self.scan_turn().await,
                 () = std::future::ready(()), if self.core_rejudge.yields() && self.sweep.ready() => self.refile_unverified().await,
                 () = std::future::ready(()), if self.hold_retry.ready() => self.retry_holds().await,
@@ -1076,6 +1125,7 @@ impl Writer {
                     self.sweep.backoff.retry_due(unix_now());
                     self.gate_claims.backoff.retry_due(unix_now());
                     self.key_scan.backoff.retry_due(unix_now());
+                    self.claim_fill.backoff.retry_due(unix_now());
                     self.backfill_backoff.retry_due(unix_now());
                     self.hold_retry.backoff.retry_due(unix_now());
                     self.ingest_backoff.retry_due(unix_now());
@@ -2947,6 +2997,54 @@ impl Writer {
         }
     }
 
+    /// Whether a step of the fill is next: it gives way to every pass that
+    /// judges.
+    fn fills_claim_sigs(&self) -> bool {
+        !self.claim_fill.done
+            && self.claim_fill.backoff.ready()
+            && self.core_rejudge.yields()
+            && self.gate_claims.done
+            && self.key_scan.done
+            && self.list_pending.done
+    }
+
+    /// One step of [`ClaimFill`].
+    async fn fill_claim_sigs(&mut self) {
+        let mut store = self.store.take().expect("store");
+        let page = self.claim_fill.page;
+        let mut fill = std::mem::take(&mut self.claim_fill.fill);
+        let (store, fill, result, next) = tokio::task::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            let wrote = fill.writes();
+            let result = fill.step(&mut store, page, ClaimFill::TIME);
+            let next = if fill.writes() == wrote {
+                ClaimFill::paced(page, started.elapsed())
+            } else {
+                ClaimFill::FIRST
+            };
+            (store, fill, result, next)
+        })
+        .await
+        .expect("claim fill task");
+        self.store = Some(store);
+        self.claim_fill.fill = fill;
+        match result {
+            Ok(done) => {
+                self.claim_fill.backoff.succeeded();
+                self.claim_fill.done = done;
+                self.claim_fill.page = next;
+            }
+            Err(e) => {
+                self.claim_fill.backoff.failed(unix_now());
+                self.stats.errors.fetch_add(1, Ordering::Relaxed);
+                lodestar_log::log_event!(
+                    crate::log_events::ENRICHMENT_FAILED,
+                    error = crate::log_events::store_error(&e)
+                );
+            }
+        }
+    }
+
     /// Runs one `step` that judges claims on stored torrents, off the
     /// async threads: what it holds is marked for intake before its commit
     /// and settled after. `false` when it failed, which is counted and
@@ -3153,6 +3251,7 @@ impl Writer {
         let quarantine_secs = self.cfg.quarantine_secs;
         let held = self.held.clone();
         let adult = self.adult;
+        let reenrich = self.reenrich.clone();
         let after = self.list_pending.after;
         let (store, result) = tokio::task::spawn_blocking(move || {
             let mut store = store;
@@ -3162,9 +3261,9 @@ impl Writer {
                 quarantine_secs,
                 adult,
             };
-            let pending = std::cell::RefCell::new(None);
+            let pending = std::cell::RefCell::new(Vec::new());
             let mark = |_st: &Store, hs: &[[u8; 20]]| {
-                *pending.borrow_mut() = Some(held.pend(hs));
+                pending.borrow_mut().push(held.pend(hs));
             };
             let result = crate::core_rejudge::judge_pending(
                 &mut store,
@@ -3172,10 +3271,13 @@ impl Writer {
                 after,
                 CORE_REJUDGE_BATCH,
                 &ctx,
+                Some(&reenrich),
                 &mark,
             );
             // Committed, rejected or failed: the store says which hold.
-            hold_committed(&store, pending.into_inner(), false);
+            for pending in pending.into_inner() {
+                hold_committed(&store, Some(pending), false);
+            }
             (store, result)
         })
         .await
@@ -5296,6 +5398,7 @@ mod tests {
             stopping: false,
             gate_claims: GateClaims::default(),
             key_scan: KeyScan::default(),
+            claim_fill: ClaimFill::default(),
             sweep: unverified::Sweep {
                 done: true,
                 ..Default::default()
@@ -6122,6 +6225,25 @@ mod tests {
                 assert!(self.w.key_scan.done);
             }
 
+            /// Fills the table of signatures, as the writer does.
+            async fn fill(&mut self) {
+                for _ in 0..100 {
+                    if self.w.claim_fill.done {
+                        return;
+                    }
+                    self.w.fill_claim_sigs().await;
+                }
+                panic!("never filled");
+            }
+
+            fn served(&mut self) -> Vec<usize> {
+                let ids = self.ids.clone();
+                let store = self.store();
+                (0..N)
+                    .filter(|i| store.torrent(ids[*i]).unwrap().is_some())
+                    .collect()
+            }
+
             /// The torrents that are gone, by their place in the library.
             fn gone(&mut self) -> Vec<usize> {
                 let ids = self.ids.clone();
@@ -6145,8 +6267,12 @@ mod tests {
         /// after, with no gate where the search answered for the torrents.
         #[tokio::test]
         async fn every_way_a_key_gets_in_starts_a_scan() {
-            for way in ["report", "confirm", "list", "back"] {
+            let ways = ["report", "confirm", "list", "back"];
+            for (way, filled) in ways.into_iter().flat_map(|w| [(w, false), (w, true)]) {
                 let mut lib = Library::new();
+                if filled {
+                    lib.fill().await;
+                }
                 lib.scan().await;
                 assert!(lib.gone().is_empty(), "the control");
                 let key = sig(&first());
@@ -6194,6 +6320,332 @@ mod tests {
                 assert_eq!(holds, 2, "{way}");
                 assert_eq!(lib.w.held.pending_len(), 0);
             }
+        }
+
+        /// With the table of signatures filled, a report puts aside in its
+        /// own transaction every torrent with a claim that lists the same
+        /// files, or one that doesn't decode. One is served again only
+        /// once its claims are judged.
+        #[tokio::test]
+        async fn a_report_puts_matching_claims_aside() {
+            const ODD: usize = 4;
+            for confirm in [false, true] {
+                let mut lib = Library::new();
+                let odd = lib.ids[ODD];
+                let sql = "UPDATE torrent_claims SET data = x'ffffffffffffffff'
+                           WHERE torrent_id = ?1";
+                assert_eq!(lib.store().connection().execute(sql, [odd]).unwrap(), 1);
+                lib.fill().await;
+                assert_eq!(lib.served().len(), N, "the control");
+                let (found, hash) = (aside(vec![sig(&first())]), lib.reported);
+                let store = lib.store();
+                if confirm {
+                    store.confirm_cs_aside(&hash, 0, 1, Some(&found)).unwrap();
+                } else {
+                    store
+                        .report_cs_hashes_aside(&[hash], 0, 1, Some(&found))
+                        .unwrap();
+                }
+                let others: Vec<usize> = (0..N).filter(|i| *i != ODD && !BAD.contains(i)).collect();
+                assert_eq!(lib.served(), others, "with the report");
+                assert!(lib.store().core_gate_progress().unwrap().is_none());
+                // By an engine that hasn't the key: none comes back.
+                lib.w.judge_pending().await;
+                assert_eq!(lib.served(), others);
+                lib.note();
+                for _ in 0..100 {
+                    if lib.w.list_pending.done {
+                        break;
+                    }
+                    lib.w.list_pending.backoff.retry_due(i64::MAX);
+                    lib.w.judge_pending().await;
+                }
+                assert_eq!(lib.gone(), BAD);
+                assert_eq!(lib.served().len(), N - BAD.len());
+                assert!(lib.store().claim_sources(odd).unwrap().is_empty());
+                assert_eq!(lib.w.held.pending_len(), 0);
+            }
+        }
+
+        /// The rules change while a put-aside torrent's claims are judged:
+        /// it stays aside, and is judged again under the new ones.
+        #[tokio::test]
+        async fn a_torrent_aside_stays_when_the_rules_move() {
+            let mut lib = Library::new();
+            lib.fill().await;
+            let (found, hash) = (aside(vec![sig(&first())]), lib.reported);
+            lib.store()
+                .report_cs_hashes_aside(&[hash], 0, 1, Some(&found))
+                .unwrap();
+            lib.note();
+            let filter = lib.w.filter.clone();
+            let mut n = 0;
+            let ctx = crate::enrich::Backfill {
+                filter: Some(&filter),
+                sealer: None,
+                quarantine_secs: 1,
+                adult: Default::default(),
+            };
+            let moves = |_: &Store, _: &[[u8; 20]]| filter.update(|_| {});
+            for _ in 0..3 {
+                let done = crate::core_rejudge::judge_pending(
+                    lib.w.store.as_mut().unwrap(),
+                    &filter,
+                    0,
+                    9,
+                    &ctx,
+                    None,
+                    &moves,
+                );
+                n += usize::from(done.unwrap().unwrap().rejected);
+            }
+            assert_eq!(n, 3);
+            assert!(lib.gone().is_empty());
+            assert!(!lib.served().iter().any(|i| BAD.contains(i)));
+        }
+
+        /// Filled, a scan judges what the table answers with and reads no
+        /// page.
+        #[tokio::test]
+        async fn a_scan_asks_the_table_once_its_filled() {
+            for filled in [false, true] {
+                let mut lib = Library::new();
+                if filled {
+                    lib.fill().await;
+                }
+                lib.scan().await;
+                lib.store().add_cs_sig(sig(&first()), 1).unwrap();
+                lib.note();
+                // The first step reads the keys.
+                for _ in 0..2 {
+                    lib.w.scan_keys().await;
+                }
+                let held = if filled { &BAD[..] } else { &[] };
+                assert_eq!(lib.gone(), held);
+            }
+        }
+
+        /// The writer's own loop fills the table, a restart going on from
+        /// the store's place, and not while something is to be judged.
+        #[tokio::test]
+        async fn the_writers_loop_fills_the_table() {
+            let mut lib = Library::new();
+            lib.w.claim_fill.page = 2;
+            lib.w.claim_fill.fill.batch_size = Some(2);
+            for _ in 0..3 {
+                lib.w.fill_claim_sigs().await;
+            }
+            let place = |s: &Store| s.setting_i64("claims.sigs.place").unwrap();
+            assert!(place(lib.store()) > Some(0) && !lib.w.claim_fill.done);
+            drop(lib.w.store.take());
+            let store = Store::open(&lib.db, StoreConfig::default()).unwrap();
+            lib.w = Library::writer(store);
+            lib.note();
+            assert!(!lib.w.fills_claim_sigs(), "the scan looks first");
+            let api = Store::open(&lib.db, StoreConfig::default()).unwrap();
+            let looped = Looped::start(lib.w);
+            until("filled", || api.claim_sigs_filled().unwrap()).await;
+            looped.stop().await;
+            let found = api.torrents_claimed_with(&[sig(&first())], 9);
+            let found = found.unwrap().unwrap();
+            assert_eq!(found.len(), BAD.len());
+        }
+
+        /// The fill gives way to everything that judges.
+        #[tokio::test]
+        async fn the_fill_gives_way_to_what_judges() {
+            let mut lib = Library::new();
+            let w = &mut lib.w;
+            w.core_rejudge.done = true;
+            w.gate_claims.done = true;
+            w.key_scan.done = true;
+            w.list_pending.done = true;
+            assert!(w.fills_claim_sigs());
+            let passes: [fn(&mut Writer) -> &mut bool; 4] = [
+                |w| &mut w.core_rejudge.done,
+                |w| &mut w.gate_claims.done,
+                |w| &mut w.key_scan.done,
+                |w| &mut w.list_pending.done,
+            ];
+            for (i, done) in passes.iter().enumerate() {
+                *done(w) = false;
+                assert!(!w.fills_claim_sigs(), "{i}");
+                *done(w) = true;
+            }
+            w.claim_fill.done = true;
+            assert!(!w.fills_claim_sigs());
+        }
+
+        /// Judges a batch of what waits, with `time` for it.
+        fn judge_waiting(lib: &mut Library, time: Duration) -> crate::core_rejudge::PendingJudged {
+            let filter = lib.w.filter.clone();
+            let ctx = crate::enrich::Backfill {
+                filter: Some(&filter),
+                sealer: None,
+                quarantine_secs: 1,
+                adult: Default::default(),
+            };
+            let judged = crate::core_rejudge::judge_pending_with(
+                lib.store(),
+                &filter,
+                0,
+                N,
+                &ctx,
+                None,
+                &|_, _| {},
+                &lodestar_filter::reclassify::rejudge_core_views,
+                time,
+            );
+            judged.unwrap().unwrap()
+        }
+
+        /// Puts the torrents with a claim that lists the reported files
+        /// aside, and has the engine read the key.
+        async fn put_aside(lib: &mut Library) {
+            lib.fill().await;
+            let (found, hash) = (aside(vec![sig(&first())]), lib.reported);
+            lib.store()
+                .report_cs_hashes_aside(&[hash], 0, 1, Some(&found))
+                .unwrap();
+            lib.note();
+            assert_eq!(lib.served().len(), N - BAD.len());
+        }
+
+        /// A batch has one time for claims and details: out of it, the
+        /// torrents past the first wait with their claims as they were.
+        #[tokio::test]
+        async fn a_batch_out_of_time_leaves_the_rest_waiting() {
+            let mut lib = Library::new();
+            put_aside(&mut lib).await;
+            let judged = judge_waiting(&mut lib, Duration::ZERO);
+            assert_eq!((judged.judged, judged.last), (0, lib.ids[BAD[0]]));
+            assert_eq!(lib.gone(), BAD[..1]);
+            assert_eq!(lib.served().len(), N - BAD.len());
+            let left = lib.ids[BAD[1]];
+            assert_eq!(lib.store().claim_sources(left).unwrap().len(), 1);
+            assert_eq!(lib.store().list_pending_count().unwrap(), 1);
+            judge_waiting(&mut lib, Duration::MAX);
+            assert_eq!(lib.gone(), BAD);
+        }
+
+        /// The re-judge of every stored torrent looks at its own details
+        /// alone: one put aside waits on for its claims to be judged, even
+        /// when it goes first.
+        #[tokio::test]
+        async fn the_rejudge_serves_none_put_aside() {
+            let mut lib = Library::new();
+            put_aside(&mut lib).await;
+            for _ in 0..100 {
+                if lib.w.core_rejudge.done {
+                    break;
+                }
+                lib.w.rejudge_core().await;
+            }
+            assert!(lib.w.core_rejudge.done);
+            assert_eq!(lib.served().len(), N - BAD.len());
+            assert!(lib.gone().is_empty());
+            assert_eq!(lib.store().list_pending_count().unwrap(), BAD.len() as i64);
+            judge_waiting(&mut lib, Duration::MAX);
+            assert_eq!(lib.gone(), BAD);
+        }
+
+        /// None put aside waits for ever: the writer's own loop judges it
+        /// after a restart, and serves it again when its claims are gone.
+        #[tokio::test]
+        async fn a_torrent_aside_is_judged_after_a_restart_or_a_purge() {
+            use lodestar_store::unverified::PurgeCursor;
+            for purged in [false, true] {
+                let mut lib = Library::new();
+                put_aside(&mut lib).await;
+                while !lib.w.core_rejudge.done {
+                    lib.w.rejudge_core().await;
+                }
+                if purged {
+                    let feed = SourceId::new(1).unwrap();
+                    lib.store().begin_source_purge(feed, 1).unwrap();
+                    let mut from = Some(PurgeCursor::START);
+                    while let Some(at) = from {
+                        from = lib.store().purge_source(feed, at, 100).unwrap().next;
+                    }
+                }
+                drop(lib.w.store.take());
+                let store = Store::open(&lib.db, StoreConfig::default()).unwrap();
+                lib.w = Library::writer(store);
+                lib.note();
+                let api = Store::open(&lib.db, StoreConfig::default()).unwrap();
+                let looped = Looped::start(lib.w);
+                until("judged", || api.list_pending_count().unwrap() == 0).await;
+                looped.stop().await;
+                for i in BAD {
+                    let served = api.torrent(lib.ids[i]).unwrap().is_some();
+                    assert_eq!(served, purged, "{i}");
+                }
+            }
+        }
+
+        /// A claim stored under a source id out of range can't be judged:
+        /// it's taken off, and the torrent is served again.
+        #[tokio::test]
+        async fn a_claim_under_an_odd_source_is_taken_off() {
+            let mut lib = Library::new();
+            let odd = lib.ids[BAD[0]];
+            let c = lib.store().connection();
+            c.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
+                .unwrap();
+            let sql = "UPDATE torrent_claims SET source_id = 200 WHERE torrent_id = ?1";
+            assert_eq!(c.execute(sql, [odd]).unwrap(), 1);
+            c.execute_batch("PRAGMA foreign_keys = ON; PRAGMA ignore_check_constraints = OFF;")
+                .unwrap();
+            put_aside(&mut lib).await;
+            // Taking it off has the batch judged again.
+            assert!(judge_waiting(&mut lib, Duration::MAX).rejected);
+            judge_waiting(&mut lib, Duration::MAX);
+            assert!(lib.store().claim_sources(odd).unwrap().is_empty());
+            assert!(lib.served().contains(&BAD[0]));
+            assert_eq!(lib.gone(), BAD[1..]);
+        }
+
+        /// Out of time, a scan asks the table for its keys over several
+        /// steps, and asks again for those an error left.
+        #[tokio::test]
+        async fn a_scan_asks_for_its_keys_a_few_at_a_time() {
+            let mut lib = Library::new();
+            lib.fill().await;
+            lib.scan().await;
+            for key in [sig(&first()), sig(&second())] {
+                lib.store().add_cs_sig(key, 1).unwrap();
+            }
+            lib.note();
+            lib.w.key_scan.keys = Some(1);
+            lib.w.key_scan.time = Some(Duration::ZERO);
+            // The first step reads the keys, the next asks for one.
+            for _ in 0..2 {
+                lib.w.scan_keys().await;
+            }
+            assert!(lib.gone().is_empty());
+            let rename = |lib: &mut Library, from: &str, to: &str| {
+                let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+                lib.store().connection().execute_batch(&sql).unwrap();
+            };
+            rename(&mut lib, "claim_sigs", "elsewhere");
+            lib.w.scan_keys().await;
+            assert!(!lib.w.key_scan.ready(), "it failed");
+            rename(&mut lib, "elsewhere", "claim_sigs");
+            lib.w.key_scan.backoff.retry_due(i64::MAX);
+            lib.w.scan_keys().await;
+            lib.scan().await;
+            assert_eq!(lib.gone(), [LATER, BAD[0], BAD[1]]);
+        }
+
+        /// A step after a long one takes fewer claims, never none.
+        #[test]
+        fn the_fill_takes_less_after_a_long_step() {
+            let ms = Duration::from_millis;
+            assert_eq!(ClaimFill::paced(64, ms(200)), 32);
+            assert_eq!(ClaimFill::paced(1, ms(5_000)), 1);
+            assert_eq!(ClaimFill::paced(64, ms(80)), 64);
+            assert_eq!(ClaimFill::paced(64, ms(10)), 128);
+            assert_eq!(ClaimFill::paced(1024, ms(1)), 1024);
         }
 
         /// A key added while a scan runs has the next one, from the first
@@ -6369,24 +6821,29 @@ mod tests {
         /// page is judged again.
         #[tokio::test]
         async fn a_match_the_rules_overtake_is_judged_again() {
-            let mut lib = Library::new();
-            lib.scan().await;
-            let id = lib.ids[BAD[0]];
-            let hash = lib.store().torrent_any(id).unwrap().unwrap().info_hash.0;
-            lib.store().add_cs_sig(sig(&first()), 1).unwrap();
-            lib.note();
-            lib.w.key_scan.page = Some(N);
-            // The first step reads the keys.
-            lib.w.scan_keys().await;
-            lib.w.marked = Some(|_, _, filter, _| filter.update(|_| {}));
-            lib.w.scan_keys().await;
-            assert!(lib.gone().is_empty());
-            assert!(!lib.w.held.contains(&hash));
-            lib.w.marked = None;
-            lib.w.note_engine();
-            lib.scan().await;
-            assert_eq!(lib.gone(), BAD);
-            assert!(lib.w.held.contains(&hash));
+            for filled in [false, true] {
+                let mut lib = Library::new();
+                if filled {
+                    lib.fill().await;
+                }
+                lib.scan().await;
+                let id = lib.ids[BAD[0]];
+                let hash = lib.store().torrent_any(id).unwrap().unwrap().info_hash.0;
+                lib.store().add_cs_sig(sig(&first()), 1).unwrap();
+                lib.note();
+                lib.w.key_scan.page = Some(N);
+                // The first step reads the keys.
+                lib.w.scan_keys().await;
+                lib.w.marked = Some(|_, _, filter, _| filter.update(|_| {}));
+                lib.w.scan_keys().await;
+                assert!(lib.gone().is_empty());
+                assert!(!lib.w.held.contains(&hash));
+                lib.w.marked = None;
+                lib.w.note_engine();
+                lib.scan().await;
+                assert_eq!(lib.gone(), BAD);
+                assert!(lib.w.held.contains(&hash));
+            }
         }
     }
 

@@ -482,9 +482,10 @@ export interface paths {
         };
         get?: never;
         /**
-         * Sets whom its web login is asked of, at once and without a restart in
-         *     one that runs. Asking fewer people (`not_local`) needs the admin
-         *     `password` (`428 confirm_required`); going back to `always` doesn't.
+         * Sets whom its web login is asked of. Lodestar restarts the companion when
+         *     the setting needs it, and answers once it runs again. Asking fewer people
+         *     (`not_local`) needs the admin `password` (`428 confirm_required`); going
+         *     back to `always` doesn't.
          *     `200` once saved: `applied` says whether the companion does so now; when
          *     it doesn't, it does from its next start.
          */
@@ -1556,7 +1557,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Clears the session cookie. The body is ignored but must be JSON. */
+        /**
+         * Ends the session the cookie names and clears the cookie. Other sessions
+         *     go on. The body is ignored but must be JSON.
+         */
         post: operations["logout"];
         delete?: never;
         options?: never;
@@ -4510,6 +4514,10 @@ export interface components {
              *     `login_not_asked` (its web page opened without a login),
              *     `login_not_saved` (Lodestar couldn't save something about its
              *     login, as on a full disk),
+             *     `not_confirmed` (Lodestar couldn't check or set its settings in
+             *     time, or something else answered on its port),
+             *     `downloads_home` (its downloads folder is a home folder, holds one or
+             *     is hidden in one),
              *     `api_key_missing` (Lodestar has no key for it: make a new one) or
              *     `settings_damaged` (its settings file can't be read).
              */
@@ -9370,6 +9378,24 @@ export interface components {
             updated_at: number;
         };
         /**
+         * @description `/search/state`'s `core_gate`: what the search page's line needs of the
+         *     Insights exception's `CoreGateProgress`, under the same names. The ids
+         *     and the failures stay there.
+         */
+        SearchCoreGate: {
+            /**
+             * Format: int32
+             * @description 1 while the likeliest are checked first; 2 while every torrent is.
+             */
+            phase: number;
+            /**
+             * Format: double
+             * @description Phase 2 only: the share done, in whole percent, 0 to 0.99. Absent
+             *     in phase 1, and while no torrent is stored.
+             */
+            progress?: number | null;
+        };
+        /**
          * @description How a first page was ranked (`?explain=1`, architecture §8). Field
          *     names are stable. Relevance is `(phase1 + phase2.name + phase2.title)`
          *     times each of `priors` (to float rounding); a prior the ranking
@@ -9649,6 +9675,7 @@ export interface components {
          * @example {
          *       "catching_up": null,
          *       "cold_start": false,
+         *       "core_gate": null,
          *       "growing": true,
          *       "growth_hours": 24,
          *       "growth_per_hour": 2104.5,
@@ -9673,6 +9700,7 @@ export interface components {
              *     full-page "The index is still growing" state (§10.19).
              */
             cold_start: boolean;
+            core_gate?: null | components["schemas"]["SearchCoreGate"];
             /**
              * @description Fewer than 1,000,000 searchable torrents, and not `catching_up`:
              *     the "still growing" banner (decision S-search-2a).
@@ -10177,6 +10205,13 @@ export interface components {
         SettingValue: {
             /** @description The variable that set it when `source` is `env`; null otherwise. */
             env: string | null;
+            /**
+             * @description The value is the default, wherever it's set. For a field that holds
+             *     a secret: none is set; nothing is compared.
+             *     Always sent; optional in the schema so older clients and fixtures
+             *     stay valid.
+             */
+            is_default?: boolean;
             /**
              * @description Can't be changed in the app: set by the environment, or never
              *     editable here.
@@ -14197,7 +14232,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `takes_no_login`, `not_installed`, `busy`, `not_wired`. Nothing was saved. */
+            /** @description `takes_no_login`, `not_installed`, `busy`, `not_wired`, `sandbox_level_dropped`: nothing was saved. `login_restart_failed`: it didn't start with `not_local`, so `always` was saved. `login_not_saved`: `always` couldn't be saved, so it's stopped. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16710,6 +16745,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            /** @description The session has ended and the cookie is cleared, but that couldn't be saved (`sign_out_not_saved`). Free up disk space, then sign out other sessions. */
+            500: {
+                headers: {
+                    /** @description Clears the session cookie. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];

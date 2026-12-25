@@ -24,7 +24,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::{Json as JsonBody, Router};
 
 use super::http::{SessionAuth, check_session, notice_required};
-use super::{Auth, PAGE_HEADER, constant_time_eq, labelled, now, session};
+use super::{Auth, PAGE_HEADER, constant_time_eq, labelled, now};
 use crate::ApiState;
 use crate::dto::auth::{DownloadTicket, DownloadTicketRequest};
 use crate::error::{ApiError, ApiResult, internal, wrong_method};
@@ -48,10 +48,10 @@ impl Auth {
     /// A ticket for `address` made `at`, for the session the `Cookie`
     /// header carries.
     fn ticket(&self, cookie_header: &str, address: &str, at: u64) -> Option<String> {
-        self.with_key(|key| {
-            let nonce = session(key, cookie_header)?.nonce;
+        self.with_state(|s| {
+            let nonce = s.session(cookie_header)?.nonce;
             let expiry = (at + TTL.as_secs()).to_string();
-            let mac = sign(key, nonce, &expiry, address);
+            let mac = sign(&s.key, nonce, &expiry, address);
             Some(format!("{expiry}.{mac}"))
         })
     }
@@ -59,13 +59,13 @@ impl Auth {
     /// Whether `ticket` opens `address` at `at`, for the session the
     /// `Cookie` header carries.
     fn ticket_opens(&self, cookie_header: &str, address: &str, ticket: &str, at: u64) -> bool {
-        self.with_key(|key| {
-            let nonce = session(key, cookie_header)?.nonce;
+        self.with_state(|s| {
+            let nonce = s.session(cookie_header)?.nonce;
             let (expiry, mac) = ticket.split_once('.')?;
             if expiry.parse::<u64>().ok()? <= at {
                 return None;
             }
-            let expected = sign(key, nonce, expiry, address);
+            let expected = sign(&s.key, nonce, expiry, address);
             constant_time_eq(expected.as_bytes(), mac.as_bytes()).then_some(())
         })
         .is_some()

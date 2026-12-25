@@ -743,8 +743,12 @@ fn the_stem_fallback_reuses_the_exact_passes_regex_clauses() {
     let spent = CancelToken::new();
     spent.regex_deadline(Duration::ZERO);
     let shared = crate::regex_verify::Shared::of(exact.query.as_ref());
+    let how = index::How {
+        regex: Some(&shared),
+        ..index::How::default()
+    };
     let wide = index
-        .compile_shared(&node, 0, 0, true, &spent, None, Some(&shared))
+        .compile_shared(&node, 0, 0, true, &spent, None, how)
         .unwrap();
     crate::regex_verify::seal(wide.query.as_ref(), &searcher, &spent).unwrap();
     assert_eq!(count::total(&searcher, &wide, &spent).unwrap().value, whole);

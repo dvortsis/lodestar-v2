@@ -239,6 +239,12 @@ fn refusal_message(code: &str) -> &'static str {
         "login_not_set" => {
             "The companion didn't confirm the new password. Make sure it's running, then make a new one again."
         }
+        "login_restart_failed" => {
+            "The companion didn't start with that setting, so everyone still has to sign in. Check that it's running, then try again."
+        }
+        "login_not_saved" => {
+            "Lodestar couldn't save the setting, so it stopped the companion. Make sure the disk Lodestar's data is on isn't full, then choose again who has to sign in."
+        }
         "credential_present" => "A key or password you added is stored for it. Remove that first.",
         "unsandboxed_unconfirmed" => {
             "This program would run without a sandbox, so it could read Lodestar's data. Confirm that you accept this, then try again."
@@ -658,9 +664,10 @@ pub(crate) async fn set_companion_egress(
     Ok(Json(api.set_egress(id, egress).await?))
 }
 
-/// Sets whom its web login is asked of, at once and without a restart in
-/// one that runs. Asking fewer people (`not_local`) needs the admin
-/// `password` (`428 confirm_required`); going back to `always` doesn't.
+/// Sets whom its web login is asked of. Lodestar restarts the companion when
+/// the setting needs it, and answers once it runs again. Asking fewer people
+/// (`not_local`) needs the admin `password` (`428 confirm_required`); going
+/// back to `always` doesn't.
 /// `200` once saved: `applied` says whether the companion does so now; when
 /// it doesn't, it does from its next start.
 #[utoipa::path(
@@ -675,7 +682,7 @@ pub(crate) async fn set_companion_egress(
         (status = 401, description = "`bad_password`.", body = ErrorEnvelope),
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
-        (status = 409, description = "`takes_no_login`, `not_installed`, `busy`, `not_wired`. Nothing was saved.", body = ErrorEnvelope),
+        (status = 409, description = "`takes_no_login`, `not_installed`, `busy`, `not_wired`, `sandbox_level_dropped`: nothing was saved. `login_restart_failed`: it didn't start with `not_local`, so `always` was saved. `login_not_saved`: `always` couldn't be saved, so it's stopped.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 422, description = "`bad_body`.", body = ErrorEnvelope),
         (status = 428, description = "`confirm_required`: no password.", body = ErrorEnvelope),

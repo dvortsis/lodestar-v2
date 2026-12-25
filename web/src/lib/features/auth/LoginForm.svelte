@@ -1,8 +1,9 @@
 <script lang="ts">
 	// Sign in with the admin password, then go back to `next` (already validated by safeNext).
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { api } from '$lib/api/client';
 	import Button from '$lib/ui/controls/Button.svelte';
+	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Field from '$lib/ui/fields/Field.svelte';
 	import Input from '$lib/ui/fields/Input.svelte';
 	import { m } from '$lib/paraglide/messages.js';
@@ -11,15 +12,17 @@
 	import FormAlert from './FormAlert.svelte';
 	import { toNext, toSetup } from './nav';
 	import { checkAuth } from './gate';
-	import { setSession, signedIn } from './session.svelte';
+	import { setSession, signedIn, signOutUnsaved } from './session.svelte';
 
 	interface Props {
 		next: string;
 		/** Signed in, but the Legal Notice must be accepted first: the page shows it. */
 		onnotice?: () => void;
+		/** Move focus to the password: the form replaced the Legal Notice when the session ended. */
+		focusOnLoad?: boolean;
 	}
 
-	let { next, onnotice }: Props = $props();
+	let { next, onnotice, focusOnLoad = false }: Props = $props();
 
 	const form = createAuthForm();
 	onDestroy(form.destroy);
@@ -40,6 +43,10 @@
 		input?.focus();
 		input?.select();
 	}
+
+	onMount(() => {
+		if (focusOnLoad) void focusField();
+	});
 
 	async function onsubmit(event: SubmitEvent) {
 		event.preventDefault();
@@ -68,6 +75,9 @@
 </script>
 
 <form bind:this={formEl} method="post" class="flex flex-col gap-4" novalidate {onsubmit}>
+	{#if signOutUnsaved()}
+		<Banner kind="warning">{m.auth_logout_unsaved()}</Banner>
+	{/if}
 	<!-- For password managers: the instance has one account, so the name is fixed. -->
 	<input type="text" name="username" autocomplete="username" value="admin" hidden readonly />
 	<Field label={m.auth_password_label()} error={fieldError} required>

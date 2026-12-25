@@ -27,6 +27,10 @@ use lodestar_companions::supervise::{
 use lodestar_integrations::secret::Secret;
 use tokio::sync::watch;
 
+#[cfg(any(target_os = "linux", windows))]
+#[path = "../../integrations/tests/support/refused.rs"]
+mod refused;
+
 /// Generous: on Windows each start also runs PowerShell, and a crash
 /// loop is five starts.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -1297,7 +1301,8 @@ async fn only_the_childs_own_listener_counts() {
     let pid = s.pid.unwrap_or_else(|| panic!("no pid"));
     let mine = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap_or_else(|e| panic!("{e}"));
     let other = mine.local_addr().unwrap_or_else(|e| panic!("{e}")).port();
-    let unused = free_port();
+    let (_held, unused) = refused::refused_addr();
+    let unused = unused.port();
     let got = tokio::task::spawn_blocking(move || {
         (owner(port, pid), owner(other, pid), owner(unused, pid))
     })

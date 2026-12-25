@@ -3872,6 +3872,55 @@ fn adult_as_any(node: &Node) -> Node {
     }
 }
 
+/// Which clauses [`Wider::of`] makes match everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Wider {
+    /// Those on the torrent's size or file count. `file:(size:…)` reads a
+    /// file's size, and stays.
+    sizes: bool,
+    /// An excluded one on the size of its largest file: the index has a
+    /// value for a torrent whose files are all padding, where the filter
+    /// reads none.
+    largest: bool,
+}
+
+impl Wider {
+    const NONE: Wider = Wider {
+        sizes: false,
+        largest: false,
+    };
+
+    /// `node`, matching wherever it did and more: a clause matches
+    /// everything, or nothing where it's excluded (`not`).
+    fn of(self, node: &Node, not: bool) -> Node {
+        use lodestar_search::query::NumField;
+        let all = |of: &[Node]| of.iter().map(|n| self.of(n, not)).collect();
+        match node {
+            Node::Range { field, .. }
+                if match field {
+                    NumField::Size | NumField::Files => self.sizes,
+                    NumField::Largest => self.largest && not,
+                    _ => false,
+                } =>
+            {
+                if not {
+                    Node::Not {
+                        of: Box::new(Node::All),
+                    }
+                } else {
+                    Node::All
+                }
+            }
+            Node::And { of } => Node::And { of: all(of) },
+            Node::Or { of } => Node::Or { of: all(of) },
+            Node::Not { of } => Node::Not {
+                of: Box::new(self.of(of, !not)),
+            },
+            n => n.clone(),
+        }
+    }
+}
+
 /// `row` as Update rule `change` leaves it.
 fn updated_rule(mut row: RuleRow, change: &Change, now: i64) -> ApiResult<RuleRow> {
     let Change::UpdateRule {
@@ -4660,7 +4709,11 @@ impl FiltersApi {
     /// ([`for_index`]): a Neutralize entry takes words away, an Is adult
     /// rule or an always-adult source reads a torrent as adult whatever
     /// type it's stored with, and a rule reads swarm health as never
-    /// scraped.
+    /// scraped. An excluded `largest:` matches everything, and so does a
+    /// clause on the size or the file count while an index without the
+    /// filter's own serves (one from before v10, during the rebuild)
+    /// ([`Wider`]). More is then put aside than the queries match; where
+    /// that's too many, the index is searched with the queries as they are.
     ///
     /// The search runs, and the stored torrents are read, before the
     /// change takes the store lock. `None` when a node can't run in the
@@ -4668,6 +4721,33 @@ impl FiltersApi {
     /// would be put aside, all of `nodes` together: the re-judge of every
     /// stored torrent judges them.
     fn aside_for(&self, nodes: &[Node], now: i64) -> Option<(Vec<i64>, i64)> {
+        let older = self
+            .index
+            .as_ref()
+            .is_some_and(|h| !h.index().reads_rule_sizes());
+        // The widest first, each only where it changes a query.
+        for wider in [
+            Wider {
+                sizes: older,
+                largest: true,
+            },
+            Wider {
+                sizes: older,
+                largest: false,
+            },
+        ] {
+            if nodes.iter().any(|n| wider.of(n, false) != *n) {
+                let wide = self.aside_in(nodes, now, wider);
+                if wide.is_some() {
+                    return wide;
+                }
+            }
+        }
+        self.aside_in(nodes, now, Wider::NONE)
+    }
+
+    /// [`FiltersApi::aside_for`], the index searched as `wider` says.
+    fn aside_in(&self, nodes: &[Node], now: i64, wider: Wider) -> Option<(Vec<i64>, i64)> {
         let cap = lodestar_store::MAX_ASIDE;
         let engine = self.engine.current();
         let mut ids: Vec<i64> = Vec::new();
@@ -4690,8 +4770,8 @@ impl FiltersApi {
             let widen = engine.neutralizes();
             let adult = engine.reads_adult() || self.adult_sources != 0;
             for node in nodes {
-                let node = for_index(node, widen, adult);
-                let compiled = index.query_cancelled(&node, now, 0, &self.shutdown).ok()?;
+                let node = wider.of(&for_index(node, widen, adult), false);
+                let compiled = index.query_rule(&node, now, &self.shutdown).ok()?;
                 let (hits, truncated) = index.matching_ids(&compiled, cap).ok()?;
                 if truncated {
                     return None;

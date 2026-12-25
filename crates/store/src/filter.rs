@@ -1295,8 +1295,9 @@ fn unpin_aside(c: &Connection, key: &str) -> rusqlite::Result<()> {
 }
 
 /// New CS-8a keys `added` take effect on what's stored, in `tx`: the
-/// torrents `aside` found are put aside to be judged at once, with the
-/// core re-judge put due for any the search can't find. When `aside`
+/// torrents `aside` found, and those with a claim that lists the same
+/// files, are put aside to be judged at once, with the core re-judge put
+/// due for any the search can't find. When `aside`
 /// didn't search for every key added, or would put aside more than
 /// [`crate::MAX_ASIDE`], the core gate is set ([`gate_core`]).
 fn keys_added(tx: &Transaction<'_>, added: &[u64], aside: Option<&SigAside>) -> Result<()> {
@@ -1320,6 +1321,11 @@ fn keys_added(tx: &Transaction<'_>, added: &[u64], aside: Option<&SigAside>) -> 
                 .query_map(params![a.reindexed, cap as i64 + 1], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             ids.extend(pending);
+            // And those with a claim that lists the same files. Until the
+            // table of claims is filled, the writer's scan finds them.
+            if let Some(claimed) = crate::claim_sigs::torrents_with(tx, added, cap + 1)? {
+                ids.extend(claimed);
+            }
             ids.sort_unstable();
             ids.dedup();
             if ids.len() > cap {
