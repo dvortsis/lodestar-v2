@@ -716,6 +716,7 @@ placement:
   - X-flake-peer-check-port
   - X-bench-open-vocab
   - X-ci-ok-allowlist
+  - X-ci-e2e-shards
   - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race

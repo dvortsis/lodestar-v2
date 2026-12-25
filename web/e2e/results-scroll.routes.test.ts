@@ -9,6 +9,10 @@ import { liveEvents } from './support/events-server';
 import { test } from './support/test';
 import { enlarge } from './support/text-size';
 
+// The slowest file here, 7 to 9 minutes on one worker, so its tests share the workers (each has a
+// page and answers of its own).
+test.describe.configure({ mode: 'parallel' });
+
 const drawer = (page: Page) => page.getByTestId('drawer');
 const list = (page: Page) => page.locator('main [role="grid"], main [role="listbox"]').first();
 const rowAt = (page: Page, i: number) => page.locator(`main [data-index="${i}"]`);
