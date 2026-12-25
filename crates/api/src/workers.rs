@@ -144,7 +144,7 @@ fn valid_name(name: &str) -> bool {
 /// Why a workers action was refused. No variant carries a token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkersError {
-    /// "Allow workers" is off: there's no cluster port to join.
+    /// Workers are off: there's no cluster port to join.
     Off,
     /// No worker has this id.
     UnknownWorker,

@@ -12694,7 +12694,7 @@ export interface components {
         WorkerIntensity: "low" | "balanced" | "aggressive";
         /** @description `GET /workers`. */
         WorkerList: {
-            /** @description "Allow workers" is on and the cluster port is serving. */
+            /** @description Workers are on (`[cluster] enabled`) and the cluster port is serving. */
             allowed: boolean;
             /**
              * Format: int64

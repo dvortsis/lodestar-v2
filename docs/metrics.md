@@ -1014,13 +1014,13 @@ See [the decision](decisions/2026-11-02-SRC-5.md). `PluginEgress::status()` give
 
 ## Cluster port (WK-1, 2026-11-06)
 
-See [the decision](decisions/2026-11-06-WK-1.md). Every series renders on every install, so a dashboard can tell "off" from "missing". With "Allow workers" off (the default, `[cluster] enabled = false`) they're all 0. Counters are process-lifetime and summed over every time the port was opened, so turning workers off and on never sends them backwards. No series carries a worker name, address or certificate.
+See [the decision](decisions/2026-11-06-WK-1.md). Every series renders on every install, so a dashboard can tell "off" from "missing". With workers off (the default, `[cluster] enabled = false`) they're all 0. Counters are process-lifetime and summed over every time the port was opened, so turning workers off and on never sends them backwards. No series carries a worker name, address or certificate.
 
 | Series | Type | Meaning |
 | --- | --- | --- |
-| `cluster_allowed` | gauge | 1 when Allow workers is on. |
+| `cluster_allowed` | gauge | 1 when workers are on (`[cluster] enabled`). |
 | `cluster_listening` | gauge | 1 while the cluster port is bound and served. 0 with `cluster_allowed 1` means it couldn't open and is tried again (2 s, doubling to 5 minutes): see `cluster_start_failures_total` and the `cluster.start_failed` log line. |
-| `cluster_start_failing` | gauge | 1 while Allow workers is on but the port couldn't open and is being tried again; `GET /workers` says why in `start_failure`. |
+| `cluster_start_failing` | gauge | 1 while workers are on but the port couldn't open and is being tried again; `GET /workers` says why in `start_failure`. |
 | `cluster_workers_connected` | gauge | Remote workers with a live session. |
 | `cluster_handshaking` | gauge | Connections still in their pre-authentication handshake (TLS, then the WebSocket upgrade or a join request). |
 | `cluster_leases_held` | gauge | Leases remote workers hold now. `leases_outstanding` counts every lease, local and remote, plus keys waiting for a re-grant. |
@@ -1078,7 +1078,7 @@ See the decisions for [WK-9](decisions/2026-11-07-WK-9.md) and [WK-9b](decisions
 | `remote_hints_total{outcome}` | counter | Peer hints for a key the built-in worker holds, or that it found for a key a remote worker holds: `relayed` (in memory) or `dropped` (refused by the network policy: loopback, private, link-local, documentation and other special-use addresses). Hints are never stored (§18.7). The server's `cluster_` series count the remote-to-remote relay. |
 | `remote_counters_total{outcome}` | counter | Counters in remote workers' `Counters` batches: `accepted` (added to the fleet's rollup row and to the worker's `BY_WORKER` row) or `refused` (a metric the coordinator counts itself, a dim or key outside its metric's domain, an hour outside the window, a new row over the fleet's daily cap, or a row at its cap). These two values only. |
 | `remote_grants_held_back_total` | counter | Keys denied a new lease because the writer's queue was at or past its high-water mark (three quarters full) or the intake's queue was full (§19.5 backpressure), per key. `cluster_busy_total` counts these denials too, on the server's side. |
-| `remote_parked_total` | counter | Keys waiting for a re-grant that went to the built-in worker because no cluster server was running ("Allow workers" off), with their privacy kept. |
+| `remote_parked_total` | counter | Keys waiting for a re-grant that went to the built-in worker because no cluster server was running (workers off), with their privacy kept. |
 | `remote_parked_refused_total` | counter | Keys waiting for a re-grant that the built-in worker refused (tombstoned, quarantined or blocked by the filter): their leases ended as blocked, and they're never fetched. |
 
 ## Worker spool (WK-11, 2026-11-11)

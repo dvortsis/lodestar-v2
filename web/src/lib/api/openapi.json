@@ -30285,7 +30285,7 @@
         "properties": {
           "allowed": {
             "type": "boolean",
-            "description": "\"Allow workers\" is on and the cluster port is serving."
+            "description": "Workers are on (`[cluster] enabled`) and the cluster port is serving."
           },
           "offline": {
             "type": "integer",
@@ -30306,7 +30306,7 @@
               },
               {
                 "$ref": "#/components/schemas/ClusterStartFailure",
-                "description": "Why the cluster port couldn't open, while \"Allow workers\" is on and\nit's being tried again; null otherwise (X-cluster-start-retry). While\nit's set, `allowed` is false: the port isn't serving."
+                "description": "Why the cluster port couldn't open, while workers are on and\nit's being tried again; null otherwise (X-cluster-start-retry). While\nit's set, `allowed` is false: the port isn't serving."
               }
             ]
           },

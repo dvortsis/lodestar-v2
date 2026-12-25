@@ -187,9 +187,9 @@ pub struct Worker {
 /// `GET /workers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WorkerList {
-    /// "Allow workers" is on and the cluster port is serving.
+    /// Workers are on (`[cluster] enabled`) and the cluster port is serving.
     pub allowed: bool,
-    /// Why the cluster port couldn't open, while "Allow workers" is on and
+    /// Why the cluster port couldn't open, while workers are on and
     /// it's being tried again; null otherwise (X-cluster-start-retry). While
     /// it's set, `allowed` is false: the port isn't serving.
     #[schema(required = true)]
