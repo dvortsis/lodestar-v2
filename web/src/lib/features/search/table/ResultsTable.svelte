@@ -4,7 +4,7 @@
 	// chooser. The scroll container is the table's own, so narrow widths scroll here, not the page.
 	// Rows are a roving tab stop like the list's; j/k and the arrows move, Enter opens. More pages
 	// arrive from the sentinel row (the panel's "Load more" is the fallback).
-	import { onMount, tick, untrack } from 'svelte';
+	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import ArrowDown from '~icons/ph/arrow-down-bold';
 	import ArrowUp from '~icons/ph/arrow-up-bold';
 	import { FOCUS_RING } from '$lib/ui/classes';
@@ -42,9 +42,11 @@
 		hasMore: boolean;
 		onLoadMore: () => void;
 		onOpen: (hit: SearchHit) => void;
+		/** What follows the last row (Load more, the end line): in the box, so it scrolls with the rows. */
+		foot: Snippet;
 		active: number;
 	}
-	let { hits, hasMore, onLoadMore, onOpen, active = $bindable(0) }: Props = $props();
+	let { hits, hasMore, onLoadMore, onOpen, foot, active = $bindable(0) }: Props = $props();
 
 	const locale = $derived(currentLocale());
 	let prefs = $state<ColumnPrefs>(readPrefs());
@@ -302,5 +304,6 @@
 			data-testid="table-sentinel"
 			aria-hidden="true"
 		></div>
+		<div class="rt-foot">{@render foot()}</div>
 	</div>
 </div>

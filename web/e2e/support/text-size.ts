@@ -1,4 +1,5 @@
-// The two ways a reader makes text larger. The type scale is in px (tokens.css §8), so they differ.
+// Larger text, for tests: which one to use. The type scale is in px (tokens.css §8), so text and rem
+// sizes grow apart.
 // - Larger text from the first paint, for what measures itself as it loads (the lists): `enlarge`.
 // - Larger text on a page that's already open, headings included: `enlargeText`.
 // - A larger default font size on a page that's already open: `enlargeRoot`.

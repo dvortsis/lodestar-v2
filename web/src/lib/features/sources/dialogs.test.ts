@@ -848,6 +848,53 @@ describe('settings form (SRC-15c)', () => {
 			expect(bodyOf()).toEqual({ config: { url: 'https://new.example' }, password: PW });
 		});
 
+		it.each([
+			[true, false],
+			[false, false],
+			[true, true]
+		])(
+			'says what another address does to the saved key (on: %s, stays on: %s)',
+			async (on, stays) => {
+				const holding = source({
+					...indexer,
+					enabled: on,
+					credentials: ['api_key'],
+					credential_spec: [{ name: 'api_key', label: 'API key', kind: 'secret', required: true }]
+				});
+				setup(holding);
+				const off = {
+					...holding,
+					enabled: stays,
+					credentials: [],
+					credentials_removed: ['api_key']
+				};
+				net.on('PATCH /sources/{id}', confirming(off));
+				await openSettings(11);
+				const note = screen.getByTestId('cfg-key-note').textContent;
+				expect(note).toContain('Another address removes the saved credentials');
+				expect(note?.includes('turns the source off')).toBe(on);
+				await typeUrl();
+				await fireEvent.input(screen.getByTestId('cfg-password'), { target: { value: PW } });
+				// Focus is on the button that goes away.
+				screen.getByTestId('cfg-save').focus();
+				await fireEvent.click(screen.getByTestId('cfg-save'));
+				const said = await screen.findByTestId('cfg-removed');
+				expect(said.textContent).toContain('The credentials were for the old address');
+				expect(said.textContent?.includes('was turned off')).toBe(on && !stays);
+				expect(screen.getByTestId('cfg-intro').closest('form')!.hidden).toBe(true);
+				expect(screen.queryByTestId('cfg-save')).toBeNull();
+				await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('cfg-cancel')));
+				await fireEvent.click(screen.getByTestId('cfg-cancel'));
+				await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+			}
+		);
+
+		it('says nothing of a key when none is saved', async () => {
+			setup(indexer);
+			await openSettings(11);
+			expect(screen.queryByTestId('cfg-key-note')).toBeNull();
+		});
+
 		it('asks for the password first and sends nothing without it', async () => {
 			setup(indexer);
 			await openSettings(11);

@@ -46,6 +46,7 @@ test.describe('controls on a fine pointer', () => {
 			await tokenPx(page, '--control-height-dense')
 		];
 		expect(heights).toEqual([40, 32]);
+		await expect(page.getByTestId('buttons-dense')).toBeVisible({ timeout: 10_000 });
 		const buttons = await page.getByRole('button').all();
 		expect(buttons.length).toBeGreaterThan(8);
 		for (const b of buttons) {
@@ -205,6 +206,7 @@ test.describe('on touch', () => {
 	}) => {
 		await go('/dev/ui/controls');
 		expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+		await expect(page.getByTestId('buttons-dense')).toBeVisible({ timeout: 10_000 });
 		const targets = [
 			...(await page.getByRole('button').all()),
 			...(await page.getByRole('radio').all())
@@ -220,10 +222,10 @@ test.describe('on touch', () => {
 		await page.setViewportSize({ width: 390, height: 844 });
 		server(mock, () => body(hits(3)));
 		await go('/search?q=lantern');
-		await expect(row(page, 1)).toBeVisible();
-		const actions = await row(page, 1).locator('.rr-action').all();
-		expect(actions.length).toBeGreaterThan(0);
-		for (const a of actions) {
+		// The actions are a chunk of their own, which loads after the first results.
+		const actions = row(page, 1).locator('.rr-action');
+		await expect(actions.first()).toBeVisible({ timeout: 10_000 });
+		for (const a of await actions.all()) {
 			await expect(a).toBeVisible();
 			const b = await box(a);
 			expect(b.height).toBeGreaterThanOrEqual(44);

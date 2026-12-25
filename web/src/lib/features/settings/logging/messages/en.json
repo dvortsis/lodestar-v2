@@ -771,6 +771,8 @@
 	"settings_logging_ev_update_dir_sync_unsupported_h": "This drive can't confirm that data reached the disk.",
 	"settings_logging_ev_update_overlay_unreadable_n": "Update overlay unreadable",
 	"settings_logging_ev_update_overlay_unreadable_h": "Update information couldn't be read.",
+	"settings_logging_ev_update_rollback_credentials_removed_n": "Rollback removed a source's credentials",
+	"settings_logging_ev_update_rollback_credentials_removed_h": "Its network setting has changed since the snapshot. Enter them again.",
 	"settings_logging_ev_update_probation_passed_n": "New version confirmed",
 	"settings_logging_ev_update_probation_passed_h": "The new version ran well enough to be kept.",
 	"settings_logging_ev_update_probation_failed_n": "New version rolled back",

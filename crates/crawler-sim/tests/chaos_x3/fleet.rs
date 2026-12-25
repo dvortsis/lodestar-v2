@@ -7,26 +7,27 @@
 //! worker goes is its DHT shard. So this checks:
 //! - **politeness:** the members behind one address together get at most
 //!   one install's connections to any peer IP and its BEP 51 rate;
-//! - **failover:** a cut-off worker keeps its shard until the heartbeat
-//!   timeout and not past the next tick, and the others then cover the
-//!   whole keyspace;
+//! - **failover:** a worker that's gone keeps its share until its last dials
+//!   must have ended, 19 s after it was last heard from, and not past the
+//!   next tick, and the others then cover the whole keyspace;
 //! - **companions:** what a worker claims to have changes nothing it's
 //!   given, and an assignment is the 56 bytes that have no field for a
 //!   plugin.
 //!
-//! The planner, the server's snapshot and the wire are the real ones.
-//! `Placement`, which joins them in `serve`, is in the binary, where a
-//! test here can't link it: [`Fleet::sync`] does what its `update` does.
+//! The planner, its members, the server's snapshot and the wire are the
+//! real ones. `Placement`, which joins them in `serve`, is in the binary,
+//! where a test here can't link it.
 //!
-//! **Not seen here:** X-worker-cutoff-pause.
+//! **Not seen here:** when a worker stops dialling (`lodestar_cluster`'s
+//! `cutoff`, and the worker's runtime).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lodestar_cluster::assign::Assignment;
-use lodestar_cluster::placement::{Planner, Share};
+use lodestar_cluster::placement::{Membership, Planner, Share};
 use lodestar_cluster::proto::{Capabilities, Hello, ToWorker};
 use lodestar_cluster::{
     Clock, Credentials, Joining, WorkerConfig, WorkerEvent, WorkerId, WorkerSession, connect, join,
@@ -40,8 +41,11 @@ use super::chaos::{DEADLINE, wait_until};
 use super::{Base, ensure, lock};
 
 /// §19.2: a heartbeat every 5 s, and a session silent for three is closed.
+/// Its share is kept longer: 10 s until the worker stops dialling, 8 s for
+/// the last dial and 1 s for a late timer.
 const BEAT: Duration = Duration::from_secs(5);
-const TIMEOUT_MS: i64 = 15_000;
+const SESSION_MS: i64 = 15_000;
+const SHARE_MS: i64 = 19_000;
 
 /// One install's connections to a peer IP, and an assignment's bytes: what
 /// they must be, not what the code says.
@@ -110,6 +114,8 @@ struct Node {
     heard: i64,
     paused: bool,
     draining: bool,
+    /// It hasn't reported in since the coordinator's restart.
+    unheard: bool,
 }
 
 impl Node {
@@ -169,20 +175,26 @@ pub struct Report {
 
 struct Fleet {
     base: Base,
-    planner: Planner,
-    /// `Placement`'s record of each member's addresses.
-    addrs: BTreeMap<WorkerId, Vec<IpAddr>>,
+    members: Membership,
+    /// The base clock's start on the machine's.
+    began: (Instant, i64),
     nodes: Vec<Node>,
     claims: bool,
     report: Report,
 }
 
 impl Fleet {
-    fn planner(base: &Base) -> Planner {
+    fn members(base: &Base) -> Membership {
         // Numbered from the clock, as `Placement` does.
         let mut p = Planner::starting_at(true, u64::try_from(base.clock.now_ms()).expect("now"));
         p.set_coordinator_ips(vec![place(0)]);
-        p
+        Membership::new(p)
+    }
+
+    /// The base clock's time.
+    fn now(&self) -> Instant {
+        let ms = self.base.clock.now_ms() - self.began.1;
+        self.began.0 + Duration::from_millis(u64::try_from(ms).expect("forward"))
     }
 
     async fn join(&mut self, at: u8, says: Says, companions: u64) -> Result<(), String> {
@@ -210,6 +222,7 @@ impl Fleet {
             heard: 0,
             paused: false,
             draining: false,
+            unheard: false,
         });
         self.connect(i).await
     }
@@ -246,7 +259,7 @@ impl Fleet {
         }
         let (tx, rx) = mpsc::channel(4);
         n.live = Some((tx, tokio::spawn(listen(session, n.given.clone(), rx))));
-        n.heard = self.base.clock.now_ms();
+        (n.heard, n.unheard) = (self.base.clock.now_ms(), false);
         Ok(())
     }
 
@@ -285,29 +298,14 @@ impl Fleet {
     /// planner's members, and each member's assignment is queued to it.
     fn sync(&mut self) {
         let fleet = self.base.server().snapshot();
-        let now: BTreeMap<WorkerId, (Vec<IpAddr>, bool)> = (fleet.workers.iter())
-            .filter(|w| w.connected && w.worker != WorkerId::LOCAL)
-            .map(|w| (w.worker, (w.external_ips.clone(), w.draining || w.paused)))
-            .collect();
-        let gone: Vec<WorkerId> = (self.addrs.keys().copied())
-            .filter(|w| !now.contains_key(w))
-            .collect();
-        for w in gone {
-            self.addrs.remove(&w);
-            self.planner.leave(w);
-        }
-        for (w, (ips, resting)) in now {
-            if self.addrs.get(&w) != Some(&ips) {
-                self.planner.join(w, ips.clone());
-                self.addrs.insert(w, ips);
-            }
-            self.planner.set_draining(w, resting);
-        }
-        for w in self.addrs.keys() {
-            let a = self.planner.assignment(*w).expect("a member's assignment");
+        let after = Duration::from_millis(SHARE_MS as u64);
+        let (_, refused) = self.members.update(&fleet.workers, self.now(), after);
+        assert!(refused.is_empty(), "there's room for {MOST}");
+        for w in self.members.planner.workers() {
+            let a = self.members.planner.assignment(w).expect("a member's");
             let msg = a.to_message().expect("a valid assignment");
             // A full queue is retried by the next sync.
-            let _ = self.base.server().send(*w, ToWorker::Assign(msg));
+            let _ = self.base.server().send(w, ToWorker::Assign(msg));
         }
     }
 
@@ -315,15 +313,17 @@ impl Fleet {
     fn check(&mut self) -> Result<(), String> {
         // Each with every address it may be seen from.
         let mut members: Vec<(Vec<u8>, u32, Share)> =
-            vec![(vec![0], 0, self.planner.coordinator())];
+            vec![(vec![0], 0, self.members.planner.coordinator())];
         for n in &self.nodes {
-            let Some(a) = self.planner.assignment(n.id) else {
+            let Some(a) = self.members.planner.assignment(n.id) else {
                 continue;
             };
             ensure(a.fetch && a.prepare, || format!("{a:?} runs no fetch"))?;
             // Every other worker has a part: there are never more than 8
             // members, the most that run the DHT behind one address.
-            ensure(n.resting() != a.dht.is_some(), || {
+            // One counted after a restart and not back yet has a part too.
+            let resting = n.resting() && !n.unheard;
+            ensure(resting != a.dht.is_some(), || {
                 format!(
                     "{:?} (resting: {}) has the share {:?}",
                     n.id,
@@ -390,7 +390,7 @@ impl Fleet {
         }
         self.report.plans += 1;
         let given = (self.nodes.iter())
-            .filter_map(|n| self.planner.assignment(n.id))
+            .filter_map(|n| self.members.planner.assignment(n.id))
             .map(|a| Assignment { revision: 0, ..*a })
             .collect();
         self.report.trace.push((members[0].2, given));
@@ -404,7 +404,7 @@ impl Fleet {
             .iter()
             .filter(|n| n.live.is_some() && !n.relay.is_cut())
         {
-            let want = self.planner.assignment(n.id).copied();
+            let want = self.members.planner.assignment(n.id).copied();
             let given = n.given.clone();
             wait_until("its assignment to arrive", DEADLINE, || {
                 let g = lock(&given);
@@ -434,11 +434,13 @@ impl Fleet {
             .collect()
     }
 
-    /// Cut off, silently: a member until its last heartbeat is 15 s old,
-    /// and gone at the first tick after that.
+    /// Cut off, silently: its session ends once its last heartbeat is 15 s
+    /// old, and it's a member until 19 s; both at the first tick after.
     async fn fail_over(&mut self, i: usize, cut: Cut) -> Result<(), String> {
         // Whether or not it had heard of the plan, it has now.
         self.beat(i).await?;
+        // `serve` looks every second; the steps below are longer.
+        self.settle().await?;
         self.nodes[i].relay.cut(cut);
         let id = self.nodes[i].id;
         for _ in 0..5 {
@@ -451,8 +453,13 @@ impl Fleet {
             self.base.server().tick().await;
             self.settle().await?;
             let silent = self.base.clock.now_ms() - self.nodes[i].heard;
-            let member = self.planner.is_member(id);
-            ensure(member == (silent <= TIMEOUT_MS), || {
+            let member = self.members.planner.is_member(id);
+            let connected = (self.base.server().snapshot().workers.iter())
+                .any(|w| w.worker == id && w.connected);
+            ensure(connected == (silent <= SESSION_MS), || {
+                format!("{id:?}, silent for {silent} ms, connected: {connected}")
+            })?;
+            ensure(member == (silent < SHARE_MS), || {
                 format!("{id:?}, silent for {silent} ms, is a member: {member}")
             })?;
             if !member {
@@ -521,8 +528,13 @@ impl Fleet {
             }
             8 => {
                 self.base.restart().await;
-                self.planner = Fleet::planner(&self.base);
-                self.addrs.clear();
+                self.members = Fleet::members(&self.base);
+                let (now, after) = (self.now(), Duration::from_millis(SHARE_MS as u64));
+                let all: Vec<WorkerId> = self.nodes.iter().map(|n| n.id).collect();
+                self.members.expect(all, now, after);
+                for n in &mut self.nodes {
+                    n.unheard = true;
+                }
                 for i in 0..self.nodes.len() {
                     let to = self.base.coord().addr;
                     self.nodes[i].relay.retarget(to);
@@ -546,9 +558,9 @@ impl Fleet {
     async fn run(seed: u64, claims: bool) -> Result<Report, String> {
         let base = Base::start(&format!("fleet-{seed:x}-{claims}"), &[]).await;
         let mut f = Fleet {
-            planner: Fleet::planner(&base),
+            members: Fleet::members(&base),
+            began: (Instant::now(), base.clock.now_ms()),
             base,
-            addrs: BTreeMap::new(),
             nodes: Vec::new(),
             claims,
             report: Report::default(),

@@ -49,6 +49,20 @@
 		display: inline-flex;
 	}
 }
+/* In Compact, on one line: the middle gives way, never the end. The two parts are one run of text to
+   whoever copies it (so inline, not flex items), and the whole name is what's read out. */
+.cl-part {
+	display: inline-block;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: pre;
+	vertical-align: top;
+	text-decoration: inherit;
+}
+.cl-whole {
+	user-select: none;
+}
 .cl-more {
 	color: var(--color-primary);
 	text-decoration: underline;

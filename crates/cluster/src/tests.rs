@@ -537,7 +537,12 @@ fn revocation_applies_on_the_next_handshake_and_survives_restarts() {
     let Outcome::Done(Some(peer)) = c.connect(&creds, T0) else {
         panic!("refused");
     };
+    // As the store has it, without the cluster's keys.
+    let there = |s: &Store, at| crate::enrolled(s, at).unwrap().contains(&creds.worker());
+    assert!(there(&c.store, creds.not_after() - 1));
+    assert!(!there(&c.store, creds.not_after()), "run out");
     assert_eq!(c.coord.revoke(&mut c.store, creds.worker()).unwrap(), 1);
+    assert!(!there(&c.store, 0), "revoked");
     assert_eq!(
         refused_cert(&c.connect(&creds, T0 + 1)),
         Some(CertificateError::Revoked)

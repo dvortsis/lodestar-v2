@@ -500,6 +500,12 @@ fn mark_hot_stale(staged: &Path) -> Outcome {
 /// Applies the store's deletions and holds to the staged copy (see
 /// [`snapshots::purge_for_restore`]) and syncs it.
 fn purge_staged(live: &lodestar_store::rusqlite::Connection, staged: &Path, now: i64) -> Outcome {
+    let lost = open_read_only(staged).and_then(|copy| {
+        snapshots::losing_credentials(&copy, live).map_err(failed(format!(
+            "reading the settings of {}",
+            staged.display()
+        )))
+    })?;
     let purged = snapshots::purge_for_restore(live, staged, now).map_err(|e| {
         Failure::Failed(format!(
             "removing deleted torrents from the copy {}: {e}",
@@ -512,6 +518,7 @@ fn purge_staged(live: &lodestar_store::rusqlite::Connection, staged: &Path, now:
             staged.display()
         )));
     }
+    crate::update::restore_scrub::log_lost_credentials(&lost);
     sync_file(staged).map_err(failed(format!("syncing {}", staged.display())))
 }
 
@@ -1059,6 +1066,37 @@ mod tests {
         assert!(!stage.exists() && !side.exists());
         assert!(other.exists());
         assert_eq!(hashes(&config.db_path(), "torrents"), [vec![2; 20]]);
+    }
+
+    /// An interrupted rollback leaves a source its route and its key; the
+    /// next one that finishes restores neither the earlier route nor the
+    /// key saved beside it.
+    #[test]
+    fn a_rollback_restores_no_key_for_a_source_whose_route_changed() {
+        use lodestar_store::{Store, StoreConfig};
+        const ROUTE: &str = "sources.egress.prowlarr";
+        const KEY: &str = "sources.secret.prowlarr/api_key";
+        let dir = tempfile::tempdir().unwrap();
+        let (config, snap) = deleted_after_snapshot(dir.path());
+        let db = config.db_path();
+        for (path, route, key) in [
+            (&snap.path, "direct", "then"),
+            (&db, "socks5 10.8.0.1 1080 auto", "now"),
+        ] {
+            let mut s = Store::open(path, StoreConfig::default()).unwrap();
+            s.set_settings_text(&[(ROUTE, route), (KEY, key)]).unwrap();
+        }
+        let saved = || {
+            let s = Store::open(&db, StoreConfig::default()).unwrap();
+            [ROUTE, KEY].map(|k| s.setting_text(k).unwrap())
+        };
+        let route = Some("socks5 10.8.0.1 1080 auto".to_owned());
+        let stage = dir.path().join("lodestar.rollback-20261030-120000.tmp");
+        std::fs::copy(&snap.path, &stage).unwrap();
+        assert_eq!(saved(), [route.clone(), Some("now".into())]);
+        let done = restore(&config, &snap, unix_now(), |_| Ok(true)).unwrap();
+        assert!(done.is_some() && !stage.exists());
+        assert_eq!(saved(), [route, None]);
     }
 
     /// The snapshot purge runs only on an open store, and a rollback

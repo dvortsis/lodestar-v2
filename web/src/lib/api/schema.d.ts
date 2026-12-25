@@ -2371,7 +2371,16 @@ export interface paths {
          *     source's `config` needs the admin `"password"` (`428
          *     confirm_required`, `401` when it's wrong). It applies at the next
          *     start; a torrent cache whose new list holds an address its
-         *     acknowledgement doesn't is switched off there. A purge isn't a field:
+         *     acknowledgement doesn't is switched off there.
+         *
+         *     A saved credential is only ever sent where it was saved for. A route
+         *     to another proxy, or to none, removes the proxy's login; an indexer
+         *     manager's `config` with another address removes its API key. A route
+         *     through another proxy, or a proxy switched on or off, also removes the
+         *     credentials of a source with an address that isn't `https`, because the
+         *     proxy could read them. An `account` source that loses what it needs is
+         *     turned off. `credentials_removed` names what went: enter it
+         *     again with `PATCH /sources/{id}/credentials`. A purge isn't a field:
          *     it's `POST /sources/{id}/purge` (`409 not_editable` here).
          */
         patch: operations["patchSource"];
@@ -4954,7 +4963,8 @@ export interface components {
              * @description 1 while it judges the torrents it judges first; 2 while it judges
              *     every torrent in id order. The store serves the torrents up to
              *     `after` in either: a change made while the gate is set starts
-             *     phase 1 again and keeps what's served.
+             *     phase 1 again and keeps what's served. It stays 2 while only what
+             *     other sources say about them is left to judge.
              */
             phase: number;
             /**
@@ -4967,9 +4977,10 @@ export interface components {
             /**
              * Format: int64
              * @description Once the re-judge has failed to put aside the stored torrents
-             *     that wouldn't read in one of its batches three times in a row:
-             *     when the first of those failures was (Unix seconds). It tries the
-             *     batch again, and the store serves no more until it succeeds.
+             *     that wouldn't read in one of its batches, or to judge what other
+             *     sources say about them, three times in a row: when the first of
+             *     those failures was (Unix seconds). It tries again, and the store
+             *     serves no more until it succeeds.
              */
             stalled_since?: number | null;
         };
@@ -7097,9 +7108,9 @@ export interface components {
              *     `filesystem` says which), `ephemeral_ports` (Windows has too
              *     few ports left for outgoing connections; `value` ports are left
              *     and `ports` has the fix), or `filter_core_gate` (a change made the
-             *     core hold more, and the store serves only the torrents the core
-             *     re-judge has judged: `core_gate` says where the re-judge stands,
-             *     and it has no `value`). `data_filesystem` and
+             *     core hold more, and the store serves only the torrents judged again
+             *     since, with what other sources say about them: `core_gate` says
+             *     where that stands, and it has no `value`). `data_filesystem` and
              *     `ephemeral_ports` are checked at most hourly.
              *     A client shows a kind it doesn't know generically.
              */
@@ -10661,6 +10672,12 @@ export interface components {
              *     returned.
              */
             credentials: string[];
+            /**
+             * @description The names of the credentials this change removed, because they were
+             *     saved for the proxy or the address it replaced: enter them again.
+             *     Empty in every other answer.
+             */
+            credentials_removed: string[];
             /** @description Fields `PATCH /sources/{id}` changes now. */
             editable: string[];
             /**
@@ -10977,6 +10994,7 @@ export interface components {
          *           "consent_version": "",
          *           "credential_spec": [],
          *           "credentials": [],
+         *           "credentials_removed": [],
          *           "editable": [
          *             "agents",
          *             "egress",

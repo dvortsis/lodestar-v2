@@ -79,6 +79,9 @@ pub struct DhtSource {
     node: Arc<Mutex<Option<NodeHandle>>>,
     /// The crawler's pause, handed to the node whenever it runs.
     paused: watch::Sender<bool>,
+    /// The BEP 51 scale (`Config::sample_interval_scale`), likewise: a node
+    /// made later starts with the current one.
+    scale: watch::Sender<u8>,
     /// [`SourcePlugin::saved_at_stop`]: `false` from a node's start until
     /// its shutdown saved the state, and after a save that failed.
     saved: Arc<AtomicBool>,
@@ -110,6 +113,7 @@ impl DhtSource {
     pub fn new(config: Config) -> DhtSource {
         DhtSource {
             paused: watch::Sender::new(config.paused),
+            scale: watch::Sender::new(config.sample_interval_scale),
             config,
             stats: Arc::default(),
             node: Arc::default(),
@@ -121,6 +125,12 @@ impl DhtSource {
     /// now if it runs and from its start if it doesn't yet.
     pub fn set_paused(&self, paused: bool) {
         self.paused.send_replace(paused);
+    }
+
+    /// Sets the node's BEP 51 scale (`NodeHandle::set_sample_scale`), now if
+    /// it runs and from its start if it doesn't yet.
+    pub fn set_sample_scale(&self, scale: u8) {
+        self.scale.send_replace(scale);
     }
 
     /// The crawler's pause as last handed to the node.
@@ -251,6 +261,7 @@ impl SourcePlugin for DhtSource {
         Box::pin(async move {
             let (tx, mut harvests) = mpsc::channel(4096);
             let mut paused = self.paused.subscribe();
+            let mut scale = self.scale.subscribe();
             let mut vpn = self.config.guard.as_ref().map(|g| g.subscribe());
             let mut requests_open = true;
             // Between pin failures (an old kernel without `CAP_NET_RAW`
@@ -285,6 +296,7 @@ impl SourcePlugin for DhtSource {
                 };
                 let config = Config {
                     paused: *paused.borrow_and_update(),
+                    sample_interval_scale: *scale.borrow_and_update(),
                     ..self.config.clone()
                 };
                 let (node, generation) = match (
@@ -322,6 +334,7 @@ impl SourcePlugin for DhtSource {
                             let generation = guard.generation();
                             let config = Config {
                                 paused: *paused.borrow_and_update(),
+                                sample_interval_scale: *scale.borrow_and_update(),
                                 ..self.config.clone()
                             };
                             match Node::start(config, Some(tx.clone())).await {
@@ -362,6 +375,10 @@ impl SourcePlugin for DhtSource {
                         Ok(()) = paused.changed() => {
                             let p = *paused.borrow_and_update();
                             node.handle().set_paused(p).await;
+                        }
+                        Ok(()) = scale.changed() => {
+                            let s = *scale.borrow_and_update();
+                            node.handle().set_sample_scale(s).await;
                         }
                         req = next_request(&mut ctx.peer_requests), if requests_open => match req {
                             Some(request) => forward(&node.handle(), request),

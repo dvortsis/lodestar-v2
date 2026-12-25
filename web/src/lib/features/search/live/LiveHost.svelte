@@ -2,7 +2,6 @@
 	// "12 new results · Show" (§10.4 "Live"): the poller and its banner, loaded by the results panel
 	// once there are rows. The announcement goes through the panel's own polite region.
 	import { tick } from 'svelte';
-	import { page } from '$app/state';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { search } from '$lib/state/search.svelte';
@@ -63,25 +62,17 @@
 			)
 	});
 	$effect(() => live.start());
-	// A new query (or sort) replaces the rows: whatever was counted new is moot, from the moment it's
-	// asked. By the address's text: closing the drawer makes a new `page.url`, and loses no news.
-	const asked = $derived(page.url.search);
+	// A new answer from the top (a new query, a list that started over, Show) holds what was new: the
+	// count starts again, registered for the query of those rows, and the registration before it is
+	// released. Not by the address: another view, or the drawer closing, changes it and loses no news.
 	$effect(() => {
-		void asked;
+		const q = results.query;
 		live.reset();
-	});
-	// The query now shown is the one registered for live counts (the old registration is released).
-	$effect(() => {
-		void results.shown;
-		const s = results.status === 'ready' ? queryShown() : null;
-		if (s?.ast && results.showing(s)) void live.follow(s);
-		else if (results.shown === null) void live.follow(null); // nothing shown: release the id
+		void live.follow(q, true);
 	});
 	/** Show: the list again from the top; the list moves its own active row and focus there. */
 	async function show() {
 		await results.reload();
-		live.reset();
-		void live.follow(queryShown(), true); // the count starts again from 0
 		await tick();
 		list()?.moveTo(0);
 	}
