@@ -2745,7 +2745,8 @@ impl Manager {
         if ask == LoginAsk::Always {
             // Nothing to save if everyone is asked already, with nothing on
             // its way back.
-            if self.off(move |m| Ok(m.login_choice(id))).await? != Default::default() {
+            let choice = self.off(move |m| Ok(login_ask::load(m.folder(id)?.root())));
+            if choice.await != Ok(Default::default()) {
                 self.save_always(entry, &version).await?;
             }
             // One that began to start meanwhile may have read the old choice.
