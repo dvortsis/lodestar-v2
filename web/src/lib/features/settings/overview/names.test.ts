@@ -6,7 +6,10 @@ import { setLocale } from '$lib/paraglide/runtime.js';
 import { loadMessages, settingText } from '../form/messages';
 import { indexView } from '../form/schema';
 import type { FieldKey } from '../form/types';
-import { INERT } from '../shell/screens';
+import { FIELD_SCREENS } from '../shell/find';
+import { HAND_BUILT_FIELDS } from '../shell/find-parts';
+import { INERT, screens } from '../shell/screens';
+import { changedFromDefault } from './logic';
 import { labelKey, NAMES, nameOf, valueOf } from './names';
 
 // B2's golden `GET /settings`: every field the server has.
@@ -131,5 +134,74 @@ describe('the words of Changed from default', () => {
 		// No key, JSON or bare seconds.
 		expect(said('preferences.shortcut_keys', { 'search.focus': 'f' })).toBe('Set');
 		expect(said('logging.data_until', 1_766_600_000)).toMatch(/2025/);
+	});
+});
+
+/** The hand-built screens' own source: a setting they have is named in it. */
+const SOURCES: Readonly<Record<string, Record<string, string>>> = {
+	appearance: import.meta.glob<string>('/src/lib/features/appearance/*.{svelte,ts}', {
+		eager: true,
+		query: '?raw',
+		import: 'default'
+	}),
+	keyboard: import.meta.glob<string>('/src/lib/features/shortcuts/*.{svelte,ts}', {
+		eager: true,
+		query: '?raw',
+		import: 'default'
+	}),
+	outputs: import.meta.glob<string>('/src/lib/features/settings/outputs/*.{svelte,ts}', {
+		eager: true,
+		query: '?raw',
+		import: 'default'
+	}),
+	updates: import.meta.glob<string>('/src/lib/features/settings/updates/*.{svelte,ts}', {
+		eager: true,
+		query: '?raw',
+		import: 'default'
+	}),
+	logging: import.meta.glob<string>('/src/lib/features/settings/logging/*.{svelte,ts}', {
+		eager: true,
+		query: '?raw',
+		import: 'default'
+	})
+};
+
+describe('where a changed setting is listed', () => {
+	it('links every row to a screen that has the setting', () => {
+		const own = (section: string) =>
+			screens.find((s) => s.sections?.includes(section))?.id ??
+			screens.find((s) => s.id === section)?.id;
+		const groups = changedFromDefault(
+			(key) => (INERT.has(key) ? undefined : view.spec(key)),
+			golden.sections.map((s: { section: string; fields: { name: string }[] }) => ({
+				section: s.section,
+				revision: 1,
+				restart_required: [],
+				fields: Object.fromEntries(
+					s.fields.map((f) => [f.name, { value: 1, source: 'db', env: null, is_default: false }])
+				)
+			})),
+			own
+		);
+		const wrong: string[] = [];
+		let links = 0;
+		for (const g of groups)
+			for (const { spec: s, unset } of g.rows) {
+				const screen = screens.find((x) => x.id === g.id);
+				// Logging's form shows these groups of its fields, in Outputs.svelte.
+				const has: boolean =
+					(s.section === 'logging' && ['console', 'file'].includes(s.group)) ||
+					!!screen?.sections?.includes(s.section) ||
+					(FIELD_SCREENS.has(g.id) && s.section === g.id) ||
+					HAND_BUILT_FIELDS[`${s.section}.${s.group}`] === g.id ||
+					Object.entries(SOURCES[g.id] ?? {}).some(
+						([file, code]) => !file.includes('.test.') && new RegExp(`\\b${s.name}\\b`).test(code)
+					);
+				// A row without a link is a setting no Settings screen sets, and only that.
+				if (has === unset || !g.linked) wrong.push(`${s.key} under ${g.id}`);
+				if (!unset) links++;
+			}
+		expect(wrong.join('\n')).toBe('');
+		expect(links).toBeGreaterThan(60);
 	});
 });

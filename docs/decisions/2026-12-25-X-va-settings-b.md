@@ -9,3 +9,6 @@ The second half of package VP-6 of the visual audit of 2026-12-22: headings (VA-
   - **For a field that holds a secret** it says only whether one is set. Nothing is compared.
 - **Every row has a name in words.** The audit saw one raw key; 30 settings that only hand-built screens show had none, "mode" and "allow_reindex" among them. `settings/overview/names.ts` names them and their choices. A test fails when the server has a setting without a name, or when a copy differs from the screen's own words.
 - **Values are words too:** a time instead of seconds for "until", "Set" for a list of keys, and Mono only for an address or a path.
+- **A changed setting is listed under the screen that has it** (runner), and its name links there: Language & region's fields, for one, were under Appearance. A test checks that every link opens a screen with that setting.
+  - **Six have no link,** because no Settings screen sets them: `content.torznab_adult`, `content.stremio_adult`, `logging.event_log_errors`, `logging.temporary_verbosity`, `logging.temporary_until`, and `preferences.group_versions`, which Search's own page sets.
+- **Sizes** (runner, §2.26): the Overview's first view 33,749 → 36,446 B, 177 B of it for the links; the limits of Blocklists, Filters and Sources are set to the measured figures.

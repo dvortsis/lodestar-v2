@@ -19,6 +19,7 @@
 	import {
 		changedFromDefault,
 		needsAttention,
+		placeOf,
 		retryIn,
 		skippedSteps,
 		startHere,
@@ -49,12 +50,10 @@
 	// copy is the left pane.
 	const nav = getContext<Snippet | undefined>('settings-nav');
 
-	// Sections no screen lists (`content`, `preferences`) belong to Appearance.
-	const SCREEN_OF: Record<string, string> = { content: 'appearance', preferences: 'appearance' };
-	const screenOf = (section: string) =>
+	const ownScreen = (section: string) =>
 		screens.find((s) => s.sections?.includes(section))?.id ??
-		screens.find((s) => s.id === section)?.id ??
-		SCREEN_OF[section];
+		screens.find((s) => s.id === section)?.id;
+	const screenOf = (section: string) => placeOf(section, ownScreen);
 	const titleOf = (id: string) => screens.find((s) => s.id === id)?.title() ?? id;
 
 	$effect(() => {
@@ -101,7 +100,7 @@
 			groups = changedFromDefault(
 				(key) => (INERT.has(key) ? undefined : index.spec(key)),
 				values as SectionValues[],
-				screenOf
+				ownScreen
 			)
 				.map((g) => ({ ...g, title: titleOf(g.id) }))
 				.sort((a, b) => order(a.id) - order(b.id));
@@ -355,7 +354,7 @@
 							class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2"
 							data-testid="changed-row"
 						>
-							{#if g.linked}
+							{#if g.linked && !r.unset}
 								<a
 									class="target ls-focus text-primary underline"
 									href={href(`/settings/${g.id}#${fieldAnchor(r.spec.key)}`)}>{name}</a
