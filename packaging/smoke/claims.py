@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Whether a release's metadata says what its update does (upgrade.sh, upgrade.ps1).
 
-  claims.py TAG FILE
+  claims.py FILE [TAG]
 
 FILE has a line for each version the test updated from:
 `VERSION MIGRATED REINDEXED`, the last two yes or no: the update changed the
@@ -10,12 +10,16 @@ index (in a folder of a new name). `migrates` and `reindex` in
 docs/releases/vX.Y.Z.update.json, which people read before they update, must be
 true exactly when that happened from a version that may update directly
 (`min_from` or newer).
+
+Without a tag it's Cargo.toml's version, once that has metadata: so the pull
+request on the release line finds a wrong claim, before the tag.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
-RELEASES = Path(__file__).resolve().parents[2] / "docs/releases"
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def number(version):
@@ -24,9 +28,10 @@ def number(version):
 
 def wrong(meta, seen):
     """What the metadata gets wrong. `seen`: (version, migrated, reindexed)."""
-    direct = [s for s in seen if meta["min_from"] is None or number(s[0]) >= number(meta["min_from"].split("-")[0])]
+    least = meta.get("min_from")  # it may be null or left out
+    direct = [s for s in seen if least is None or number(s[0]) >= number(least.split("-")[0])]
     if not direct:
-        return [f"no tested version may update directly (min_from {meta['min_from']}), so nothing shows whether it's right"]
+        return [f"no tested version may update directly (min_from {least}), so nothing shows whether it's right"]
     out = []
     for key, what, i in (("migrates", "changed the library's format", 1), ("reindex", "rebuilt the search index", 2)):
         did = [s[0] for s in direct if s[i]]
@@ -37,14 +42,19 @@ def wrong(meta, seen):
     return out
 
 
-def main(argv):
-    tag, seen = argv[1], []
-    for line in Path(argv[2]).read_text(encoding="utf-8-sig").splitlines():
+def main(argv, root=ROOT):
+    tag, seen = argv[2] if len(argv) > 2 else "", []
+    if not tag:
+        tag = "v" + re.search(r'^version *= *"([^"]+)"', (root / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
+    path = root / f"docs/releases/{tag.split('-')[0]}.update.json"
+    if not (len(argv) > 2 and argv[2]) and not path.is_file():
+        print(f"there's no {path.name} yet: what the update did, above, is what to write into it")
+        return 0
+    for line in Path(argv[1]).read_text(encoding="utf-8-sig").splitlines():
         version, *did = line.split()
         if len(did) != 2 or not set(did) <= {"yes", "no"}:
-            raise SystemExit(f"::error::{argv[2]}: {line!r}")
+            raise SystemExit(f"::error::{argv[1]}: {line!r}")
         seen.append((version, did[0] == "yes", did[1] == "yes"))
-    path = RELEASES / f"{tag.split('-')[0]}.update.json"
     problems = wrong(json.loads(path.read_text(encoding="utf-8")), seen)
     for problem in problems:
         print(f"::error::{path.name}: {problem}", file=sys.stderr)
