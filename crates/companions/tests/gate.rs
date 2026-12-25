@@ -504,6 +504,8 @@ struct Recorder {
     /// is replaced meanwhile, and the new one is well.
     replaced_after: Mutex<Option<(Duration, Option<Instant>)>>,
     status: Mutex<Option<watch::Sender<Status>>>,
+    /// What its state becomes at each next look, last first.
+    looks: Mutex<Vec<State>>,
 }
 
 impl Recorder {
@@ -568,11 +570,12 @@ impl Run for Recorder {
         Box::pin(async {})
     }
     fn status(&self, _: &CompanionId) -> Option<watch::Receiver<Status>> {
-        self.status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|s| s.subscribe())
+        let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        let status = status.as_ref()?;
+        if let Some(next) = self.looks.lock().unwrap().pop() {
+            status.send_modify(|s| s.state = next);
+        }
+        Some(status.subscribe())
     }
     /// The run its start's check found ready, whatever runs since.
     fn ready_run(&self, id: &CompanionId) -> Option<u64> {
@@ -2032,20 +2035,18 @@ async fn a_choice_that_cant_be_set_yet_is_kept() {
     assert_eq!(w.rows.noted(&login_changed_key(&id)).unwrap(), None);
 
     // It doesn't answer: started once more, and only once, from a file that
-    // asks everyone. It stays stopped if it doesn't answer then either.
-    for (silent, runs) in [(1, true), (2, false)] {
+    // asks everyone. If it doesn't answer then either, it's tried again.
+    for (silent, answers) in [(1, true), (2, false)] {
         m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
         let starts = w.run.starts.load(Ordering::SeqCst);
         *w.api.busy.lock().unwrap() = vec![AdapterError::Timeout; silent];
-        assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(runs));
+        assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(answers));
+        assert!(w.run.status.lock().unwrap().is_some(), "it runs");
+        wait_for("a login for everyone", || open_to(&w).is_none()).await;
         assert_eq!(w.run.starts.load(Ordering::SeqCst), starts + 1);
-        assert_eq!(w.run.status.lock().unwrap().is_some(), runs);
-        assert_eq!(m.not_configured(&id).is_none(), runs);
         let text = std::fs::read_to_string(settings_file(&w)).unwrap();
         assert!(text.contains("<AuthenticationRequired>Enabled</AuthenticationRequired>"));
     }
-    restart().await;
-    assert_eq!(open_to(&w), None);
 
     // Its sandbox is now below what it was installed with: refused before
     // anything is saved, and it's left running.
@@ -2158,6 +2159,60 @@ async fn a_way_back_with_no_room_to_write_removes_the_choice() {
     assert!(w.run.status.lock().unwrap().is_some(), "it runs again");
     let text = std::fs::read_to_string(settings_file(&w)).unwrap();
     assert!(text.contains("<AuthenticationRequired>Enabled</AuthenticationRequired>"));
+}
+
+/// Everyone is to be asked, and the choice can't be written over: it's
+/// removed, and that asks everyone at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn always_is_taken_with_no_room_to_write() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    std::fs::create_dir_all(w.folder().join(login_ask::LOGIN_TMP).join("x")).unwrap();
+    assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(true));
+    assert!(!w.folder().join(login_ask::LOGIN_FILE).exists());
+    assert_eq!((m.login_ask(&id), open_to(&w)), (LoginAsk::Always, None));
+}
+
+/// If it can't be removed either, it's stopped, and says why.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn always_that_cant_be_saved_stops_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    let mode = |mode| std::fs::set_permissions(w.folder(), PermissionsExt::from_mode(mode));
+    mode(0o500).unwrap();
+    // As `root`, a folder's mode stops nothing.
+    if std::fs::write(w.folder().join("probe"), "").is_ok() {
+        return;
+    }
+    let failed = m.set_login_ask(&id, LoginAsk::Always).await;
+    mode(0o700).unwrap();
+    assert_eq!(failed.unwrap_err().code(), "store");
+    assert!(w.run.status.lock().unwrap().is_none(), "it's stopped");
+    assert_eq!(m.not_configured(&id), Some("store"));
+    // With room again, it's taken.
+    assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(false));
+    assert_eq!(m.login_ask(&id), LoginAsk::Always);
+}
+
+/// One that was held as everyone was to be asked, and begins to start before
+/// that's saved, is started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_begins_to_start_meanwhile_is_restarted() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_secs(300)).await;
+    let id = prowlarr();
+    m.set_login_ask(&id, LoginAsk::NotLocal).await.unwrap();
+    let starts = w.run.starts.load(Ordering::SeqCst);
+    *w.run.looks.lock().unwrap() = vec![State::Starting, State::Held];
+    assert_eq!(m.set_login_ask(&id, LoginAsk::Always).await, Ok(true));
+    assert_eq!(w.run.starts.load(Ordering::SeqCst), starts + 1);
+    assert_eq!(open_to(&w), None);
 }
 
 /// Either choice restarts one on its way up, which may have read its file

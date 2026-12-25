@@ -2692,10 +2692,10 @@ impl Manager {
     /// [`STORE_FAILED`].
     ///
     /// One that's to ask everyone again is started afresh too if it's on its
-    /// way up, or if it runs and doesn't confirm that at once. One that ran
-    /// and doesn't start again then stays stopped. Whoever calls this for
-    /// [`LoginAsk::NotLocal`] has checked your password. Runs to completion
-    /// in a task of its own.
+    /// way up, or if it runs and doesn't confirm that at once. If that can't
+    /// be saved, it's stopped as well, and fails as [`STORE_FAILED`]. Whoever
+    /// calls this for [`LoginAsk::NotLocal`] has checked your password. Runs
+    /// to completion in a task of its own.
     pub async fn set_login_ask(
         &self,
         id: &CompanionId,
@@ -2742,19 +2742,17 @@ impl Manager {
             // Refused before anything is saved or stopped.
             self.off(move |m| m.sandbox_gate(id)).await?;
         }
-        self.off(move |m| {
-            let folder = m.folder(id)?;
-            // Asked of everyone already, with nothing on its way back.
-            if ask == LoginAsk::Always && login_ask::load(folder.root()) == Default::default() {
-                return Ok(());
-            }
-            login_ask::save(folder.root(), ask)?;
-            Ok(())
-        })
-        .await?;
         if ask == LoginAsk::Always {
+            // Nothing to save if everyone is asked already, with nothing on
+            // its way back.
+            if self.off(move |m| Ok(m.login_choice(id))).await? != Default::default() {
+                self.save_always(entry, &version).await?;
+            }
             // One that began to start meanwhile may have read the old choice.
             (runs, starts) = running();
+        } else {
+            self.off(move |m| Ok(login_ask::save(m.folder(id)?.root(), ask)?))
+                .await?;
         }
         if restart {
             self.halt(id).await;
@@ -2765,13 +2763,7 @@ impl Manager {
             }
             self.started(entry, &version, &started).await;
         } else if starts && ask == LoginAsk::Always {
-            self.halt(id).await;
-            let started = self.start_in_time(entry, &version, "login").await;
-            self.started(entry, &version, &started).await;
-            if let Err(e) = &started {
-                m.log_login(id, e);
-            }
-            return Ok(started.is_ok());
+            return Ok(self.start_asking_everyone(entry, &version).await);
         } else if !runs {
             return Ok(false);
         }
@@ -2801,53 +2793,58 @@ impl Manager {
         }
     }
 
-    /// A running companion didn't confirm that it asks everyone: it's
-    /// started once more, from a file that says so. If that fails, whatever
-    /// the reason, it stays stopped. Answers whether it runs. The caller
-    /// has saved the choice, and holds the slot.
+    /// Saves that everyone is asked, or removes the choice if it can't be
+    /// written over, as on a full disk: that asks everyone too. If neither
+    /// works, it's stopped, and fails as [`STORE_FAILED`]. The caller holds
+    /// the slot.
+    async fn save_always(
+        &self,
+        entry: &'static Entry,
+        version: &Version,
+    ) -> Result<(), ManagerError> {
+        let id = &entry.id;
+        let saved = self
+            .off(move |m| {
+                let folder = m.folder(id)?;
+                login_ask::save(folder.root(), LoginAsk::Always)
+                    .or_else(|_| login_ask::clear(folder.root()))
+                    .map_err(|_| failed("configure")(STORE_FAILED))
+            })
+            .await;
+        let Err(e) = saved else { return Ok(()) };
+        self.halt(id).await;
+        self.0.log_login(id, &e);
+        self.0.set_unset(id, Some(&e));
+        self.0
+            .publish(id, Some((Some(version.clone()), Health::Unhealthy)));
+        Err(failed("login")(STORE_FAILED))
+    }
+
+    /// Starts it again from a file that asks everyone, and answers whether
+    /// it's seen to. One that isn't is followed as after any start: tried
+    /// again, or stopped if it refuses or its page opens without a login.
+    /// The caller has saved the choice, and holds the slot.
     async fn start_asking_everyone(&self, entry: &'static Entry, version: &Version) -> bool {
         let m = &self.0;
         let id = &entry.id;
         self.halt(id).await;
         let started = self.start_in_time(entry, version, "login").await;
+        self.started(entry, version, &started).await;
         if let Err(e) = &started {
             m.log_login(id, e);
-            self.halt(id).await;
-            m.set_unset(id, Some(e));
-            m.publish(id, Some((Some(version.clone()), Health::Unhealthy)));
-            return false;
         }
-        self.started(entry, version, &started).await;
-        true
+        started.is_ok()
     }
 
     /// After a restart to ask fewer people failed: everyone is asked again.
     /// It may run, from a file that says otherwise, so it's stopped first,
     /// and started again only once that's saved. The caller holds the slot.
     async fn ask_everyone_again(&self, entry: &'static Entry, version: &Version) -> ManagerError {
-        let id = &entry.id;
-        self.halt(id).await;
-        let saved = self
-            .off(move |m| {
-                let folder = m.folder(id)?;
-                // With no file, everyone is asked too.
-                login_ask::save(folder.root(), LoginAsk::Always)
-                    .or_else(|_| login_ask::clear(folder.root()))
-                    .map_err(|_| failed("configure")(STORE_FAILED))
-            })
-            .await;
-        if let Err(e) = saved {
-            self.0.log_login(id, &e);
-            self.0.set_unset(id, Some(&e));
-            self.0
-                .publish(id, Some((Some(version.clone()), Health::Unhealthy)));
-            return failed("login")(STORE_FAILED);
+        self.halt(&entry.id).await;
+        if let Err(e) = self.save_always(entry, version).await {
+            return e;
         }
-        let started = self.start_in_time(entry, version, "login").await;
-        self.started(entry, version, &started).await;
-        if let Err(e) = started {
-            self.0.log_login(id, &e);
-        }
+        self.start_asking_everyone(entry, version).await;
         failed("login")(LOGIN_RESTART_FAILED)
     }
 
