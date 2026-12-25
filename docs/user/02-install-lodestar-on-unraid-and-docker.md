@@ -67,7 +67,7 @@ The port your browser uses to open Lodestar. The template maps host port `8090` 
 
 The port Lodestar uses to talk to the [DHT](glossary.md#dht). It is [UDP](glossary.md#udp), not TCP.
 
-**Recommended:** `6881` on the Unraid side. The template says to forward this port on your router for the best reach. This guide recommends against forwarding by default, because it shows your IP address to DHT peers. Forwarding is optional ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)).
+**Recommended:** `6881` on the Unraid side. Don't forward this port on your router: Lodestar works without that. Forwarding gives better reach, but it opens the port to the internet. DHT peers see your IP address either way, unless you use a VPN ([section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional)).
 
 **Safe to change later:** Yes.
 

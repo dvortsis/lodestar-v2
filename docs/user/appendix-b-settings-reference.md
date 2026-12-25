@@ -5,7 +5,7 @@ Every field in the Lodestar Unraid template in one table. The recommended value 
 | Setting | What it does | Recommended | Notes |
 |---|---|---|---|
 | Web UI | Port for the web page and API (`8090/tcp`) | `8090` | Never forward it on your router. |
-| DHT / peers (UDP) | Port for DHT traffic (`6881/udp`) | `6881` | Forwarding is optional and shows your IP to DHT peers. |
+| DHT / peers (UDP) | Port for DHT traffic (`6881/udp`) | `6881` | Forwarding is optional and opens the port to the internet. |
 | Peers (TCP) | Reserved for incoming peers (planned) | `6881` | Nothing listens yet. Don't forward it. |
 | Data | Index, database and settings (`/data`) | `/mnt/cache/appdata/lodestar` | Use a pool path, not `/mnt/user`. |
 | PUID | User ID Lodestar runs as; it makes Data this user's on start | `99` | Recommended: a number only Lodestar uses, such as `1500` (section 2.3). Never `0` (root). |

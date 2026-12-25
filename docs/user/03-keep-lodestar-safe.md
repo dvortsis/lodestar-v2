@@ -187,7 +187,7 @@ flowchart LR
 In words: in route A, Lodestar has no network of its own and sends everything through the gluetun container. In route B, Lodestar sends its crawl traffic only through the VPN's [network interface](glossary.md#network-interface). In route C, traffic goes through your router with your home IP address.
 
 > [!WARNING]
-> Never forward port `8090`, the web UI, on your router, whichever route you choose. Forwarding [UDP](glossary.md#udp) `6881` on your router matters only without a VPN (route C). It's optional. It shows your home IP address to DHT peers.
+> Never forward port `8090`, the web UI, on your router, whichever route you choose. Forwarding [UDP](glossary.md#udp) `6881` on your router matters only without a VPN (route C). It's optional. It gives better reach, but it opens that port to the internet. DHT peers see your home IP address either way.
 
 ### Route A: Run Lodestar through gluetun or another VPN container
 <!-- index: gluetun; VPN container; network=container -->
@@ -1205,14 +1205,14 @@ Back up only the data folder ([section 3.7](#37-back-up-and-restore)). An old co
 ## 3.9 Check your understanding
 
 1. A friend wants to open Lodestar from work. What do you set up, and what do you not do?
-2. What does forwarding UDP `6881` tell DHT peers?
+2. What does forwarding UDP `6881` on your router change, and what does it not change?
 3. Why must a backup stay on a private share, and what does a restore bring back that you should know about?
 
 > [!TIP]
 > **Key takeaways**
 > - Never forward port `8090`. Use a VPN for remote access.
 > - Lodestar answers only to names it knows. Add the names you use, no wildcards, and restart.
-> - Forwarding `6881` over UDP is optional and shows your IP to DHT peers.
+> - Forwarding `6881` over UDP is optional. It opens that port to the internet.
 > - A VPN is optional. Use a VPN container on Docker and Unraid, or **VPN interface** with a system-wide VPN on Windows and Linux. **VPN down** means Lodestar stopped crawling to keep your traffic on the VPN.
 > - Run `lodestar backup`, keep the result private and copy it off the cache pool.
 > - Safe restart is on by default. A failed check only means sampling starts at once. Keep its folder out of data-folder backups.
