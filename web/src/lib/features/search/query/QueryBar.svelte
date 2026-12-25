@@ -26,8 +26,10 @@
 	interface Props {
 		/** W5's search state; tests pass `createSearchState(nav)`. Defaults to `search`. */
 		searchState?: SearchState;
+		/** The results couldn't load: no suggestions, which would lie over their Retry. */
+		quiet?: boolean;
 	}
-	let { searchState }: Props = $props();
+	let { searchState, quiet }: Props = $props();
 
 	// svelte-ignore non_reactive_update (bound at mount, before anything reads it)
 	let el: HTMLDivElement;
@@ -46,11 +48,18 @@
 	let composing = false;
 	let loading: Promise<unknown> | undefined;
 
-	/** Never rejects: a part that doesn't load leaves the bar as it is, and the next press tries again. */
+	/** The editor couldn't load. Said, since some browsers never ask for a failed part again (CI's
+	 *  Chromium 141, say): there only a reload helps, and until then the bar can't search. */
+	let failed = $state(false);
+
+	/** Never rejects: the bar stays as it is, and the next press tries again. */
 	function engage() {
 		return (loading ??= import('./Live.svelte').then(
 			(mod) => (Live = mod.default),
-			() => (loading = undefined)
+			() => {
+				loading = undefined;
+				failed = true;
+			}
 		));
 	}
 
@@ -185,6 +194,7 @@
 			bind:this={live}
 			{el}
 			{searchState}
+			{quiet}
 			message="search-query-message"
 			{onescape}
 			ontext={(v: string) => (text = v)}
@@ -193,6 +203,12 @@
 		/>
 	{:else}
 		<!-- The message's place: beside the buttons, whose row is always there, so nothing shifts. -->
-		<p id="search-query-message" role="status" class="min-w-0 flex-1 text-small"></p>
+		<p
+			id="search-query-message"
+			role="status"
+			class={failed ? 'basis-full text-small text-error' : 'min-w-0 flex-1 text-small'}
+		>
+			{failed ? m.search_query_part_failed() : ''}
+		</p>
 	{/if}
 </search>

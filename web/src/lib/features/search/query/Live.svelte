@@ -22,6 +22,8 @@
 	interface Props {
 		el: HTMLElement;
 		searchState?: SearchState;
+		/** No suggestions (QueryBar). */
+		quiet?: boolean;
 		/** The message line's id (the editor's aria-describedby). */
 		message: string;
 		onescape: () => boolean;
@@ -37,6 +39,7 @@
 	let {
 		el,
 		searchState,
+		quiet,
 		message,
 		onescape,
 		ontext,
@@ -94,8 +97,12 @@
 		if (run) submit();
 	}
 
+	/** The Syntax popover, Builder or Natural phrasing couldn't load (as QueryBar's own `failed`). */
+	let failed = $state(false);
+
 	export async function openPanel(which: 'natural' | 'builder', button: HTMLElement) {
 		if (panel === which) return closePanel();
+		failed = false;
 		try {
 			const loaded =
 				which === 'natural'
@@ -108,7 +115,7 @@
 			else Builder = loaded as typeof Builder;
 			panel = which;
 		} catch {
-			// a chunk didn't load: the button stays, and a press tries again
+			failed = true; // the button stays, and a press tries again
 		}
 	}
 	function closePanel() {
@@ -291,11 +298,14 @@
 		return s.flush();
 	}
 
-	export const loadSyntax = (): Promise<SyntaxComponent | undefined> =>
-		import('./SyntaxPopover.svelte').then(
-			(mod) => mod.default,
-			() => undefined
-		);
+	export async function loadSyntax(): Promise<SyntaxComponent | undefined> {
+		failed = false;
+		try {
+			return (await import('./SyntaxPopover.svelte')).default;
+		} catch {
+			failed = true;
+		}
+	}
 </script>
 
 <!-- Beside Builder and Natural phrasing, and on a line of its own below `large` (bar.css). An error's
@@ -305,12 +315,14 @@
 	data-live
 	role="status"
 	class="min-w-0 flex-1 text-small"
-	class:text-error={!!syntax}
+	class:text-error={!!syntax || failed}
 >
 	{#if syntax}
 		<IconError class="qt-icon inline size-4" aria-hidden="true" />
 		{m.search_query_error_lead()}
 		{syntax.message}
+	{:else if failed}
+		{m.search_query_part_failed()}
 	{/if}
 </p>
 {#if unchecked}
@@ -369,6 +381,7 @@
 {#if Assist}
 	<Assist
 		{el}
+		{quiet}
 		text={() => editor?.text ?? ''}
 		accept={acceptText}
 		{announce}

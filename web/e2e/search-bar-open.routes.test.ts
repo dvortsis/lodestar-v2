@@ -86,13 +86,23 @@ async function scripts(page: Page) {
 	return gate;
 }
 
-for (const late of [false, true])
-	test(`a press works after one that couldn't load${late ? ', the bar in use' : ''}`, async ({
+// Whether a second press can fetch a part that failed depends on the browser (Chromium 141 never asks
+// again), so what holds everywhere is tested: the bar says so, and after a reload the press works.
+for (const [name, late] of [
+	['Builder', false],
+	['Builder', true],
+	['Natural phrasing', true],
+	['Syntax', true]
+] as const)
+	test(`${name} that can't load says so${late ? ', the bar in use' : ''}`, async ({
 		page,
 		go,
 		mock
 	}) => {
 		server(mock, () => body(hits(3)));
+		const errors: string[] = [];
+		// Not on a bare page: its first press also loads the shell's own parts, which fail here too.
+		if (late) page.on('pageerror', (error) => errors.push(error.message));
 		const gate = await scripts(page);
 		await go(late ? '/search?q=lantern' : '/search');
 		if (late) {
@@ -100,18 +110,23 @@ for (const late of [false, true])
 			await assisted(page);
 			await page.keyboard.press('Escape'); // the open suggestions lie over the buttons
 		}
+		const message = page.locator('#search-query-message');
+		const opened =
+			name === 'Syntax'
+				? page.getByRole('dialog', { name: 'Search syntax' })
+				: page.getByRole('region', {
+						name: name === 'Builder' ? 'Query builder' : 'Natural phrasing preview'
+					});
 		gate.mode = 'fail';
-		await button(page, 'Builder').click();
-		await expect.poll(() => gate.asked).toBeGreaterThan(0);
-		await expect(page.getByRole('region', { name: 'Query builder' })).toHaveCount(0);
+		await button(page, name).click();
+		await expect(message).toContainText('Reload the page');
+		await expect(opened).toHaveCount(0);
+		expect(errors).toEqual([]);
 		gate.release();
-		// The failure may still be on its way back to the page when the first retry comes.
-		await expect(async () => {
-			await button(page, 'Builder').click();
-			await expect(page.getByRole('region', { name: 'Query builder' })).toBeVisible({
-				timeout: 2_000
-			});
-		}).toPass({ timeout: 20_000 });
+		await page.reload();
+		await button(page, name).click();
+		await expect(opened).toBeVisible();
+		await expect(message).toHaveText('');
 	});
 
 test('a panel that loads slowly leaves someone typing alone', async ({ page, go, mock }) => {
