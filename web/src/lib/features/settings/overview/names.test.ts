@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { themeLabel } from '$lib/format/label-theme';
 import { m } from '$lib/paraglide/messages.js';
 import { setLocale } from '$lib/paraglide/runtime.js';
 import { loadMessages, settingText } from '../form/messages';
 import { indexView } from '../form/schema';
+import { CHOICES, channelLabel } from '../screens2/channels';
 import type { FieldKey } from '../form/types';
 import { FIELD_SCREENS } from '../shell/find';
 import { HAND_BUILT_FIELDS } from '../shell/find-parts';
@@ -118,6 +120,60 @@ describe('the words of Changed from default', () => {
 		}
 	});
 
+	it.each(['en', 'zh'] as const)('has a word for every choice of every setting (%s)', (lang) => {
+		setLocale(lang, { reload: false });
+		const raw: string[] = [];
+		let choices = 0;
+		for (const s of specs)
+			for (const choice of s.enum ?? []) {
+				choices++;
+				const own = `settings.${s.section}.${s.name}.option.${choice}`;
+				// Its own message, or one of NAMES (a word that is the raw value has neither).
+				if (settingText(own) === undefined && valueOf(s, choice).text === choice)
+					raw.push(`${s.key}=${choice}`);
+			}
+		expect(raw).toEqual([]);
+		expect(choices).toBeGreaterThan(60);
+		for (const [field, list] of Object.entries(CHOICES)) {
+			const s = specs.find((x) => x.name === field)!;
+			for (const id of list) {
+				const said = valueOf(s, [id]).text;
+				if (id === 'rss') expect(said).toBe('RSS');
+				else expect(said, `${field}=${id}`).toBe(channelLabel(id));
+			}
+		}
+	});
+
+	it.each(['en', 'zh'] as const)("has the Logging screen's own words (%s)", (lang) => {
+		setLocale(lang, { reload: false });
+		const verbosity = [
+			m.settings_logging_verbosity_errors,
+			m.settings_logging_verbosity_warnings,
+			m.settings_logging_verbosity_normal,
+			m.settings_logging_verbosity_detailed,
+			m.settings_logging_verbosity_everything
+		];
+		for (const key of ['logging.verbosity', 'logging.temporary_verbosity'])
+			expect(spec(key).enum!.map((v) => valueOf(spec(key), v).text)).toEqual(
+				verbosity.map((x) => x())
+			);
+		for (const s of specs.filter((s) => s.name.endsWith('_until')))
+			expect(valueOf(s, -1).text, s.key).toBe(m.settings_logging_for_until_off());
+	});
+
+	it('names every theme as Appearance does', () => {
+		const { themes } = JSON.parse(
+			readFileSync(join(import.meta.dirname, '../../../../../static/themes.json'), 'utf8')
+		) as { themes: { id: string; family: string }[] };
+		expect(themes.length).toBeGreaterThan(40);
+		for (const { id } of themes) {
+			const family = id.replace(/-(light|dark)$/, '');
+			for (const v of [id, family])
+				expect(valueOf(spec('preferences.theme'), v).text, v).toBe(themeLabel(v, themes));
+		}
+		expect(valueOf(spec('preferences.theme_dark'), 'custom-my-own-dark').text).toBe('My Own');
+	});
+
 	it('writes values as words, and only addresses and paths as code', () => {
 		const said = (key: string, value: unknown) => {
 			const { text: t, code } = valueOf(spec(key), value);
@@ -131,6 +187,16 @@ describe('the words of Changed from default', () => {
 		expect(said('notifications.email_host', 'mail.example')).toBe('`mail.example`');
 		expect(said('watch.folder', '/watch')).toBe('`/watch`');
 		expect(said('trackers.trackers', ['udp://t.example:1'])).toBe('`udp://t.example:1`');
+		expect(said('updates.window', '02:00-05:00')).toBe('02:00-05:00');
+		expect(said('preferences.time_zone', 'Europe/London')).toBe('Europe/London');
+		expect(said('preferences.language', 'zh')).toBe('中文');
+		expect(said('insights.digest_hour', 8)).toBe('08:00');
+		expect(said('notifications.route_alerts', ['email', 'ntfy'])).toBe('Email, ntfy');
+		// Emptied, and a list whose items hold an address and a user name: only how many.
+		for (const key of ['trackers.trackers', 'integrations.clients', 'notifications.route_alerts'])
+			expect(said(key, []), key).toBe('None');
+		const client = { id: 'home', name: 'Home', url: 'http://192.0.2.5:8080', username: 'someone' };
+		expect(said('integrations.clients', [client, client])).toBe('2');
 		// No key, JSON or bare seconds.
 		expect(said('preferences.shortcut_keys', { 'search.focus': 'f' })).toBe('Set');
 		expect(said('logging.data_until', 1_766_600_000)).toMatch(/2025/);
@@ -178,7 +244,10 @@ describe('where a changed setting is listed', () => {
 				revision: 1,
 				restart_required: [],
 				fields: Object.fromEntries(
-					s.fields.map((f) => [f.name, { value: 1, source: 'db', env: null, is_default: false }])
+					s.fields.map((f) => [
+						f.name,
+						{ value: f.name === 'clients' ? [] : 1, source: 'db', env: null, is_default: false }
+					])
 				)
 			})),
 			own

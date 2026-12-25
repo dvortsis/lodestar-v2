@@ -270,8 +270,11 @@ export function show(id: string, signal: AbortSignal, within = 20_000): void {
 		const el = document.getElementById(id);
 		// Its place on the page, which a scroll alone doesn't change.
 		const y = el ? Math.round(el.getBoundingClientRect().top + scrollY) : 0;
-		// The browser follows what loads above by scrolling as far as the place moved, or less. Any
-		// other scroll is the person's, also in the frame in which something loads.
+		// The browser follows what loads above by scrolling as far as the place moved, or less, and
+		// goes back to the end of a page that got shorter. Any other scroll is the person's, also in
+		// the frame in which something loads.
+		if (scrollY < scroll && scrollY + innerHeight >= document.documentElement.scrollHeight - 1)
+			scroll = scrollY;
 		const moved = scrollY - scroll;
 		if (
 			signal.aborted ||

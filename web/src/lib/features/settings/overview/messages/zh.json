@@ -16,6 +16,8 @@
 	"settings_overview_changed": "与默认值不同",
 	"settings_overview_changed_empty": "所有设置都是默认值。",
 	"settings_overview_changed_count": "已更改 {count} 项",
+	"settings_overview_none": "无",
+	"settings_overview_until_off": "直到我关闭",
 	"settings_overview_secret_set": "已设置",
 	"settings_overview_source_db": "已在应用中保存",
 	"settings_overview_source_file": "来自 config.toml",

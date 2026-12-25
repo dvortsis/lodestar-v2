@@ -174,28 +174,45 @@ test.describe('keyboard: Settings search', () => {
 		});
 	});
 
-	test('the heading of a group stays in view, and never covers the focus', async ({
-		page,
-		go,
-		kbd
-	}) => {
-		await page.setViewportSize({ width: 1366, height: 768 });
-		await go('/settings/general');
-		const nav = page.locator('.settings-navigation');
-		const link = (name: string) => nav.getByRole('link', { name, exact: true });
-		await expect(link('General')).toBeInViewport({ ratio: 1 });
-		// The list starts scrolled: the group its first visible screen is in says so.
-		await expect(nav.getByRole('heading', { name: 'Connections' })).toBeInViewport({ ratio: 1 });
-		await link('General').focus();
-		for (let i = 0; i < 12; i++) await kbd.press('Shift+Tab');
-		const covered = await page.evaluate(() => {
-			const el = document.activeElement!;
-			const top = el.getBoundingClientRect().top;
-			const heading = el.parentElement!.querySelector('h2')!.getBoundingClientRect();
-			return top < heading.bottom;
+	for (const height of [500, 768])
+		test(`the heading of a group stays in view, and never covers the focus, ${height} px high`, async ({
+			page,
+			go,
+			kbd
+		}) => {
+			await page.setViewportSize({ width: 1366, height });
+			await go('/settings/general');
+			const nav = page.locator('.settings-navigation');
+			const last = nav.getByRole('link', { name: 'About', exact: true });
+			await expect(nav.getByRole('link', { name: 'General', exact: true })).toBeInViewport();
+			// The list starts scrolled: the group its first visible screen is in says so.
+			await expect
+				.poll(() =>
+					page.locator('.settings-list').evaluate((list) => {
+						const top = list.getBoundingClientRect().top;
+						return [...list.querySelectorAll('h2')].some(
+							(h) => Math.abs(h.getBoundingClientRect().top - top) < 2
+						);
+					})
+				)
+				.toBe(true);
+			// Every stop on the way back up, not only the one it ends at.
+			await last.focus();
+			const covered: string[] = [];
+			const links = await page.locator('.settings-list a').count();
+			for (let i = 1; i < links; i++) {
+				await kbd.press('Shift+Tab');
+				const under = await page.evaluate(() => {
+					const el = document.activeElement!;
+					const heading = el.parentElement!.querySelector('h2')!;
+					return el.getBoundingClientRect().top < heading.getBoundingClientRect().bottom;
+				});
+				if (under) covered.push(await page.evaluate(() => document.activeElement!.textContent!));
+			}
+			expect(links).toBeGreaterThan(20);
+			await expect(nav.getByRole('link', { name: 'Appearance', exact: true })).toBeFocused();
+			expect(covered).toEqual([]);
 		});
-		expect(covered).toBe(false);
-	});
 
 	test('Start here names each basic with one action', async ({ page, go }) => {
 		await go('/settings');

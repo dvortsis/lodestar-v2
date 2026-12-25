@@ -57,6 +57,7 @@ export function changedFromDefault(
 ): ChangedGroup[] {
 	const groups = new Map<string, ChangedGroup>();
 	for (const section of values) {
+		const clients = section.fields.clients?.value as { id: string; name: string }[] | undefined;
 		for (const [name, v] of Object.entries(section.fields)) {
 			const spec = specOf(`${section.section}.${name}` as FieldKey);
 			if (!spec || v.source === 'default' || v.is_default) continue;
@@ -71,7 +72,14 @@ export function changedFromDefault(
 				source: v.source,
 				env: v.env,
 				unset: NO_CONTROL.test(spec.key),
-				...(secret ? {} : { value: v.value })
+				// The default client is saved by its id; the row says its name.
+				...(secret
+					? {}
+					: {
+							value:
+								(name === 'default_client' && clients?.find((c) => c.id === v.value)?.name) ||
+								v.value
+						})
 			});
 		}
 	}

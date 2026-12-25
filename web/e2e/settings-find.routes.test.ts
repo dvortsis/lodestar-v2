@@ -111,6 +111,39 @@ test.describe('Settings search: going there', () => {
 		expect(await page.evaluate(() => scrollY)).toBe(0);
 	});
 
+	test('a page that gets shorter while it loads is no scroll of the person', async ({ page }) => {
+		const release = await heldKeys(page);
+		await page.goto('/settings/security#security-cookies');
+		const heading = page.getByRole('heading', { name: 'Secure cookies' });
+		await expect(heading).toBeFocused();
+		const y = () => page.evaluate(() => scrollY);
+		// As in Safari, which doesn't follow what loads above.
+		await page.addStyleTag({ content: '* { overflow-anchor: none !important; }' });
+		const block = (id: string, where: 'prepend' | 'append', height: number) =>
+			page.evaluate(
+				([id, where, height]) => {
+					const el = document.createElement('div');
+					el.id = id;
+					el.style.height = `${height}px`;
+					document.querySelector('main')![where](el);
+				},
+				[id, where, height] as const
+			);
+		const before = await y();
+		await block('late-below', 'append', 2000);
+		await block('late-above', 'prepend', 40);
+		await expect.poll(y).toBeGreaterThan(before + 40);
+		const aligned = await y();
+		// Shorter: the browser goes back to the end of the page.
+		await page.evaluate(() => document.getElementById('late-below')!.remove());
+		await expect.poll(y).toBeLessThan(aligned);
+		await drawn(page);
+		release();
+		await expect(page.getByText('App 12')).toBeAttached();
+		await drawn(page);
+		await expect(heading).toBeInViewport();
+	});
+
 	test('with unsaved changes, it goes there only once they are discarded', async ({ page, go }) => {
 		await go('/settings/crawler');
 		const paused = page.locator('[data-field="crawler.paused"]').getByRole('switch');

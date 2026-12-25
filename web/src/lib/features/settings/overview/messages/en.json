@@ -16,6 +16,8 @@
 	"settings_overview_changed": "Changed from default",
 	"settings_overview_changed_empty": "Every setting is at its default.",
 	"settings_overview_changed_count": "{count} changed",
+	"settings_overview_none": "None",
+	"settings_overview_until_off": "Until I turn it off",
 	"settings_overview_secret_set": "Set",
 	"settings_overview_source_db": "Saved in the app",
 	"settings_overview_source_file": "From config.toml",
