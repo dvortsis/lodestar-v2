@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use lodestar_api::{AdultVisibility, ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{AdultVisibility, ApiState, Auth};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_classify::Correction;
 use lodestar_metainfo::Info;
@@ -16,6 +17,10 @@ use lodestar_search::{Generations, SearchIndex};
 use lodestar_store::{NewTorrent, SourceId, Store, StoreConfig, flags};
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+#[path = "support/older_index.rs"]
+mod older_index;
+use older_index::{Older, serve_older};
 
 const PASSWORD: &str = "correct horse battery";
 /// `compare::MAX_SIBLINGS` and `compare::SAME_FILE_ROOTS` (the module is
@@ -182,10 +187,6 @@ fn build(torrents: &[T], adult: bool, generations: Option<Generations>, indexed:
     build_with(torrents, adult, generations, indexed, None)
 }
 
-/// Fields an older build's schemas didn't have: (torrent index, file
-/// index).
-type Older<'a> = (&'a [&'a str], &'a [&'a str]);
-
 /// [`build`], the index then rewritten as an older build left it when
 /// `older` is given: an older version's directory, its schemas without
 /// those fields, every document with only the fields they keep, and the
@@ -250,28 +251,7 @@ fn build_with(
         w.finish().unwrap();
     }
     let handle: lodestar_search::SearchHandle = match older {
-        // Served as during a rebuild: the older index, while the rebuild
-        // of this build's waits to start (until the fixture drops).
-        Some(older) => {
-            let old = lodestar_search::IndexVersion {
-                schema: lodestar_search::IndexVersion::CURRENT.schema - 1,
-                ..lodestar_search::IndexVersion::CURRENT
-            };
-            rewrite_older(
-                &index_dir,
-                &dir.path().join(old.dir_name()),
-                &mut store,
-                older,
-            );
-            std::fs::remove_dir_all(&index_dir).unwrap();
-            let config = lodestar_search::ServingConfig {
-                hold_before_start: Some(Arc::new(std::sync::atomic::AtomicBool::new(true))),
-                ..lodestar_search::ServingConfig::default()
-            };
-            let serving =
-                lodestar_search::Serving::open_or_rebuild(dir.path(), &db, config).unwrap();
-            lodestar_search::SearchHandle::serving(Arc::new(serving))
-        }
+        Some(older) => serve_older(dir.path(), &db, &mut store, older),
         None => {
             let mut index = SearchIndex::open(&index_dir).unwrap();
             if let Some(g) = generations {
@@ -304,84 +284,6 @@ fn build_with(
         auth,
         hashes,
         _dir: dir,
-    }
-}
-
-/// Writes the index under `from` again at `dir`, without `older`'s
-/// fields (see [`build_with`]), as search's own rebuild tests build a v5
-/// index.
-fn rewrite_older(
-    from: &std::path::Path,
-    dir: &std::path::Path,
-    store: &mut Store,
-    older: Older<'_>,
-) {
-    use lodestar_search::tokenizer::{NAME_TOKENIZER, NameTokenizer};
-    use tantivy::TantivyDocument;
-    use tantivy::schema::Schema;
-    let without = |current: &Schema, drop: &[&str]| {
-        let mut b = Schema::builder();
-        for (_, entry) in current.fields() {
-            if !drop.contains(&entry.name()) {
-                b.add_field(entry.clone());
-            }
-        }
-        b.build()
-    };
-    let payload = |d: &std::path::Path| {
-        tantivy::Index::open_in_dir(d)
-            .unwrap()
-            .load_metas()
-            .unwrap()
-            .payload
-            .unwrap()
-    };
-    let files_dir = dir.join("files");
-    let (torrent_payload, file_payload) = (payload(from), payload(&from.join("files")));
-    std::fs::create_dir_all(&files_dir).unwrap();
-    let (schema, fields) = lodestar_search::schema::build();
-    let (file_schema, file_fields) = lodestar_search::files::schema();
-    let old = without(&schema, older.0);
-    let old_files = without(&file_schema, older.1);
-    let index = tantivy::Index::create_in_dir(dir, old.clone()).unwrap();
-    let files = tantivy::Index::builder()
-        .schema(old_files.clone())
-        .settings(lodestar_search::files::settings())
-        .create_in_dir(&files_dir)
-        .unwrap();
-    let map = |from: &Schema, to: &Schema, d: TantivyDocument| {
-        let mut out = TantivyDocument::new();
-        for (f, v) in d.field_values() {
-            if let Ok(g) = to.get_field(from.get_field_name(f)) {
-                out.add_field_value(g, v);
-            }
-        }
-        out
-    };
-    let writer = |i: &tantivy::Index| {
-        i.tokenizers()
-            .register(NAME_TOKENIZER, NameTokenizer::default());
-        i.tokenizers().register(
-            lodestar_search::schema::TRIGRAM_TOKENIZER,
-            lodestar_search::schema::trigram_analyzer(),
-        );
-        i.writer::<TantivyDocument>(15 << 20).unwrap()
-    };
-    let (mut w, mut fw) = (writer(&index), writer(&files));
-    for id in store.ids_after(0, 100_000).unwrap() {
-        let row = store.torrent(id).unwrap().unwrap();
-        let tree = store.files(id).unwrap().unwrap();
-        let doc = lodestar_search::TorrentDoc::new(&row, &tree).to_document(&fields);
-        w.add_document(map(&schema, &old, doc)).unwrap();
-        for d in lodestar_search::files::file_docs(id as u64, &tree) {
-            fw.add_document(map(&file_schema, &old_files, d.to_document(&file_fields)))
-                .unwrap();
-        }
-    }
-    for (w, p) in [(&mut fw, &file_payload), (&mut w, &torrent_payload)] {
-        let mut prepared = w.prepare_commit().unwrap();
-        prepared.set_payload(p);
-        prepared.commit().unwrap();
     }
 }
 

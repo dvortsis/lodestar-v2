@@ -31,8 +31,9 @@ use crate::dto::events::RebuildPhase;
 use crate::dto::search::{
     ClauseRemoval, CollapseMode, CollapseUnavailable, CompositionShare, ExplainHit, ExplainPhase2,
     ExplainPriors, ExplainWeights, IndexCatchUp, IndexRebuild, NaturalChip, NaturalProposal,
-    ParseQuery, ParseResponse, SearchExplain, SearchHiddenCount, SearchHit, SearchIndexState,
-    SearchNotice, SearchRecovery, SearchRequest, SearchResponse, UnpopulatedField,
+    ParseQuery, ParseResponse, SearchCoreGate, SearchExplain, SearchHiddenCount, SearchHit,
+    SearchIndexState, SearchNotice, SearchRecovery, SearchRequest, SearchResponse,
+    UnpopulatedField,
 };
 use crate::dto::suggest::CharRange;
 use crate::error::{ApiError, ApiResult, internal};
@@ -1630,12 +1631,14 @@ pub(crate) async fn index_state(
         let now = unix_now();
         let index = search.index();
         let searchable = index.num_docs();
-        let (growth, max_id) = {
+        let (growth, max_id, gate) = {
             let store = reader.lock().expect("reader lock");
-            // `max_id` is one seek of the rowid b-tree, never a count.
+            // `max_id` is one seek of the rowid b-tree, never a count, and
+            // the gate is one more and a few settings by key.
             (
                 growth(&store, now).map_err(internal)?,
                 store.max_id().map_err(internal)?,
+                store.core_gate_progress().map_err(internal)?,
             )
         };
         let progress = search.progress();
@@ -1648,15 +1651,24 @@ pub(crate) async fn index_state(
             .filter(|_| progress.is_none())
             .map(|st| st.watermark.load(std::sync::atomic::Ordering::Relaxed));
         let catching_up = catch_up_of(searchable, max_id, watermark, stored);
-        Ok(axum::Json(state_of(
-            searchable,
-            growth,
-            progress,
-            catching_up,
-            index.missing_fields(),
-            &index.unpopulated(),
-            now,
-        )))
+        Ok(axum::Json(SearchIndexState {
+            core_gate: gate.map(|g| {
+                let g = crate::insights::core_gate_progress(&g);
+                SearchCoreGate {
+                    phase: g.phase,
+                    progress: g.progress,
+                }
+            }),
+            ..state_of(
+                searchable,
+                growth,
+                progress,
+                catching_up,
+                index.missing_fields(),
+                &index.unpopulated(),
+                now,
+            )
+        }))
     })
     .await
     .map_err(internal)?
@@ -1730,6 +1742,7 @@ fn state_of(
     SearchIndexState {
         catching_up,
         cold_start: searchable < COLD_START_BELOW && !filling,
+        core_gate: None,
         growing: searchable < GROWING_BELOW && !filling,
         growth_hours,
         growth_per_hour,
@@ -1998,7 +2011,7 @@ impl FromRequestParts<ApiState> for LeaseClient {
 }
 
 /// [`LeaseClient`] for a request from TCP peer `peer`, in order: the
-/// session a verified cookie names, the API key or feed token the guard
+/// session it carries, the API key or feed token the guard
 /// let through, the user a trusted proxy signs in, and the client's
 /// address. Each kind hashes under its own tag, so they never collide.
 pub(crate) fn lease_client(
@@ -2016,11 +2029,7 @@ pub(crate) fn lease_client(
         let d = h.finalize();
         LeaseClient(u64::from_le_bytes(d[..8].try_into().expect("8 bytes")))
     };
-    let session = headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|c| auth.session_id(c));
-    if let Some(id) = session {
+    if let Some(id) = auth::session_id(auth, headers) {
         return key(b"session", id.as_bytes());
     }
     match access {
@@ -3168,7 +3177,9 @@ mod tests {
         }
 
         fn client(auth: &Auth, peer: IpAddr, pairs: &[(&'static str, &str)]) -> LeaseClient {
-            lease_client(auth, peer, None, &headers(pairs))
+            let mut h = headers(pairs);
+            crate::testing::add_page_value(auth, &mut h);
+            lease_client(auth, peer, None, &h)
         }
 
         /// Session values that don't verify: free text, and the signed
@@ -3211,6 +3222,9 @@ mod tests {
             let again = auth.login(BROWSER, "correct horse battery").unwrap();
             let again = again.split(';').next().unwrap();
             assert_ne!(mine, client(&auth, BROWSER, &[("cookie", again)]));
+            // The cookie without the page's own value names no session.
+            let alone = lease_client(&auth, BROWSER, None, &headers(&[("cookie", &cookie)]));
+            assert_eq!(alone, client(&auth, BROWSER, &[]));
         }
 
         /// Each user a trusted proxy signs in is its own client; the
@@ -3269,7 +3283,9 @@ mod tests {
             let user = ("remote-user", "alice");
             let session = client(&auth, BROWSER, &[("cookie", &cookie)]);
             let with = |access: Option<&Access>, pairs: &[(&'static str, &str)]| {
-                lease_client(&auth, PROXY, access, &headers(pairs))
+                let mut h = headers(pairs);
+                crate::testing::add_page_value(&auth, &mut h);
+                lease_client(&auth, PROXY, access, &h)
             };
             assert_eq!(with(None, &[user, ("cookie", &cookie)]), session);
             assert_eq!(with(Some(&key), &[("cookie", &cookie)]), session);

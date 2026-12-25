@@ -8,15 +8,34 @@
 	import { formatBytes, formatCount } from '$lib/format';
 	import { showBidi } from '$lib/util/bidi';
 	import { ADULT_LABELS as ADULT, TYPE_LABELS as TYPE } from '$lib/util/content-labels';
+	import { defaultRowHeight, tokenPx } from '$lib/ui/overlays/motion';
+
+	/**
+	 * The row's height in px: the density's, made taller by as much as the reader's text is (text-only
+	 * zoom, their own line height), so no line is cut. Measured on a facts line, once per list.
+	 */
+	export function rowHeightOf(density: Density, matched = false): number {
+		const line = document.createElement('div');
+		line.className = 'rr-facts';
+		document.body.append(line);
+		const scale = line.getBoundingClientRect().height / 18; // the design's facts line, in px
+		line.remove();
+		return Math.ceil(
+			(density === 'compact'
+				? defaultRowHeight()
+				: tokenPx('--row-height-comfortable', 64) + (matched ? tokenPx('--spacing', 4) * 5 : 0)) *
+				Math.max(1, scale)
+		);
+	}
 	// The Svelte parser reads an `export { imported }` in a module script as an assignment to it.
 	// eslint-disable-next-line no-import-assign
 	export { ADULT as ADULT_LABELS, TYPE as TYPE_LABELS, formatBytes, formatCount, showBidi };
 </script>
 
 <script lang="ts">
-	// The shared result row (§10.4) for Search, Discover and Alerts. Comfortable is the fixed 64 px
+	// The shared result row (§10.4) for Search, Discover and Alerts. Comfortable is the 64 px
 	// three-line row (title, raw name, facts; 84 px with the "Matched in" line), Compact the 36 px
-	// line (§10.1: fixed heights, so the list never measures). Styles are in row.css, which each
+	// line (§10.1: one height per list, `rowHeightOf`, so the list never measures). Styles are in row.css, which each
 	// user imports: a lazily imported component's own <style> would load with /search's route.
 	// Opening the row (click, Enter) is the list's (VirtualList onActivate): no links inside a row.
 	import type { Snippet } from 'svelte';
@@ -47,6 +66,10 @@
 		maxBadges?: number;
 		/** A feature's own fact, first on the facts line so it never clips (Alerts: "Matched 3 h ago"). */
 		extra?: Snippet;
+		/** Search's "+N other versions": before the facts, or on its own line in a narrow row. */
+		versions?: Snippet;
+		/** The title's text, when a feature sets it out its own way (a version's name keeps its end). */
+		titled?: Snippet;
 	}
 	let {
 		hit,
@@ -56,7 +79,9 @@
 		matched = false,
 		maxBadges,
 		actions,
-		extra
+		extra,
+		versions,
+		titled
 	}: Props = $props();
 
 	const locale = $derived(currentLocale());
@@ -112,111 +137,122 @@
 	data-testid={root ? id : undefined}
 >
 	<div class="rr-main">
-		<div class="rr-title" data-testid="{id}-title">{title}</div>
+		<div class="rr-title" data-testid="{id}-title">
+			{#if titled}{@render titled()}{:else}{title}{/if}
+		</div>
 		{#if comfortable && rawName !== null}
 			<div class="rr-raw">
 				<Mono class="rr-raw-name"><span data-testid="{id}-raw">{rawName}</span></Mono>
 				{#if via}<span class="rr-via" data-testid="{id}-via">{via}</span>{/if}
 			</div>
 		{/if}
-		<div class="rr-facts">
-			<!-- A feature's own fact first. One that doesn't fit drops whole (row.css), never mid-word. -->
-			{#if extra}<span class="rr-fact rr-extra">{@render extra()}</span>{/if}
-			{#if shown.length}
-				<span class="rr-badges" data-testid="{id}-badges">
-					{#each shown as b (b.key)}
-						{#if b.kind === 'unverified'}
-							<UnverifiedBadge imported={hit.imported === true} />
-						{:else if b.kind === 'suspect'}
-							<span class="rr-badge" title={m.swarm_suspect()} data-testid="{id}-suspect-badge">
-								<Warning class="rr-icon" aria-hidden="true" />
-								<span class={comfortable ? '' : 'sr-only'} data-testid="{id}-suspect"
-									>{m.swarm_suspect()}</span
+		<div class="rr-under">
+			{@render versions?.()}
+			<div class="rr-facts">
+				<!-- A feature's own fact first. One that doesn't fit drops whole (row.css), never mid-word. -->
+				{#if extra}<span class="rr-fact rr-extra">{@render extra()}</span>{/if}
+				{#if shown.length}
+					<span class="rr-badges" data-testid="{id}-badges">
+						{#each shown as b (b.key)}
+							{#if b.kind === 'unverified'}
+								<UnverifiedBadge imported={hit.imported === true} />
+							{:else if b.kind === 'suspect'}
+								<span class="rr-badge" title={m.swarm_suspect()} data-testid="{id}-suspect-badge">
+									<Warning class="rr-icon" aria-hidden="true" />
+									<span class={comfortable ? '' : 'sr-only'} data-testid="{id}-suspect"
+										>{m.swarm_suspect()}</span
+									>
+								</span>
+							{:else if filterable && b.filter}
+								{@const f = b.filter}
+								<button
+									type="button"
+									class="rr-badge rr-badge-btn {b.keep ? '' : 'rr-optional'}"
+									tabindex="-1"
+									aria-label={m.search_results_badge_filter({ label: b.label })}
+									data-testid="{id}-badge-{b.key}"
+									onclick={(e) => filterBy(f.facet, f.value, e)}><span>{b.label}</span></button
 								>
-							</span>
-						{:else if filterable && b.filter}
-							{@const f = b.filter}
-							<button
-								type="button"
-								class="rr-badge rr-badge-btn {b.keep ? '' : 'rr-optional'}"
-								tabindex="-1"
-								aria-label={m.search_results_badge_filter({ label: b.label })}
-								data-testid="{id}-badge-{b.key}"
-								onclick={(e) => filterBy(f.facet, f.value, e)}>{b.label}</button
-							>
-						{:else}
-							<span class="rr-badge {b.keep ? '' : 'rr-optional'}" data-testid="{id}-badge-{b.key}"
-								>{b.label}</span
+							{:else}
+								<span
+									class="rr-badge {b.keep ? '' : 'rr-optional'}"
+									data-testid="{id}-badge-{b.key}"><span>{b.label}</span></span
+								>
+							{/if}
+						{/each}
+						{#if comfortable && collapsed.hidden !== null}
+							<!-- Not a control: the click is the row's, which opens the drawer that holds the rest. -->
+							<span class="rr-badge rr-optional" data-testid="{id}-badges-more"
+								><span aria-hidden="true">+{formatCount(collapsed.hidden, locale)}</span><span
+									class="sr-only"
+									>{m.search_results_badges_more({
+										count: formatCount(collapsed.hidden, locale)
+									})}</span
+								></span
 							>
 						{/if}
-					{/each}
-					{#if comfortable && collapsed.hidden !== null}
-						<!-- Not a control: the click is the row's, which opens the drawer that holds the rest. -->
-						<span class="rr-badge rr-optional" data-testid="{id}-badges-more"
-							><span aria-hidden="true">+{formatCount(collapsed.hidden, locale)}</span><span
-								class="sr-only"
-								>{m.search_results_badges_more({
-									count: formatCount(collapsed.hidden, locale)
-								})}</span
-							></span
-						>
-					{/if}
-				</span>
-			{/if}
-			{#if comfortable}
-				<span class="rr-fact rr-comp" data-testid="{id}-composition">
-					{#if comp}
-						<span class="rr-bar"
-							><CategoryBar
-								segments={comp.segments}
-								summary={comp.summary}
-								testid="{id}-compbar"
-							/></span
-						>
-						<span data-testid="{id}-dominant">{comp.dominant}</span>
-					{:else}
-						<span>{m.search_results_not_classified()}</span>
-					{/if}
-				</span>
-			{/if}
-			<span class="rr-fact rr-size" data-testid="{id}-size">{formatBytes(hit.size, locale)}</span>
-			{#if comfortable}
-				<span class="rr-fact rr-files" data-testid="{id}-files"
-					>{(hit.files === 1 ? m.search_results_files_one : m.search_results_files_other)({
-						count: formatCount(hit.files, locale)
-					})}</span
-				>
-			{/if}
-			<span class="rr-fact rr-swarm" data-testid="{id}-swarm">
-				{#if hit.seeders === null}
-					<!-- Never scraped (§10.12: "—" in its labelled place). The arrow before it shows sighted
+					</span>
+				{/if}
+				{#if comfortable}
+					<span class="rr-fact rr-comp" data-testid="{id}-composition">
+						{#if comp}
+							<span class="rr-bar"
+								><CategoryBar
+									segments={comp.segments}
+									summary={comp.summary}
+									testid="{id}-compbar"
+								/></span
+							>
+							<span data-testid="{id}-dominant">{comp.dominant}</span>
+						{:else}
+							<span>{m.search_results_not_classified()}</span>
+						{/if}
+					</span>
+				{/if}
+				<span class="rr-fact rr-size" data-testid="{id}-size">{formatBytes(hit.size, locale)}</span>
+				{#if comfortable}
+					<span class="rr-fact rr-files" data-testid="{id}-files"
+						>{(hit.files === 1 ? m.search_results_files_one : m.search_results_files_other)({
+							count: formatCount(hit.files, locale)
+						})}</span
+					>
+				{/if}
+				<span class="rr-fact rr-swarm" data-testid="{id}-swarm">
+					{#if hit.seeders === null}
+						<!-- Never scraped (§10.12: "—" in its labelled place). The arrow before it shows sighted
 					     readers which fact it is (DR-a-11); screen readers hear "Seeders: Never scraped". -->
-					<span class="sr-only">{m.seeders()}: </span><ArrowUp class="rr-icon" aria-hidden="true" />
-					<span role="img" aria-label={m.never_scraped()} data-testid="{id}-never-scraped">—</span>
-				{:else}
-					{@const count = formatCount({ value: hit.seeders, approx: hit.seeders_approx }, locale)}
-					{#if comfortable}
-						<!-- In words; a row under 480 px wide shows the arrow and the number (row.css), so
-						     the line never reflows when the fonts arrive. -->
-						<span class="rr-swarm-words" data-testid="{id}-seeders"
-							>{(hit.seeders === 1 && !hit.seeders_approx
-								? m.search_results_seeders_one
-								: m.search_results_seeders_other)({ count })}</span
-						>
-						<span class="rr-swarm-num" aria-hidden="true"><ArrowUp class="rr-icon" />{count}</span>
-					{:else}
 						<span class="sr-only">{m.seeders()}: </span><ArrowUp
 							class="rr-icon"
 							aria-hidden="true"
 						/>
-						<span data-testid="{id}-seeders">{count}</span>
+						<span role="img" aria-label={m.never_scraped()} data-testid="{id}-never-scraped">—</span
+						>
+					{:else}
+						{@const count = formatCount({ value: hit.seeders, approx: hit.seeders_approx }, locale)}
+						{#if comfortable}
+							<!-- In words; a row under 480 px wide shows the arrow and the number (row.css), so
+						     the line never reflows when the fonts arrive. -->
+							<span class="rr-swarm-words" data-testid="{id}-seeders"
+								>{(hit.seeders === 1 && !hit.seeders_approx
+									? m.search_results_seeders_one
+									: m.search_results_seeders_other)({ count })}</span
+							>
+							<span class="rr-swarm-num" aria-hidden="true"><ArrowUp class="rr-icon" />{count}</span
+							>
+						{:else}
+							<span class="sr-only">{m.seeders()}: </span><ArrowUp
+								class="rr-icon"
+								aria-hidden="true"
+							/>
+							<span data-testid="{id}-seeders">{count}</span>
+						{/if}
 					{/if}
-				{/if}
-			</span>
-			<span class="rr-fact rr-discovered">
-				<span class="sr-only">{m.discovered()}: </span>
-				<span data-testid="{id}-discovered"><RelativeTime seconds={hit.discovered_at} /></span>
-			</span>
+				</span>
+				<span class="rr-fact rr-discovered">
+					<span class="sr-only">{m.discovered()}: </span>
+					<span data-testid="{id}-discovered"><RelativeTime seconds={hit.discovered_at} /></span>
+				</span>
+			</div>
 		</div>
 		{#if comfortable && matched}
 			<div class="rr-matched" data-testid="{id}-matched">

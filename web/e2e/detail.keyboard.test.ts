@@ -81,7 +81,7 @@ test('the drawer is axe-clean once loaded', async ({ page, go, kbd }) => {
 			document
 				.getAnimations()
 				.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-				.map((a) => a.finished)
+				.map((a) => a.finished.catch(() => undefined))
 		)
 	);
 	await expectNoA11yViolations(page);

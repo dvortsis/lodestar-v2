@@ -50,14 +50,14 @@ pub fn owner(port: u16, pid: u32) -> Owner {
 }
 
 /// Every listening socket on `port` in a `/proc/net/tcp` (or, with `v6`,
-/// `tcp6`) table: the address it's bound to and its uid. `None` when a row
-/// can't be read ([`crate::loopback`]).
+/// `tcp6`) table: the address it's bound to, its uid and its inode. `None`
+/// when a row can't be read ([`crate::loopback`]).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn bound_in_table(
     table: &str,
     v6: bool,
     port: u16,
-) -> Option<Vec<(std::net::IpAddr, u32)>> {
+) -> Option<Vec<(std::net::IpAddr, u32, u64)>> {
     linux::bound(table, v6, port)
 }
 
@@ -79,37 +79,134 @@ pub(crate) fn connection_in_table(
     linux::connection(table, v6, server, client)
 }
 
+/// Whether that table has the connection's server side in any other state:
+/// one its server has closed, or half of it, but could still read from.
+/// `None` when a row can't be read.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn closing_in_table(
+    table: &str,
+    v6: bool,
+    server: std::net::SocketAddr,
+    client: std::net::SocketAddr,
+) -> Option<bool> {
+    linux::closing(table, v6, server, client)
+}
+
+/// How a socket's holder stands to this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Kin {
+    /// This process, or one that doesn't descend from it. On platforms
+    /// where it isn't read, every holder.
+    #[default]
+    Apart,
+    /// A process descended from this one: a companion Lodestar runs, or
+    /// something it started. By the process id of the direct child it
+    /// descends from, or this process's own id when several share it.
+    Child(u32),
+    /// It couldn't be told.
+    Unknown,
+}
+
+/// Who holds each of the sockets `inodes`, by the processes under `proc`,
+/// as process `me` sees them.
+///
+/// A socket is a companion's when any descendant of `me` has it open. It's
+/// taken as apart only when `me` or a process found not to descend from it
+/// has it open, or when `me` has no descendants at all: one that no process
+/// is found with is unknown. A process whose parents can't be followed is
+/// neither. It's read a few times before that's the answer, as processes
+/// come and go. Once `late` says the time is up, every one is unknown. It
+/// blocks.
+#[cfg(target_os = "linux")]
+pub(crate) fn kin(
+    proc: &std::path::Path,
+    me: u32,
+    inodes: &[u64],
+    late: Late<'_>,
+) -> std::collections::HashMap<u64, Kin> {
+    imp::kin(proc, me, inodes, late)
+}
+
+/// How long one look through `/proc` may take. How many processes,
+/// descriptors and sockets there are to read is up to the programs on this
+/// computer, so past it the look ends and nothing is told.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) const LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether a look's time is up. Once it is, it stays so.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) type Late<'a> = &'a dyn Fn() -> bool;
+
+/// [`LOOK`] from now.
+#[cfg(target_os = "linux")]
+pub(crate) fn limit() -> impl Fn() -> bool {
+    let from = std::time::Instant::now();
+    move || from.elapsed() >= LOOK
+}
+
+/// `/proc`'s `net/tcp`, then `tcp6` (with `true`), which a kernel without
+/// IPv6 doesn't have. `None` when one can't be read, or not in time.
+#[cfg(target_os = "linux")]
+pub(crate) fn tables(proc: &std::path::Path, late: Late<'_>) -> Option<Vec<(String, bool)>> {
+    imp::tables(proc, late)
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::fs;
-    use std::io::ErrorKind;
+    use std::io::{self, ErrorKind, Read as _};
     use std::path::Path;
 
-    use super::Owner;
+    use super::linux::{Line, Process};
+    use super::{Kin, Late, Owner};
 
     pub(super) fn owner(port: u16, pid: u32) -> Owner {
-        owner_in(Path::new("/proc"), port, pid)
+        owner_in(Path::new("/proc"), port, pid, &super::limit())
+    }
+
+    /// See [`super::tables`].
+    pub(super) fn tables(proc: &Path, late: Late<'_>) -> Option<Vec<(String, bool)>> {
+        let mut out = Vec::new();
+        for (file, v6) in [("net/tcp", false), ("net/tcp6", true)] {
+            match read(&proc.join(file), late) {
+                Ok(text) => out.push((text, v6)),
+                // A kernel without IPv6 has no tcp6.
+                Err(e) if v6 && e.kind() == ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        Some(out)
+    }
+
+    /// A file's text, read a piece at a time while there's time.
+    fn read(path: &Path, late: Late<'_>) -> io::Result<String> {
+        let mut file = fs::File::open(path)?;
+        let mut text = Vec::new();
+        while !late() {
+            if (&mut file).take(1 << 16).read_to_end(&mut text)? == 0 {
+                return String::from_utf8(text).map_err(|_| ErrorKind::InvalidData.into());
+            }
+        }
+        Err(ErrorKind::TimedOut.into())
     }
 
     /// The same against another `/proc` (tests).
-    pub(super) fn owner_in(proc: &Path, port: u16, pid: u32) -> Owner {
+    pub(super) fn owner_in(proc: &Path, port: u16, pid: u32, late: Late<'_>) -> Owner {
         let mut inodes = Vec::new();
-        for (file, v6) in [("net/tcp", false), ("net/tcp6", true)] {
-            match fs::read_to_string(proc.join(file)) {
-                Ok(text) => match super::linux::listeners(&text, v6, port) {
-                    Some(found) => inodes.extend(found),
-                    None => return Owner::Unknown,
-                },
-                // A kernel without IPv6 has no tcp6.
-                Err(e) if v6 && e.kind() == ErrorKind::NotFound => {}
-                Err(_) => return Owner::Unknown,
+        let Some(tables) = tables(proc, late) else {
+            return Owner::Unknown;
+        };
+        for (text, v6) in tables {
+            match super::linux::listeners(&text, v6, port) {
+                Some(found) => inodes.extend(found),
+                None => return Owner::Unknown,
             }
         }
         if inodes.is_empty() {
             return Owner::Nobody;
         }
-        let Some(ours) = group_sockets(proc, pid) else {
+        let Some(ours) = group_sockets(proc, pid, late) else {
             return Owner::Unknown;
         };
         if inodes.iter().all(|i| ours.contains(i)) {
@@ -123,10 +220,13 @@ mod imp {
     /// it (by parent, not by process group, which another process of the
     /// same session could join). `None` when the child's own descriptors
     /// can't be read, or a descendant's can't be for any reason but its
-    /// having exited.
-    fn group_sockets(proc: &Path, pid: u32) -> Option<HashSet<u64>> {
-        let mut parents = std::collections::HashMap::new();
+    /// having exited, or the time is up.
+    fn group_sockets(proc: &Path, pid: u32, late: Late<'_>) -> Option<HashSet<u64>> {
+        let mut parents = HashMap::new();
         for entry in fs::read_dir(proc).ok()?.flatten() {
+            if late() {
+                return None;
+            }
             let Some(n) = entry
                 .file_name()
                 .to_str()
@@ -152,34 +252,407 @@ mod imp {
                 .copied()
                 .filter(|&n| super::linux::descends(&parents, n, pid)),
         );
-        let mut sockets = HashSet::new();
+        let mut all = HashSet::new();
         for m in members {
-            let fds = match fs::read_dir(proc.join(m.to_string()).join("fd")) {
-                Ok(fds) => fds,
-                Err(e) if m != pid && e.kind() == ErrorKind::NotFound => continue,
+            match sockets(proc, m, late) {
+                Ok(found) => all.extend(found),
+                Err(e) if m != pid && e.kind() == ErrorKind::NotFound => {}
                 Err(_) => return None,
-            };
-            for fd in fds.flatten() {
-                // A descriptor closed meanwhile has no link.
-                let Ok(link) = fs::read_link(fd.path()) else {
-                    continue;
-                };
-                if let Some(inode) = super::linux::socket_inode(&link.to_string_lossy()) {
-                    sockets.insert(inode);
-                }
             }
         }
-        Some(sockets)
+        Some(all)
+    }
+
+    /// The socket inodes open in `pid`: an error once the time is up.
+    fn sockets(proc: &Path, pid: u32, late: Late<'_>) -> io::Result<HashSet<u64>> {
+        let mut found = HashSet::new();
+        for fd in fs::read_dir(proc.join(pid.to_string()).join("fd"))?.flatten() {
+            if late() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            // A descriptor closed meanwhile has no link.
+            let link = fs::read_link(fd.path()).ok();
+            found.extend(link.and_then(|l| super::linux::socket_inode(&l.to_string_lossy())));
+        }
+        Ok(found)
+    }
+
+    /// How often the processes are read before a socket's holder is given
+    /// up on, and how long after each reading.
+    const TRIES: u32 = 4;
+    const AGAIN: std::time::Duration = std::time::Duration::from_millis(5);
+
+    /// See [`super::kin`].
+    pub(super) fn kin(proc: &Path, me: u32, inodes: &[u64], late: Late<'_>) -> HashMap<u64, Kin> {
+        let mut told = HashMap::new();
+        for n in 0..TRIES {
+            if n > 0 {
+                std::thread::sleep(AGAIN);
+            }
+            read_kin(proc, me, inodes, &mut told, late);
+            if late() || inodes.iter().all(|i| told.contains_key(i)) {
+                break;
+            }
+        }
+        // A look cut short can have missed a companion that holds one too.
+        if late() {
+            told.clear();
+        }
+        for i in inodes {
+            told.entry(*i).or_insert(Kin::Unknown);
+        }
+        told
+    }
+
+    /// One reading of [`super::kin`]: what it can tell goes into `told`.
+    fn read_kin(
+        proc: &Path,
+        me: u32,
+        inodes: &[u64],
+        told: &mut HashMap<u64, Kin>,
+        late: Late<'_>,
+    ) {
+        // Its own sockets first: a child it's just starting has them all
+        // until it runs its own program.
+        if let Ok(own) = sockets(proc, me, late) {
+            for i in inodes.iter().filter(|i| own.contains(i)) {
+                told.insert(*i, Kin::Apart);
+            }
+        }
+        let missing = |told: &HashMap<u64, Kin>| -> Vec<u64> {
+            (inodes.iter().copied())
+                .filter(|i| !told.contains_key(i))
+                .collect()
+        };
+        let left = missing(told);
+        if left.is_empty() {
+            return;
+        }
+        let Some(mut all) = family(proc, me, late) else {
+            return;
+        };
+        if all.childless() {
+            // Read again: one can start behind a reading as its parent ends
+            // ahead of it.
+            match family(proc, me, late) {
+                Some(again) => all = again,
+                None => return,
+            }
+        }
+        if all.childless() {
+            // Nothing of Lodestar's runs: no socket is a companion's.
+            told.extend(left.into_iter().map(|i| (i, Kin::Apart)));
+            return;
+        }
+        for (pid, top) in all.children {
+            let Ok(open) = sockets(proc, pid, late) else {
+                if late() {
+                    return;
+                }
+                continue;
+            };
+            for i in left.iter().filter(|i| open.contains(i)) {
+                // One that two companions hold is neither's own.
+                told.entry(*i)
+                    .and_modify(|k| {
+                        if *k != Kin::Child(top) {
+                            *k = Kin::Child(me);
+                        }
+                    })
+                    .or_insert(Kin::Child(top));
+            }
+        }
+        for pid in all.apart {
+            let left = missing(told);
+            if left.is_empty() {
+                return;
+            }
+            let Ok(open) = sockets(proc, pid, late) else {
+                if late() {
+                    return;
+                }
+                continue;
+            };
+            let found: Vec<u64> = left.into_iter().filter(|i| open.contains(i)).collect();
+            // Its parents again, now that it's known to hold the socket.
+            if !found.is_empty()
+                && super::linux::line(me, pid, |p| process(proc, p)) == Some(Line::Apart)
+            {
+                told.extend(found.into_iter().map(|i| (i, Kin::Apart)));
+            }
+        }
+    }
+
+    /// Every process but `me`, by where its parents lead.
+    #[derive(Default)]
+    struct Family {
+        /// Its descendants, each with the direct child it comes from.
+        children: Vec<(u32, u32)>,
+        apart: Vec<u32>,
+        /// Whether one's parents couldn't be followed.
+        unsure: bool,
+    }
+
+    impl Family {
+        fn childless(&self) -> bool {
+            self.children.is_empty() && !self.unsure
+        }
+    }
+
+    fn family(proc: &Path, me: u32, late: Late<'_>) -> Option<Family> {
+        let all = processes(proc, late)?;
+        // One that doesn't show `me` shows other processes than its own.
+        all.get(&me)?;
+        let mut out = Family::default();
+        for pid in all.keys().copied().filter(|p| *p != me) {
+            match super::linux::line(me, pid, |p| all.get(&p).copied()) {
+                Some(Line::Child(top)) => out.children.push((pid, top)),
+                Some(Line::Apart) => out.apart.push(pid),
+                None => out.unsure = true,
+            }
+        }
+        Some(out)
+    }
+
+    /// Every process: its parent and when it started. `None` once the time
+    /// is up.
+    fn processes(proc: &Path, late: Late<'_>) -> Option<HashMap<u32, Process>> {
+        let mut all = HashMap::new();
+        for e in fs::read_dir(proc).ok()?.flatten() {
+            if late() {
+                return None;
+            }
+            let pid = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok());
+            all.extend(pid.and_then(|p| Some((p, process(proc, p)?))));
+        }
+        Some(all)
+    }
+
+    fn process(proc: &Path, pid: u32) -> Option<Process> {
+        let stat = fs::read_to_string(proc.join(pid.to_string()).join("stat")).ok()?;
+        super::linux::process(&stat)
     }
 
     #[cfg(test)]
     mod tests {
+        use std::cell::Cell;
+
         use super::*;
+
+        /// A `/proc` of made-up processes.
+        struct Fake(tempfile::TempDir);
+
+        impl Fake {
+            fn new() -> Fake {
+                Fake(tempfile::tempdir().unwrap())
+            }
+
+            /// `pid`, a child of `parent`, holding the sockets `open`.
+            fn with(self, pid: u32, parent: u32, open: &[u64]) -> Fake {
+                self.at(pid, parent, u64::from(pid), open)
+            }
+
+            fn at(self, pid: u32, parent: u32, started: u64, open: &[u64]) -> Fake {
+                Fake::put(self.0.path(), pid, parent, started, open);
+                self
+            }
+
+            fn put(proc: &Path, pid: u32, parent: u32, started: u64, open: &[u64]) {
+                let dir = proc.join(pid.to_string());
+                fs::create_dir_all(dir.join("fd")).unwrap();
+                let zeros = "0 ".repeat(17);
+                let stat = format!("{pid} (a) b) S {parent} {zeros}{started} 0 0\n");
+                fs::write(dir.join("stat"), stat).unwrap();
+                for (n, i) in open.iter().enumerate() {
+                    let link = dir.join("fd").join(n.to_string());
+                    std::os::unix::fs::symlink(format!("socket:[{i}]"), link).unwrap();
+                }
+            }
+
+            /// `pid`'s descriptors can't be read.
+            fn closed(self, pid: u32) -> Fake {
+                let fd = self.0.path().join(pid.to_string()).join("fd");
+                fs::remove_dir_all(&fd).unwrap();
+                fs::write(&fd, "").unwrap();
+                self
+            }
+
+            /// Socket 7's holder, as process 10 sees it.
+            fn kin(&self) -> Kin {
+                self.kin_with(&|| false)
+            }
+
+            fn kin_with(&self, late: Late<'_>) -> Kin {
+                kin(self.0.path(), 10, &[7], late)[&7]
+            }
+        }
+
+        /// How often a whole look asks for the time, and, with it up from
+        /// the `n`th time on, what the look says.
+        fn asked(p: &Fake) -> u32 {
+            let n = Cell::new(0);
+            p.kin_with(&|| {
+                n.set(n.get() + 1);
+                false
+            });
+            n.get()
+        }
+
+        fn up_at(p: &Fake, n: u32) -> (Kin, u32) {
+            let asked = Cell::new(0);
+            let kin = p.kin_with(&|| {
+                asked.set(asked.get() + 1);
+                asked.get() >= n
+            });
+            (kin, asked.get())
+        }
+
+        #[test]
+        fn a_look_ends_when_its_time_is_up_and_tells_nothing() {
+            let many: Vec<u64> = (100..400).collect();
+            let app = Fake::new()
+                .with(1, 0, &[])
+                .with(10, 1, &[3])
+                .with(20, 10, &many)
+                .with(30, 1, &[7]);
+            let app = (40..60).fold(app, |p, n| p.with(n, 10, &[n.into()]));
+            let whole = asked(&app);
+            assert!(whole > 300, "each descriptor is a step: {whole}");
+            assert_eq!(up_at(&app, whole + 1).0, Kin::Apart);
+            // Wherever it's cut, it stops within a few steps, untold.
+            for n in 1..=whole {
+                let (kin, asked) = up_at(&app, n);
+                assert_eq!(kin, Kin::Unknown, "{n}");
+                assert!(asked <= n + 8, "{n}: {asked}");
+            }
+            // A companion's, cut before the other one that holds it.
+            let two = Fake::new()
+                .with(1, 0, &[])
+                .with(10, 1, &[])
+                .with(20, 10, &[7])
+                .with(21, 10, &[7]);
+            for n in 1..=asked(&two) {
+                assert_eq!(up_at(&two, n).0, Kin::Unknown, "{n}");
+            }
+        }
+
+        #[test]
+        fn the_run_check_ends_when_its_time_is_up() {
+            let p = (100..150).fold(Fake::new().with(77, 1, &[4242]), |p, n| p.with(n, 1, &[]));
+            let net = p.0.path().join("net");
+            fs::create_dir(&net).unwrap();
+            let row = "  0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0 100 0 0 10 0\n";
+            // Another port's rows, over several pieces of the table.
+            let other = row.replace("1F90", "1F91").repeat(3000);
+            let table = format!("{}{row}{other}", super::super::linux::HEADER);
+            assert!(table.len() > 5 << 16);
+            fs::write(net.join("tcp"), table).unwrap();
+            let n = Cell::new(0);
+            let owner = |cut: u32| {
+                n.set(0);
+                owner_in(p.0.path(), 8080, 77, &|| {
+                    n.set(n.get() + 1);
+                    n.get() >= cut
+                })
+            };
+            assert_eq!(owner(u32::MAX), Owner::Ours);
+            // Each piece of the table, process and descriptor is a step.
+            let whole = n.get();
+            assert!(whole > 5 + 51, "{whole}");
+            for cut in 1..=whole {
+                assert_eq!(owner(cut), Owner::Unknown, "{cut}");
+                assert_eq!(n.get(), cut, "it goes on past its time");
+            }
+        }
+
+        /// What `p` says when `change` happens as the look reaches step `n`.
+        fn changed_at(p: &Fake, n: u32, change: impl Fn()) -> Kin {
+            let asked = Cell::new(0);
+            p.kin_with(&|| {
+                asked.set(asked.get() + 1);
+                if asked.get() == n {
+                    change();
+                }
+                false
+            })
+        }
+
+        #[test]
+        fn a_companion_that_starts_behind_the_first_reading_is_seen() {
+            // Steps 1 and 2 read the two processes there are. The holder
+            // starts once both names are listed.
+            for n in [1, 2] {
+                let p = Fake::new().with(1, 0, &[]).with(10, 1, &[]);
+                let at = p.0.path().to_owned();
+                let kin = changed_at(&p, n, || Fake::put(&at, 20, 10, 20, &[7]));
+                assert_eq!(kin, Kin::Child(20), "{n}");
+            }
+        }
+
+        #[test]
+        fn a_holders_parents_are_read_again_once_its_found() {
+            let p = Fake::new()
+                .with(1, 0, &[])
+                .with(10, 1, &[])
+                .with(20, 10, &[])
+                .with(30, 1, &[7]);
+            // The one descriptor there is, after the four processes: by now
+            // 30 is another process, which a companion started.
+            let at = p.0.path().to_owned();
+            let kin = changed_at(&p, 5, || {
+                fs::remove_dir_all(at.join("30")).unwrap();
+                Fake::put(&at, 30, 20, 30, &[7]);
+            });
+            assert_eq!(kin, Kin::Child(20));
+        }
+
+        #[test]
+        fn a_sockets_holder_is_told_by_its_parents() {
+            let lodestar = || Fake::new().with(1, 0, &[]).with(10, 1, &[3]);
+            // A companion, what it started, and what lost its parent since.
+            assert_eq!(lodestar().with(20, 10, &[7]).kin(), Kin::Child(20));
+            let deep = lodestar().with(20, 10, &[]).with(21, 20, &[]);
+            assert_eq!(deep.with(22, 21, &[5, 7]).kin(), Kin::Child(20));
+            let left = lodestar().with(20, 10, &[]).with(22, 10, &[7]);
+            assert_eq!(left.kin(), Kin::Child(22));
+            // An app apart from it, whether a companion runs or not.
+            let app = || lodestar().with(30, 1, &[]).with(31, 30, &[7]);
+            assert_eq!(app().kin(), Kin::Apart);
+            assert_eq!(app().with(20, 10, &[4]).kin(), Kin::Apart);
+            // One a companion holds too is the companion's.
+            assert_eq!(app().with(40, 10, &[7]).kin(), Kin::Child(40));
+            // Lodestar's own, which a child it's starting has too.
+            let own = Fake::new().with(1, 0, &[]).with(10, 1, &[7]);
+            assert_eq!(own.with(20, 10, &[7]).kin(), Kin::Apart);
+            // Held by two companions, it's neither's own.
+            let two = lodestar().with(20, 10, &[7]).with(21, 10, &[7]);
+            assert_eq!(two.kin(), Kin::Child(10));
+        }
+
+        #[test]
+        fn a_holder_that_isnt_found_is_unknown_while_a_companion_runs() {
+            let lodestar = || Fake::new().with(1, 0, &[]).with(10, 1, &[]);
+            // Nothing of Lodestar's runs: not found is as before.
+            assert_eq!(lodestar().with(30, 1, &[]).kin(), Kin::Apart);
+            assert_eq!(lodestar().with(20, 10, &[]).kin(), Kin::Unknown);
+            // Descriptors that can't be read, a companion's or an app's.
+            assert_eq!(lodestar().with(20, 10, &[7]).closed(20).kin(), Kin::Unknown);
+            let app = lodestar().with(20, 10, &[]).with(30, 1, &[7]);
+            assert_eq!(app.closed(30).kin(), Kin::Unknown);
+            // A holder whose parent has gone, or whose parent's id is
+            // another process's by now.
+            assert_eq!(lodestar().with(30, 29, &[7]).kin(), Kin::Unknown);
+            let reused = lodestar().at(29, 1, 99, &[]).with(30, 29, &[7]);
+            assert_eq!(reused.kin(), Kin::Unknown);
+            // Not even Lodestar's own process is there to read.
+            assert_eq!(Fake::new().with(1, 0, &[]).kin(), Kin::Unknown);
+            assert_eq!(Fake::new().kin(), Kin::Unknown);
+        }
 
         #[test]
         fn an_unreadable_proc_is_unknown() {
             let dir = tempfile::tempdir().unwrap();
-            assert_eq!(owner_in(dir.path(), 8080, 1), Owner::Unknown);
+            assert_eq!(owner_in(dir.path(), 8080, 1, &|| false), Owner::Unknown);
         }
 
         #[test]
@@ -194,9 +667,9 @@ mod imp {
             )
             .unwrap();
             // No /proc/<pid>/fd for the child.
-            assert_eq!(owner_in(dir.path(), 8080, 77), Owner::Unknown);
+            assert_eq!(owner_in(dir.path(), 8080, 77, &|| false), Owner::Unknown);
             // Nothing on another port.
-            assert_eq!(owner_in(dir.path(), 8081, 77), Owner::Nobody);
+            assert_eq!(owner_in(dir.path(), 8081, 77, &|| false), Owner::Nobody);
         }
     }
 }
@@ -284,16 +757,16 @@ mod linux {
         Some(found)
     }
 
-    /// Every listening socket on `port`: the address it's bound to and its
-    /// uid. `None` when a row can't be read.
-    pub(super) fn bound(table: &str, v6: bool, port: u16) -> Option<Vec<(IpAddr, u32)>> {
+    /// Every listening socket on `port`: the address it's bound to, its uid
+    /// and its inode. `None` when a row can't be read.
+    pub(super) fn bound(table: &str, v6: bool, port: u16) -> Option<Vec<(IpAddr, u32, u64)>> {
         let mut found = Vec::new();
         for line in table.lines().skip(1) {
             if line.trim().is_empty() {
                 continue;
             }
             let f: Vec<&str> = line.split_whitespace().collect();
-            let (local, st, uid) = (f.get(1)?, f.get(3)?, f.get(7)?);
+            let (local, st, uid, inode) = (f.get(1)?, f.get(3)?, f.get(7)?, f.get(9)?);
             let uid: u32 = uid.parse().ok()?;
             if *st != LISTEN {
                 continue;
@@ -307,7 +780,9 @@ mod linux {
             } else {
                 IpAddr::V4(parse_v4(addr)?)
             };
-            found.push((addr, uid));
+            // A listening socket always has one.
+            let inode = inode.parse().ok().filter(|i| *i != 0)?;
+            found.push((addr, uid, inode));
         }
         Some(found)
     }
@@ -324,6 +799,37 @@ mod linux {
         server: std::net::SocketAddr,
         client: std::net::SocketAddr,
     ) -> Option<Vec<(u32, u64)>> {
+        let all = sides(table, v6, server, client)?.into_iter();
+        Some(all.filter(|s| s.live).map(|s| (s.uid, s.inode)).collect())
+    }
+
+    /// See [`super::closing_in_table`].
+    pub(super) fn closing(
+        table: &str,
+        v6: bool,
+        server: std::net::SocketAddr,
+        client: std::net::SocketAddr,
+    ) -> Option<bool> {
+        let all = sides(table, v6, server, client)?;
+        Some(all.iter().any(|s| !s.live))
+    }
+
+    /// One socket on the server side of a connection.
+    struct Side {
+        uid: u32,
+        inode: u64,
+        /// In one of the [`LIVE`] states.
+        live: bool,
+    }
+
+    /// Every socket whose local address is `server` and remote address
+    /// `client`, whatever its state.
+    fn sides(
+        table: &str,
+        v6: bool,
+        server: std::net::SocketAddr,
+        client: std::net::SocketAddr,
+    ) -> Option<Vec<Side>> {
         let mut found = Vec::new();
         for line in table.lines().skip(1) {
             if line.trim().is_empty() {
@@ -336,11 +842,9 @@ mod linux {
             let inode: u64 = inode.parse().ok()?;
             let local = endpoint(local, v6)?;
             let remote = endpoint(remote, v6)?;
-            if !LIVE.contains(st) {
-                continue;
-            }
             if same(local, server) && same(remote, client) {
-                found.push((uid, inode));
+                let live = LIVE.contains(st);
+                found.push(Side { uid, inode, live });
             }
         }
         Some(found)
@@ -419,6 +923,55 @@ mod linux {
             }
         }
         false
+    }
+
+    /// A process's parent, and when it started, in clock ticks since boot.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct Process {
+        pub(super) parent: u32,
+        pub(super) started: u64,
+    }
+
+    /// The same from a `/proc/<pid>/stat` line: fields 4 and 22, counted
+    /// as [`parent`] does.
+    pub(super) fn process(stat: &str) -> Option<Process> {
+        let rest = &stat[stat.rfind(')')? + 1..];
+        let mut f = rest.split_whitespace();
+        Some(Process {
+            parent: f.nth(1)?.parse().ok()?,
+            started: f.nth(17)?.parse().ok()?,
+        })
+    }
+
+    /// Where a process's parents lead.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Line {
+        /// To `me`, by this direct child of it.
+        Child(u32),
+        /// To the top, without `me`.
+        Apart,
+    }
+
+    /// Follows `pid`'s parents as `read` gives them. `None` when they can't
+    /// be followed: a parent has gone, or started after its child, so its
+    /// id is another process's now.
+    pub(super) fn line(me: u32, pid: u32, read: impl Fn(u32) -> Option<Process>) -> Option<Line> {
+        let mut at = pid;
+        let mut this = read(at)?;
+        for _ in 0..256 {
+            match this.parent {
+                p if p == me => return Some(Line::Child(at)),
+                0 | 1 => return Some(Line::Apart),
+                p => {
+                    let next = read(p)?;
+                    if next.started > this.started {
+                        return None;
+                    }
+                    (at, this) = (p, next);
+                }
+            }
+        }
+        None
     }
 
     /// The inode of a `socket:[N]` descriptor link.
@@ -550,6 +1103,9 @@ mod linux {
                 let hit = (ra, qpa, rb, qpb) == (sa, pa, sb, pb) && ["01", "03", "08"].contains(&st);
                 let want = if hit { vec![(uid, 77)] } else { vec![] };
                 proptest::prop_assert_eq!(connection(&t, false, server, client), Some(want));
+                // In any other state, it's still told that it's there.
+                let ends = (ra, qpa, rb, qpb) == (sa, pa, sb, pb);
+                proptest::prop_assert_eq!(closing(&t, false, server, client), Some(ends && !hit));
                 // The row's own ends always find it, in a live state.
                 let own = connection(
                     &t,
@@ -559,6 +1115,13 @@ mod linux {
                 );
                 let live = ["01", "03", "08"].contains(&st);
                 proptest::prop_assert_eq!(own, Some(if live { vec![(uid, 77)] } else { vec![] }));
+                let shut = closing(
+                    &t,
+                    false,
+                    std::net::SocketAddr::from((ra, qpa)),
+                    std::net::SocketAddr::from((rb, qpb)),
+                );
+                proptest::prop_assert_eq!(shut, Some(!live));
             }
         }
 
@@ -609,11 +1172,11 @@ mod linux {
             .concat();
             assert_eq!(
                 bound(&t4, false, 8080),
-                Some(vec![(IpAddr::V4(Ipv4Addr::LOCALHOST), 1000)])
+                Some(vec![(IpAddr::V4(Ipv4Addr::LOCALHOST), 1000, 11)])
             );
             assert_eq!(
                 bound(&t4, false, 8081),
-                Some(vec![(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 1000)])
+                Some(vec![(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 1000, 13)])
             );
             let t6 = [
                 HEADER.to_owned(),
@@ -624,8 +1187,8 @@ mod linux {
             assert_eq!(
                 bound(&t6, true, 8080),
                 Some(vec![
-                    (IpAddr::V6(mapped), 1000),
-                    (IpAddr::V6(Ipv6Addr::LOCALHOST), 1000)
+                    (IpAddr::V6(mapped), 1000, 21),
+                    (IpAddr::V6(Ipv6Addr::LOCALHOST), 1000, 22)
                 ])
             );
             // A uid that isn't a number can't be read.

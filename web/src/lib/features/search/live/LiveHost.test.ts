@@ -21,9 +21,22 @@ vi.mock('./live.svelte', () => ({
 		reset: state.reset
 	})
 }));
-vi.mock('../results/results.svelte', () => ({
-	results: { shown: 'k', status: 'ready', reload: state.reload }
-}));
+// An answer from the top gives `query` a new object, as the real store does.
+vi.mock('../results/results.svelte', async () => {
+	const { SvelteMap } = await import('svelte/reactivity');
+	const kept = new SvelteMap([['query', { sort: 'first' }]]);
+	state.reload.mockImplementation(async () => void kept.set('query', { sort: 'again' }));
+	return {
+		results: {
+			shown: 'k',
+			status: 'ready',
+			reload: state.reload,
+			get query() {
+				return kept.get('query');
+			}
+		}
+	};
+});
 
 const { default: LiveHost } = await import('./LiveHost.svelte');
 const moveTo = vi.fn();
@@ -37,12 +50,14 @@ it('shows nothing until results are new, and Show reloads from the top', async (
 	state.fresh = 1;
 	render(LiveHost, { list });
 	expect(screen.getByTestId('results-live').textContent).toBe('1 new result');
+	expect(state.follow).toHaveBeenLastCalledWith({ sort: 'first' }, true);
+	state.reset.mockClear();
 	await fireEvent.click(screen.getByTestId('results-live-show'));
-	expect(state.reset).toHaveBeenCalled();
-	// Show registers again, so the count starts from 0.
-	await vi.waitFor(() => expect(state.follow).toHaveBeenCalledWith(expect.anything(), true), {
+	// The answer registers again, so the count starts from 0.
+	await vi.waitFor(() => expect(state.follow).toHaveBeenLastCalledWith({ sort: 'again' }, true), {
 		timeout: 10_000
 	});
+	expect(state.reset).toHaveBeenCalledTimes(1);
 	await vi.waitFor(() => expect(state.reload).toHaveBeenCalledTimes(1), { timeout: 10_000 });
 	// The list owns its active row and focus after Show.
 	await vi.waitFor(() => expect(moveTo).toHaveBeenCalledWith(0), { timeout: 10_000 });
@@ -70,11 +85,16 @@ it('pauses polling while a selection is held or the list is scrolled deep', () =
 	grid.id = 'results';
 	grid.innerHTML = '<div role="grid"></div>';
 	document.body.append(grid);
+	// The page scrolls the list: deep is two windows of rows above the window's top.
 	const g = grid.querySelector<HTMLElement>('[role="grid"]')!;
-	Object.defineProperty(g, 'clientHeight', { value: 500 });
-	g.scrollTop = 900;
+	const at = (top: number) => (g.getBoundingClientRect = () => new DOMRect(0, top, 500, 9000));
+	at(300); // the page's top
 	expect(paused()).toBe(false);
-	g.scrollTop = 1200;
+	at(-2 * innerHeight);
+	expect(paused()).toBe(false);
+	at(-2 * innerHeight - 1);
 	expect(paused()).toBe(true);
+	at(300); // back up
+	expect(paused()).toBe(false);
 	grid.remove();
 });

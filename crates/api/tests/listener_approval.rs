@@ -16,7 +16,8 @@ use lodestar_api::settings::{
     Imported, ListenerRefusal, Saved, SectionValues, SettingsApi, SettingsBatch, SettingsFailure,
     SettingsImport, SettingsIndex, SettingsPreview,
 };
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_integrations::BoxFuture;
 use lodestar_integrations::net::{ListenerRefusal as Refused, PeerCheck, set_peer_check};
 use lodestar_store::{Store, StoreConfig};
@@ -127,6 +128,14 @@ impl PeerCheck for Untrusted {
     }
     fn listener(&self, _: SocketAddr) -> BoxFuture<'_, Result<(), Refused>> {
         Box::pin(async { Ok(()) })
+    }
+    fn connected(
+        &self,
+        local: SocketAddr,
+        peer: SocketAddr,
+        since: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<(), Refused>> {
+        self.check(local, peer, since)
     }
 }
 

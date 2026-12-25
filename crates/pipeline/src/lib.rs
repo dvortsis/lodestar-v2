@@ -30,6 +30,7 @@ pub mod gate;
 mod have;
 pub mod health;
 pub mod identify;
+mod key_scan;
 pub mod local_torrent;
 pub mod log_events;
 pub mod marginal;
@@ -110,7 +111,8 @@ pub const EPOCH_FLOOR_SETTING: &str = "lease_epoch_floor";
 /// This run's lease-token epoch: its start second, unless an earlier run
 /// took that one or later ([`EPOCH_FLOOR_SETTING`]) or a saved holder's
 /// token is from that one or later; then one past the latest of those.
-/// Saved as the next start's floor before any token is issued.
+/// Saved as the next start's floor, on disk even if the power is lost,
+/// before any token is issued.
 fn run_epoch(store: &mut Store, queue: &[QueuedKey], now: i64) -> Result<u32, Error> {
     let floor = store
         .setting_i64(EPOCH_FLOOR_SETTING)?
@@ -124,7 +126,7 @@ fn run_epoch(store: &mut Store, queue: &[QueuedKey], now: i64) -> Result<u32, Er
     let epoch = (now.clamp(0, i64::from(u32::MAX)) as u32)
         .max(after(floor))
         .max(after(held));
-    store.set_setting_i64(EPOCH_FLOOR_SETTING, i64::from(epoch))?;
+    store.set_setting_i64_durably(EPOCH_FLOOR_SETTING, i64::from(epoch))?;
     Ok(epoch)
 }
 /// How long a plugin gets to stop before it's aborted, unless the config
@@ -707,6 +709,38 @@ impl Monitor {
             .any(|s| s.id == id && s.plugin.pins_credentials())
     }
 
+    /// The addresses source `id` would contact from the next start with
+    /// `config` saved, for a plugin whose settings name them
+    /// (`SourcePlugin::saved_addresses`).
+    pub fn saved_addresses(&self, id: SourceId, config: Option<&str>) -> Option<Vec<String>> {
+        self.sources
+            .iter()
+            .find(|s| s.id == id)?
+            .plugin
+            .saved_addresses(config)
+    }
+
+    /// Whether what source `id` sends to its own addresses can be read on
+    /// the way, by a proxy say, with `config` saved: one of them isn't
+    /// `https` (or `wss`), or can't be told. `false` while nothing is saved
+    /// that names one.
+    pub fn sends_in_clear(&self, id: SourceId, config: Option<&str>) -> bool {
+        let Some(s) = self.sources.iter().find(|s| s.id == id) else {
+            return true;
+        };
+        match s.plugin.saved_addresses(config) {
+            Some(named) if named.is_empty() => config.is_some(),
+            Some(named) => named.iter().any(|a| !a.starts_with("https://")),
+            None if s.plugin.config_editable() => true,
+            None => {
+                let listed = s.plugin.manifest().endpoints;
+                listed
+                    .iter()
+                    .any(|e| !matches!(e.protocol, "https" | "wss"))
+            }
+        }
+    }
+
     /// Source `id`'s settings checked by its plugin
     /// (`SourcePlugin::check_config`): the form to save, or why not.
     /// `None` for a source this build doesn't have.
@@ -1256,16 +1290,9 @@ impl Pipeline {
         // The pool, the prepare stage and the worker's funnel, built as a
         // remote worker builds them (WK-7), on today's queues.
         let writer_stats = Arc::new(WriterStats::default());
-        // Re-verification's own fetches (WK-13b): this pool's fetcher and
-        // peer finders, outside the pool.
-        let refetch = config.remote_workers.then(|| {
-            Arc::new(reverify::PoolRefetch {
-                fetcher: fetcher.clone(),
-                finders: finders.clone(),
-                lookup_wait: reverify::LOOKUP_WAIT,
-                peers: reverify::PEERS,
-            }) as Arc<dyn reverify::Refetch>
-        });
+        // Re-verification's own fetches (WK-13b): on this pool's
+        // connections, with its fetcher and peer finders.
+        let refetch = (config.remote_workers).then(|| (fetcher.clone(), finders.clone()));
         let stages = WorkerStages {
             parses: parses.clone(),
             worker: WorkerId::LOCAL,
@@ -1307,10 +1334,19 @@ impl Pipeline {
             ),
         }));
         remote.wait_for_fill(&have);
-        if let Some(r) = refetch {
-            remote.set_refetch(r, parses.clone());
-        }
         let (pool, pool_task, prepare) = (stages.pool, stages.pool_task, stages.prepare);
+        if let Some((fetcher, finders)) = refetch {
+            let refetch = reverify::PoolRefetch {
+                pool: pool.clone(),
+                fetcher,
+                finders,
+                lookup_wait: reverify::LOOKUP_WAIT,
+                dial_wait: reverify::DIAL_WAIT,
+                peers: reverify::PEERS,
+                dialing: Arc::new(tokio::sync::Semaphore::new(reverify::DIALING)),
+            };
+            remote.set_refetch(Arc::new(refetch), parses.clone());
+        }
         // X-latency-searchable: the gate splits its latency by the local
         // pool's admission backlog regime.
         gate.watch_backlog(pool.stats().backlog_timeline.clone());
@@ -1571,6 +1607,8 @@ impl Pipeline {
             ingest_backoff: Default::default(),
             stopping: false,
             sweep: Default::default(),
+            gate_claims: Default::default(),
+            key_scan: Default::default(),
             verify: unverified::Verify {
                 on: config.verify_unverified,
                 ..Default::default()

@@ -19,9 +19,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use lodestar_companions::CompanionId;
+use lodestar_companions::adapter::{
+    AdapterError, GuardedHttp, Limits, ProbeRequest, RequestPath, Target,
+};
+use lodestar_companions::detect::{CompanionHttp, LISTENER_UNTRUSTED};
+use lodestar_companions::inputs::PortNumber;
+use lodestar_companions::loopback::{Approved, PeerGuard};
+use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::{
     Companion, EnvName, NoHook, SpawnSpec, Supervisor, Timings, contain, pidfile, process,
 };
+use lodestar_integrations::net::{GuardedClient, ListenerRefusal, NetError, NetPolicy};
 use rustix::process::{Pid, WaitOptions, waitpid};
 
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -83,6 +91,22 @@ fn fake_companion() {
             });
             hang()
         }
+        // Starts `answer` as a process without a parent, then stays.
+        "away" => {
+            let _ = again("away-between")
+                .env("FAKE_PIDFILE", env("FAKE_PIDFILE"))
+                .status();
+            hang()
+        }
+        #[allow(clippy::zombie_processes)]
+        "away-between" => {
+            let _ = again("answer")
+                .env("FAKE_PIDFILE", env("FAKE_PIDFILE"))
+                .spawn()
+                .unwrap_or_else(|e| panic!("{e}"));
+            std::process::exit(0)
+        }
+        "answer" => answer(Path::new(&env("FAKE_PIDFILE"))),
         "hang" => hang(),
         // Starts a `hang` child of its own and stays.
         #[allow(clippy::zombie_processes)]
@@ -98,6 +122,36 @@ fn hang() -> ! {
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }
+}
+
+/// Listens at the address in `<pids>.at`, writes the one it got to
+/// `<pids>.on`, and answers each request with 200. What it was sent goes to
+/// `<pids>.got`.
+fn answer(pids: &Path) -> ! {
+    let _ = rustix::process::setsid();
+    let at = std::fs::read_to_string(pids.with_extension("at")).unwrap_or_default();
+    let listener = std::net::TcpListener::bind(at.trim()).unwrap_or_else(|e| panic!("{e}"));
+    let mut got =
+        std::fs::File::create(pids.with_extension("got")).unwrap_or_else(|e| panic!("{e}"));
+    write_pid(pids);
+    let on = listener
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let tmp = pids.with_extension("on.tmp");
+    std::fs::write(&tmp, on).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::rename(&tmp, pids.with_extension("on")).unwrap_or_else(|e| panic!("{e}"));
+    for conn in listener.incoming().flatten() {
+        let mut conn = conn;
+        let mut buf = [0u8; 4096];
+        let n = std::io::Read::read(&mut conn, &mut buf).unwrap_or(0);
+        let _ = got.write_all(&buf[..n]).and_then(|()| got.flush());
+        if n > 0 {
+            let _ = conn
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    }
+    hang()
 }
 
 fn write_pid(path: &Path) {
@@ -159,6 +213,7 @@ fn companion_in(data: &Path, mode: &str, pids: &Path) -> Companion {
         probe: None,
         secrets: Vec::new(),
         stop: None,
+        prepare: None,
     }
 }
 
@@ -508,6 +563,180 @@ fn an_exited_stray_is_collected_and_a_running_one_is_left() {
     assert!(running(live.id()), "a running one was touched");
     let _ = live.kill();
     let _ = live.wait();
+}
+
+/// A folder for one `answer` that listens at `at`.
+fn answering(dir: &Path, name: &str, at: &str) -> PathBuf {
+    let pids = dir.join(name).with_extension("pid");
+    std::fs::write(pids.with_extension("at"), at).unwrap_or_else(|e| panic!("{e}"));
+    pids
+}
+
+/// The address `answer` got.
+fn listens_on(pids: &Path) -> std::net::SocketAddr {
+    let mut on = None;
+    wait_until("an address", || {
+        on = std::fs::read_to_string(pids.with_extension("on"))
+            .ok()
+            .and_then(|s| s.parse().ok());
+        on.is_some()
+    });
+    on.unwrap_or_else(|| panic!("no address"))
+}
+
+fn got(pids: &Path) -> Vec<u8> {
+    std::fs::read(pids.with_extension("got")).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// An app you run yourself: under this account, and not started by this
+/// process or by a companion.
+struct App(PathBuf);
+
+impl App {
+    fn start(pids: PathBuf) -> App {
+        use rustix::process::{getpid, set_child_subreaper};
+        set_child_subreaper(None).unwrap_or_else(|e| panic!("{e}"));
+        let started = again("away-between").env("FAKE_PIDFILE", &pids).status();
+        let app = App(pids);
+        let _ = listens_on(&app.0);
+        set_child_subreaper(Some(getpid())).unwrap_or_else(|e| panic!("{e}"));
+        assert!(started.is_ok_and(|s| s.success()));
+        app
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let pid = std::fs::read_to_string(&self.0)
+            .ok()
+            .and_then(|s| s.parse().ok());
+        if let Some(pid) = pid.and_then(Pid::from_raw) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+/// Sends a request with a body to `url` as every guarded client does, and,
+/// for a loopback port, as the companions' own client does.
+async fn sent(url: &str, runs: &Arc<Bindings>) -> Result<u16, NetError> {
+    let guard = PeerGuard::new(Arc::new(Approved::new())).with_bindings(runs.clone());
+    let client = GuardedClient::new(NetPolicy::download_client(), Duration::from_secs(15))
+        .and_then(|c| c.with_peer_check(Arc::new(guard)))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let url: reqwest::Url = url.parse().unwrap_or_else(|e| panic!("{e}"));
+    let mut req = reqwest::Request::new(reqwest::Method::POST, url);
+    *req.body_mut() = Some("password=x".into());
+    client.send(req).await.map(|r| r.status().as_u16())
+}
+
+async fn sent_by_companions(port: u16) -> Result<u16, AdapterError> {
+    let client = CompanionHttp::new().unwrap_or_else(|e| panic!("{e:?}"));
+    let target = Target::Loopback(PortNumber::new(port).unwrap_or_else(|e| panic!("{e:?}")));
+    let path = RequestPath::parse("/api").unwrap_or_else(|e| panic!("{e:?}"));
+    let limits = Limits::new(Duration::from_secs(15), 1024).unwrap_or_else(|e| panic!("{e:?}"));
+    let req = ProbeRequest::new(&target, path, limits).post(b"password=x".to_vec());
+    client.send(req).await.map(|r| r.status())
+}
+
+/// A companion, and what it starts, is told from an app of yours under the
+/// same account: it's recognised by its run on its own port.
+#[test]
+fn a_companion_is_recognised_on_its_own_port() {
+    let _one = serial();
+    runtime().block_on(a_companion_is_recognised_on_its_own_port_run());
+}
+
+async fn a_companion_is_recognised_on_its_own_port_run() {
+    let none = Arc::new(Bindings::new());
+    let refused = Err(NetError::Listener(ListenerRefusal::Untrusted));
+    for mode in ["answer", "away"] {
+        let data = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let mut sup = Supervisor::new(data.path().to_owned(), Arc::new(NoHook), slow())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let pids = answering(data.path(), "companion", "127.0.0.1:0");
+        sup.add(companion_in(data.path(), mode, &pids))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let at = listens_on(&pids);
+        if mode == "away" {
+            started_pid(&pids, None);
+        }
+        assert_eq!(
+            sent(&format!("http://{at}/"), &none).await,
+            refused,
+            "{mode}"
+        );
+        assert_eq!(
+            sent_by_companions(at.port()).await,
+            Err(AdapterError::Refused(LISTENER_UNTRUSTED)),
+            "{mode}"
+        );
+        assert!(got(&pids).is_empty(), "{mode}: it was sent something");
+
+        // On the port Lodestar runs it on, its own process is.
+        let runs = Arc::new(Bindings::new());
+        assert!(runs.claim(at.port()));
+        let status = sup
+            .status(&id("qbittorrent"))
+            .unwrap_or_else(|| panic!("no status"));
+        runs.attach(at.port(), status);
+        let own = sent(&format!("http://{at}/"), &runs).await;
+        match mode {
+            "answer" => assert_eq!(own, Ok(200)),
+            _ => assert_eq!(own, refused),
+        }
+        sup.shutdown().await;
+    }
+}
+
+/// While a companion runs, an app of yours under the same account is still
+/// reached, at `127.0.0.1` first when its address says `localhost`.
+#[test]
+fn your_own_app_is_reached_while_a_companion_runs() {
+    let _one = serial();
+    runtime().block_on(your_own_app_is_reached_while_a_companion_runs_run());
+}
+
+async fn your_own_app_is_reached_while_a_companion_runs_run() {
+    let none = Arc::new(Bindings::new());
+    let data = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let app = App::start(answering(data.path(), "app", "127.0.0.1:0"));
+    let port = listens_on(&app.0).port();
+    assert_eq!(
+        sent(&format!("http://127.0.0.1:{port}/"), &none).await,
+        Ok(200)
+    );
+
+    let mut sup = Supervisor::new(data.path().to_owned(), Arc::new(NoHook), slow())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // Without IPv6, the companion listens elsewhere, which changes nothing.
+    let v6 = std::net::TcpListener::bind("[::1]:0").is_ok();
+    let at = match v6 {
+        true => format!("[::1]:{port}"),
+        false => "127.0.0.1:0".to_owned(),
+    };
+    let pids = answering(data.path(), "companion", &at);
+    sup.add(companion_in(data.path(), "answer", &pids))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let _ = listens_on(&pids);
+    for host in ["127.0.0.1", "localhost"] {
+        assert_eq!(
+            sent(&format!("http://{host}:{port}/"), &none).await,
+            Ok(200),
+            "{host}"
+        );
+    }
+    assert_eq!(sent_by_companions(port).await, Ok(200));
+    if v6 {
+        assert_eq!(
+            sent(&format!("http://[::1]:{port}/"), &none).await,
+            Err(NetError::Listener(ListenerRefusal::Untrusted))
+        );
+    }
+    assert!(got(&pids).is_empty(), "the companion was sent something");
+    assert!(!got(&app.0).is_empty());
+    sup.shutdown().await;
 }
 
 #[test]

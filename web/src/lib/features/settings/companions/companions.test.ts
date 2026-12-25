@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { initLocale } from '$lib/i18n/locale.svelte';
 import CompanionsScreen from './CompanionsScreen.svelte';
 import { interfaceWords, wordsFor } from './logic';
+import { CompanionsStore } from './store.svelte';
 
 const clip = vi.hoisted(() => ({
 	result: 'copied' as 'copied' | 'manual',
@@ -412,6 +413,229 @@ describe('the sandbox (owner cq3)', () => {
 		});
 		await open();
 		expect(screen.queryByTestId('row-sandbox')).toBeNull();
+	});
+});
+
+describe('a start that failed', () => {
+	const failed = (failure: unknown) =>
+		row({ id: 'prowlarr', name: 'Prowlarr', installed: '1.28.2', health: 'unhealthy', failure });
+	const text = () => document.body.textContent ?? '';
+
+	it('names the file and the line to delete', async () => {
+		companions[1] = failed({
+			code: 'host_settings_refused',
+			file: '/data/companions/prowlarr/home/config.xml',
+			setting: 'LogSizeLimit'
+		});
+		await open();
+		await until(() => expect(text()).toContain("Prowlarr didn't start"));
+		expect(text()).toContain('/data/companions/prowlarr/home/config.xml');
+		expect(text()).toContain('<LogSizeLimit>');
+		expect(text()).toContain('choose Restart');
+	});
+	it('says how to open the file on Windows', async () => {
+		const file = 'C:\\ProgramData\\Lodestar\\companions\\prowlarr\\home\\config.xml';
+		companions[1] = failed({ code: 'host_settings_refused', file, setting: 'Branch' });
+		await open();
+		await until(() => expect(text()).toContain('Run as administrator'));
+		expect(text()).toContain(file);
+	});
+	it('says to make a new key when there is none', async () => {
+		companions[1] = failed({ code: 'api_key_missing', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain('has no API key for Prowlarr'));
+	});
+	it('says to check the disk when its login could not be saved', async () => {
+		companions[1] = failed({ code: 'login_not_saved', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain("couldn't save its login setting"));
+		expect(text()).toContain("isn't full");
+	});
+	it('names a damaged settings file', async () => {
+		companions[1] = failed({ code: 'settings_damaged', file: '/data/config.xml', setting: null });
+		await open();
+		await until(() => expect(text()).toContain('settings file is damaged'));
+		expect(text()).toContain('/data/config.xml');
+		expect(text()).toContain('Rename this file');
+		expect(text()).not.toContain('PowerShell');
+		expect(text()).toContain('If it uses Postgres');
+	});
+	it('gives a command to rename a damaged file on Windows', async () => {
+		const file = "C:\\ProgramData\\Ann's ‘Lodestar’ $(x)\\config.xml";
+		companions[1] = failed({ code: 'settings_damaged', file, setting: null });
+		await open();
+		await until(() => expect(text()).toContain('PowerShell with Run as administrator'));
+		expect(text()).toContain(
+			"Rename-Item -LiteralPath 'C:\\ProgramData\\Ann''s ‘‘Lodestar’’ $(x)\\config.xml' " +
+				'-NewName "config-$(Get-Date -Format yyyyMMdd-HHmmss).xml"'
+		);
+		expect(text()).toContain("Don't open the folder in File Explorer");
+		expect(text()).not.toContain('Rename this file');
+	});
+	it('points to the log when no setting is known', async () => {
+		companions[1] = failed({ code: 'host_settings_refused', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain("Prowlarr's log names the setting"));
+	});
+	it('says it was stopped when its page asked for no login', async () => {
+		companions[1] = failed({ code: 'login_not_asked', file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain('its web page opened without a login'));
+	});
+});
+
+describe('the web login', () => {
+	const prowlarr = (login: unknown) =>
+		row({ id: 'prowlarr', name: 'Prowlarr', installed: '1.28.2', health: 'healthy', login });
+	const text = () => document.body.textContent ?? '';
+
+	it('says who signs in and where the password is', async () => {
+		companions[1] = prowlarr({ user: 'lodestar', changed: null });
+		await open();
+		await until(() => expect(text()).toContain("Sign in to Prowlarr's web page as lodestar."));
+		expect(text()).toContain('Passwords and keys');
+		expect(text()).not.toContain('Lodestar turned on');
+	});
+	it('names your own login when you made it', async () => {
+		companions[1] = prowlarr({ user: null, changed: null });
+		await open();
+		await until(() => expect(text()).toContain('with the login you made there'));
+	});
+	it.each([
+		['none', 'had no login set'],
+		['external', 'left its login to another program'],
+		['local', "login didn't cover local addresses"]
+	])('says what changed from %s, and that Lodestar looks after it', async (changed, words) => {
+		companions[1] = prowlarr({ user: 'lodestar', changed });
+		await open();
+		await until(() => expect(text()).toContain("Lodestar turned on Prowlarr's login"));
+		expect(text()).toContain(words);
+		expect(text()).toContain('it goes back within a few minutes');
+		expect(text()).toContain('as lodestar');
+	});
+	it.each([
+		['login_yours', "Lodestar can't change its password"],
+		['login_not_set', "didn't confirm the new password"]
+	])('says why a new password was not set: %s', async (code, words) => {
+		companions[1] = row({
+			id: 'prowlarr',
+			name: 'Prowlarr',
+			installed: '1.28.2',
+			health: 'healthy',
+			credentials: ['webui_password']
+		});
+		answers['POST /companions/prowlarr/credentials/webui_password/regenerate'] = () =>
+			fail(409, code);
+		await open();
+		const its = within(document.querySelector<HTMLElement>('[data-companion="prowlarr"]')!);
+		await fireEvent.click(its.getByRole('button', { name: 'Passwords and keys' }));
+		await fireEvent.click(
+			await its.findByRole('button', { name: 'Make a new one' }, { timeout: 10_000 })
+		);
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Make a new one' }));
+		await until(() => expect(text()).toContain(words));
+	});
+	it('drops the notice once the password is shown', async () => {
+		companions[1] = prowlarr({ user: 'lodestar', changed: 'none' });
+		answers['POST /companions/prowlarr/credentials/webui_password/reveal'] = () => {
+			companions[1] = prowlarr({ user: 'lodestar', changed: null });
+			return reply(200, { field: 'webui_password', id: 'prowlarr', value: 'made-up' });
+		};
+		answers['GET /companions/prowlarr'] = () => reply(200, companions[1]);
+		const store = new CompanionsStore();
+		await store.load();
+		expect(store.items[1]?.login?.changed).toBe('none');
+		expect(await store.reveal('prowlarr', 'webui_password', 'x')).toBe('made-up');
+		await until(() => expect(store.items[1]?.login?.changed).toBeNull());
+	});
+	const ask = async (login: unknown) => {
+		companions[1] = prowlarr(login);
+		answers['GET /companions/prowlarr'] = () => reply(200, companions[1]);
+		await open();
+		const its = within(document.querySelector<HTMLElement>('[data-companion="prowlarr"]')!);
+		await fireEvent.click(its.getByRole('button', { name: 'Login setting' }));
+		await until(() => expect(document.querySelector('[data-login-ask]')).toBeTruthy());
+		return within(document.querySelector<HTMLElement>('[data-login-ask]')!);
+	};
+	const PUT = 'PUT /companions/prowlarr/login';
+	const saved = (applied: boolean, ask: string) => () => {
+		companions[1] = prowlarr({ user: 'lodestar', changed: null, ask });
+		return reply(200, { applied, ask, id: 'prowlarr' });
+	};
+	it('asks fewer people only with the password, and says what that lets in', async () => {
+		answers[PUT] = saved(true, 'not_local');
+		const form = await ask({ user: 'lodestar', changed: null, ask: 'always' });
+		const chosen = (name: string) => form.getByRole<HTMLInputElement>('radio', { name });
+		expect(chosen('Always (recommended)').checked).toBe(true);
+		expect(form.getAllByRole('radio')).toHaveLength(2);
+		expect(text()).not.toContain('reverse proxy');
+		await fireEvent.click(chosen('Not for local addresses'));
+		expect(text()).toContain('If a reverse proxy on this computer opens Prowlarr to others');
+		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		expect(dialog.textContent).toContain('Any program or person on it can then control Prowlarr');
+		expect(dialog.textContent).toContain('any Docker container on this computer');
+		expect(dialog.textContent).toContain('possibly people from the internet too');
+		expect(dialog.textContent).toContain('passes visitors on to Prowlarr');
+		expect(sent).toEqual([]);
+		const password = dialog.querySelector<HTMLInputElement>('input[type="password"]')!;
+		await fireEvent.input(password, { target: { value: 'secret-pw' } });
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+		await until(() => expect(bodies[PUT]).toEqual({ ask: 'not_local', password: 'secret-pw' }));
+		await until(() => expect(text()).toContain("Saved. It's in effect now."));
+		expect(text()).toContain('Login setting: not for local addresses.');
+		expect(text()).not.toMatch(/doesn't ask|can reach/);
+		expect(document.querySelector('[data-login-ask]')).toBeNull();
+	});
+	it('goes back to everyone without a password', async () => {
+		answers[PUT] = saved(false, 'always');
+		const form = await ask({ user: 'lodestar', changed: null, ask: 'not_local' });
+		await fireEvent.click(form.getByRole('radio', { name: 'Always (recommended)' }));
+		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
+		await until(() => expect(bodies[PUT]).toEqual({ ask: 'always' }));
+		expect(screen.queryByRole('dialog')).toBeNull();
+		await until(() => expect(text()).toContain('It takes effect when Prowlarr next starts'));
+	});
+	it('says why it was not saved', async () => {
+		answers[PUT] = () => fail(409, 'busy');
+		const form = await ask({ user: 'lodestar', changed: null, ask: 'not_local' });
+		expect(form.queryByRole('button', { name: "Use Lodestar's login instead" })).toBeNull();
+		await fireEvent.click(form.getByRole('radio', { name: 'Always (recommended)' }));
+		await fireEvent.click(form.getByRole('button', { name: 'Save' }));
+		await until(() => expect(text()).toContain('Something else is changing this companion'));
+		expect(text()).not.toContain('raw busy text');
+	});
+	it("puts Lodestar's login in place of yours once you confirm", async () => {
+		const POST = 'POST /companions/prowlarr/login/lodestar';
+		answers[POST] = () => {
+			companions[1] = prowlarr({ user: 'lodestar', changed: null, ask: 'always' });
+			return reply(202, { id: 'prowlarr' });
+		};
+		const form = await ask({ user: null, changed: null, ask: 'always' });
+		const action = { name: "Use Lodestar's login instead" };
+		await fireEvent.click(form.getByRole('button', action));
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		expect(dialog.textContent).toContain('The login you made in Prowlarr stops working');
+		expect(sent).toEqual([]);
+		await fireEvent.click(within(dialog).getByRole('button', action));
+		await until(() => expect(posts()).toHaveLength(1));
+		await until(() => expect(text()).toContain('Sign in to Prowlarr as lodestar'));
+	});
+	it("says Lodestar's login wasn't confirmed, in this panel's words", async () => {
+		answers['POST /companions/prowlarr/login/lodestar'] = () => fail(409, 'login_not_set');
+		const form = await ask({ user: null, changed: null, ask: 'always' });
+		const action = { name: "Use Lodestar's login instead" };
+		await fireEvent.click(form.getByRole('button', action));
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.click(within(dialog).getByRole('button', action));
+		await until(() => expect(text()).toContain("Prowlarr didn't confirm the new login"));
+		expect(text()).not.toContain('make a new one');
+	});
+	it('shows nothing without one', async () => {
+		companions[0] = row({ installed: '5.0.0', login: null });
+		await open();
+		expect(text()).not.toContain('Sign in to');
 	});
 });
 

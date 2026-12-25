@@ -348,6 +348,7 @@ fn listening_or_own(port: u16) -> Option<Listening> {
                 bound: b.parse().unwrap(),
                 account: Some(own.clone()),
                 program: None,
+                kin: lodestar_companions::loopback::Kin::Apart,
             })
             .collect();
         Some(Listening {
@@ -1591,6 +1592,7 @@ fn fixture_told(uid: Arc<Mutex<Option<u32>>>) -> Fixture {
         bound: "0.0.0.0".parse().unwrap(),
         account: uid.lock().unwrap().map(Account::Uid),
         program: None,
+        kin: lodestar_companions::loopback::Kin::Apart,
     })
 }
 
@@ -1626,6 +1628,7 @@ async fn a_program_not_installed_under_program_files_cant_be_approved() {
             created: 7,
             session: 1,
         }),
+        kin: lodestar_companions::loopback::Kin::Apart,
     });
     let g = &f.guided;
     let id = || "qbittorrent".to_owned();

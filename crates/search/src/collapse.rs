@@ -638,7 +638,8 @@ pub(crate) fn members(
         return Ok(out);
     }
     let batch = batch.max(1);
-    let field = lease.index().fields().title_identity;
+    let fields = lease.index().fields();
+    let field = fields.title_identity;
     let searcher = lease.searcher();
     let compiled = lease.compiled();
     // Its file clauses' sets go with this pass (X-search-load-10m).
@@ -651,10 +652,22 @@ pub(crate) fn members(
     for (ord, reader) in searcher.segment_readers().iter().enumerate() {
         cancel.check()?;
         let inverted = reader.inverted_index(field)?;
+        // v10: a group's 32-bit term can hold another group's members
+        // too; each member found is checked against `group_key`. An older
+        // index's terms are the keys.
+        let column = if fields.narrow_keys {
+            // A segment without the column has no identities either.
+            match key_column(reader)? {
+                Some(c) => Some(c),
+                None => continue,
+            }
+        } else {
+            None
+        };
         let mut lists = Vec::new();
         let mut heads: BinaryHeap<Reverse<(DocId, usize)>> = BinaryHeap::new();
         for &k in keys {
-            let term = Term::from_field_u64(field, k);
+            let term = Term::from_field_u64(field, fields.key_term(k));
             if let Some(p) = inverted
                 .read_postings(&term, IndexRecordOption::Basic)
                 .map_err(Error::Io)?
@@ -680,7 +693,7 @@ pub(crate) fn members(
             }
             let (list, k) = &mut lists[i];
             let next = if at == head {
-                if m.passes_at(head) {
+                if crate::key::holds(column.as_ref(), head, *k) && m.passes_at(head) {
                     *out.count.entry(*k).or_default() += 1;
                     if after.is_some() && !out.served.contains(k) {
                         pending.push((*k, DocAddress::new(ord as u32, head)));

@@ -77,10 +77,11 @@ pub use compress::{BlobCodec, Codec, Compressed};
 pub use filetree::{CodecError, FileTree};
 pub use filter::{
     ASIDE_PIN_PREFIX, CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_GATE_AFTER_KEY,
+    CORE_GATE_CLAIMS_FAILED_KEY, CORE_GATE_CLAIMS_FAILED_SINCE_KEY, CORE_GATE_CLAIMS_KEY,
     CORE_GATE_FAILED_KEY, CORE_GATE_FAILED_SINCE_KEY, CORE_GATE_KEY, CORE_GATE_SQL,
     CORE_GATE_STALL_AFTER, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY,
     CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CoreGate, CorePass, FLOOR_RULES,
-    FilesBound, FilterHit, FilterState, Filtered, Floored, Held, HoldRow, KEPT_RULES,
+    FilesBound, FilterHit, FilterState, Filtered, Floored, GATE_DONE, Held, HoldRow, KEPT_RULES,
     LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, SigAside, Tombstone, WORKER_FLOOR_PREFIX,
     held_rule, hold_rank, is_floor_hold, is_kept_hold,
 };
@@ -115,6 +116,7 @@ pub use schema::{PACKS_DEFAULTS_KEY, PACKS_FRESH_KEY, SNAPSHOT_MARGIN, latest_sc
 pub use settings::RawSetting;
 pub use sources::{
     MAX_SOURCES, QueueHolder, QueuedKey, SourceId, SourceRow, SourceSetting, SourceState,
+    SourceWrites,
 };
 pub use subscriptions::{ListCounts, NewSubscription, Refresh, Subscription};
 pub use swarm::{
@@ -167,6 +169,21 @@ pub mod flags {
     /// stored torrents ([`crate::Store::set_rejudged_at`]) keeps them,
     /// adding what today's rules give, and never clears one.
     pub const MARKS_KEPT: i64 = 1 << 16;
+    /// What the info dict alone says ([`crate::Prepared::flags`]): a check
+    /// of a remote row ([`crate::Store::settle_remote`]) compares these.
+    pub const FROM_DICT: i64 = PRIVATE | V2 | HYBRID | PADDING | SYMLINKS | SINGLE_FILE | WARNINGS;
+    /// What this server sets on a row, whatever its dict says: never a
+    /// difference in such a check.
+    pub const SET_HERE: i64 = IMPORTED
+        | BACKFILL
+        | FILES_PARTIAL
+        | PRIVATE_SOURCE
+        | HIDDEN
+        | DEMOTED
+        | FLAGGED
+        | REMOTE_UNVERIFIED
+        | LIST_PENDING
+        | MARKS_KEPT;
     /// What no reader serves ([`crate::Store::serves`]): a row with any of
     /// these bits isn't shown, sent or indexed.
     pub const UNSERVED: i64 = LIST_PENDING;
@@ -204,6 +221,10 @@ pub enum Error {
     /// sent again after the job resumes. Unlike a sequence gap, it isn't
     /// a fault.
     ImportNotRunning,
+    /// Your corrections or classification rules changed since a batch that
+    /// holds a stored torrent read them ([`WriteBatch::holds_gen`]):
+    /// that write wrote nothing, and the caller judges it again.
+    CorrectionsMoved,
     /// A usenet item met a promote or verify path: nothing verifies one
     /// (UN-0, `unverified::Network::Usenet`).
     NeverVerified,
@@ -254,6 +275,7 @@ impl fmt::Display for Error {
             Error::NotFound(what) => write!(f, "not found: {what}"),
             Error::Full(what) => write!(f, "over a limit: {what}"),
             Error::ImportNotRunning => write!(f, "the import job isn't taking batches"),
+            Error::CorrectionsMoved => write!(f, "a correction changed since it was read"),
             Error::NeverVerified => write!(f, "a usenet item is never verified"),
             Error::WalUnavailable => write!(
                 f,
@@ -715,6 +737,11 @@ pub struct WriteBatch<'a> {
     /// made under (§20.9). If it has changed since, the torrents are
     /// written but marked for enriching again ([`Written::stale_class`]).
     pub class_gen: Option<i64>,
+    /// The classification generation your corrections were read at, when
+    /// `filtered` holds a torrent already stored: if it has changed since,
+    /// nothing is written ([`Error::CorrectionsMoved`]) and the caller
+    /// reads them again. `None` skips the check.
+    pub holds_gen: Option<i64>,
     /// The lists epoch ([`list_pending::LISTS_EPOCH_KEY`]) of the engine
     /// that judged the batch's torrents, read before it judged them; `None`
     /// counts as an engine that saw no list change. When the store's lists
@@ -1041,6 +1068,11 @@ impl Store {
             workers::check_attributed(pt, batch.prepared_by.get(i).copied().unwrap_or(0))?;
         }
         let tx = begin_write(conn)?;
+        if let Some(g) = batch.holds_gen
+            && rules::class_gen(&tx)? != g
+        {
+            return Err(Error::CorrectionsMoved);
+        }
         let max_before = blob_check::max_id(&tx)?;
         // What the floor-marked lists hold now, for `is_held`: a list
         // version applied after this batch was judged keeps it out.
@@ -1131,9 +1163,8 @@ impl Store {
             .map(|u| swarm::apply(&tx, u))
             .collect::<Result<_>>()?;
         insights::write(&tx, batch.counters, batch.cohorts, batch.events)?;
-        filter::write_with_sigs(&tx, batch.filtered, batch.hold_sigs)?;
         // Nothing stays stored under a hash this batch holds back.
-        let deleted = delete_held(&tx, batch.filtered)?;
+        let deleted = write_holds(&tx, batch.filtered, batch.hold_sigs)?;
         let stale_class = match batch.class_gen {
             Some(g) if rules::class_gen(&tx)? != g => {
                 let mut stmt = tx.prepare_cached(
@@ -1257,13 +1288,7 @@ impl Store {
         for r in refiled {
             if r.filtered.held.is_some() {
                 filter::refiled_sig(&tx, &self.codec, r, &mut sigs)?;
-                // Cached: the delete carries Insights' trigger.
-                deleted |= tx
-                    .prepare_cached("DELETE FROM torrents WHERE id = ?1")?
-                    .execute([r.id])?
-                    > 0;
-                tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
-                    .execute([r.id])?;
+                deleted |= !delete_stored_ids(&tx, &[r.id])?.is_empty();
             } else if r.flags != 0 {
                 let marked = tx.execute(
                     "UPDATE torrents SET flags = flags | ?2 WHERE id = ?1 AND flags & ?2 != ?2",
@@ -1276,7 +1301,7 @@ impl Store {
             }
             filtered.push(r.filtered);
         }
-        filter::write_with_sigs(&tx, &filtered, &sigs)?;
+        deleted |= !write_holds(&tx, &filtered, &sigs)?.is_empty();
         tx.commit()?;
         if deleted {
             self.scrub_wal();
@@ -1387,7 +1412,7 @@ impl Store {
                 filtered.push(r.filtered);
             }
         }
-        filter::write_with_sigs(&tx, &filtered, &sigs)?;
+        deleted |= !write_holds(&tx, &filtered, &sigs)?.is_empty();
         tx.commit()?;
         if deleted {
             self.scrub_wal();
@@ -2235,6 +2260,22 @@ impl Store {
         Ok(())
     }
 
+    /// [`checkpoint`](Store::checkpoint), waiting at most `wait` for other
+    /// connections instead of the store's busy timeout. Whether the WAL is
+    /// empty now: a reader still on it, or a writer, leaves it as it is.
+    /// While another connection is checkpointing, SQLite says busy at once,
+    /// without waiting.
+    pub fn checkpoint_within(&self, wait: std::time::Duration) -> Result<bool> {
+        self.conn.busy_timeout(wait)?;
+        let busy = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            });
+        self.conn.busy_timeout(schema::BUSY_TIMEOUT)?;
+        Ok(busy? == 0)
+    }
+
     /// Tunes this connection for a long run of large write transactions
     /// (an offline import, X-import-rate-1m) with a page cache of
     /// `Some(cache_mib)`, or back to SQLite's defaults with `None`. Only
@@ -2361,11 +2402,17 @@ fn is_held(tx: &Connection, hashes: impl Iterator<Item = InfoHash>) -> Result<bo
     Ok(pairs::held_hashes(tx, &hashes)?.is_some())
 }
 
-/// Deletes the stored torrents under any hash a held decision in
-/// `filtered` covers, and logs them so the search indexer drops their
-/// documents: in the hold's own transaction, as every other hold path
-/// does. Returns the deleted ids.
-fn delete_held(tx: &Connection, filtered: &[Filtered<'_>]) -> Result<Vec<i64>> {
+/// Writes `filtered` with `sigs` ([`filter::write_with_sigs`]), and deletes
+/// the stored torrents under any hash a held decision among them covers,
+/// or a hash paired with it, each logged so the search indexer drops its
+/// document: every write that records a hold goes through here, so nothing
+/// stays stored under one. Returns the deleted ids.
+pub(crate) fn write_holds(
+    tx: &rusqlite::Transaction<'_>,
+    filtered: &[Filtered<'_>],
+    sigs: &[([u8; 20], u64)],
+) -> Result<Vec<i64>> {
+    filter::write_with_sigs(tx, filtered, sigs)?;
     let mut ids = Vec::new();
     for f in filtered.iter().filter(|f| f.held.is_some()) {
         ids.extend(delete_stored_under(tx, f.hashes)?);

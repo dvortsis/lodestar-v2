@@ -153,7 +153,11 @@ impl Writers {
             MmapDirectory::open(dir).expect("mmap"),
             MmapDirectory::open(&files_dir).expect("mmap"),
         );
-        let main = Index::open_or_create(md.clone(), s).expect("index");
+        let main = Index::builder()
+            .schema(s)
+            .settings(schema::settings())
+            .open_or_create(md.clone())
+            .expect("index");
         let file = Index::builder()
             .schema(fs)
             .settings(files::settings())
@@ -186,7 +190,11 @@ impl Writers {
                 .writer
                 .add_document(doc.to_document(&self.fields))
                 .expect("add");
-            for d in files::file_docs(id as u64, &tree) {
+            for d in files::file_docs(
+                id as u64,
+                &tree,
+                lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+            ) {
                 self.files
                     .writer
                     .add_document(d.to_document(&self.file_fields))

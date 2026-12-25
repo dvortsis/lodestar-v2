@@ -19,10 +19,10 @@
 
 use std::cell::OnceCell;
 
-use lodestar_classify::FileInfo;
-use lodestar_search::query::TextField;
+use lodestar_classify::{Classification, FileInfo};
+use lodestar_search::Node;
+use lodestar_search::query::{TagKey, TextField};
 use lodestar_search::tokenizer::{MAX_TOKEN_BYTES, TokKind, tokenize};
-use lodestar_search::{DocEnrichment, Node};
 
 /// A torrent's tag keys, built on first use.
 pub(crate) type Tags<'a, 't> = &'a dyn Fn() -> &'t IdSet;
@@ -320,6 +320,17 @@ impl DocKeys {
         files: &[FileInfo],
         near: Option<&std::sync::Arc<NearTerms>>,
     ) -> DocKeys {
+        DocKeys::scanned(name, files, near, true)
+    }
+
+    /// [`DocKeys::with_near`], remembering what each word came after
+    /// (`names`) or not, which gives the same keys.
+    fn scanned(
+        name: &str,
+        files: &[FileInfo],
+        near: Option<&std::sync::Arc<NearTerms>>,
+        names: bool,
+    ) -> DocKeys {
         let bytes = name.len()
             + files
                 .iter()
@@ -336,8 +347,13 @@ impl DocKeys {
             vocabulary: Vocabulary {
                 buf: String::with_capacity(bytes.min(4096)),
                 words: Vec::with_capacity(128),
+                crowded: Default::default(),
             },
-            seen: [const { None }; SEEN],
+            seen: [0; SEEN],
+            words: Vec::with_capacity(128),
+            places: vec![At::default(); 2],
+            behind: false,
+            names,
             at: At::default(),
             near: near.map(|terms| Nearness {
                 terms: terms.clone(),
@@ -605,8 +621,32 @@ impl DocKeys {
     }
 }
 
-/// The tag keys of an enrichment.
-pub(crate) fn tag_keys(e: Option<&DocEnrichment>) -> IdSet {
+/// [`tag_key`] of `key:value` as [`lodestar_search::DocEnrichment`]'s tags
+/// have it, the value lowercased.
+fn tag_key_of(key: TagKey, value: &str) -> u64 {
+    if !value.is_ascii() {
+        return tag_key(&format!("{}:{}", key.as_str(), value.to_lowercase()));
+    }
+    let tag = b"\x01tag\x01".iter().chain(key.as_str().as_bytes());
+    let h = tag.chain(b":").fold(fnv_start(), |h, b| fnv_byte(h, *b));
+    let value = value.bytes().map(|b| b.to_ascii_lowercase());
+    fmix64(value.fold(h, fnv_byte))
+}
+
+/// The tag keys of the enrichment `class`'s record gives, without making
+/// it.
+pub(crate) fn class_tag_keys(class: &Classification) -> IdSet {
+    let mut keys = IdSet::default();
+    lodestar_search::class_tags(class, |key, value| {
+        keys.insert(tag_key_of(key, value));
+    });
+    keys
+}
+
+/// The tag keys of an enrichment, which [`class_tag_keys`] are checked
+/// against.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn tag_keys(e: Option<&lodestar_search::DocEnrichment>) -> IdSet {
     e.map(|e| e.tags.iter().map(|t| tag_key(t)).collect())
         .unwrap_or_default()
 }
@@ -894,7 +934,7 @@ impl<'a> Folders<'a> {
 }
 
 /// Slots of the word cache.
-const SEEN: usize = 64;
+const SEEN: usize = 512;
 
 /// A set of pair keys that may answer *yes* for a key never added
 /// (about 2% of the time at its sizing), never *no* for one that was:
@@ -1033,7 +1073,12 @@ fn pairs_could(
 struct Vocabulary {
     buf: String,
     words: Vec<Entry>,
+    /// The texts past [`CHAIN`] of one hash, hashed anew with a random key.
+    crowded: std::collections::HashSet<String>,
 }
+
+/// The most texts of one hash compared one by one.
+const CHAIN: usize = 8;
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
@@ -1043,8 +1088,8 @@ struct Entry {
     has: u64,
     starts: Starts,
     /// The next entry with the same hash, or [`NONE`]: texts whose hashes
-    /// collide are chained, so a crafted collision costs its own chain,
-    /// not a scan of every text.
+    /// collide are chained, up to [`CHAIN`] of them, so finding one costs
+    /// the same however many there are.
     next: u32,
 }
 
@@ -1100,18 +1145,38 @@ impl Vocabulary {
         i
     }
 
-    /// Whether `text` is in the chain of same-hash entries from `i`, or
-    /// else the chain's last entry, to add it after.
+    /// Whether `text` was added under the hash whose first entry is `i`, or
+    /// else the entry to push it after: [`NONE`] where the chain is full.
     fn find(&self, mut i: u32, text: Piece<'_>) -> Result<(), u32> {
-        loop {
+        for n in 1..=CHAIN {
+            crate::work::tick(1);
             let w = &self.words[i as usize];
             if text.is(self.text(w)) {
                 return Ok(());
             }
             if w.next == NONE {
-                return Err(i);
+                if n < CHAIN {
+                    return Err(i);
+                }
+                break;
             }
             i = w.next;
+        }
+        if self.crowded.contains(&text.owned()) {
+            Ok(())
+        } else {
+            Err(NONE)
+        }
+    }
+
+    /// Adds `text` under the hash whose first entry is `i`, unless it's
+    /// there.
+    fn add(&mut self, i: u32, text: Piece<'_>, starts: &mut Bloom) {
+        if let Err(after) = self.find(i, text) {
+            if after == NONE {
+                self.crowded.insert(text.owned());
+            }
+            self.push(text, after, starts);
         }
     }
 }
@@ -1125,6 +1190,18 @@ enum Piece<'a> {
 }
 
 impl Piece<'_> {
+    /// The text on its own.
+    #[cold]
+    fn owned(self) -> String {
+        match self {
+            Piece::Ascii(pieces) => {
+                let low = pieces.concat().to_ascii_lowercase();
+                String::from_utf8(low).expect("ASCII text")
+            }
+            Piece::Str(t) => t.to_owned(),
+        }
+    }
+
     fn is(self, text: &str) -> bool {
         match self {
             Piece::Str(t) => t == text,
@@ -1275,13 +1352,51 @@ impl Few {
 /// Where the scan is in one text (a name, or a path across its
 /// segments): the tokens at the last position, at the one before the
 /// previous word's last, and the previous word's second part.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct At {
     last: Few,
     before: Few,
     second: Option<u64>,
     /// The position the next word takes.
     pos: u32,
+    /// Names the rest of it, all but `pos`, for what comes next: two with
+    /// the same are alike in all the next word reads. [`UNNAMED`] is none.
+    id: u32,
+}
+
+/// An [`At`] nothing is remembered after.
+const UNNAMED: u32 = 0;
+/// The start of a text.
+const START: u32 = 1;
+/// The most places [`Scan`] names in one torrent: past them, words are
+/// scanned as if seen for the first time.
+const NAMED: usize = 4096;
+
+impl Default for At {
+    fn default() -> At {
+        At {
+            last: Few::default(),
+            before: Few::default(),
+            second: None,
+            pos: 0,
+            id: START,
+        }
+    }
+}
+
+/// A word kept in [`Scan::words`], and where it last came after what: when
+/// it comes there again, all it adds is added.
+#[derive(Debug, Clone, Copy)]
+struct Kept<'a> {
+    text: &'a [u8],
+    word: Word,
+    /// The [`At::id`] it came after, and what stood between ([`gap`]).
+    after: (u32, u8),
+    /// The [`At::id`] it left then.
+    left: u32,
+    /// The one it leaves after anything, when it's too long to join the
+    /// next word, or [`UNNAMED`] until it's named.
+    own: u32,
 }
 
 /// Collects a torrent's keys, and every pair of tokens at neighbouring
@@ -1294,7 +1409,16 @@ struct Scan<'a> {
     pairs: Bloom,
     starts: Bloom,
     vocabulary: Vocabulary,
-    seen: [Option<(&'a [u8], Word)>; SEEN],
+    /// The word cache: a slot's entry in `words`, plus one, or 0. A slot
+    /// taken over keeps its entry, so `words` has at most [`SEEN`].
+    seen: [u16; SEEN],
+    words: Vec<Kept<'a>>,
+    /// Each place named so far, by its id.
+    places: Vec<At>,
+    /// `at` is behind: only its `pos` and `id` are right.
+    behind: bool,
+    /// Whether places are named; tests compare with it off.
+    names: bool,
     at: At,
     near: Option<Nearness>,
     /// The NEAR terms' recent occurrences in the text being scanned.
@@ -1344,9 +1468,7 @@ impl<'a> Scan<'a> {
             // Almost always the same text again; a different one whose
             // hash collides is kept as well.
             Slot::Occupied(o) => {
-                if let Err(last) = self.vocabulary.find(*o.get(), text) {
-                    self.vocabulary.push(text, last, &mut self.starts);
-                }
+                self.vocabulary.add(*o.get(), text, &mut self.starts);
             }
         }
     }
@@ -1355,10 +1477,36 @@ impl<'a> Scan<'a> {
     /// continues the text before it at the next position (a path's next
     /// segment) unless [`Scan::at`] was reset.
     fn text(&mut self, text: &'a str) {
-        if !text.is_ascii() {
+        if text.is_ascii() {
+            self.ascii(text);
+            self.catch_up();
+        } else {
             self.other(text);
-            return;
         }
+    }
+
+    /// Brings `at` up to its id.
+    #[inline]
+    fn catch_up(&mut self) {
+        if std::mem::take(&mut self.behind) {
+            self.at = At {
+                pos: self.at.pos,
+                ..self.places[self.at.id as usize]
+            };
+        }
+    }
+
+    /// The id of `at`, new, or [`UNNAMED`] past [`NAMED`].
+    fn name(&mut self, at: At) -> u32 {
+        if !self.names || self.places.len() >= NAMED {
+            return UNNAMED;
+        }
+        let id = self.places.len() as u32;
+        self.places.push(At { id, ..at });
+        id
+    }
+
+    fn ascii(&mut self, text: &'a str) {
         let b = text.as_bytes();
         let hash = |h: u64, bytes: &[u8]| {
             bytes
@@ -1383,8 +1531,33 @@ impl<'a> Scan<'a> {
             let word = &b[s..e];
             let p = self.at.pos;
             let slot = slot(word);
-            let w = match &self.seen[slot] {
-                Some((seen, w)) if same(seen, word) => *w,
+            let mut kept = usize::from(self.seen[slot]);
+            let plain = b.get(e) != Some(&b'+');
+            // What stands between it and the previous word, where that
+            // could join them.
+            let gap = match prev {
+                Some((_, pe, _)) if s == pe + 1 => b[pe],
+                _ => 0,
+            };
+            let after = (self.at.id, gap);
+            let w = match kept.checked_sub(1).map(|i| &self.words[i]) {
+                Some(k) if same(k.text, word) => {
+                    if plain && k.after == after && after.0 != UNNAMED {
+                        // It came here before: only its NEAR terms and
+                        // its positions are new.
+                        let w = k.word;
+                        self.at.id = k.left;
+                        self.at.pos = p + w.width;
+                        self.behind = true;
+                        for k in w.near.0..w.near.1 {
+                            let (h, off, id) = self.near_words[k as usize];
+                            self.occur(h, p + off, Some(id));
+                        }
+                        prev = Some((s, e, p));
+                        continue;
+                    }
+                    k.word
+                }
                 _ => {
                     // A word is emitted whole when it splits, and as its
                     // one part when it doesn't: its text is a key either
@@ -1430,10 +1603,25 @@ impl<'a> Scan<'a> {
                         width,
                         near,
                     };
-                    self.seen[slot] = Some((word, w));
+                    let new = Kept {
+                        text: word,
+                        word: w,
+                        after: (UNNAMED, 0),
+                        left: UNNAMED,
+                        own: UNNAMED,
+                    };
+                    if kept == 0 {
+                        self.words.push(new);
+                        kept = self.words.len();
+                        self.seen[slot] = kept as u16;
+                    } else {
+                        self.words[kept - 1] = new;
+                    }
                     w
                 }
             };
+            self.catch_up();
+            let mut joins_near = false;
             // The word's tokens at its first position: the word or its
             // first part, its whole form, a trailing plus.
             let mut first = Few::one(w.full);
@@ -1472,6 +1660,7 @@ impl<'a> Scan<'a> {
                 if fits(pe - ps + word.len()) {
                     self.token(joined, &[&b[ps..pe], word]);
                     self.occur(joined, pp, None);
+                    joins_near = self.near.is_some();
                 }
                 pairs(&mut self.pairs, self.at.before.get(), &[joined]);
                 match self.at.second {
@@ -1512,7 +1701,26 @@ impl<'a> Scan<'a> {
                     None => first,
                 },
                 pos: p + w.width,
+                id: UNNAMED,
             };
+            // Named for the next word, and remembered for this one.
+            if plain && !joins_near {
+                let long = word.len() > 4;
+                let own = self.words[kept - 1].own;
+                let id = if long && own != UNNAMED {
+                    own
+                } else {
+                    self.name(self.at)
+                };
+                self.at.id = id;
+                let k = &mut self.words[kept - 1];
+                if long {
+                    k.own = id;
+                }
+                if id != UNNAMED {
+                    (k.after, k.left) = (after, id);
+                }
+            }
         }
     }
 
@@ -1568,6 +1776,7 @@ impl<'a> Scan<'a> {
             before: self.at.last,
             second: None,
             pos: base + end_pos as u32 + 1,
+            id: UNNAMED,
         };
     }
 }
@@ -2163,6 +2372,58 @@ mod tests {
     }
 
     proptest! {
+        /// Remembering what each word came after gives the same keys as
+        /// scanning every word anew: over names that repeat words, joins,
+        /// pluses and folders, with NEAR terms and without.
+        #[test]
+        fn remembered_words_add_the_same_keys(
+            texts in prop::collection::vec(
+                prop::collection::vec((
+                    prop::sample::select(vec![
+                        "Show", "Garden", "the", "5", "1", "H", "264", "WEB", "DL", "DD", "C",
+                        "S01E02", "S01E03", "1080p", "ab12cd", "é", "日本",
+                    ]),
+                    prop::sample::select(vec![".", "-", " ", " - ", "+", "++.", "..", "_"]),
+                ), 0..9),
+                1..12,
+            ),
+            dirs in prop::collection::vec(0usize..3, 12),
+            terms in prop::collection::vec(prop::sample::select(vec![
+                "show", "the", "264", "h264", "51", "web", "dl", "dd+", "s01e02", "02",
+            ]), 0..6),
+        ) {
+            let texts: Vec<String> = texts
+                .iter()
+                .map(|t| t.iter().map(|(w, s)| format!("{w}{s}")).collect())
+                .collect();
+            let files: Vec<FileInfo> = texts
+                .iter()
+                .zip(&dirs)
+                .map(|(t, d)| {
+                    let mut path = vec!["Show.S01".to_owned(), "the.Garden-5".into()];
+                    path.truncate(*d);
+                    path.push(t.clone());
+                    FileInfo::new(path, 1)
+                })
+                .collect();
+            let mut near = NearTerms { window: MAX_WINDOW, ..NearTerms::default() };
+            for (i, a) in terms.iter().enumerate() {
+                near.terms.insert(term_hash(a), i as u32);
+                for b in &terms {
+                    near.pairs.insert(both(term_hash(a), term_hash(b)));
+                }
+            }
+            let near = (!terms.is_empty()).then(|| std::sync::Arc::new(near));
+            let [on, off] = [true, false]
+                .map(|names| DocKeys::scanned(&texts[0], &files, near.as_ref(), names));
+            prop_assert_eq!(&on.text, &off.text);
+            prop_assert_eq!(&on.pairs.bits, &off.pairs.bits);
+            prop_assert_eq!(&on.starts.bits, &off.starts.bits);
+            prop_assert_eq!(&on.vocabulary.buf, &off.vocabulary.buf);
+            let closest = |k: &DocKeys| k.near.as_ref().map(|n| (n.closest.clone(), n.overflow));
+            prop_assert_eq!(closest(&on), closest(&off));
+        }
+
         /// The windows read from the narrow ones are those folded from
         /// each length's characters, as they were before X-filter-perf-1105.
         #[test]
@@ -2382,6 +2643,20 @@ mod tests {
         }
     }
 
+    /// A word met again after the same one is read anew where what stands
+    /// between them differs: only some of it joins the two.
+    #[test]
+    fn a_remembered_word_is_joined_by_what_stands_before_it() {
+        for (first, then) in [("H 264", "H.264"), ("H.264", "H 264")] {
+            let files = [FileInfo::new(vec![then.into()], 1)];
+            let k = DocKeys::scanned(first, &files, None, true);
+            assert!(k.text.contains_key(&term_hash("h264")), "{first}, {then}");
+        }
+        let files = [FileInfo::new(vec!["H 264".into()], 1)];
+        let k = DocKeys::scanned("H 264", &files, None, true);
+        assert!(!k.text.contains_key(&term_hash("h264")));
+    }
+
     #[test]
     fn needs() {
         let n = |q: &str| need(&parse(q).unwrap());
@@ -2465,8 +2740,6 @@ mod tests {
         assert!(n.within(h(5), h(9), 0));
     }
 
-    /// Texts whose hashes collide are chained, each kept and found by
-    /// its bytes, in any case.
     #[test]
     fn ascii_classes_are_the_characters_classes() {
         for c in 0u8..128 {
@@ -2477,6 +2750,50 @@ mod tests {
         }
     }
 
+    /// Building a torrent's keys takes steps in proportion to its words:
+    /// twice the words, twice the steps, for words that are
+    /// all different and for texts that share one hash. Each text is kept
+    /// once.
+    #[test]
+    fn steps_grow_with_the_words() {
+        let files = |n: usize| -> Vec<FileInfo> {
+            (0..n)
+                .map(|i| FileInfo::new(vec![format!("garden{i} river{i}x tree-{i}")], 1))
+                .collect()
+        };
+        let distinct = |n: usize| {
+            let files = files(n);
+            crate::work::counted(|| DocKeys::new("", &files)).1
+        };
+        let alike = |n: usize| {
+            let mut v = Vocabulary::default();
+            let mut starts = Bloom::for_text(0);
+            let first = v.push(Piece::Str("first"), NONE, &mut starts);
+            let steps = crate::work::counted(|| {
+                for _ in 0..2 {
+                    for i in 0..n {
+                        let text = format!("word{i}");
+                        v.add(first, Piece::Str(&text), &mut starts);
+                    }
+                }
+            })
+            .1;
+            assert_eq!(v.words.len(), n + 1);
+            steps
+        };
+        let shapes: [(&str, &dyn Fn(usize) -> u64); 2] =
+            [("distinct", &distinct), ("alike", &alike)];
+        for (what, steps) in shapes {
+            for n in [200, 800] {
+                let (one, two) = (steps(n), steps(2 * n));
+                assert!(two <= one * 21 / 10 + 10, "{what}: {n}: {one}, {two}");
+            }
+        }
+        assert!(alike(800) > 0);
+    }
+
+    /// Texts whose hashes collide are chained, each kept and found by
+    /// its bytes, in any case.
     #[test]
     fn colliding_texts_are_chained() {
         let mut v = Vocabulary::default();

@@ -1,6 +1,6 @@
 # Chapter 9: Add workers
 
-This chapter adds a second computer that crawls for your Lodestar, on Docker, Unraid, Linux or Windows. Everything in it is **(newer than v0.5.1)**.
+This chapter adds a second computer that crawls for your Lodestar, on Docker, Unraid, Linux or Windows. **Workers come with Lodestar 1.0.** v0.6.1 leaves them out, so nothing in this chapter works there.
 
 > [!NOTE]
 > **What you will learn**
@@ -14,7 +14,7 @@ This chapter adds a second computer that crawls for your Lodestar, on Docker, Un
 <!-- index: worker; coordinator; main Lodestar; different network; DHT coverage -->
 
 > [!IMPORTANT]
-> **(Newer than v0.5.1)** v0.5.1 has no workers. Both the main Lodestar and the worker need a newer version, and the two must run the same cluster protocol (section 9.9).
+> **Comes with 1.0.** v0.6.1 has no **Settings → Workers** screen, and `lodestar worker` refuses to run. Both the main Lodestar and the worker need 1.0, and the two must run the same cluster protocol (section 9.9).
 
 A worker is a second computer that crawls for your Lodestar and sends what it finds back. The Lodestar that keeps your library is the **[coordinator](glossary.md#coordinator)**. This guide calls it the main Lodestar.
 
@@ -29,7 +29,7 @@ The returns also shrink: after a handful of addresses, new ones add less. **Insi
 
 **What a worker shows to others.** A worker crawls from its own network's public address, so [DHT](glossary.md#dht) peers see that address. Get the agreement of whoever owns that network.
 
-The main Lodestar's VPN doesn't cover a worker. In this release a worker with **VPN interface** set refuses to start, so [that setting](03-keep-lodestar-safe.md#route-b-use-a-system-wide-vpn-newer-than-v051) can't hide it. To hide a worker's address, put that computer behind a VPN of its own, as [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) describes for the main Lodestar.
+The main Lodestar's VPN doesn't cover a worker. In this release a worker with **VPN interface** set refuses to start, so [that setting](03-keep-lodestar-safe.md#route-b-use-a-system-wide-vpn) can't hide it. To hide a worker's address, put that computer behind a VPN of its own, as [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) describes for the main Lodestar.
 
 ## 9.2 Keep the cluster port private
 <!-- index: cluster port; 8091; overlay network; Tailscale; WireGuard; join token -->
@@ -161,7 +161,7 @@ First make the token:
 *Figure 9.2: The Add a worker dialog with Docker selected. The token is an example, not a real one.*
 
 > [!IMPORTANT]
-> **Use a version with workers.** The install steps in chapters 2 and 4 name v0.5.1, which has no workers. For a worker, use the template or image the steps below name, which is `:latest`. Both the main Lodestar and the worker need v0.6 or newer, as the Unraid template says (**Requires Lodestar v0.6+**). Until a release with workers is published, `:latest` can still be v0.5.1. Check the version in **Settings → About** on both computers, and use a tag for a v0.6 or newer release instead of `:latest` if `:latest` is older.
+> **Use a version with workers.** Workers come with 1.0. The install steps in chapters 2 and 4 name v0.6.1, which leaves them out.
 
 > [!TIP]
 > **Recommended:** copy the address and token into the settings below. With Compose, use the file below and ignore the token line in the dialog's **Compose** box, so the token isn't written in a file.
@@ -238,7 +238,7 @@ The file turns off Docker's health check, because a worker has no web page for i
 
 You run the worker program by hand. Lodestar doesn't ship a service file for a worker, so make your own `systemd` unit if you want it to start at boot.
 
-1. Download a release that has workers, not v0.5.1. Verify it as in [section 4.2](04-install-on-windows-and-linux.md#42-check-the-download-before-you-run-it). Extract it. In a terminal in the extracted folder, install only the program:
+1. Download a release that has workers, 1.0 or later. Verify it as in [section 4.2](04-install-on-windows-and-linux.md#42-check-the-download-before-you-run-it). Extract it. In a terminal in the extracted folder, install only the program:
 
    ```bash
    sudo install -m 0755 lodestar /usr/local/bin/lodestar

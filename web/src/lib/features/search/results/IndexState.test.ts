@@ -1,6 +1,7 @@
 // The "still growing" banner never shows a rate that would read "+0/h" (S-search-recover-ui).
 import { render, screen } from '@testing-library/svelte';
 import { expect, it, vi } from 'vitest';
+import { m } from '$lib/paraglide/messages.js';
 
 vi.mock('./results.svelte', () => ({ results: { status: 'ready' } }));
 const { default: IndexState } = await import('./IndexState.svelte');
@@ -53,4 +54,26 @@ it('says in words that the "in all" count includes torrents a search leaves out'
 	expect(screen.getByTestId('results-cold-start').getAttribute('aria-describedby')).toBe(note.id);
 	expect(note.closest('[role="status"]')).toBeNull();
 	unmount();
+});
+
+const recheck = (gate: { phase: number; progress?: number }) => {
+	const { unmount } = render(IndexState, {
+		banner: { kind: 'recheck', gate },
+		state: figures(2104.5),
+		focusBar: () => {}
+	});
+	const text = screen.getByTestId('results-recheck').textContent;
+	expect(screen.queryByTestId('results-cold-start')).toBeNull(); // one line at a time
+	unmount();
+	return text;
+};
+
+it('says stored torrents are being checked again, in the words Insights uses', () => {
+	const first = m.insights_overview_exc_filter_core_gate_1();
+	expect(recheck({ phase: 1 })).toBe(first);
+	expect(recheck({ phase: 2 })).toBe(first); // no share yet
+	expect(recheck({ phase: 2, progress: 0.42 })).toBe(
+		m.insights_overview_exc_filter_core_gate_2({ percent: '42%' })
+	);
+	expect(recheck({ phase: 2, progress: 0 })).toContain('0%');
 });

@@ -32,6 +32,51 @@ impl OkResponse {
     pub const OK: OkResponse = OkResponse { ok: true };
 }
 
+/// A new session: `/login`, `/setup`, `/password` and
+/// `/sessions/revoke-others`. `Debug` redacts the value.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SignedInResponse {
+    /// Always `true`.
+    pub ok: bool,
+    /// This session's own value for the page: keep it, and send it as
+    /// `X-Lodestar-Page` with every request that sends the cookie.
+    pub page_value: String,
+}
+
+impl fmt::Debug for SignedInResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignedInResponse")
+            .field("ok", &self.ok)
+            .field("page_value", &REDACTED)
+            .finish()
+    }
+}
+
+/// `POST /download-ticket`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DownloadTicketRequest {
+    /// The download's address on this server: its path and query, exactly
+    /// as it will be opened. A log file, the log archive, an Insights CSV
+    /// or `GET /export`.
+    #[schema(example = "/api/v1/logs/archive.zip?format=text")]
+    pub path: String,
+}
+
+/// `Debug` redacts the address: it may hold a ticket.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DownloadTicket {
+    /// The address to open within a minute, by GET, in the same browser.
+    pub url: String,
+}
+
+impl fmt::Debug for DownloadTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DownloadTicket")
+            .field("url", &REDACTED)
+            .finish()
+    }
+}
+
 /// `POST /setup`: claims the instance.
 /// `Debug` redacts the secrets.
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
@@ -60,6 +105,7 @@ pub struct SetupTokenRequest {
 /// `GET /legal/notice`: the Legal Notice this build shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[schema(example = json!({
+    "summary": "- **An example point.** What the notice says, in short.",
     "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 6 · 2026-11-27**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
     "version": 6
 }))]
@@ -67,6 +113,9 @@ pub struct LegalNotice {
     /// Raised only when the notice changes in substance; send it back to
     /// accept.
     pub version: u32,
+    /// A short summary of the notice, as a Markdown list, in English only.
+    /// The notice is what's confirmed; this is shown before it.
+    pub summary: String,
     /// The notice as Markdown (headings, paragraphs, lists, bold, italics,
     /// code and links), in English only.
     pub text: String,

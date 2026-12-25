@@ -14,12 +14,31 @@
 # Each target runs with its row of fuzz/options.tsv, from fuzz/corpus/<t>
 # (restored from the nightly's cache when there is one) and fuzz/seeds/<t>.
 # New finds go to the corpus folder; seeds are only read. A target with no
-# row fails. A failure doesn't stop the others: the failed targets' crash
-# folders are staged under $RUNNER_TEMP/fuzz-artifacts/<t> for the upload,
-# and the outputs any_failed and failed tell the job's later steps.
+# row fails. A failure doesn't stop the others, and the outputs passed,
+# failed and any_failed tell the job's later steps.
+#
+# A finding may be a security problem nobody has fixed yet, and these logs
+# are public. So the log and the summary say which target failed, how
+# (crash, memory, timeout) and after how long, and nothing the tool printed.
+# The input and the end of the tool's output are encrypted to
+# fuzz/findings.pem, whose private key isn't in CI. Up to 64 KB of that is
+# printed between two marker lines; more is staged under
+# $RUNNER_TEMP/fuzz-findings for the upload (output has_upload). If
+# encrypting fails, nothing is printed or staged and the log says so.
+# fuzz/README.md has the command that opens one.
 set -euo pipefail
 
 OPTIONS=fuzz/options.tsv
+CERT=fuzz/findings.pem
+# The most encrypted text the log takes, in bytes.
+PRINT_MAX=65536
+
+# Encrypts stdin to $CERT, as text. AES-256-GCM also detects a change.
+# Whatever openssl says stays out of the log.
+seal() {
+  openssl cms -encrypt -binary -aes-256-gcm -recip "$CERT" \
+    -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 -outform PEM 2>/dev/null
+}
 
 # The row for target $1 as libFuzzer flags, or nothing when there's no row.
 options_for() {
@@ -54,6 +73,13 @@ if [ "${1:-}" = "--check" ]; then
   while IFS= read -r seed; do
     echo "::error::$seed is one byte: a selector with no input behind it"; bad=1
   done < <(find fuzz/seeds -type f -size 1c 2>/dev/null | sort)
+  # A finding must be readable by whoever holds the key, before there is one.
+  sealed=$(echo check | seal) || sealed=
+  if [[ "$sealed" != "-----BEGIN CMS-----"*"-----END CMS-----" ]]; then
+    echo "::error::$CERT can't be encrypted to"; bad=1
+  elif ! openssl x509 -in "$CERT" -noout -checkend $((90 * 86400)) > /dev/null; then
+    echo "::warning::$CERT expires within 90 days: replace it (fuzz/README.md)"
+  fi
   if [ "$bad" -eq 0 ]; then echo "fuzz/options.tsv has one row for each of ${#targets[@]} targets; no seed is only a selector byte"; fi
   exit "$bad"
 fi
@@ -69,8 +95,8 @@ fi
 {
   echo "### Fuzz targets"
   echo
-  echo "| Target | Result | Seconds | Corpus files |"
-  echo "| --- | --- | --- | --- |"
+  echo "| Target | Result | Kind | Seconds | Corpus files |"
+  echo "| --- | --- | --- | --- | --- |"
 } >> "$GITHUB_STEP_SUMMARY"
 # The fuzz crate's [[bin]] names: the only targets cargo fuzz may run here.
 # A set, not a pipe into grep -q: under pipefail, grep's early exit can
@@ -81,7 +107,75 @@ while IFS= read -r b; do bin_set[$b]=1; done < <(awk '
   /^\[/ { inbin = 0 }
   inbin && /^name[[:space:]]*=/ { gsub(/^name[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, ""); print }
 ' fuzz/Cargo.toml)
+
+# Runs target $t. The caller sends everything it prints to a file.
+fuzz_target() {
+    if cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" "${corpus[@]}" -- "${flags[@]}" "-max_total_time=$seconds"; then
+      return 0
+    fi
+    return 1
+}
+
+# How target $1 failed, by the name libFuzzer gave the input it kept, or by
+# cargo fuzz's last words in $2 when it was killed (the machine out of memory).
+kind_of() {
+  local f
+  for f in "fuzz/artifacts/$1/"*; do
+    case "${f##*/}" in
+      crash-*) echo crash; return ;;
+      oom-*) echo memory; return ;;
+      timeout-*) echo timeout; return ;;
+      leak-*) echo leak; return ;;
+    esac
+  done
+  if grep -q 'signal: 9' "$2"; then echo killed; else echo "no input kept"; fi
+}
+
+# Counts target $1 as failed. Written at once: the nightly drops a failed
+# target's corpus, also when this script is stopped before its end.
+fail() {
+  result=failed
+  failed+=("$1")
+  { echo "any_failed=true"; echo "failed=${failed[*]}"; } >> "$GITHUB_OUTPUT"
+}
+
+# Packs target $1's inputs and the last 200 lines of $2, encrypted, into $3.
+# Fails unless the whole of it is there: openssl can end early on a full disk
+# and still report success. Says nothing, because an input's file name is its
+# hash.
+pack() {
+  local dir="$work/$1"
+  {
+    mkdir -p "$dir" && tail -n 200 "$2" > "$dir/output.txt" &&
+      { ! test -d "fuzz/artifacts/$1" || cp -R "fuzz/artifacts/$1" "$dir/inputs"; } &&
+      tar -C "$work" -czf - "$1" | seal > "$3" &&
+      [ "$(tail -n 1 "$3")" = "-----END CMS-----" ]
+  } 2>/dev/null
+}
+
+# Hands over target $1's finding, whose output is in $2: in the log, or
+# staged for the upload.
+hand_over() {
+  local sealed="$work/$1.pem"
+  if ! pack "$1" "$2" "$sealed"; then
+    echo "::error::The finding of fuzz target $1 couldn't be encrypted, so it isn't printed or uploaded."
+  elif [ "$(wc -c < "$sealed")" -le "$PRINT_MAX" ]; then
+    echo "=== fuzz finding $1: begin ==="
+    cat "$sealed"
+    echo "=== fuzz finding $1: end ==="
+  elif { mkdir -p "$stage" && cp "$sealed" "$stage/$1.pem"; } 2>/dev/null; then
+    # At once, so a later target that ends the job doesn't lose the upload.
+    echo "has_upload=true" >> "$GITHUB_OUTPUT"
+    echo "The finding of fuzz target $1 is too long for the log: it's in the artifact named fuzz-findings-shard-${SHARD:-?}, encrypted."
+  else
+    echo "::error::The finding of fuzz target $1 couldn't be staged for the upload."
+  fi
+}
+
+work=$(mktemp -d "$RUNNER_TEMP/fuzz-work.XXXXXX")
+stage="$RUNNER_TEMP/fuzz-findings"
 failed=()
+passed=()
 for t in "${targets[@]}"; do
   # Target names are fuzz/fuzz_targets/*.rs file stems and the fuzz crate's
   # [[bin]] names. Checked before cargo sees them (the unsafe-code policy
@@ -90,11 +184,12 @@ for t in "${targets[@]}"; do
     echo "::error::Unexpected fuzz target name."; exit 1
   fi
   start=$SECONDS
-  echo "::group::$t"
+  kind=
+  echo "fuzz target $t: running for up to $seconds s"
   opts=$(options_for "$t") || opts=
   if [ -z "$opts" ]; then
-    result=failed
-    failed+=("$t")
+    kind="no options"
+    fail "$t"
     echo "::error::fuzz target $t has no valid row in fuzz/options.tsv"
   else
     read -r -a flags <<<"$opts"
@@ -119,36 +214,29 @@ for t in "${targets[@]}"; do
         echo "::error::Unexpected corpus folder."; exit 1
       fi
     done
-    if cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" "${corpus[@]}" -- "${flags[@]}" "-max_total_time=$seconds"; then
+    if fuzz_target > "$work/output" 2>&1; then
       result=passed
+      passed+=("$t")
+      echo "fuzz target $t: passed after $((SECONDS - start)) s"
     else
-      result=failed
-      failed+=("$t")
-      echo "::error::fuzz target $t failed"
+      kind=$(kind_of "$t" "$work/output")
+      fail "$t"
+      echo "::error::fuzz target $t failed ($kind) after $((SECONDS - start)) s"
+      hand_over "$t" "$work/output"
     fi
   fi
-  echo "::endgroup::"
   files=0
   if test -d "fuzz/corpus/$t"; then files=$(find "fuzz/corpus/$t" -type f | wc -l); fi
-  echo "| \`$t\` | $result | $((SECONDS - start)) | $files |" >> "$GITHUB_STEP_SUMMARY"
+  echo "| \`$t\` | $result | $kind | $((SECONDS - start)) | $files |" >> "$GITHUB_STEP_SUMMARY"
 done
+# The targets whose corpora may be public (fuzz-nightly.yml): one that failed
+# may hold the input that did it.
+echo "passed=${passed[*]}" >> "$GITHUB_OUTPUT"
 if [ "${#failed[@]}" -eq 0 ]; then
   echo "any_failed=false" >> "$GITHUB_OUTPUT"
   exit 0
 fi
-# Only the failed targets' folders, each under its target's name:
-# upload-artifact roots a single folder at itself, so they are copied into
-# one staging folder rather than listed.
-stage="$RUNNER_TEMP/fuzz-artifacts"
-mkdir -p "$stage"
-for t in "${failed[@]}"; do
-  if test -d "fuzz/artifacts/$t"; then cp -R "fuzz/artifacts/$t" "$stage/$t"; fi
-done
 {
   echo
-  echo "Failed: ${failed[*]}. Their crash folders, where libFuzzer wrote one, are in the fuzz-artifacts-shard-${SHARD:-?} artifact."
+  echo "Failed: ${failed[*]}. What each kept is in the job's log or the artifact named fuzz-findings-shard-${SHARD:-?}, encrypted, unless the log says it couldn't be (fuzz/README.md)."
 } >> "$GITHUB_STEP_SUMMARY"
-{
-  echo "any_failed=true"
-  echo "failed=${failed[*]}"
-} >> "$GITHUB_OUTPUT"

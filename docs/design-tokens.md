@@ -88,6 +88,9 @@ Rules from the §10.18 "Derived token" table.
 | `--color-selected` | Selected/active row and item tint | `#E7EDF0` | `#30434D` | text on it ≥ 4.5:1 |
 
 - `divider` from §10.18 is **`--color-base-300`** (§1), not a second token.
+- **`--color-backdrop`** (X-va-dialogs) is what a modal lays over the page: the text colour at 40%
+  in light mode, black at 50% in dark mode, where the text colour would light the page up. It's one
+  rule in `tokens.css` for every theme, custom ones included; the compiler doesn't emit it.
 - `info`/`success`/`warning`/`error` from §10.18 are the daisyUI tokens in §1.
 - The brand `muted` (`#61787D`, 4.30:1 on background) is not emitted: one
   muted-text token serves both surfaces (§10.18).
@@ -242,7 +245,7 @@ No `rounded-full` on containers or primary buttons. Tailwind's default
 | `--toast-width` | 384px | Toast region width from `large` up (full width minus gutters below). The toast fade reuses `--duration-banner` (0 under reduced motion). |
 | `.pw` (class in `app.css`, no CSS variable) | 200px from `large` up | Status pill minimum width. The stand-in and the live pill take the same room, so the top bar's right group doesn't move when the live pill replaces the stand-in (layout shift). 200 px is just above the live pill's usual width (about 193 px in en, 194 px in zh). It is a plain rule rather than a `--` token because a token plus its Tailwind utility cost 13 B more of the first-load budget. Off the §10.2 spacing ramp, which stops at 56 px, because it is a content width, not a gap. |
 | `--listbox-max-height` | 5 × `--row-height-comfortable` | Popup listboxes (Combobox, later Select/Menu) scroll beyond this. |
-| `--notice-max-height` | 50svh | The height of the Legal Notice's scrolling box on the setup and sign-in screens (LEGAL-1r). A fixed height since LEGAL-1, the same while it loads, so the notice arriving moves nothing; `svh` so a phone's address bar showing or hiding doesn't resize it mid-read. |
+| `--notice-max-height` | 50svh | The height of the Legal Notice's scrolling box on the setup and sign-in screens (LEGAL-1r), where the full text opens under its summary (X-va-legal-summary). The loading line holds the same height, so the page is about as tall before the summary arrives as after; `svh` so a phone's address bar showing or hiding doesn't resize it mid-read. |
 | `--art-height-large` | 240px | Illustration height at large (art above text). |
 | `--art-height-small` | 160px | Illustration height at medium/small; hidden when the viewport is < 600px tall. |
 

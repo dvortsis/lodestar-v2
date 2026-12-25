@@ -1,6 +1,6 @@
 // Component tests: errors land on the right field or in the form alert, the 429 countdown runs
 // and unlocks, the submit can't fire twice, nothing typed is echoed back, and the Legal Notice
-// must be ticked at setup and accepted at the sign-in gate.
+// must be ticked at setup and at the sign-in gate.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
@@ -17,12 +17,15 @@ vi.mock('./nav', () => nav);
 import LoginForm from './LoginForm.svelte';
 import NoticeGate from './NoticeGate.svelte';
 import SetupForm from './SetupForm.svelte';
+import { stubLayout } from '$lib/ui/lists/testing/layout';
 import { resetNoticeCache } from './notice';
-import { SIGN_IN_KEY } from './session.svelte';
+import { currentSession, SIGN_IN_KEY } from './session.svelte';
 
 const NOTICE_URL = '/api/v1/legal/notice';
+const SUMMARY = 'Summary of the Legal Notice';
 const NOTICE = {
 	version: 2,
+	summary: '- **What it does.** In short.\n- **No warranty.** As is.',
 	text: '# Lodestar Legal Notice\n\n**Version 2 · 2026-11-04**\n\n## 1. Who\n- one\n- two'
 };
 
@@ -55,6 +58,7 @@ beforeEach(() => {
 		});
 	});
 	vi.stubGlobal('fetch', fetchMock);
+	stubLayout(); // the notice step's bar measures itself
 });
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -185,10 +189,10 @@ describe('SetupForm', () => {
 	const cont = () => screen.getByRole('button', { name: 'Continue' });
 	const current = () => screen.getByRole('listitem', { current: 'step' }).textContent;
 
-	/** The first step: the Legal Notice, loaded. */
+	/** The first step: the Legal Notice's summary, loaded. */
 	async function toNoticeStep() {
 		render(SetupForm);
-		await screen.findByRole('region', { name: 'Legal Notice' });
+		await screen.findByRole('region', { name: SUMMARY });
 	}
 
 	async function toTokenStep() {
@@ -266,10 +270,14 @@ describe('SetupForm', () => {
 		expect(sessionStorage.getItem(SIGN_IN_KEY)).toBeNull();
 	});
 
-	it('opens on the notice, rendered and scrollable, as the first step', async () => {
+	it('opens on the summary, as the first step, with the full notice one click away', async () => {
 		await toNoticeStep();
 		expect(current()).toContain('1. Legal Notice');
 		expect(screen.queryByLabelText(/^Setup token/)).toBeNull();
+		const summary = screen.getByRole('region', { name: SUMMARY });
+		expect(summary.querySelectorAll('li')).toHaveLength(2);
+		expect(screen.queryByRole('region', { name: 'Legal Notice' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Read the full Legal Notice' }));
 		const region = screen.getByRole('region', { name: 'Legal Notice' });
 		expect(region.getAttribute('tabindex')).toBe('0');
 		expect(region.className).toContain('overflow-y-auto');
@@ -281,7 +289,7 @@ describe('SetupForm', () => {
 		expect(readBox().checked).toBe(false);
 		expect(readBox().required).toBe(true);
 		// Loading on first paint doesn't steal focus.
-		expect(document.activeElement).not.toBe(region);
+		expect(document.activeElement).not.toBe(summary);
 	});
 
 	it('needs the checkbox before the token step', async () => {
@@ -304,14 +312,14 @@ describe('SetupForm', () => {
 		replies = [ok, fail(409, 'notice_required')];
 		notices = [
 			{ status: 200, body: NOTICE },
-			{ status: 200, body: { version: 3, text: 'Version three.' } }
+			{ status: 200, body: { ...NOTICE, version: 3, summary: '- **Three.** New.' } }
 		];
 		await toPasswordStep();
 		await fill('correct horse battery');
 		expect(
 			await screen.findByText(/The Legal Notice changed while this page was open/)
 		).toBeTruthy();
-		expect(await screen.findByText('Version three.')).toBeTruthy();
+		expect(await screen.findByText('Three.')).toBeTruthy();
 		expect(current()).toContain('Legal Notice');
 		expect(readBox().checked).toBe(false);
 		await fireEvent.click(readBox());
@@ -340,7 +348,7 @@ describe('SetupForm', () => {
 		expect(screen.queryByLabelText(/^Setup token/)).toBeNull();
 		expect(readBox().disabled).toBe(true);
 		await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-		await screen.findByRole('region', { name: 'Legal Notice' });
+		await screen.findByRole('region', { name: SUMMARY });
 		expect(readBox().disabled).toBe(false);
 	});
 
@@ -517,7 +525,7 @@ describe('SetupForm', () => {
 		await waitFor(() => expect(document.activeElement).toBe(tokenInput()));
 		expect(tokenInput().value).toBe('AB12-CD34-EF56-7890');
 		await fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-		const region = await screen.findByRole('region', { name: 'Legal Notice' });
+		const region = await screen.findByRole('region', { name: SUMMARY });
 		await waitFor(() => expect(document.activeElement).toBe(region));
 		expect(readBox().checked).toBe(true);
 		// The notice was fetched once for the whole visit.
@@ -540,28 +548,101 @@ describe('LoginForm and the Legal Notice', () => {
 		await waitFor(() => expect(onnotice).toHaveBeenCalledOnce());
 		expect(nav.toNext).not.toHaveBeenCalled();
 	});
+
+	it('takes focus when it replaced the notice, and not on first paint', async () => {
+		const first = render(LoginForm, { next: '/' });
+		await tick();
+		expect(document.activeElement).toBe(document.body);
+		first.unmount();
+		render(LoginForm, { next: '/', focusOnLoad: true });
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/^Password/)));
+	});
 });
 
 describe('NoticeGate', () => {
-	const accept = () => screen.getByRole('button', { name: 'I have read it, continue' });
+	const box = () => screen.getByLabelText('I have read the Legal Notice') as HTMLInputElement;
+	const cont = () => screen.getByRole('button', { name: 'Continue' });
 
 	it('takes focus to the notice when sign-in handed over, and not on first paint', async () => {
 		const first = render(NoticeGate, { next: '/' });
-		const region = await screen.findByRole('region', { name: 'Legal Notice' });
+		const region = await screen.findByRole('region', { name: SUMMARY });
 		expect(document.activeElement).not.toBe(region);
 		first.unmount();
 		render(NoticeGate, { next: '/', focusOnLoad: true });
-		const again = await screen.findByRole('region', { name: 'Legal Notice' });
+		const again = await screen.findByRole('region', { name: SUMMARY });
 		await waitFor(() => expect(document.activeElement).toBe(again));
 	});
 
-	it('accepts the version it showed, then goes on to next', async () => {
+	it('needs the checkbox, and sends nothing without it', async () => {
+		render(NoticeGate, { next: '/' });
+		await screen.findByRole('region', { name: SUMMARY });
+		await fireEvent.click(cont());
+		expect(
+			await screen.findByText('Confirm that you have read the Legal Notice to continue.')
+		).toBeTruthy();
+		await waitFor(() => expect(document.activeElement).toBe(box()));
+		expect(calls()).toHaveLength(0);
+	});
+
+	it('records the version it showed, then goes on to next', async () => {
 		render(NoticeGate, { next: '/search?q=a' });
-		expect(await screen.findByRole('region', { name: 'Legal Notice' })).toBeTruthy();
-		await fireEvent.click(accept());
+		expect(await screen.findByRole('region', { name: SUMMARY })).toBeTruthy();
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
 		await waitFor(() => expect(nav.toNext).toHaveBeenCalledWith('/search?q=a'));
 		expect(calls()[0]![0]).toBe('/api/v1/legal/accept');
 		expect(sentBody()).toEqual({ version: 2 });
+	});
+
+	// The client's own 401 redirect skips `/legal/accept`, so the step answers for itself.
+	it('hands back to signing in when the session has ended', async () => {
+		replies = [fail(401, 'login_required')];
+		const onsignedout = vi.fn();
+		render(NoticeGate, { next: '/search', onsignedout });
+		await screen.findByRole('region', { name: SUMMARY });
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
+		await waitFor(() => expect(onsignedout).toHaveBeenCalledOnce());
+		expect(currentSession()).toBe('signed_out');
+		expect(nav.toNext).not.toHaveBeenCalled();
+		expect(nav.toSetup).not.toHaveBeenCalled();
+	});
+
+	it('goes to setup when the instance needs it again', async () => {
+		const gone = fail(401, 'login_required');
+		replies = [{ ...gone, body: { ...(gone.body as object), setup_required: true } }];
+		const onsignedout = vi.fn();
+		render(NoticeGate, { next: '/search', onsignedout });
+		await screen.findByRole('region', { name: SUMMARY });
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
+		await waitFor(() => expect(nav.toSetup).toHaveBeenCalledOnce());
+		expect(currentSession()).toBe('setup_required');
+		expect(onsignedout).not.toHaveBeenCalled();
+	});
+
+	it("opens the full text under the page's heading, one level down", async () => {
+		render(NoticeGate, { next: '/' });
+		await fireEvent.click(
+			await screen.findByRole('button', { name: 'Read the full Legal Notice' })
+		);
+		expect(screen.getByRole('heading', { level: 2, name: 'Lodestar Legal Notice' })).toBeTruthy();
+		expect(screen.getByRole('heading', { level: 3, name: '1. Who' })).toBeTruthy();
+	});
+
+	it.each([
+		['the server fails', fail(500, 'internal')],
+		['the summary is missing', { status: 200, body: { ...NOTICE, summary: undefined } }]
+	])("offers a retry when the notice can't be loaded: %s", async (_, reply) => {
+		notices = [reply];
+		render(NoticeGate, { next: '/' });
+		await screen.findByText(/Couldn't load the Legal Notice/);
+		expect(box().disabled).toBe(true);
+		await fireEvent.click(cont());
+		expect(calls()).toHaveLength(0);
+		await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+		await screen.findByRole('region', { name: SUMMARY });
+		expect(box().disabled).toBe(false);
 	});
 
 	it('sends nothing before the notice has loaded', async () => {
@@ -569,25 +650,34 @@ describe('NoticeGate', () => {
 		fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)));
 		render(NoticeGate, { next: '/' });
 		expect(screen.getByRole('status').textContent).toContain('Loading the Legal Notice');
-		expect(accept().getAttribute('aria-disabled')).toBe('true');
-		await fireEvent.click(accept());
+		expect(cont().getAttribute('aria-disabled')).toBe('true');
+		await fireEvent.click(cont());
 		expect(calls()).toHaveLength(0);
 		release(new Response(JSON.stringify(NOTICE), { status: 200 }));
-		await screen.findByRole('region', { name: 'Legal Notice' });
+		await screen.findByRole('region', { name: SUMMARY });
 	});
 
 	it('shows the new notice when the one shown is stale', async () => {
 		replies = [fail(409, 'notice_required'), ok];
 		notices = [
 			{ status: 200, body: NOTICE },
-			{ status: 200, body: { version: 3, text: 'Version three.' } }
+			{ status: 200, body: { ...NOTICE, version: 3, summary: '- **Three.** New.' } }
 		];
 		render(NoticeGate, { next: '/' });
-		await screen.findByRole('region', { name: 'Legal Notice' });
-		await fireEvent.click(accept());
-		expect(await screen.findByText(/The Legal Notice has changed again/)).toBeTruthy();
-		expect(await screen.findByText('Version three.')).toBeTruthy();
-		await fireEvent.click(accept());
+		await screen.findByRole('region', { name: SUMMARY });
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
+		// Said at once, and focus goes to the new text, as in setup.
+		expect((await screen.findByRole('alert')).textContent).toContain(
+			'The Legal Notice changed while this page was open'
+		);
+		await waitFor(() =>
+			expect(document.activeElement).toBe(screen.getByRole('region', { name: SUMMARY }))
+		);
+		expect(screen.getByText('Three.')).toBeTruthy();
+		expect(box().checked).toBe(false);
+		await fireEvent.click(box());
+		await fireEvent.click(cont());
 		await waitFor(() => expect(nav.toNext).toHaveBeenCalledOnce());
 		expect(sentBody(1)).toEqual({ version: 3 });
 	});

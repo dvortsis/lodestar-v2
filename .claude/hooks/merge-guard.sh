@@ -14,7 +14,9 @@
 # approves runs, by hand (X-sec-S5-05-07, X-sec-S5-08-09). That check runs
 # before the runner's exemption. One exception, for release 0.6.0 only: the
 # runner may run the three pushes in OWNER_GRANT (docs/owner-decisions.md
-# §2.124), each written out in full with its commit. A comment holding an
+# §2.124), each written out in full with its commit. Every change to a
+# release is refused, for the runner too: the release run publishes, on the
+# owner's approval (§2.130). A comment holding an
 # operator instruction is refused for every session but the runner
 # (X-sec-S5-08-09). It reads the command as shell words
 # (TAG_CHECK, Python's shlex, including the commands inside `sh -c "..."`);
@@ -530,7 +532,8 @@ def check_gh(args, whole):
 def main():
     raw = sys.stdin.read()
     home = os.environ.get("HOME", "")
-    if raw in OWNER_GRANT and home and os.path.isfile(os.path.join(home, ".lodestar-runner")):
+    runner = home and os.path.isfile(os.path.join(home, ".lodestar-runner"))
+    if runner and raw in OWNER_GRANT:
         return 0
     whole = re.sub(r"\\\n", " ", raw)
     # Read twice: as a whole, with quotes running across lines and comments
@@ -548,6 +551,10 @@ def main():
                 return 2
         for i, w in enumerate(cmd):
             name = os.path.basename(w)
+            # `publish` may stand after options, and `--publish` is the old form.
+            if name == "publish_release.py" and any(a in ("publish", "--publish") or unreadable(a) for a in cmd[i + 1:]):
+                print("only the release run publishes a release, on the owner's approval.")
+                return 2
             if name == "git":
                 reason = check_git(cmd[i + 1:], any(os.path.basename(x) in ("xargs", "parallel") for x in cmd[:i]))
             elif name == "gh":
@@ -600,6 +607,7 @@ if [ "$tool" = Bash ]; then
       # The parser didn't run (no python3) or failed: refuse only the
       # commands it exists to read, so reading and committing still work.
       if printf '%s\n' "$cmd" | grep -Eq -e '(^|[^[:alnum:]_.-])git([^;&|]*[[:space:]])?push([[:space:]]|$)' \
+           -e 'publish_release\.py.*[[:space:]](--)?publish' \
            -e '(^|[^[:alnum:]_.-])gh[[:space:]].*(release|workflow[[:space:]]+run|graphql)' \
            -e '(^|[^[:alnum:]_.-])gh[[:space:]].*(secret|variable)[[:space:]].*(-e|--env)' \
            -e '(^|[^[:alnum:]_.-])gh[[:space:]].*api.*((-X|--method)[[:space:]=]*["'"'"']?(POST|PUT|PATCH|DELETE)|[[:space:]](-[fF]|--field|--raw-field|--input))'; then

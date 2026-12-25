@@ -120,6 +120,8 @@ for (const mode of ['light', 'dark'] as const) {
 		test.beforeEach(({ page }) => freeze(page));
 
 		test(`search-${mode}`, async ({ page, go, mock }) => {
+			// The filter rail is as tall as the window: tall enough here to show it whole.
+			await page.setViewportSize({ width: 1366, height: 1200 });
 			serveSearch(mock);
 			await go('/search?q=lantern+res%3A1080p');
 			await expect(page.getByTestId('facet-rail')).toBeVisible();
@@ -129,6 +131,7 @@ for (const mode of ['light', 'dark'] as const) {
 		});
 
 		test(`detail-${mode}`, async ({ page, go, mock }) => {
+			await page.setViewportSize({ width: 1366, height: 1200 });
 			serveSearch(mock);
 			await go('/search?q=lantern+res%3A1080p');
 			await page.getByTestId('result-' + 'a'.repeat(39) + '1').click();
@@ -223,14 +226,16 @@ test.describe('setup', () => {
 	// Setup opens on the Legal Notice (LEGAL-1); the token step follows it.
 	test('setup-notice', async ({ page, go, mock }) => {
 		mock.on('getAuthStatus', { logged_in: false, notice_required: false, setup_required: true });
-		// The real notice, as the binary builds it in, so the box shows what a reader will scroll.
-		const text = readFileSync(
-			new URL('../../../docs/legal/legal-notice.md', import.meta.url),
-			'utf8'
-		);
-		mock.on('getLegalNotice', { version: NOTICE_VERSION, text });
+		// The real notice and its summary, as the binary builds them in.
+		const read = (path: string) =>
+			readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+		mock.on('getLegalNotice', {
+			version: NOTICE_VERSION,
+			summary: read('crates/api/src/legal/summary.md'),
+			text: read('docs/legal/legal-notice.md')
+		});
 		await go('/setup');
-		await expect(page.getByRole('region', { name: 'Legal Notice' })).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Summary of the Legal Notice' })).toBeVisible();
 		await ready(page);
 		// Outline the whole box with its words, not only the small input.
 		const box = page.getByLabel('I have read the Legal Notice').locator('xpath=..');
@@ -289,7 +294,7 @@ test.describe('vpn', () => {
 		await expect(page.getByRole('heading', { name: 'VPN', exact: true })).toBeVisible();
 		const input = page.getByRole('textbox', { name: 'VPN interface', exact: true });
 		await input.fill('wg0');
-		await expect(page.getByText(/each has its own network setting in Sources/)).toBeVisible();
+		await expect(page.getByText(/they take your computer's usual route/)).toBeVisible();
 		// A window tall enough for the whole section, so the Crawler heading shows and the save
 		// bar sits below the field rather than over it.
 		await page.setViewportSize({ width: 1366, height: 1250 });

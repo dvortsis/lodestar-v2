@@ -133,7 +133,7 @@ const CONSENT_KEY: &str = "sources.consent.";
 /// Where a source's sealed credentials live in `settings`: this, the
 /// plugin's manifest id, `/`, then the credential's name. The value is the
 /// sealed blob; the key file that opens it is outside the database.
-const SECRET_KEY: &str = "sources.secret.";
+pub(crate) const SECRET_KEY: &str = "sources.secret.";
 
 /// A source's own settings beyond its state and priority (§18.4), each
 /// kept in `settings` under its prefix, then the plugin's manifest id.
@@ -152,6 +152,32 @@ pub enum SourceSetting {
     Config,
 }
 
+/// What [`Store::change_source`] writes to one source.
+#[derive(Default)]
+pub struct SourceWrites<'a> {
+    /// Each set (`Some`) or reset to the plugin's default (`None`).
+    pub settings: &'a [(SourceSetting, Option<&'a str>)],
+    /// Sealed credentials to store, by name.
+    pub secrets_set: &'a [(&'a str, &'a [u8])],
+    /// The names of credentials to remove.
+    pub secrets_remove: &'a [&'a str],
+    /// The source's state from here. Turning one on is
+    /// [`Store::enable_source`]'s, which checks for a purge under way.
+    pub state: Option<SourceState>,
+    /// A settings row outside the source's own (its key and value): who
+    /// wrote its address, say.
+    pub row: Option<(&'a str, &'a str)>,
+}
+
+// Settings and sealed credentials: neither is shown.
+impl std::fmt::Debug for SourceWrites<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceWrites")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SourceSetting {
     pub const ALL: [SourceSetting; 4] = [
         SourceSetting::Egress,
@@ -160,7 +186,7 @@ impl SourceSetting {
         SourceSetting::Config,
     ];
 
-    fn key(self, plugin: &str) -> String {
+    pub(crate) fn key(self, plugin: &str) -> String {
         let prefix = match self {
             SourceSetting::Egress => "sources.egress.",
             SourceSetting::Schedule => "sources.schedule.",
@@ -475,29 +501,15 @@ impl Store {
         remove: &[&str],
         state: Option<SourceState>,
     ) -> Result<()> {
-        let tx = crate::begin_write(&mut self.conn)?;
-        let prefix = secret_prefix(&plugin_of(&tx, id)?);
-        {
-            let mut upsert = tx.prepare_cached(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            )?;
-            for (name, sealed) in set {
-                upsert.execute(params![format!("{prefix}{name}"), sealed])?;
-            }
-            let mut delete = tx.prepare_cached("DELETE FROM settings WHERE key = ?1")?;
-            for name in remove {
-                delete.execute([format!("{prefix}{name}")])?;
-            }
-        }
-        if let Some(state) = state {
-            tx.execute(
-                "UPDATE sources SET state = ?2 WHERE id = ?1",
-                params![id.0, state as i64],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.change_source(
+            id,
+            &SourceWrites {
+                secrets_set: set,
+                secrets_remove: remove,
+                state,
+                ..SourceWrites::default()
+            },
+        )
     }
 
     /// One of `plugin`'s own settings, as [`Store::set_source_settings`]
@@ -513,20 +525,48 @@ impl Store {
         id: SourceId,
         changes: &[(SourceSetting, Option<&str>)],
     ) -> Result<()> {
+        self.change_source(
+            id,
+            &SourceWrites {
+                settings: changes,
+                ..SourceWrites::default()
+            },
+        )
+    }
+
+    /// Makes every write of `w` to source `id` in one transaction: all of
+    /// them land, or none does.
+    pub fn change_source(&mut self, id: SourceId, w: &SourceWrites<'_>) -> Result<()> {
         let tx = crate::begin_write(&mut self.conn)?;
         let plugin = plugin_of(&tx, id)?;
-        for (setting, value) in changes {
-            match value {
-                Some(v) => tx.execute(
-                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                    params![setting.key(&plugin), v],
-                )?,
-                None => tx.execute(
-                    "DELETE FROM settings WHERE key = ?1",
-                    [setting.key(&plugin)],
-                )?,
-            };
+        let prefix = secret_prefix(&plugin);
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            )?;
+            let mut delete = tx.prepare_cached("DELETE FROM settings WHERE key = ?1")?;
+            for (setting, value) in w.settings {
+                match value {
+                    Some(v) => upsert.execute(params![setting.key(&plugin), v])?,
+                    None => delete.execute([setting.key(&plugin)])?,
+                };
+            }
+            for (name, sealed) in w.secrets_set {
+                upsert.execute(params![format!("{prefix}{name}"), sealed])?;
+            }
+            for name in w.secrets_remove {
+                delete.execute([format!("{prefix}{name}")])?;
+            }
+            if let Some((key, value)) = w.row {
+                upsert.execute(params![key, value])?;
+            }
+        }
+        if let Some(state) = w.state {
+            tx.execute(
+                "UPDATE sources SET state = ?2 WHERE id = ?1",
+                params![id.0, state as i64],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -656,9 +696,16 @@ impl Store {
         })
     }
 
+    /// [`set_setting_i64`](Self::set_setting_i64), durable once it returns,
+    /// a power loss included. For a value the store doesn't hold yet: one
+    /// that changes nothing may have nothing to sync.
+    pub fn set_setting_i64_durably(&mut self, key: &str, value: i64) -> Result<()> {
+        self.durably(|s| s.set_setting_i64(key, value))
+    }
+
     /// Runs `write` with its commit synced to the disk (`synchronous=FULL`),
-    /// which the store's other commits aren't. `write` calls [`synced`]
-    /// before it commits.
+    /// which the store's other commits aren't. `write` changes a row, by
+    /// [`synced`] if nothing else does.
     fn durably<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.conn.pragma_update(None, "synchronous", "FULL")?;
         let done = write(self);
@@ -924,6 +971,34 @@ mod tests {
             .unwrap();
         assert_eq!(seen, "2,2,2", "FULL");
         assert_eq!(sync(&s), 1, "NORMAL");
+    }
+
+    /// The setting's commit is synced, and the store's other commits keep
+    /// their own setting.
+    #[test]
+    fn a_setting_can_be_written_durably() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path().join("s.db"), StoreConfig::default()).unwrap();
+        s.connection()
+            .execute_batch(
+                "CREATE TEMP TABLE seen (key TEXT, sync INTEGER);
+                 CREATE TEMP TRIGGER t1 AFTER INSERT ON main.settings
+                     BEGIN INSERT INTO seen SELECT new.key, synchronous FROM pragma_synchronous; END;
+                 CREATE TEMP TRIGGER t2 AFTER UPDATE ON main.settings
+                     BEGIN INSERT INTO seen SELECT new.key, synchronous FROM pragma_synchronous; END;",
+            )
+            .unwrap();
+        s.set_setting_i64_durably("a", 1).unwrap();
+        s.set_setting_i64_durably("a", 2).unwrap();
+        s.set_setting_i64("b", 1).unwrap();
+        assert_eq!(s.setting_i64("a").unwrap(), Some(2));
+        let seen: String = s
+            .connection()
+            .query_row("SELECT group_concat(key || sync) FROM seen", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(seen, "a2,a2,b1", "FULL, FULL, NORMAL");
     }
 
     #[test]

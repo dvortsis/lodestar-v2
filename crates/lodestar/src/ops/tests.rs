@@ -10,7 +10,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, header};
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_dht::node::Intensity;
 use lodestar_metainfo::InfoHash;
 use lodestar_peer_wire::{FailureKind, Fetched};
@@ -791,6 +792,32 @@ async fn sources_and_the_network_check() {
         list.to_string().contains(r#""setting":{"route":"direct"}"#),
         "{list}"
     );
+    // A proxy's login goes with the proxy, and the answer names what went,
+    // never a value.
+    let login = json!({ "credentials": {
+        "egress.socks5.username": "proxy-user", "egress.socks5.password": "proxy-pass",
+    }, "password": "correct horse battery" });
+    let route = |proxy: &str| {
+        json!({ "egress": { "route": "socks5", "proxy": proxy },
+                "password": "correct horse battery" })
+    };
+    for (path, body, left, removed) in [
+        (format!("{uri}/credentials"), login, 2, 0),
+        (uri.clone(), route("10.8.0.1:1080"), 2, 0),
+        (uri.clone(), route("10.8.0.2:1080"), 0, 2),
+    ] {
+        let (status, s) = f
+            .send(req("PATCH", &path, c, Some(&body.to_string())))
+            .await;
+        assert_eq!(status, 200, "{s}");
+        let len = |field: &str| s[field].as_array().unwrap().len();
+        assert_eq!(
+            (len("credentials"), len("credentials_removed")),
+            (left, removed),
+            "{path}: {s}"
+        );
+        assert!(!s.to_string().contains("proxy-pass"), "{s}");
+    }
     let (status, e) = f
         .send(req(
             "PATCH",

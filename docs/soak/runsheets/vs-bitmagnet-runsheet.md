@@ -137,7 +137,7 @@ awk '/^```python cmp\.py$/{f=1;next} f&&/^```$/{exit} f' \
 sha256sum "$CMP/cmp.py"
 ```
 
-The hash must be `39086fdca532c3d60411d33243677e526b70a5b01f995056e385c778007e0ea8`. If it isn't, stop and tell the runner. Write it in the run record.
+The hash must be `c034877a4ec544a58c78f10834865d2b359349c5646d5d6a2054d97c8e6f2cbe`. If it isn't, stop and tell the runner. Write it in the run record. Lodestar 0.6.1 and later need this client; it works with older versions too.
 
 ### 4.3 What the client writes
 
@@ -751,9 +751,13 @@ def parse(body):
 class Lodestar:
     def __init__(self):
         self.cookie = None
+        # From 0.6.1, signing in also answers with a value to send in a header. An older
+        # server gives none, and ignores the header.
+        self.page = "none"
 
     def req(self, path, body=None):
-        h = {"Origin": URL["lodestar"], "Accept": "application/json"}
+        h = {"Origin": URL["lodestar"], "Accept": "application/json",
+             "X-Lodestar-Page": self.page}
         data = None
         if body is not None:
             h["Content-Type"] = "application/json"
@@ -769,12 +773,13 @@ class Lodestar:
         try:
             with OPENER.open(self.req(path, body), timeout=TIMEOUT) as r:
                 cookie = r.headers.get("Set-Cookie")
-                r.read()
+                page = parse(r.read()).get("page_value")
         except urllib.error.HTTPError as e:
             raise Failed("http_%d" % e.code) from None
         if not cookie:
             raise SystemExit("STOP: %s answered without a session" % path)
         self.cookie = cookie.split(";")[0]
+        self.page = page or "none"
 
     def setup(self, token, password):
         end = now() + 120

@@ -3,7 +3,7 @@
 	// Discover (§10.7): Newest with a tab per content type, then Rising and Recently resolved.
 	// The URL is the state: `?type=<tab>` and `?density=`. Every count, section and the Adult rule
 	// come from `GET /discover`; the client names, lays out and links, and never filters or counts.
-	import { onMount, untrack } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import Info from '~icons/ph/info-bold';
@@ -18,10 +18,10 @@
 	import EmptyState from '$lib/ui/feedback/EmptyState.svelte';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
 	import { toast } from '$lib/ui/feedback/toasts.svelte';
+	import { createPageScroll, onScreen } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
-	import { defaultRowHeight, tokenPx } from '$lib/ui/overlays/motion';
 	import { Discover, type HitGroup, type SearchHit } from './discover.svelte';
-	import ResultRow from '$lib/features/search/results/ResultRow.svelte';
+	import ResultRow, { rowHeightOf } from '$lib/features/search/results/ResultRow.svelte';
 	import '$lib/features/search/results/row.css';
 	import {
 		knownTab,
@@ -48,9 +48,7 @@
 	const type = $derived(typeParam(search));
 	const tab = $derived(knownTab(type));
 	const density = $derived(search.get('density') === 'compact' ? 'compact' : 'comfortable');
-	const rowHeight = $derived(
-		density === 'compact' ? defaultRowHeight() : tokenPx('--row-height-comfortable', 64)
-	);
+	const rowHeight = $derived(rowHeightOf(density));
 	const skeletonRows = Array.from({ length: 8 }, (_, i) => i);
 
 	$effect(() => {
@@ -111,6 +109,16 @@
 		);
 	});
 
+	// In one column, Rising and Recently resolved come under Newest: rows that kept arriving at the
+	// end would keep them out of reach, so there a button asks for more.
+	let wide = $state(true);
+	onMount(() => {
+		const columns = window.matchMedia?.('(width >= 64rem)');
+		if (!columns) return;
+		wide = columns.matches;
+		columns.onchange = () => (wide = columns.matches);
+	});
+
 	// --- the first-load reveal ------------------------------------------------------------------
 	const reducedMotion = () =>
 		typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -148,8 +156,32 @@
 		if (href) void goto(resolve(href as Route));
 	}
 
-	let list = $state<{ move(delta: number): void; focusActive(): void }>();
+	let list = $state<{
+		move(delta: number): void;
+		moveTo(index: number): void;
+		focusActive(): void;
+	}>();
 	let listBox = $state<HTMLElement>();
+	// Under the rows: "Load more", or a failed page's Retry. Focus on one goes to the other when they
+	// change places, and to the first new row when a page arrives. A reader who scrolled away meanwhile
+	// isn't pulled back.
+	let foot = $state<HTMLElement>();
+	let had = 0;
+	$effect.pre(() => {
+		const from = had;
+		had = d.hits.length;
+		void [d.hasMore, d.moreFailed];
+		if (!foot?.contains(document.activeElement)) return;
+		const more = had > from;
+		const here = onScreen(foot);
+		void tick().then(() => {
+			const next = foot?.querySelector('button');
+			if (!here) return (next ?? foot)?.focus({ preventScroll: true });
+			if (more || !next) return list?.moveTo(from);
+			next.focus();
+			foot?.scrollIntoView?.({ block: 'nearest' }); // the message too, not only its button
+		});
+	});
 	function step(delta: number) {
 		if (!list) return;
 		if (listBox?.contains(document.activeElement)) list.move(delta);
@@ -301,21 +333,6 @@
 								<Banner kind="info">{m.discover_error_restart()}</Banner>
 							</div>
 						{/if}
-						{#if d.moreFailed}
-							<div class="dsc-notice-box">
-								<Banner kind="error">
-									{m.discover_error_more()}
-									{#snippet action()}
-										<button
-											type="button"
-											class="btn btn-sm btn-outline border-field-border {FOCUS_RING} {TARGET_MIN}"
-											onclick={() => d.retryMore()}>{m.discover_retry()}</button
-										>
-									{/snippet}
-								</Banner>
-							</div>
-						{/if}
-
 						{#if showSkeleton}
 							<div class="dsc-skeletons" data-testid="discover-skeleton">
 								{#each skeletonRows as i (i)}
@@ -361,12 +378,7 @@
 								</EmptyState>
 							{/if}
 						{:else if d.hits.length > 0}
-							<div
-								class="dsc-list"
-								class:dsc-complete={!d.hasMore}
-								style:--loaded-height="{d.hits.length * rowHeight}px"
-								bind:this={listBox}
-							>
+							<div class="dsc-list" bind:this={listBox}>
 								<VirtualList
 									bind:this={list}
 									items={d.hits}
@@ -375,7 +387,8 @@
 									estimateSize={rowHeight}
 									totalCount={d.newest?.total_approx ? undefined : d.newest?.total}
 									resetKey="{type}:{d.loads}"
-									hasMore={d.hasMore}
+									pageScroll={createPageScroll()}
+									hasMore={wide && d.hasMore}
 									loadingMore={d.loadingMore}
 									onLoadMore={() => d.more()}
 									loadMoreLabel={m.discover_loading_more()}
@@ -392,6 +405,30 @@
 										</div>
 									{/snippet}
 								</VirtualList>
+							</div>
+							<div bind:this={foot} class="dsc-foot" tabindex="-1">
+								{#if d.moreFailed}
+									<Banner kind="error">
+										{m.discover_error_more()}
+										{#snippet action()}
+											<button
+												type="button"
+												class="btn btn-sm btn-outline border-field-border {FOCUS_RING} {TARGET_MIN}"
+												onclick={() => d.retryMore()}>{m.discover_retry()}</button
+											>
+										{/snippet}
+									</Banner>
+								{:else if !wide && d.hasMore}
+									<button
+										type="button"
+										class={linkButton}
+										aria-disabled={d.loadingMore}
+										onclick={() => d.more()}
+										>{d.loadingMore
+											? m.discover_loading_more()
+											: m.search_results_load_more()}</button
+									>
+								{/if}
 							</div>
 						{/if}
 					</section>
@@ -568,22 +605,14 @@
 	.dsc-notice-box {
 		padding: 0 calc(var(--spacing) * 4) calc(var(--spacing) * 3);
 	}
-	.dsc-list {
-		height: calc(100dvh - calc(var(--spacing) * 14 * 4));
-		min-height: calc(var(--row-height-comfortable) * 6);
-	}
-	.dsc-list.dsc-complete {
-		height: min(
-			var(--loaded-height),
-			max(calc(100dvh - var(--spacing) * 56), calc(var(--row-height-comfortable) * 6))
-		);
-		min-height: 0;
+	.dsc-foot:not(:empty) {
+		display: flex;
+		justify-content: center;
+		padding: calc(var(--spacing) * 3);
 	}
 	.dsc-cell {
 		position: relative;
 		height: 100%;
-		/* The rule between rows takes no height: the shared row fills the cell's 64 px exactly. */
-		box-shadow: inset 0 var(--border) 0 var(--color-base-300);
 	}
 	.dsc-skeletons {
 		display: flex;
@@ -605,7 +634,7 @@
 		list-style: none;
 	}
 	.dsc-plain li {
-		box-shadow: inset 0 var(--border) 0 var(--color-base-300); /* no height: see .dsc-cell */
+		box-shadow: inset 0 var(--border) 0 var(--color-base-300); /* no height, as in row.css */
 	}
 	.dsc-row-link {
 		display: block;
@@ -614,7 +643,7 @@
 		text-decoration: none;
 	}
 	.dsc-row-link:hover {
-		background: var(--color-selected);
+		background: var(--color-hover);
 	}
 	.dsc-unavailable {
 		display: flex;

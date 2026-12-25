@@ -16,7 +16,7 @@ You can install an app from the Unraid app store or start a Docker container. Th
 
 ## How to use this guide
 
-Read chapters 1 to 3 in order the first time. Come back to a chapter by task. Anything marked **(planned)** is unavailable in v0.5.1, even if development builds already include it.
+Read chapters 1 to 3 in order the first time. Come back to a chapter by task. Anything marked **(planned)** is unavailable in v0.6.1, even if development builds already include it.
 
 ### Where to find each task
 
@@ -33,9 +33,9 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
 | Search, browse and check crawler health | [Chapter 5](05-use-lodestar.md) |
 | Connect Prowlarr, Sonarr or Radarr | [Chapter 7](07-connect-other-apps.md#73-connect-prowlarr) |
 | Export torrents to bitmagnet | [Chapter 7](07-connect-other-apps.md#77-export-your-torrents-to-bitmagnet) |
-| Add qBittorrent or another companion | [Chapter 8](08-add-companions.md) |
-| Add a second computer that crawls for Lodestar | [Chapter 9](09-add-workers.md) |
-| Keep the worker port off the internet | [Chapter 9](09-add-workers.md#92-keep-the-cluster-port-private) |
+| Add qBittorrent or another companion (comes with 1.0) | [Chapter 8](08-add-companions.md) |
+| Add a second computer that crawls for Lodestar (comes with 1.0) | [Chapter 9](09-add-workers.md) |
+| Keep the worker port off the internet (comes with 1.0) | [Chapter 9](09-add-workers.md#92-keep-the-cluster-port-private) |
 | Fix a problem | [Chapter 6](06-troubleshooting.md) |
 
 **Reading paths.** First-time installers read Chapters 1 to 3 in order. Returning readers use the table above to jump to a task, backup step or fix.
@@ -64,7 +64,7 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
   - [3.5 Choose how updates work](03-keep-lodestar-safe.md#35-choose-how-updates-work)
   - [3.6 Know what protects the content filters and API keys](03-keep-lodestar-safe.md#36-know-what-protects-the-content-filters-and-api-keys)
   - [3.7 Back up and restore](03-keep-lodestar-safe.md#37-back-up-and-restore)
-  - [3.8 Keep the safe restart check on (newer than v0.5.1)](03-keep-lodestar-safe.md#38-keep-the-safe-restart-check-on-newer-than-v051)
+  - [3.8 Keep the safe restart check on](03-keep-lodestar-safe.md#38-keep-the-safe-restart-check-on)
   - [3.9 Check your understanding](03-keep-lodestar-safe.md#39-check-your-understanding)
 - [Chapter 4: Install on Windows and Linux](04-install-on-windows-and-linux.md)
   - [4.1 Understand the SmartScreen warning](04-install-on-windows-and-linux.md#41-understand-the-smartscreen-warning)
@@ -80,7 +80,7 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
   - [5.1 Search and filter](05-use-lodestar.md#51-search-and-filter)
   - [5.2 Inspect a torrent](05-use-lodestar.md#52-inspect-a-torrent)
   - [5.3 Browse Discover and Insights](05-use-lodestar.md#53-browse-discover-and-insights)
-  - [5.4 Get alerts and the digest (newer than v0.5.1)](05-use-lodestar.md#54-get-alerts-and-the-digest-newer-than-v051)
+  - [5.4 Get alerts and the digest](05-use-lodestar.md#54-get-alerts-and-the-digest)
 - [Chapter 6: Troubleshooting](06-troubleshooting.md)
   - [6.1 Common problems](06-troubleshooting.md#61-common-problems)
   - [6.2 Fix Windows service error 3](06-troubleshooting.md#62-fix-windows-service-error-3)
@@ -131,11 +131,11 @@ Read chapters 1 to 3 in order the first time. Come back to a chapter by task. An
 
 ## About this guide
 
-This guide covers the published **v0.5.1** release, tagged at `12cd25ca38f8eac1a930316623dec742c1ba585d`. Last updated `2026-11-07T03:35:37Z`. See the [release notes](../releases/v0.5.1.md) and [downloads](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1).
+This guide covers the published **v0.6.1** release. Last updated `2026-12-25T00:11:00Z`. See the [release notes](../releases/v0.6.1.md) and [downloads](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.6.1).
 
 Facts come from the tagged packaging files, configuration, setup screens and release assets. [`docs/setup.facts.md`](../setup.facts.md) records the sources. Development plans and the v0.5.2 draft do not describe this release.
 
-Existing application captures show example data and may differ visually from v0.5.1. Follow the written release instructions for control order. Unraid figures are stamped illustrations. [`images/SHOTLIST.md`](images/SHOTLIST.md) records the pending release captures.
+Existing application captures show example data and may differ visually from v0.6.1. Follow the written release instructions for control order. Unraid figures are stamped illustrations. [`images/SHOTLIST.md`](images/SHOTLIST.md) records the pending release captures.
 
 <!-- nav:start -->
 ---

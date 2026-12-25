@@ -1,70 +1,88 @@
 <script lang="ts">
 	// The sign-in gate (owner decision §2.38): signed in, but this instance hasn't accepted the
 	// current Legal Notice (set up before it existed, or its version was raised). Every other
-	// request answers 409 notice_required until Accept records it; then on to `next`.
+	// request answers 409 notice_required until Continue records it; then on to `next`. The step
+	// itself (summary, full text, box) is setup's. A session that ends meanwhile goes back to signing
+	// in on this same page: the client's 401 redirect leaves the sign-in page's own requests alone.
 	import { onDestroy, tick } from 'svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import LegalStep from '../wizard/LegalStep.svelte';
 	import { createAuthForm } from './form.svelte';
 	import FormAlert from './FormAlert.svelte';
-	import NoticeBox from './NoticeBox.svelte';
+	import { noticeError } from './machine';
 	import { acceptNotice, resetNoticeCache, type LegalNotice } from './notice';
-	import { toNext } from './nav';
+	import { toNext, toSetup } from './nav';
+	import { setSession } from './session.svelte';
 
 	interface Props {
 		next: string;
 		/** Move focus to the notice once it has loaded: after sign-in replaced the form. */
 		focusOnLoad?: boolean;
+		/** The session ended before the notice was confirmed: the page asks to sign in again. */
+		onsignedout?: () => void;
 	}
 
-	let { next, focusOnLoad = false }: Props = $props();
+	let { next, focusOnLoad = false, onsignedout }: Props = $props();
 
 	const form = createAuthForm();
 	onDestroy(form.destroy);
 	let notice = $state<LegalNotice | null>(null);
+	let read = $state(false);
 	let root = $state<HTMLFormElement>();
-	let focused = false;
-	$effect(() => {
-		if (!notice || !focusOnLoad || focused) return;
-		focused = true;
-		void tick().then(() =>
-			root?.querySelector<HTMLElement>('[data-testid="legal-notice"]')?.focus()
-		);
-	});
+	/** Counts the notices asked about: a newer one starts the step again, with focus on it. */
+	let asked = $state(0);
 
 	async function onsubmit(event: SubmitEvent) {
 		event.preventDefault();
 		if (!notice || form.busy) return;
+		if (!read) {
+			form.invalid({ kind: 'invalid', field: 'notice', reason: 'notice_unchecked' });
+			await tick();
+			root?.querySelector<HTMLInputElement>('input[name="notice"]')?.focus();
+			return;
+		}
 		const version = notice.version;
 		if (await form.submit(() => acceptNotice(version))) {
 			await toNext(next);
-		} else if (form.state.name === 'error' && form.state.failure.kind === 'notice_required') {
-			// A newer build is serving: show its notice instead.
+			return;
+		}
+		const failure = form.state.name === 'error' ? form.state.failure.kind : undefined;
+		if (failure === 'signed_out') {
+			setSession('signed_out');
+			onsignedout?.();
+		} else if (failure === 'not_set_up') {
+			setSession('setup_required');
+			await toSetup();
+		} else if (failure === 'notice_required') {
+			// A newer build is serving: show its notice instead, and ask again.
 			resetNoticeCache();
 			notice = null;
+			read = false;
+			asked++;
 		}
 	}
 </script>
 
-<form
-	bind:this={root}
-	method="post"
-	class="flex flex-col gap-4"
-	novalidate
-	{onsubmit}
-	data-testid="notice-gate"
->
-	<NoticeBox bind:notice />
-	<FormAlert {form} />
-	{#if form.state.name === 'error' && form.state.failure.kind === 'notice_required'}
-		<p class="text-small text-base-content">{m.auth_notice_gate_changed()}</p>
-	{/if}
-	<Button
-		type="submit"
-		variant="primary"
-		loading={form.busy}
-		aria-disabled={!notice || form.busy || undefined}
-	>
-		{m.auth_notice_accept()}
-	</Button>
+<form bind:this={root} method="post" novalidate {onsubmit} data-testid="notice-gate">
+	{#key asked}
+		<LegalStep
+			bind:notice
+			bind:read
+			error={noticeError(form.state)}
+			focusOnLoad={focusOnLoad || asked > 0}
+			level={2}
+			onchange={() => form.edit()}
+		>
+			<FormAlert {form} />
+			<Button
+				type="submit"
+				variant="primary"
+				loading={form.busy}
+				aria-disabled={!notice || form.busy || undefined}
+			>
+				{m.auth_token_next()}
+			</Button>
+		</LegalStep>
+	{/key}
 </form>

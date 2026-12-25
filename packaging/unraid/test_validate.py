@@ -102,8 +102,8 @@ class RequiresAndOverview(unittest.TestCase):
         self.assertTrue(any("'vpn'" in e for e in errors), errors)
 
     def test_a_worker_requires_without_the_version_is_refused(self):
-        errors = self.broken("lodestar-worker.xml", "Lodestar v0.6 or newer running as the main instance", "A Lodestar")
-        self.assertTrue(any("v0.6" in e and "<Requires>" in e for e in errors), errors)
+        errors = self.broken("lodestar-worker.xml", "Lodestar v1.0 or newer running as the main instance", "A Lodestar")
+        self.assertTrue(any("v1.0" in e and "<Requires>" in e for e in errors), errors)
 
     def test_lodestar_may_leave_requires_empty(self):
         text = (HERE / "lodestar.xml").read_text(encoding="utf-8")
@@ -126,8 +126,8 @@ class RequiresAndOverview(unittest.TestCase):
         errors = ValidateTemplates.check_text(self, "lodestar.xml", net)
         self.assertTrue(any("'vpn'" in e for e in errors), errors)
 
-    def test_the_worker_overview_must_still_say_v0_6(self):
-        errors = self.broken("lodestar-worker.xml", "Requires Lodestar v0.6+. ", "")
+    def test_the_worker_overview_must_say_v1_0(self):
+        errors = self.broken("lodestar-worker.xml", "Requires Lodestar v1.0+. ", "")
         self.assertTrue(any("Overview must say it requires" in e for e in errors), errors)
 
     def test_an_overview_whose_first_sentence_does_not_say_what_it_is_is_refused(self):

@@ -13,7 +13,7 @@ use lodestar_companions::adapter::{
 use lodestar_companions::detect::{CompanionHttp, LISTENER_UNTRUSTED, LISTENER_UNVERIFIED};
 use lodestar_companions::inputs::PortNumber;
 use lodestar_companions::loopback::{
-    Account, Approved, Holder, Listener, Listening, Program, Verdict,
+    Account, Approved, Holder, Kin, Listener, Listening, Program, Verdict,
 };
 use lodestar_integrations::secret::Secret;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -121,6 +121,7 @@ fn held_by(account: Option<Account>) -> lodestar_companions::loopback::PeerRead 
                 bound: remote.ip(),
                 account: account.clone(),
                 program: None,
+                kin: Kin::Apart,
             }],
             console: Some(CONSOLE),
         })
@@ -157,6 +158,7 @@ fn holder(bound: &str, account: Option<Account>, program: Option<&str>) -> Holde
             created: 7,
             session: CONSOLE,
         }),
+        kin: Kin::Apart,
     }
 }
 
@@ -546,6 +548,7 @@ async fn a_program_approval_holds_for_that_run_alone() {
                         bound: "0.0.0.0".parse().unwrap(),
                         account: None,
                         program: Some(run(pid, created, session)),
+                        kin: Kin::Apart,
                     }],
                     console: Some(console),
                 })

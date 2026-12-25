@@ -25,7 +25,8 @@ use lodestar_api::ops::{
     SourceAgents, SourceEgress, SourceHealth, SourceKind, SourceNeed, SourcePatch, SourcePriority,
     SourceSchedule, SourceState, StatsResponse,
 };
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::Info;
 use lodestar_store::claims::Claims;
@@ -117,6 +118,7 @@ impl StoreOps {
             companion_need: None,
             needs: (account && names.is_empty()).then_some(SourceNeed::Credentials),
             credentials: names,
+            credentials_removed: Vec::new(),
             editable: Vec::new(),
             egress: SourceEgress {
                 live: Some(EgressLive {

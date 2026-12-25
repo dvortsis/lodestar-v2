@@ -90,7 +90,7 @@ These primitives live in `src/auth.rs`, `src/auth/` and `src/keys.rs`. Later sli
   - Too many attempts: `429 rate_limited`, from the same per-IP bucket as login.
   - Nothing is remembered between calls, and the password never reaches a log. Proxy-header sign-in doesn't skip it.
   - Check the request's other fields first, so a bad value is reported before the password is asked for. A 428 that carries more (filters' `assessment`) builds on `auth::confirm_required()`.
-- **Routes keys may reach.** Wrap them in `auth::key_or_session(routes, keys::scope::TORZNAB)` (or `SEARCH`), or `auth::feed_token(routes)` for RSS. Everything else stays in `auth::protected`, which no key passes.
+- **Routes keys may reach.** Wrap them in `auth::key_or_session(routes, keys::scope::TORZNAB)` (or `SEARCH`), or `auth::feed_token(routes)` for RSS. Everything else stays in `auth::protected`, which no key passes, or, for a file the browser fetches itself from a link, `auth::downloads`, which also takes a download ticket.
   - The handler reads `Extension<auth::Access>`: `Session`, `Key { id, scopes }` or `Feed { id, saved_search_id }`.
   - A feed handler answers 404 unless `access.reaches_feed(search_id)`.
   - Key requests are GET or HEAD only, and any `Set-Cookie` they'd get is dropped.

@@ -121,6 +121,23 @@ impl std::error::Error for CreateDataDir {
     }
 }
 
+/// `auth.json` couldn't be read. It keeps the error, so whose file it is
+/// can be said (`data_dir::owner`).
+#[derive(Debug)]
+struct ReadAuth(std::io::Error);
+
+impl std::fmt::Display for ReadAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "loading auth: {}", self.0)
+    }
+}
+
+impl std::error::Error for ReadAuth {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 impl Services {
     /// Opens the data directory and starts every service. The HTTP
     /// listener is bound but serves nothing until [`Services::run`].
@@ -402,6 +419,40 @@ impl Services {
             };
         }
 
+        // The one planner (WK-14): the cluster tick syncs it (WK-10), and
+        // `/workers` saves pins and budgets into it. Made before anything
+        // dials: a worker cut off just before this start may still be
+        // dialling, so for a while the enrolled ones have their share
+        // (X-worker-cutoff-pause).
+        let placement = Arc::new(crate::cluster::placement::Placement::new(
+            config.dht.enabled,
+        ));
+        let enrolled = if crate::fixture::active() {
+            Vec::new()
+        } else {
+            let control = control.clone();
+            before_pipeline!(before_pipeline!(
+                tokio::task::spawn_blocking(move || {
+                    let store = control.lock().unwrap_or_else(|e| e.into_inner());
+                    lodestar_cluster::enrolled(
+                        &store,
+                        lodestar_cluster::Clock::now_secs(&lodestar_cluster::SystemClock),
+                    )
+                })
+                .await
+            ))
+        };
+        let first_share = (!enrolled.is_empty()).then(|| {
+            let heartbeat = lodestar_cluster::ServerConfig::default().heartbeat;
+            let after = lodestar_cluster::cutoff::hand_over(heartbeat);
+            placement.expect(enrolled, std::time::Instant::now(), after);
+            placement.coordinator().politeness
+        });
+        if let Some(share) = first_share {
+            let cap = crate::worker::runtime::ShareCap(share);
+            pipeline_config.pool.ip_cap = lodestar_sources::IpCap(Some(Arc::new(cap)));
+        }
+
         let mut plugins: Vec<Arc<dyn SourcePlugin>> = Vec::new();
         let mut dht_stats = None;
         let mut dht_node = None;
@@ -416,6 +467,9 @@ impl Services {
             dht_config.held = Some(lodestar_dht::node::HeldFilter::new(holds));
             dht_config.paused = crawl_settings.paused;
             dht_config.guard = vpn.clone();
+            if let Some(share) = first_share {
+                dht_config.sample_interval_scale = share.bep51_interval_scale;
+            }
             // CR-4 (`dht.utp`): fetches try uTP first over a socket that
             // shares the DHT's port; the DHT attaches its sockets when it
             // binds and hands it the uTP datagrams. Off leaves both alone.
@@ -480,12 +534,14 @@ impl Services {
             dht: dht_node.clone(),
         });
         let dht_ops_node = dht_node.clone();
+        let port = before_pipeline!(listener.local_addr()).port();
         let auth = Arc::new(before_pipeline!(
             lodestar_api::Auth::load(
                 &config.data_dir.join("auth.json"),
                 config.http.secure_cookies,
             )
-            .map_err(|e| format!("loading auth: {e}"))
+            .map(|a| a.on_port(port))
+            .map_err(ReadAuth)
         ));
         // The way back in after a proxy change locks you out (§12).
         let proxy_env = std::env::var(lodestar_api::auth::PROXY_AUTH_ENV).ok();
@@ -601,11 +657,6 @@ impl Services {
                 }
             };
         }
-        // The one planner (WK-14): the cluster tick syncs it (WK-10), and
-        // `/workers` saves pins and budgets into it.
-        let placement = Arc::new(crate::cluster::placement::Placement::new(
-            dht_stats.is_some(),
-        ));
         // The cluster port (WK-1, §19.6, plan Q3): until "Allow workers" is
         // on, nothing is bound and no cluster CA is opened or created. A
         // fixture is served offline, so never there.
@@ -627,7 +678,7 @@ impl Services {
             // DHT's BEP 51 scale (WK-10e).
             coordinator_share: Some(Arc::new(crate::cluster::serve::CoordinatorShare {
                 pool: pipeline.pool().clone(),
-                dht: dht_node.clone(),
+                dht: dht_source.clone(),
             })),
             // A worker's floor report reaches the built-in worker at once.
             held: Some(held.clone()),
@@ -1389,6 +1440,11 @@ pub(crate) async fn stop_updates(
 /// SCM's 30 s.
 pub const RUNTIME_GRACE: Duration = Duration::from_secs(5);
 
+/// How long the stop's last checkpoint waits for other connections
+/// ([`empty_the_log`]). Nothing depends on it, so it takes little of the
+/// time a stop has.
+const LAST_CHECKPOINT_WAIT: Duration = Duration::from_secs(1);
+
 /// `serve`'s result, or `None` once `grace` (read when `stopping` turns
 /// true) has passed since: the future is dropped then, and
 /// `app.shutdown_forced` is logged.
@@ -1695,11 +1751,15 @@ async fn finish_stop(store: Option<Store>, mut failed: Vec<&'static str>, queued
     stop_outcome(failed)
 }
 
-/// Writes the stop event through `store`; whether it landed.
+/// Writes the stop event through `store`, then empties the WAL; whether
+/// the event landed.
 async fn record_stop(mut store: Store, queued: usize) -> bool {
-    let written =
-        tokio::task::spawn_blocking(move || lodestar_pipeline::record_stop(&mut store, queued))
-            .await;
+    let written = tokio::task::spawn_blocking(move || {
+        lodestar_pipeline::record_stop(&mut store, queued)?;
+        empty_the_log(&store);
+        Ok(())
+    })
+    .await;
     let error = match written {
         Ok(Ok(())) => return true,
         Ok(Err(e)) => lodestar_pipeline::log_events::store_error(&e),
@@ -1710,6 +1770,24 @@ async fn record_stop(mut store: Store, queued: usize) -> bool {
         error = error
     );
     false
+}
+
+/// Folds the stop's last writes into the store's main file (blocking). The
+/// writer's own checkpoint came before them, and SQLite's at the last close
+/// isn't certain: of two connections that close at the same moment, each can
+/// take the other for one that stays (X-stop-checkpoint). A failure is
+/// logged and no more: the writes are safe in the WAL, which the next open
+/// reads.
+fn empty_the_log(store: &Store) {
+    let error = match store.checkpoint_within(LAST_CHECKPOINT_WAIT) {
+        Ok(true) => return,
+        Ok(false) => lodestar_log::Error::kind("busy"),
+        Err(e) => lodestar_pipeline::log_events::store_error(&e),
+    };
+    lodestar_log::log_event!(
+        lodestar_pipeline::log_events::CHECKPOINT_FAILED,
+        error = error
+    );
 }
 
 /// The stop's outcome from the saves that failed, logged.
@@ -2629,6 +2707,64 @@ mod stop_tests {
         );
         assert_eq!(events(&db).last(), Some(&event::START));
         assert!(repairs(&db));
+    }
+
+    fn wal_bytes(db: &Path) -> u64 {
+        let wal = db.with_file_name("t.db-wal");
+        std::fs::metadata(wal).map_or(0, |m| m.len())
+    }
+
+    /// X-stop-checkpoint: a clean stop leaves nothing in the WAL, also when
+    /// its connection isn't the last to close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_clean_stop_empties_the_wal_with_another_connection_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let other = Store::open(&db, StoreConfig::default()).unwrap();
+        assert_eq!(run_and_stop(&db, dir.path().join("hot")).await, Stop::Clean);
+        assert_eq!(wal_bytes(&db), 0);
+        let newest = other.last_event(&[event::START, event::STOP]).unwrap();
+        assert_eq!(newest.map(|e| e.kind), Some(event::STOP));
+    }
+
+    /// A reader that keeps the WAL from being emptied costs the stop
+    /// [`LAST_CHECKPOINT_WAIT`], not the connection's busy timeout, and the
+    /// stop is still clean. That timeout is 30 s here, not the store's 5, so
+    /// a slow machine's stop can't be taken for one without the limit.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reader_on_the_wal_holds_a_stop_for_its_limit_only() {
+        crate::test_log::install();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let store = Store::open(&db, StoreConfig::default()).unwrap();
+        let pipeline =
+            Pipeline::start_with(PipelineConfig::default(), store, vec![], Arc::new(NoFetch))
+                .await
+                .unwrap();
+        let stopped = pipeline.stop().await.unwrap();
+        assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+        // Reading since before the stop event, until after the stop.
+        let reader = Store::open_reader(&db, StoreConfig::default()).unwrap();
+        reader
+            .connection()
+            .execute_batch("BEGIN; SELECT count(*) FROM events;")
+            .unwrap();
+        let store = stopped.store;
+        let timeout = Duration::from_secs(30);
+        store.connection().busy_timeout(timeout).unwrap();
+        let began = std::time::Instant::now();
+        let stop = finish_stop(Some(store), stopped.failed, stopped.queued).await;
+        let took = began.elapsed();
+        assert_eq!(stop, Stop::Clean);
+        assert!(wal_bytes(&db) > 0, "the reader held nothing");
+        assert!(took >= LAST_CHECKPOINT_WAIT, "{took:?}");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+        assert!(crate::test_log::text().lines().any(|l| {
+            l.contains(r#"event="pipeline.checkpoint_failed""#) && l.contains("busy")
+        }));
+        drop(reader);
+        assert_eq!(events(&db).last(), Some(&event::STOP));
+        assert!(!repairs(&db));
     }
 
     /// Across an upgrade, a stop event an older build's writer wrote

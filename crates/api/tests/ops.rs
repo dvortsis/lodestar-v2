@@ -26,7 +26,8 @@ use lodestar_api::settings::{
     Imported, Saved, SectionValues, SettingSource, SettingValue, SettingsApi, SettingsBatch,
     SettingsError, SettingsFailure, SettingsImport, SettingsIndex, SettingsPreview,
 };
-use lodestar_api::{ApiState, Auth, router};
+use lodestar_api::testing::router;
+use lodestar_api::{ApiState, Auth};
 use lodestar_store::unverified::{PurgeCursor, PurgeStep};
 use lodestar_store::{Store, StoreConfig};
 use serde_json::{Value, json};
@@ -150,6 +151,7 @@ fn dht_source() -> Source {
         consent_version: String::new(),
         credential_spec: Vec::new(),
         credentials: Vec::new(),
+        credentials_removed: Vec::new(),
         editable: ["agents", "egress", "enabled", "priority", "schedule"]
             .map(String::from)
             .to_vec(),

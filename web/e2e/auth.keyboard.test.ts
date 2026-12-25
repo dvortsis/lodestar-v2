@@ -12,12 +12,14 @@ test('keyboard: first-run setup from the Legal Notice to /welcome', async ({
 	mock.on('getAuthStatus', { logged_in: false, notice_required: false, setup_required: true });
 	mock.on('setup', () => {
 		mock.on('getAuthStatus', { logged_in: true, notice_required: false, setup_required: false });
-		return { ok: true };
+		return { ok: true, page_value: 'v' };
 	});
 	await go('/setup');
-	// The Legal Notice comes first: the region is focusable so it can be scrolled; its links, then
-	// the checkbox, follow.
-	await kbd.tabTo(page.getByRole('region', { name: 'Legal Notice' }));
+	// The Legal Notice's summary comes first, with the full text behind a button. Open, its region is
+	// focusable so it can be scrolled; its links, then the checkbox, follow.
+	await kbd.tabTo(page.getByRole('button', { name: 'Read the full Legal Notice' }));
+	await kbd.press('Enter');
+	await kbd.tabTo(page.getByRole('region', { name: 'Legal Notice', exact: true }));
 	await kbd.tabTo(page.getByLabel('I have read the Legal Notice'), 20);
 	await kbd.press('Space');
 	await kbd.tabTo(page.getByRole('button', { name: 'Continue' }));
@@ -77,13 +79,13 @@ test('keyboard: the token help is open from the start and closes, and Back retur
 	await expect(page.getByLabel('Setup token')).toHaveValue('AB12-CD34-EF56-7890');
 	await kbd.tabTo(page.getByRole('button', { name: 'Back' }));
 	await kbd.press('Enter');
-	await expect(page.getByRole('region', { name: 'Legal Notice' })).toBeFocused();
+	await expect(page.getByRole('region', { name: 'Summary of the Legal Notice' })).toBeFocused();
 	await expect(page.getByLabel('I have read the Legal Notice')).toBeChecked();
 });
 
 test('keyboard: sign in and return to next', async ({ page, go, mock, kbd }) => {
 	mock.on('getAuthStatus', { logged_in: false, notice_required: false, setup_required: false });
-	mock.on('login', { ok: true });
+	mock.on('login', { ok: true, page_value: 'v' });
 	mock.on('getInsightsOverview', overviewFixture());
 	mock.on('getCrawler', crawlerFixture());
 	await go(`/login?next=${encodeURIComponent('/insights')}`);

@@ -70,6 +70,8 @@ use crate::{InfoHash, Store};
 
 pub mod backups;
 pub mod claims;
+mod follow;
+pub use follow::losing_credentials;
 mod purges;
 
 pub(crate) use purges::{PURGED_NETWORK_KEY, PURGED_WORKER_KEY, record_purge};
@@ -1670,7 +1672,8 @@ struct Carry<'a> {
     /// has one.
     journal: &'a [([u8; 20], i64)],
     /// The store, whose holds are merged into the copy's when both have
-    /// hold tables (V4+): see [`carry_holds`].
+    /// hold tables (V4+): see [`carry_holds`]. Its settings that a restore
+    /// keeps as they are now go in too ([`follow`]).
     holds: &'a Connection,
 }
 
@@ -1907,6 +1910,12 @@ fn purge_one(
         }
         _ => None,
     };
+    // The settings a rollback's copy takes from the store as they are now
+    // ([`follow`]).
+    let follows = match carry {
+        Some(c) => !follow::changes(&conn, c.holds)?.is_empty(),
+        None => false,
+    };
     let plain_unused = match plain {
         Some(store) => {
             crate::pairs::any_plain_outside(&conn, &crate::pairs::plain_reach(&conn)?, store)?
@@ -1915,6 +1924,7 @@ fn purge_one(
     };
     if purges_due.is_empty()
         && !carry_records
+        && !follows
         && ids.is_empty()
         && !claims_due
         && !raise
@@ -2198,6 +2208,16 @@ fn purge_one(
         }
         n
     });
+    // Last, for a rollback's copy: the settings that follow the store it
+    // replaces, after the source purges above.
+    if let Some(c) = carry
+        && result.is_ok()
+        && failed.is_none()
+        && purge_failed.is_none()
+        && let Err(e) = follow::apply(&mut conn, c.holds)
+    {
+        purge_failed = Some(e);
+    }
     if wal {
         // Copies the new pages into the file and empties the WAL, then
         // goes back to a single file, as `VACUUM INTO` wrote it.
@@ -2788,6 +2808,8 @@ fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
 /// ([`carry_holds`], [`carry_lists`]), so it goes on refusing what they
 /// hold. The copy ends as one file, with no WAL beside
 /// it.
+///
+/// The settings listed in [`follow`] become what they are in `store` now.
 ///
 /// Identify claims past their retention leave the copy, every one, and
 /// its retention marks are raised to the clock that purge used, so the
@@ -3842,7 +3864,7 @@ mod tests {
         // re-judge under way by a build with no gate.
         let second = dir.path().join("second");
         std::fs::create_dir_all(&second).unwrap();
-        let (mut store, _second_db) = live(&second);
+        let (store, _second_db) = live(&second);
         assert!(!gated(&restored(&store, "fresh.tmp")), "the same core");
         let copy = dir.path().join("passing.tmp");
         drop(fixture(&copy, Plan::KNOWN_THROUGH));
@@ -3855,8 +3877,18 @@ mod tests {
             .unwrap();
         purge_for_restore(store.connection(), &copy, T + 2 * DAY).unwrap();
         assert!(gated(&copy), "a re-judge under way");
-        store.add_cs_sig(77, T).unwrap();
-        assert!(gated(&restored(&store, "sig.tmp")), "a signature differs");
+        // Only the signature differs: the live store isn't gated.
+        store
+            .connection()
+            .execute("INSERT INTO cs_sigs (sig, added_at) VALUES (77, ?1)", [T])
+            .unwrap();
+        assert!(store.core_gate_progress().unwrap().is_none());
+        let copy = restored(&store, "sig.tmp");
+        assert!(gated(&copy), "a signature differs");
+        for key in [crate::CORE_GATE_AFTER_KEY, crate::CORE_GATE_CLAIMS_KEY] {
+            let place = format!("SELECT value FROM settings WHERE key = '{key}'");
+            assert_eq!(rows(&copy, &place), ["0"], "{key}");
+        }
     }
 
     /// A rollback's copy takes the live store's lists. What's stored in

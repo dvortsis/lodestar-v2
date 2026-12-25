@@ -48,7 +48,11 @@
 		// Scrolled deep, or a selection held (S-search-5): nothing should change under the user.
 		paused: () => {
 			const g = grid();
-			return selection.mode || selection.count > 0 || (!!g && g.scrollTop > g.clientHeight * 2);
+			return (
+				selection.mode ||
+				selection.count > 0 ||
+				(!!g && -g.getBoundingClientRect().top > innerHeight * 2)
+			);
 		},
 		announce: (n) =>
 			announce(
@@ -58,22 +62,17 @@
 			)
 	});
 	$effect(() => live.start());
-	// A new query (or sort) replaces the rows: whatever was counted new is moot.
-	// The query now shown is the one registered for live counts (the old registration is released).
+	// A new answer from the top (a new query, a list that started over, Show) holds what was new: the
+	// count starts again, registered for the query of those rows, and the registration before it is
+	// released. Not by the address: another view, or the drawer closing, changes it and loses no news.
 	$effect(() => {
-		void results.shown;
+		const q = results.query;
 		live.reset();
-		const s = results.status === 'ready' ? queryShown() : null;
-		if (s?.ast && results.showing(s)) void live.follow(s);
-		else if (results.shown === null) void live.follow(null); // nothing shown: release the id
+		void live.follow(q, true);
 	});
 	/** Show: the list again from the top; the list moves its own active row and focus there. */
 	async function show() {
 		await results.reload();
-		live.reset();
-		void live.follow(queryShown(), true); // the count starts again from 0
-		const g = grid();
-		if (g) g.scrollTop = 0;
 		await tick();
 		list()?.moveTo(0);
 	}

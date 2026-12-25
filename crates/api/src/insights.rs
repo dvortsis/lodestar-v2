@@ -80,9 +80,11 @@ pub fn routes() -> Router<ApiState> {
             .route("/insights/fetch", get(stages::fetch_page))
             .route("/insights/understand", get(stages::understand_page))
             .route("/insights/index", get(stages::index_page))
-            .route("/insights/serve", get(stages::serve_page))
-            .route("/insights/export.csv", get(csv::export_csv)),
+            .route("/insights/serve", get(stages::serve_page)),
     )
+    .merge(auth::downloads(
+        Router::new().route("/insights/export.csv", get(csv::export_csv)),
+    ))
 }
 
 /// Codes this module reads, as the pipeline persists them (append only).
@@ -2066,14 +2068,7 @@ fn core_gate(g: lodestar_store::CoreGate) -> InsightsException {
         counts: None,
         filesystem: None,
         ports: None,
-        core_gate: Some(crate::dto::insights::CoreGateProgress {
-            phase: if g.phase >= 2 { 2 } else { 1 },
-            after: g.after,
-            max_id: g.max_id,
-            progress: core_gate_share(g.phase, g.after, g.max_id),
-            stalled_since: g.stalled.map(|(at, _)| at),
-            failed_attempts: g.stalled.map(|(_, n)| u64::try_from(n).unwrap_or(0)),
-        }),
+        core_gate: Some(core_gate_progress(&g)),
         // Stuck, the gate keeps most of the library out of search and
         // browse until someone acts: an error. Moving, a warning.
         severity: if g.stalled.is_some() {
@@ -2084,6 +2079,21 @@ fn core_gate(g: lodestar_store::CoreGate) -> InsightsException {
         since: g.since,
         unit: None,
         value: None,
+    }
+}
+
+/// Where the re-judge stands, as the exception says it; `/search/state`
+/// sends its phase and share.
+pub(crate) fn core_gate_progress(
+    g: &lodestar_store::CoreGate,
+) -> crate::dto::insights::CoreGateProgress {
+    crate::dto::insights::CoreGateProgress {
+        phase: if g.phase >= 2 { 2 } else { 1 },
+        after: g.after,
+        max_id: g.max_id,
+        progress: core_gate_share(g.phase, g.after, g.max_id),
+        stalled_since: g.stalled.map(|(at, _)| at),
+        failed_attempts: g.stalled.map(|(_, n)| u64::try_from(n).unwrap_or(0)),
     }
 }
 

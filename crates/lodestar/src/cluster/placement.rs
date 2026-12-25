@@ -18,13 +18,14 @@
 //!   or sent, and the coordinator's share is the full keyspace with one
 //!   install's limits. Nothing here opens the cluster PKI.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use lodestar_cluster::assign::{Assignment, Intensity, ShardSpec};
-use lodestar_cluster::placement::{DhtPin, Planner, Replan, Share, WorkerSettings};
+use lodestar_cluster::cutoff;
+use lodestar_cluster::placement::{DhtPin, Membership, Planner, Replan, Share, WorkerSettings};
 use lodestar_cluster::proto::ToWorker;
 use lodestar_cluster::{ClusterServer, FleetSnapshot, SendError, WorkerId, WorkerStatus};
 use lodestar_dht::node::shard::Shard;
@@ -77,14 +78,7 @@ fn now_ms() -> u64 {
 
 #[derive(Debug)]
 struct State {
-    planner: Planner,
-    /// Each member's last reported addresses.
-    addrs: BTreeMap<WorkerId, Vec<IpAddr>>,
-    /// Workers revoked or removed: never members again. A revoked id
-    /// can't come back (its certificates are refused), so a fleet
-    /// snapshot taken before the revocation must not rejoin it with the
-    /// defaults (the #560 delta review).
-    forgotten: BTreeSet<WorkerId>,
+    members: Membership,
     /// Rate limit for `workers.join_refused`.
     warned: Refusals,
 }
@@ -151,9 +145,7 @@ impl Placement {
         Placement(Mutex::new(State {
             // Plans are numbered from the clock, so after a restart they're
             // still newer than any a worker applied before it.
-            planner: Planner::starting_at(coordinator_dht, now_ms()),
-            addrs: BTreeMap::new(),
-            forgotten: BTreeSet::new(),
+            members: Membership::new(Planner::starting_at(coordinator_dht, now_ms())),
             warned: Refusals::default(),
         }))
     }
@@ -162,7 +154,7 @@ impl Placement {
     #[cfg(test)]
     fn with_member_limit(coordinator_dht: bool, n: usize) -> Placement {
         let p = Placement::new(coordinator_dht);
-        p.state().planner.limit_members(n);
+        p.state().members.planner.limit_members(n);
         p
     }
 
@@ -171,37 +163,37 @@ impl Placement {
     }
 
     pub fn revision(&self) -> u64 {
-        self.state().planner.revision()
+        self.state().members.planner.revision()
     }
 
     /// The coordinator's own share: the shard its DHT runs and its part of
     /// its IP's per-remote limits.
     pub fn coordinator(&self) -> Share {
-        self.state().planner.coordinator()
+        self.state().members.planner.coordinator()
     }
 
     pub fn assignment(&self, worker: WorkerId) -> Option<Assignment> {
-        self.state().planner.assignment(worker).copied()
+        self.state().members.planner.assignment(worker).copied()
     }
 
     /// The coordinator's public addresses (its DHT's address vote).
     pub fn set_coordinator_ips(&self, ips: Vec<IpAddr>) -> Option<Replan> {
-        self.state().planner.set_coordinator_ips(ips)
+        self.state().members.planner.set_coordinator_ips(ips)
     }
 
     /// Whether settings can be kept for `worker` (`Planner::can_store_prefs`).
     pub fn can_store(&self, worker: WorkerId) -> bool {
-        self.state().planner.can_store_prefs(worker)
+        self.state().members.planner.can_store_prefs(worker)
     }
 
     /// Pins a worker's DHT. `Err` when no settings can be kept for it
     /// (`MAX_WORKERS` workers have some), so the admin hears of it.
     pub fn pin(&self, worker: WorkerId, pin: DhtPin) -> Result<Option<Replan>, PrefsFull> {
         let mut st = self.state();
-        if !st.planner.can_store_prefs(worker) {
+        if !st.members.planner.can_store_prefs(worker) {
             return Err(PrefsFull);
         }
-        Ok(st.planner.pin(worker, pin))
+        Ok(st.members.planner.pin(worker, pin))
     }
 
     /// A worker's budget, intensity and pool cap; `Err` as for
@@ -212,10 +204,10 @@ impl Placement {
         s: WorkerSettings,
     ) -> Result<Option<Replan>, PrefsFull> {
         let mut st = self.state();
-        if !st.planner.can_store_prefs(worker) {
+        if !st.members.planner.can_store_prefs(worker) {
             return Err(PrefsFull);
         }
-        Ok(st.planner.set_settings(worker, s))
+        Ok(st.members.planner.set_settings(worker, s))
     }
 
     /// A worker was revoked or removed: its pin and settings go too, and
@@ -223,15 +215,15 @@ impl Placement {
     /// disconnected (`ClusterServer::revoke_worker` stops the session
     /// first); a snapshot still listing it can't rejoin it. A worker that
     /// only disconnects keeps its pin and settings.
-    pub fn forget(&self, worker: WorkerId) -> Option<Replan> {
-        let mut st = self.state();
-        st.addrs.remove(&worker);
-        st.forgotten.insert(worker);
-        st.planner.forget(worker)
+    ///
+    /// It may not have heard: a member keeps its share until its last dials
+    /// have ended ([`sync`](Self::sync)), then goes with its settings.
+    pub fn forget(&self, worker: WorkerId) {
+        self.state().members.forget(worker);
     }
 
     pub fn set_versions(&self, dict: u64, filter: u64) -> Option<Replan> {
-        self.state().planner.set_versions(dict, filter)
+        self.state().members.planner.set_versions(dict, filter)
     }
 
     /// Brings the membership in line with `fleet` (with each worker's
@@ -240,21 +232,51 @@ impl Placement {
     // The serve tick calls it once the worker runtime goes live (WK-10).
     #[allow(dead_code)]
     pub fn sync(&self, fleet: &FleetSnapshot, server: &ClusterServer) -> Synced {
-        self.sync_with(&fleet.workers, |w, m| server.send(w, m))
+        let after = cutoff::hand_over(server.heartbeat_interval());
+        self.sync_with(&fleet.workers, Instant::now(), after, |w, m| {
+            server.send(w, m)
+        })
     }
 
-    /// [`sync`](Self::sync) with the send step given.
+    /// [`Membership::expect`].
+    pub fn expect(
+        &self,
+        workers: impl IntoIterator<Item = WorkerId>,
+        now: Instant,
+        after: Duration,
+    ) {
+        self.state().members.expect(workers, now, after);
+    }
+
+    /// [`Membership::closed`].
+    pub fn closed(&self, now: Instant, after: Duration) {
+        self.state().members.closed(now, after);
+    }
+
+    /// [`Membership::holding`].
+    pub fn holding(&self) -> bool {
+        self.state().members.holding()
+    }
+
+    /// [`Membership::expire`].
+    pub fn expire(&self, now: Instant) {
+        self.state().members.expire(now);
+    }
+
+    /// [`sync`](Self::sync) with the time, the hold and the send step given.
     fn sync_with(
         &self,
         workers: &[WorkerStatus],
+        now: Instant,
+        after: Duration,
         mut send: impl FnMut(WorkerId, ToWorker) -> Result<(), SendError>,
     ) -> Synced {
-        let replan = self.update(workers);
+        let replan = self.update_at(workers, now, after);
         let assigned: Vec<(WorkerId, Assignment)> = {
             let st = self.state();
-            st.addrs
-                .keys()
-                .filter_map(|w| Some((*w, *st.planner.assignment(*w)?)))
+            let planner = &st.members.planner;
+            (planner.workers())
+                .filter_map(|w| Some((w, *planner.assignment(w)?)))
                 .collect()
         };
         let mut full = Vec::new();
@@ -270,49 +292,18 @@ impl Placement {
         Synced { replan, full }
     }
 
-    /// The membership half of [`sync`](Self::sync): the last plan made,
-    /// if anything changed.
-    fn update(&self, workers: &[WorkerStatus]) -> Option<Replan> {
+    /// The membership half of [`sync`](Self::sync) ([`Membership::update`]).
+    fn update_at(&self, workers: &[WorkerStatus], at: Instant, after: Duration) -> Option<Replan> {
         let mut st = self.state();
-        // A draining worker stays a member: it's still fetching the keys it
-        // holds, so its IP's per-peer connections stay divided (§19.6). A
-        // paused one is planned the same way: it takes no new keys, so its
-        // DHT shard goes to the others rather than going uncovered.
-        let now: BTreeMap<WorkerId, (Vec<IpAddr>, bool)> = workers
-            .iter()
-            .filter(|w| {
-                w.connected && w.worker != WorkerId::LOCAL && !st.forgotten.contains(&w.worker)
-            })
-            .map(|w| (w.worker, (w.external_ips.clone(), w.draining || w.paused)))
-            .collect();
-        let mut last = None;
-        let gone: Vec<WorkerId> = st
-            .addrs
-            .keys()
-            .filter(|w| !now.contains_key(w))
-            .copied()
-            .collect();
-        for w in gone {
-            st.addrs.remove(&w);
-            last = st.planner.leave(w).or(last);
-        }
-        for (w, (ips, draining)) in now {
-            if st.addrs.get(&w) != Some(&ips) {
-                last = st.planner.join(w, ips.clone()).or(last);
-                if !st.planner.is_member(w) {
-                    // Past `MAX_WORKERS`: its addresses aren't recorded,
-                    // so the next sync tries again once there's room.
-                    if st.warned.allow(w, Instant::now()) {
-                        lodestar_log::log_event!(
-                            events::WORKERS_JOIN_REFUSED,
-                            worker = lodestar_log::Count(u64::from(w.0))
-                        );
-                    }
-                    continue;
-                }
-                st.addrs.insert(w, ips);
+        let (last, refused) = st.members.update(workers, at, after);
+        for w in refused {
+            // Tried again by the next sync.
+            if st.warned.allow(w, Instant::now()) {
+                lodestar_log::log_event!(
+                    events::WORKERS_JOIN_REFUSED,
+                    worker = lodestar_log::Count(u64::from(w.0))
+                );
             }
-            last = st.planner.set_draining(w, draining).or(last);
         }
         last
     }
@@ -328,6 +319,13 @@ mod tests {
 
     use super::*;
 
+    impl Placement {
+        /// [`update_at`](Self::update_at) now, holding nobody's share.
+        fn update(&self, workers: &[WorkerStatus]) -> Option<Replan> {
+            self.update_at(workers, Instant::now(), Duration::ZERO)
+        }
+    }
+
     fn status(id: u32, connected: bool, draining: bool, ips: Vec<IpAddr>) -> WorkerStatus {
         WorkerStatus {
             worker: WorkerId(id),
@@ -335,6 +333,7 @@ mod tests {
             session: None,
             draining,
             paused: false,
+            stopped: false,
             offset_ms: 0,
             skewed: false,
             leases: 0,
@@ -424,6 +423,172 @@ mod tests {
         assert_eq!(p.assignment(WorkerId(1)), None);
     }
 
+    const AFTER: Duration = Duration::from_secs(19);
+    const TICK: Duration = Duration::from_secs(1);
+
+    /// The coordinator and worker 1 at one address, as planned at `start`.
+    fn shared_address(start: Instant) -> (Placement, WorkerStatus) {
+        let p = Placement::new(true);
+        p.set_coordinator_ips(vec![HOME]);
+        let w = status(1, true, false, vec![HOME]);
+        let there = std::slice::from_ref(&w);
+        p.update_at(there, start, AFTER).unwrap();
+        assert_eq!(p.coordinator().politeness.per_peer_ip, 1);
+        (p, w)
+    }
+
+    /// A worker that's gone keeps its share until its last dials must have
+    /// ended, counted from when it was last heard from; back before that, it
+    /// keeps its place.
+    #[test]
+    fn a_lost_workers_share_is_kept_for_a_while() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let (p, mut w) = shared_address(start);
+        let share = p.assignment(WorkerId(1));
+        // Heard from at 5 s, and silent since.
+        w.last_seen_ms += 5_000;
+        assert_eq!(p.update_at(std::slice::from_ref(&w), at(5), AFTER), None);
+        assert_eq!(p.update_at(std::slice::from_ref(&w), at(20), AFTER), None);
+        w.connected = false;
+        for s in [20, 23] {
+            assert_eq!(p.update_at(std::slice::from_ref(&w), at(s), AFTER), None);
+            assert_eq!(p.assignment(WorkerId(1)), share, "{s}");
+        }
+        // Back in time, and gone again without a word.
+        w.connected = true;
+        w.last_seen_ms += 1;
+        assert_eq!(p.update_at(std::slice::from_ref(&w), at(23), AFTER), None);
+        w.connected = false;
+        assert_eq!(p.update_at(std::slice::from_ref(&w), at(41), AFTER), None);
+        let r = p
+            .update_at(std::slice::from_ref(&w), at(42), AFTER)
+            .unwrap();
+        assert_eq!(r.coordinator.politeness, Politeness::ALONE);
+        assert_eq!(p.assignment(WorkerId(1)), None);
+    }
+
+    /// One that said it had stopped hands its share over at once; a revoked
+    /// one, which may not have heard, doesn't, and never comes back.
+    #[test]
+    fn only_a_worker_that_stopped_hands_over_at_once() {
+        let start = Instant::now();
+        let (p, mut w) = shared_address(start);
+        (w.connected, w.stopped) = (false, true);
+        p.update_at(std::slice::from_ref(&w), start, AFTER).unwrap();
+        assert_eq!(p.coordinator().politeness, Politeness::ALONE);
+
+        let (p, w) = shared_address(start);
+        p.pin(WorkerId(1), DhtPin::Off).unwrap();
+        let share = p.assignment(WorkerId(1));
+        p.forget(WorkerId(1));
+        // The server's list has none of it any more, or an older one does.
+        for there in [&[][..], std::slice::from_ref(&w)] {
+            assert_eq!(p.update_at(there, start, AFTER), None);
+            assert_eq!(p.assignment(WorkerId(1)), share);
+        }
+        p.update_at(&[], start + AFTER, AFTER).unwrap();
+        assert_eq!(p.coordinator().politeness, Politeness::ALONE);
+        assert_eq!(p.update_at(&[w], start + AFTER, AFTER), None);
+        let planner = &mut p.state().members.planner;
+        assert_eq!(planner.workers().count(), 0);
+        // Its pin went with it.
+        planner.join(WorkerId(1), vec![HOME]).unwrap();
+        assert!(planner.assignment(WorkerId(1)).unwrap().dht.is_some());
+    }
+
+    /// After a start, enrolled workers count until they report in or the
+    /// time is up, one real place at a time.
+    #[test]
+    fn a_restart_counts_the_workers_that_may_still_dial() {
+        let start = Instant::now();
+        let p = Placement::new(true);
+        p.set_coordinator_ips(vec![HOME]);
+        let base = p.revision();
+        p.expect([WorkerId(1), WorkerId(2)], start, AFTER);
+        assert_eq!(p.revision(), base + 1, "one plan");
+        let three = p.coordinator().politeness;
+        assert_eq!((three.per_peer_ip, three.peer_ip_groups), (1, 2));
+        assert_eq!(three.bep51_interval_scale, 3);
+        // Worker 1 reports in from elsewhere: its real place, at once.
+        let one = status(1, true, false, vec![AWAY]);
+        let there = std::slice::from_ref(&one);
+        p.update_at(there, start + Duration::from_secs(2), AFTER)
+            .unwrap();
+        // Worker 2 never does, and its address is still unknown.
+        assert_ne!(p.coordinator().politeness, Politeness::ALONE);
+        assert_eq!(p.update_at(there, start + AFTER - TICK, AFTER), None);
+        p.update_at(there, start + AFTER, AFTER).unwrap();
+        for share in [
+            p.coordinator().politeness,
+            p.assignment(WorkerId(1)).unwrap().politeness,
+        ] {
+            assert_eq!(share, Politeness::ALONE);
+        }
+        assert!(!p.holding());
+    }
+
+    /// With the port closed no update comes: the shares of those who were
+    /// connected, and of one revoked just before, end in time all the same.
+    #[test]
+    fn a_closed_server_leaves_no_share_behind() {
+        let start = Instant::now();
+        let (p, _) = shared_address(start);
+        p.update_at(
+            &[
+                status(1, true, false, vec![HOME]),
+                status(2, true, false, vec![HOME]),
+            ],
+            start,
+            AFTER,
+        )
+        .unwrap();
+        p.forget(WorkerId(2));
+        assert!(!p.holding());
+        p.closed(start + TICK, AFTER);
+        assert!(p.holding());
+        p.expire(start + AFTER);
+        assert!(p.assignment(WorkerId(1)).is_some() && p.assignment(WorkerId(2)).is_some());
+        p.expire(start + TICK + AFTER);
+        assert!(!p.holding());
+        assert_eq!(p.coordinator().politeness, Politeness::ALONE);
+        assert_eq!(p.state().members.planner.workers().count(), 0);
+    }
+
+    /// One seen again between two looks counts from then.
+    #[test]
+    fn a_held_worker_heard_from_again_is_held_anew() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let (p, mut w) = shared_address(start);
+        w.connected = false;
+        assert_eq!(p.update_at(std::slice::from_ref(&w), at(1), AFTER), None);
+        w.last_seen_ms += 1;
+        for s in [10, 28] {
+            assert_eq!(p.update_at(std::slice::from_ref(&w), at(s), AFTER), None);
+        }
+        assert!(
+            p.update_at(std::slice::from_ref(&w), at(29), AFTER)
+                .is_some()
+        );
+    }
+
+    /// The numbers the cutoff is worked out from are the ones in use:
+    /// change one alone and this fails.
+    #[test]
+    fn the_cutoffs_numbers_are_the_ones_in_use() {
+        let fetch = lodestar_peer_wire::FetchOptions::default().timeout;
+        assert_eq!(fetch, cutoff::LONGEST_DIAL);
+        assert_eq!(crate::cluster::serve::TICK, cutoff::TICK);
+        let query = lodestar_dht::node::Config::default().query_timeout;
+        assert!(query < cutoff::LONGEST_DIAL);
+        let server = lodestar_cluster::ServerConfig::default();
+        assert_eq!(server.heartbeat_timeout_beats, cutoff::SILENT_BEATS);
+        let silent = server.heartbeat * server.heartbeat_timeout_beats;
+        assert!(cutoff::hand_over(server.heartbeat) > silent);
+        assert_eq!(cutoff::hand_over(server.heartbeat), AFTER);
+    }
+
     #[test]
     fn a_new_address_replans() {
         let p = Placement::new(true);
@@ -449,7 +614,7 @@ mod tests {
             status(2, true, false, vec![AWAY]),
         ];
         let mut sent = Vec::new();
-        let s = p.sync_with(&ws, |w, m| {
+        let s = p.sync_with(&ws, Instant::now(), Duration::ZERO, |w, m| {
             sent.push((w, m));
             if w.0 == 2 {
                 Err(SendError::Full)
@@ -473,7 +638,7 @@ mod tests {
         // Nothing changed: the same revision is sent again (a reconnected
         // worker was greeted with an empty one), with no new plan.
         let mut again = 0;
-        let s = p.sync_with(&ws, |_, _| {
+        let s = p.sync_with(&ws, Instant::now(), Duration::ZERO, |_, _| {
             again += 1;
             Ok(())
         });
@@ -497,7 +662,8 @@ mod tests {
         // One heartbeat timeout: disconnected, then back.
         p.update(&[status(3, false, false, vec![AWAY])]).unwrap();
         let mut sent = Vec::new();
-        p.sync_with(&[status(3, true, false, vec![AWAY])], |w, m| {
+        let there = [status(3, true, false, vec![AWAY])];
+        p.sync_with(&there, Instant::now(), Duration::ZERO, |w, m| {
             sent.push((w, m));
             Ok(())
         });
@@ -509,6 +675,7 @@ mod tests {
         // Revoked: forgotten, settings and all, and never planned again
         // (a revoked id can't reconnect; WK-14).
         p.forget(WorkerId(3));
+        p.update(&[status(3, true, false, vec![AWAY])]).unwrap();
         assert_eq!(p.update(&[status(3, true, false, vec![AWAY])]), None);
         assert_eq!(p.assignment(WorkerId(3)), None);
         assert!(p.can_store(WorkerId(3)));
@@ -564,6 +731,7 @@ mod tests {
         p.update(&before).unwrap();
         p.pin(WorkerId(3), DhtPin::Off).unwrap();
         p.forget(WorkerId(3));
+        p.update(&[]).unwrap();
         // A snapshot taken before the revocation still lists it.
         assert_eq!(p.update(&before), None);
         assert_eq!(

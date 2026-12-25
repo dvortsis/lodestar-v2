@@ -3,7 +3,7 @@
 	// goes to the new address), after checking that nothing still waits for a restart. After two
 	// minutes it says what to check. Loaded only when a restart starts.
 	import { onMount } from 'svelte';
-	import { api } from '$lib/api/client';
+	import { api, keepPage } from '$lib/api/client';
 	import { formatCount } from '$lib/format';
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
@@ -28,6 +28,9 @@
 
 	const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
+	// The page's value is cleared when the address changes, as the page leaves.
+	const leave = () => keepPage('');
+
 	async function healthy(): Promise<boolean> {
 		try {
 			return (await fetch('/healthz', { cache: 'no-store' })).ok;
@@ -46,7 +49,9 @@
 			if (down === 'aborted') return;
 			if (down === 'down') {
 				await sleep(estimateSeconds * 1000 + 2_000);
-				if (!mine.signal.aborted) location.assign(href);
+				if (mine.signal.aborted) return;
+				leave();
+				location.assign(href);
 				return;
 			}
 			phase = 'timeout';
@@ -118,10 +123,15 @@
 		</p>
 		{#if other}
 			<div>
-				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the server's own other address -->
-				<a class="btn btn-primary {FOCUS_RING} {TARGET_MIN}" {href} data-testid="restarting-open"
-					>{m.restart_page_open({ address })}</a
+				<!-- eslint-disable svelte/no-navigation-without-resolve -- the server's own other address -->
+				<a
+					class="btn btn-primary {FOCUS_RING} {TARGET_MIN}"
+					{href}
+					onclick={leave}
+					onauxclick={leave}
+					data-testid="restarting-open">{m.restart_page_open({ address })}</a
 				>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
 			</div>
 		{/if}
 		{#if phase === 'timeout'}

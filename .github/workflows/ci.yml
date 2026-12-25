@@ -85,6 +85,7 @@ jobs:
       # checks them (X-workflow-tests-filter).
       - run: python3 .github/scripts/test_workflow_concurrency.py
       - run: python3 -I .github/scripts/test_macos_nightly.py
+      - run: python3 -I .github/scripts/test_gates_v1.py
       # One compiler for CI, the release packages and the image (INFRA-08):
       # rust-toolchain.toml names an exact version; the Dockerfile's build
       # image tag and every stable toolchain step in the workflows name the
@@ -668,6 +669,19 @@ jobs:
             || ! grep -qF "test result: ok. 1 passed" cmp-root.log; then
             echo "::error::the companion refusal didn't run as root"; exit 1
           fi
+      # The part of tests/mail.rs with a second account needs root, and the
+      # whole test a private address of this computer (X-sec-SD-26).
+      - name: mail listener check as root
+        if: runner.os == 'Linux' && matrix.shard == 'bins'
+        run: |
+          bin=$(cargo test --workspace --test mail --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .target.name == "mail") | .executable')
+          sudo -n ip addr add 10.99.99.1/32 dev lo
+          trap 'sudo -n ip addr del 10.99.99.1/32 dev lo' EXIT
+          sudo -n "$bin" --test-threads=1 --nocapture 2>&1 | tee mail-root.log
+          if grep -q skipped mail-root.log || ! grep -qF "test result: ok. 3 passed" mail-root.log; then
+            echo "::error::the mail listener check skipped or failed as root"; exit 1
+          fi
 
   # Index and store size against the owner's §3 budgets, on 50k seeded
   # synthetic torrents (GS-gate). It runs on any change to a crate the bench
@@ -1072,9 +1086,9 @@ jobs:
   # The selected fuzz targets, packed into at most six shards (X-ci-fuzz-pack):
   # one job per target spent about 3 minutes of setup per minute of fuzzing and
   # filled the account's runners. Each target still runs for exactly 60 s with
-  # its own seeds and corpus. A failing target doesn't stop the others; the
-  # failed targets' crash folders upload together as fuzz-artifacts-shard-<n>,
-  # and the job summary names them.
+  # its own seeds and corpus. A failing target doesn't stop the others. The
+  # log and the job summary name the failed ones, and what each kept is handed
+  # over encrypted (fuzz/run-shard.sh).
   fuzz:
     name: fuzz (shard ${{ matrix.shard }})
     needs: changes
@@ -1123,11 +1137,12 @@ jobs:
           FUZZ_SECONDS: "60"
         shell: bash
         run: fuzz/run-shard.sh
-      - if: always() && steps.run.outputs.any_failed == 'true'
+      # Encrypted by the script, and only what is too long for the log.
+      - if: always() && steps.run.outputs.has_upload == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/fuzz-artifacts
+          name: fuzz-findings-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/fuzz-findings
       - if: always() && steps.run.outputs.any_failed == 'true'
         env:
           FAILED: ${{ steps.run.outputs.failed }}
@@ -1362,21 +1377,32 @@ jobs:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: python3 .github/scripts/test_update_manifest.py
-      # The pinned upstream minisign release, checked against its sha256: the
-      # Ubuntu package lives only in the security pocket, which a DNS outage
-      # took down for hours on 2026-11-11 (#694). A mismatch fails the job.
+      # The same pinned, checked download as the release jobs.
       - name: install minisign 0.12
+        run: |
+          minisign_dir=$(bash .github/scripts/install_minisign.sh)
+          echo "$minisign_dir" >>"$GITHUB_PATH"
+      # The one place these run with the real minisign: a skip there fails.
+      - run: python3 -I .github/scripts/test_publish_release.py
         env:
-          URL: https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
-          SHA256: 9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73
+          REQUIRE_MINISIGN: "1"
+      # The release key has a password, which release.yml pipes in.
+      - name: a key with a password signs as the release signs
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/minisign"
-          mkdir -p "$dir"
-          curl -fsSL --retry 5 -o "$dir/minisign.tar.gz" "$URL"
-          echo "$SHA256  $dir/minisign.tar.gz" | sha256sum -c -
-          tar -xzf "$dir/minisign.tar.gz" -C "$dir" --warning=no-unknown-keyword minisign-linux/x86_64/minisign
-          echo "$dir/minisign-linux/x86_64" >>"$GITHUB_PATH"
+          work=$(mktemp -d "$RUNNER_TEMP/password.XXXXXX")
+          umask 077
+          trap 'rm -rf "$work"' EXIT
+          password='a throwaway password'
+          printf '%s\n%s\n' "$password" "$password" | minisign -G -f -p "$work/test.pub" -s "$work/test.key" >/dev/null
+          echo hello >"$work/SHA256SUMS"
+          printf '%s\n' "$password" |
+            minisign -S -s "$work/test.key" -t "Lodestar v1.2.3 SHA256SUMS" -m "$work/SHA256SUMS" -x "$work/SHA256SUMS.minisig"
+          minisign -V -p "$work/test.pub" -m "$work/SHA256SUMS" -x "$work/SHA256SUMS.minisig"
+          if printf 'another\n' | minisign -S -s "$work/test.key" -m "$work/SHA256SUMS" -x "$work/no.minisig"; then
+            echo "::error::minisign signed with the wrong password: the key above had none"
+            exit 1
+          fi
       - name: round trip
         run: |
           set -euo pipefail
