@@ -477,6 +477,74 @@ for (const width of [390, 1440]) {
 	});
 }
 
+test("the growing line's figures follow a new query's rows", async ({ page, go, mock }) => {
+	await setUp(page, 1440, 1);
+	await seed(page, 80_000, 2104.5);
+	server(mock, (sent) => rowsOf(sent.ast));
+	const release = lateState(mock, 84_210);
+	await go('/search?q=lantern');
+	await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByTestId('results-cold-start')).toContainText('80,000');
+	await watchFrames(page);
+	release();
+	await expect
+		.poll(async () => JSON.parse((await kept(page)) ?? '{}').searchable_torrents, {
+			timeout: 30_000
+		})
+		.toBe(84_210);
+	await frames(page);
+	await query(page, 'amber');
+	await expect(row(page, 11)).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByTestId('results-cold-start')).toContainText('84,210');
+	await frames(page);
+	expect(await seenFrames(page)).toEqual(['1 80,000', '11 84,210']);
+});
+
+test("a new query's rows show without a line whose code isn't there yet", async ({
+	page,
+	go,
+	mock
+}) => {
+	await setUp(page, 1440, 1);
+	let deliver!: () => void;
+	const code = new Promise<void>((r) => (deliver = r));
+	let asked = '';
+	await page.route('**/_app/immutable/**/*.js', async (route) => {
+		try {
+			const res = await route.fetch();
+			const js = await res.body();
+			if (js.includes('results-recheck')) {
+				asked = route.request().url();
+				await code;
+			}
+			await route.fulfill({ response: res, body: js });
+		} catch {
+			// A fetch that failed under load goes to the network as it is; a closed page ignores this.
+			await route.continue().catch(() => {});
+		}
+	});
+	server(mock, (sent) => rowsOf(sent.ast));
+	const release = lateState(mock, 0, recheck(0.42));
+	await go('/search?q=lantern');
+	await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
+	await watchFrames(page);
+	release();
+	// The answer asks for the line's code, which doesn't come.
+	await expect.poll(() => asked, { timeout: 30_000 }).not.toBe('');
+	await query(page, 'amber');
+	await expect(row(page, 11)).toBeVisible({ timeout: 30_000 });
+	// Once it has, the line comes with the next query's rows, not above these.
+	deliver();
+	await page.evaluate((url) => import(url), asked);
+	await frames(page);
+	await expect(page.getByTestId('results-recheck')).toHaveCount(0);
+	await query(page, 'cobalt');
+	await expect(row(page, 21)).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByTestId('results-recheck')).toContainText('42% done');
+	await frames(page);
+	expect(await seenFrames(page)).toEqual(['1 none', '11 none', '21 42%']);
+});
+
 test('a late "still growing" waits through more rows and a reload of the query, then comes with a new query\'s rows', async ({
 	page,
 	go,

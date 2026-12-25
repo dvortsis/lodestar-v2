@@ -2200,9 +2200,9 @@ export default [
 	// grouped rows that keep their facts beside the drawer.
 	// X-va-table-end (runner grant, 2026-12-24): 48,330 → 48,595 B, measured 48,595 B (+265 B, after one trim round): the
 	// foot both views share, Table's in its box, and hover actions down to the title's end at large text.
-	// X-search-recheck-line (runner grant, 2026-12-24): 48,595 → 48,705 B, measured 48,705 B (+110 B): the line that says
+	// X-search-recheck-line (runner grant, 2026-12-24): 48,347 (main, with Vite 8.4.5) → 48,476 B, measured 48,476 B (+129 B): the line that says
 	// stored torrents are being checked again changes only with a new query's rows or without rows, and is read again with each search.
-	entry('Search results (lazy)', resultsFirst, '48705 B'),
+	entry('Search results (lazy)', resultsFirst, '48476 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2235,9 +2235,9 @@ export default [
 	// the banner's "in all" and its full screen-reader sentence (en, zh), DR-a-05.
 	// X-aud-search-tz (runner §2.26 grant, 2026-12-13): 4,637 → 4,639 B, measured 4,639 B (+2 B): the
 	// shared search modules' change for the display zone's offset as `tz` (no banner code changed).
-	// X-search-recheck-line (runner grant, 2026-12-24): 4,639 → 5,454 B, measured 5,454 B (+815 B): Insights' two sentences
+	// X-search-recheck-line (runner grant, 2026-12-24): 4,631 (main, with Vite 8.4.5) → 5,449 B, measured 5,449 B (+818 B): Insights' two sentences
 	// about it (en, zh) and their percentage.
-	entry('Search index-state banners (on demand)', indexStateLazy, '5454 B'),
+	entry('Search index-state banners (on demand)', indexStateLazy, '5449 B'),
 	// X-search-style-retry (runner §2.26): 600 → 603 B, as measured (+3 B): Vite 8.4.5's chunks.
 	entry('Search Block settle (on demand)', settleLazy, '603 B'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.

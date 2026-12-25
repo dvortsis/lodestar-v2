@@ -250,8 +250,8 @@
 		const able = Index || !(indexFailed || (rowsOf && painted));
 		const next = !able ? null : live && live.kind !== 'rebuild' ? live : want ? GROWING : null;
 		// The index still loading (X-index-ready-partial) is live like a rebuild: it shows with its
-		// answer, its figures follow the index, and it goes when the index is in. It waits only where
-		// it would replace the recheck line.
+		// answer, its figures follow the index, and when the index is in, the line that applies then
+		// takes its place at once. It waits only where it would replace the recheck line.
 		const loading =
 			shown?.kind === 'loading' || (next?.kind === 'loading' && shown?.kind !== 'recheck');
 		if (!rowsOf || rowsOf !== painted || loading) shown = next;
