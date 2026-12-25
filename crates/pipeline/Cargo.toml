@@ -42,6 +42,8 @@ libc = "=0.2.191"
 workspace = true
 
 [dev-dependencies]
+dhat = "0.3"
+mimalloc = { version = "0.1", default-features = false, features = ["extended"] }
 lodestar-tracker-scrape = { workspace = true, features = ["testing"] }
 proptest = "1.11.0"
 lodestar-classify.workspace = true

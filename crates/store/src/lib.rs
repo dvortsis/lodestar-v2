@@ -73,7 +73,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub use api_keys::{ApiKey, KeyCheck, KeyKind, NewApiKey};
 pub use blob_check::BLOB_CHECK_KEY;
 pub use collections::{Collection, CollectionItem};
-pub use compress::{BlobCodec, Codec, Compressed};
+pub use compress::{BOUNDED_CONTEXT, BOUNDED_FROM, BlobCodec, Codec, Compressed, KEPT_CONTEXT};
 pub use filetree::{CodecError, FileTree};
 pub use filter::{
     ASIDE_PIN_PREFIX, CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_GATE_AFTER_KEY,
@@ -520,7 +520,10 @@ impl Preparer {
     /// remote worker was sent (§19.4, WK-8). New blobs are compressed with
     /// it and name its id; `None` compresses without a dictionary. With
     /// the store's active dictionary, its level and its `archive_raw`, it
-    /// prepares exactly what [`Store::preparer`] does.
+    /// prepares exactly what [`Store::preparer`] does, but for a file list
+    /// over [`BOUNDED_FROM`]: away from the store, compressing one
+    /// is always bounded ([`BOUNDED_CONTEXT`]) and uses no
+    /// dictionary.
     pub fn from_dict(dict: Option<(i64, Vec<u8>)>, level: i32, archive_raw: bool) -> Preparer {
         let mut codec = BlobCodec::new(level);
         let active = dict.map(|(id, bytes)| {
@@ -528,7 +531,10 @@ impl Preparer {
             id
         });
         codec.set_active(active);
-        Preparer { codec, archive_raw }
+        Preparer {
+            codec: codec.bounded(),
+            archive_raw,
+        }
     }
 
     /// The dictionary new blobs name, if any.
@@ -2349,7 +2355,7 @@ fn prepare(
     info: &Info,
     raw_info: Option<&[u8]>,
 ) -> Result<Prepared> {
-    let files = codec.compress(&filetree::encode(&stored_files(info), info.path_encoding)?)?;
+    let files = codec.compress(&filetree::encode_stored(&info.files, info.path_encoding)?)?;
     let name = info.name.decode();
     let plain_name = info.name.encoding == TextEncoding::UTF8 && name.as_bytes() == info.name.raw;
     let raw = match raw_info.filter(|_| archive_raw) {
