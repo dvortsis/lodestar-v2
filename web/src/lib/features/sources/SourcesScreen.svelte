@@ -247,7 +247,7 @@
 				{@const open = !closed.includes(key)}
 				{@const sum = summary(g.sources)}
 				<section class="flex flex-col gap-3" aria-labelledby="sources-{key}-h">
-					<h2 id="sources-{key}-h" class="text-small">
+					<h2 id="sources-{key}-h" class="text-body-lg">
 						<button
 							type="button"
 							class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-field text-start {FOCUS_RING} {TARGET_MIN}"

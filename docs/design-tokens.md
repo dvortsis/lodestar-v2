@@ -95,6 +95,9 @@ Rules from the §10.18 "Derived token" table.
 - **A disabled control is drawn at 60%** (X-va-theme-gates): checkboxes, radios, switches, sliders
   and fields as a whole, as the segmented control and combobox are, and a button's label, on
   daisyUI's own fill. The rules are in `tokens.css`.
+- **A switch that is on has a filled track** (X-va-switch-on): the text colour, with the knob in
+  `--color-base-100`. Off, the track is empty. In forced colours the knob is solid when on, hollow
+  when off.
 - `divider` from §10.18 is **`--color-base-300`** (§1), not a second token.
 - **`--color-backdrop`** (X-va-dialogs) is what a modal lays over the page: the text colour at 40%
   in light mode, black at 50% in dark mode, where the text colour would light the page up. It's one

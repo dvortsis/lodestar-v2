@@ -270,7 +270,7 @@
 		aria-labelledby="security-key-new"
 		onsubmit={create}
 	>
-		<h3 id="security-key-new" class="font-semibold">{m.settings_security_keys_new()}</h3>
+		<h3 id="security-key-new" class="text-body font-semibold">{m.settings_security_keys_new()}</h3>
 		<Field
 			label={m.settings_security_keys_name()}
 			help={m.settings_security_keys_name_help()}

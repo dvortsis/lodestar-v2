@@ -759,6 +759,26 @@ describe('every theme family passes the gates (docs/themes.md, 24 families)', ()
 			}
 	});
 
+	it('a switch that is on shows its fill and its knob, disabled too', () => {
+		for (const { theme, tokens } of compiled)
+			for (const ground of ['--color-base-100', '--color-base-200'] as const) {
+				const page = parseHex(tokens[ground]);
+				const drawn = (key: '--color-base-content' | '--color-base-100', alpha: number) =>
+					toHex(parseHex(tokens[key]).map((v, i) => v * alpha + page[i]! * (1 - alpha)) as Rgb);
+				for (const [alpha, least] of [
+					[1, 4.5],
+					[0.6, 2.3]
+				] as const) {
+					const track = drawn('--color-base-content', alpha);
+					const at = `${theme.id} ${ground} ${alpha}`;
+					expect(contrast(track, tokens[ground]), `${at}: track`).toBeGreaterThanOrEqual(least);
+					expect(contrast(track, drawn('--color-base-100', alpha)), `${at}: knob`).toBeGreaterThan(
+						least
+					);
+				}
+			}
+	});
+
 	it("a disabled button's label can be read on its fill", () => {
 		const css = readFileSync(join(root, 'src/lib/theme/tokens.css'), 'utf8');
 		const label =
