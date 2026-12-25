@@ -404,6 +404,10 @@ async fn index_state_says_how_far_a_recheck_is_and_nothing_more() {
     let last = f.store.max_id().unwrap();
     set(&f.store, lodestar_store::CORE_PHASE_KEY, 2);
     set(&f.store, lodestar_store::CORE_GATE_AFTER_KEY, last - 1);
+    // The gate has two places and the share is the lower one's: the claims'
+    // is done, so the pass's counts.
+    let done = lodestar_store::GATE_DONE;
+    set(&f.store, lodestar_store::CORE_GATE_CLAIMS_KEY, done);
     let share = ((last - 1) as f64 * 100.0 / last as f64).floor() / 100.0;
     assert_eq!(gate(&f).await, json!({ "phase": 2, "progress": share }));
     // Stuck: Insights says so and what to do; here nothing changes.
