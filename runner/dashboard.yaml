@@ -697,6 +697,7 @@ placement:
   - X-rollback-guide
   - X-requeue-size-v10
   - X-release-publish-needs
+  - X-release-publish-job
   - X-release-download-retry
   - X-range-docset-overflow
   - X-bench-vocab-baseline
@@ -711,6 +712,7 @@ placement:
   - X-pseudo-discover-clip
   - X-flake-row-actions-size
   - X-flake-ingest-bench-folder
+  - X-flake-torrent-cache-promoted
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
@@ -1106,6 +1108,7 @@ placement:
   - X-va-table-end
   - X-discover-restart-note
   - X-search-retry-focus
+  - X-search-style-retry
   - X-files-tab-matched
   - X-upload-answer
   - X-restart-page-load

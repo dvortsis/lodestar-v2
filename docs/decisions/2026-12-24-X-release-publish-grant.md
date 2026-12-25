@@ -1,5 +1,7 @@
 # X-release-publish-grant: the runner fills in and publishes a checked draft release
 
+**Replaced the same day by X-release-publish-job** (`2026-12-24-X-release-publish-job.md`): the release run publishes, and no session does.
+
 **What:** the build runner may put the release text into a draft release and publish it. The owner decided it (`docs/owner-decisions.md` §2.130). It loosens X-sec-S5-05-07, which refused every change to a release from every session.
 
 **How it stays narrow**
