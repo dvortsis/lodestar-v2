@@ -75,15 +75,15 @@ class PinnedTemplates(unittest.TestCase):
             self.assertEqual(validate.main(HERE), 0, out.getvalue())
 
     def test_the_checks_pass_on_a_pinned_tree(self):
-        toml = cargo(self.dir, "0.6.0")
+        toml = cargo(self.dir, "1.0.0")
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(pin.main([], folder=self.dir, cargo=toml), 0, out.getvalue())
         for name in validate.TEMPLATES:
             self.assertIn(f"{name}: ok", out.getvalue())
             self.assertEqual(validate.check(self.dir / name, validate.TEMPLATES[name]), [], name)
-        code, out = run(self.dir, "v0.6.0", toml)
+        code, out = run(self.dir, "v1.0.0", toml)
         self.assertEqual(code, 0, out)
-        self.assertIn("release v0.6.0: ok", out)
+        self.assertIn("release v1.0.0: ok", out)
 
     def test_unpin_puts_a_pinned_tree_back_to_mains_form(self):
         pin.pin(self.dir, "1.0.0-rc.1")
@@ -113,18 +113,18 @@ class PinnedTemplates(unittest.TestCase):
                 self.assertEqual(pin.main(argv, folder=self.dir), 2, argv)
 
     def test_a_pin_below_a_templates_minimum_is_refused(self):
-        # The worker template needs v0.6 or newer (TEMPLATES "requires").
-        for version in ("0.5.1", "0.5.99-rc.1"):
+        # The worker template needs v1.0 or newer (TEMPLATES "requires").
+        for version in ("0.6.1", "0.9.9-rc.1"):
             pin.pin(self.dir, version)
             errors = validate.check(self.dir / "lodestar-worker.xml", validate.TEMPLATES["lodestar-worker.xml"])
-            self.assertIn(f"pins {version}, but this template needs Lodestar v0.6 or newer (TEMPLATES 'requires'); "
+            self.assertIn(f"pins {version}, but this template needs Lodestar v1.0 or newer (TEMPLATES 'requires'); "
                           "pin a release that has it, or change the template", errors)
             self.assertEqual(validate.check(self.dir / "lodestar.xml", validate.TEMPLATES["lodestar.xml"]), [])
-            code, out = run(self.dir, f"v{version}", cargo(self.dir, "0.5.1" if "rc" not in version else "0.5.99"))
+            code, out = run(self.dir, f"v{version}", cargo(self.dir, "0.6.1" if "rc" not in version else "0.9.9"))
             self.assertEqual(code, 1, out)
             self.assertIn("lodestar-worker.xml: FAIL", out)
         # Its minimum, a candidate of it, and anything newer are fine.
-        for version in ("0.6.0-rc.1", "0.6.0", "0.6.3", "1.0.0"):
+        for version in ("1.0.0-rc.1", "1.0.0", "1.0.3", "1.1.0"):
             pin.pin(self.dir, version)
             self.assertEqual(
                 validate.check(self.dir / "lodestar-worker.xml", validate.TEMPLATES["lodestar-worker.xml"]), [],

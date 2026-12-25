@@ -513,6 +513,13 @@ async fn phase(load: Load) -> Res<Phase> {
     });
     let stopped = stopped.await.map_err(|_| "the coordinator didn't stop")?;
     stopped.map_err(at("the stop"))?;
+    // The index's merges and title builds too: they'd write in the folder
+    // while it's removed, and into the next phase's times.
+    let finished = tokio::task::spawn_blocking(move || serving.shutdown_and_finish(WAIT));
+    let finished = finished.await.map_err(at("the index's stop"))?;
+    if !finished.map_err(at("the index's stop"))? {
+        return Err("a title build didn't end".into());
+    }
 
     let number = |k: &str| result[k].as_f64().ok_or(format!("the workers gave no {k}"));
     let claims: Vec<(f64, f64)> =
