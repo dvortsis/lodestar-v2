@@ -90,7 +90,9 @@
 		<Button
 			dense
 			data-testid="results-live-show"
-			aria-label={m.search_live_show_label({ count: formatCount(live.fresh, locale) })}
+			aria-label={(live.fresh === 1 ? m.search_live_show_label_one : m.search_live_show_label)({
+				count: formatCount(live.fresh, locale)
+			})}
 			onclick={() => void show()}>{m.search_live_show()}</Button
 		>
 	</div>

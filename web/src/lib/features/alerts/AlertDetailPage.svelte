@@ -24,6 +24,7 @@
 	import { createPageScroll } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
 	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
+	import { copyText } from '$lib/util/clipboard';
 	import {
 		alertsPath,
 		feedPath,
@@ -150,7 +151,14 @@
 		void goto(alertsPath());
 	}
 
-	const feed = $derived(d.search?.rss ? feedPath(d.search.id) : undefined);
+	// The whole address, as this browser reaches the server: a reader can't use a bare path.
+	const feed = $derived(d.search?.rss ? location.origin + feedPath(d.search.id) : undefined);
+	async function copyFeed() {
+		const ok = (await copyText(feed!)) === 'copied';
+		if (ok) toast.push({ kind: 'success', text: m.alerts_feed_copied() });
+		else toast.push({ kind: 'error', text: m.alerts_feed_copy_failed() });
+		if (!ok) document.querySelector<HTMLInputElement>('#alert-feed')?.select();
+	}
 	const loadingFirst = $derived(d.loading && d.search === undefined);
 	// A load that ends within 300 ms shows no skeleton (no flash); the space is held meanwhile.
 	let slow = $state(false);
@@ -252,14 +260,20 @@
 						{#if feed}
 							<div class="al-feed">
 								<label class="al-feed-label" for="alert-feed">{m.alerts_feed_label()}</label>
-								<Input
-									id="alert-feed"
-									mono
-									readonly
-									value={feed}
-									onfocus={(e) => e.currentTarget.select()}
-									data-testid="alert-feed"
-								/>
+								<div class="al-copy flex flex-wrap gap-2">
+									<Input
+										id="alert-feed"
+										mono
+										readonly
+										value={feed}
+										class="min-w-0 flex-1"
+										onfocus={(e) => e.currentTarget.select()}
+										data-testid="alert-feed"
+									/>
+									<Button onclick={copyFeed} data-testid="alert-feed-copy"
+										>{m.alerts_feed_copy()}</Button
+									>
+								</div>
 								<p class="al-muted">
 									{m.alerts_feed_help()}
 									<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- settingsSecurityPath() resolves -->
@@ -395,6 +409,10 @@
 		flex-direction: column;
 		gap: calc(var(--spacing) * 1);
 		max-inline-size: var(--manuscript-width);
+	}
+	/* On a phone Copy goes under the address, which needs the width. */
+	.al-copy :global(input) {
+		flex-basis: 20rem;
 	}
 	.al-feed-label {
 		font-size: var(--text-small);

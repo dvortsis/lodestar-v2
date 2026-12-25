@@ -1113,6 +1113,7 @@ placement:
   - X-va-theme-gates
   - X-va-switch-on
   - X-va-wizard-stepper
+  - X-va-small-marks
   - X-va-settings
   - X-va-settings-b
   - X-va-page-frame

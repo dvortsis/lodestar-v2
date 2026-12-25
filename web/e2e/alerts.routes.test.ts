@@ -7,7 +7,13 @@ import { expectNoA11yViolations } from './a11y';
 import { dialogSettled } from './support/dialog';
 import { liveEvents } from './support/events-server';
 import { heightAfterSettling, shifts, watchShifts } from './support/layout-shift';
-import { body as resultsBody, hits, server } from './search-results.fixtures';
+import {
+	body as resultsBody,
+	copied,
+	hits,
+	recordClipboard,
+	server
+} from './search-results.fixtures';
 import { expect, test } from './support/test';
 import type { OpenApiMock } from './mock/openapi-mock';
 
@@ -371,20 +377,25 @@ test.describe('one alert', () => {
 		await expect(page.getByTestId('alert-empty')).toHaveText('Paused: no new alerts are recorded.');
 	});
 
-	test('an RSS alert shows its feed address and selects it on focus', async ({
+	test('an RSS alert shows its whole feed address, selects it on focus and copies it', async ({
 		page,
 		go,
 		mock
 	}) => {
+		await recordClipboard(page);
 		detailMocks(mock, { ...FLAC, unread: 0 }, []);
 		await go('/alerts/2');
 		const feed = page.getByTestId('alert-feed');
-		await expect(feed).toHaveValue('/api/v1/feeds/2');
+		const address = `${new URL(page.url()).origin}/api/v1/feeds/2`;
+		await expect(feed).toHaveValue(address);
 		await feed.focus();
 		const selected = await feed.evaluate((el: HTMLInputElement) =>
 			el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0)
 		);
-		expect(selected).toBe('/api/v1/feeds/2');
+		expect(selected).toBe(address);
+		await page.getByRole('button', { name: 'Copy', exact: true }).click();
+		await expect(page.getByText('Address copied')).toBeVisible();
+		expect(await copied(page)).toBe(address);
 		await expect(page.getByRole('link', { name: 'Settings → Security' })).toHaveAttribute(
 			'href',
 			/^\/settings\/security/
@@ -444,7 +455,7 @@ test.describe('one alert', () => {
 		await go('/alerts/2');
 		await page.getByTestId('alert-delete').click();
 		const dialog = page.getByRole('dialog', { name: "Delete 'New FLAC albums' and its history?" });
-		await expect(dialog).toContainText('Its alerts are deleted, and its RSS feed stops working.');
+		await expect(dialog).toContainText('Its matches are deleted, and its RSS feed stops working.');
 		await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
 		await dialog.getByRole('button', { name: 'Delete' }).click();
 		await expect(page).toHaveURL(/\/alerts(\?|$)/);
@@ -669,7 +680,7 @@ test.describe('the dialogs', () => {
 		await page.getByTestId('alerts-delete-3').click();
 		const dialog = page.getByRole('dialog');
 		await expect(dialog).toContainText(
-			"Its alerts are deleted. This can't be undone.".replace('’', "'")
+			"Its matches are deleted. This can't be undone.".replace('’', "'")
 		);
 		mock.on('listSavedSearches', [LANTERN, FLAC]);
 		await dialog.getByRole('button', { name: 'Delete' }).click();
