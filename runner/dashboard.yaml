@@ -705,9 +705,9 @@ placement:
   - X-sandbox-level-log
   - X-restore-search-time
   - X-flake-snapshot-clock
+  - X-flake-dialog-keys
   - X-flake-cli-busy-binary
   - X-flake-row-actions-size
-  - X-flake-dialog-keys
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
