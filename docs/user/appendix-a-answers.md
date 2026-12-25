@@ -18,7 +18,7 @@ Answers to the questions at the end of each chapter, in the same order.
 
 1. Set up a VPN such as WireGuard or Tailscale and connect through it. Don't forward port `8090` or use the router's DMZ.
 2. It gives better reach, and it opens that port to the internet. It doesn't change who sees your IP address: without a VPN, DHT peers see it either way.
-3. The backup holds `seal.key` and `auth.json`, so a public share would expose secrets. A restore also brings back the password, API keys and sign-ins from the time of the backup. A sign-in lasts 30 days, so an old one can still work. After a restore, open **Settings**, then **Security**. Select **Sign out other sessions…**, or change the password, which does the same. Then replace your API keys.
+3. The backup holds `seal.key` and `auth.json`, so a public share would expose secrets. A restore also brings back the password, API keys and sign-ins from the time of the backup. A sign-in lasts 30 days, so an old one can still work. After a restore, open **Settings**, then **Security**. Select **Sign out other sessions…**, or change the password: both end every other sign-in. If you changed the password since the backup, change it again, because the restore brought the old one back. Then replace your API keys.
 
 ## Chapter 4: Install on Windows and Linux
 

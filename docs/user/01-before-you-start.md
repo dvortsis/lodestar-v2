@@ -41,7 +41,7 @@ One Lodestar does all of this by itself. From version 1.0 you can add two things
 
 Lodestar never downloads the content of a torrent. It fetches only the small description a torrent publishes about itself, so no movies, music or software land on your disk.
 
-From 1.0, a download client you add as a [companion](glossary.md#companion) can download a torrent. It does so only when you ask it to, and it's a program of its own.
+A download client is a separate program that does download. Lodestar hands it a torrent only when you select **Send to** and its name, such as **Send to qBittorrent**. Other apps you connect to it, such as Sonarr, can add torrents too. From 1.0, Lodestar can set one up as a [companion](glossary.md#companion).
 
 Four more facts hold today:
 
