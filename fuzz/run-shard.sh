@@ -166,7 +166,7 @@ hand_over() {
   elif { mkdir -p "$stage" && cp "$sealed" "$stage/$1.pem"; } 2>/dev/null; then
     # At once, so a later target that ends the job doesn't lose the upload.
     echo "has_upload=true" >> "$GITHUB_OUTPUT"
-    echo "The finding of fuzz target $1 is too long for the log: it's in the fuzz-findings-shard-${SHARD:-?} artifact, encrypted."
+    echo "The finding of fuzz target $1 is too long for the log: it's in the artifact named fuzz-findings-shard-${SHARD:-?}, encrypted."
   else
     echo "::error::The finding of fuzz target $1 couldn't be staged for the upload."
   fi
@@ -238,5 +238,5 @@ if [ "${#failed[@]}" -eq 0 ]; then
 fi
 {
   echo
-  echo "Failed: ${failed[*]}. What each kept is in the job's log or the fuzz-findings-shard-${SHARD:-?} artifact, encrypted, unless the log says it couldn't be (fuzz/README.md)."
+  echo "Failed: ${failed[*]}. What each kept is in the job's log or the artifact named fuzz-findings-shard-${SHARD:-?}, encrypted, unless the log says it couldn't be (fuzz/README.md)."
 } >> "$GITHUB_STEP_SUMMARY"

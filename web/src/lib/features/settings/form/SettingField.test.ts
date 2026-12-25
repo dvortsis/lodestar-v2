@@ -146,7 +146,7 @@ describe('SettingField', () => {
 				.split(' ')
 				.map((id) => document.getElementById(id)?.textContent ?? '')
 				.join(' ');
-		const note = "The torrent cache and other sources don't use this";
+		const note = "The torrent cache, other sources and notifications don't use this";
 		expect(described()).toContain('Limit crawling to one network interface');
 		expect(described()).not.toContain(note);
 		form.set('crawler.interface', 'wg0');
@@ -864,7 +864,7 @@ describe('SettingField', () => {
 			await waitFor(() => expect(described(input)).toMatch(NOTE));
 			const help = noteEl('crawler.interface').textContent!;
 			expect(help).toMatch(
-				/^Limit crawling to one network interface[^]*any connection\. The torrent cache and other sources don't use this[^]*interface's address instead\. Your change was dropped: LODESTAR_NOTE_TEST now sets this setting\.$/
+				/^Limit crawling to one network interface[^]*any connection\. The torrent cache, other sources and notifications don't use this[^]*interface's address instead\. Your change was dropped: LODESTAR_NOTE_TEST now sets this setting\.$/
 			);
 		});
 

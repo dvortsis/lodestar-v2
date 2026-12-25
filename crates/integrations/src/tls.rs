@@ -537,6 +537,15 @@ mod tests {
         ) -> crate::BoxFuture<'_, Result<(), crate::net::ListenerRefusal>> {
             Box::pin(async { Err(crate::net::ListenerRefusal::Untrusted) })
         }
+
+        fn connected(
+            &self,
+            local: SocketAddr,
+            peer: SocketAddr,
+            since: SystemTime,
+        ) -> crate::BoxFuture<'_, Result<(), crate::net::ListenerRefusal>> {
+            self.check(local, peer, since)
+        }
     }
 
     #[tokio::test]

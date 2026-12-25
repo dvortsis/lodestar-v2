@@ -1560,7 +1560,8 @@ if (flowsCarried.length)
 // `docs/decisions/2026-12-22-X-sec-SD-01.md`.
 export default [
 	// X-zero-rescue (runner §2.26): 45,000 → 45,056 B, measured 45,002 B (+2 B), rounded up to 64 B: the bar reports the caret to the error line while its suggestions are open.
-	entry('Search route JS (initial)', search.js, '45120 B'),
+	// X-search-style-retry (runner, 2026-12-24): 45,120 → 44,800 B, measured 44,780 B: Vite 8.4.5's bundler.
+	entry('Search route JS (initial)', search.js, '44800 B'),
 	// LEGAL-1 (runner §2.26): +64 B for the Legal Notice's box and its token (measured 19.67 KB on
 	// the tree with main merged, residue 16 B, rounded up to 64 B). Still under the §10.1 20 KB.
 	// X-results-drawer-adaptive (runner §2.26): +2 B for --results-min-width-drawer (19,722 B).
@@ -1588,10 +1589,12 @@ export default [
 		: []),
 	...(vendor ? [entry('Search vendor chunk', [`build/${vendor.file}`], '31.1 KB')] : []),
 	// Total first load: html + search JS + CSS + the Latin font (fetched at first layout, not preloaded).
+	// X-search-style-retry (runner, 2026-12-24): §10.1's budget stays 100 KB; the gate is at the measured
+	// 81,672 B, rounded up to 64 B, so that what is saved isn't lost unseen.
 	entry(
 		'Total first load',
 		['build/index.html', ...search.js, ...search.css, ...firstPaintFonts],
-		'100 KB'
+		'81728 B'
 	),
 	// Latin subset of Atkinson Hyperlegible Next, fetched at first layout; a preload costs LCP (§10.1).
 	entry('Fonts on first paint', firstPaintFonts, '35 KB'),
@@ -1630,7 +1633,8 @@ export default [
 	// X-help-terms (runner §2.26, 2026-12-11Z): 12.92 → 13.26 KB, measured 13,256 B (+336 B): /help now
 	// imports the nine terms no topic uses from their own module (index-terms.ts), so the popover
 	// carries only the terms a topic shows (popover measured 34,922 B, −1.1 KB), plus two new terms.
-	routeEntry('Help route (own JS + CSS)', own('/help'), '13.26 KB'),
+	// X-search-style-retry (runner §2.26): 13,260 → 13,276 B, as measured (+16 B): Vite 8.4.5's chunks.
+	routeEntry('Help route (own JS + CSS)', own('/help'), '13276 B'),
 	routeEntry(
 		'Help topic route (own JS + CSS)',
 		own('/help/[slug]', { onDemand: termHelpLazy }),
@@ -1656,7 +1660,9 @@ export default [
 		// scrolls the list, the shared row's fixes, and "Load more" in one column, which hands its focus on.
 		// X-va-results-list-b (runner grant, 2026-12-23): 37,028 → 37,059 B, measured 37,059 B (+31 B): the shared row's hover
 		// tint, and hover actions clear of its facts.
-		'37059 B'
+		// X-va-table-end (runner's under-100 B rule, 2026-12-24): 37,059 → 37,143 B, measured 37,143 B (+84 B): the shared
+		// row's rule in forced colours, and a title a feature can set out its own way.
+		'37143 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -1692,7 +1698,8 @@ export default [
 	// list and keeps the reader's place when alerts arrive, and the shared row's fixes.
 	// X-va-results-list-b (runner grant, 2026-12-23): 37,444 → 37,506 B, measured 37,506 B (+62 B): the shared row's
 	// rule and hover tint, less type to find, which moved out of the list.
-	routeEntry('Alert route (own JS + CSS)', alertView, '37506 B'),
+	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 37,506 → 37,582 B, measured 37,582 B (+76 B): as Discover's.
+	routeEntry('Alert route (own JS + CSS)', alertView, '37582 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1748,7 +1755,9 @@ export default [
 	// The listener refusal says what to do beside a companion (X-sec-SD-14): 18,578 → 18,670 B,
 	// measured 18,661 B.
 	// X-va-dialogs (runner grant, 2026-12-24): 18,670 → 18,672 B, measured 18,672 B: the shared modal's changes.
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '18672 B'),
+	// + what to do when a mail test is refused, in both languages (X-sec-SD-26, runner grant,
+	// 2026-12-24): 18,672 → 19,181 B, measured 19,181 B.
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19181 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(
@@ -2189,7 +2198,9 @@ export default [
 	// rows that cut no fact, two lines in a narrow Compact row, and rows that grow with the text.
 	// X-va-results-list-b (runner grant, 2026-12-23): 48,270 → 48,330 B, measured 48,330 B (+60 B): the same, and
 	// grouped rows that keep their facts beside the drawer.
-	entry('Search results (lazy)', resultsFirst, '48330 B'),
+	// X-va-table-end (runner grant, 2026-12-24): 48,330 → 48,595 B, measured 48,595 B (+265 B, after one trim round): the
+	// foot both views share, Table's in its box, and hover actions down to the title's end at large text.
+	entry('Search results (lazy)', resultsFirst, '48595 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2223,7 +2234,8 @@ export default [
 	// X-aud-search-tz (runner §2.26 grant, 2026-12-13): 4,637 → 4,639 B, measured 4,639 B (+2 B): the
 	// shared search modules' change for the display zone's offset as `tz` (no banner code changed).
 	entry('Search index-state banners (on demand)', indexStateLazy, '4639 B'),
-	entry('Search Block settle (on demand)', settleLazy, '0.6 KB'),
+	// X-search-style-retry (runner §2.26): 600 → 603 B, as measured (+3 B): Vite 8.4.5's chunks.
+	entry('Search Block settle (on demand)', settleLazy, '603 B'),
 	// X-zero-rescue: measured 2,162 B (the chunk with the modules only it reaches), rounded up to 0.01 KB.
 	entry('Search zero-result rescue (on demand)', rescueLazy, '2.17 KB'),
 	// runner §2.26, SRC-17: the Source facet and Show unverified (16,800 B → 17,696 B, the measured 831 B over rounded up to 64 B).
@@ -2301,13 +2313,16 @@ export default [
 	entry('Search cards (lazy)', cardsLazy, '8960 B'),
 	// X-row-rail (runner §2.26, 2026-11-28): 6.5 KB → 6,784 B, measured 6,725 B (+0.40 kB): the row chunk, as the cards.
 	// X-va-results-list (runner grant, 2026-12-23): 6,784 → 6,801 B, measured 6,801 B (6,726 B on main): the row chunk.
-	entry('Search table mode (on demand)', tableLazy, '6801 B'),
+	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 6,801 → 6,859 B, measured 6,859 B (+58 B): what follows the last
+	// row is in the table's box.
+	entry('Search table mode (on demand)', tableLazy, '6859 B'),
 	// GS-5: measured 3.01 KB (the rows, their logic, styles and messages), rounded up to 0.01 KB.
 	// X-gs-followups (runner §2.26): 3.02 → 3.05 KB, measured 3,044 B (+37 B): Show all's group
 	// total and its no-number wording.
 	// X-gs-followups-2 (runner §2.26): 3.05 → 3.08 KB, measured 3,078 B: the check that a siblings
 	// answer is about the torrent asked for.
-	entry('Search collapse rows (on demand)', collapseLazy, '3.08 KB'),
+	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 3,080 → 3,129 B, measured 3,129 B (+49 B): Compact names keep their ends.
+	entry('Search collapse rows (on demand)', collapseLazy, '3129 B'),
 	entry('Search column chooser (on demand)', chooserLazy, '3.4 KB'),
 	entry('Search bulk bar (on demand)', bulkLazy, '3.7 KB'),
 	entry('Search row checkboxes (on demand)', pickLazy, '1.7 KB'),
@@ -2353,7 +2368,8 @@ export default [
 	// X-va-results-list-b (runner grant, 2026-12-23): 28,879 → 28,880 B, measured 28,880 B (+1 B): chunk names.
 	// X-va-dialogs (runner grant, 2026-12-23): 28,880 → 29,003 B, measured 29,003 B: the same modal changes
 	// as Settings companions parts.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29003 B'),
+	// X-search-style-retry (runner §2.26): 29,003 → 29,027 B, as measured (+24 B): Vite 8.4.5's chunks.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29027 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
@@ -2434,7 +2450,8 @@ export default [
 		// X-charts (runner §2.26, flagged to the owner §2.19): 30.95 → 31.35 KB, measured 31,350 B (+400 B): the
 		// line chart's time-axis padding, day-tick labels and product font, and the histogram's tick picker
 		// and "Earlier" edge-bin gap; LinkedBars' own bar colour comes along.
-		'31872 B'
+		// X-search-style-retry (runner §2.26): 31,872 → 31,884 B, as measured (+12 B): Vite 8.4.5's chunks.
+		'31884 B'
 	),
 	// X-insights-story-stages (runner §2.26): the overview's first view, `/insights`: its own JS and CSS,
 	// the panels that mount after first paint included. uPlot, the print layout (loaded after mount) and

@@ -1150,6 +1150,10 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **What it may do:** put the text of `docs/releases/<tag>.md` into the draft that the release run made, and publish it. Only for a final version whose tag the owner pushed, only through `.github/scripts/publish_release.py`, which checks the draft first, and only in the runner's session.
     - **What stays the owner's:** pushing the tag, and every approval in GitHub's `release` environment (§2.129), the update manifest's included.
     - **What stays refused for every session:** creating, deleting or replacing a release or its files, pushing tags, and running the release workflow. It refines X-sec-S5-05-07.
+    - **Refined the same day, for every release after 0.6.0:** the release run itself publishes, on the owner's last approval, and the runner's exception ends (X-release-publish-job; owner, in the runner session: "Do everything you can for me now and in the future"). GitHub refuses changes to a release from cloud sessions, so the runner couldn't use what it was allowed.
+      - The first two points above no longer apply: no session fills in or publishes a release, the runner included.
+      - The text is `docs/releases/<tag>.md` as it is at the tag, not on `main`.
+      - Pushing the tag and every approval stay the owner's. None was added, and none went away.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

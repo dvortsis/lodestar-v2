@@ -204,7 +204,7 @@ test.describe('under a coarse pointer', () => {
 	});
 });
 
-test('X-narrow-states-2: 5 rows end the table where its rows end, with no layout shift', async ({
+test('X-narrow-states-2: 5 rows and the end line fill the table’s box, with no layout shift', async ({
 	page,
 	go
 }) => {
@@ -215,10 +215,13 @@ test('X-narrow-states-2: 5 rows end the table where its rows end, with no layout
 	const blank = await page.evaluate(() => {
 		const wrap = document.querySelector('.rt-scroll')!.getBoundingClientRect();
 		const last = document.querySelector('[data-testid="table-row-5"]')!.getBoundingClientRect();
-		return wrap.bottom - last.bottom;
+		const foot = document.querySelector('.rt-scroll .rp-foot')!.getBoundingClientRect();
+		return [foot.top - last.bottom, wrap.bottom - foot.bottom];
 	});
-	expect(blank).toBeGreaterThanOrEqual(0);
-	expect(blank).toBeLessThan(16);
+	for (const gap of blank) {
+		expect(gap).toBeGreaterThanOrEqual(0);
+		expect(gap).toBeLessThan(16);
+	}
 	const sized = await heightAfterSettling(page, '.rt');
 	expect(sized.after).toBe(sized.before);
 	expect(await shifts(page)).toEqual([]);

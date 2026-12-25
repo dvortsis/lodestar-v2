@@ -471,6 +471,16 @@ impl PeerCheck for SharedGuard {
         let guard = self.get();
         Box::pin(async move { guard.listener(addr).await })
     }
+
+    fn connected(
+        &self,
+        local: SocketAddr,
+        peer: SocketAddr,
+        since: std::time::SystemTime,
+    ) -> NetFuture<'_, Result<(), ListenerRefusal>> {
+        let guard = self.get();
+        Box::pin(async move { guard.connected(local, peer, since).await })
+    }
 }
 
 /// Who listens on a port, as [`loopback::listening`] answers.
