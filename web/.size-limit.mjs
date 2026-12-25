@@ -2002,7 +2002,9 @@ export default [
 								// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 								// 35,040 → 35,180 B, measured 35,159 B.
 								// X-va-settings-b (runner §2.26, 2026-12-25): 35,180 → 35,217 B, measured 35,205 B.
-								'35282 B'
+								// X-cmp-first-start (runner grant, 2026-12-25): 35,282 → 35,335 B, measured
+								// 35,323 B: Logs for an install that was undone.
+								'35335 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
