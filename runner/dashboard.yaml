@@ -697,6 +697,7 @@ placement:
   - X-rollback-guide
   - X-requeue-size-v10
   - X-release-publish-needs
+  - X-release-publish-job
   - X-release-download-retry
   - X-range-docset-overflow
   - X-bench-vocab-baseline

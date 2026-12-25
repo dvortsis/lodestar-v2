@@ -39,6 +39,10 @@ check fails when:
   uploads more than the SBOMs from an SBOM job, lets another job download the
   SBOMs, or publishes an update manifest on any condition but MANIFEST_IF,
   which waits for the attestation's success (release_settings_problems);
+- anything but release.yml's `update-manifest` can publish a release with
+  publish_release.py, or that job does it in any way but PUBLISH_STEPS: a
+  final version's tag only, checked first, without the signing key
+  (publish_release_problems, release_caller_problems);
 - release.yml's `publish` doesn't push by digest, check, attest and only
   then tag, in that order (publish_order_problems);
 - release.yml or status-connector-deploy.yml loses one of the settings that
@@ -57,7 +61,9 @@ Usage: python3 .github/scripts/runner_guard.py [ROOT]
 Exit status 0 when clean, 1 with one line per problem.
 """
 
+import hashlib
 import importlib.machinery
+import json
 import re
 import sys
 from pathlib import Path
@@ -209,8 +215,61 @@ MANIFEST_IF = ("!cancelled() && github.event_name != 'pull_request' && "
                "needs.package-gate.outputs.run == 'true' && "
                "needs.package-linux.result == 'success' && needs.package-windows.result == 'success' && "
                "needs.package-attest.result == 'success' && "
-               "((startsWith(github.ref, 'refs/tags/v') && needs.package-release.result == 'success') || "
+               "((startsWith(github.ref, 'refs/tags/v') && needs.package-release.result == 'success' && "
+               "needs.publish.result == 'success') || "
                "(github.ref == 'refs/heads/main' && needs.package-release.result == 'skipped'))")
+# The same job publishes a final version's draft first (owner-decisions
+# §2.130), by these two steps exactly, right before the manifest's own step:
+# the run's files in a folder each, then publish_release.py, which compares
+# the draft with them. Neither the nightly nor a pre-release runs them.
+FINAL_TAG = "startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')"
+PUBLISH_RUN = """\
+set -euo pipefail
+if [ "$HAS_RELEASE_KEY" != true ]; then
+  echo "::error::RELEASE_SIGNING_KEY is not set in the release environment: $TAG would have no update manifest, so it isn't published (owner action)."
+  exit 1
+fi
+python3 -I .github/scripts/update_manifest.py check-metadata --dir docs/releases -- "$TAG"
+minisign_dir=$(bash .github/scripts/install_minisign.sh)
+PATH=$minisign_dir:$PATH
+python3 -I .github/scripts/publish_release.py publish --dir docs/releases --files artifacts \\
+  --pub packaging/keys/lodestar-release.pub -- "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+"""
+PUBLISH_STEPS = [
+    {"name": "This run's files, the SBOMs included", "if": FINAL_TAG, "uses": DOWNLOAD_ARTIFACT,
+     "with": DRAFT_DOWNLOAD_WITH},
+    {"name": "Check the draft release and publish it", "if": FINAL_TAG,
+     "env": {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+             "HAS_RELEASE_KEY": "${{ secrets.RELEASE_SIGNING_KEY != '' }}",
+             "TAG": "${{ needs.package-gate.outputs.tag }}"},
+     "run": PUBLISH_RUN},
+]
+# The job's other three steps, which the nightly runs too: the checkout of the
+# run's own commit, the packages, and the manifest, whose script is pinned by
+# its SHA-256 (a change to it changes the pin, in the same reviewed diff).
+MANIFEST_CHECKOUT = {
+    "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "with": {"sparse-checkout": ".github/scripts\ncrates/update/keys\ndocs/releases\npackaging/keys\n",
+             "persist-credentials": False}}
+MANIFEST_DOWNLOAD = {"uses": DOWNLOAD_ARTIFACT,
+                     "with": {"pattern": "package-{linux-*,windows}", "merge-multiple": True, "path": "built"}}
+MANIFEST_STEP = {"name": "Sign and publish the manifest", "env": {
+                  "GH_TOKEN": '${{ secrets.GITHUB_TOKEN }}',
+                  "RELEASE_SIGNING_KEY": "${{ startsWith(github.ref, 'refs/tags/v') && secrets.RELEASE_SIGNING_KEY || '' }}",
+                  "RELEASE_SIGNING_KEY_PASSWORD": "${{ startsWith(github.ref, 'refs/tags/v') && secrets.RELEASE_SIGNING_KEY_PASSWORD || '' }}",
+                  "NIGHTLY_SIGNING_KEY": "${{ !startsWith(github.ref, 'refs/tags/v') && secrets.NIGHTLY_SIGNING_KEY || '' }}",
+                  "TAG": '${{ needs.package-gate.outputs.tag }}',
+                  "VERSION": '${{ needs.package-gate.outputs.version }}',
+                  "MSI_VERSION": '${{ needs.package-gate.outputs.msi_version }}',
+                  "REPO": '${{ github.repository }}',
+}}
+MANIFEST_RUN_SHA256 = "84df4295661efb04e7be43fa555773e259f6baacdc85a0b72b9b8dfefa3efa2b"
+MANIFEST_ENV = "${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'nightly' }}"
+# The publishing program, in a step's text (its tests' name aside, and the
+# pattern for both in package-gate's list of paths), and the one form of it
+# that the other jobs may run: it only prints the text.
+PUBLISH_CALL = re.compile(r"(?<!test_)(?<!\(test_\)\?)publish_release")
+TEXT_CALL = re.compile(r"python3 -I \.github/scripts/publish_release\.py text --dir docs/releases -- ")
 # The one download in release.yml that may merge artifacts into one folder:
 # the update manifest's, of the build jobs' own packages, never the SBOMs.
 MERGE_PATTERNS = {"package-{linux-*,windows}"}
@@ -701,6 +760,7 @@ def release_problems(wf):
     out += publish_order_problems(publish)
     out += attest_problems(jobs)
     out += release_settings_problems(wf, jobs)
+    out += publish_release_problems(jobs)
     # Shared caches on pull requests only, everywhere else in the file.
     for job_id, job in jobs.items():
         for step in steps_of(job):
@@ -730,6 +790,52 @@ def release_problems(wf):
     return out
 
 
+def publish_release_problems(jobs):
+    """update-manifest publishes a final version's draft only by PUBLISH_STEPS,
+    once the image job (`publish`) succeeded too, in the owner's environment.
+    All five steps are pinned; the other three are the nightly's as well."""
+    where, job = f"{RELEASE}: job {MANIFEST_JOB}", jobs.get(MANIFEST_JOB) or {}
+    out, steps = [], steps_of(job)
+    if not {PUBLISH_JOB, DRAFT_JOB} <= set(needs_of(job)):
+        out.append(f"{where} needs {PUBLISH_JOB} and {DRAFT_JOB}: it publishes the release")
+    if str(job.get("environment", "")).strip() != MANIFEST_ENV:
+        out.append(f"{where} needs environment: {MANIFEST_ENV}")
+    if job.get("permissions") != {"contents": "write"}:
+        out.append(f"{where} needs permissions: contents: write only")
+    if set(job) & {"env", "defaults", "container", "services", "continue-on-error"}:
+        out.append(f"{where}: no job env, defaults, container, services or continue-on-error")
+    if len(steps) != 5:
+        out.append(f"{where} has five steps, not {len(steps)}")
+    if steps[:2] != [MANIFEST_CHECKOUT, MANIFEST_DOWNLOAD]:
+        out.append(f"{where}: its first two steps must be runner_guard.MANIFEST_CHECKOUT and MANIFEST_DOWNLOAD exactly")
+    if steps[2:4] != PUBLISH_STEPS:
+        out.append(f"{where}: its third and fourth steps must be runner_guard.PUBLISH_STEPS exactly")
+    last = dict(steps[-1]) if steps else {}
+    run = hashlib.sha256(str(last.pop("run", "")).encode()).hexdigest()
+    if last != MANIFEST_STEP:
+        out.append(f"{where}: its last step must be runner_guard.MANIFEST_STEP exactly (no if: the nightly runs it)")
+    if run != MANIFEST_RUN_SHA256:
+        out.append(f"{where}: its last step's script changed: once reviewed, set MANIFEST_RUN_SHA256 to {run}")
+    return out
+
+
+def release_caller_problems(name, wf):
+    """Only PUBLISH_STEPS run publish_release.py; release.yml's package-gate
+    and package-release may print the text with it (TEXT_CALL)."""
+    out = []
+    for job_id, job in jobs_of(wf).items():
+        for step in steps_of(job):
+            if name == RELEASE and job_id == MANIFEST_JOB and step == PUBLISH_STEPS[1]:
+                continue
+            rest = json.dumps({k: v for k, v in step.items() if k != "run"}) + str(step.get("run", ""))
+            if name == RELEASE and job_id in ("package-gate", DRAFT_JOB):
+                rest = TEXT_CALL.sub("", rest)
+            if PUBLISH_CALL.search(rest):
+                out.append(f"{name}: job {job_id}: only {RELEASE} job {MANIFEST_JOB} publishes a release, "
+                           "by runner_guard.PUBLISH_STEPS")
+    return out
+
+
 def release_settings_problems(wf, jobs):
     """release.yml's triggers (RELEASE_TRIGGERS, push for tags only), its
     workflow env (RELEASE_ENV) and no workflow defaults, downloads that merge
@@ -754,8 +860,9 @@ def release_settings_problems(wf, jobs):
                 out.append(f"{name}: job {job_id}: a download that merges artifacts takes only "
                            f"{sorted(MERGE_PATTERNS)} (never the SBOMs)")
             # A download by name unpacks straight into its path, beside
-            # whatever else is there: only the two pinned jobs take the SBOMs.
-            if job_id not in (ATTEST_JOB, DRAFT_JOB) and "sbom" in (str(w.get("name", "")) + str(w.get("pattern", ""))).lower():
+            # whatever else is there: only the two pinned jobs and the pinned
+            # publishing step take the SBOMs.
+            if job_id not in (ATTEST_JOB, DRAFT_JOB) and step != PUBLISH_STEPS[0] and "sbom" in (str(w.get("name", "")) + str(w.get("pattern", ""))).lower():
                 out.append(f"{name}: job {job_id}: only {ATTEST_JOB} and {DRAFT_JOB} download the SBOM artifacts")
     # The update manifest publishes the packages only once they're attested.
     manifest = jobs.get(MANIFEST_JOB) or {}
@@ -867,7 +974,7 @@ def check_workflow(name, text):
         return [f"{name}: does not parse ({str(e).splitlines()[0]})"]
     if not isinstance(wf, dict):
         return [f"{name}: is not a workflow mapping"]
-    out = pin_problems(name, wf) + permission_problems(name, wf)
+    out = pin_problems(name, wf) + permission_problems(name, wf) + release_caller_problems(name, wf)
     if DYNAMIC_SECRETS.search(text) or any(DYNAMIC_SECRETS.search(v) for v in walk_strings(wf)):
         out.append(f"{name}: reads secrets all at once or by a computed name (toJSON(secrets), secrets[...])")
     if name == RELEASE:
