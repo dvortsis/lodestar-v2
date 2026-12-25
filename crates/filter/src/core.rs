@@ -465,14 +465,30 @@ struct Folder {
     tokens: Vec<Token>,
     flags: Vec<u16>,
     end: u32,
+    /// What it asked for ([`crate::memory::take`]).
+    asked: usize,
+}
+
+impl Folder {
+    /// Asks for what a folder of `bytes` can take here, on top of what an
+    /// earlier one did.
+    fn room(&mut self, bytes: usize) -> bool {
+        // Twice: each list doubles as it grows.
+        let each = size_of::<Token>() + size_of::<u16>();
+        let most = 2 * normalize::most_tokens(bytes) * each;
+        let granted = most <= self.asked || crate::memory::take(most - self.asked);
+        if granted {
+            self.asked = self.asked.max(most);
+        }
+        granted
+    }
 }
 
 /// A torrent read whole ([`normalize::read_whole`]), kept between
 /// torrents.
 #[derive(Default)]
 struct ReadBufs {
-    tokens: Vec<Token>,
-    ends: Vec<usize>,
+    texts: normalize::Blocks,
     apart: Vec<bool>,
     read: normalize::Metered,
 }
@@ -488,19 +504,16 @@ impl Default for normalize::Metered {
 
 impl ReadBufs {
     fn read(&mut self, item: &Item) -> normalize::Read<'_> {
-        self.tokens.clear();
-        self.ends.clear();
+        self.texts.clear();
         self.apart.clear();
         self.read = normalize::read_whole(
             item.name,
             item.files.iter().map(|f| &f.path[..]),
-            &mut self.tokens,
-            &mut self.ends,
+            &mut self.texts,
             &mut self.apart,
         );
         normalize::Read {
-            tokens: &self.tokens,
-            ends: &self.ends,
+            texts: &self.texts,
             apart: &self.apart,
             over: self.read.work.is_none(),
             work: self.read.work.unwrap_or(0),
@@ -511,11 +524,10 @@ impl ReadBufs {
     /// Lets go of a large torrent's buffers, so a thread doesn't keep
     /// them for good.
     fn trim(&mut self) {
-        if self.tokens.capacity() > KEEP {
-            self.tokens = Vec::new();
+        if self.texts.holds_over(KEEP) {
+            self.texts = Default::default();
         }
-        if self.ends.capacity() > KEEP {
-            self.ends = Vec::new();
+        if self.apart.capacity() > KEEP {
             self.apart = Vec::new();
         }
     }
@@ -541,6 +553,14 @@ thread_local! {
     /// thread so they carry over between torrents, and trimmed after each
     /// ([`Scratch::trim`]).
     static SCRATCH: std::cell::RefCell<Scratch> = Default::default();
+    /// A torrent read whole, kept likewise ([`ReadBufs::trim`]).
+    static READ: std::cell::RefCell<ReadBufs> = Default::default();
+}
+
+/// Lets go of this thread's buffers ([`crate::memory::within`]).
+pub(crate) fn release() {
+    SCRATCH.with_borrow_mut(|s| *s = Scratch::default());
+    READ.with_borrow_mut(|r| *r = ReadBufs::default());
 }
 
 impl Scratch {
@@ -737,13 +757,11 @@ pub fn read_cost(item: &Item) -> Option<u64> {
     if past_budget_unread(item) {
         return None;
     }
-    let (mut tokens, mut ends, mut apart) = (Vec::new(), Vec::new(), Vec::new());
     normalize::read_whole(
         item.name,
         item.files.iter().map(|f| &f.path[..]),
-        &mut tokens,
-        &mut ends,
-        &mut apart,
+        &mut normalize::Blocks::default(),
+        &mut Vec::new(),
     )
     .work
 }
@@ -1065,9 +1083,18 @@ impl AdultLookup {
     }
 
     fn answer(&self, item: &Item) -> bool {
-        *self
-            .answer
-            .get_or_init(|| lodestar_classify::counters_lowered(item.name, item.files))
+        *self.answer.get_or_init(|| {
+            // The classifier notes each extension, in a table that grows
+            // beside the one before.
+            const EXT: usize = size_of::<lodestar_classify::ext::Ext>();
+            let extensions = 2 * crate::memory::table(item.files.len(), EXT);
+            if !crate::memory::take(extensions) {
+                return false;
+            }
+            let lowered = lodestar_classify::counters_lowered(item.name, item.files);
+            crate::memory::give(extensions);
+            lowered
+        })
     }
 }
 
@@ -1081,6 +1108,20 @@ fn near_index(second: &[u32]) -> Vec<(u32, u32)> {
         .collect();
     near.sort_unstable();
     near
+}
+
+/// The bytes [`Core::judge`]'s sorted indexes take, for texts that each
+/// want one or not, with so many positions: none where no text does.
+fn near_index_bytes(texts: impl Iterator<Item = (bool, usize)>) -> usize {
+    let (mut any, mut bytes) = (false, 0);
+    for (wanted, positions) in texts {
+        any |= wanted;
+        bytes += size_of::<Vec<(u32, u32)>>();
+        if wanted {
+            bytes += positions * size_of::<(u32, u32)>();
+        }
+    }
+    if any { bytes } else { 0 }
 }
 
 /// What judging signals costs ([`Core::judge`]), in units of
@@ -1168,7 +1209,31 @@ struct Signals {
     no_context: u32,
 }
 
+/// Keeps a text's signals, asking for the room first
+/// ([`crate::memory::take`]). False without it.
+fn keep_signals(texts: &mut Vec<(Field, Signals)>, text: (Field, Signals)) -> bool {
+    let kept = crate::memory::take(text.1.bytes()) && crate::memory::room_for_one(texts);
+    if kept {
+        texts.push(text);
+    }
+    kept
+}
+
 impl Signals {
+    /// What its lists take.
+    fn bytes(&self) -> usize {
+        [
+            &self.ages,
+            &self.sexual,
+            &self.roles,
+            &self.codes,
+            &self.context,
+        ]
+        .into_iter()
+        .map(|v| v.capacity() * size_of::<u32>())
+        .sum()
+    }
+
     /// Anything a file-level rule could fire on.
     fn paired(&self) -> bool {
         !(self.ages.is_empty() && self.roles.is_empty() && self.codes.is_empty())
@@ -1732,10 +1797,6 @@ impl Core {
         read: Option<normalize::Read>,
         lookup: &AdultLookup,
     ) -> PatternSignals {
-        thread_local! {
-            // Kept per thread: its buffers carry over between torrents.
-            static READ: std::cell::RefCell<ReadBufs> = Default::default();
-        }
         // The thread's tokenizer, whose word plans keyword entries' pass
         // over the same torrent just made (`normalize::with_tokenizer`).
         let judge = |read: normalize::Read| {
@@ -1856,8 +1917,8 @@ impl Core {
                 self.flags_of(&path[same..], flags);
                 let s = self.signals(tokens, flags, neutral, at);
                 explicit |= !s.sexual.is_empty();
-                if s.paired() {
-                    texts.push((Field::File(i as u32), s));
+                if s.paired() && !keep_signals(&mut texts, (Field::File(i as u32), s)) {
+                    break;
                 }
                 continue;
             }
@@ -1876,6 +1937,9 @@ impl Core {
                         folders.resize_with(slot + 1, Folder::default);
                     }
                     let d = &mut folders[slot];
+                    if !d.room(dirs.iter().map(String::len).sum()) {
+                        break;
+                    }
                     dirs_of[slot] = dirs;
                     d.tokens.clear();
                     d.flags.clear();
@@ -1894,8 +1958,8 @@ impl Core {
             self.flags_of(&tokens[d.tokens.len()..], flags);
             let s = self.signals(tokens, flags, neutral, at);
             explicit |= !s.sexual.is_empty();
-            if s.paired() {
-                texts.push((Field::File(i as u32), s));
+            if s.paired() && !keep_signals(&mut texts, (Field::File(i as u32), s)) {
+                break;
             }
         }
         PatternSignals {
@@ -1955,7 +2019,12 @@ impl Core {
         // them; only where a pair is possible and too many to scan, so most
         // torrents build nothing.
         let wanted = |s: &Signals| indexed(s.ages.len().max(s.roles.len()), s.sexual.len());
-        let near: Vec<Vec<(u32, u32)>> = if texts.iter().any(|(_, s)| wanted(s)) {
+        let index = near_index_bytes(texts.iter().map(|(_, s)| (wanted(s), s.sexual.len())));
+        if !crate::memory::take(index) {
+            // Stopped: whatever it found would be thrown away.
+            return Vec::new();
+        }
+        let near: Vec<Vec<(u32, u32)>> = if index > 0 {
             texts
                 .iter()
                 .map(|(_, s)| {
@@ -1982,6 +2051,8 @@ impl Core {
             hits.extend(p(CoreRule::Cs5a, ADULT_WINDOW, roles, role, &[]));
             hits.extend(p(CoreRule::Cs5b, ADULT_WINDOW, ages, age, &[]));
         }
+        drop(near);
+        crate::memory::give(index);
         hits
     }
 
@@ -2148,19 +2219,20 @@ mod tests {
             FileInfo::new(path("x.mkv"), 1),
         ];
         let name = "x";
-        let (mut tokens, mut apart) = (Vec::new(), Vec::new());
-        normalize::tokens(name, &mut tokens);
-        let mut ends = vec![tokens.len()];
-        normalize::paths_apart(
-            files.iter().map(|f| &f.path[..]),
-            &mut tokens,
-            &mut ends,
-            &mut apart,
-        );
+        let of = |files: &[FileInfo]| {
+            let (mut texts, mut apart) = (normalize::Blocks::default(), Vec::new());
+            normalize::read_whole(
+                name,
+                files.iter().map(|f| &f.path[..]),
+                &mut texts,
+                &mut apart,
+            );
+            (texts, apart)
+        };
+        let (texts, apart) = of(&files);
         assert_eq!(apart, [false, true, true]);
         let read = normalize::Read {
-            tokens: &tokens,
-            ends: &ends,
+            texts: &texts,
             apart: &apart,
             over: false,
             work: 0,
@@ -2181,13 +2253,9 @@ mod tests {
             let own = c.patterns(&item, &none, None).0;
             assert_eq!(!own.is_empty(), hits, "{files:?}");
             // Only the files given: the read's paths past them aren't read.
-            let (mut t, mut a) = (Vec::new(), Vec::new());
-            normalize::tokens(name, &mut t);
-            let mut e = vec![t.len()];
-            normalize::paths_apart(files.iter().map(|f| &f.path[..]), &mut t, &mut e, &mut a);
+            let (t, a) = of(files);
             let read_of = normalize::Read {
-                tokens: &t,
-                ends: &e,
+                texts: &t,
                 apart: &a,
                 over: false,
                 work: 0,
@@ -2204,7 +2272,6 @@ mod tests {
         };
         let forced = normalize::Read {
             apart: &[true],
-            ends: &ends[..2],
             ..read
         };
         assert_ne!(
@@ -2424,11 +2491,9 @@ mod tests {
                 })
                 .collect();
             let name = &segs[name % segs.len()];
-            let (mut tokens, mut apart) = (Vec::new(), Vec::new());
-            normalize::tokens(name, &mut tokens);
-            let mut ends = vec![tokens.len()];
-            normalize::paths_apart(files.iter().map(|f| &f.path[..]), &mut tokens, &mut ends, &mut apart);
-            let read = normalize::Read { tokens: &tokens, ends: &ends, apart: &apart, over: false, work: 0, marks: false };
+            let (mut texts, mut apart) = (normalize::Blocks::default(), Vec::new());
+            normalize::read_whole(name, files.iter().map(|f| &f.path[..]), &mut texts, &mut apart);
+            let read = normalize::Read { texts: &texts, apart: &apart, over: false, work: 0, marks: false };
             let neutral = Neutral { words: TermSet::of(&neutral), ..Neutral::default() };
             for adult in [false, true] {
                 let ct = if adult { ContentType::Adult } else { ContentType::Video };
@@ -2729,6 +2794,60 @@ mod tests {
         }
     }
 
+    /// The sorted indexes are asked for, for every text at once, before
+    /// they're made, and given back: with a byte too few the judgment is
+    /// stopped, and with enough it finds what it does without a share.
+    #[test]
+    fn sorted_indexes_are_asked_for_before_theyre_made() {
+        use crate::memory::{Judgment, within};
+        let c = core();
+        let text = |i: u32| {
+            let s = Signals {
+                roles: (0..10).map(|n| 1_000 + n * 50).collect(),
+                sexual: (0..10 + i).map(|n| n * 3).collect(),
+                ..Signals::default()
+            };
+            (Field::File(i), s)
+        };
+        let mut texts = vec![(Field::Name, Signals::default())];
+        texts.extend((0..20).map(text));
+        let bytes = 21 * 24 + (0..20).map(|i| (10 + i) * 8).sum::<usize>();
+        let judged = || {
+            let once = c.judge(&texts, true, ContentType::Adult);
+            assert_eq!(once, c.judge(&texts, true, ContentType::Adult));
+            once
+        };
+        let want = judged();
+        assert_eq!(within(bytes, judged), Judgment::Whole(want));
+        assert_eq!(within(bytes - 1, judged), Judgment::Stopped);
+        // Nothing to index, nothing asked for.
+        let few = [(Field::Name, Signals::default())];
+        let none = within(0, || c.judge(&few, false, ContentType::Adult));
+        assert_eq!(none, Judgment::Whole(Vec::new()));
+    }
+
+    /// A text's signals are kept only once their bytes and their place in
+    /// the list are asked for.
+    #[test]
+    fn signals_are_asked_for_before_theyre_kept() {
+        use crate::memory::{Judgment, within};
+        let keep = |share| {
+            let s = Signals {
+                ages: vec![1; 6_000],
+                sexual: vec![2; 4_000],
+                ..Signals::default()
+            };
+            within(share, || {
+                let mut texts = Vec::new();
+                keep_signals(&mut texts, (Field::Name, s)).then_some(texts.len())
+            })
+        };
+        assert_eq!(keep(48_000), Judgment::Whole(Some(1)));
+        // A byte too few for the signals, then enough for them alone.
+        assert_eq!(keep(39_999), Judgment::Stopped);
+        assert_eq!(keep(40_000), Judgment::Stopped);
+    }
+
     /// The earlier reading is held to the budget by itself, whatever the
     /// joined one costs, by the core and the engine alike.
     #[test]
@@ -2759,8 +2878,7 @@ mod tests {
                 content_type: ContentType::Video,
             };
             let paths = || files.iter().map(|f| &f.path[..]);
-            let (mut t, mut e) = (Vec::new(), Vec::new());
-            let whole = normalize::read_split("Title", paths(), &mut t, &mut e);
+            let whole = normalize::read_split("Title", paths(), &mut normalize::Blocks::default());
             let held = c.verdict(&item).is_some_and(|h| h.rule == CoreRule::Cs0a);
             assert!(whole.work.is_some() || held, "{n}");
             let judged = engine.judge(&item, None, 0).decision;

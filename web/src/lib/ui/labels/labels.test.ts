@@ -158,7 +158,9 @@ describe('RelativeTime', () => {
 		const time = container.querySelector('time')!;
 		expect(time.textContent).toContain('3 hours ago');
 		expect(time.getAttribute('title')).toBe('Oct 22, 2026, 09:00');
-		expect(time.querySelector('.sr-only')!.textContent).toBe('(Oct 22, 2026, 09:00)');
+		expect(time.querySelector('.sr-only')!.textContent).toBe(' (Oct 22, 2026, 09:00)');
+		// No space of its own at its end: a full stop may follow it.
+		expect(time.textContent!.trim()).toBe(time.textContent);
 		expect(time.getAttribute('datetime')).toBe('2026-10-22T09:00:00.000Z');
 	});
 

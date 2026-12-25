@@ -1086,9 +1086,12 @@ pub fn runtime(in_container: bool) -> Runtime {
 
 /// Every companion row's text, read once. Blocking.
 fn texts(store: &Mutex<Store>) -> Result<Vec<(String, String)>, ()> {
+    texts_in(&*store.lock().map_err(|_| ())?)
+}
+
+/// [`texts`] of a store held already. Blocking.
+fn texts_in(store: &Store) -> Result<Vec<(String, String)>, ()> {
     let rows = store
-        .lock()
-        .map_err(|_| ())?
         .settings_with_prefix_raw(lodestar_companions::credentials::ROW_PREFIX)
         .map_err(|_| ())?;
     Ok(rows
@@ -1124,34 +1127,42 @@ async fn read_back(
     settings.attach_listeners(approved);
 }
 
-/// Sets into `approved` each account approval stored for a catalogue
-/// companion, when it's for the loopback port of that companion's stored
-/// target. An approval by program holds for one run, so none is read back.
-/// Blocking.
+/// Sets each of [`kept_approvals`] into `approved`. Blocking.
 fn load_approved(
     store: &Mutex<Store>,
     catalogue: &Catalogue,
     runtime: Runtime,
     approved: &Approved,
 ) {
-    let Ok(rows) = texts(store) else {
+    let Ok(store) = store.lock() else {
         return;
     };
+    for (port, l) in kept_approvals(&store, catalogue, runtime) {
+        approved.set(port, l);
+    }
+}
+
+/// Each account approval stored for a catalogue companion, when it's for
+/// the loopback port of that companion's stored target. An approval by
+/// program holds for one run, so none is read back. Blocking.
+pub(crate) fn kept_approvals(
+    store: &Store,
+    catalogue: &Catalogue,
+    runtime: Runtime,
+) -> Vec<(u16, Listener)> {
+    let rows = texts_in(store).unwrap_or_default();
     let row = |k: &str| rows.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
-    for e in catalogue.entries() {
+    let kept = |e: &Entry| {
         let port = row(&guided::target_key(&e.id))
             .and_then(StoredTarget::from_row)
             .and_then(|t| t.target(e, runtime))
-            .and_then(|t| guided::loopback_port(&t));
-        let stored = row(&guided::listener_key(&e.id))
+            .and_then(|t| guided::loopback_port(&t))?;
+        let (at, l) = row(&guided::listener_key(&e.id))
             .and_then(guided::StoredListener::from_row)
-            .and_then(|l| l.listener());
-        if let (Some(port), Some((at, l @ Listener::Account(_)))) = (port, stored)
-            && at == port
-        {
-            approved.set(port, l);
-        }
-    }
+            .and_then(|l| l.listener())?;
+        (at == port && matches!(l, Listener::Account(_))).then_some((port, l))
+    };
+    catalogue.entries().iter().filter_map(kept).collect()
 }
 
 /// The companions you added, from their rows. A row that doesn't read is

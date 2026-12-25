@@ -15,7 +15,6 @@
 	"settings_shell_filter_sections": "Find a setting",
 	"settings_shell_navigation": "Settings sections",
 	"settings_shell_back": "Back to Settings",
-	"settings_shell_restart": "{count} changes apply after a restart.",
 	"settings_shell_changed_only": "Show changed only",
 	"settings_shell_no_changed": "No changed settings in this section.",
 	"settings_shell_advanced": "Advanced ({count})",

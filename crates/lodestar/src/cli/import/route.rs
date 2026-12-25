@@ -21,12 +21,20 @@
 //! one to the other. A saved login that can't be used (half of it
 //! missing, or the key file can't open it) refuses the import before
 //! anything is sent.
+//!
+//! **A proxy on this machine gets the login only when the program listening
+//! there is trusted** (`lodestar_companions::loopback`): it runs under this
+//! command's own account and isn't a companion's, or as the
+//! administrator's, or under the account approved for that port in the
+//! app. It's asked for every connection, before the login is sent.
+//! With no login saved, nothing is asked.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use lodestar_integrations::net::{
-    self, NetError, NetPolicy, Resolve, Route, Socks5Route, SocksAuth, SystemResolver,
+    self, NetError, NetPolicy, PeerCheck, Resolve, Route, Socks5Route, SocksAuth, SystemResolver,
     TcpRouteError, socks::SocksError,
 };
 use lodestar_pipeline::control::{EgressSetting, SavedEgress, Unreadable};
@@ -60,6 +68,7 @@ pub(super) async fn importer_route<E>(
     login: Login,
     crawl_interface: Result<Option<String>, E>,
     resolver: &dyn Resolve,
+    check: Arc<dyn PeerCheck>,
 ) -> Outcome<Dialer> {
     let setting = saved.map_err(|Unreadable| Failure::Refused(SETTING_UNREADABLE.into()))?;
     let route = match setting {
@@ -88,6 +97,7 @@ pub(super) async fn importer_route<E>(
     Ok(Dialer {
         route,
         resolver: Box::new(SystemResolver),
+        check,
     })
 }
 
@@ -117,6 +127,8 @@ async fn proxy_addr(host: &str, resolver: &dyn Resolve) -> Option<IpAddr> {
 pub(super) struct Dialer {
     route: Option<Route>,
     resolver: Box<dyn Resolve>,
+    /// Judges who listens at a proxy its login would go to.
+    check: Arc<dyn PeerCheck>,
 }
 
 impl Dialer {
@@ -124,6 +136,13 @@ impl Dialer {
     #[cfg(test)]
     pub(super) fn route(&self) -> Option<&Route> {
         self.route.as_ref()
+    }
+
+    /// The same, trusting whatever listens at the proxy.
+    #[cfg(all(test, not(any(target_os = "linux", windows))))]
+    pub(super) fn trusting(mut self) -> Dialer {
+        self.check = tests::own();
+        self
     }
 
     /// As the connection's route.
@@ -139,16 +158,23 @@ impl Dial for Dialer {
                 .route
                 .as_ref()
                 .ok_or(Refusal::RouteUnavailable("route_down"))?;
-            let stream = net::connect_tcp_routed(
-                self.resolver.as_ref(),
-                host,
-                port,
-                policy(),
-                route,
-                None,
-                TIMEOUT,
-            )
-            .await
+            let resolver = self.resolver.as_ref();
+            let stream = if logs_in(route) {
+                let check = Arc::clone(&self.check);
+                net::connect_tcp_routed_checked(
+                    resolver,
+                    host,
+                    port,
+                    policy(),
+                    route,
+                    None,
+                    TIMEOUT,
+                    check,
+                )
+                .await
+            } else {
+                net::connect_tcp_routed(resolver, host, port, policy(), route, None, TIMEOUT).await
+            }
             .map_err(|e| refusal(route, &e))?;
             stream.set_nodelay(true).ok();
             Ok(Box::new(stream) as Box<dyn Routed>)
@@ -167,6 +193,7 @@ fn refusal(route: &Route, e: &TcpRouteError) -> Refusal {
         TcpRouteError::Net(NetError::Blocked(
             net::AddrClass::Metadata | net::AddrClass::Reserved,
         )) => Refusal::AddressRefused,
+        TcpRouteError::Net(NetError::Listener(why)) => Refusal::ProxyListener(*why),
         TcpRouteError::Net(NetError::Blocked(_)) => Refusal::RouteUnavailable("blocked"),
         TcpRouteError::Net(_) if *route == Route::Direct => Refusal::Unavailable("connect_failed"),
         TcpRouteError::Net(NetError::Timeout) => Refusal::RouteUnavailable("timed_out"),
@@ -205,6 +232,34 @@ pub(super) mod tests {
         }
     }
 
+    /// Answers `answer` for every proxy.
+    struct Says(Result<(), net::ListenerRefusal>);
+
+    type Judged<'a> = lodestar_integrations::BoxFuture<'a, Result<(), net::ListenerRefusal>>;
+
+    impl PeerCheck for Says {
+        fn check(&self, _: SocketAddr, _: SocketAddr, _: std::time::SystemTime) -> Judged<'_> {
+            Box::pin(async { self.0 })
+        }
+
+        fn is_local(&self, _: IpAddr) -> bool {
+            true
+        }
+
+        fn listener(&self, _: SocketAddr) -> Judged<'_> {
+            Box::pin(async { self.0 })
+        }
+
+        fn connected(&self, _: SocketAddr, _: SocketAddr, _: std::time::SystemTime) -> Judged<'_> {
+            Box::pin(async { self.0 })
+        }
+    }
+
+    /// A check that trusts the proxy.
+    pub(super) fn own() -> Arc<dyn PeerCheck> {
+        Arc::new(Says(Ok(())))
+    }
+
     fn route_of(d: &Dialer) -> Option<Route> {
         d.route.clone()
     }
@@ -221,6 +276,7 @@ pub(super) mod tests {
             Ok(None),
             iface,
             &Fixed(vec![]),
+            own(),
         )
         .await
         .unwrap();
@@ -238,6 +294,7 @@ pub(super) mod tests {
             Ok(None),
             Ok::<_, ()>(None),
             &Fixed(vec!["10.8.0.2".parse().unwrap()]),
+            own(),
         )
         .await
         .unwrap();
@@ -252,6 +309,7 @@ pub(super) mod tests {
             Ok(None),
             Ok::<_, ()>(None),
             &Fixed(vec![]),
+            own(),
         )
         .await
         .unwrap();
@@ -262,6 +320,7 @@ pub(super) mod tests {
             Ok(None),
             Ok::<_, ()>(None),
             &Fixed(vec![]),
+            own(),
         )
         .await
         .unwrap();
@@ -282,6 +341,7 @@ pub(super) mod tests {
             Ok(None),
             Ok::<_, ()>(Some("wg0".into())),
             &Fixed(vec![]),
+            own(),
         )
         .await
         .unwrap();
@@ -291,20 +351,34 @@ pub(super) mod tests {
             Ok(None),
             Ok::<_, ()>(None),
             &Fixed(vec![]),
+            own(),
         )
         .await
         .unwrap();
         assert_eq!(route_of(&r), Some(Route::Direct));
         // An interface that can't be read: nothing goes out.
-        let r = importer_route(Ok(EgressSetting::Direct), Ok(None), Err(()), &Fixed(vec![]))
-            .await
-            .unwrap();
+        let r = importer_route(
+            Ok(EgressSetting::Direct),
+            Ok(None),
+            Err(()),
+            &Fixed(vec![]),
+            own(),
+        )
+        .await
+        .unwrap();
         assert_eq!(route_of(&r), None);
     }
 
     #[tokio::test]
     async fn unreadable_egress_refuses_with_nothing_sent() {
-        let r = importer_route(Err(Unreadable), Ok(None), Ok::<_, ()>(None), &Fixed(vec![])).await;
+        let r = importer_route(
+            Err(Unreadable),
+            Ok(None),
+            Ok::<_, ()>(None),
+            &Fixed(vec![]),
+            own(),
+        )
+        .await;
         assert!(
             matches!(&r, Err(Failure::Refused(m)) if m == SETTING_UNREADABLE),
             "{:?}",
@@ -433,6 +507,7 @@ pub(super) mod tests {
                 auth: None,
             })),
             resolver: Box::new(Fixed(vec![])),
+            check: own(),
         }
     }
 
@@ -539,6 +614,7 @@ pub(super) mod tests {
                 auth: login,
             })),
             resolver: Box::new(Fixed(vec![])),
+            check: own(),
         }
     }
 
@@ -600,6 +676,7 @@ pub(super) mod tests {
             Err(CredentialError),
             Ok::<_, ()>(None),
             &Fixed(vec![]),
+            own(),
         )
         .await
         .err();
@@ -615,7 +692,8 @@ pub(super) mod tests {
                 Ok(EgressSetting::Direct),
                 Err(CredentialError),
                 Ok::<_, ()>(None),
-                &Fixed(vec![])
+                &Fixed(vec![]),
+                own()
             )
             .await
             .is_ok()
@@ -629,6 +707,7 @@ pub(super) mod tests {
             Ok(Some(auth(USER, PASS))),
             Ok::<_, ()>(None),
             &Fixed(vec![]),
+            own(),
         )
         .await
         .unwrap();
@@ -647,6 +726,30 @@ pub(super) mod tests {
             LOGIN_UNUSABLE.to_string(),
         ] {
             assert!(!text.contains(USER) && !text.contains(PASS), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_login_goes_only_to_a_proxy_whose_listener_is_trusted() {
+        for why in [
+            net::ListenerRefusal::Untrusted,
+            net::ListenerRefusal::Unverified,
+        ] {
+            let (port, seen) = login_socks(Some((USER, PASS))).await;
+            let mut d = signing_in(port, Some(auth(USER, PASS)));
+            d.check = Arc::new(Says(Err(why)));
+            let refused = d.dial("db.example", 5432).await.err().unwrap();
+            assert_eq!(refused, Refusal::ProxyListener(why));
+            assert_eq!(refused.label(), why.code());
+            let text = refused.to_string();
+            assert!(text.contains("login wasn't sent"), "{text}");
+            assert!(seen.lock().unwrap().offered.is_empty());
+            // With no login there's nothing to ask.
+            let (port, seen) = login_socks(None).await;
+            let mut d = signing_in(port, None);
+            d.check = Arc::new(Says(Err(why)));
+            d.dial("db.example", 5432).await.unwrap();
+            assert_eq!(seen.lock().unwrap().offered, [vec![0u8]]);
         }
     }
 }

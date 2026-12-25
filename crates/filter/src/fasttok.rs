@@ -50,6 +50,14 @@ struct Positions {
 }
 
 impl Text {
+    /// The bytes it holds, with its tokens by position, which are made on
+    /// first use.
+    pub(crate) fn bytes(&self) -> usize {
+        // `starts`, the copy it's filled from, and `order`.
+        let positions = (2 * (self.toks.len() + 2) + self.toks.len()) * size_of::<u32>();
+        self.buf.capacity() + self.toks.capacity() * size_of::<Tok>() + positions
+    }
+
     /// The tokens at `pos`.
     pub fn at(&self, pos: u32) -> impl Iterator<Item = &Tok> {
         let p = self.positions();

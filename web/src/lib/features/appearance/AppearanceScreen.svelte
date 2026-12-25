@@ -265,7 +265,7 @@
 
 <div class="as-root" data-testid="appearance-screen" aria-busy={status === 'loading'}>
 	<h1 class={PAGE_H1} tabindex="-1">{m.appearance_title()}</h1>
-	<p class="as-text">{m.appearance_lead()}</p>
+	<p class="text-muted-text">{m.appearance_lead()}</p>
 	{#if status === 'failed'}
 		<Banner kind="error">{m.appearance_load_failed()}</Banner>
 	{:else if status === 'ready'}

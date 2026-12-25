@@ -226,7 +226,7 @@
 
 <div class="sc-screen" data-testid="keyboard-screen" aria-busy={status === 'loading'}>
 	<h1 class={PAGE_H1} tabindex="-1">{m.shortcuts_screen_title()}</h1>
-	<p class="sc-text">{m.shortcuts_screen_lead()}</p>
+	<p class="text-muted-text">{m.shortcuts_screen_lead()}</p>
 	{#if status === 'failed'}
 		<Banner kind="error">{m.shortcuts_load_failed()}</Banner>
 	{:else if status === 'ready'}
