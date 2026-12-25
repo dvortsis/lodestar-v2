@@ -1,4 +1,4 @@
-# X-funnel-crash-reconcile decisions (PR pending)
+# X-funnel-crash-reconcile decisions (#1755)
 
 §19.8 asks that the funnel adds up after coordinator restarts: harvested = stored + lost − late + in flight. After a crash it didn't (`2026-12-22-M8-CHAOS-2.md`): the counts on disk were a few seconds old, the saved queue up to 300 s. Now both are always of one moment.
 
@@ -43,5 +43,5 @@ Bytes written per hour, counts and queue only (a simulated hour: a batch a secon
 
 - `crates/pipeline/tests/funnel_crash.rs`: a real pipeline whose runtime is dropped after a find, a loss, a commit, a late result, a promotion, a failed batch and the 300 s save, and between a torrent and its counts; an older build in between; starts that end early; restored copies.
 - The chaos check allows no gap any more: at every crash, the counts on disk must add up on their own, and the recount must then count every torrent there. Outside a crash, the saved queue must hold exactly the keys in flight.
-- **After 1.0, the chaos harness gets a flush setting,** so that some seeds hold counts for 5 s (runner). It flushes every 50 ms now, and none of 128 long seeds crashed between a torrent and its counts. `funnel_crash.rs` forces that case.
+- **After 1.0, the chaos harness gets a flush setting,** so that some seeds hold counts for 5 s (runner). It flushes every 50 ms now, and none of 128 long seeds crashed between a torrent and its counts. The smoke seeds hit it only by timing, so their test doesn't require it: `funnel_crash.rs` forces that case.
 - The log against a plain map, over random batches, saves, starts and cleared holders; its bound; a purge, also one killed part-way and resumed.
