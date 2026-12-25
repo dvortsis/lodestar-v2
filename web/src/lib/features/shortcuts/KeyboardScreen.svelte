@@ -239,7 +239,7 @@
 				<Button variant="quiet" onclick={undoLast}>{m.shortcuts_undo()}</Button>
 			{/if}
 		</div>
-		<section>
+		<section id="shortcuts-single">
 			<Toggle
 				label={m.shortcuts_single_label()}
 				checked={prefs.shortcuts}

@@ -9,7 +9,8 @@
 // Runs only in the `pseudo` project, against its own build, nightly and on manual dispatch.
 // The page is read once settled (support/settle.ts: no busy region or skeleton left), so a level
 // that loads late, such as Insights' Segments, is checked on every run, not only when it happens to
-// arrive first. Waits are conditions with a 10 s deadline; no fixed sleeps.
+// arrive first. It's read at rest, too: a row that slides into place sticks out of its panel
+// meanwhile. Waits are conditions with a 10 s deadline; no fixed sleeps.
 import type { Page } from '@playwright/test';
 import { plainEnglish } from '../../scripts/pseudo-locale.mjs';
 import { overviewFixture } from '../../src/lib/features/insights/overview/fixtures';
@@ -44,6 +45,14 @@ const SERVER_NAMES: Record<string, ReadonlySet<string>> = {
 };
 const serverName = (t: Text) =>
 	!t.attr && !!t.panel && (SERVER_NAMES[t.panel]?.has(t.text) ?? false);
+
+/** Whether every animation that ends has ended (one that repeats for ever is left out). */
+const atRest = (page: Page) =>
+	page.evaluate(() =>
+		document
+			.getAnimations()
+			.every((a) => a.playState !== 'running' || a.effect?.getComputedTiming().endTime === Infinity)
+	);
 
 interface Finding {
 	kind: 'english' | 'clipped' | 'overflow';
@@ -89,9 +98,10 @@ async function collect(page: Page): Promise<{ texts: Text[]; found: Finding[] }>
 		// The boot shell (src/app.html) is static English by design: it paints before the app loads and
 		// the app drops it for any other locale. Its copy is checked by boot-shell.routes.test.ts.
 		const inBoot = (el: Element) => !!el.closest('#boot, #boot-header');
-		// The legal notice's body is the server's English document, shown as it is. Only its text
+		// The legal notice's body and its summary are the server's English, shown as they are. Only the text
 		// is skipped: the section's own label comes from the catalogue and is checked.
-		const inLegal = (el: Element) => !!el.closest('[data-testid="legal-notice"]');
+		const inLegal = (el: Element) =>
+			!!el.closest('[data-testid="legal-notice"], [data-testid="legal-summary"]');
 		const visible = (el: Element) => {
 			if (inBoot(el)) return false;
 			for (let e: Element | null = el; e; e = e.parentElement) {
@@ -169,6 +179,7 @@ for (const size of WIDTHS) {
 				// Then settled: the route's own ready condition and no loading placeholder left. Not its
 				// heading, which this build writes in pseudo text.
 				await settle(page, { ready: route.ready });
+				await expect.poll(() => atRest(page)).toBe(true);
 				const { texts, found } = await collect(page);
 				const english: Finding[] = texts
 					.filter((t) => !serverName(t))

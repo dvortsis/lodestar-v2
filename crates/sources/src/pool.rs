@@ -192,6 +192,8 @@ pub struct PoolConfig {
     /// never dials before it has it; `None` (the default) is `per_ip`
     /// alone. [`PoolHandle::set_ip_cap`] changes it.
     pub ip_cap: IpCap,
+    /// Whether it may dial now; `None` (the default) is always.
+    pub gate: DialGate,
     /// Keys queued or in flight; beyond this the oldest idle key is evicted.
     pub max_pending: usize,
     pub max_peers_per_key: usize,
@@ -742,6 +744,10 @@ struct Claim {
     /// Set while waiting for room and left set if the wait never ended:
     /// the fetch ran out of time waiting, not because of its peer.
     waited_out: AtomicBool,
+    /// Its network's share, or that network's one grown claim, held it back
+    /// at some time: whatever it waited for after that, a wait is then its
+    /// network's.
+    by_net: AtomicBool,
     /// The peer's network, for the one grown claim a network may have;
     /// `None`: not counted by network.
     net: Option<Net>,
@@ -793,6 +799,7 @@ impl Reservation {
             bytes: AtomicU64::new(0),
             need: AtomicU64::new(0),
             waited_out: AtomicBool::new(false),
+            by_net: AtomicBool::new(false),
             net,
             kind: AtomicU8::new(KIND_NONE),
             proven: AtomicBool::new(false),
@@ -876,6 +883,11 @@ impl Reservation {
         if enqueue && claim.bytes.load(Ordering::Relaxed) == 0 && want >= want_total {
             s.queue.push_back(claim.id);
         }
+        let by_net = claim.net.is_some_and(|net| match growing {
+            true => s.grown_nets.contains(&net),
+            false => (s.apart.get(&net)).is_some_and(|q| q.iter().any(|w| w.id == claim.id)),
+        });
+        claim.by_net.fetch_or(by_net, Ordering::Relaxed);
         false
     }
 
@@ -1174,6 +1186,13 @@ impl Reservation {
         self.0.waited_out.load(Ordering::Relaxed)
     }
 
+    /// The fetch ended with `kind` for want of this server's room, and not
+    /// for anything of its peer's or its peer's network.
+    fn short_of_room(&self, kind: FailureKind) -> bool {
+        !self.0.by_net.load(Ordering::Relaxed)
+            && (self.waited_out() || (kind == FailureKind::TimedOut && self.late()))
+    }
+
     /// Its room comes late after waits of `wait` in all: half the fetch's
     /// timeout ([`LATE_ROOM`] by default).
     pub fn late_after(&self, wait: Duration) {
@@ -1235,6 +1254,7 @@ impl Default for PoolConfig {
             max_sockets: 400,
             per_ip: 2,
             ip_cap: IpCap::default(),
+            gate: DialGate::default(),
             max_pending: 200_000,
             max_peers_per_key: 32,
             max_lookups: 256,
@@ -1275,6 +1295,11 @@ pub struct FetchedKey {
 /// Counters for metrics and the status page.
 #[derive(Debug, Default)]
 pub struct PoolStats {
+    /// Goes up by one at each pause and each resume: odd while paused
+    /// ([`PoolHandle::pauses`]).
+    pauses: AtomicU64,
+    /// Connections lent to [`PoolHandle::fetch_outside`] now.
+    pub outside: AtomicU64,
     /// Keys forgotten unfetched because their lease ended elsewhere
     /// ([`PoolHandle::withdraw`]).
     pub withdrawn: AtomicU64,
@@ -1417,6 +1442,29 @@ impl std::fmt::Debug for IpCap {
     }
 }
 
+/// Whether the pool may dial now, asked before each round of dials, so it
+/// must be cheap: `None` is always. While it says no, nothing is dialled or
+/// looked up and nothing dropped, as in a pause ([`PoolHandle::set_paused`]).
+/// It stops the pool at once, where a pause has to arrive first. The pool
+/// looks again every second while it's shut.
+#[derive(Clone, Default)]
+pub struct DialGate(pub Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+/// How often a pool whose gate is shut looks whether it opened.
+const GATE_LOOK: Duration = Duration::from_secs(1);
+
+impl DialGate {
+    fn open(&self) -> bool {
+        self.0.as_ref().is_none_or(|open| open())
+    }
+}
+
+impl std::fmt::Debug for DialGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("DialGate").field(&self.0.is_some()).finish()
+    }
+}
+
 /// `per_ip`, or the policy's cap for `ip` if one is set, whichever is lower.
 fn cap_for(policy: Option<&Arc<dyn PeerIpCap>>, per_ip: usize, ip: IpAddr) -> usize {
     policy.map_or(per_ip, |p| p.connections_to(ip).min(per_ip))
@@ -1439,6 +1487,58 @@ enum Cmd {
         Box<dyn Fn(&InfoHash) -> bool + Send>,
         oneshot::Sender<Vec<InfoHash>>,
     ),
+    /// A connection to that address for [`PoolHandle::fetch_outside`].
+    Dial(Borrower),
+}
+
+/// Who waits for a connection ([`PoolHandle::fetch_outside`]).
+struct Borrower {
+    ip: IpAddr,
+    /// Kept waiting by its address, which has all the connections it may,
+    /// rather than by the pool.
+    at_cap: Arc<AtomicBool>,
+    reply: oneshot::Sender<Dial>,
+}
+
+/// The pool's answer to a dial asked for from outside it. One it drops
+/// means not now: it's paused, or it stopped.
+enum Dial {
+    Slot(DialSlot),
+    /// This install may not connect to that address ([`PeerIpCap`]).
+    Never,
+}
+
+/// One of the pool's own connections, lent out. Dropped, however its fetch
+/// ended, it goes back.
+struct DialSlot {
+    ip: IpAddr,
+    fetcher: Arc<dyn Fetcher>,
+    reservation: Reservation,
+    back: mpsc::UnboundedSender<IpAddr>,
+}
+
+impl Drop for DialSlot {
+    fn drop(&mut self) {
+        // A pool that has stopped counts none.
+        let _ = self.back.send(self.ip);
+    }
+}
+
+/// How [`PoolHandle::fetch_outside`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outside {
+    /// The info dict.
+    Fetched(Vec<u8>),
+    /// The peer didn't give it.
+    Failed(FailureKind),
+    /// Never dialled: its address had all the connections it may, all the
+    /// time.
+    AtCap,
+    /// Never dialled: this install may not connect to that address.
+    NotAllowed,
+    /// Not the peer's doing: the pool is paused or stopped, or it had no
+    /// connection or room for the dict in time.
+    NotNow,
 }
 
 /// Talks to a running pool.
@@ -1520,6 +1620,51 @@ impl PoolHandle {
         rx.await.unwrap_or_default()
     }
 
+    /// Fetches `key`'s info dict from `peer` for someone else than the
+    /// crawl, on one of the pool's own connections: it counts in
+    /// `max_sockets` and at that address ([`PoolConfig::per_ip`],
+    /// [`PeerIpCap`]) while it lasts, and its bytes in the pool's budget
+    /// until the fetch ends, not after. A paused pool dials nothing.
+    ///
+    /// It waits for a connection for at most `wait`, ahead of the pool's
+    /// own next dial, so a crawl at its limit can't keep it out. At most
+    /// half of the pool's connections (one at least) are lent at once. How
+    /// many ask is the caller's to bound. Cancel-safe: dropped at any
+    /// point, the connection goes back.
+    pub async fn fetch_outside(&self, peer: SocketAddr, key: InfoHash, wait: Duration) -> Outside {
+        let at_cap = Arc::new(AtomicBool::new(false));
+        let slot = tokio::time::timeout(wait, async {
+            let (reply, rx) = oneshot::channel();
+            let waiting = Borrower {
+                ip: peer.ip(),
+                at_cap: at_cap.clone(),
+                reply,
+            };
+            self.cmds.send(Cmd::Dial(waiting)).await.ok()?;
+            rx.await.ok()
+        });
+        let slot = match slot.await {
+            Ok(Some(Dial::Slot(slot))) => slot,
+            Ok(Some(Dial::Never)) => return Outside::NotAllowed,
+            Err(_) if at_cap.load(Ordering::Relaxed) => return Outside::AtCap,
+            Ok(None) | Err(_) => return Outside::NotNow,
+        };
+        let fetch = (slot.fetcher).fetch_reserving(peer, key, slot.reservation.clone());
+        match fetch.await {
+            Ok(fetched) => Outside::Fetched(fetched.info),
+            Err(kind) if slot.reservation.short_of_room(kind) => Outside::NotNow,
+            Err(kind) => Outside::Failed(kind),
+        }
+    }
+
+    /// Whether the pool is paused, by [`set_paused`](Self::set_paused) or a
+    /// shut [`PoolConfig::gate`], and how often it was: the same twice, and
+    /// not paused, it ran all the time between.
+    pub fn pauses(&self) -> (bool, u64) {
+        let n = self.stats.pauses.load(Ordering::Acquire);
+        (n % 2 == 1, n)
+    }
+
     /// Keys ready to fetch, per source.
     pub async fn queued(&self) -> Vec<(SourceId, usize)> {
         let (tx, rx) = oneshot::channel();
@@ -1580,6 +1725,10 @@ pub fn spawn(
     let limit_addresses = !io.peer_finders.is_empty();
     let places = Places::new(config.max_pending);
     let budget = Arc::new(Budget::new(config.max_held_bytes));
+    let (back_tx, back) = mpsc::unbounded_channel();
+    stats
+        .pauses
+        .store(u64::from(config.paused), Ordering::Release);
     let mut pool = Pool {
         backlog: backlog::Detector::default(),
         cfg: config,
@@ -1607,6 +1756,11 @@ pub fn spawn(
         lookups: 0,
         requests: RequestMap::default(),
         per_ip: HashMap::new(),
+        shut: false,
+        lent: 0,
+        back: back_tx,
+        crawls_turn: false,
+        dials: VecDeque::new(),
         vouched: places,
         limit_addresses,
         tasks: JoinSet::new(),
@@ -1627,7 +1781,7 @@ pub fn spawn(
     for q in restore {
         pool.restore(q);
     }
-    let task = tokio::spawn(pool.run(io.discoveries, cmd_rx, io.shutdown));
+    let task = tokio::spawn(pool.run(io.discoveries, cmd_rx, back, io.shutdown));
     (
         PoolHandle {
             cmds: cmd_tx,
@@ -2393,6 +2547,16 @@ struct Pool {
     lookups: usize,
     requests: RequestMap,
     per_ip: HashMap<IpAddr, usize>,
+    /// [`PoolConfig::gate`] was shut at the last dispatch.
+    shut: bool,
+    /// Connections lent out ([`DialSlot`]), counted in `per_ip` too, and
+    /// where they come back.
+    lent: usize,
+    back: mpsc::UnboundedSender<IpAddr>,
+    /// One came back since the crawl last had its turn at the only socket.
+    crawls_turn: bool,
+    /// Who waits for one, oldest first.
+    dials: VecDeque<Borrower>,
     /// Public keys in `entries` per address and per network their peers
     /// are at.
     vouched: Places,
@@ -2502,6 +2666,7 @@ impl Pool {
         mut self,
         mut discoveries: mpsc::Receiver<Discovery>,
         mut cmds: mpsc::Receiver<Cmd>,
+        mut back: mpsc::UnboundedReceiver<IpAddr>,
         mut shutdown: Shutdown,
     ) -> Vec<QueuedKey> {
         let mut replies = tokio::time::interval(Duration::from_millis(25));
@@ -2526,6 +2691,9 @@ impl Pool {
                     Err(_) => break,
                 }
             }
+            while let Ok(ip) = back.try_recv() {
+                self.returned(ip);
+            }
             self.dispatch();
             self.publish_stats();
             let wake = self.timers.peek().map(|Reverse((at, ..))| *at);
@@ -2548,6 +2716,8 @@ impl Pool {
                         Err(e) => self.joined(e.id(), Err(FailureKind::Invalid), false, false),
                     }
                 }
+                // The pool holds a sender itself, so it never closes.
+                Some(ip) = back.recv() => self.returned(ip),
                 // A reservation stopped waiting: dispatch may start again.
                 () = budget.settled.notified(), if self.full => {}
                 permit = async { reserver.clone().reserve_owned().await }, if reserve => {
@@ -2557,6 +2727,8 @@ impl Pool {
                     }
                 }
                 _ = replies.tick(), if !self.requests.is_empty() => self.poll_replies(),
+                // Nothing tells the pool that its gate opened.
+                () = tokio::time::sleep(GATE_LOOK), if self.shut && !self.cfg.paused => {}
                 Some(cmd) = cmds.recv() => self.on_cmd(cmd),
                 (finder, permit) = admission::acquire(credit.clone()), if credit.is_some() => {
                     self.stats.admission_wakeups.fetch_add(1, Ordering::Relaxed);
@@ -2732,7 +2904,9 @@ impl Pool {
             }
             Cmd::SetIpCap(cap) => self.cfg.ip_cap = IpCap(cap),
             Cmd::SetPaused(paused) => {
+                let was = self.held_back();
                 self.cfg.paused = paused;
+                self.count_pause(was);
                 // A paused pool grants nothing, so it keeps no permit back.
                 if paused && let Some(a) = &mut self.admission {
                     let unused = a.drop_held();
@@ -2741,6 +2915,11 @@ impl Pool {
             }
             Cmd::DropSource(source, reply) => {
                 let _ = reply.send(self.drop_source(source));
+            }
+            Cmd::Dial(waiting) => {
+                if !self.cfg.paused {
+                    self.dials.push_back(waiting);
+                }
             }
             Cmd::Withdraw(keys, kept, reply) => {
                 let _ = reply.send(self.withdraw(&keys, &*kept));
@@ -3210,6 +3389,7 @@ impl Pool {
             self.wanted_backlog.push_back(key);
             return;
         }
+        let held_back = self.held_back();
         let e = self.entries.get_mut(&key).expect("present");
         if e.state == State::LookupQueued {
             self.waiting -= 1;
@@ -3219,7 +3399,7 @@ impl Pool {
         // admission): its share is bounded by [`Pool::wanted_may_look_up`].
         let permitted = !e.private && self.admission.as_ref().is_some_and(Admission::active);
         let coordinated = !wanted && permitted;
-        if self.cfg.paused || self.lookups >= self.cfg.max_lookups {
+        if held_back || self.lookups >= self.cfg.max_lookups {
             // `drain_admission` only grants while neither holds.
             debug_assert!(grant.is_none(), "a grant while paused or at the cap");
             if coordinated {
@@ -3509,7 +3689,7 @@ impl Pool {
     /// wait for one and the pool could use it.
     fn credit_target(&self) -> Option<admission::WaitTarget> {
         let a = self.admission.as_ref()?;
-        if self.cfg.paused
+        if self.held_back()
             || self.lookups >= self.cfg.max_lookups
             || !(a.has_waiters() || self.wanted_starved)
         {
@@ -3973,9 +4153,93 @@ impl Pool {
         }
     }
 
+    /// Nothing may be started: paused, or the gate was shut at this turn's
+    /// dispatch.
+    fn held_back(&self) -> bool {
+        self.cfg.paused || self.shut
+    }
+
+    /// Lends a connection to each one waiting that may have it, before the
+    /// pool's own next dial: the first freed is theirs, up to half of them
+    /// all. One whose address is at its cap stays in line and holds up
+    /// nobody else.
+    fn lend(&mut self) {
+        let most = (self.cfg.max_sockets / 2).max(1);
+        let mut at = 0;
+        while let Some(w) = self.dials.get(at) {
+            let ip = w.ip;
+            let cap = cap_for(self.cfg.ip_cap.0.as_ref(), self.cfg.per_ip, ip);
+            let gone = w.reply.is_closed();
+            if !gone && cap > 0 {
+                let at_cap = self.per_ip.get(&ip).copied().unwrap_or(0) >= cap;
+                w.at_cap.store(at_cap, Ordering::Relaxed);
+                let free = self.lent < most && self.tasks.len() + self.lent < self.cfg.max_sockets;
+                if at_cap || !free {
+                    at += 1;
+                    continue;
+                }
+            }
+            let Some(Borrower { reply, .. }) = self.dials.remove(at) else {
+                break;
+            };
+            if gone {
+                continue;
+            }
+            if cap == 0 {
+                let _ = reply.send(Dial::Never);
+                continue;
+            }
+            *self.per_ip.entry(ip).or_insert(0) += 1;
+            self.lent += 1;
+            let network = net_of(ip).network();
+            // Unsent, the slot drops here and comes back like any other.
+            let _ = reply.send(Dial::Slot(DialSlot {
+                ip,
+                fetcher: self.fetcher.clone(),
+                reservation: Reservation::for_retry(self.budget.clone(), Some(network), false),
+                back: self.back.clone(),
+            }));
+        }
+    }
+
+    /// A lent connection to `ip` ended.
+    fn returned(&mut self, ip: IpAddr) {
+        self.lent = self.lent.saturating_sub(1);
+        self.crawls_turn = self.cfg.max_sockets == 1;
+        self.hung_up(ip);
+    }
+
+    /// One connection fewer to `ip`.
+    fn hung_up(&mut self, ip: IpAddr) {
+        if let Some(n) = self.per_ip.get_mut(&ip) {
+            *n -= 1;
+            if *n == 0 {
+                self.per_ip.remove(&ip);
+            }
+        }
+    }
+
+    /// Counts a pause or a resume in [`PoolHandle::pauses`], if there was
+    /// one since it was `held_back`: a gate that shuts is one too.
+    fn count_pause(&self, held_back: bool) {
+        if held_back != self.held_back() {
+            self.stats.pauses.fetch_add(1, Ordering::Release);
+        }
+    }
+
     fn dispatch_round(&mut self) {
-        if self.cfg.paused {
+        let was = self.held_back();
+        self.shut = !self.cfg.gate.open();
+        self.count_pause(was);
+        if self.held_back() {
+            // Nobody waits through a pause.
+            self.dials.clear();
             return;
+        }
+        // With one socket for both, they take turns while both want it.
+        let crawl_first = std::mem::take(&mut self.crawls_turn);
+        if !crawl_first {
+            self.lend();
         }
         // Wanted keys below their floor first: under coordinated admission
         // the crawl's waiters would otherwise take every free slot before
@@ -3991,12 +4255,15 @@ impl Pool {
         // A result still waiting for a channel slot means the consumer is
         // behind: start nothing more (the backpressure from a slow writer).
         if !self.outbox.is_empty() {
+            if crawl_first {
+                self.lend();
+            }
             return;
         }
         self.settle();
         let mut full = false;
         let mut deferred = Vec::new();
-        while self.tasks.len() < self.cfg.max_sockets {
+        while self.tasks.len() + self.lent < self.cfg.max_sockets {
             // The budget is checked before each start: a fetch reserves
             // only at its handshake, so this can't foresee its bytes, but a
             // full budget or a reservation waiting stops more starting.
@@ -4086,6 +4353,9 @@ impl Pool {
                 (result, waited_out, late)
             });
             self.task_keys.insert(handle.id(), (key, peer, generation));
+        }
+        if crawl_first {
+            self.lend();
         }
         if full && !self.full {
             self.stats.held_full.fetch_add(1, Ordering::Relaxed);
@@ -4190,7 +4460,7 @@ impl Pool {
     /// crawl key always takes a free slot first otherwise, and a wanted
     /// lookup lasts at most `lookup_wait`, so none is ever taken back.
     fn wanted_may_look_up(&mut self) -> bool {
-        if self.cfg.paused || self.lookups >= self.cfg.max_lookups {
+        if self.held_back() || self.lookups >= self.cfg.max_lookups {
             return false;
         }
         let out = self.wanted_out.len();
@@ -4369,12 +4639,7 @@ impl Pool {
         waited_out: bool,
         late: bool,
     ) {
-        if let Some(n) = self.per_ip.get_mut(&peer.ip()) {
-            *n -= 1;
-            if *n == 0 {
-                self.per_ip.remove(&peer.ip());
-            }
-        }
+        self.hung_up(peer.ip());
         let weight = result.as_ref().map_or(0, weigh);
         // Abandoned: its key was purged, or lost and found again since (the
         // entry there now is another's, with its own peers and places).
@@ -4783,6 +5048,7 @@ impl Pool {
         s.pending
             .store(self.entries.len() as u64, Ordering::Relaxed);
         s.active.store(self.tasks.len() as u64, Ordering::Relaxed);
+        s.outside.store(self.lent as u64, Ordering::Relaxed);
         s.waiting.store(waiting as u64, Ordering::Relaxed);
         s.lookups.store(self.lookups as u64, Ordering::Relaxed);
         s.lookup_backlog
@@ -6253,6 +6519,83 @@ mod budget {
         assert_eq!(used(&b), 0);
         let s = b.lock();
         assert!(s.partials.is_empty() && s.apart.is_empty() && s.apart_ids.is_empty());
+    }
+
+    /// A fetch that ran out of time waiting for room is short of this
+    /// server's room only when it was the budget's: not when its own
+    /// network's share, or its network's one grown claim, held it back.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_its_own_networks_share_isnt_the_servers() {
+        let wait = Duration::from_secs(1);
+        let b = Arc::new(Budget::new(1_000_000));
+        let (a, held, waiting) = share_and_one_apart(&b).await;
+        assert!(held.waited_out());
+        assert!(!held.short_of_room(FailureKind::TimedOut), "its share");
+        waiting.abort();
+        let _ = waiting.await;
+        drop((a, held));
+
+        let grown = window(&b, 1, 1_000, 100_000).await;
+        grown.reserve(100_000, 100_000).await;
+        let second = window(&b, 1, 1_000, 100_000).await;
+        let late = tokio::time::timeout(wait, second.reserve(100_000, 100_000)).await;
+        assert!(late.is_err() && second.waited_out());
+        assert!(!second.short_of_room(FailureKind::TimedOut), "its network");
+        drop(second);
+        // Let in late, after such a wait: still its network's.
+        let second = window(&b, 1, 1_000, 100_000).await;
+        second.late_after(wait);
+        let growing = tokio::spawn({
+            let second = second.clone();
+            async move { second.reserve(100_000, 100_000).await }
+        });
+        tokio::time::sleep(2 * wait).await;
+        drop(grown);
+        growing.await.unwrap();
+        assert!(second.late() && !second.waited_out());
+        assert!(!second.short_of_room(FailureKind::TimedOut), "late");
+        drop(second);
+        assert_eq!(used(&b), 0);
+
+        // Held back by its network first, then by the budget: still its
+        // network's.
+        let results = Reservation::new(b.clone());
+        results.reserve(300_000, 300_000).await;
+        let grown = window(&b, 1, 1_000, 50_000).await;
+        grown.reserve(50_000, 50_000).await;
+        let second = window(&b, 1, 1_000, 50_000).await;
+        let front = window(&b, 2, 1_000, 720_000).await;
+        let first = tokio::spawn({
+            let front = front.clone();
+            async move { front.reserve(720_000, 720_000).await }
+        });
+        queued(&b, |s| s.growth.len() == 1).await;
+        let waiting = tokio::spawn({
+            let second = second.clone();
+            async move { second.reserve(50_000, 50_000).await }
+        });
+        tokio::time::sleep(wait).await;
+        drop(grown);
+        queued(&b, |s| s.growth.len() == 2).await;
+        waiting.abort();
+        let _ = waiting.await;
+        assert!(second.waited_out());
+        assert!(
+            !second.short_of_room(FailureKind::TimedOut),
+            "then the budget"
+        );
+        first.abort();
+        let _ = first.await;
+        drop((results, second, front));
+        assert_eq!(used(&b), 0);
+
+        let all = Reservation::new(b.clone());
+        all.reserve(1_000_000, 1_000_000).await;
+        let third = Reservation::for_peer(b.clone(), Some(net(3)));
+        let late = tokio::time::timeout(wait, third.reserve(1_000, 100_000)).await;
+        assert!(late.is_err());
+        assert!(third.short_of_room(FailureKind::TimedOut), "the budget");
+        assert!(third.short_of_room(FailureKind::Refused));
     }
 
     /// Fills network 1's share with one partial claim, A, and has B, from

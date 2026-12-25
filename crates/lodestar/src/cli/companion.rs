@@ -475,13 +475,14 @@ fn downloads_refusal(code: &str) -> String {
              may write to it (the guide's section 8.5)"
             .into(),
         _ => "--downloads: give a full path like /srv/downloads, using only letters, digits, \
-             spaces and - _ . (not a system folder or a home folder itself)"
+             spaces and - _ . (not a system folder, a home folder, a folder that holds one or a hidden folder in one; a \
+             folder inside it, like Downloads, is fine)"
             .into(),
     }
 }
 
 /// `p` as one shell word.
-fn quoted(p: &str) -> String {
+pub(crate) fn quoted(p: &str) -> String {
     match p
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))

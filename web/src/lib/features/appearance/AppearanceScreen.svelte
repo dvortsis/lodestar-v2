@@ -336,7 +336,7 @@
 			/>
 		</section>
 
-		<section class="as-section" data-testid="ap-illustrations">
+		<section class="as-section" id="ap-illustrations" data-testid="ap-illustrations">
 			<Toggle
 				label={m.appearance_illustrations()}
 				checked={prefs.illustrations}

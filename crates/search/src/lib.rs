@@ -17,8 +17,10 @@ pub mod facets;
 pub mod files;
 mod filter;
 mod handle;
+pub mod hashes;
 mod index;
 mod keep_score;
+mod key;
 mod lease;
 mod live;
 pub mod log_events;
@@ -57,8 +59,9 @@ pub use count::{EXACT_UP_TO, Total};
 pub use cursor::{Cursor, KeyCursor, LeaseId, Mark, Position, StepId};
 pub use disk::{DiskStats, space_by_field_at};
 pub use doc::{
-    DocEnrichment, DocProvenance, REMOTE_UNVERIFIED_TERM, TRIGRAM_PREFIX_BYTES, TitleIdentityParts,
-    TorrentDoc, extension, flag_names, stored_verified, title_identity_parts,
+    DocEnrichment, DocProvenance, REMOTE_UNVERIFIED_TERM, RuleEnrichment, TRIGRAM_PREFIX_BYTES,
+    TitleIdentityParts, TorrentDoc, class_tags, class_titles, extension, flag_names,
+    stored_verified, title_identity_parts,
 };
 pub use explain::{EXPLAIN_MAX, Explained, Explanation, Parts, Priors, WEIGHTS, Weights, explain};
 pub use facets::{

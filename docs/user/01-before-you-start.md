@@ -24,20 +24,34 @@ flowchart LR
 
 The diagram in words: Lodestar discovers torrents on the DHT and fetches their descriptions from peers. It works out what each one contains and adds it to the index. Then it serves the index to your browser.
 
+### What you can add from 1.0
+<!-- index: worker; companion -->
+
+One Lodestar does all of this by itself. From version 1.0 you can add two things, and both are optional:
+
+| Add | What it does | Start here |
+|---|---|---|
+| A [worker](glossary.md#worker) | A second computer that crawls for your Lodestar. It helps most on another internet connection. | [Chapter 9](09-add-workers.md) |
+| A [companion](glossary.md#companion) | A separate program that Lodestar works with, such as the download client qBittorrent. | [Chapter 8](08-add-companions.md) |
+
+**Recommended:** run Lodestar on its own first. Add them later, if you miss something.
+
 ## 1.2 Know what Lodestar never does
 <!-- index: metadata only; offline by default; telemetry; lawful use; Legal Notice -->
 
 Lodestar never downloads the content of a torrent. It fetches only the small description a torrent publishes about itself, so no movies, music or software land on your disk.
+
+A download client is a separate program that does download. Lodestar hands it a torrent only when you select **Send to** and its name, such as **Send to qBittorrent**. Other apps you connect to it, such as Sonarr, can add torrents too. From 1.0, Lodestar can set one up as a [companion](glossary.md#companion).
 
 Four more facts hold today:
 
 - Lodestar sends no telemetry.
 - Updates are off until you choose them, because checking for updates contacts GitHub.
 - The child-safety core of the content filters is always on.
-- The five optional rule packs are off by default in v0.5.1. Default-on packs and the unauthorised-copy pack belong to later releases.
+- The rule packs, the unauthorised-copy pack included, are on by default in a new install. An install updated from v0.5.1 keeps its packs as they were.
 
 > [!IMPORTANT]
-> **Lodestar is made for lawful use.** You run your own copy. You decide what it connects to, and anything you do with what it finds is your sole responsibility. The laws on peer-to-peer networks differ by country and by state. Read the [Legal Notice and Network Risks](../legal/legal-notice.md) before you install. It explains what Lodestar does on your network and what it finds. Setup shows it after the [setup token](glossary.md#setup-token) and asks you to confirm that you've read it.
+> **Lodestar is made for lawful use.** You run your own copy. You decide what it connects to, and anything you do with what it finds is your sole responsibility. The laws on peer-to-peer networks differ by country and by state. Read the [Legal Notice and Network Risks](../legal/legal-notice.md) before you install. It explains what Lodestar does on your network and what it finds. Setup opens on it, before the [setup token](glossary.md#setup-token), and asks you to confirm that you've read it.
 
 <details>
 <summary>What the crawler still shares with the network</summary>
@@ -77,6 +91,7 @@ You don't need an account, a licence key or an open port on your router.
 > [!TIP]
 > **Key takeaways**
 > - Lodestar stores torrent descriptions only and never downloads content.
+> - Workers and companions come with 1.0, and you don't need either to start.
 > - It sends no telemetry. Its regular traffic is the DHT crawl and swarm counts from public trackers.
 > - Put the data folder on fast local storage.
 

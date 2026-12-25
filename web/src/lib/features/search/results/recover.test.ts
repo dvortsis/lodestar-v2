@@ -88,6 +88,18 @@ describe('bannerFor', () => {
 		expect(bannerFor(state({ catching_up: null, growing: true }), null)?.kind).toBe('growing');
 	});
 
+	it('a recheck after a rules change shows after a rebuild and loading, and before growing', () => {
+		const core_gate = { phase: 2, progress: 0.42 };
+		const catching_up = { searchable: 1, total: 200_000, total_approx: false };
+		expect(bannerFor(state({ growing: true, core_gate }), null)).toEqual({
+			kind: 'recheck',
+			gate: core_gate
+		});
+		expect(bannerFor(state({ core_gate, catching_up }), null)?.kind).toBe('loading');
+		expect(bannerFor(state({ core_gate }), rebuild('building'))?.kind).toBe('rebuild');
+		expect(bannerFor(state({ core_gate: null, growing: true }), null)?.kind).toBe('growing');
+	});
+
 	it('a rebuild in progress wins over growing, and a finished one is gone', () => {
 		expect(bannerFor(state({ growing: true, rebuild: rebuild('building') }), null)?.kind).toBe(
 			'rebuild'

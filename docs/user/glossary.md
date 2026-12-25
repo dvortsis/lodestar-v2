@@ -4,7 +4,7 @@ Terms used in this guide, A to Z. Each chapter links a term here the first time 
 
 ## Allowed host names
 
-The names, beyond IP addresses and local names, that Lodestar answers to (`LODESTAR_HTTP_ALLOWED_HOSTS`). Any other name gets 421. See [section 3.1](03-keep-lodestar-safe.md#open-lodestar-by-a-name-newer-than-v051).
+The names, beyond IP addresses and local names, that Lodestar answers to (`LODESTAR_HTTP_ALLOWED_HOSTS`). Any other name gets 421. See [section 3.1](03-keep-lodestar-safe.md#open-lodestar-by-a-name).
 
 ## Bind to an interface
 
@@ -70,6 +70,10 @@ The block of temporary local ports Windows hands out to outgoing connections. Lo
 
 A PowerShell window opened with **Run as administrator**. Windows asks you to confirm. Only an elevated window can read Lodestar's private Windows data folder.
 
+## Feed token
+
+A secret at the end of a feed's address that lets a feed reader read your alert feeds, and nothing else. Lodestar shows it once.
+
 ## FUSE
 
 The layer behind Unraid's `/mnt/user` paths. It adds overhead that databases notice.
@@ -84,7 +88,7 @@ A service that apps such as Sonarr and Radarr search for torrents. Lodestar acts
 
 ## Install window
 
-**(Newer than v0.5.1)** A daily time range, in the PC's local time, when automatic updates may install. In a container, the time zone is **TZ**. On Windows this covers the MSI service and the portable ZIP. **Install now** ignores it.
+A daily time range, in the PC's local time, when automatic updates may install. In a container, the time zone is **TZ**. On Windows this covers the MSI service and the portable ZIP. **Install now** ignores it.
 
 ## Join token
 
@@ -140,11 +144,11 @@ The user ID and group ID a container runs as. They decide who owns the files in 
 
 ## Restart record
 
-**(Newer than v0.5.1)** What Lodestar saves at a clean stop so safe restart can restore each node's waiting time. Most of it is in the data folder. The part kept in a folder outside it stays out of data-folder backups.
+What Lodestar saves at a clean stop so safe restart can restore each node's waiting time. Most of it is in the data folder. The part kept in a folder outside it stays out of data-folder backups.
 
 ## Safe restart
 
-**(Newer than v0.5.1)** On by default. After a clean restart, Lodestar restores each node's waiting time so it doesn't re-ask nodes it already has samples from. A failed check only means sampling starts at once.
+On by default. After a clean restart, Lodestar restores each node's waiting time so it doesn't re-ask nodes it already has samples from. A failed check only means sampling starts at once.
 
 ## Setup token
 

@@ -42,7 +42,6 @@ services:
       # FIRST START ONLY: comes from your shell (step 2), blank afterwards.
       # Never write a real token in this file.
       LODESTAR_TOKEN: ${LODESTAR_TOKEN:-}
-      # LODESTAR_INTENSITY: balanced   # low | balanced | aggressive
       # The user and group the worker runs as. The default, 65532, is the
       # safe choice: leave these commented out unless the files in /data must
       # belong to a particular account (find its IDs with `id`). Never use 0:
@@ -74,8 +73,10 @@ services:
       - lodestar-worker-data:/data
 
     # Only the DHT port is published. Host port 6882 so the worker can run on
-    # the same machine as the main Lodestar (6881). Forward this UDP port on
-    # your router for the best reach. No web UI, no cluster port.
+    # the same machine as the main Lodestar (6881). Recommended: don't
+    # forward it on your router; the worker works without that. Forwarding gives
+    # better reach, but it opens the port to the internet. No web UI, no cluster
+    # port.
     ports:
       - "6882:6881/udp"
 

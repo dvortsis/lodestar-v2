@@ -45,9 +45,9 @@ use lodestar_companions::inputs::{ContainerName, HostPath, NetworkName, Pgid, Pu
 use lodestar_companions::log_events::INSTALL_FAILED;
 use lodestar_companions::loopback::Approved;
 use lodestar_companions::manager::{
-    Api, ApiConfigure, Downloader, Health, Host, InstallToken, Launch, Manager, ManagerError,
-    Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, Snapshot, Supervised, field_of,
-    fields_of, monitored,
+    Api, ApiConfigure, DOWNLOADS_HOME, Downloader, Health, Host, InstallToken, Launch, Manager,
+    ManagerError, Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, STORE_FAILED, Snapshot,
+    Supervised, field_of, fields_of, monitored,
 };
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::egress::Follows;
@@ -134,10 +134,10 @@ fn shown_path(p: &Path) -> String {
 /// are in `home`, as the row says it.
 fn failure_of(code: &str, home: &Path) -> Option<CompanionFailure> {
     use lodestar_companions::configure::prowlarr;
-    use lodestar_companions::manager::{KEY_MISSING, SETTINGS_DAMAGED, STORE_FAILED};
+    use lodestar_companions::manager::{KEY_MISSING, SETTINGS_DAMAGED};
     let file = || Some(shown_path(&home.join("config.xml")));
     let (code, file, setting) = match code {
-        prowlarr::LOGIN_NOT_ASKED | KEY_MISSING => (code, None, None),
+        prowlarr::LOGIN_NOT_ASKED | KEY_MISSING | DOWNLOADS_HOME => (code, None, None),
         STORE_FAILED => ("login_not_saved", None, None),
         SETTINGS_DAMAGED => (code, file(), None),
         _ => {
@@ -150,6 +150,23 @@ fn failure_of(code: &str, home: &Path) -> Option<CompanionFailure> {
         code: code.to_owned(),
         file,
         setting: setting.map(str::to_owned),
+    })
+}
+
+/// [`failure_of`], as the row shows it: one tried again while it runs says
+/// nothing yet, and one stopped for any other reason says what to try.
+fn failure_shown(code: &str, supervised: bool, home: &Path) -> Option<CompanionFailure> {
+    let known = failure_of(code, home);
+    let passing = code == STORE_FAILED || known.is_none();
+    if passing && supervised {
+        return None;
+    }
+    known.or_else(|| {
+        Some(CompanionFailure {
+            code: "not_confirmed".to_owned(),
+            file: None,
+            setting: None,
+        })
     })
 }
 
@@ -283,7 +300,14 @@ fn prowlarr_still_handed(store: &Mutex<Store>) -> Result<bool, ()> {
         .map_err(|_| ())?
         .source_secret_names("prowlarr")
         .map_err(|_| ())?;
-    Ok(names.iter().any(|n| n == "api_key"))
+    if names.iter().any(|n| n == "api_key") {
+        return Ok(true);
+    }
+    if config.is_none() {
+        // It names no address and came with no key: nothing was handed.
+        crate::companion_wiring::set_marker(store, None)?;
+    }
+    Ok(false)
 }
 
 impl ApiConfigure for Releasing {
@@ -504,7 +528,7 @@ async fn start_with(
     // server side is trusted (`lodestar_companions::loopback::PeerGuard`).
     // Set once per process, like the gate.
     let approved = Arc::new(Approved::new());
-    let peer = Arc::new(peer_guard(approved.clone()));
+    let peer = Arc::new(peer_guard(approved.clone(), bindings.clone()));
     let _ = lodestar_integrations::net::set_peer_check(peer.clone());
     let http = CompanionHttp::new().ok().map(|h| {
         Arc::new(
@@ -626,9 +650,13 @@ async fn start_with(
     })
 }
 
-/// The process's peer check, over `approved`.
-fn peer_guard(approved: Arc<Approved>) -> lodestar_companions::loopback::PeerGuard {
-    let guard = lodestar_companions::loopback::PeerGuard::new(approved);
+/// The process's peer check, over `approved` and the companions Lodestar
+/// runs.
+fn peer_guard(
+    approved: Arc<Approved>,
+    bindings: Arc<Bindings>,
+) -> lodestar_companions::loopback::PeerGuard {
+    let guard = lodestar_companions::loopback::PeerGuard::new(approved).with_bindings(bindings);
     // Tests' servers run in this process; where the system can't tell
     // (macOS, where no companion runs natively), they're taken as its own.
     #[cfg(all(test, not(any(target_os = "linux", windows))))]
@@ -659,6 +687,7 @@ pub(crate) fn own_peer(
             bound: remote.ip(),
             account: Some(own.clone()),
             program: None,
+            kin: lodestar_companions::loopback::Kin::Apart,
         }],
         own,
         console: None,
@@ -1438,9 +1467,47 @@ impl std::fmt::Debug for Service {
 /// How long the row says what Lodestar changed about a login of your own.
 const LOGIN_NOTICE_SECS: i64 = 30 * 86_400;
 
+/// Saves `previous` as `id`'s downloads folder again after its install
+/// failed with `e`. An update that was refused at its start tried the
+/// earlier version with the new folder too, so that one is started again
+/// with its own.
+async fn put_back(
+    manager: &Manager,
+    store: Arc<Mutex<Store>>,
+    id: CompanionId,
+    previous: Option<String>,
+    e: &ManagerError,
+) {
+    let again = previous.is_some() && matches!(e, ManagerError::Step { step: "start", .. });
+    let of = id.clone();
+    let saved =
+        tokio::task::spawn_blocking(move || save_downloads(&store, &of, previous.as_deref()));
+    if saved.await.map_or(true, |r| r.is_err()) {
+        lodestar_log::log_event!(
+            INSTALL_FAILED,
+            companion = configure::qbittorrent::ID,
+            version = "",
+            step = "downloads_restore",
+            reason = "store"
+        );
+    } else if again {
+        // If it doesn't start, its row says so.
+        let _ = manager.start(&id).await;
+    }
+}
+
 /// The manager's answer as the API's stable code.
 fn refused(e: ManagerError) -> CompanionsError {
     match e {
+        // An install's start refused its downloads folder: said of the field,
+        // as the check ahead of the install does.
+        ManagerError::Step {
+            step: "start",
+            code: DOWNLOADS_HOME,
+        } => CompanionsError::BadInput {
+            field: Some("downloads"),
+            code: "bad_downloads",
+        },
         ManagerError::Refused(Refusal::Unknown) => CompanionsError::Unknown,
         ManagerError::Refused(Refusal::Confirmation) => CompanionsError::Mismatch,
         ManagerError::Refused(r) => CompanionsError::Refused(r.code()),
@@ -1458,6 +1525,14 @@ fn refused(e: ManagerError) -> CompanionsError {
                 code
                 @ ("managed_client_in_use" | "managed_source_in_use" | "sink_refused" | "timed_out"),
         } => CompanionsError::Refused(code),
+        ManagerError::Step {
+            code: code @ "login_restart_failed",
+            ..
+        } => CompanionsError::Refused(code),
+        ManagerError::Step {
+            step: "login",
+            code: STORE_FAILED,
+        } => CompanionsError::Refused("login_not_saved"),
         // A new password for its web login: yours to change in it, or it
         // didn't take the new one (it isn't running, say).
         ManagerError::Step {
@@ -1882,12 +1957,11 @@ impl Service {
 
     /// Why its last start failed, where the row can say what to do.
     fn failure(&self, id: &CompanionId) -> Option<CompanionFailure> {
-        let code = self.manager.not_configured(id)?;
-        // Tried again while it runs: only one that was stopped for it says so.
-        if code == lodestar_companions::manager::STORE_FAILED && self.manager.supervised(id) {
-            return None;
-        }
-        failure_of(code, &self.manager.home(id))
+        failure_shown(
+            self.manager.not_configured(id)?,
+            self.manager.supervised(id),
+            &self.manager.home(id),
+        )
     }
 
     /// The web login of a companion Lodestar installed, as its last start
@@ -2320,6 +2394,7 @@ pub(crate) fn downloads_rule(
     let real = check_downloads(data, id, Path::new(folder)).map_err(|e| match e {
         LimitsError::DownloadsOverlapData => "downloads_overlap_data",
         LimitsError::DownloadsInsideCompanion => "downloads_inside_companion",
+        LimitsError::DownloadsHome => "bad_downloads",
         _ => "downloads_not_found",
     })?;
     // Saved as the start will grant it, through any link; still a path
@@ -2519,21 +2594,10 @@ impl CompanionsApi for Service {
                 // still holds this companion's lock, so another install
                 // can't save its own in between (second read, I1), and
                 // even when the request was dropped.
-                if installed.is_err()
+                if let Err(e) = &installed
                     && let Some(previous) = before
-                    && tokio::task::spawn_blocking(move || {
-                        save_downloads(&store, &id, previous.as_deref())
-                    })
-                    .await
-                    .map_or(true, |r| r.is_err())
                 {
-                    lodestar_log::log_event!(
-                        INSTALL_FAILED,
-                        companion = configure::qbittorrent::ID,
-                        version = "",
-                        step = "downloads_restore",
-                        reason = "store"
-                    );
+                    put_back(&manager, store, id, previous, e).await;
                 }
                 installed
             })
@@ -3791,10 +3855,10 @@ mod tests {
         assert_eq!(rows.get(&b.row.key).unwrap(), Some(b.row.value));
     }
 
-    /// The compiled-in catalogue. Nothing in it is pinned yet, and the
-    /// binary can't load another (the `testing` feature stays out of it),
-    /// so the manager's refusal before any download is tested where the
-    /// manager is, with a pinned catalogue.
+    /// The compiled-in catalogue. The binary can't load another (the
+    /// `testing` feature stays out of it), so no test here installs: that's
+    /// tested where the manager is. Only FlareSolverr still waits for its
+    /// pins.
     fn pinned() -> &'static Catalogue {
         lodestar_companions::builtin().unwrap()
     }
@@ -3869,20 +3933,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
         assert_eq!(
-            s.offer("qbittorrent".into()).await,
+            s.offer("flaresolverr".into()).await,
             Err(CompanionsError::Refused("awaiting_pin"))
         );
         let got = s
             .install(
-                "qbittorrent".into(),
-                "5.1.2".into(),
+                "prowlarr".into(),
+                "1.0.0".into(),
                 "ab".repeat(32),
                 None,
                 false,
             )
             .await;
-        assert_eq!(got, Err(CompanionsError::Refused("awaiting_pin")));
-        assert!(!dir.path().join("companions/qbittorrent").exists());
+        // Not the version or the hash on offer: refused before any download.
+        assert_eq!(got, Err(CompanionsError::Mismatch));
+        assert!(!dir.path().join("companions/prowlarr").exists());
         for (v, sha) in [
             ("5.1.2", "nope".to_owned()),
             ("not a version!", "ab".repeat(32)),
@@ -3976,7 +4041,7 @@ mod tests {
                 qbt.available.as_deref(),
                 qbt.refusal.as_deref()
             ),
-            ("qbittorrent", None, Some("awaiting_pin"))
+            ("qbittorrent", Some("5.3.1"), None)
         );
         assert_eq!((qbt.installed.as_ref(), qbt.health), (None, None));
         assert_eq!(qbt.licence, "GPL-2.0-or-later");
@@ -3988,6 +4053,11 @@ mod tests {
         let p = &all[1];
         assert_eq!(
             (p.available.as_deref(), p.refusal.as_deref()),
+            (Some("3.2.1.5871"), None)
+        );
+        let f = all.iter().find(|c| c.id == "flaresolverr").unwrap();
+        assert_eq!(
+            (f.available.as_deref(), f.refusal.as_deref()),
             (None, Some("awaiting_pin"))
         );
         assert_eq!(p.credentials, vec!["api_key".to_owned()]);
@@ -4329,6 +4399,32 @@ mod tests {
         assert_eq!(got, refused("not_installed"));
     }
 
+    #[test]
+    fn a_login_choice_that_failed_says_how() {
+        let step = |step, code| super::refused(ManagerError::Step { step, code });
+        for (step_name, code, says) in [
+            ("login", "login_restart_failed", "login_restart_failed"),
+            ("login", "store", "login_not_saved"),
+        ] {
+            assert_eq!(step(step_name, code), CompanionsError::Refused(says));
+        }
+        // An install's start that refuses its downloads folder names the
+        // field (`tests/manager.rs` has the install that answers so).
+        assert_eq!(
+            step("start", "downloads_home"),
+            CompanionsError::BadInput {
+                field: Some("downloads"),
+                code: "bad_downloads"
+            }
+        );
+        assert_eq!(step("start", "spawn"), CompanionsError::Internal("spawn"));
+        // Elsewhere a failed save isn't about that.
+        assert_eq!(
+            step("configure", "store"),
+            CompanionsError::Internal("store")
+        );
+    }
+
     /// Each reason a start failed names what to fix, and only that.
     #[test]
     fn a_failed_start_names_what_to_fix() {
@@ -4337,6 +4433,7 @@ mod tests {
         for (code, want) in [
             ("login_not_asked", ("login_not_asked", None, None)),
             ("api_key_missing", ("api_key_missing", None, None)),
+            ("downloads_home", ("downloads_home", None, None)),
             ("store", ("login_not_saved", None, None)),
             ("settings_damaged", ("settings_damaged", Some(&file), None)),
             (
@@ -4353,6 +4450,21 @@ mod tests {
             assert_eq!(got, want);
         }
         assert_eq!(failure_of("timeout", home), None);
+
+        // Tried again while it runs, it has nothing to say yet.
+        let shown = |code, runs| failure_shown(code, runs, home).map(|f| f.code);
+        for code in ["timeout", "unhealthy", "listener_not_ours"] {
+            assert_eq!(shown(code, true), None, "{code}");
+            assert_eq!(shown(code, false).as_deref(), Some("not_confirmed"));
+        }
+        assert_eq!(shown("store", true), None);
+        assert_eq!(shown("store", false).as_deref(), Some("login_not_saved"));
+        for runs in [true, false] {
+            assert_eq!(
+                shown("login_not_asked", runs).as_deref(),
+                Some("login_not_asked")
+            );
+        }
     }
 
     /// One Lodestar installed lists the credential it signs in with even
@@ -4497,17 +4609,23 @@ mod tests {
             let got = gone.template("qbittorrent".into(), req(ok.clone())).await;
             assert_eq!(got.err(), Some(CompanionsError::Internal("data_folder")));
         }
-        // Valid inputs reach CMP-7's generator, which refuses an image
-        // that isn't pinned yet.
+        // Valid inputs reach CMP-7's generator.
         for kind in ["compose", "unraid"] {
             let mut body = ok.clone();
             body["kind"] = kind.into();
-            assert_eq!(
-                s.template("qbittorrent".into(), req(body)).await.err(),
-                Some(CompanionsError::Refused("awaiting_pin")),
-                "{kind}"
-            );
+            let made = s.template("qbittorrent".into(), req(body)).await;
+            assert!(made.is_ok(), "{kind}: {:?}", made.err());
         }
+        // An image that isn't pinned yet has no template.
+        assert_eq!(
+            s.template(
+                "flaresolverr".into(),
+                req(serde_json::json!({"kind": "compose"}))
+            )
+            .await
+            .err(),
+            Some(CompanionsError::Refused("awaiting_pin"))
+        );
         assert_eq!(
             s.template("nope".into(), req(ok)).await.err(),
             Some(CompanionsError::Unknown)
@@ -4687,6 +4805,25 @@ mod tests {
             .unwrap()
             .set_settings_text(&[(key, value)])
             .unwrap();
+    }
+
+    /// The command line's removal of a Prowlarr whose marker stands beside
+    /// no address: refused while the source has a key, which came with it;
+    /// with none, nothing was handed and the marker goes.
+    #[test]
+    fn a_marker_beside_no_address_goes_once_there_is_no_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = store(dir.path());
+        let marked = || crate::companion_wiring::source_and_marker(&st).unwrap().1;
+        crate::companion_wiring::set_marker(&st, Some("http://127.0.0.1:9696")).unwrap();
+        set_row(&st, "sources.secret.prowlarr/api_key", "sealed");
+        assert_eq!(prowlarr_still_handed(&st), Ok(true));
+        assert!(marked().is_some());
+        let gone = ["sources.secret.prowlarr/api_key"];
+        let cleared = st.lock().unwrap().update_settings_text(&[], &gone);
+        cleared.unwrap();
+        assert_eq!(prowlarr_still_handed(&st), Ok(false));
+        assert_eq!(marked(), None);
     }
 
     /// Q18: a companion's route is set from the plugin it serves the first
@@ -4918,6 +5055,7 @@ mod tests {
                             bound: remote.ip(),
                             account: Some(held.clone()),
                             program: None,
+                            kin: lodestar_companions::loopback::Kin::Apart,
                         }],
                         console: None,
                     })
@@ -4996,17 +5134,20 @@ mod tests {
         });
         let approved = Arc::new(Approved::new());
         // Every connection's server side is held by another account.
-        let guard = peer_guard(approved.clone()).with_read(Arc::new(|_, remote, _| {
-            Some(Listening {
-                own: Account::Uid(7),
-                holders: vec![Holder {
-                    bound: remote.ip(),
-                    account: Some(OTHER),
-                    program: None,
-                }],
-                console: None,
-            })
-        }));
+        let guard = peer_guard(approved.clone(), Arc::new(Bindings::new())).with_read(Arc::new(
+            |_, remote, _| {
+                Some(Listening {
+                    own: Account::Uid(7),
+                    holders: vec![Holder {
+                        bound: remote.ip(),
+                        account: Some(OTHER),
+                        program: None,
+                        kin: lodestar_companions::loopback::Kin::Apart,
+                    }],
+                    console: None,
+                })
+            },
+        ));
         let client = GuardedClient::new(
             NetPolicy::download_client(),
             std::time::Duration::from_secs(15),
@@ -5469,23 +5610,23 @@ mod tests {
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
         let install = || {
             s.install(
-                "qbittorrent".into(),
-                "5.1.2".into(),
+                "prowlarr".into(),
+                "1.0.0".into(),
                 "ab".repeat(32),
                 None,
                 false,
             )
         };
-        assert_eq!(
-            install().await,
-            Err(CompanionsError::Refused("awaiting_pin"))
-        );
-        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        assert_eq!(install().await, Err(CompanionsError::Mismatch));
+        let prowlarr = CompanionId::parse("prowlarr").unwrap();
         s.rows
             .0
             .lock()
             .unwrap()
-            .set_settings_text(&[(&lodestar_companions::guided::origin_key(&qbt), "confirmed")])
+            .set_settings_text(&[(
+                &lodestar_companions::guided::origin_key(&prowlarr),
+                "confirmed",
+            )])
             .unwrap();
         assert_eq!(
             install().await,
@@ -5805,8 +5946,8 @@ mod tests {
                 c.runs
             }
         };
-        // Nothing in this catalogue is pinned: none can be installed here.
-        assert_eq!(runs(&s, "qbittorrent").await, CompanionRuns::NotHere);
+        // Not pinned yet, and never installed by Lodestar.
+        assert_eq!(runs(&s, "flaresolverr").await, CompanionRuns::NotHere);
         assert_eq!(runs(&s, "gluetun").await, CompanionRuns::NotHere);
         installed(&s, dir.path(), "qbittorrent").await;
         assert_eq!(runs(&s, "qbittorrent").await, CompanionRuns::Lodestar);
@@ -6175,13 +6316,14 @@ mod tests {
             .await,
             (Some("data_dir"), DATA_DIR_REQUIRED)
         );
-        // A template that isn't built keeps nothing.
+        // A template that isn't built (here, its downloads are in
+        // Lodestar's data folder) keeps nothing.
         let row = guided::folders_key(&CompanionId::parse("qbittorrent").unwrap());
         assert!(
             s.template(
                 "qbittorrent".into(),
                 compose_req(serde_json::json!({"data_dir": "/srv/lodestar",
-                    "config_dir": "/srv/apps/qbit", "downloads": "/srv/downloads"})),
+                    "config_dir": "/srv/apps/qbit", "downloads": "/srv/lodestar/downloads"})),
             )
             .await
             .is_err()
@@ -6320,7 +6462,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_first_native_qbittorrent_install_takes_a_downloads_folder() {
-        let (_t, dir) = plain_tmp();
+        let name = "companions::tests::a_first_native_qbittorrent_install_takes_a_downloads_folder";
+        let Some((_t, dir, people)) = with_a_home_of_its_own(name) else {
+            return;
+        };
         let s = native_in(&dir);
         let (qbt, prowlarr) = (
             CompanionId::parse("qbittorrent").unwrap(),
@@ -6341,6 +6486,13 @@ mod tests {
             })
         };
         assert_eq!(check(&qbt, None), refused("downloads_required"));
+        // Its account's home, what holds it and what's hidden in it, each a
+        // path that's fine by its form.
+        for bad in [people.join("me"), people.clone(), people.join("link")] {
+            assert!(HostPath::parse(bad.to_str().unwrap()).is_ok());
+            assert_eq!(check(&qbt, Some(&bad)), refused("bad_downloads"), "{bad:?}");
+        }
+        assert!(check(&qbt, Some(&people.join("me/dl"))).is_ok());
         let real = std::fs::canonicalize(&outside).unwrap();
         assert_eq!(
             check(&qbt, Some(&outside)),
@@ -6389,6 +6541,76 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
         assert!(!writable(&file));
         assert!(!writable(&dir.join("missing")));
+    }
+
+    /// Starts anything, and notes the downloads folder saved as it does.
+    #[cfg(unix)]
+    struct Folders(Arc<Mutex<Store>>, Mutex<Vec<Option<PathBuf>>>);
+
+    #[cfg(unix)]
+    impl Run for Folders {
+        fn start(&self, l: Launch) -> BoxFuture<'_, Result<(), &'static str>> {
+            let saved = downloads_row(&self.0, &l.id);
+            self.1.lock().unwrap().push(saved);
+            Box::pin(async { Ok(()) })
+        }
+        fn healthy<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
+            Box::pin(async { true })
+        }
+        fn stop<'a>(&'a self, _: &'a CompanionId) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn ready_run(&self, _: &CompanionId) -> Option<u64> {
+            None
+        }
+        fn recheck<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
+            Box::pin(async { true })
+        }
+        fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
+            None
+        }
+    }
+
+    /// After an update refused at its start, the earlier version is started
+    /// with its own downloads folder again. After any other failure, and a
+    /// first install's, the folder is only put back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_refused_at_its_start_goes_back_to_its_own_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
+        installed(&s, dir.path(), "qbittorrent").await;
+        stored(&s, "qbittorrent", Field::WebUiPassword);
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        let store = s.rows.0.clone();
+        drop(s);
+        let run = Arc::new(Folders(store.clone(), Mutex::default()));
+        let (m, _) = manager_with(
+            dir.path().to_path_buf(),
+            store.clone(),
+            pinned(),
+            NATIVE,
+            run.clone(),
+            Arc::new(Unwired),
+        )
+        .unwrap();
+        for (step, previous, starts) in [
+            ("start", Some("/srv/own"), true),
+            ("start", None, false),
+            ("health", Some("/srv/own"), false),
+        ] {
+            save_downloads(&store, &qbt, Some("/srv/new")).unwrap();
+            let previous = previous.map(str::to_owned);
+            let e = ManagerError::Step {
+                step,
+                code: DOWNLOADS_HOME,
+            };
+            put_back(&m, store.clone(), qbt.clone(), previous.clone(), &e).await;
+            let previous = previous.map(PathBuf::from);
+            assert_eq!(downloads_row(&store, &qbt), previous);
+            let with = std::mem::take(&mut *run.1.lock().unwrap());
+            assert_eq!(with, Vec::from_iter(starts.then_some(previous)), "{step}");
+        }
     }
 
     /// CMP-02: the saved folder reaches each start (its grant) and each
@@ -6548,6 +6770,32 @@ mod tests {
         let t = tempfile::Builder::new().prefix("t").tempdir().unwrap();
         let p = std::fs::canonicalize(t.path()).unwrap();
         (t, p)
+    }
+
+    /// Runs the test `name` again in a process of its own whose `HOME` is
+    /// `<people>/me`: there, a temporary folder and `<people>`; here,
+    /// `None`, once it passed.
+    #[cfg(unix)]
+    fn with_a_home_of_its_own(name: &str) -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
+        const AGAIN: &str = "LODESTAR_TEST_OWN_HOME";
+        if let Some(people) = std::env::var_os(AGAIN) {
+            let (t, dir) = plain_tmp();
+            return Some((t, dir, people.into()));
+        }
+        let (_t, dir) = plain_tmp();
+        for d in ["me/.config", "me/dl"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::os::unix::fs::symlink(dir.join("me/.config"), dir.join("link")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("HOME", dir.join("me"))
+            .env(AGAIN, &dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        None
     }
 
     #[cfg(unix)]
@@ -6778,17 +7026,12 @@ mod tests {
         let s = native_in(&dir);
         let root = dir.join("cfiles");
         let at = root.to_str().unwrap();
-        // The compiled-in catalogue isn't pinned, so generation refuses.
-        for (id, extra) in [
-            ("gluetun", serde_json::json!({"companions_dir": at})),
-            (
-                "prowlarr",
-                serde_json::json!({"route": "gluetun", "config_dir": "/srv/p", "companions_dir": at}),
-            ),
-        ] {
-            let got = s.template(id.into(), unraid_gluetun(extra)).await;
-            assert_eq!(got.err(), Some(CompanionsError::Refused("awaiting_pin")));
-        }
+        // FlareSolverr isn't pinned, so generation refuses.
+        let extra = serde_json::json!({"route": "gluetun", "companions_dir": at});
+        let got = s
+            .template("flaresolverr".into(), unraid_gluetun(extra))
+            .await;
+        assert_eq!(got.err(), Some(CompanionsError::Refused("awaiting_pin")));
         assert!(!root.exists());
     }
 

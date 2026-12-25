@@ -258,4 +258,47 @@ mod tests {
             assert_eq!(segment_id(other), None, "{other}");
         }
     }
+
+    /// X-index-bytes: what a stop leaves of a merge it cut short. The stop
+    /// doesn't wait for the merge, whose files then belong to no commit
+    /// and stay on disk (5.7 GB of them after one stop at 46.8M
+    /// torrents). The next writer to open, as the live indexer's does at
+    /// every start, removes them and nothing else.
+    #[test]
+    fn the_next_writer_removes_what_a_stopped_merge_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::index_dir(tmp.path());
+        let index = SearchIndex::open(&dir).unwrap();
+        crate::testing::append(&index, 1..2001, 4000);
+        crate::testing::append(&index, 2001..4001, 4000);
+        let raw = index.raw().0;
+        let segments = raw.searchable_segment_ids().unwrap();
+        let mut w: tantivy::IndexWriter = raw.writer_with_num_threads(1, 15 << 20).unwrap();
+        let merge = w.merge(&segments);
+        // The server's stop drops the writer.
+        drop(w);
+        // Usually cut short; it ends either way before the files are read.
+        let _ = merge.wait();
+        // However far it got, leave a file as a merge cut short does.
+        let left = "0123456789abcdef0123456789abcdef.idx";
+        let mut half = tantivy::Directory::open_write(raw.directory(), Path::new(left)).unwrap();
+        std::io::Write::write_all(&mut half, &[0u8; 1000]).unwrap();
+        tantivy::directory::TerminatingWrite::terminate(half).unwrap();
+        let live = {
+            let s = DiskStats::read(&dir).unwrap();
+            assert!(s.stale_bytes >= 1000, "{s:?}");
+            assert_eq!(s.docs, 4000);
+            (s.segments, s.docs, s.live_file_bytes)
+        };
+        drop(index);
+
+        // Opening the index to search it isn't enough.
+        let index = SearchIndex::open(&dir).unwrap();
+        assert!(DiskStats::read(&dir).unwrap().stale_bytes >= 1000);
+        let w = index.writer(30 << 20).unwrap();
+        let s = DiskStats::read(&dir).unwrap();
+        assert_eq!((s.stale_bytes, s.stale_files), (0, Vec::new()));
+        assert_eq!((s.segments, s.docs, s.live_file_bytes), live);
+        drop(w);
+    }
 }

@@ -638,6 +638,13 @@ impl SourcePlugin for Prowlarr {
             .map_err(|e| ConfigRefusal(e.0))
     }
 
+    /// The saved address, as a start would build it: settings it refuses
+    /// leave it unconfigured there, so they name none here.
+    fn saved_addresses(&self, config: Option<&str>) -> Option<Vec<String>> {
+        let saved = config.and_then(|json| Config::from_json(json).ok());
+        Some(saved.into_iter().map(|c| c.base).collect())
+    }
+
     fn run(&self, ctx: SourceCtx) -> BoxFuture<'_, Result<(), PluginError>> {
         Box::pin(self.run_inner(ctx))
     }

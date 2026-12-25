@@ -31,8 +31,7 @@ const GENERATED: &str = "GeneratedPw_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 // ─── A catalogue with the Windows installer pinned ──────────────────────
 
 /// The compiled-in catalogue with qBittorrent's Windows installer pinned
-/// at `version`, as CMP-13's tool would write it (test-only release
-/// folder).
+/// at `version`, as CMP-13's tool would write it.
 fn pinned(version: &str) -> &'static Entry {
     with_windows_pin(Some(version))
 }
@@ -48,16 +47,17 @@ fn with_windows_pin(version: Option<&str>) -> &'static Entry {
         serde_json::from_str(include_str!("../data/catalogue.json")).expect("catalogue json");
     let q = &mut v["entries"][0];
     assert_eq!(q["id"], "qbittorrent");
-    q["native"]["release"] = json!("https://github.com/qbittorrent/qBittorrent/releases/download/");
     for a in q["native"]["artifacts"].as_array_mut().unwrap() {
         if a["platform"] != "windows" {
+            // Every pin of an entry is the same version.
+            a["pin"] = Value::Null;
             continue;
         }
         a["pin"] = match version {
             None => Value::Null,
             Some(version) => json!({
                 "version": version,
-                "url": format!("https://github.com/qbittorrent/qBittorrent/releases/download/release-{version}/qbittorrent_{version}_x64_setup.exe"),
+                "url": format!("https://downloads.sourceforge.net/project/qbittorrent/qbittorrent-win32/qbittorrent-{version}/qbittorrent_{version}_x64_setup.exe"),
                 "size": 36_000_000,
                 "sha256": SHA,
                 "upstream_sig": {"kind": "none"}
@@ -139,6 +139,7 @@ fn the_guide_shows_the_pin_and_never_a_lodestar_download() {
     // No step links the file itself: the page is the only address shown.
     for t in &all {
         assert!(!t.contains("github.com"), "{t}");
+        assert!(!t.contains("sourceforge.net"), "{t}");
     }
 }
 

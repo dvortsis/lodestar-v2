@@ -307,6 +307,29 @@ fn a_saved_value_never_overrides_the_environment() {
     );
 }
 
+/// Unraid's template always passes the field: emptied, it leaves the
+/// setting to the app, and the app's value is the one after a restart.
+#[test]
+fn an_empty_intensity_variable_leaves_the_setting_to_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = config(dir.path(), None, &[("LODESTAR_INTENSITY", "")]);
+    {
+        let r = registry(dir.path(), &c);
+        assert_eq!(
+            field(&r, "crawler", "intensity"),
+            (json!("balanced"), SettingSource::Default, false)
+        );
+        r.patch("crawler", patch(json!({ "intensity": "low" })))
+            .unwrap();
+    }
+    let c = config(dir.path(), None, &[("LODESTAR_INTENSITY", "")]);
+    let r = registry(dir.path(), &c);
+    assert_eq!(
+        r.effective_config(&c).dht.intensity,
+        crate::config::IntensityName::Low
+    );
+}
+
 #[test]
 fn saved_values_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -902,6 +925,82 @@ fn secure_cookies_come_only_from_the_file_or_environment() {
             .get("readOnly")
             .is_none()
     );
+}
+
+/// `is_default` compares the value, not who set it: a value saved, or set
+/// by the file or the environment, that equals the default is one.
+#[test]
+fn a_value_equal_to_the_default_says_so_wherever_it_is_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = registry(dir.path(), &config(dir.path(), None, &[]));
+    let value = |section: &str, name: &str| fresh.section(section).unwrap().fields[name].clone();
+    for s in fresh.index().sections {
+        for (name, v) in fresh.section(&s.section).unwrap().fields {
+            assert!(v.is_default, "{}.{name} on a fresh install", s.section);
+        }
+    }
+    // A number, a list, a text, a switch and a choice: another value isn't
+    // the default, and the default saved again is.
+    for (section, name, other) in [
+        ("crawler", "timeout_secs", json!(21)),
+        (
+            "trackers",
+            "trackers",
+            json!(["udp://tracker.example:1/announce"]),
+        ),
+        ("notifications", "email_host", json!("mail.example")),
+        ("preferences", "group_versions", json!(false)),
+        ("crawler", "intensity", json!("low")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let r = registry(dir.path(), &config(dir.path(), None, &[]));
+        for (v, is_default) in [(other, false), (value(section, name).value, true)] {
+            let out = r.patch(section, patch(json!({ name: v }))).unwrap();
+            let f = &out.fields[name];
+            assert_eq!(f.source, SettingSource::Db, "{section}.{name}");
+            assert_eq!(f.is_default, is_default, "{section}.{name}: {v}");
+        }
+    }
+    // The file and the environment.
+    let timeout = value("crawler", "timeout_secs").value;
+    for (text, is_default) in [(timeout.to_string(), true), ("21".to_owned(), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = format!("[fetch]\ntimeout_secs = {text}\n");
+        let c = config(
+            dir.path(),
+            Some(&file),
+            &[("LODESTAR_INTENSITY", "balanced")],
+        );
+        let s = registry(dir.path(), &c).section("crawler").unwrap();
+        assert_eq!(s.fields["timeout_secs"].source, SettingSource::File);
+        assert_eq!(s.fields["timeout_secs"].is_default, is_default, "{text}");
+        assert_eq!(s.fields["intensity"].source, SettingSource::Env);
+        assert!(s.fields["intensity"].is_default);
+    }
+}
+
+/// A field that holds a secret says only whether one is set.
+#[test]
+fn a_secret_is_the_default_only_while_none_is_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(dir.path(), None, &[]);
+    c.data_dir = dir.path().to_path_buf();
+    let r = registry(dir.path(), &c);
+    let is_default = |out: &SectionValues| out.fields["ntfy_url"].is_default;
+    let set = |v: Value| {
+        r.patch("notifications", patch(json!({ "ntfy_url": v })))
+            .unwrap()
+    };
+    for url in ["https://ntfy.example/a", "https://ntfy.example/b"] {
+        let out = set(json!(url));
+        assert!(!is_default(&out));
+        assert!(
+            !serde_json::to_string(&out)
+                .unwrap()
+                .contains("ntfy.example")
+        );
+    }
+    assert!(is_default(&set(Value::Null)));
 }
 
 #[tokio::test]

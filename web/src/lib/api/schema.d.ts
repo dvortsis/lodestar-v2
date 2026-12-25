@@ -482,9 +482,10 @@ export interface paths {
         };
         get?: never;
         /**
-         * Sets whom its web login is asked of, at once and without a restart in
-         *     one that runs. Asking fewer people (`not_local`) needs the admin
-         *     `password` (`428 confirm_required`); going back to `always` doesn't.
+         * Sets whom its web login is asked of. Lodestar restarts the companion when
+         *     the setting needs it, and answers once it runs again. Asking fewer people
+         *     (`not_local`) needs the admin `password` (`428 confirm_required`); going
+         *     back to `always` doesn't.
          *     `200` once saved: `applied` says whether the companion does so now; when
          *     it doesn't, it does from its next start.
          */
@@ -1556,7 +1557,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Clears the session cookie. The body is ignored but must be JSON. */
+        /**
+         * Ends the session the cookie names and clears the cookie. Other sessions
+         *     go on. The body is ignored but must be JSON.
+         */
         post: operations["logout"];
         delete?: never;
         options?: never;
@@ -2371,7 +2375,16 @@ export interface paths {
          *     source's `config` needs the admin `"password"` (`428
          *     confirm_required`, `401` when it's wrong). It applies at the next
          *     start; a torrent cache whose new list holds an address its
-         *     acknowledgement doesn't is switched off there. A purge isn't a field:
+         *     acknowledgement doesn't is switched off there.
+         *
+         *     A saved credential is only ever sent where it was saved for. A route
+         *     to another proxy, or to none, removes the proxy's login; an indexer
+         *     manager's `config` with another address removes its API key. A route
+         *     through another proxy, or a proxy switched on or off, also removes the
+         *     credentials of a source with an address that isn't `https`, because the
+         *     proxy could read them. An `account` source that loses what it needs is
+         *     turned off. `credentials_removed` names what went: enter it
+         *     again with `PATCH /sources/{id}/credentials`. A purge isn't a field:
          *     it's `POST /sources/{id}/purge` (`409 not_editable` here).
          */
         patch: operations["patchSource"];
@@ -4501,6 +4514,10 @@ export interface components {
              *     `login_not_asked` (its web page opened without a login),
              *     `login_not_saved` (Lodestar couldn't save something about its
              *     login, as on a full disk),
+             *     `not_confirmed` (Lodestar couldn't check or set its settings in
+             *     time, or something else answered on its port),
+             *     `downloads_home` (its downloads folder is a home folder, holds one or
+             *     is hidden in one),
              *     `api_key_missing` (Lodestar has no key for it: make a new one) or
              *     `settings_damaged` (its settings file can't be read).
              */
@@ -4954,7 +4971,8 @@ export interface components {
              * @description 1 while it judges the torrents it judges first; 2 while it judges
              *     every torrent in id order. The store serves the torrents up to
              *     `after` in either: a change made while the gate is set starts
-             *     phase 1 again and keeps what's served.
+             *     phase 1 again and keeps what's served. It stays 2 while only what
+             *     other sources say about them is left to judge.
              */
             phase: number;
             /**
@@ -4967,9 +4985,10 @@ export interface components {
             /**
              * Format: int64
              * @description Once the re-judge has failed to put aside the stored torrents
-             *     that wouldn't read in one of its batches three times in a row:
-             *     when the first of those failures was (Unix seconds). It tries the
-             *     batch again, and the store serves no more until it succeeds.
+             *     that wouldn't read in one of its batches, or to judge what other
+             *     sources say about them, three times in a row: when the first of
+             *     those failures was (Unix seconds). It tries again, and the store
+             *     serves no more until it succeeds.
              */
             stalled_since?: number | null;
         };
@@ -7097,9 +7116,9 @@ export interface components {
              *     `filesystem` says which), `ephemeral_ports` (Windows has too
              *     few ports left for outgoing connections; `value` ports are left
              *     and `ports` has the fix), or `filter_core_gate` (a change made the
-             *     core hold more, and the store serves only the torrents the core
-             *     re-judge has judged: `core_gate` says where the re-judge stands,
-             *     and it has no `value`). `data_filesystem` and
+             *     core hold more, and the store serves only the torrents judged again
+             *     since, with what other sources say about them: `core_gate` says
+             *     where that stands, and it has no `value`). `data_filesystem` and
              *     `ephemeral_ports` are checked at most hourly.
              *     A client shows a kind it doesn't know generically.
              */
@@ -7471,11 +7490,17 @@ export interface components {
         /**
          * @description `GET /legal/notice`: the Legal Notice this build shows.
          * @example {
+         *       "summary": "- **An example point.** What the notice says, in short.",
          *       "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 6 · 2026-11-27**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
          *       "version": 6
          *     }
          */
         LegalNotice: {
+            /**
+             * @description A short summary of the notice, as a Markdown list, in English only.
+             *     The notice is what's confirmed; this is shown before it.
+             */
+            summary: string;
             /**
              * @description The notice as Markdown (headings, paragraphs, lists, bold, italics,
              *     code and links), in English only.
@@ -9356,6 +9381,24 @@ export interface components {
             updated_at: number;
         };
         /**
+         * @description `/search/state`'s `core_gate`: what the search page's line needs of the
+         *     Insights exception's `CoreGateProgress`, under the same names. The ids
+         *     and the failures stay there.
+         */
+        SearchCoreGate: {
+            /**
+             * Format: int32
+             * @description 1 while the likeliest are checked first; 2 while every torrent is.
+             */
+            phase: number;
+            /**
+             * Format: double
+             * @description Phase 2 only: the share done, in whole percent, 0 to 0.99. Absent
+             *     in phase 1, and while no torrent is stored.
+             */
+            progress?: number | null;
+        };
+        /**
          * @description How a first page was ranked (`?explain=1`, architecture §8). Field
          *     names are stable. Relevance is `(phase1 + phase2.name + phase2.title)`
          *     times each of `priors` (to float rounding); a prior the ranking
@@ -9635,6 +9678,7 @@ export interface components {
          * @example {
          *       "catching_up": null,
          *       "cold_start": false,
+         *       "core_gate": null,
          *       "growing": true,
          *       "growth_hours": 24,
          *       "growth_per_hour": 2104.5,
@@ -9659,6 +9703,7 @@ export interface components {
              *     full-page "The index is still growing" state (§10.19).
              */
             cold_start: boolean;
+            core_gate?: null | components["schemas"]["SearchCoreGate"];
             /**
              * @description Fewer than 1,000,000 searchable torrents, and not `catching_up`:
              *     the "still growing" banner (decision S-search-2a).
@@ -10164,6 +10209,13 @@ export interface components {
             /** @description The variable that set it when `source` is `env`; null otherwise. */
             env: string | null;
             /**
+             * @description The value is the default, wherever it's set. For a field that holds
+             *     a secret: none is set; nothing is compared.
+             *     Always sent; optional in the schema so older clients and fixtures
+             *     stay valid.
+             */
+            is_default?: boolean;
+            /**
              * @description Can't be changed in the app: set by the environment, or never
              *     editable here.
              */
@@ -10638,6 +10690,12 @@ export interface components {
              *     returned.
              */
             credentials: string[];
+            /**
+             * @description The names of the credentials this change removed, because they were
+             *     saved for the proxy or the address it replaced: enter them again.
+             *     Empty in every other answer.
+             */
+            credentials_removed: string[];
             /** @description Fields `PATCH /sources/{id}` changes now. */
             editable: string[];
             /**
@@ -10954,6 +11012,7 @@ export interface components {
          *           "consent_version": "",
          *           "credential_spec": [],
          *           "credentials": [],
+         *           "credentials_removed": [],
          *           "editable": [
          *             "agents",
          *             "egress",
@@ -14176,7 +14235,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `takes_no_login`, `not_installed`, `busy`, `not_wired`. Nothing was saved. */
+            /** @description `takes_no_login`, `not_installed`, `busy`, `not_wired`, `sandbox_level_dropped`: nothing was saved. `login_restart_failed`: it didn't start with `not_local`, so `always` was saved. `login_not_saved`: `always` couldn't be saved, so it's stopped. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16689,6 +16748,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OkResponse"];
+                };
+            };
+            /** @description The session has ended and the cookie is cleared, but that couldn't be saved (`sign_out_not_saved`). Free up disk space, then sign out other sessions. */
+            500: {
+                headers: {
+                    /** @description Clears the session cookie. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             default: components["responses"]["Error"];

@@ -493,12 +493,14 @@ placement:
   - X-flake-dht-restored-sample
   - X-flake-web-waits
   - X-va-results-list
+  - X-va-results-list-b
   - X-flake-notify-dispatch
   - X-healthz-store-writes
   - X-plugin-panic-status
   - X-flake-insights-vpn-pill
   - X-stop-clean-on-save-fail
   - X-stop-clean-polish
+  - X-stop-checkpoint
   - X-index-ready-partial
   - X-e2e-events-nudge
   - X-index-enospc-recover
@@ -507,6 +509,7 @@ placement:
   - X-diskfull-start-message
   - X-bench-scratch-race
   - X-diskfull-folder-create
+  - X-data-folder-owner
   - X-fuzz-cache-1105
   - X-fuzz-peer-fetch
   - X-fuzz-tpdb-harness
@@ -692,17 +695,30 @@ placement:
   - X-worker-cutoff-pause
   - X-workers-checks-label
   - X-rollback-guide
+  - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
+  - X-release-publish-job
+  - X-release-download-retry
   - X-range-docset-overflow
   - X-bench-vocab-baseline
+  - X-filter-perf-1223
   - X-filter-budget-rederive
   - X-win-slow-tests
   - X-sandbox-level-log
   - X-restore-search-time
   - X-flake-snapshot-clock
+  - X-flake-dialog-keys
+  - X-flake-cli-busy-binary
+  - X-pseudo-discover-clip
+  - X-flake-row-actions-size
+  - X-flake-ingest-bench-folder
+  - X-flake-torrent-cache-promoted
+  - X-flake-peer-check-port
+  - X-flake-insights-table-toggle
   - X-bench-open-vocab
   - X-ci-ok-allowlist
+  - X-ci-e2e-shards
   - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race
@@ -811,6 +827,7 @@ placement:
 - ws: ws-cr-tune
   match:
   - CR-5
+  - X-recovery-sheet-2
   - X-cr-qual-sheet
   - G-cr-qual
   - CR-COMB
@@ -1085,13 +1102,24 @@ placement:
   - M8-DR
   - M8-DR-a
   - X-va-legal-summary
+  - X-setup-texts
+  - X-va-legal-summary-guide
   - X-va-dialogs
+  - X-toast-over-dialog
   - X-va-insights-phone
   - X-va-theme-gates
+  - X-va-switch-on
+  - X-va-wizard-stepper
+  - X-va-settings
+  - X-va-settings-b
   - X-va-page-frame
+  - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
   - X-search-retry-focus
+  - X-search-style-retry
+  - X-auth-ended-session
+  - X-auth-ended-session-b
   - X-files-tab-matched
   - X-upload-answer
   - X-restart-page-load
@@ -1171,6 +1199,7 @@ placement:
   - X-filter17-fix
   - X-filter19-fix
   - X-filter19-fix-b
+  - X-filter19-fix-c
   - X-list-held-notice
   - X-sec-S4-15-17-18
   - X-sec-link-inputs
@@ -1332,6 +1361,7 @@ placement:
   - X-sec-SD-14
   - X-sec-SD-15
   - X-sec-SD-18-20
+  - X-guard-mcp-tools
   - X-sec-SD-21
   - X-sec-SD-22
   - X-sec-SD-23
@@ -2152,7 +2182,9 @@ roadmap:
     - M8-SEC-8
     - M8-DOC-1
     - M8-DOC-2
-    - M8-DOC-3a
+    - M8-DOC-3a-1
+    - M8-DOC-3a-2
+    - M8-DOC-3a-3
     - M8-DOC-3b
     - M8-DOC-4
   - id: v1

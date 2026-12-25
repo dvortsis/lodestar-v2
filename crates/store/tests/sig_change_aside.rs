@@ -204,6 +204,44 @@ fn no_search_or_more_than_the_bound_gates_the_core() {
     assert!(gated(&s));
 }
 
+/// The bound is over what the search found and the torrents with a
+/// matching claim together: past it, the core is gated and none put aside.
+#[test]
+fn matching_claims_count_towards_the_bound() {
+    for (searched, claimed, over) in [
+        (0, MAX_ASIDE, false),
+        (0, MAX_ASIDE + 1, true),
+        (1, MAX_ASIDE, true),
+        (1, MAX_ASIDE - 1, false),
+    ] {
+        let mut s = mem();
+        let mut fill = lodestar_store::claim_sigs::Fill::default();
+        while !fill.step(&mut s, 9, std::time::Duration::MAX).unwrap() {}
+        let (original, repost, unrelated) = library(&mut s);
+        let sig = sig_of(&SPECIFIC).unwrap();
+        s.connection()
+            .execute(
+                "INSERT INTO claim_sigs (sig, torrent_id, source_id)
+                 WITH RECURSIVE n (id) AS (SELECT 0 UNION ALL SELECT id + 1 FROM n LIMIT ?3)
+                 SELECT ?1, id + ?2, 1 FROM n",
+                (sig as i64, repost, claimed as i64),
+            )
+            .unwrap();
+        let found = SigAside {
+            sigs: vec![sig],
+            // Not among those with a claim.
+            ids: (0..searched).map(|i| -1 - i).collect(),
+            after: unrelated,
+            reindexed: s.reindex_head().unwrap(),
+            pin: None,
+        };
+        s.report_cs_hashes_aside(&[original], 0, T, Some(&found))
+            .unwrap();
+        assert_eq!(gated(&s), over, "{searched} {claimed}");
+        assert_eq!(aside(&s, repost), !over, "{searched} {claimed}");
+    }
+}
+
 #[test]
 fn a_held_signature_changes_nothing() {
     let mut s = mem();

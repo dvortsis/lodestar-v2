@@ -818,6 +818,16 @@ impl Claims {
                 .map_or(0, |a| a.performers.len() * size_of::<String>())
     }
 
+    /// The claimed files as the classifier and filter take them. A claimed
+    /// size the source left out counts as 0.
+    pub fn file_infos(&self) -> Vec<lodestar_classify::FileInfo> {
+        let infos = self
+            .files
+            .iter()
+            .map(|f| lodestar_classify::FileInfo::new(path_segments(&f.path), f.size.unwrap_or(0)));
+        infos.collect()
+    }
+
     /// Bytes of text held, the measure [`MAX_TOTAL`] bounds. The details
     /// section counts at [`Details::charged_len`], its text plus a fixed
     /// charge per entry.
@@ -986,6 +996,32 @@ pub fn decode(blob: &[u8]) -> Result<Claims, ClaimsError> {
         return Err(ClaimsError::Malformed("section and version disagree"));
     }
     Ok(claims)
+}
+
+/// A claimed path as the classifier and filter take it: its segments,
+/// split on either separator. Never empty.
+pub fn path_segments(path: &str) -> Vec<String> {
+    let mut out: Vec<String> = path
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if out.is_empty() {
+        out.push(path.to_owned());
+    }
+    out
+}
+
+/// The bytes `blob` unpacks to, as its header says, never more than
+/// [`decode`] would unpack: the work of reading it, without doing it.
+pub(crate) fn unpacked_len(blob: &[u8]) -> usize {
+    match blob.get(1) {
+        Some(&ZSTD) => match zstd::zstd_safe::get_frame_content_size(&blob[2..]) {
+            Ok(Some(n)) => n.min(MAX_PLAIN as u64) as usize,
+            _ => MAX_PLAIN,
+        },
+        _ => blob.len(),
+    }
 }
 
 fn decode_body(codec: u8, body: &[u8]) -> Result<Claims, ClaimsError> {

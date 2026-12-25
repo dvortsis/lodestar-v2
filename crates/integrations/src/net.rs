@@ -61,11 +61,12 @@ pub mod socks;
 mod tracker;
 use loopback_gate::{Entered, Pending};
 pub use loopback_gate::{GateAlreadySet, LoopbackGate, loopback_gate_is_set, set_loopback_gate};
+use peer::PeerLayer;
+pub(crate) use peer::PeerSlot;
 pub use peer::{
     LISTENER_UNTRUSTED, LISTENER_UNVERIFIED, ListenerRefusal, PeerCheck, PeerCheckAlreadySet,
     peer_check_is_set, set_peer_check,
 };
-use peer::{PeerLayer, PeerSlot};
 pub use tracker::public_tracker_url;
 
 /// The class of an IP address, for [`NetPolicy`].
@@ -450,7 +451,17 @@ pub async fn resolve_checked(
     for ip in &addrs {
         policy.check(*ip)?;
     }
-    Ok(addrs)
+    Ok(ipv4_loopback_first(addrs))
+}
+
+/// A name for this computer (`localhost`) is tried at `127.0.0.1` first:
+/// many apps listen there and not at `::1`, which the system may give first.
+/// Any other name's answers keep their order.
+fn ipv4_loopback_first(mut addrs: Vec<IpAddr>) -> Vec<IpAddr> {
+    if addrs.iter().all(|ip| classify(*ip) == AddrClass::Loopback) {
+        addrs.sort_by_key(|ip| ip.is_ipv6());
+    }
+    addrs
 }
 
 /// Adapts a [`Resolve`] plus a policy to reqwest's resolver hook, so every
@@ -1651,6 +1662,41 @@ pub async fn connect_tcp_with(
         .map_err(|_| NetError::Timeout)?
 }
 
+/// [`connect_tcp_with`] to a server nothing identifies (no TLS): the
+/// listener at an address on this computer is asked of `peer`
+/// ([`PeerCheck::listener`]) before connecting, and again once connected
+/// ([`PeerCheck::connected`]), ahead of anything being sent. A refusal is
+/// final: no other address of the host is tried. `timeout` covers it all.
+pub(crate) async fn connect_tcp_checked(
+    resolver: &dyn Resolve,
+    host: &str,
+    port: u16,
+    policy: NetPolicy,
+    timeout: Duration,
+    peer: &PeerSlot,
+) -> Result<tokio::net::TcpStream, NetError> {
+    let check = peer.get();
+    let connect = async {
+        for addr in resolve_tcp(resolver, host, port, policy).await? {
+            if let Some(check) = &check {
+                check.listener(addr).await.map_err(NetError::Listener)?;
+            }
+            let since = std::time::SystemTime::now();
+            if let Ok(stream) = tokio::net::TcpStream::connect(addr).await {
+                if let Some(check) = &check {
+                    let local = stream.local_addr().map_err(|_| NetError::Connect)?;
+                    (check.connected(local, addr, since).await).map_err(NetError::Listener)?;
+                }
+                return Ok(stream);
+            }
+        }
+        Err(NetError::Connect)
+    };
+    tokio::time::timeout(timeout, connect)
+        .await
+        .map_err(|_| NetError::Timeout)?
+}
+
 /// A route's kill-switch, for [`connect_tcp_routed`] (§18.4, §5): while
 /// it's down, no connection is opened, and a connection still being made
 /// when it goes down is abandoned. Once the stream is handed over, keeping
@@ -2007,6 +2053,21 @@ async fn read_array<const N: usize>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_for_this_computer_is_tried_at_ipv4_first() {
+        let ips =
+            |v: &[&str]| -> Vec<IpAddr> { v.iter().map(|s| s.parse().expect("an ip")).collect() };
+        for (was, now) in [
+            (["::1", "127.0.0.1"], ["127.0.0.1", "::1"]),
+            (["127.0.0.1", "::1"], ["127.0.0.1", "::1"]),
+            // Any other name keeps its order.
+            (["fd00::1", "10.0.0.1"], ["fd00::1", "10.0.0.1"]),
+            (["::1", "10.0.0.1"], ["::1", "10.0.0.1"]),
+        ] {
+            assert_eq!(ipv4_loopback_first(ips(&was)), ips(&now));
+        }
+    }
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3039,15 +3100,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn tcp_connection_failures_are_connect_errors() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let (_held, addr) = crate::refused::refused_addr();
         let r = ScriptedResolver::new(&[("local.example", &[&["127.0.0.1"]])]);
         assert_eq!(
             connect_tcp_with(
                 &*r,
                 "local.example",
-                port,
+                addr.port(),
                 NetPolicy::loopback_for_tests(),
                 Duration::from_secs(5)
             )

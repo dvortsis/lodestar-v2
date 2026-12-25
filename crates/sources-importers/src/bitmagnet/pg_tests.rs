@@ -23,6 +23,7 @@ const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
     matched: None,
+    core_beneath: false,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

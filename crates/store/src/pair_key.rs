@@ -290,6 +290,8 @@ pub(crate) const DEVELOPMENT: &str = "this store's pair records use the developm
 /// or, with `None`, functions that fail every call. A value that isn't
 /// a 20-byte blob gives `NULL`, which matches no row.
 pub(crate) fn register(conn: &Connection, key: Option<PairKey>) -> Result<()> {
+    // The claims' triggers need theirs on every connection too.
+    crate::claim_sigs::register(conn)?;
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;

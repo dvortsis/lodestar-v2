@@ -61,6 +61,7 @@ impl SettingsApi for FakeSettings {
                     let value = SettingValue {
                         read_only: env.is_some(),
                         env,
+                        is_default: true,
                         restart_required: false,
                         secrets_set: Vec::new(),
                         source: SettingSource::Default,
@@ -151,6 +152,7 @@ fn dht_source() -> Source {
         consent_version: String::new(),
         credential_spec: Vec::new(),
         credentials: Vec::new(),
+        credentials_removed: Vec::new(),
         editable: ["agents", "egress", "enabled", "priority", "schedule"]
             .map(String::from)
             .to_vec(),

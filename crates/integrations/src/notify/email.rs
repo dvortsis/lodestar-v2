@@ -8,7 +8,7 @@
 //!   `NetPolicy::notification(allow_private)`, so loopback, link-local and
 //!   metadata addresses are never reached and a refused literal fails when
 //!   the channel is saved. Plain and STARTTLS sessions run over the stream
-//!   [`connect_tcp_with`] returns. An implicit-TLS session hands lettre the
+//!   [`connect_tcp_checked`] returns. An implicit-TLS session hands lettre the
 //!   checked socket addresses instead (lettre can only start TLS before the
 //!   greeting on a stream it connected itself); it connects to exactly those
 //!   addresses, without resolving anything.
@@ -25,6 +25,12 @@
 //!   connected to is private too. AUTH PLAIN or LOGIN, whichever the server
 //!   offers. A 535 at login is final and says to check the username and
 //!   password, never what they were.
+//! - **Without TLS, a server at an address of this computer** has to be one
+//!   Lodestar trusts there ([`crate::net::PeerCheck::listener`]): who
+//!   listens on the port is asked before connecting and again once
+//!   connected. It's the listener that counts, not the process that accepts:
+//!   a mail server often opens its port as `root` and serves each connection
+//!   under another account.
 //! - **The message** is `multipart/alternative`: plain text and simple HTML
 //!   (§10.9.7: no images, no remote resources, no scripts), both built with
 //!   `compose()`, so the withheld-private note (§18.7) survives truncation.
@@ -65,8 +71,8 @@ use super::text::{clean_line, compose, truncate_bytes, truncate_chars, web_link}
 use super::{AttemptError, Channel, DeliveryError, Notification, Notifier};
 use crate::BoxFuture;
 use crate::net::{
-    AddrClass, NetPolicy, Resolve, SystemResolver, check_host, classify as classify_addr,
-    connect_tcp_with, is_local_host, resolve_tcp,
+    AddrClass, NetError, NetPolicy, PeerSlot, Resolve, SystemResolver, check_host,
+    classify as classify_addr, connect_tcp_checked, is_local_host, resolve_tcp,
 };
 use crate::secret::Secret;
 
@@ -181,6 +187,8 @@ pub struct Email {
     to: Vec<Mailbox>,
     policy: NetPolicy,
     resolver: Arc<dyn Resolve>,
+    /// Asked who listens at an address on this computer, without TLS.
+    peer: PeerSlot,
     /// A test CA, trusted instead of the platform's roots.
     #[cfg(test)]
     test_root: Option<Vec<u8>>,
@@ -283,6 +291,7 @@ impl Email {
             to,
             policy,
             resolver,
+            peer: PeerSlot::default(),
             #[cfg(test)]
             test_root: None,
         })
@@ -372,14 +381,29 @@ impl Email {
                 .map_err(|e| classify(Step::Connect, &e))?
             }
             SmtpSecurity::StartTls | SmtpSecurity::None => {
-                let tcp = connect_tcp_with(
+                // STARTTLS's certificate says who answers ahead of the
+                // login and the message; without it, nothing does.
+                let off = PeerSlot::Off;
+                let peer = match self.security {
+                    SmtpSecurity::None => &self.peer,
+                    _ => &off,
+                };
+                let tcp = connect_tcp_checked(
                     &*self.resolver,
                     host,
                     self.port,
                     self.policy,
                     CONNECT_TIMEOUT,
+                    peer,
                 )
-                .await?;
+                .await
+                .map_err(|e| match e {
+                    // Worth retrying: it's asked again on each try.
+                    NetError::Listener(why) => {
+                        AttemptError::transient(DeliveryError::MailListener(why))
+                    }
+                    e => e.into(),
+                })?;
                 // A local-looking name can still resolve to a public
                 // address (a search domain, a `.local` name served by
                 // DNS): a plaintext login also needs the connected address
@@ -638,8 +662,9 @@ impl Notifier for Email {
 mod tests {
     use super::*;
     use crate::net::tests::ScriptedResolver;
+    use crate::net::{ListenerRefusal, PeerCheck};
     use crate::notify::{NotificationItem, NotificationKind, RetryPolicy, deliver};
-    use crate::{AddrClass, NetError};
+    use std::net::SocketAddr;
     use std::sync::Mutex;
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
     use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -1296,11 +1321,9 @@ mod tests {
         );
 
         // Nothing listening.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let (_held, addr) = crate::refused::refused_addr();
         let out = deliver(
-            &email(&config(port, SmtpSecurity::StartTls)),
+            &email(&config(addr.port(), SmtpSecurity::StartTls)),
             &alert(),
             &FAST,
         )
@@ -1424,6 +1447,94 @@ mod tests {
         assert_eq!(out.attempts, 1);
         for s in log.lock().unwrap().iter() {
             assert!(!s.verbs().iter().any(|v| v == "AUTH"), "{s:?}");
+        }
+    }
+
+    /// Answers for who listens, first to last, then trusted.
+    struct Asked(Mutex<Vec<Result<(), ListenerRefusal>>>, Mutex<usize>);
+
+    impl PeerCheck for Asked {
+        fn check(
+            &self,
+            _: SocketAddr,
+            _: SocketAddr,
+            _: std::time::SystemTime,
+        ) -> BoxFuture<'_, Result<(), ListenerRefusal>> {
+            unreachable!("asked through `connected`")
+        }
+        fn is_local(&self, _: std::net::IpAddr) -> bool {
+            true
+        }
+        fn listener(&self, _: SocketAddr) -> BoxFuture<'_, Result<(), ListenerRefusal>> {
+            *self.1.lock().unwrap() += 1;
+            let mut left = self.0.lock().unwrap();
+            let next = match left.is_empty() {
+                true => Ok(()),
+                false => left.remove(0),
+            };
+            Box::pin(async move { next })
+        }
+        fn connected(
+            &self,
+            local: SocketAddr,
+            peer: SocketAddr,
+            _: std::time::SystemTime,
+        ) -> BoxFuture<'_, Result<(), ListenerRefusal>> {
+            assert_ne!(local, peer);
+            self.listener(peer)
+        }
+    }
+
+    /// Without TLS, who listens on this computer is asked before connecting
+    /// and before the first byte. A session with TLS goes by the certificate.
+    #[tokio::test]
+    async fn without_tls_the_mail_servers_listener_is_asked_about() {
+        let plain = Script {
+            starttls: false,
+            auth: "",
+            ..Script::default()
+        };
+        let no = |why| Err(DeliveryError::MailListener(why));
+        for why in [ListenerRefusal::Untrusted, ListenerRefusal::Unverified] {
+            for (answers, connections) in [(vec![Err(why)], 0), (vec![Ok(()), Err(why)], 1)] {
+                let (port, log) = smtp_server(vec![plain.clone()]).await;
+                let mut cfg = config(port, SmtpSecurity::None);
+                cfg.credentials = None;
+                let mut sender = email(&cfg);
+                let asked = Arc::new(Asked(Mutex::new(answers), Mutex::new(0)));
+                sender.peer = PeerSlot::Own(asked);
+                let got = sender
+                    .attempt(&alert())
+                    .await
+                    .map_err(|e| (e.error, e.retry));
+                assert_eq!(got, no(why).map_err(|e| (e, true)));
+                // Trusted again, it's delivered on the next try.
+                let out = deliver(&sender, &alert(), &FAST).await;
+                assert_eq!((out.result, out.attempts), (Ok(()), 1));
+                let log = log.lock().unwrap();
+                assert_eq!(log.len(), connections + 1);
+                for s in &log[..connections] {
+                    assert!(s.commands.is_empty(), "it was sent something: {s:?}");
+                }
+            }
+        }
+        for security in [SmtpSecurity::StartTls, SmtpSecurity::Tls] {
+            let (port, _) = smtp_server(vec![Script {
+                implicit_tls: security == SmtpSecurity::Tls,
+                ..Script::default()
+            }])
+            .await;
+            let mut sender = email(&config(port, security));
+            let refuses = vec![Err(ListenerRefusal::Untrusted); 9];
+            let asked = Arc::new(Asked(Mutex::new(refuses), Mutex::new(0)));
+            sender.peer = PeerSlot::Own(asked.clone());
+            let out = deliver(&sender, &alert(), &FAST).await;
+            assert_eq!(out.result, Ok(()), "{security:?}");
+            assert_eq!(*asked.1.lock().unwrap(), 0, "{security:?}");
+        }
+        for why in [ListenerRefusal::Untrusted, ListenerRefusal::Unverified] {
+            let said = DeliveryError::MailListener(why).to_string();
+            assert!(said.contains("TLS or STARTTLS") && !said.contains("HTTPS"));
         }
     }
 

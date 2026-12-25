@@ -384,6 +384,49 @@ fn plugins_without_a_credential_store_declare_none() {
     }
 }
 
+/// A source whose settings can be written and that declares credentials
+/// says which addresses those settings name
+/// (`SourcePlugin::saved_addresses`), so its credentials outlive a change
+/// of anything else. The catalogue's other plugins are enrichers, whose
+/// settings can't be written: a new source has to be added here.
+#[test]
+fn a_source_with_settings_and_credentials_says_its_addresses() {
+    let creds = || Arc::new(StaticCredentials::default());
+    let (cache, _queue, _verified) =
+        torrent_cache::TorrentCache::new(torrent_cache::Config::new::<&str>(&[]).unwrap());
+    let scrape = full_scrape::FullScrape::unconfigured(
+        Arc::new(StaticPrivateTrackers::none()),
+        Arc::new(SystemClock::default()),
+    );
+    let sources: [&dyn SourcePlugin; 9] = [
+        &academic::Academic::new(),
+        &archive_org::ArchiveOrg::new(),
+        &arr::ArrWebhooks::new(),
+        &clients::Clients::unconfigured(),
+        &scrape,
+        &nyaa::Nyaa::new(),
+        &nyaa::Sukebei::new(),
+        &prowlarr::Prowlarr::unconfigured(creds()),
+        &cache,
+    ];
+    for m in catalogue::manifests() {
+        let listed = sources.iter().any(|p| p.manifest().id == m.id);
+        assert!(
+            listed || m.is(lodestar_sources::Kind::Enrichment),
+            "{}",
+            m.id
+        );
+    }
+    let mut both = Vec::new();
+    for p in sources {
+        if p.config_editable() && !p.policy().credentials.is_empty() {
+            assert!(p.saved_addresses(None).is_some(), "{}", p.manifest().id);
+            both.push(p.manifest().id);
+        }
+    }
+    assert_eq!(both, [prowlarr::ID]);
+}
+
 /// Every plugin in the catalogue is named here, so a new one has to be
 /// added here.
 #[test]

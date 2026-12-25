@@ -1,5 +1,6 @@
 <script lang="ts">
 	import VirtualList from '../VirtualList.svelte';
+	import { typeahead } from '../typeahead';
 	interface Item {
 		id: string;
 		name: string;
@@ -27,6 +28,7 @@
 		withControl?: boolean;
 	} = $props();
 	let activeIndex = $state(0);
+	const find = typeahead((it: Item) => it.name);
 </script>
 
 <button type="button">before</button>
@@ -36,7 +38,7 @@
 	label="Results"
 	estimateSize={36}
 	bind:activeIndex
-	getText={(it) => it.name}
+	{find}
 	{hasMore}
 	{loadingMore}
 	{onLoadMore}

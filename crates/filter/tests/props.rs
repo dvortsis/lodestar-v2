@@ -404,9 +404,9 @@ fn calibrate(name: &str, files: &[FileInfo], common: &[u64]) -> usize {
 }
 
 /// [`calibrate`]'s fastest pass per torrent on the reference runner, in
-/// nanoseconds: an AMD EPYC 7763, the most common hosted runner (10.45 µs,
-/// the lowest of the 37 jobs listed in [`REFERENCE`], 2026-10-31..11-05;
-/// it was 10.7 µs from four jobs on 2026-10-22). The budget holds on
+/// nanoseconds: an AMD EPYC 7763, the most common hosted runner (10.59 µs,
+/// the lowest of the 8 jobs listed in [`REFERENCE`], 2026-12-24..12-25; it
+/// was 10.45 µs from 37 jobs on 2026-10-31..11-05). The budget holds on
 /// hardware like users run, not only on the fastest runners (owner,
 /// 2026-10-23: "Go with whatever makes for the best user experience"); a
 /// runner that calibrates at 7.2 µs and isn't in [`ENGINE_SPEED`] reads its
@@ -419,22 +419,22 @@ fn calibrate(name: &str, files: &[FileInfo], common: &[u64]) -> usize {
 /// toolchain isn't pinned, and the calibration is all std: SipHash, the
 /// hash set, `sort_unstable`), or a change to [`calibrate`], [`torrents`]
 /// or [`COMMON`]. The test prints `rustc --version` to tell.
-const CALIB_REF_NS: f64 = 10_450.0;
+const CALIB_REF_NS: f64 = 10_590.0;
 
 /// [`calibrate`]'s fastest pass per torrent on a typical reference
-/// runner, in nanoseconds: the median over the 37 EPYC 7763 jobs listed
-/// in [`REFERENCE`] (10.45-11.92 µs; it was 11.09 µs over 29 jobs on
-/// 2026-10-29..30). 7763 hosts calibrate in two bands, about 10.5 and 11.0
-/// µs, at the same engine time, and by 2026-11-04 nearly every job drew the
-/// faster one (`docs/decisions/2026-11-05-X-filter-budget-noise.md`). The
+/// runner, in nanoseconds: the median over the 8 EPYC 7763 jobs listed
+/// in [`REFERENCE`] (10.59-10.72 µs; it was 10.59 µs over 37 jobs on
+/// 2026-10-31..11-05). 7763 hosts have calibrated in two bands, about 10.5
+/// and 11.0 µs, at the same engine time
+/// (`docs/decisions/2026-11-05-X-filter-budget-noise.md`). The
 /// reference reads its raw times, which is what a typical 7763 host runs,
 /// so a listed model's host is measured against the typical 7763's
 /// calibration, not the fastest's ([`CALIB_REF_NS`], which stays the
 /// fallback for unlisted models).
 /// Re-derive it on the same triggers as [`CALIB_REF_NS`], and when the
 /// 7763's `calibration:` lines move off it for good; its jobs ran rustc
-/// 1.99.1.
-const CALIB_TYPICAL_NS: f64 = 10_590.0;
+/// 1.100.1.
+const CALIB_TYPICAL_NS: f64 = 10_665.0;
 
 /// How a hosted runner model runs the engine compared with the
 /// calibration, as a share of the same on the reference runner.
@@ -462,53 +462,24 @@ impl EngineSpeed {
 /// The reference runner, read raw: its times are the budget's
 /// microseconds. Its jobs set [`CALIB_TYPICAL_NS`] and the mixed set's
 /// time ÷ the calibration's that every [`ENGINE_SPEED`] skew is measured
-/// against: 4.02 µs per calibration µs over these jobs (3.82-4.20; it was
-/// 3.93 over five jobs on 2026-10-30). The code range is the first and
+/// against: 3.919 µs per calibration µs over these jobs (3.852-3.958; it
+/// was 4.02 over 37 jobs on 2026-10-31..11-05). The code range is the first and
 /// last job's head, across branches.
 const REFERENCE: EngineSpeed = EngineSpeed {
     model: "EPYC 7763",
     skew: 1.0,
     runs: &[
-        41945426619,
-        41942305919,
-        41940903202,
-        41935549308,
-        41935241853,
-        41933423478,
-        41932987039,
-        41922199112,
-        41920437564,
-        41919199999,
-        41915886307,
-        41912491340,
-        41908869737,
-        41903017195,
-        41532566763,
-        41489296472,
-        41473555316,
-        41466645299,
-        41458033765,
-        41451433046,
-        41431099240,
-        41359684569,
-        41356515182,
-        41345438561,
-        41330895188,
-        41305628508,
-        41301948554,
-        41246113451,
-        41236509974,
-        41231734520,
-        41222848579,
-        41221310305,
-        41220229135,
-        41210184355,
-        41208775894,
-        41200425685,
-        41194830646,
+        51749668349,
+        51736842564,
+        51735244908,
+        51728080565,
+        51725529015,
+        51692226704,
+        51690899464,
+        51519729013,
     ],
-    dates: "2026-10-31..11-05",
-    code: "a3243b7d..e481c6df",
+    dates: "2026-12-24..12-25",
+    code: "0f1c6a65..c6ab6584",
 };
 
 /// The mixed set's raw time ÷ the calibration's on the reference, at the
@@ -517,7 +488,7 @@ const REFERENCE: EngineSpeed = EngineSpeed {
 /// code, so an engine change moves them alike. Re-derive it when the
 /// engine's speed changes much (the test prints the ratio on every job),
 /// and on the same triggers as [`CALIB_REF_NS`].
-const REFERENCE_RATIO: f64 = 4.02;
+const REFERENCE_RATIO: f64 = 3.919;
 
 /// The engine's speed on each other hosted runner model seen. A job on a
 /// listed model is scaled by its own calibration against
@@ -546,127 +517,115 @@ const REFERENCE_RATIO: f64 = 4.02;
 /// runs and the arithmetic (runner, 2026-10-30): the table never moves to
 /// make a run pass.
 const ENGINE_SPEED: &[EngineSpeed] = &[
-    // 1.070-1.143 over its jobs.
+    // Not measured on today's engine, for want of a job on one: these are its
+    // jobs on the engine before #1699. 1.132 (1.102-1.197 over them), taken
+    // at a reference calibration of 11.06 µs, × 10.665 ÷ 11.06.
     EngineSpeed {
         model: "8573C",
-        skew: 1.097,
+        skew: 1.092,
         runs: &[
-            41919270308,
-            41904747201,
-            41439674586,
-            41433116185,
-            41339386827,
+            51446144507,
+            51374177184,
+            51191197164,
+            51140298397,
+            51140228621,
+            50996080941,
+            50963297713,
+            50721158819,
+            50721153522,
+            50715712737,
+            50684618408,
+            50674380646,
+            50656217225,
+            50637090118,
+            50601333674,
+            50582922705,
+            50572553868,
+            50570566706,
+            50565315223,
+            50536374237,
+            50514030312,
+            50485956795,
+            50465637853,
+            50462080576,
+            50429836713,
+            50351477645,
+            50332167685,
+            50328926575,
+            50320734657,
+            50311564457,
+            50296769258,
+            50272295307,
+            50259444557,
+            50226304467,
+            50212618434,
+            50165996144,
+            50093529289,
+            50085654922,
+            50012377401,
         ],
-        dates: "2026-11-01..11-04",
-        code: "38789bcb..5bebdb89",
+        dates: "2026-12-17..12-23",
+        code: "541cdf58..6d453372",
     },
-    // 0.892-0.965 over its jobs.
+    // 0.792-0.890 over its jobs.
     EngineSpeed {
         model: "EPYC 9V45",
-        skew: 0.944,
+        skew: 0.845,
         runs: &[
-            41945810509,
-            41939178877,
-            41920858097,
-            41911139684,
-            41908317816,
-            41517600122,
-            41315681318,
-            41206854675,
+            51742026008,
+            51733341487,
+            51727910924,
+            51692017352,
+            51553901098,
+            51522733509,
+            51517883007,
         ],
-        dates: "2026-10-31..11-05",
-        code: "29201097..b08e161f",
+        dates: "2026-12-24..12-25",
+        code: "f5e207bf..d2d13556",
     },
-    // 0.877-0.995 over its jobs.
+    // 0.898-0.914 over its jobs; provisional, from 3 jobs. #1699's own job,
+    // 51446828160, is left out: with it, 0.907, the more lenient figure.
     EngineSpeed {
         model: "EPYC 9V74",
-        skew: 0.922,
-        runs: &[
-            41937126100,
-            41935234631,
-            41930504493,
-            41925822797,
-            41916664314,
-            41913257284,
-            41904743381,
-            41465630405,
-            41361833457,
-            41354931099,
-            41352406885,
-            41342560026,
-            41296743871,
-            41253319480,
-            41228842689,
-            41217026016,
-            41204310448,
-        ],
-        dates: "2026-10-31..11-05",
-        code: "5f012f2b..e2f578e8",
+        skew: 0.899,
+        runs: &[51527934492, 51525320613, 51523108404],
+        dates: "2026-12-24",
+        code: "afca25f5..320f71d7",
     },
-    // 1.033-1.048 over its jobs; provisional, from 4 jobs.
+    // Not measured on today's engine, likewise: its jobs on the engine before
+    // #1699. 1.048 (1.019-1.065 over them) × 10.665 ÷ 11.06.
     EngineSpeed {
         model: "8370C",
-        skew: 1.038,
-        runs: &[41937536173, 41931557263, 41914687461, 41908571127],
-        dates: "2026-11-04..11-05",
-        code: "38fd9309..7e02eacd",
-    },
-    // The two below come from later jobs than the rest, on rustc 1.100.1,
-    // where the 7763's 43 jobs of 2026-12-17..12-22 give 4.140 and calibrate
-    // at 11.07 µs (medians). Each job's ratio is divided by that 4.140, and
-    // the median times 10.59 ÷ 11.07, because `scaling` divides by the older
-    // CALIB_TYPICAL_NS; without it they'd read 4% too low.
-    // 1.091 × 10.59 ÷ 11.07; 1.066-1.228 over its jobs before that factor.
-    EngineSpeed {
-        model: "6973P",
-        skew: 1.044,
+        skew: 1.010,
         runs: &[
-            51174987234,
-            51066261518,
-            51022901572,
-            50972464239,
-            50438069056,
-            50430828276,
-            50373900826,
-            50060478031,
-        ],
-        dates: "2026-12-17..12-22",
-        code: "772e09f1..a8442e78",
-    },
-    // 1.076 × 10.59 ÷ 11.07; 1.047-1.104 over its jobs before that factor.
-    EngineSpeed {
-        model: "6975P",
-        skew: 1.030,
-        runs: &[
-            51098210167,
-            50962933275,
-            50908190588,
-            50740086532,
-            50731639624,
-            50690524222,
-            50674622445,
-            50672430440,
-            50651719405,
-            50598503916,
-            50538519268,
-            50521850888,
-            50509872977,
-            50479021441,
-            50464421360,
-            50459675615,
-            50457060755,
-            50448560972,
-            50437466732,
-            50427578632,
-            50341860806,
-            50323938848,
-            50254975541,
-            50221915474,
-            50194763511,
-            50193358940,
+            51109459194,
+            51060162613,
+            50898369499,
+            50881281185,
+            50586945567,
+            50449469432,
+            50289780246,
+            50242025430,
+            50194446855,
         ],
         dates: "2026-12-18..12-22",
-        code: "72af8142..098ec264",
+        code: "2956293a..590e48dd",
+    },
+    // Provisional, from 1 job.
+    EngineSpeed {
+        model: "6973P",
+        skew: 1.040,
+        runs: &[51730423351],
+        dates: "2026-12-25",
+        code: "5d5f6d91..5d5f6d91",
+    },
+    // 1.023-1.049 over its jobs; provisional, from 3 jobs.
+    EngineSpeed {
+        model: "6975P",
+        skew: 1.039,
+        runs: &[51729711762, 51701404202, 51698779249],
+        dates: "2026-12-25",
+        code: "8fcc9681..724cf622",
     },
 ];
 
@@ -1190,7 +1149,7 @@ fn a_calibration_that_moves_voids_the_re_measure() {
 
 #[test]
 fn a_slowdown_past_the_speed_cap_fails_rather_than_clamps() {
-    // The attempt's calibration 11.0 µs: the host at 11.0 ÷ 10.45 of the
+    // The attempt's calibration 11.0 µs: the host at 11.0 ÷ 10.59 of the
     // reference's time. A slowdown beside the re-measure may take it to
     // SPEED's top, 2.0×, and no further.
     let top = CALIB_REF_NS / 1e3 * SPEED.end();
@@ -1639,9 +1598,9 @@ fn the_reference_reads_raw() {
 
 #[test]
 fn an_unlisted_model_scales_by_the_calibration() {
-    let s = scaling("AMD EPYC 9999 Processor", 8.36, 40.0);
+    let s = scaling("AMD EPYC 9999 Processor", 8.472, 40.0);
     assert!((s.speed - 0.8).abs() < 1e-9, "{}", s.speed);
-    assert_eq!(s.speed, 8.36e3 / CALIB_REF_NS);
+    assert_eq!(s.speed, 8.472e3 / CALIB_REF_NS);
     assert!(s.notes.iter().any(|n| n.contains("isn't in ENGINE_SPEED")));
 }
 
@@ -1649,27 +1608,27 @@ fn an_unlisted_model_scales_by_the_calibration() {
 fn a_listed_model_scales_by_its_calibration_and_skew() {
     // #210's CI job, as fixed inputs: calibration 9.86 µs, mixed
     // 43.4 µs (its median pass, as the gate read it then).
-    // 9.86 ÷ 10.59 × 1.097 = 1.021381.
+    // 9.86 ÷ 10.665 × 1.092 = 1.009575.
     let s = scaling("INTEL(R) XEON(R) PLATINUM 8573C", 9.86, 43.4);
-    assert!((s.speed - 1.021381).abs() < 1e-6, "{}", s.speed);
-    assert!((48.0 / s.speed - 47.00).abs() < 0.01);
-    // Its skew (43.4 ÷ 9.86 ÷ 4.02 = 1.095) is within MODEL_DRIFT.
+    assert!((s.speed - 1.009575).abs() < 1e-6, "{}", s.speed);
+    assert!((48.0 / s.speed - 47.54).abs() < 0.01);
+    // Its skew (43.4 ÷ 9.86 ÷ 3.919 = 1.123) is within MODEL_DRIFT.
     assert!(s.notes.iter().all(|n| !n.starts_with("::warning::")));
 }
 
 /// #1658's job, on a 6973P-C with calibration 7.15 µs and mixed 32.8 µs.
-/// 7.15 ÷ 10.59 × 1.044 = 0.704873.
+/// 7.15 ÷ 10.665 × 1.040 = 0.697234.
 #[test]
 fn the_xeon_6973p_and_6975p_are_told_apart() {
     let s = scaling("Intel(R) Xeon(R) 6973P-C", 7.15, 32.8);
-    assert!((s.speed - 0.704873).abs() < 1e-6, "{}", s.speed);
+    assert!((s.speed - 0.697234).abs() < 1e-6, "{}", s.speed);
     assert!(s.how.contains("6973P's skew"), "{}", s.how);
-    assert!(s.notes.iter().all(|n| !n.starts_with("::warning::")));
-    // 7.47 ÷ 10.59 × 1.030 = 0.726544.
+    assert!(s.notes.iter().all(|n| !n.contains("% off")));
+    // 7.47 ÷ 10.665 × 1.039 = 0.727738.
     let s = scaling("Intel(R) Xeon(R) 6975P-C", 7.47, 33.5);
-    assert!((s.speed - 0.726544).abs() < 1e-6, "{}", s.speed);
+    assert!((s.speed - 0.727738).abs() < 1e-6, "{}", s.speed);
     assert!(s.how.contains("6975P's skew"), "{}", s.how);
-    assert!(s.notes.iter().all(|n| !n.starts_with("::warning::")));
+    assert!(s.notes.iter().all(|n| !n.contains("% off")));
 }
 
 #[test]
@@ -3753,6 +3712,90 @@ fn budget_worst_case() {
             Box::new(|n| each(n, |i| vec![format!("{i} {}", "a 1 b word ".repeat(350))])),
         ),
         (
+            "rows of characters read in more ways",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "y b c 1 d word ".repeat(250))]
+                })
+            }),
+        ),
+        (
+            "rows of characters and signs read in more ways",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "@ a b 1 c $ word ".repeat(220))]
+                })
+            }),
+        ),
+        (
+            "short rows of letters",
+            Box::new(|n| each(n, |i| vec![format!("{i} {}", "a b c d word ".repeat(300))])),
+        ),
+        (
+            "rows of letters",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!(
+                        "{i} {}",
+                        "a b c d e f g h i j k l m n o p q r s t word ".repeat(45)
+                    )]
+                })
+            }),
+        ),
+        // Rows whose letters are words that stand beside a number, in more
+        // ways than one, but for the last.
+        (
+            "long rows of words beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    let row = format!("{}q word ", "e p s ".repeat(20));
+                    vec![format!("{i} {}", row.repeat(30))]
+                })
+            }),
+        ),
+        (
+            "short rows of words beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "e p s e p s e q word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "short rows of words and signs beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "s e p $ e p s q word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "rows that spell numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "s e p s e p t 1 word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "look-alikes around many parts",
+            Box::new(|n| {
+                each(n, |i| {
+                    let word = "\u{D7}a1b2c3d4e5f6g7h8i9j1k2l3m4n5o6p7\u{D7} ";
+                    vec![format!("{i} {}", word.repeat(60))]
+                })
+            }),
+        ),
+        (
+            "a look-alike between many parts",
+            Box::new(|n| {
+                each(n, |i| {
+                    let word = "a1b2c3d4e5f6g7h8\u{D7}a1b2c3d4e5f6g7h8 ";
+                    vec![format!("{i} {}", word.repeat(60))]
+                })
+            }),
+        ),
+        (
             "rows of characters, not ASCII",
             Box::new(|n| {
                 each(n, |i| {
@@ -3816,6 +3859,19 @@ fn budget_worst_case() {
             "paths of signs",
             Box::new(|n| each(n, |_| vec!["@".repeat(250), "$ ".repeat(125)])),
         ),
+        (
+            "signs before a letter of another script",
+            Box::new(|n| each(n, |_| vec![format!("{}\u{436}", "@".repeat(4_000))])),
+        ),
+        ("long words with a sign between digits", {
+            let set: Vec<char> = ('a'..='z').collect();
+            Box::new(move |n| {
+                each(n, |i| {
+                    let word = |k: usize| words(&set, 1_900, 1_900, (2 * i + k) as u64 + 7, " ");
+                    vec![format!("2@2{}2@2{}", word(0), word(1))]
+                })
+            })
+        }),
         (
             "characters far apart",
             Box::new(|n| {
@@ -4035,8 +4091,8 @@ fn budget_worst_case() {
             s
         }),
     )];
-    let speed = runner_speed();
-    println!("calibration: {speed:.2}× the reference's time");
+    let mut speed = Speed::now();
+    println!("calibration: {:.2}× the reference's time", speed.last);
     let shipped = Core::new(
         Lists::shipped().unwrap(),
         CsList::default(),
@@ -4112,6 +4168,7 @@ fn budget_worst_case() {
         };
         let judge = || assert!(std::hint::black_box(core.verdict(&it)).is_none());
         let core_ms = time(&judge);
+        let scaled = settle(label, core_ms / speed.beside(), &|| time(&judge));
         let engine_ms = time(&|| {
             std::hint::black_box(engine.judge(&it, None, 0));
         });
@@ -4120,7 +4177,6 @@ fn budget_worst_case() {
         let both_ms = time(&|| {
             std::hint::black_box(engine.judge_classified_with(&it, None, 0, true, None));
         });
-        let scaled = settle(label, core_ms / speed, &|| time(&judge));
         worst = worst.max(scaled);
         println!(
             "{label}: {} files, {:.2}M of {:.2}M units; core {core_ms:.2} ms ({scaled:.2} ms on the reference runner), engine {engine_ms:.2} ms, with the Adult reading {both_ms:.2} ms",
@@ -4189,7 +4245,7 @@ fn budget_worst_case() {
         };
         let judge = || assert!(std::hint::black_box(stand_in.verdict(&it)).is_none());
         let core_ms = time(&judge);
-        let scaled = settle(label, core_ms / speed, &|| time(&judge));
+        let scaled = settle(label, core_ms / speed.beside(), &|| time(&judge));
         worst = worst.max(scaled);
         println!(
             "{label}{counter}: {} files, name {} B, size {lo}; core {core_ms:.2} ms ({scaled:.2} ms on the reference runner)",
@@ -4228,7 +4284,7 @@ fn budget_worst_case() {
         };
         let time = || (0..6).map(|_| one()).fold(f64::MAX, f64::min);
         let ms = time();
-        let scaled = settle(&label, ms / speed, &time);
+        let scaled = settle(&label, ms / speed.beside(), &time);
         worst = worst.max(scaled);
         println!(
             "{label}: {} B; core {ms:.2} ms ({scaled:.2} ms on the reference runner)",
@@ -4245,19 +4301,42 @@ fn budget_worst_case() {
     );
 }
 
+/// The host's speed, calibrated again after each shape: it can change
+/// while the test runs.
+struct Speed {
+    last: f64,
+}
+
+impl Speed {
+    fn now() -> Speed {
+        Speed {
+            last: runner_speed(),
+        }
+    }
+
+    /// The faster of the calibrations before and after what was just
+    /// timed, so a slow one hides nothing.
+    fn beside(&mut self) -> f64 {
+        let before = std::mem::replace(&mut self.last, runner_speed());
+        before.min(self.last)
+    }
+}
+
+/// Past this, [`settle`] times a shape again: well under [`WORST_CASE_MS`],
+/// so one that comes near it is measured with care.
+const TIMED_AGAIN_MS: f64 = 10.0;
+
 /// `scaled`, a shape's time on the reference runner, timed again (`time`)
-/// up to three times where it's over the line, each beside a calibration
-/// of its own: the host's speed can change while the test runs. The
-/// lowest counts.
+/// up to three times where it's over [`TIMED_AGAIN_MS`], each beside
+/// calibrations of its own. The lowest counts.
 fn settle(label: &str, scaled: f64, time: &dyn Fn() -> f64) -> f64 {
     let mut lowest = scaled;
     for _ in 0..3 {
-        if lowest <= WORST_CASE_MS {
+        if lowest <= TIMED_AGAIN_MS {
             break;
         }
-        // The faster of the two, so a slow calibration hides nothing.
-        let (before, again) = (runner_speed(), time());
-        let now = again / before.min(runner_speed());
+        let mut speed = Speed::now();
+        let now = time() / speed.beside();
         println!("{label}: {lowest:.2} ms, timed again: {now:.2} ms");
         lowest = lowest.min(now);
     }

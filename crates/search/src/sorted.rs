@@ -427,31 +427,32 @@ mod payload_ref_tests {
     const SIG: u64 = 0x0123_4567_89ab_cdef;
     const REFERENCE: [u8; 20] = [0xab; 20];
 
-    /// Adds documents `ids`, each with its own hash and payload `SIG`,
-    /// in one new segment, and makes them visible. `reference` makes the
-    /// first one carry [`REFERENCE`].
-    fn append(index: &SearchIndex, ids: std::ops::Range<u64>, reference: bool) {
+    /// Adds documents `ids`, each with payload `SIG`, in one new segment,
+    /// and makes them visible.
+    fn append(index: &SearchIndex, ids: std::ops::Range<u64>) {
         let f = *index.fields();
         let (raw, reader) = index.raw();
         let mut w: tantivy::IndexWriter = raw.writer_with_num_threads(1, 15 << 20).unwrap();
         w.set_merge_policy(Box::new(NoMergePolicy));
-        let first = ids.start;
         for id in ids {
-            let mut hash = [0u8; 20];
-            hash[..8].copy_from_slice(&id.to_be_bytes());
-            if reference && id == first {
-                hash = REFERENCE;
-            }
             let mut d = TantivyDocument::new();
             d.add_u64(f.id, id);
-            d.add_bytes(f.hash, &hash);
             d.add_u64(f.payload_sig, SIG);
+            d.add_u64(f.payload_sig_key, f.key_term(SIG));
             d.add_u64(f.size, 1000 + id);
             d.add_i64(f.discovered, 1_700_000_000 + id as i64);
             w.add_document(d).unwrap();
         }
         w.commit().unwrap();
         reader.reload().unwrap();
+    }
+
+    /// An index whose store has [`REFERENCE`] as torrent `id`'s hash.
+    fn index_with_reference(id: u64) -> SearchIndex {
+        let stored = crate::hashes::Resolved::from([(REFERENCE, vec![id])]);
+        SearchIndex::in_memory()
+            .unwrap()
+            .with_hash_ids(std::sync::Arc::new(stored))
     }
 
     fn by_size() -> Order {
@@ -501,8 +502,8 @@ mod payload_ref_tests {
 
     #[test]
     fn a_reference_indexed_later_reaches_the_cached_segments() {
-        let index = SearchIndex::in_memory().unwrap();
-        append(&index, 1..11, false);
+        let index = index_with_reference(11);
+        append(&index, 1..11);
         let hex: String = REFERENCE.iter().map(|b| format!("{b:02x}")).collect();
         let q = index.query(&parse(&format!("sig:{hex}")).unwrap(), 0);
         assert_eq!(q.refs.len(), 1);
@@ -516,7 +517,7 @@ mod payload_ref_tests {
             (0, 0),
             "unknown: nothing cached as matching"
         );
-        append(&index, 11..13, true);
+        append(&index, 11..13);
         let key = cache_key(&q, by_size(), &index.searcher()).unwrap();
         assert!(key.ends_with(&format!("={SIG:016x}")), "{key}");
         assert_eq!(
@@ -536,15 +537,15 @@ mod payload_ref_tests {
     /// to the same answer for the same snapshot.
     #[test]
     fn a_reference_resolves_once_per_snapshot() {
-        let index = SearchIndex::in_memory().unwrap();
-        append(&index, 1..6, true);
+        let index = index_with_reference(1);
+        append(&index, 1..6);
         let hex: String = REFERENCE.iter().map(|b| format!("{b:02x}")).collect();
         let q = index.query(&parse(&format!("sig:{hex}")).unwrap(), 0);
         assert_eq!(sorted(&index, &q), (5, 5));
         assert_eq!(q.refs[0].resolves(), 1, "key and weight share it");
         assert_eq!(sorted(&index, &q), (5, 5));
         assert_eq!(q.refs[0].resolves(), 1, "same snapshot: no second resolve");
-        append(&index, 6..8, false);
+        append(&index, 6..8);
         assert_eq!(sorted(&index, &q), (7, 7));
         assert_eq!(q.refs[0].resolves(), 2);
         // A relevance search on the same snapshot reads the same answer.
@@ -557,8 +558,8 @@ mod payload_ref_tests {
     /// clause outside them would have no key part (SEARCH-02 again).
     #[test]
     fn every_reference_in_the_tree_is_a_ref() {
-        let index = SearchIndex::in_memory().unwrap();
-        append(&index, 1..4, true);
+        let index = index_with_reference(1);
+        append(&index, 1..4);
         let s = index.searcher();
         let h1: String = REFERENCE.iter().map(|b| format!("{b:02x}")).collect();
         let h2 = "cd".repeat(20);

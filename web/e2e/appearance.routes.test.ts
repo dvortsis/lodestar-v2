@@ -111,3 +111,53 @@ test('Appearance saves a custom theme in this browser and applies it', async ({
 	await expect(page.getByRole('radio', { name: /Harbour/ })).toBeChecked();
 	await expectNoA11yViolations(page);
 });
+
+test('The theme cards fit a long name, and larger text gets fewer columns', async ({
+	page,
+	go,
+	mock
+}) => {
+	mock.on('getSettings', sections(false));
+	mock.on('patchSettings', {
+		section: 'preferences',
+		revision: 5,
+		restart_required: [],
+		fields: {}
+	});
+	await page.setViewportSize({ width: 1366, height: 900 });
+	await go('/settings/appearance');
+	await page.getByRole('button', { name: 'Browse themes' }).click();
+	await page.getByRole('button', { name: 'Create a custom theme' }).click();
+	const editor = page.getByTestId('theme-editor');
+	// The longest name the editor takes, with nowhere to break.
+	const name = 'W'.repeat(40);
+	await editor.getByLabel('Theme name').fill(name);
+	await editor.getByRole('button', { name: 'Save theme' }).click();
+	await expect(page.getByRole('radio', { name: new RegExp(name) })).toBeChecked();
+
+	for (const [width, text, columns] of [
+		[390, '100%', 1],
+		[1024, '100%', 3],
+		[1366, '100%', 3],
+		[1366, '150%', 2]
+	] as const) {
+		const at = `at ${width} px, text ${text}`;
+		await page.setViewportSize({ width, height: 900 });
+		await page.evaluate((size) => (document.documentElement.style.fontSize = size), text);
+		const seen = await page.getByRole('radiogroup', { name: 'Theme' }).evaluate((grid) => ({
+			columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
+			pageFits: document.documentElement.scrollWidth <= innerWidth,
+			// Cards whose name or badge leaves the card, or whose name runs into the badge.
+			broken: [...grid.children].flatMap((card) => {
+				const [pick, badge] = [...card.firstElementChild!.children];
+				const range = document.createRange();
+				range.selectNodeContents(pick!);
+				const [c, n, b] = [card, range, badge!].map((e) => e.getBoundingClientRect());
+				const inside = n!.right <= c!.right && b!.right <= c!.right;
+				const apart = n!.right <= b!.left || n!.bottom <= b!.top;
+				return inside && apart ? [] : [pick!.textContent!.trim()];
+			})
+		}));
+		expect(seen, at).toEqual({ columns, pageFits: true, broken: [] });
+	}
+});

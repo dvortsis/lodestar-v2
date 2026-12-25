@@ -1,5 +1,5 @@
-// Finding a setting (§10.10.3, UI review I12): one index of every Settings screen and every field,
-// built the first time the box is focused or the command palette is searched, in the current
+// Finding a setting (§10.10.3, UI review I12): one index of every Settings screen, every field and
+// every listed part of a hand-built screen (find-parts.ts), built the first time the box is focused or the command palette is searched, in the current
 // locale. It holds labels, help, group names, `config.toml` keys, `LODESTAR_*` names and keywords,
 // never a value: a result's value is read when it is shown (`describe`), and a secret's only as
 // "Set" or "Not set". This whole module loads on demand; the shell carries none of it.
@@ -9,14 +9,16 @@ import { displayValue } from '../form/display';
 import { loadMessages, fieldHelp, fieldLabel, settingText } from '../form/messages';
 import { getSection } from '../form/requests';
 import { fieldAnchor, loadSettingsIndex } from '../form/schema';
-import type { FieldKey, FieldSpec, SettingSource } from '../form/types';
+import type { FieldSpec, SettingSource } from '../form/types';
+import { focusSettingField } from '../form/focus';
+import { HAND_BUILT_FIELDS, PARTS } from './find-parts';
 import { aboutOf, groups, INERT, isHidden, screens, type Screen } from './screens';
 
 export interface FindEntry {
 	/** The screen's id, which is `/settings/<screen>`. */
 	screen: string;
 	screenTitle: string;
-	/** Absent for an entry that is a whole screen. */
+	/** A field; absent for a whole screen and for a part. */
 	spec?: FieldSpec;
 	/** The label, or the screen's title. */
 	label: string;
@@ -33,8 +35,8 @@ export interface FindEntry {
 /**
  * The screens whose own form opens `#<field>` (it reveals Advanced, scrolls and focuses): the
  * generated ones (SectionForm, GroupedForm) and the connection screens on GroupedForm. A field of
- * any other screen (Appearance, Updates, Logging, Language) isn't indexed: the screen is, and a
- * jump to it would land on its top, with Advanced maybe still closed.
+ * any other screen isn't indexed as one, except those `HAND_BUILT_FIELDS` names: the screen is, and
+ * its parts (find-parts.ts), so a jump never lands on a field behind a closed Advanced.
  */
 export const FIELD_SCREENS: ReadonlySet<string> = new Set([
 	'integrations',
@@ -48,9 +50,9 @@ const screenOfSection = (section: string): Screen | undefined => {
 	return screen && (screen.sections?.length || FIELD_SCREENS.has(screen.id)) ? screen : undefined;
 };
 
-/** Case and accent insensitive, so "Réseau" and "reseau" meet. */
+/** Case, accent and width insensitive, so "Réseau" and "reseau" meet, and "ＡＰＩ" and "API". */
 export const normalize = (s: string): string =>
-	s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase();
+	s.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase();
 
 const words = (s: string): string[] => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -129,6 +131,28 @@ export function loadFindIndex(): Promise<FindEntry[]> {
 					const group = settingText(`settings.group.${spec.group}`);
 					out.push(fieldEntry(spec, screen, group));
 				}
+			}
+			for (const [where, id] of Object.entries(HAND_BUILT_FIELDS)) {
+				const [section, group] = where.split('.') as [string, string];
+				const screen = screens.find((s) => s.id === id);
+				if (!screen || !names.includes(section)) continue;
+				for (const spec of index.fieldsOf([section]))
+					if (spec.group === group)
+						out.push(fieldEntry(spec, screen, settingText(`settings.group.${group}`)));
+			}
+			for (const [id, place, text] of PARTS) {
+				const screen = screens.find((s) => s.id === id);
+				const label = text().split(' | ')[0]!;
+				const title = screen?.title() ?? m.settings_shell_title();
+				out.push({
+					screen: id,
+					screenTitle: title,
+					label,
+					trail: screen ? trailOf(screen, false) : title,
+					href: `/settings${screen ? `/${screen.id}` : ''}#${place}`,
+					hay: normalize(`${text()} ${title}`),
+					head: normalize(label)
+				});
 			}
 			return out;
 		})();
@@ -212,41 +236,91 @@ export async function describe(entry: FindEntry): Promise<Described | undefined>
 	}
 }
 
+/** Outlines what was gone to for two seconds: still with reduced motion, otherwise fading. */
+function mark(el: HTMLElement): void {
+	const line = {
+		outline: '2px solid var(--color-primary)',
+		outlineOffset: 'calc(var(--spacing) * 2)'
+	};
+	const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+	el.animate([line, still ? line : { ...line, outlineColor: 'transparent' }], 2000);
+}
+
 /**
- * After a jump: wait for the field to be on the page, then show where it is for about two
- * seconds. With reduced motion it's a still outline; otherwise the outline fades. The screen's own
- * hash handling has already scrolled to it and focused it. Gives up after `within` ms.
+ * Goes to the part or the field with this id on the page that just opened: waits for it,
+ * scrolls to it, focuses it and outlines it, then keeps it aligned while the page still loads, all
+ * for `within` ms at most. It's looked at again only when the page changes, so an idle page costs
+ * nothing. A focused element that is drawn anew gets the focus back. `signal` ends all of it: the
+ * person did something (find-keys.ts `arrive`). So do another address, a focus that moved elsewhere
+ * and a scroll that doesn't follow the place, as a screen reader or the browser's own search makes. Any other id is left alone.
  */
-export function highlight(key: FieldKey, within = 10_000): () => void {
-	let stop = false;
-	const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-	const started = performance.now();
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const mark = (el: HTMLElement) => {
-		el.style.outline = '2px solid var(--color-primary)';
-		el.style.outlineOffset = 'calc(var(--spacing) * 2)';
-		const clear = () => {
-			el.style.outline = '';
-			el.style.outlineOffset = '';
-		};
-		const anim = reduced
-			? undefined
-			: el.animate?.([{ outlineColor: 'var(--color-primary)' }, { outlineColor: 'transparent' }], {
-					duration: 2000,
-					easing: 'ease'
-				});
-		if (anim) anim.onfinish = clear;
-		else timer = setTimeout(clear, 2000);
-	};
+export function show(id: string, signal: AbortSignal, within = 20_000): void {
+	const part = PARTS.some(([, place]) => place === id);
+	const at = location.href;
+	const until = performance.now() + within;
+	let shown: HTMLElement | undefined;
+	let top = 0;
+	let focused: Element | null = null;
+	let scroll = scrollY;
+	let due = 0;
+	const observer = new MutationObserver(() => (due ||= requestAnimationFrame(look)));
 	const look = () => {
-		if (stop) return;
-		const el = document.getElementById(key);
-		if (el?.querySelector('[data-control]')) return mark(el);
-		if (performance.now() - started < within) requestAnimationFrame(look);
+		due = 0;
+		const now = document.activeElement;
+		const el = document.getElementById(id);
+		// Its place on the page, which a scroll alone doesn't change.
+		const y = el ? Math.round(el.getBoundingClientRect().top + scrollY) : 0;
+		// The browser follows what loads above by scrolling as far as the place moved, or less, and
+		// goes back to the end of a page that got shorter. Any other scroll is the person's, also in
+		// the frame in which something loads.
+		if (scrollY < scroll && scrollY + innerHeight >= document.documentElement.scrollHeight - 1)
+			scroll = scrollY;
+		const moved = scrollY - scroll;
+		if (
+			signal.aborted ||
+			location.href !== at ||
+			performance.now() > until ||
+			Math.abs(moved) > Math.abs(y - top) + 1 ||
+			moved * (y - top) < 0 ||
+			(focused && now !== focused && now !== document.body)
+		) {
+			removeEventListener('scroll', look);
+			return observer.disconnect();
+		}
+		// A field behind a closed Advanced waits for its form to open it.
+		if (el && (part || el.querySelector('[data-control]')) && el.checkVisibility?.() !== false) {
+			const anew = el !== shown || !focused?.isConnected;
+			if (anew || y !== top) {
+				const area = part ? reach(el, anew) : el;
+				if (!part) focusSettingField(id);
+				if (!shown) mark(area);
+				shown = el;
+				top = y;
+				scroll = scrollY;
+				focused = document.activeElement;
+			}
+		}
 	};
+	observer.observe(document.body, {
+		attributes: true,
+		childList: true,
+		subtree: true
+	});
+	addEventListener('scroll', look);
 	look();
-	return () => {
-		stop = true;
-		clearTimeout(timer);
-	};
+}
+
+/** Scrolls to a part and, if `focus`, focuses it: its heading, so a screen reader reads where
+ * it is, or the first control of a part that has none. Returns what to outline. */
+function reach(el: HTMLElement, focus: boolean): HTMLElement {
+	const heading = /^H\d$/.test(el.tagName);
+	const area = (heading && el.closest('section, form')) || el;
+	area.scrollIntoView({ block: 'nearest' });
+	el.scrollIntoView({ block: heading ? 'start' : 'nearest' });
+	if (focus) {
+		if (heading) el.tabIndex = -1;
+		const target = heading ? el : el.querySelector<HTMLElement>('input, select, button, a[href]');
+		target?.focus({ preventScroll: true });
+	}
+	return area as HTMLElement;
 }

@@ -19,10 +19,10 @@
 
 use std::cell::OnceCell;
 
-use lodestar_classify::FileInfo;
-use lodestar_search::query::TextField;
+use lodestar_classify::{Classification, FileInfo};
+use lodestar_search::Node;
+use lodestar_search::query::{TagKey, TextField};
 use lodestar_search::tokenizer::{MAX_TOKEN_BYTES, TokKind, tokenize};
-use lodestar_search::{DocEnrichment, Node};
 
 /// A torrent's tag keys, built on first use.
 pub(crate) type Tags<'a, 't> = &'a dyn Fn() -> &'t IdSet;
@@ -621,8 +621,32 @@ impl DocKeys {
     }
 }
 
-/// The tag keys of an enrichment.
-pub(crate) fn tag_keys(e: Option<&DocEnrichment>) -> IdSet {
+/// [`tag_key`] of `key:value` as [`lodestar_search::DocEnrichment`]'s tags
+/// have it, the value lowercased.
+fn tag_key_of(key: TagKey, value: &str) -> u64 {
+    if !value.is_ascii() {
+        return tag_key(&format!("{}:{}", key.as_str(), value.to_lowercase()));
+    }
+    let tag = b"\x01tag\x01".iter().chain(key.as_str().as_bytes());
+    let h = tag.chain(b":").fold(fnv_start(), |h, b| fnv_byte(h, *b));
+    let value = value.bytes().map(|b| b.to_ascii_lowercase());
+    fmix64(value.fold(h, fnv_byte))
+}
+
+/// The tag keys of the enrichment `class`'s record gives, without making
+/// it.
+pub(crate) fn class_tag_keys(class: &Classification) -> IdSet {
+    let mut keys = IdSet::default();
+    lodestar_search::class_tags(class, |key, value| {
+        keys.insert(tag_key_of(key, value));
+    });
+    keys
+}
+
+/// The tag keys of an enrichment, which [`class_tag_keys`] are checked
+/// against.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn tag_keys(e: Option<&lodestar_search::DocEnrichment>) -> IdSet {
     e.map(|e| e.tags.iter().map(|t| tag_key(t)).collect())
         .unwrap_or_default()
 }

@@ -146,6 +146,8 @@
 			untrack(() => grouping.pin(key))
 		);
 		if (search.q && !search.queryReady) return;
+		// While stored torrents are being checked again, each search asks how far it is: no polling.
+		if (untrack(() => figures?.core_gate)) void untrack(loadState);
 		void results.load(q);
 	});
 
@@ -153,7 +155,7 @@
 	// so the strip's line can arrive above without moving anything (§10.1). A parse error keeps this
 	// too; the bar explains it.
 	// The index-state banner sits above the rows: they also wait for /search/state (at most
-	// FIGURES_WAIT_MS), and past that paint with the last answer this browser saw (`growingShown`).
+	// FIGURES_WAIT_MS), and past that paint with the last answer this browser saw (`shown`).
 	let figuresKnown = $state(false);
 
 	// "Matched in N files": the server sends `matched_files` only for a query with a file clause, so
@@ -168,36 +170,31 @@
 		return () => clearTimeout(t);
 	});
 
-	// `/search/state`: fetched once per visit and again on a rebuild event (no polling).
+	// `/search/state`: fetched once per visit, again on a rebuild event, and with each search while
+	// stored torrents are being checked again (no polling).
 	let figures = $state.raw<IndexState | null>(null);
 	let saved = $state.raw<components['schemas']['SavedSearchView'][]>([]);
 	// The shell's stream already subscribes to `rebuild` (a second subscriber could reconnect the
 	// stream with another topic set): read its snapshot.
 	const live = $derived(bannerFor(figures, shellStatus.rebuild));
-	// X-index-banner-late: "still growing" shows or goes only while no rows are on screen, so it never
-	// moves a painted row. The rows paint with the live answer, else the remembered one; a later answer
-	// that disagrees waits for the next moment without rows (an empty, loading or error state, or the
-	// next visit), and so do its figures. A rebuild stays live: see the decisions file.
+	// X-index-banner-late, X-search-recheck-line: the line above the rows never moves the rows of the
+	// query on screen. It comes, changes or goes only while no rows are shown, or in the frame in which
+	// a new query's rows replace the old ones; never on paging, on a reload of the same query or when
+	// an answer lands. The rows paint with the live answer, else the remembered one. A rebuild and the
+	// index still loading stay live: see the decisions files.
 	// Read once per mount, deliberately: later answers come through `figures`. A held banner whose
 	// live answer says "not growing" (or failed) keeps the remembered figures on its line.
 	const memory = recall();
-	// A failed /search/state drops a remembered banner at the next moment without rows, as on main.
+	// A failed /search/state drops a remembered banner at that next moment.
 	// The memory applies only once the wait is over, so no banner shows over the blank wait that a
 	// fast live answer could then take away.
 	let stateFailed = $state(false);
 	const want = $derived(
 		figures ? figures.growing : figuresKnown && !stateFailed && (memory?.growing ?? false)
 	);
-	let growingShown = $state(false);
-	// The index still loading (X-index-ready-partial) is live like a rebuild: it shows with the first
-	// answer, which the rows wait for, and its figures follow the index as it fills.
-	const banner = $derived<Kind>(
-		live?.kind === 'rebuild' || live?.kind === 'loading'
-			? live
-			: growingShown
-				? { kind: 'growing' }
-				: null
-	);
+	const GROWING = { kind: 'growing' } as const;
+	let shown = $state.raw<Kind>(null);
+	const banner = $derived(live?.kind === 'rebuild' ? live : shown);
 	const fullCold = $derived(figures?.cold_start && results.status === 'empty');
 	const suggested = $derived(results.recovery?.clauses.some((c) => c.total));
 	// A failed chunk leaves No results as it was: the filters and Clear all, without the counts.
@@ -236,23 +233,31 @@
 			(mod) => (Index = mod.default),
 			() => (indexFailed = true)
 		);
-	// The rows also wait for the banner's chunk when it's to show (`growingShown` only changes without
-	// rows, so this never takes painted rows away).
+	// The rows also wait for the banner's chunk when it's to show (over painted rows `shown` only takes
+	// a line whose chunk is in, so this never takes them away).
 	const waiting = $derived(
 		(!!search.q && results.status === 'empty' && search.ast?.op !== 'all') ||
 			!figuresKnown ||
-			(growingShown && !Index && !indexFailed)
+			(!!shown && !Index && !indexFailed)
 	);
-	const rowsUp = $derived(!waiting && results.status === 'ready' && results.hits.length > 0);
-	let painted = false; // rows were on screen at the last DOM update
+	/** The query whose rows are on screen, as a key; null with none. */
+	const rowsOf = $derived(
+		!waiting && results.status === 'ready' && results.hits.length ? results.shown : null
+	);
+	let painted: string | null = null; // `rowsOf` at the last DOM update
 	$effect.pre(() => {
-		// A failed chunk keeps the banner off until a moment without rows: a retry that lands later
-		// would otherwise add it over painted rows.
-		const next = want && (!!Index || !indexFailed);
-		if (!rowsUp || !painted) growingShown = next;
+		// A failed chunk keeps the line off; over painted rows, so does one that isn't in yet.
+		const able = Index || !(indexFailed || (rowsOf && painted));
+		const next = !able ? null : live && live.kind !== 'rebuild' ? live : want ? GROWING : null;
+		// The index still loading (X-index-ready-partial) is live like a rebuild: it shows with its
+		// answer, its figures follow the index, and when the index is in, the line that applies then
+		// takes its place at once. It waits only where it would replace the recheck line.
+		const loading =
+			shown?.kind === 'loading' || (next?.kind === 'loading' && shown?.kind !== 'recheck');
+		if (!rowsOf || rowsOf !== painted || loading) shown = next;
 	});
 	$effect(() => {
-		painted = rowsUp;
+		painted = rowsOf;
 	});
 
 	async function loadState() {
@@ -348,10 +353,7 @@
 					// Another width (a phone turned round) is another layout: `y` means nothing in it.
 					if (was?.active !== active || was.width !== innerWidth) return;
 					scrollTo(0, y); // last: the list has taken in the layout without the drawer
-					if (list?.columns?.() !== was.cols)
-						list?.returnTo?.(y); // Cards: once its columns are back
-					// "N new results" may have come meanwhile, over the row's old place.
-					else pins?.clear();
+					if (list?.columns?.() !== was.cols) list?.returnTo?.(y); // Cards: once its columns are back
 				});
 		};
 	});
@@ -432,7 +434,9 @@
 		if (!foot?.contains(document.activeElement)) return;
 		const more = had > from;
 		const over = results.expired && results.refining;
-		const here = onScreen(foot);
+		// In Table, not below the end of its box either.
+		const box = foot.closest('.rt-scroll')?.getBoundingClientRect();
+		const here = onScreen(foot) && !(box && foot.getBoundingClientRect().top > box.bottom);
 		void tick().then(() =>
 			over || (more && here)
 				? nav()?.moveTo(over ? 0 : from)
@@ -443,10 +447,16 @@
 						?.focus({ preventScroll: !here })
 		);
 	});
+	// The rows an expired page brings may all be new: the row with focus goes, and row 1 takes it.
+	$effect.pre(() => {
+		void results.query;
+		if (!results.expired || !listEl?.contains(document.activeElement)) return;
+		void tick().then(() => document.activeElement === document.body && nav()?.moveTo(0));
+	});
 	// A failed search or a list that started over says so above the rows. A reader further down goes
 	// to it, as to a new query's rows: the filter shows as applied, but the rows are the old ones.
 	$effect(() => {
-		if (!(results.error || results.expired) || !rowsUp) return;
+		if (!(results.error || results.expired) || !rowsOf) return;
 		void tick().then(() => {
 			// On screen is clear of the pinned bars, not only inside the window.
 			if (section.getBoundingClientRect().top >= pads(section)[0]) return;
@@ -470,7 +480,8 @@
 			return;
 		}
 		// From outside the list, j/k go to the active row first (row 1 on a fresh list).
-		if (listEl?.contains(document.activeElement)) nav()?.move(by);
+		const at = document.activeElement;
+		if (listEl?.contains(at) && !foot?.contains(at)) nav()?.move(by);
 		else nav()?.moveTo(active);
 	}
 
@@ -498,7 +509,9 @@
 		)?.dataset.hash;
 	}
 	function focusOut(event: FocusEvent) {
-		if (listEl?.contains(event.relatedTarget as Node | null)) return;
+		const to = event.relatedTarget as Node | null;
+		// Table's foot is in the list's element, and is no row.
+		if (listEl?.contains(to) && !foot?.contains(to)) return;
 		setCommandTarget(null);
 	}
 
@@ -676,6 +689,36 @@
 	}
 </script>
 
+<!-- Under the last row: Load more, the end line, or a failed page. Table has it in its own scroll box. -->
+{#snippet under()}
+	<div bind:this={foot}>
+		<div class="rp-foot">
+			{#if results.hasMore}
+				<Button
+					dense
+					data-results-more
+					loading={results.loadingMore}
+					onclick={() => void results.loadMore()}>{m.search_results_load_more()}</Button
+				>
+			{:else if !results.moreError}
+				<p class="rp-end" tabindex="-1" data-results-end data-testid="results-end">
+					{m.search_results_end()}
+				</p>
+			{/if}
+		</div>
+		{#if results.moreError}
+			{@const off = patternOff(results.moreError)}
+			<!-- Pattern searches turned off since the first page: the results banner's message,
+				 and no Retry, which would fail again; focus moves to the message instead. -->
+			<Banner kind="error" class="rp-banner" action={off ? undefined : retry}>
+				<span tabindex="-1" data-results-retry={off || null}
+					>{off ? m.search_results_error_pattern_off() : m.search_results_more_error()}</span
+				>
+			</Banner>
+		{/if}
+	</div>
+{/snippet}
+
 <!-- The banners' Retry, the footer's too (`retry` reloads the next page after a failed one). -->
 {#snippet retry()}
 	<Button dense data-results-retry onclick={() => void results.retry()}
@@ -701,7 +744,7 @@
 			{banner}
 			refresh={loadState}
 			state={figures?.growing || !memory ? figures : memory}
-			hold={rowsUp}
+			hold={rowsOf}
 			full={fullCold}
 			{focusBar}
 		/>{/if}
@@ -805,6 +848,7 @@
 							hasMore={results.hasMore}
 							onLoadMore={() => void results.loadMore()}
 							onOpen={(h: SearchHit) => void open(h)}
+							foot={under}
 							bind:active
 						/>
 					{/if}
@@ -832,7 +876,7 @@
 						{#snippet row(r)}
 							{#if G && G.isGroupRow(r)}
 								<div role="gridcell" class="rp-cell" data-hash={G.hitOf(r).hash}>
-									<G.VersionRow row={r} testid="result-{r.key}" />
+									<G.VersionRow row={r} {density} testid="result-{r.key}" />
 								</div>
 							{:else}
 								{@const hit = r as SearchHit}
@@ -865,32 +909,7 @@
 					</VirtualList>
 				{/if}
 			</div>
-			<div bind:this={foot}>
-				<div class="rp-foot">
-					{#if results.hasMore}
-						<Button
-							dense
-							data-results-more
-							loading={results.loadingMore}
-							onclick={() => void results.loadMore()}>{m.search_results_load_more()}</Button
-						>
-					{:else if !results.moreError}
-						<p class="rp-end" tabindex="-1" data-results-end data-testid="results-end">
-							{m.search_results_end()}
-						</p>
-					{/if}
-				</div>
-				{#if results.moreError}
-					{@const off = patternOff(results.moreError)}
-					<!-- Pattern searches turned off since the first page: the results banner's message,
-					     and no Retry, which would fail again; focus moves to the message instead. -->
-					<Banner kind="error" class="rp-banner" action={off ? undefined : retry}>
-						<span tabindex="-1" data-results-retry={off || null}
-							>{off ? m.search_results_error_pattern_off() : m.search_results_more_error()}</span
-						>
-					</Banner>
-				{/if}
-			</div>
+			{#if !tableView}{@render under()}{/if}
 			{#if Bar && selection.count > 0}<Bar />{/if}
 		{/if}
 	{/if}

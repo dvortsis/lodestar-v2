@@ -3,8 +3,10 @@
 //! dropping list adds, put aside in the list change's own transaction, and
 //! those an engine older than the store's lists wrote. Each has
 //! [`flags::LIST_PENDING`] and a `list_pending` row. Nothing serves one
-//! ([`Store::serves`]) until the filter judges it: a hold deletes it, any
-//! other verdict clears the bit ([`Store::set_rejudged_at`]).
+//! ([`Store::serves`]) until the filter judges it, its claims included: a
+//! hold deletes it, any other verdict clears the bit
+//! ([`Store::set_rejudged_at`]). A judgment of its own details alone leaves
+//! it ([`Store::set_marks_rejudged`]).
 
 use rusqlite::{Connection, OptionalExtension, params};
 

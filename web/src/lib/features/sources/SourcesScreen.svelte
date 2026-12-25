@@ -108,8 +108,10 @@
 		(busy = on ? [...busy, id] : busy.filter((x) => x !== id));
 
 	/** Sends one change and takes the reply as the row; throws what the server refused with. */
-	async function apply(s: Source, body: EnableBody): Promise<void> {
-		took(s, await api.patch('/sources/{id}', { path: { id: s.id }, body }));
+	async function apply(s: Source, body: EnableBody): Promise<Source> {
+		const updated = await api.patch('/sources/{id}', { path: { id: s.id }, body });
+		took(s, updated);
+		return updated;
 	}
 
 	/** Takes the server's reply to a change of `s` as its row. */
@@ -159,7 +161,7 @@
 		<ConsentDialog
 			bind:open={dialogOpen}
 			source={target}
-			onenable={(body) => apply(target, { enabled: true, ...body })}
+			onenable={async (body) => void (await apply(target, { enabled: true, ...body }))}
 			onstale={load}
 			onsaved={load}
 			onupdated={(updated) => took(target, updated)}
@@ -245,7 +247,7 @@
 				{@const open = !closed.includes(key)}
 				{@const sum = summary(g.sources)}
 				<section class="flex flex-col gap-3" aria-labelledby="sources-{key}-h">
-					<h2 id="sources-{key}-h" class="text-small">
+					<h2 id="sources-{key}-h" class="text-body-lg">
 						<button
 							type="button"
 							class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-field text-start {FOCUS_RING} {TARGET_MIN}"

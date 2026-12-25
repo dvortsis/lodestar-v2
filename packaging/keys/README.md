@@ -46,7 +46,7 @@ To rotate (the formats are in `crates/update/README.md`):
 4. Publish the statement with the next release: the release workflow puts `{"body": <base64 of statement.json, byte for byte>, "minisig": <the .minisig text>, "cosig": <optional>}` into the `statements` of every manifest, after all earlier statements: every document carries the whole chain from `seq` 1, in order. **From then on, every manifest carries the statements** that chain its key to the recovery key, and every freshness statement after a freshness-key rotation carries them too, so a copy that was offline across the rotation can still verify. Never change a published statement's bytes: a different statement with a sequence number already accepted is refused as equivocation.
 5. Replace the role's `.pub` file and its CI secret. For a release or nightly rotation, re-sign each affected channel's current manifest with the new key; for a freshness rotation, issue new freshness statements with the new key.
 
-   **After a release-key rotation, do this before the next tag.** The release workflow's `update manifest` job checks each published envelope against the tagged `lodestar-release.pub`. While Stable and Beta are still signed by the old key, it refuses ("doesn't verify … not replacing it"), and so does the weekly re-sign.
+   **After a release-key rotation, do this before the next tag.** The release workflow's `publish release and update manifest` job checks each published envelope against the tagged `lodestar-release.pub`. While Stable and Beta are still signed by the old key, it refuses ("doesn't verify … not replacing it"), and so does the weekly re-sign.
    - **The new statement must be in `crates/update/keys/statements.json` first:** do step 6 before this. A manifest signed by the new key without the statement that links that key to the recovery key is refused by every client, even though `minisign -V` against the new `.pub` passes.
    - **Upload only when no release manifest job or freshness run is pending or running.** A manual upload is outside their shared `update-manifest` concurrency group.
 
@@ -79,7 +79,9 @@ A second accepted risk: with an image built **before** a rotation, someone who c
 
 ## Decided (`docs/owner-decisions.md` §2.21)
 
-- **The `release` environment is limited to `v*` tags, with the owner as required reviewer.** Every Stable and Beta release waits for one approval before it's signed.
+- **The `release` environment is limited to `v*` tags, with the owner as required reviewer.** No Stable or Beta release is signed without the owner's approval.
+  - **A tag asks for four approvals, one after the other:** the Windows package (publishes nothing to install), the draft release (signs `SHA256SUMS`, still a draft), the Docker images (public, `:latest` included), then the release and the signed update list (public).
+  - **One approval covers every job that waits in the environment at that moment.** That's why the four never wait together. Steps and failures: `docs/operations/release.md`.
 - **Nightlies use a separate key and environment,** trusted only on the Nightly channel. A compromised nightly pipeline can't sign Stable or Beta manifests.
 - **A freshness key keeps current manifests from lapsing** without a weekly approval. It can only extend an already-signed manifest's expiry, so a leak can freeze updates but never install or roll back anything.
 - **Owner setup:** create the `nightly` and `freshness` key pairs (`minisign -G -W`), add their public keys here, and create the `nightly` and `freshness` environments (main only) with their secrets.

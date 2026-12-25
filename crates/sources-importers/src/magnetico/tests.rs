@@ -16,6 +16,7 @@ const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
     matched: None,
+    core_beneath: false,
 };
 
 fn row(hash: Raw, name: Raw, size: Raw, date: Raw) -> RawTorrent {

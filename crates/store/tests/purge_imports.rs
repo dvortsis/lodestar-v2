@@ -16,6 +16,7 @@ const PASS: Decision<'static> = Decision {
     hits: &[],
     marks: 0,
     matched: None,
+    core_beneath: false,
 };
 
 fn info(name: &str) -> Info {

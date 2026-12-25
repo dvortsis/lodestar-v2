@@ -18,6 +18,7 @@ import {
 	currentSession,
 	installAuthHandlers,
 	logout,
+	signOutUnsaved,
 	rearmSignIn,
 	REARM_EVENT,
 	SETTINGS_DRAFTS_PREFIX,
@@ -193,6 +194,35 @@ describe('logout', () => {
 		expect(init.body).toBe('{}');
 		expect(currentSession()).toBe('signed_out');
 		expect(nav.toLogin).toHaveBeenCalledOnce();
+	});
+
+	it('goes to sign-in, which says so, when the server ended it but could not save that', async () => {
+		localStorage.setItem('lodestar.page', 'value');
+		const fetch = vi.fn(async () => json(500, { error: { code: 'sign_out_not_saved' } }));
+		vi.stubGlobal('fetch', fetch);
+		await logout();
+		expect(currentSession()).toBe('signed_out');
+		expect(nav.toLogin).toHaveBeenCalledOnce();
+		expect(localStorage.getItem('lodestar.page')).toBe('');
+		expect(signOutUnsaved()).toBe(true);
+		signedIn();
+		expect(signOutUnsaved()).toBe(false);
+	});
+
+	it.each([
+		['ended it', 502, 'Bad gateway', json(200, { ok: true }), false],
+		['could not save that', 502, '', json(500, { error: { code: 'sign_out_not_saved' } }), true],
+		['a 500 cut off', 500, '{"error":{"co', json(200, { ok: true }), true],
+		['another 500', 500, '{"error":{"code":"internal"}}', json(200, { ok: true }), false]
+	])('sends it once more after a lost answer: %s', async (_, status, text, second, unsaved) => {
+		const fetch = vi.fn().mockResolvedValue(second);
+		fetch.mockResolvedValueOnce(new Response(text, { status }));
+		vi.stubGlobal('fetch', fetch);
+		await logout();
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(currentSession()).toBe('signed_out');
+		expect(nav.toLogin).toHaveBeenCalledOnce();
+		expect(signOutUnsaved()).toBe(unsaved);
 	});
 
 	it('stays put when the server is unreachable', async () => {

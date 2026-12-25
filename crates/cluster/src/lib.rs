@@ -25,6 +25,7 @@ pub mod assign;
 mod client;
 mod clock;
 mod coordinator;
+pub mod cutoff;
 pub mod frame;
 pub mod have;
 mod hex;
@@ -50,7 +51,7 @@ pub use client::{
 pub use clock::{Clock, ClockTime, ManualClock, OffsetClock, SystemClock};
 pub use coordinator::{
     CA_LIFETIME_SECS, Coordinator, IssuedCert, JOIN_TOKEN_TTL_SECS, JoinError, JoinGrant,
-    LEAF_LIFETIME_SECS, MAX_OPEN_TOKENS, RENEW_MIN_INTERVAL_SECS, ROTATION_OVERLAP_SECS,
+    LEAF_LIFETIME_SECS, MAX_OPEN_TOKENS, RENEW_MIN_INTERVAL_SECS, ROTATION_OVERLAP_SECS, enrolled,
 };
 pub use join::{
     JoinToken, TokenFormatError, TokenInputError, read_join_token, read_join_token_file,

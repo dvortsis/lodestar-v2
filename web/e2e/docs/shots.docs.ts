@@ -150,10 +150,17 @@ for (const mode of ['light', 'dark'] as const) {
 		});
 
 		test(`insights-${mode}`, async ({ page, go, mock }) => {
-			mock.on('getInsightsOverview', overviewFixture());
+			// A normal day, at the fixture's own time, so nothing reads as months ahead or stalled.
+			mock.on('getInsightsOverview', overviewFixture({ exceptions: [] }));
 			mock.on('getCrawler', crawlerFixture());
+			await page.clock.pauseAt(new Date((OVERVIEW_NOW + 60) * 1000));
+			await liveEvents(page, crawlerEvent({ at: OVERVIEW_NOW + 60 }));
 			await go('/insights');
-			await expect(page.getByRole('heading', { name: 'Insights' })).toBeVisible();
+			await engage(page);
+			// The clock is paused: let the top bar's own timers run so it mounts.
+			await page.clock.runFor(31_000);
+			await expect(page.getByTestId('status-pill-text')).toBeVisible({ timeout: 15_000 });
+			await expect(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
 			await ready(page);
 			await capture(page, `insights-${mode}`, undefined, { fullPage: false });
 		});
@@ -226,14 +233,16 @@ test.describe('setup', () => {
 	// Setup opens on the Legal Notice (LEGAL-1); the token step follows it.
 	test('setup-notice', async ({ page, go, mock }) => {
 		mock.on('getAuthStatus', { logged_in: false, notice_required: false, setup_required: true });
-		// The real notice, as the binary builds it in, so the box shows what a reader will scroll.
-		const text = readFileSync(
-			new URL('../../../docs/legal/legal-notice.md', import.meta.url),
-			'utf8'
-		);
-		mock.on('getLegalNotice', { version: NOTICE_VERSION, text });
+		// The real notice and its summary, as the binary builds them in.
+		const read = (path: string) =>
+			readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+		mock.on('getLegalNotice', {
+			version: NOTICE_VERSION,
+			summary: read('crates/api/src/legal/summary.md'),
+			text: read('docs/legal/legal-notice.md')
+		});
 		await go('/setup');
-		await expect(page.getByRole('region', { name: 'Legal Notice' })).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Summary of the Legal Notice' })).toBeVisible();
 		await ready(page);
 		// Outline the whole box with its words, not only the small input.
 		const box = page.getByLabel('I have read the Legal Notice').locator('xpath=..');
@@ -292,7 +301,7 @@ test.describe('vpn', () => {
 		await expect(page.getByRole('heading', { name: 'VPN', exact: true })).toBeVisible();
 		const input = page.getByRole('textbox', { name: 'VPN interface', exact: true });
 		await input.fill('wg0');
-		await expect(page.getByText(/each has its own network setting in Sources/)).toBeVisible();
+		await expect(page.getByText(/they take your computer's usual route/)).toBeVisible();
 		// A window tall enough for the whole section, so the Crawler heading shows and the save
 		// bar sits below the field rather than over it.
 		await page.setViewportSize({ width: 1366, height: 1250 });

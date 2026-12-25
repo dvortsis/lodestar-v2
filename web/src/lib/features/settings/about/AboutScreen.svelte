@@ -159,7 +159,7 @@
 
 {#snippet ext(href: string, label: string)}
 	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- an external https link to the build's repository (logic.repoBase) -->
-	<a class="underline" {href} target="_blank" rel="noopener noreferrer"
+	<a class="target underline" {href} target="_blank" rel="noopener noreferrer"
 		>{label}<ExternalIcon /><span class="sr-only"> {m.settings_about_new_tab()}</span></a
 	>
 {/snippet}
@@ -370,7 +370,7 @@
 				>
 			{/if}
 			{#if known.has('updates')}
-				<a class="underline" href={resolve('/settings/[section]', { section: 'updates' })}
+				<a class="target underline" href={resolve('/settings/[section]', { section: 'updates' })}
 					>{m.settings_about_updates_settings()}</a
 				>{/if}
 		</div>
@@ -400,7 +400,7 @@
 			{#each info.connections as c (c.kind)}
 				<li>
 					{#if known.has(c.settings)}<a
-							class="underline"
+							class="target underline"
 							href={resolve('/settings/[section]', { section: c.settings })}
 							>{connLabels[c.kind]()}</a
 						>{:else}{connLabels[c.kind]()}{/if}: {stateLabel(c.state)}{#if c.count !== null}

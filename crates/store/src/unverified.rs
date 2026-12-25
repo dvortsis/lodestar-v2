@@ -32,12 +32,13 @@
 //! transaction, so a sweep can stop between any two.
 
 use std::fmt;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
 use crate::claims::{self, Claims};
-use crate::filter::{self, Filtered};
+use crate::filter::Filtered;
 use crate::insights::SearchableCodes;
 use crate::sources::{SourceId, SourceState};
 use crate::{Error, PreparedTorrent, Result, Store, begin_write, flags};
@@ -69,6 +70,12 @@ pub const MAX_ROW: usize = std::mem::size_of::<Claims>()
     + claims::MAX_IDS * std::mem::size_of::<claims::ExternalId>();
 /// Rows one purge step looks at, at most.
 pub const MAX_PURGE_STEP: usize = 4096;
+/// A step of a source's purge takes no more claims or torrents after this:
+/// one with a long file list takes far longer than most. The commit comes
+/// on top.
+const PURGE_TIME: Duration = Duration::from_millis(125);
+/// The claims a purge deletes between two looks at the time.
+const PURGE_CLAIMS: usize = 8;
 
 /// Bytes in a plugin state key (as `lodestar_sources::state`).
 pub const STATE_MAX_KEY: usize = 128;
@@ -1138,6 +1145,96 @@ impl Store {
         Ok(dropped.is_some())
     }
 
+    /// The first claim after `after`, as [`claims_after`](Store::claims_after)
+    /// goes: its torrent, its source as stored, and whether it reads.
+    pub fn next_claim(&self, after: (i64, SourceId)) -> Result<Option<(i64, i64, bool)>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT torrent_id, source_id, flags, data FROM torrent_claims
+                 WHERE (torrent_id, source_id) > (?1, ?2)
+                 ORDER BY torrent_id, source_id LIMIT 1",
+            )?
+            .query_row(params![after.0, after.1.get()], |r| {
+                let reads = matches!(read_claims(r), Ok(Ok(_)));
+                Ok((r.get(0)?, r.get(1)?, reads))
+            })
+            .optional()?)
+    }
+
+    /// The next claims after `after`, as [`claims_after`](Store::claims_after)
+    /// goes, as stored: at most `limit` (capped at [`MAX_PAGE`]) rows, and
+    /// no more than unpack to [`PAGE_BYTES`] plus one row.
+    pub fn claim_blobs_after(
+        &self,
+        after: (i64, SourceId),
+        limit: usize,
+    ) -> Result<Vec<ClaimsBlob>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT torrent_id, source_id, data FROM torrent_claims
+             WHERE (torrent_id, source_id) > (?1, ?2)
+             ORDER BY torrent_id, source_id LIMIT ?3",
+        )?;
+        let limit = limit.clamp(1, MAX_PAGE) as i64;
+        let mut rows = stmt.query(params![after.0, after.1.get(), limit])?;
+        let (mut out, mut bytes) = (Vec::new(), 0);
+        while let Some(r) = rows.next()? {
+            let data: Vec<u8> = r.get(2)?;
+            bytes += claims::unpacked_len(&data);
+            out.push(ClaimsBlob {
+                torrent_id: r.get(0)?,
+                source: SourceId::from_sql(r.get(1)?)?,
+                data,
+            });
+            if bytes >= PAGE_BYTES {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The sources with a claim on stored torrent `torrent_id`, as stored.
+    pub fn claim_sources(&self, torrent_id: i64) -> Result<Vec<i64>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT source_id FROM torrent_claims WHERE torrent_id = ?1 ORDER BY source_id",
+            )?
+            .query_map([torrent_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Takes claims that can't be judged off a stored torrent, in one
+    /// transaction: the one stored under `source`, which won't read, or
+    /// with `None` every one, because the torrent's own row won't. That
+    /// torrent is put aside, to be judged by its own details or not served.
+    pub fn drop_unreadable_claims(&mut self, torrent_id: i64, source: Option<i64>) -> Result<()> {
+        let tx = begin_write(&mut self.conn)?;
+        let n = tx
+            .prepare_cached(
+                "DELETE FROM torrent_claims
+                 WHERE torrent_id = ?1 AND (?2 IS NULL OR source_id = ?2)",
+            )?
+            .execute(params![torrent_id, source])?;
+        if n > 0 {
+            // As claims that don't decode: its record and index entry may
+            // have come from them.
+            tx.prepare_cached("UPDATE torrent_parsed SET parser_ver = 0 WHERE torrent_id = ?1")?
+                .execute([torrent_id])?;
+            tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
+                .execute([torrent_id])?;
+            crate::rules::bump_class_gen(&tx)?;
+        }
+        if source.is_none() {
+            crate::list_pending::hide_ids(&tx, &[torrent_id])?;
+        }
+        tx.commit()?;
+        if n > 0 {
+            self.scrub_wal();
+        }
+        Ok(())
+    }
+
     /// A torrent's claims, by source. Claims that don't decode are left
     /// out.
     pub fn torrent_claims(&self, torrent_id: i64) -> Result<Vec<StoredClaims>> {
@@ -1163,23 +1260,7 @@ impl Store {
     /// search index as [`Store::delete_torrents`] does.
     pub fn hold_claims(&mut self, holds: &[Filtered<'_>]) -> Result<Vec<i64>> {
         let tx = begin_write(&mut self.conn)?;
-        filter::write(&tx, holds)?;
-        let mut ids = Vec::new();
-        for f in holds.iter().filter(|f| f.held.is_some()) {
-            // Every stored torrent under the hash, as either of its own.
-            for h in f.hashes {
-                for id in crate::all_by_hash(&tx, h)? {
-                    if ids.contains(&id) {
-                        continue;
-                    }
-                    tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?
-                        .execute([id])?;
-                    tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
-                        .execute([id])?;
-                    ids.push(id);
-                }
-            }
-        }
+        let ids = crate::write_holds(&tx, holds, &[])?;
         tx.commit()?;
         if !ids.is_empty() {
             self.scrub_wal();
@@ -1355,27 +1436,15 @@ impl Store {
                 continue;
             };
             if let Some(f) = &r.filtered {
-                filter::write(&tx, std::slice::from_ref(f))?;
-                if f.held.is_some() {
-                    let mut hashes: Vec<[u8; 20]> = f.hashes.to_vec();
-                    if network == Network::Bt as i64
-                        && let Ok(k) = <[u8; 20]>::try_from(key.as_slice())
-                    {
-                        hashes.push(k);
-                    }
-                    for h in hashes {
-                        for tid in crate::all_by_hash(&tx, &h)? {
-                            if done.torrents_deleted.contains(&tid) {
-                                continue;
-                            }
-                            tx.prepare_cached("DELETE FROM torrents WHERE id = ?1")?
-                                .execute([tid])?;
-                            tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
-                                .execute([tid])?;
-                            done.torrents_deleted.push(tid);
-                        }
-                    }
+                let mut deleted = crate::write_holds(&tx, std::slice::from_ref(f), &[])?;
+                // And under the item's own key, whatever the caller passed.
+                if f.held.is_some()
+                    && network == Network::Bt as i64
+                    && let Ok(k) = <[u8; 20]>::try_from(key.as_slice())
+                {
+                    deleted.extend(crate::delete_stored_under(&tx, &[k])?);
                 }
+                done.torrents_deleted.extend(deleted);
             }
             if keep.contains(&r.id) && r.filtered.is_none_or(|f| f.held.is_none()) {
                 tx.prepare_cached(
@@ -1435,17 +1504,11 @@ impl Store {
                 done.rederive = true;
             }
             let Some(f) = &r.filtered else { continue };
-            filter::write(&tx, std::slice::from_ref(f))?;
-            if f.held.is_some()
-                && tx
-                    .prepare_cached("DELETE FROM torrents WHERE id = ?1")?
-                    .execute([r.torrent_id])?
-                    > 0
-            {
-                tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?
-                    .execute([r.torrent_id])?;
-                done.torrents_deleted.push(r.torrent_id);
+            let mut deleted = crate::write_holds(&tx, std::slice::from_ref(f), &[])?;
+            if f.held.is_some() {
+                deleted.extend(crate::delete_stored_ids(&tx, &[r.torrent_id])?);
             }
+            done.torrents_deleted.extend(deleted);
         }
         // A backfill batch that read the held-back claim would write its
         // title back over the mark (§20.9).
@@ -1672,9 +1735,9 @@ impl Store {
     /// One step of purging `source` (§18.1: items only it found go, with
     /// all its claims and state; items others found too lose its bit).
     /// Each step is one transaction over at most `limit` (capped at
-    /// [`MAX_PURGE_STEP`]) rows, so a purge of millions runs as a job that
-    /// can stop between steps. Deleted keys and torrents are journalled
-    /// for the snapshot purge.
+    /// [`MAX_PURGE_STEP`]) rows, fewer when they take long, so a purge of
+    /// millions runs as a job that can stop between steps. Deleted keys
+    /// and torrents are journalled for the snapshot purge.
     ///
     /// The source must be disabled or purged first (`Error::Invalid`
     /// otherwise), so nothing it finds meanwhile slips past the purge.
@@ -1687,9 +1750,25 @@ impl Store {
         from: PurgeCursor,
         limit: usize,
     ) -> Result<PurgeStep> {
+        self.purge_source_within(source, from, limit, PURGE_TIME)
+    }
+
+    /// [`Store::purge_source`] with the step's time given.
+    fn purge_source_within(
+        &mut self,
+        source: SourceId,
+        from: PurgeCursor,
+        limit: usize,
+        time: Duration,
+    ) -> Result<PurgeStep> {
         let limit = limit.clamp(1, MAX_PURGE_STEP);
         let bit = source.bit();
         let tx = begin_write(&mut self.conn)?;
+        // From here: the wait for another write isn't the step's.
+        let started = Instant::now();
+        let late = || started.elapsed() >= time;
+        // Out of time: the next step goes on in the same stage.
+        let mut cut = false;
         let state: Option<i64> = tx
             .query_row(
                 "SELECT state FROM sources WHERE id = ?1",
@@ -1758,33 +1837,44 @@ impl Store {
                 // changes anything. RETURNING pairs the marks with exactly
                 // the rows deleted. Plain feed claims shape neither, so their
                 // torrents aren't marked.
-                let lost: Vec<(i64, Vec<u8>)> = tx
-                    .prepare_cached(concat!(
-                        "DELETE FROM torrent_claims WHERE rowid IN (SELECT rowid FROM ",
-                        claims_of!(),
-                        " LIMIT ?2) RETURNING torrent_id, data"
-                    ))?
-                    .query_map(params![source.get(), limit as i64], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
+                let mut delete = tx.prepare_cached(concat!(
+                    "DELETE FROM torrent_claims WHERE rowid IN (SELECT rowid FROM ",
+                    claims_of!(),
+                    " LIMIT ?2) RETURNING torrent_id, data"
+                ))?;
                 let mut mark = tx.prepare_cached(
                     "UPDATE torrent_parsed SET parser_ver = 0 WHERE torrent_id = ?1",
                 )?;
                 let mut log =
                     tx.prepare_cached("INSERT INTO reindex_log (torrent_id) VALUES (?1)")?;
                 let mut marked = false;
-                for (id, data) in &lost {
-                    // One that doesn't decode is marked: deriving again is
-                    // the safe side. A torrent with no record yet has no
-                    // row to mark but still counts: the backfill picks it
-                    // up, and a batch may already have read the claim.
-                    // A source holds one row per torrent, so each is
-                    // logged once a step.
-                    if shaped_or_unreadable(data) {
-                        mark.execute(params![id])?;
-                        log.execute(params![id])?;
-                        marked = true;
+                while scanned < limit {
+                    if scanned > 0 && late() {
+                        cut = true;
+                        break;
+                    }
+                    let some = PURGE_CLAIMS.min(limit - scanned);
+                    let lost: Vec<(i64, Vec<u8>)> = delete
+                        .query_map(params![source.get(), some as i64], |r| {
+                            Ok((r.get(0)?, r.get(1)?))
+                        })?
+                        .collect::<rusqlite::Result<_>>()?;
+                    scanned += lost.len();
+                    for (id, data) in &lost {
+                        // One that doesn't decode is marked: deriving again is
+                        // the safe side. A torrent with no record yet has no
+                        // row to mark but still counts: the backfill picks it
+                        // up, and a batch may already have read the claim.
+                        // A source holds one row per torrent, so each is
+                        // logged once a step.
+                        if shaped_or_unreadable(data) {
+                            mark.execute(params![id])?;
+                            log.execute(params![id])?;
+                            marked = true;
+                        }
+                    }
+                    if lost.len() < some {
+                        break;
                     }
                 }
                 // A backfill batch that read these claims before the purge
@@ -1796,7 +1886,6 @@ impl Store {
                     crate::rules::bump_class_gen(&tx)?;
                     step.rederive = true;
                 }
-                scanned = lost.len();
                 step.claims_deleted = scanned;
             }
             Stage::Imports => {
@@ -1998,6 +2087,10 @@ impl Store {
                     Ok(())
                 };
                 for (id, sources, first_source) in rows {
+                    if scanned > 0 && late() {
+                        cut = true;
+                        break;
+                    }
                     scanned += 1;
                     last = id;
                     match fate(sources, bit) {
@@ -2062,7 +2155,7 @@ impl Store {
         }
         step.next = if from.stage == Stage::State {
             None
-        } else if scanned < limit {
+        } else if scanned < limit && !cut {
             let stage = match from.stage {
                 Stage::Unverified => Stage::Claims,
                 Stage::Claims => Stage::Torrents,
@@ -3074,6 +3167,15 @@ fn drop_one(conn: &Connection, torrent_id: i64, source: SourceId) -> Result<Opti
     Ok(Some(shaped))
 }
 
+/// A claims row as stored ([`Store::claim_blobs_after`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimsBlob {
+    pub torrent_id: i64,
+    pub source: SourceId,
+    /// As [`claims::decode`](crate::claims::decode) reads it.
+    pub data: Vec<u8>,
+}
+
 fn read_claims(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<StoredClaims>> {
     let (torrent_id, source, flags, data): (i64, i64, i64, Vec<u8>) =
         (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
@@ -3166,6 +3268,103 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap()
+    }
+
+    /// A page of claims as stored ends by what they unpack to, however
+    /// small they are stored.
+    #[test]
+    fn a_page_of_blobs_is_bounded_by_what_they_unpack_to() {
+        let mut s = Store::open_in_memory(StoreConfig::default()).unwrap();
+        s.register_source("dht", "1", T).unwrap();
+        let big = Claims {
+            name: Some("x".into()),
+            files: (0..100)
+                .map(|_| crate::claims::ClaimedFile {
+                    path: "a".repeat(4_000),
+                    size: Some(1),
+                })
+                .collect(),
+            ..Claims::default()
+        };
+        let source = SourceId::new(0).unwrap();
+        for id in 1..=50_i64 {
+            let mut hash = [0u8; 20];
+            hash[0] = id as u8;
+            s.conn
+                .execute(
+                    "INSERT INTO torrents (id, info_hash, name, size, piece_len, piece_count,
+                         file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                     VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 0, 0, 0)",
+                    params![id, &hash[..]],
+                )
+                .unwrap();
+            assert!(s.put_claims(id, source, &big, false).unwrap());
+        }
+        let page = s.claim_blobs_after((0, source), MAX_PAGE).unwrap();
+        let stored: usize = page.iter().map(|b| b.data.len()).sum();
+        assert!(stored < PAGE_BYTES / 10, "the control: {stored}");
+        assert!((20..=21).contains(&page.len()), "{}", page.len());
+        let rest = s.claim_blobs_after((page.len() as i64, source), MAX_PAGE);
+        assert_eq!(rest.unwrap()[0].torrent_id, page.len() as i64 + 1);
+    }
+
+    /// Claims that won't read go with their text, the torrent is derived
+    /// and indexed again without them, and one whose own row won't read is
+    /// put aside, not served until it's judged by its own details.
+    #[test]
+    fn unreadable_claims_go_and_their_torrent_is_judged_again() {
+        let marker = "unreadable-claim-marker-7c1e";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        for (source, left) in [(Some(1), 1), (None, 0)] {
+            let _ = std::fs::remove_file(&path);
+            // Uncompressed text: found on disk as it's written.
+            let config = StoreConfig {
+                compression_level: 0,
+                ..StoreConfig::default()
+            };
+            let mut s = Store::open(&path, config).unwrap();
+            for name in ["dht", "a", "b"] {
+                s.register_source(name, "1", T).unwrap();
+            }
+            s.conn
+                .execute_batch(
+                    "INSERT INTO torrents (id, info_hash, name, size, piece_len, piece_count,
+                         file_count, info_size, flags, discovered_at, metadata_at, last_seen_at)
+                     VALUES (1, x'0101010101010101010101010101010101010101', 'x', 1, 1, 1, 1, 1,
+                         0, 0, 0, 0);
+                     INSERT INTO torrent_parsed (torrent_id, parser_ver, data)
+                     VALUES (1, 4, x'aa');",
+                )
+                .unwrap();
+            for id in [1, 2] {
+                let c = Claims {
+                    name: Some(if id == 1 { marker } else { "other" }.into()),
+                    ..Claims::default()
+                };
+                assert!(
+                    s.put_claims(1, SourceId::new(id).unwrap(), &c, false)
+                        .unwrap()
+                );
+            }
+            let on_disk = || {
+                let mut all = std::fs::read(&path).unwrap();
+                all.extend(std::fs::read(dir.path().join("t.db-wal")).unwrap_or_default());
+                all.windows(marker.len()).any(|w| w == marker.as_bytes())
+            };
+            assert!(on_disk(), "the control");
+            let generation = s.class_gen().unwrap();
+            s.drop_unreadable_claims(1, source).unwrap();
+            let n = |sql: &str| -> i64 { s.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+            assert_eq!(n("SELECT count(*) FROM torrent_claims"), left);
+            assert_eq!(n("SELECT parser_ver FROM torrent_parsed"), 0);
+            assert!(n("SELECT count(*) FROM reindex_log WHERE torrent_id = 1") > 0);
+            assert_ne!(s.class_gen().unwrap(), generation);
+            assert!(!on_disk(), "{source:?}");
+            assert_eq!(s.torrent(1).unwrap().is_some(), source.is_some());
+            assert_eq!(s.list_pending_count().unwrap(), i64::from(source.is_none()));
+            drop(s);
+        }
     }
 
     #[test]
@@ -4029,6 +4228,75 @@ mod tests {
         assert_eq!(e.cap_source, 3);
         assert_eq!(bt_ids(&store, b).len(), 3);
         assert_eq!(source_count_drift(&store), 0);
+    }
+
+    /// A purge's step out of time takes a few claims, or one torrent, and
+    /// the next goes on from there: a purge in such steps leaves what one
+    /// in whole steps does.
+    #[test]
+    fn a_purge_step_out_of_time_goes_on_in_the_next() {
+        let n = PURGE_CLAIMS as i64 * 2 + 3;
+        let mut left = Vec::new();
+        for time in [Duration::MAX, Duration::ZERO] {
+            let mut store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            store.register_source("dht", "1", T).unwrap();
+            let a = store.register_source("feed", "1", T).unwrap();
+            let b = store.register_source("rss", "1", T).unwrap();
+            for id in 1..=n {
+                // Every third is only this source's.
+                let sources = a.bit() | if id % 3 == 0 { 0 } else { b.bit() };
+                store
+                    .conn
+                    .execute(
+                        "INSERT INTO torrents (id, info_hash, name, size, piece_len, piece_count,
+                             file_count, info_size, flags, discovered_at, metadata_at,
+                             last_seen_at, sources)
+                         VALUES (?1, ?2, 'x', 1, 1, 1, 1, 1, 0, 0, 0, 0, ?3)",
+                        params![id, key(id as u32), sources],
+                    )
+                    .unwrap();
+                for from in [a, b] {
+                    store.put_claims(id, from, &claims(), false).unwrap();
+                }
+            }
+            store
+                .set_source_state(a, crate::sources::SourceState::Disabled)
+                .unwrap();
+            let (mut cursor, mut claims, mut torrents) = (Some(PurgeCursor::START), vec![], vec![]);
+            while let Some(from) = cursor {
+                let step = store.purge_source_within(a, from, 4096, time).unwrap();
+                cursor = step.next;
+                match from.stage {
+                    Stage::Claims => claims.push(step.claims_deleted as i64),
+                    Stage::Torrents => {
+                        torrents.push((step.torrents_deleted.len() + step.torrents_kept) as i64)
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(claims.iter().sum::<i64>(), n);
+            assert_eq!(torrents.iter().sum::<i64>(), n);
+            if time.is_zero() {
+                assert_eq!(claims, [8, 8, 3]);
+                assert!(torrents.iter().all(|t| *t == 1), "{torrents:?}");
+            } else {
+                assert_eq!((claims.len(), torrents.len()), (1, 1));
+            }
+            let rows: Vec<(i64, i64)> = store
+                .conn
+                .prepare(
+                    "SELECT t.id, t.sources FROM torrents t JOIN torrent_claims c
+                     ON c.torrent_id = t.id ORDER BY t.id",
+                )
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            left.push(rows);
+        }
+        assert_eq!(left[0].len() as i64, n - n / 3);
+        assert_eq!(left[0], left[1]);
     }
 
     /// Items a source last reported more than `BT_MAX_AGE` ago go, least

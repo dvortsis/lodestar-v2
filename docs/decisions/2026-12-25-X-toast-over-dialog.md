@@ -1,0 +1,12 @@
+# X-toast-over-dialog decisions (#1726)
+
+- **A press on a toast leaves what's open under it open:** a dialog, a sheet, a popover or a menu. Before, it counted as a press outside, and closed the dialog with whatever was entered in it. On `main`, a press on the text closed it with a held mouse, a quick click and a tap alike. A held press or a tap on Dismiss did too, and a quick click on Dismiss didn't.
+- **One rule, in the toast** (`web/src/lib/ui/feedback/Toaster.svelte`), and none in the overlays. Bits UI finds outside presses with a listener on the document, so the toast keeps its presses from getting there. That covers every overlay built on Bits UI, new ones too.
+- **In its place the toast sends the document a press of its own,** which is outside nothing. After a touch outside, Bits UI waits for the click, and a swipe never gives one. The toast's click then ended that wait, and closed what was open (found in review). Only another press on the document ends it. Keeping the toast's click back isn't enough, because Bits UI also listens for it ahead of the page's elements. This leans on how Bits UI 2.20.0 works inside, and the swipe tests watch it.
+- **A press on Dismiss doesn't move focus.** A popover also closes when focus leaves it, so it closed on any press on Dismiss. Focus now stays where it was in the dialog, sheet, popover or menu.
+- **The toast's link is still an outside press,** because it leads to another page: what's open closes, as before. Only one toast has a link today: "View", after a search is saved as an alert.
+- **The toast's text can still be selected.** So a press on the text takes focus off the field in the dialog, as a press on plain page text does. Tab goes back into a dialog or sheet, and Escape closes whatever is open.
+- **Escape is as before:** it closes what's open and leaves the toast.
+- **Tests:** `web/e2e/toast-over-overlay.routes.test.ts` holds the mouse for 80 ms and taps, on the text and on Dismiss, over all four, also after a swipe outside, and checks that an outside press and Escape still close them. The twelve tests about the toast fail on `main`.
+- **The Toaster's size limit goes up by 26 B,** from 6,074 to 6,100 B, its measured size (the runner allowed up to 60).
+- **`dialogs.routes.test.ts`, "a toast over a modal … closes alone", failed now and then for this fault:** 5 of 200 runs with 12 workers before, none of 200 after.

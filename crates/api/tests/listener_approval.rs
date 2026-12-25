@@ -129,6 +129,14 @@ impl PeerCheck for Untrusted {
     fn listener(&self, _: SocketAddr) -> BoxFuture<'_, Result<(), Refused>> {
         Box::pin(async { Ok(()) })
     }
+    fn connected(
+        &self,
+        local: SocketAddr,
+        peer: SocketAddr,
+        since: std::time::SystemTime,
+    ) -> BoxFuture<'_, Result<(), Refused>> {
+        self.check(local, peer, since)
+    }
 }
 
 struct Fixture {

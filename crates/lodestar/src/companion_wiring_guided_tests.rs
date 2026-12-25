@@ -96,7 +96,17 @@ fn form(body: &[u8]) -> HashMap<String, String> {
         .collect()
 }
 
-/// `(status, set-cookie, body)` for a request, as qBittorrent 5.0 answers.
+/// A version the Windows gate takes: the pinned installer's, or the oldest
+/// checked one while it has no pin.
+fn supported() -> String {
+    use lodestar_companions::windows_qbittorrent::{CHECKED_RANGE, Installer};
+    let catalogue = lodestar_companions::builtin().unwrap();
+    let pinned = Installer::of(catalogue.get("qbittorrent").unwrap());
+    pinned.map_or(CHECKED_RANGE.0.into(), |i| i.version().to_string())
+}
+
+/// `(status, set-cookie, body)` for a request, signing in as qBittorrent up
+/// to 5.1 does.
 fn answer(
     s: &mut QState,
     method: &str,
@@ -129,14 +139,14 @@ fn answer(
         .and_then(|c| c.strip_prefix("SID="))
         .is_some_and(|sid| s.sessions.iter().any(|x| x == sid));
     // The version too answers only with a session, as qBittorrent's does
-    // when its localhost bypass is off; signed in, it's a release inside
-    // the Windows gate's checked range (CMP-11b), so these flows run
-    // through the real gate on Windows.
+    // when its localhost bypass is off; signed in, it's the release the
+    // Windows gate goes by (CMP-11b), so these flows run through the real
+    // gate on Windows, whatever is pinned.
     if !authed {
         return (403, None, "Forbidden".into());
     }
     match (method, path) {
-        ("GET", "/api/v2/app/version") => (200, None, "v5.0.3".into()),
+        ("GET", "/api/v2/app/version") => (200, None, format!("v{}", supported())),
         ("GET", "/api/v2/app/preferences") => {
             (200, None, s.prefs.clone().unwrap_or_else(|| PREFS.into()))
         }
@@ -348,6 +358,7 @@ fn listening_or_own(port: u16) -> Option<Listening> {
                 bound: b.parse().unwrap(),
                 account: Some(own.clone()),
                 program: None,
+                kin: lodestar_companions::loopback::Kin::Apart,
             })
             .collect();
         Some(Listening {
@@ -1051,11 +1062,8 @@ async fn a_native_install_and_the_guided_steps_exclude_each_other() {
         Err(CompanionsError::Refused("awaiting_pin"))
     );
     drop(guided_step);
-    // Free again: it goes on to the manager, which has no pin to install.
-    assert_eq!(
-        install().await,
-        Err(CompanionsError::Refused("awaiting_pin"))
-    );
+    // Free again: it goes on to the manager, which offers another version.
+    assert_eq!(other("prowlarr").await, Err(CompanionsError::Mismatch));
     let installing = f.service.changes().try_lock_owned().unwrap();
     let id = || "qbittorrent".to_owned();
     let t = CompanionTarget::Loopback { port: 8080 };
@@ -1087,16 +1095,15 @@ async fn a_dropped_install_request_keeps_the_guided_steps_out() {
     let f = fixture_parked(park.clone());
     let g = &f.guided;
     let service = f.service.clone();
-    // A first native install takes a downloads folder (CMP-02).
-    let downloads = tempfile::tempdir().unwrap();
-    let folder = downloads.path().to_str().unwrap().to_owned();
+    // Prowlarr's hands over too, and takes no downloads folder: only a
+    // Linux path is one, and this runs on Windows too.
     let request = tokio::spawn(async move {
         service
             .install(
-                "qbittorrent".into(),
-                "5.1.2".into(),
+                "prowlarr".into(),
+                "1.0.0".into(),
                 "ab".repeat(32),
-                Some(folder),
+                None,
                 true,
             )
             .await
@@ -1591,6 +1598,7 @@ fn fixture_told(uid: Arc<Mutex<Option<u32>>>) -> Fixture {
         bound: "0.0.0.0".parse().unwrap(),
         account: uid.lock().unwrap().map(Account::Uid),
         program: None,
+        kin: lodestar_companions::loopback::Kin::Apart,
     })
 }
 
@@ -1626,6 +1634,7 @@ async fn a_program_not_installed_under_program_files_cant_be_approved() {
             created: 7,
             session: 1,
         }),
+        kin: lodestar_companions::loopback::Kin::Apart,
     });
     let g = &f.guided;
     let id = || "qbittorrent".to_owned();

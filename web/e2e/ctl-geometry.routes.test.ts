@@ -38,6 +38,17 @@ const ms = (value: string) => {
 };
 
 test.describe('controls on a fine pointer', () => {
+	// daisyUI's own rules sit in a layer below ours: only the computed style shows which one wins.
+	test('disabled controls are at 60%, over daisyUI', async ({ page, go }) => {
+		await go('/dev/ui/controls');
+		const label = page.getByTestId('buttons-default').getByRole('button', { name: 'Disabled' });
+		await expect(label).toBeDisabled({ timeout: 10_000 });
+		await expect(label).toHaveCSS('color', /\/ 0\.6\)$/, { timeout: 10_000 });
+		await go('/dev/ui/fields');
+		const toggle = page.getByRole('switch', { name: 'Disabled toggle' });
+		await expect(toggle).toHaveCSS('opacity', '0.6', { timeout: 10_000 });
+	});
+
 	test('every button is one of the two control heights', async ({ page, go }) => {
 		await go('/dev/ui/controls');
 		expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(false);
@@ -46,6 +57,7 @@ test.describe('controls on a fine pointer', () => {
 			await tokenPx(page, '--control-height-dense')
 		];
 		expect(heights).toEqual([40, 32]);
+		await expect(page.getByTestId('buttons-dense')).toBeVisible({ timeout: 10_000 });
 		const buttons = await page.getByRole('button').all();
 		expect(buttons.length).toBeGreaterThan(8);
 		for (const b of buttons) {
@@ -56,6 +68,64 @@ test.describe('controls on a fine pointer', () => {
 			expect((await box(b)).height).toBe(40);
 		for (const b of await page.getByTestId('buttons-dense').getByRole('button').all())
 			expect((await box(b)).height).toBe(32);
+	});
+
+	test('a switch that is on has a filled track, and a solid knob in forced colours', async ({
+		page,
+		go
+	}) => {
+		await go('/dev/ui/fields');
+		/** The track's fill and the knob's border, with the colours they should have. */
+		const drawn = (name: string) =>
+			page.getByRole('switch', { name }).evaluate((el) => {
+				const probe = document.createElement('i');
+				document.body.append(probe);
+				const colour = (value: string) => {
+					probe.style.color = value;
+					return getComputedStyle(probe).color;
+				};
+				const [track, knob] = [getComputedStyle(el), getComputedStyle(el, '::before')];
+				const seen = {
+					filled: track.backgroundColor === colour('var(--color-base-content)'),
+					knob: [knob.borderTopWidth, knob.borderTopColor === colour('var(--color-base-100)')],
+					// Nothing inside the border: a gap would show as a dot in the knob.
+					solid: parseFloat(knob.width) === 2 * parseFloat(knob.borderTopWidth)
+				};
+				probe.remove();
+				return seen;
+			});
+		const on = { filled: true, knob: ['8px', true], solid: true };
+		const toggle = page.getByRole('switch', { name: 'Pause crawler' });
+		await toggle.uncheck();
+		await expect
+			.poll(() => drawn('Pause crawler'), { timeout: 10_000 })
+			.toMatchObject({ filled: false });
+		await toggle.check();
+		await expect.poll(() => drawn('Pause crawler'), { timeout: 10_000 }).toEqual(on);
+		const locked = page.getByRole('switch', { name: 'Disabled toggle' });
+		await locked.evaluate((el: HTMLInputElement) => (el.checked = true));
+		await expect.poll(() => drawn('Disabled toggle'), { timeout: 10_000 }).toEqual(on);
+
+		await page.evaluate(() => (document.documentElement.style.fontSize = '200%'));
+		await expect
+			.poll(() => drawn('Pause crawler'), { timeout: 10_000 })
+			.toEqual({ ...on, knob: ['16px', true] });
+		await page.evaluate(() => (document.documentElement.style.fontSize = ''));
+
+		// Forced colours take the fill: the knob's border is what is left to tell on from off.
+		await page.emulateMedia({ forcedColors: 'active' });
+		const knob = (name: string) =>
+			page.getByRole('switch', { name }).evaluate((el) => {
+				const s = getComputedStyle(el, '::before');
+				const text = getComputedStyle(document.body).color;
+				return [s.borderTopWidth, s.borderTopColor === text];
+			});
+		for (const name of ['Pause crawler', 'Disabled toggle'])
+			await expect.poll(() => knob(name), { timeout: 10_000 }).toEqual(['8px', true]);
+		await toggle.uncheck();
+		await expect
+			.poll(async () => (await knob('Pause crawler'))[0], { timeout: 10_000 })
+			.not.toBe('8px');
 	});
 
 	test('a segmented control is 40 or 32 px and its options are 32 px', async ({ page, go }) => {
@@ -205,6 +275,7 @@ test.describe('on touch', () => {
 	}) => {
 		await go('/dev/ui/controls');
 		expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+		await expect(page.getByTestId('buttons-dense')).toBeVisible({ timeout: 10_000 });
 		const targets = [
 			...(await page.getByRole('button').all()),
 			...(await page.getByRole('radio').all())
@@ -220,10 +291,10 @@ test.describe('on touch', () => {
 		await page.setViewportSize({ width: 390, height: 844 });
 		server(mock, () => body(hits(3)));
 		await go('/search?q=lantern');
-		await expect(row(page, 1)).toBeVisible();
-		const actions = await row(page, 1).locator('.rr-action').all();
-		expect(actions.length).toBeGreaterThan(0);
-		for (const a of actions) {
+		// The actions are a chunk of their own, which loads after the first results.
+		const actions = row(page, 1).locator('.rr-action');
+		await expect(actions.first()).toBeVisible({ timeout: 10_000 });
+		for (const a of await actions.all()) {
 			await expect(a).toBeVisible();
 			const b = await box(a);
 			expect(b.height).toBeGreaterThanOrEqual(44);
