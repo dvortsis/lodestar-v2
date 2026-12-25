@@ -6,8 +6,15 @@ name: Release
 #                       highest release (pre-releases get :X.Y.Z-pre only)
 #   daily/manual run -> ghcr.io/dvortsis/lodestar-v2:nightly   (main only)
 #   pull request     -> build and smoke test only; nothing is pushed
-# Nothing is pushed unless the smoke job passed. A published image is pushed
-# by digest, checked and attested, and only then tagged.
+# Nothing is pushed unless the smoke job passed, and on a tag not before the
+# draft release, which waits for every build and test. A published image is
+# pushed by digest, checked and attested, and only then tagged.
+#
+# On a tag the jobs that wait for the owner form one line (the approvals and
+# what each makes public: docs/operations/release.md):
+#   Windows package -> draft release -> images -> release and update manifest
+# One approval covers every job that waits in the environment at that moment,
+# so no two of them may ever wait together (runner_guard.py checks it).
 #
 # Packages (architecture §11, §12.2; the package-* jobs below):
 #   tag vX.Y.Z       -> Linux tarballs (x86_64, aarch64), Windows MSI and portable
@@ -386,17 +393,21 @@ jobs:
 
   publish:
     name: publish (amd64 + arm64)
-    needs: [smoke, build-arm64, package-gate]
+    needs: [smoke, build-arm64, package-gate, package-release]
     # Tags, and the nightly from main (schedule, or a manual run on main). The
     # results are checked explicitly: build-arm64 depends on a job that's skipped
     # outside pull requests, and a skip mustn't hide or fake a success here.
+    # A tag's images wait for its draft release, and so for every package too.
+    # The nightly has no draft: it waits for the package jobs to end, but goes
+    # out whatever they came to.
     # package-gate gives LODESTAR_VERSION, the same as the packages'.
     if: >-
       !cancelled() &&
       needs.smoke.result == 'success' && needs.build-arm64.result == 'success' &&
       needs.package-gate.result == 'success' &&
       github.event_name != 'pull_request' &&
-      (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
+      ((startsWith(github.ref, 'refs/tags/v') && needs.package-release.result == 'success') ||
+       (github.ref == 'refs/heads/main' && needs.package-release.result == 'skipped'))
     runs-on: ubuntu-latest
     # Two cold builds (amd64 and the cross-compiled arm64) in one job.
     timeout-minutes: 90
@@ -813,7 +824,9 @@ jobs:
           name: package-web-build
           path: web/build
           if-no-files-found: error
-          retention-days: 1
+          # As long as the packages: on a tag the Windows job first waits for
+          # the owner, and a re-run needs it too.
+          retention-days: 14
 
       # The UI's SBOM (audit F-021): every package in the lockfile that `npm ci`
       # just installed. The build tools are in it too, marked as development
@@ -1428,13 +1441,22 @@ jobs:
   # owner's approval; nobody has to publish a pre-release's.
   package-release:
     name: draft GitHub release
-    needs: [package-gate, package-linux, package-windows, package-sbom, package-attest]
-    # Only once every file is attested: the attestation's own success, not
-    # only the implicit one, so the condition can't drift away from it.
+    needs: [package-gate, smoke, build-arm64, package-linux, package-windows, package-sbom, package-attest]
+    # Only once everything is built, tested and attested: each job's own
+    # success. build-arm64 depends on a job that's skipped on a tag, which
+    # would skip this one too without a status function; with one, a job that
+    # failed, was cancelled or was skipped has to be ruled out by name.
     if: >-
+      !cancelled() &&
       github.event_name != 'pull_request' &&
       startsWith(github.ref, 'refs/tags/v') &&
+      needs.package-gate.result == 'success' &&
       needs.package-gate.outputs.run == 'true' &&
+      needs.smoke.result == 'success' &&
+      needs.build-arm64.result == 'success' &&
+      needs.package-linux.result == 'success' &&
+      needs.package-windows.result == 'success' &&
+      needs.package-sbom.result == 'success' &&
       needs.package-attest.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
