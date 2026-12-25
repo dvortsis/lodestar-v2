@@ -71,7 +71,7 @@
 				{#if link}
 					<p>
 						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- an external https URL, checked by safeHttps -->
-						<a class="link" href={link} target="_blank" rel="noopener noreferrer"
+						<a class="target link" href={link} target="_blank" rel="noopener noreferrer"
 							>{m.settings_updates_read_on_github()}</a
 						>
 					</p>

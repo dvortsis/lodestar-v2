@@ -8,11 +8,9 @@
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import type { Route } from '$lib/shell/nav';
-	import type { FieldKey } from '../form/types';
 	import {
 		describe,
 		forgetValues,
-		highlight,
 		loadFindIndex,
 		search,
 		type Described,
@@ -108,16 +106,11 @@
 		forgetValues();
 	});
 
-	let stopHighlight: (() => void) | undefined;
-	onDestroy(() => stopHighlight?.());
-
+	// The page that opens goes to the place itself (find-keys.ts `arrive`), if it opens: unsaved
+	// changes can keep the person here.
 	function open(entry: FindEntry) {
-		const spec = entry.spec;
-		stopHighlight?.();
 		clear();
-		void goto(resolve(entry.href as Route)).then(() => {
-			if (spec) stopHighlight = highlight(spec.key as FieldKey);
-		});
+		void goto(resolve(entry.href as Route));
 	}
 
 	function onkeydown(e: KeyboardEvent) {
@@ -198,7 +191,9 @@
 				{/each}
 			</ul>
 		{:else}
-			<p class="text-small">{m.settings_find_none({ query: query.trim() })}</p>
+			<p class="text-small wrap-anywhere">{m.settings_find_none({ query: query.trim() })}</p>
+			<a class="link ls-focus target text-small" href={resolve('/help')}>{m.settings_find_help()}</a
+			>
 		{/if}
 	</div>
 {/if}
