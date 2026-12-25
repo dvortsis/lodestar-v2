@@ -20,7 +20,8 @@ Run it as a service (recommended; starts at boot, runs as an unprivileged user):
     journalctl -u lodestar | grep "setup token"
 
 Ports: 8090/tcp is the web page; keep it on your home network. 6881/udp is the
-DHT; forward it on your router for the best results.
+DHT. Recommended: don't forward it on your router; Lodestar works without that.
+Forwarding gives better reach, but it opens the port to the internet.
 
 Check the download before you run it: `sha256sum -c <file>.tar.gz.sha256`
 (next to the tarball on the release page).

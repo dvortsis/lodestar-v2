@@ -378,6 +378,26 @@ class Drift(unittest.TestCase):
         self.assertIn(f"pub const MAX_HOPS: usize = {pin.MAX_HOPS};", check)
 
 
+class CommittedKeys(unittest.TestCase):
+    """The key files in `keys/`, as committed."""
+
+    def test_each_holds_exactly_the_pinned_key_it_is_named_for(self):
+        pinned = {
+            k
+            for r in upstream.RECIPES.values()
+            for s in r.signature.values()
+            if isinstance(s, upstream.OpenPgp)
+            for k in s.keys
+        }
+        for path in pin.KEYS.glob("*.asc"):
+            with self.subTest(path.name), tempfile.TemporaryDirectory(prefix="pins-key-") as home:
+                self.assertIn(path.stem, pinned)
+                pin.gpg_run(GPG, home, ["--import", str(path)])
+                listing = pin.gpg_run(GPG, home, ["--with-colons", "--list-keys"]).stdout
+                self.assertEqual(pin.primaries(listing), [path.stem])
+                self.assertEqual(pin.gpg_run(GPG, home, ["--with-colons", "--list-secret-keys"]).stdout, "")
+
+
 class Determinism(Case):
     def test_the_committed_catalogue_is_in_the_tools_layout(self):
         text = CATALOGUE.read_text()

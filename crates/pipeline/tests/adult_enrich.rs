@@ -632,6 +632,56 @@ fn a_held_swarm_hash_is_never_looked_up() {
     }
 }
 
+/// Nor is one paired with a held hash.
+#[test]
+fn a_held_hashs_partner_is_never_looked_up() {
+    let engine = stand_in().current();
+    let flags = on();
+    let (mut s, dht, enr) = store();
+    let (id, key) = put(&mut s, "Garden Scene", dht, 0, true);
+    let ctx = GateCtx {
+        manifest: &MANIFEST,
+        source: enr,
+        form: QueryForm::Name,
+        adult: AdultSources::default(),
+        switches: &*flags,
+    };
+    hold_partner(&s, key.0, false);
+    assert!(
+        adult_enrich::check(&mut s, &engine, ctx, id, T)
+            .unwrap()
+            .is_ok()
+    );
+    hold_partner(&s, key.0, true);
+    let got = adult_enrich::check(&mut s, &engine, ctx, id, T).unwrap();
+    assert_eq!(got.err(), Some(Ineligible::Held));
+    // On a child-safety list by its own hash, before the engine knows.
+    s.connection()
+        .execute_batch("DELETE FROM tombstones")
+        .unwrap();
+    s.connection()
+        .execute(
+            "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, 1, 0)",
+            [&key.0[..]],
+        )
+        .unwrap();
+    let got = adult_enrich::check(&mut s, &engine, ctx, id, T).unwrap();
+    assert_eq!(got.err(), Some(Ineligible::Held));
+}
+
+/// Pairs `hash` with another one, or holds that other one.
+fn hold_partner(s: &Store, hash: [u8; 20], held: bool) {
+    let sql = if held {
+        "INSERT INTO tombstones (hash, rule, at) SELECT ?2, 'CS-2a', 0 WHERE ?1 != ?2"
+    } else {
+        "INSERT INTO swarm_pair_keys (k, sealed)
+             VALUES (pair_k(?1), pair_open(?1, ?2)), (pair_k(?2), pair_open(?2, ?1))"
+    };
+    s.connection()
+        .execute(sql, [&hash[..], &[0x5a; 20][..]])
+        .unwrap();
+}
+
 /// The gate judges an item in each of its readings: a rule that matches
 /// only a reading of the kept name in its legacy encoding (GBK, from its
 /// path) filters it.

@@ -25,9 +25,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
     Companion, CompanionEgress, CompanionEgressChanged, CompanionFailure, CompanionHealth,
-    CompanionInterface, CompanionLogin, CompanionRuns, CompanionSandbox, CompanionTemplate,
-    EgressFrom, InstallOffer, LoginWas, RemovalItem, RemovalItemKind, RemovalPlan, SandboxLevel,
-    SandboxReason, TemplateKind, TemplateRequest, TemplateRoute, UnraidField, UnraidFile,
+    CompanionInterface, CompanionLogin, CompanionLoginChanged, CompanionRuns, CompanionSandbox,
+    CompanionTemplate, EgressFrom, InstallOffer, LoginAsk, LoginWas, RemovalItem, RemovalItemKind,
+    RemovalPlan, SandboxLevel, SandboxReason, TemplateKind, TemplateRequest, TemplateRoute,
+    UnraidField, UnraidFile,
 };
 use lodestar_companions::adapter::{AdapterError, BoxFuture, Credentials, Target};
 use lodestar_companions::catalogue::{Sha256, TemplateId};
@@ -133,10 +134,11 @@ fn shown_path(p: &Path) -> String {
 /// are in `home`, as the row says it.
 fn failure_of(code: &str, home: &Path) -> Option<CompanionFailure> {
     use lodestar_companions::configure::prowlarr;
-    use lodestar_companions::manager::{KEY_MISSING, SETTINGS_DAMAGED};
+    use lodestar_companions::manager::{KEY_MISSING, SETTINGS_DAMAGED, STORE_FAILED};
     let file = || Some(shown_path(&home.join("config.xml")));
     let (code, file, setting) = match code {
         prowlarr::LOGIN_NOT_ASKED | KEY_MISSING => (code, None, None),
+        STORE_FAILED => ("login_not_saved", None, None),
         SETTINGS_DAMAGED => (code, file(), None),
         _ => {
             let setting = prowlarr::settings_refused(code)?;
@@ -281,7 +283,14 @@ fn prowlarr_still_handed(store: &Mutex<Store>) -> Result<bool, ()> {
         .map_err(|_| ())?
         .source_secret_names("prowlarr")
         .map_err(|_| ())?;
-    Ok(names.iter().any(|n| n == "api_key"))
+    if names.iter().any(|n| n == "api_key") {
+        return Ok(true);
+    }
+    if config.is_none() {
+        // It names no address and came with no key: nothing was handed.
+        crate::companion_wiring::set_marker(store, None)?;
+    }
+    Ok(false)
 }
 
 impl ApiConfigure for Releasing {
@@ -502,7 +511,7 @@ async fn start_with(
     // server side is trusted (`lodestar_companions::loopback::PeerGuard`).
     // Set once per process, like the gate.
     let approved = Arc::new(Approved::new());
-    let peer = Arc::new(peer_guard(approved.clone()));
+    let peer = Arc::new(peer_guard(approved.clone(), bindings.clone()));
     let _ = lodestar_integrations::net::set_peer_check(peer.clone());
     let http = CompanionHttp::new().ok().map(|h| {
         Arc::new(
@@ -624,9 +633,13 @@ async fn start_with(
     })
 }
 
-/// The process's peer check, over `approved`.
-fn peer_guard(approved: Arc<Approved>) -> lodestar_companions::loopback::PeerGuard {
-    let guard = lodestar_companions::loopback::PeerGuard::new(approved);
+/// The process's peer check, over `approved` and the companions Lodestar
+/// runs.
+fn peer_guard(
+    approved: Arc<Approved>,
+    bindings: Arc<Bindings>,
+) -> lodestar_companions::loopback::PeerGuard {
+    let guard = lodestar_companions::loopback::PeerGuard::new(approved).with_bindings(bindings);
     // Tests' servers run in this process; where the system can't tell
     // (macOS, where no companion runs natively), they're taken as its own.
     #[cfg(all(test, not(any(target_os = "linux", windows))))]
@@ -657,6 +670,7 @@ pub(crate) fn own_peer(
             bound: remote.ip(),
             account: Some(own.clone()),
             program: None,
+            kin: lodestar_companions::loopback::Kin::Apart,
         }],
         own,
         console: None,
@@ -878,10 +892,11 @@ impl ApiConfigure for Wiring {
         target: &'a Target,
         receipt: InstallReceipt,
         credentials: &'a dyn Credentials,
+        ask: lodestar_companions::login_ask::LoginAsk,
         password: Option<&'a Secret>,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
         match self.api.get() {
-            Some(a) => a.set_login(id, target, receipt, credentials, password),
+            Some(a) => a.set_login(id, target, receipt, credentials, ask, password),
             None => Box::pin(async { Err(AdapterError::Refused("not_wired")) }),
         }
     }
@@ -1282,6 +1297,27 @@ impl Live for Supervision {
             pending.finished().await.map_err(refused)
         })
     }
+    fn set_login<'a>(
+        &'a self,
+        id: &'a CompanionId,
+        ask: LoginAsk,
+    ) -> BoxFuture<'a, Result<bool, CompanionsError>> {
+        use lodestar_companions::login_ask::LoginAsk as Ask;
+        let ask = match ask {
+            LoginAsk::Always => Ask::Always,
+            LoginAsk::NotLocal => Ask::NotLocal,
+        };
+        Box::pin(async move { self.manager.set_login_ask(id, ask).await.map_err(refused) })
+    }
+    fn use_lodestar_login<'a>(
+        &'a self,
+        id: &'a CompanionId,
+    ) -> BoxFuture<'a, Result<(), CompanionsError>> {
+        Box::pin(async move {
+            let pending = self.manager.use_own_login(id).await.map_err(refused)?;
+            pending.finished().await.map_err(refused)
+        })
+    }
     fn busy(&self, id: &CompanionId) -> bool {
         self.manager.busy(id)
     }
@@ -1319,6 +1355,25 @@ pub trait Live: Send + Sync {
         id: &'a CompanionId,
         field: Field,
     ) -> BoxFuture<'a, Result<(), CompanionsError>>;
+    /// Asks for its web login as `ask` says ([`Manager::set_login_ask`]).
+    /// `not_wired` by default, as nothing runs without a supervisor.
+    fn set_login<'a>(
+        &'a self,
+        id: &'a CompanionId,
+        ask: LoginAsk,
+    ) -> BoxFuture<'a, Result<bool, CompanionsError>> {
+        let _ = (id, ask);
+        Box::pin(async { Err(CompanionsError::Refused("not_wired")) })
+    }
+    /// Lodestar's own web login in place of yours
+    /// ([`Manager::use_own_login`]). `not_wired` by default.
+    fn use_lodestar_login<'a>(
+        &'a self,
+        id: &'a CompanionId,
+    ) -> BoxFuture<'a, Result<(), CompanionsError>> {
+        let _ = id;
+        Box::pin(async { Err(CompanionsError::Refused("not_wired")) })
+    }
     /// Whether another operation holds it now, so a restart would be
     /// refused `busy` ([`Manager::busy`]). Nothing runs without a
     /// supervisor, so `false` by default.
@@ -1839,7 +1894,12 @@ impl Service {
 
     /// Why its last start failed, where the row can say what to do.
     fn failure(&self, id: &CompanionId) -> Option<CompanionFailure> {
-        failure_of(self.manager.not_configured(id)?, &self.manager.home(id))
+        let code = self.manager.not_configured(id)?;
+        // Tried again while it runs: only one that was stopped for it says so.
+        if code == lodestar_companions::manager::STORE_FAILED && self.manager.supervised(id) {
+            return None;
+        }
+        failure_of(code, &self.manager.home(id))
     }
 
     /// The web login of a companion Lodestar installed, as its last start
@@ -1862,7 +1922,12 @@ impl Service {
             Some(_) => None,
             None => return Ok(None),
         };
+        let ask = match self.manager.login_ask(id) {
+            lodestar_companions::login_ask::LoginAsk::Always => LoginAsk::Always,
+            lodestar_companions::login_ask::LoginAsk::NotLocal => LoginAsk::NotLocal,
+        };
         let changed = text(lodestar_companions::manager::login_changed_key(id))?
+            .filter(|_| ask == LoginAsk::Always)
             .and_then(|v| lodestar_companions::manager::login_changed_parse(&v))
             // Your own login has no password here to show, which would end
             // the notice: it ends by itself.
@@ -1874,7 +1939,7 @@ impl Service {
                 ReplacedLogin::External => LoginWas::External,
                 ReplacedLogin::Local => LoginWas::Local,
             });
-        Ok(Some(CompanionLogin { changed, user }))
+        Ok(Some(CompanionLogin { ask, changed, user }))
     }
 
     /// The host's container detection, for detection's runtime.
@@ -1900,6 +1965,18 @@ impl Service {
             Ok(rec) => Ok(rec.is_some_and(|r| r.installed.is_some())),
             Err(_) => Err(CompanionsError::Internal("journal")),
         }
+    }
+
+    /// A companion Lodestar installed that has a web login of its own for
+    /// Lodestar to look after.
+    async fn with_login(&self, id: &str) -> Result<&'static Entry, CompanionsError> {
+        let e = self.entry(id)?;
+        let own = field_of(&e.id) != Some(Field::WebUiPassword);
+        if !own || !fields_of(&e.id).contains(&Field::WebUiPassword) {
+            return Err(CompanionsError::Refused("takes_no_login"));
+        }
+        self.ours(e).await?;
+        Ok(e)
     }
 
     /// `not_installed` unless Lodestar installed it: only then does its
@@ -2598,6 +2675,32 @@ impl CompanionsApi for Service {
                 not_restarted: not_restarted.map(str::to_owned),
                 restarting: not_restarted.is_none(),
             })
+        })
+    }
+
+    fn set_login(
+        &self,
+        id: String,
+        ask: LoginAsk,
+    ) -> lodestar_api::ops::BoxFuture<'_, Result<CompanionLoginChanged, CompanionsError>> {
+        Box::pin(async move {
+            let e = self.with_login(&id).await?;
+            let applied = self.live.set_login(&e.id, ask).await?;
+            Ok(CompanionLoginChanged {
+                applied,
+                ask,
+                id: e.id.as_str().to_owned(),
+            })
+        })
+    }
+
+    fn use_lodestar_login(
+        &self,
+        id: String,
+    ) -> lodestar_api::ops::BoxFuture<'_, Result<(), CompanionsError>> {
+        Box::pin(async move {
+            let e = self.with_login(&id).await?;
+            self.live.use_lodestar_login(&e.id).await
         })
     }
 
@@ -4188,6 +4291,56 @@ mod tests {
         assert_eq!(s.rows.noted(&set).unwrap(), None);
     }
 
+    /// The row says whom the login is asked of, and nothing of what was
+    /// replaced once that isn't everyone. Only a companion with a login of
+    /// its own that Lodestar installed takes a choice.
+    #[tokio::test]
+    async fn the_row_says_whom_the_login_is_asked_of() {
+        use lodestar_companions::login_ask::LoginAsk as Ask;
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
+        let id = || "prowlarr".to_owned();
+        let pid = CompanionId::parse("prowlarr").unwrap();
+        let refused = |code| Err(CompanionsError::Refused(code));
+        for (id, code) in [
+            ("prowlarr", "not_installed"),
+            ("qbittorrent", "takes_no_login"),
+            ("gluetun", "takes_no_login"),
+        ] {
+            let got = s.set_login(id.to_owned(), LoginAsk::NotLocal).await;
+            assert_eq!(got, refused(code));
+            let got = s.use_lodestar_login(id.to_owned()).await;
+            assert_eq!(got, Err(CompanionsError::Refused(code)));
+        }
+        installed(&s, dir.path(), "prowlarr").await;
+        let got = s.set_login(id(), LoginAsk::NotLocal).await;
+        assert_eq!(got, refused("not_wired"), "asked of what runs it");
+
+        let note = |k: String, v| s.rows.note(&k, Some(v)).unwrap();
+        note(lodestar_companions::manager::login_key(&pid), "lodestar");
+        note(
+            lodestar_companions::manager::login_changed_key(&pid),
+            "none 1",
+        );
+        let row = s.get(id()).await.unwrap().login.unwrap();
+        assert_eq!(
+            (row.ask, row.changed),
+            (LoginAsk::Always, Some(LoginWas::None))
+        );
+        let applied = s.manager.set_login_ask(&pid, Ask::NotLocal).await;
+        assert_eq!(applied, Ok(false), "it isn't running");
+        let row = s.get(id()).await.unwrap().login.unwrap();
+        assert_eq!((row.ask, row.changed), (LoginAsk::NotLocal, None));
+
+        // In a container nothing is Lodestar's own, whatever its folder
+        // holds: no choice is shown, and none is taken.
+        drop(s);
+        let s = service(dir.path(), pinned(), CONTAINER, Arc::new(Unwired));
+        assert_eq!(s.get(id()).await.unwrap().login, None);
+        let got = s.set_login(id(), LoginAsk::NotLocal).await;
+        assert_eq!(got, refused("not_installed"));
+    }
+
     /// Each reason a start failed names what to fix, and only that.
     #[test]
     fn a_failed_start_names_what_to_fix() {
@@ -4196,6 +4349,7 @@ mod tests {
         for (code, want) in [
             ("login_not_asked", ("login_not_asked", None, None)),
             ("api_key_missing", ("api_key_missing", None, None)),
+            ("store", ("login_not_saved", None, None)),
             ("settings_damaged", ("settings_damaged", Some(&file), None)),
             (
                 "host_settings_refused",
@@ -4547,6 +4701,25 @@ mod tests {
             .unwrap();
     }
 
+    /// The command line's removal of a Prowlarr whose marker stands beside
+    /// no address: refused while the source has a key, which came with it;
+    /// with none, nothing was handed and the marker goes.
+    #[test]
+    fn a_marker_beside_no_address_goes_once_there_is_no_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = store(dir.path());
+        let marked = || crate::companion_wiring::source_and_marker(&st).unwrap().1;
+        crate::companion_wiring::set_marker(&st, Some("http://127.0.0.1:9696")).unwrap();
+        set_row(&st, "sources.secret.prowlarr/api_key", "sealed");
+        assert_eq!(prowlarr_still_handed(&st), Ok(true));
+        assert!(marked().is_some());
+        let gone = ["sources.secret.prowlarr/api_key"];
+        let cleared = st.lock().unwrap().update_settings_text(&[], &gone);
+        cleared.unwrap();
+        assert_eq!(prowlarr_still_handed(&st), Ok(false));
+        assert_eq!(marked(), None);
+    }
+
     /// Q18: a companion's route is set from the plugin it serves the first
     /// time it's needed, then kept as its own: the plugin's later changes
     /// don't move it, and its own row wins.
@@ -4776,6 +4949,7 @@ mod tests {
                             bound: remote.ip(),
                             account: Some(held.clone()),
                             program: None,
+                            kin: lodestar_companions::loopback::Kin::Apart,
                         }],
                         console: None,
                     })
@@ -4854,17 +5028,20 @@ mod tests {
         });
         let approved = Arc::new(Approved::new());
         // Every connection's server side is held by another account.
-        let guard = peer_guard(approved.clone()).with_read(Arc::new(|_, remote, _| {
-            Some(Listening {
-                own: Account::Uid(7),
-                holders: vec![Holder {
-                    bound: remote.ip(),
-                    account: Some(OTHER),
-                    program: None,
-                }],
-                console: None,
-            })
-        }));
+        let guard = peer_guard(approved.clone(), Arc::new(Bindings::new())).with_read(Arc::new(
+            |_, remote, _| {
+                Some(Listening {
+                    own: Account::Uid(7),
+                    holders: vec![Holder {
+                        bound: remote.ip(),
+                        account: Some(OTHER),
+                        program: None,
+                        kin: lodestar_companions::loopback::Kin::Apart,
+                    }],
+                    console: None,
+                })
+            },
+        ));
         let client = GuardedClient::new(
             NetPolicy::download_client(),
             std::time::Duration::from_secs(15),

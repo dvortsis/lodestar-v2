@@ -41,6 +41,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::configure::InterfaceName;
 use crate::credentials::{STANDARD, base64, hex, random_bytes, validate_api_key};
 use crate::inputs::InputError;
+use crate::login_ask::LoginAsk;
 
 /// Where companions listen: loopback only (§18.10).
 pub const BIND_ADDRESS: &str = "127.0.0.1";
@@ -578,6 +579,11 @@ pub enum ReplacedLogin {
 }
 
 impl ReplacedLogin {
+    /// Whether that's what `ask` chose.
+    pub fn chosen(self, ask: LoginAsk) -> bool {
+        self == ReplacedLogin::Local && ask == LoginAsk::NotLocal
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             ReplacedLogin::None => "none",
@@ -663,13 +669,14 @@ fn login_was(text: &str) -> Result<LoginWas, ConfigError> {
     })
 }
 
-/// `config.xml` with `BindAddress` and `ApiKey` set and a login asked of
-/// everyone, from the existing file's text if there is one, and the login
+/// `config.xml` with `BindAddress` and `ApiKey` set and a login asked for as
+/// `ask` says, from the existing file's text if there is one, and the login
 /// setting that replaces. The text holds the key, so it's a
 /// [`Secret`].
 pub fn prowlarr_config(
     existing: Option<&str>,
     api_key: &Secret,
+    ask: LoginAsk,
 ) -> Result<(Secret, Option<ReplacedLogin>), ConfigError> {
     validate_api_key(api_key.expose()).map_err(ConfigError::Rejected)?;
     let was = existing.map(login_was).transpose()?;
@@ -678,7 +685,11 @@ pub fn prowlarr_config(
         Some(w) if w.basic => "Basic",
         _ => "Forms",
     };
-    let values = [BIND_ADDRESS, api_key.expose(), method, "Enabled", "False"];
+    let required = match ask {
+        LoginAsk::Always => "Enabled",
+        LoginAsk::NotLocal => "DisabledForLocalAddresses",
+    };
+    let values = [BIND_ADDRESS, api_key.expose(), method, required, "False"];
     // A new file is an empty `<Config>` with our elements added.
     let (bom, text) = split_bom(existing.unwrap_or("<Config>\n</Config>\n"));
     let mut reader = Reader::from_str(text);
@@ -781,7 +792,7 @@ pub fn prowlarr_config(
         return Err(malformed("no complete <Config> element", None));
     }
     let text = into_secret(Zeroizing::new(w.into_inner()))?;
-    Ok((text, was.and_then(|w| w.open)))
+    Ok((text, was.and_then(|w| w.open).filter(|o| !o.chosen(ask))))
 }
 
 fn is_ours_or_root(e: &BytesStart<'_>) -> bool {
@@ -870,17 +881,19 @@ fn into_secret(mut bytes: Zeroizing<Vec<u8>>) -> Result<Secret, ConfigError> {
 }
 
 /// Writes Prowlarr's `config.xml`, named `name`, in `dir`: an existing
-/// file is updated, a missing one created. A login is asked of everyone.
+/// file is updated, a missing one created. A login is asked for as `ask`
+/// says.
 /// The login setting that replaces, if it does, goes to `replaced` before
 /// anything is written; an error from it writes nothing.
 pub fn write_prowlarr(
     dir: &ConfigDir,
     name: &str,
     api_key: &Secret,
+    ask: LoginAsk,
     replaced: impl FnOnce(ReplacedLogin) -> Result<(), ConfigError>,
 ) -> Result<(), ConfigError> {
     let existing = read_existing(dir, name)?;
-    let (text, was) = prowlarr_config(existing.as_deref().map(String::as_str), api_key)?;
+    let (text, was) = prowlarr_config(existing.as_deref().map(String::as_str), api_key, ask)?;
     was.map(replaced).transpose()?;
     write_atomic(dir, name, text.expose().as_bytes())
 }
@@ -890,7 +903,8 @@ pub fn write_prowlarr(
 pub fn check_prowlarr(dir: &ConfigDir, name: &str) -> Result<(), ConfigError> {
     let existing = read_existing(dir, name)?;
     let any_key = Secret::new("0".repeat(32));
-    prowlarr_config(existing.as_deref().map(String::as_str), &any_key).map(drop)
+    let text = existing.as_deref().map(String::as_str);
+    prowlarr_config(text, &any_key, LoginAsk::Always).map(drop)
 }
 
 fn io_err(op: &'static str) -> impl Fn(io::Error) -> ConfigError {

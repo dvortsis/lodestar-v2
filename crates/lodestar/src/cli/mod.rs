@@ -544,6 +544,53 @@ pub(crate) fn report(e: &LoadError) -> ExitCode {
     }
 }
 
+/// [`report`], saying first whose the data folder's files are when that's
+/// why its own `config.toml` or its keys couldn't be read. `data` is
+/// `lodestar worker`'s `--data`.
+pub(crate) fn report_load(
+    e: &LoadError,
+    config_path: Option<&Path>,
+    data: Option<&Path>,
+    worker: bool,
+) -> ExitCode {
+    #[cfg(unix)]
+    if config_path.is_none() {
+        use crate::data_dir::{Role, owner};
+        let env = |k: &str| match (k, data.and_then(Path::to_str)) {
+            ("LODESTAR_DATA_DIR", Some(d)) => Some(d.to_owned()),
+            _ => std::env::var(k).ok(),
+        };
+        let file = config_candidate(None, env, Install::here().working.as_deref());
+        let shut = match e {
+            // Never opened again: it may be anything, a pipe included.
+            LoadError::Config(_) => {
+                rustix::fs::access(&file, rustix::fs::Access::READ_OK)
+                    == Err(rustix::io::Errno::ACCESS)
+            }
+            LoadError::Folder(Failure::Failed(_)) => true,
+            LoadError::Folder(Failure::Refused(_)) => false,
+        };
+        let role = match worker {
+            true => Role::Worker,
+            false => Role::Server,
+        };
+        if shut
+            && let Some(dir) = file.parent()
+            && let Some(why) = owner::closed(dir, role)
+        {
+            let text = match e {
+                LoadError::Config(e) => e.to_string(),
+                LoadError::Folder(e) => e.to_string(),
+            };
+            eprintln!("lodestar: {why}\n({text})");
+            return ExitCode::FAILURE;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (config_path, data, worker);
+    report(e)
+}
+
 /// The config for `command`, and the `config.toml` it was read from (if
 /// any). `lodestar worker --data <dir>` is the data folder for the config
 /// too (its config.toml, its log), as it is for the privilege drop, so the
@@ -742,7 +789,14 @@ pub fn run(command: Command, config_path: Option<&Path>, dropped: &privdrop::Rep
     );
     let (config, file) = match loaded {
         Ok(c) => c,
-        Err(e) => return report(&e),
+        Err(e) => {
+            let data = match &command {
+                Command::Worker(a) => a.data.as_deref(),
+                _ => None,
+            };
+            let worker = matches!(command, Command::Worker(_));
+            return report_load(&e, config_path, data, worker);
+        }
     };
     crate::settings::log::init(&config.log);
     dropped.log(&config.data_dir);
@@ -824,6 +878,15 @@ pub fn run(command: Command, config_path: Option<&Path>, dropped: &privdrop::Rep
             ExitCode::from(3)
         }
         Err(e @ Failure::Failed(_)) => {
+            // A worker's own key or folder, given to another user.
+            #[cfg(unix)]
+            if name == "worker"
+                && let Some(why) =
+                    crate::data_dir::owner::closed(&config.data_dir, crate::data_dir::Role::Worker)
+            {
+                eprintln!("lodestar {name}: {why}\n({e})");
+                return ExitCode::FAILURE;
+            }
             eprintln!("lodestar {name}: {e}");
             ExitCode::FAILURE
         }
@@ -873,7 +936,16 @@ fn folder_stopped(command: &str, e: crate::data_dir::FolderError) -> ExitCode {
             ExitCode::from(3)
         }
         FolderError::Create { path, source } => {
-            eprintln!("lodestar {command}: creating {}: {source}", path.display());
+            use crate::data_dir::{Role, owner};
+            let role = match command {
+                "worker" => Role::Worker,
+                _ => Role::Server,
+            };
+            let text = format!("creating {}: {source}", path.display());
+            match owner::explain(&path, &source, role) {
+                Some(why) => eprintln!("lodestar {command}: {why}\n({text})"),
+                None => eprintln!("lodestar {command}: {text}"),
+            }
             ExitCode::FAILURE
         }
     }

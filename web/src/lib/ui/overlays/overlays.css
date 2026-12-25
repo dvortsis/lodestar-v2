@@ -99,10 +99,34 @@
 }
 
 /* A highlighted menu item gets the focus ring, inset so the panel doesn't clip it; the hover
-   tint alone is far below 3:1 against the panel (§10.13). */
+   tint alone is far below 3:1 against the panel (§10.13). So does a modal's body that scrolls. */
+.ls-body:focus-visible,
 .ls-menu-item[data-highlighted] {
 	outline: var(--focus-ring-width) solid var(--color-primary);
 	outline-offset: calc(var(--focus-ring-width) * -1);
+}
+
+/* A long label ("Delete 12 torrents found only by …") wraps inside its button. In the utilities
+   layer at no weight, as app.css's button type: over daisyUI, under the touch target's utility. */
+@layer utilities {
+	:where(.ls-footer .btn) {
+		height: auto;
+		min-height: var(--control-height);
+		flex-shrink: 1;
+		padding-block: var(--spacing);
+		white-space: normal;
+	}
+}
+/* On a phone, three or more buttons stack, in the order Tab takes them (Cancel first, the main
+   action last). The text above them keeps its height then, so a short window (the on-screen
+   keyboard) scrolls the dialog as a whole and hides neither. */
+@media (width < 30rem) {
+	.ls-footer:has(.btn ~ .btn ~ .btn) {
+		flex-direction: column;
+	}
+	:has(+ .ls-footer .btn ~ .btn ~ .btn) {
+		flex-shrink: 0;
+	}
 }
 
 /* A popover never outgrows the viewport less the 16 px gutter; below `medium` (480) it fills it. */

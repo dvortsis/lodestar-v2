@@ -40,7 +40,8 @@ use crate::BoxFuture;
 /// Why a peer isn't sent anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ListenerRefusal {
-    /// Another account on this computer holds the other end.
+    /// Another account on this computer holds the other end, or a
+    /// companion Lodestar runs does.
     Untrusted,
     /// Who holds the other end can't be told.
     Unverified,
@@ -66,10 +67,10 @@ impl ListenerRefusal {
 }
 
 /// What a connection to a listener under another account tells you.
-pub const LISTENER_UNTRUSTED: &str = "Another account on this computer is listening on this address, so Lodestar won't send credentials there. Run the app under Lodestar's account or as a service, or add it by its HTTPS address.";
+pub const LISTENER_UNTRUSTED: &str = "Another account on this computer, or a companion Lodestar runs, is listening on this address, so Lodestar won't send credentials there. Make sure the app is running and is the only one on this port. Run it under Lodestar's account or as a service, or add it by its HTTPS address.";
 
 /// What a connection to a listener that can't be told tells you.
-pub const LISTENER_UNVERIFIED: &str = "Lodestar can't tell which account is listening on this address, so it won't send credentials there. If the app runs in a container, enter the container's own address on its network, or use the app's HTTPS address.";
+pub const LISTENER_UNVERIFIED: &str = "Lodestar can't tell which program is listening on this address, so it won't send credentials there. If the app runs in a container, enter the container's own address on its network, or use the app's HTTPS address. If a companion runs under the same account as the app, run Lodestar under an account of its own.";
 
 /// Decides whether a connection's peer may be sent anything.
 pub trait PeerCheck: Send + Sync {

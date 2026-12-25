@@ -180,6 +180,23 @@ class UserGuideReaders(unittest.TestCase):
     `docs/user/` back in RUST_ALSO."""
 
     READERS = {"crates/sources-plugins/tests/safety.rs"}
+    # A full link to the guide on GitHub, as a message may give, reads no file.
+    LINK = re.compile(r"https://github\.com/dvortsis/lodestar-v2/(?:blob|tree)/[\w.-]+/docs/user/")
+
+    @classmethod
+    def names_the_guide(cls, text):
+        return "docs/user" in cls.LINK.sub("", text)
+
+    def test_a_link_hides_only_itself(self):
+        link = '"https://github.com/dvortsis/lodestar-v2/blob/main/docs/user/02-x.md#y"'
+        read = 'include_str!("../../../docs/user/02-x.md")'
+        self.assertFalse(self.names_the_guide(f"const A: &str = {link};"))
+        self.assertTrue(self.names_the_guide(f"let a = ({link}, {read});"))
+        self.assertTrue(self.names_the_guide(f"const A: &str = {link};\nconst B: &str = {read};"))
+        for near in ["https://github.com/other/lodestar-v2/blob/main/docs/user/x.md",
+                     "https://github.com/dvortsis/lodestar-v2/../docs/user/x.md", "docs/user/x.md"]:
+            with self.subTest(near=near):
+                self.assertTrue(self.names_the_guide(near))
 
     def test_only_the_known_rust_file_reads_the_guide(self):
         found = set()
@@ -187,7 +204,8 @@ class UserGuideReaders(unittest.TestCase):
             for path in (ci_changes.ROOT / top).rglob("*.rs"):
                 if "target" in path.parts:
                     continue
-                if "docs/user" in path.read_text(encoding="utf-8", errors="replace"):
+                text = path.read_text(encoding="utf-8", errors="replace")
+                if self.names_the_guide(text):
                     found.add(path.relative_to(ci_changes.ROOT).as_posix())
         self.assertEqual(
             found,

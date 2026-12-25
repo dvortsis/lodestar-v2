@@ -70,11 +70,11 @@ The Surface column names the part of this review's surface a finding is in.
 | S5-02 | important | fixed on main, held | update | held until a release with the fix (§5) |
 | S5-03 | important | fixed on main, held | update, key chain | held until a release with the fix (§5) |
 | S5-04 | important | fixed on main, held | update | held until a release with the fix (§5) |
-| S5-05 | important | held | CI, release | held until a release with the fix (§5) |
-| S5-06 | important | held | CI, supply chain | held until a release with the fix (§5) |
-| S5-07 | important | held | CI, status connector | held until a release with the fix (§5) |
+| S5-05 | important | fixed on main, held | CI, release | held until a release with the fix (§5) |
+| S5-06 | important | fixed on main, held | CI, supply chain | held until a release with the fix (§5) |
+| S5-07 | important | fixed on main, held | CI, status connector | held until a release with the fix (§5) |
 | S5-08 | important | held | CI, operator | held until a release with the fix (§5) |
-| S5-09 | important | held | CI, self-hosted runner | held until a release with the fix (§5) |
+| S5-09 | important | fixed on main, held | CI, self-hosted runner | held until a release with the fix (§5) |
 | S5-10 | important | fixed on main, held | key chain | held until a release with the fix (§5) |
 | S5-11 | important | fixed on main, held | Windows host | held until a release with the fix (§5) |
 | S5-12 | important | fixed on main, held | Windows host | held until a release with the fix (§5) |

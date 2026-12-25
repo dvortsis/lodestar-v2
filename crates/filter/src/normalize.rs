@@ -39,6 +39,8 @@ mod confusables;
 pub const MAX_TOKENS: usize = 1 << 19;
 /// Single letters in a row that read as a spelled-out word.
 const MIN_SPELLED: usize = 3;
+/// How long a word that marks an age is where a row is read in more ways.
+const MIN_TRIMMED_AGE: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
@@ -320,6 +322,22 @@ fn leet(c: char) -> Option<char> {
         '$' => 's',
         _ => return None,
     })
+}
+
+/// Writes `text` into `form`, each character that stands for a letter
+/// ([`leet`]) as what `of` makes of it and that letter. What's between
+/// them is copied whole.
+fn swap(text: &str, form: &mut String, mut of: impl FnMut(char, char) -> char) {
+    form.clear();
+    let mut rest = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if let Some(letter) = leet(char::from(b)) {
+            form.push_str(&text[rest..i]);
+            form.push(of(char::from(b), letter));
+            rest = i + 1;
+        }
+    }
+    form.push_str(&text[rest..]);
 }
 
 /// ASCII bytes that start a word ([`START`]: letters and digits) or only
@@ -663,8 +681,10 @@ pub struct Tokenizer {
     /// Words ended so far.
     words: u32,
     looks: Looks,
-    /// The first reading's words where a spelling stands, by hash, sorted.
-    seen: Vec<u64>,
+    /// The first reading's words where a spelling stands.
+    seen: Seen,
+    /// Where the spelling starts, and where it ends.
+    seen_at: (i64, i64),
     plain: String,
     swapped: String,
     spelled: String,
@@ -763,6 +783,79 @@ struct Drawn {
     /// One of them isn't an ASCII letter: the row says more than
     /// [`Tokenizer::spelled`].
     other: bool,
+}
+
+impl Drawn {
+    /// Whether the characters in `range` spell a number ([`numbered`]), with
+    /// the signs among them or without, and what finding out costs.
+    fn numbered(&self, range: std::ops::Range<usize>) -> (bool, u64) {
+        let text = &self.text.as_bytes()[range.clone()];
+        let once = cost::NUMBERED + text.len() as u64 * cost::NUMBERED_BYTE;
+        if numbered(text) {
+            return (true, once);
+        }
+        let mut without = [0; MAX_PLANNED_BYTES];
+        let mut n = 0;
+        for (i, b) in range.zip(text) {
+            if self.signs >> i & 1 == 0 {
+                without[n] = *b;
+                n += 1;
+            }
+        }
+        match n < text.len() {
+            true => (numbered(&without[..n]), 2 * once),
+            false => (false, once),
+        }
+    }
+}
+
+/// Words by their position, each found without a search.
+#[derive(Debug, Default)]
+struct Seen {
+    /// The first position with a word.
+    low: u32,
+    /// Where each position's words start in `hashes`, from `low` on, and
+    /// where the last one's end.
+    starts: Vec<u32>,
+    hashes: Vec<u64>,
+}
+
+impl Seen {
+    /// Keeps the words of `tokens`, but for the extra ones, in place of
+    /// those kept.
+    fn fill(&mut self, tokens: &[Token]) {
+        let words = || tokens.iter().filter(|t| !t.extra());
+        self.starts.clear();
+        self.hashes.clear();
+        let (Some(low), Some(high)) = (words().map(|t| t.pos).min(), words().map(|t| t.pos).max())
+        else {
+            return;
+        };
+        self.low = low;
+        let at = |t: &Token| (t.pos - low) as usize;
+        // How many each has, one place further on: then where each starts,
+        // which moves on to where it ends as its words go in.
+        self.starts.resize((high - low) as usize + 3, 0);
+        words().for_each(|t| self.starts[at(t) + 2] += 1);
+        for i in 2..self.starts.len() {
+            self.starts[i] += self.starts[i - 1];
+        }
+        self.hashes.resize(words().count(), 0);
+        for t in words() {
+            let start = &mut self.starts[at(t) + 1];
+            self.hashes[*start as usize] = t.hash;
+            *start += 1;
+        }
+    }
+
+    /// The words at position `pos`.
+    fn at(&self, pos: i64) -> &[u64] {
+        let i = usize::try_from(pos - i64::from(self.low)).ok();
+        match i.and_then(|i| self.starts.get(i..i.checked_add(2)?)) {
+            Some(&[start, end]) => &self.hashes[start as usize..end as usize],
+            _ => &[],
+        }
+    }
 }
 
 /// Where the word being read stands with its look-alike spelling.
@@ -959,6 +1052,10 @@ mod cost {
     pub const DRAWN: u64 = 80;
     /// A character put on such a row.
     pub const DRAWN_BYTE: u64 = 4;
+    /// Finding out whether a row spells a number ([`super::numbered`]), plus
+    /// [`NUMBERED_BYTE`] per byte.
+    pub const NUMBERED: u64 = 40;
+    pub const NUMBERED_BYTE: u64 = 8;
     /// A character of non-ASCII text whose reading is cached, plus
     /// [`OP`] per [`super::Op`].
     pub const CHAR: u64 = 6;
@@ -1104,6 +1201,27 @@ impl Tokenizer {
             for c in text.chars() {
                 let slot = c as usize % CHARS;
                 let metered = self.limit != 0;
+                // Between words, for a character this read has met and found
+                // in its slot: it's charged as below, and changes nothing.
+                if self.word.is_empty()
+                    && self.looks == Looks::Same
+                    && c.is_ascii()
+                    && c != '/'
+                    && (WORD[c as usize] == 0
+                        || matches!(c, '@' | '$') && self.drawn.text.len() > MAX_PLANNED_BYTES)
+                    && self.chars[slot].key == c as u32
+                    && (!metered || self.chars[slot].round == self.round)
+                {
+                    let plan = &self.chars[slot];
+                    self.work += cost::CHAR + plan.ops.len() as u64 * cost::OP;
+                    if metered {
+                        self.cold += cost::CHAR_PLAN + plan.decomposed * cost::DECOMPOSED;
+                    }
+                    if self.over() {
+                        return;
+                    }
+                    continue;
+                }
                 let fresh = if self.chars[slot].key == c as u32 {
                     metered && self.chars[slot].round != self.round
                 } else if metered && self.chars[slot].round == self.round {
@@ -1258,6 +1376,14 @@ impl Tokenizer {
     /// Emits the word's tokens: its parts, its whole form if it split,
     /// its letter-for-number reading, and joins spelled-out letters.
     fn end_word(&mut self, out: &mut Vec<Token>) {
+        // Between words, which most of them are.
+        if self.word.is_empty() {
+            self.words = self.words.wrapping_add(1);
+            if self.looks == Looks::Mixed {
+                self.looks = Looks::Same;
+            }
+            return;
+        }
         let word = std::mem::take(&mut self.word);
         if !word.is_empty() {
             let alt = std::mem::take(&mut self.alt);
@@ -1349,22 +1475,20 @@ impl Tokenizer {
     /// Emits a look-alike spelling of what was read from position `first`
     /// on, whose tokens start at `out[at]`: from there, and where it splits
     /// into more or fewer words, up to the same end too, so the words on
-    /// either side stay next to it. A word the first reading has there is
-    /// no extra.
+    /// either side stay next to it. A word the first reading has at either
+    /// place is no extra.
     fn emit_alt(&mut self, alt: &str, (first, at): (u32, usize), out: &mut Vec<Token>) {
         let there = &out[at..];
         self.work += cost::LOOKS + there.len() as u64 * cost::TOKEN;
-        self.seen.clear();
-        self.seen
-            .extend(there.iter().filter(|t| !t.extra()).map(|t| t.hash));
-        self.seen.sort_unstable();
+        self.seen.fill(there);
         let first = i64::from(first);
         let end = i64::from(self.pos);
+        self.seen_at = (first, end);
         let advance = i64::from(self.emit_at::<true>(alt, first, out));
         if advance != 0 && first + advance != end {
             self.emit_at::<true>(alt, end - advance, out);
         }
-        if advance == 0 || !extras_on(Extras::All) {
+        if advance == 0 || !extras_on(Extras::Spelled) {
             return;
         }
         // From where it starts to where it ends, whatever stands between.
@@ -1395,8 +1519,8 @@ impl Tokenizer {
 
     /// [`Tokenizer::emit`] at `first`, or, for a look-alike spelling
     /// (`ALT`), the word's tokens as extra ones there: the text's own
-    /// words and runs go on as they were, and one in
-    /// [`Tokenizer::seen`] isn't repeated. Returns how many positions the
+    /// words and runs go on as they were, and one the first reading has at
+    /// either place ([`Tokenizer::seen`]) isn't repeated. Returns how many positions the
     /// word takes, zero where it isn't read.
     fn emit_at<const ALT: bool>(&mut self, word: &str, first: i64, out: &mut Vec<Token>) -> u32 {
         if word.is_empty() || self.over() {
@@ -1493,19 +1617,27 @@ impl Tokenizer {
         );
         let mut cut = false;
         let advance = plan.advance;
+        // Whether the first reading has the word where the spelling does,
+        // counted from its start or from its end.
+        let (seen, (from, to)) = (&self.seen, self.seen_at);
+        let has = |t: &Token| {
+            if !extras_on(Extras::All) {
+                return seen.hashes.contains(&t.hash);
+            }
+            [from, to - i64::from(advance)]
+                .iter()
+                .any(|at| seen.at(at + i64::from(t.pos)).contains(&t.hash))
+        };
         for (t, guarded) in &plan.tokens {
             if !guarded || out.len() - self.start < MAX_TOKENS {
                 let Ok(pos) = u32::try_from(first + i64::from(t.pos)) else {
                     continue;
                 };
-                let t = Token { pos, ..*t };
                 // `emit_alt` finds the ends itself.
-                if ALT
-                    && (matches!(t.kind, Kind::ExtraEnd(_))
-                        || self.seen.binary_search(&t.hash).is_ok())
-                {
+                if ALT && (matches!(t.kind, Kind::ExtraEnd(_)) || has(t)) {
                     continue;
                 }
+                let t = Token { pos, ..*t };
                 out.push(if ALT { t.as_extra() } else { t });
             } else {
                 cut = true;
@@ -1742,7 +1874,7 @@ impl Tokenizer {
 
     /// [`Tokenizer::draw`] for one the first reading has as `read`.
     fn draw_as(&mut self, b: u8, read: u8, lone: Lone, out: &mut Vec<Token>) {
-        if !extras_on(Extras::All) {
+        if !extras_on(Extras::Spelled) {
             return;
         }
         if b.is_ascii_digit() && leet(char::from(b)).is_none() {
@@ -1801,18 +1933,40 @@ impl Tokenizer {
         };
         for from in left_out(before) {
             for to in left_out(after) {
-                self.row_word(&d, from..n - to, out);
+                self.row_word(&d, from..n - to, 0, out);
+            }
+        }
+        // And in more ways, unless it spells a number.
+        let (from, to) = (before, n - after);
+        if extras_on(Extras::All) && d.letters >= 2 && to - from > MIN_SPELLED {
+            let (number, work) = d.numbered(from..to);
+            self.work += work;
+            if !number {
+                for (from, to) in [(from + 1, to), (from, to - 1), (from + 1, to - 1)] {
+                    if to >= from + MIN_SPELLED {
+                        self.row_word(&d, from..to, MIN_TRIMMED_AGE, out);
+                    }
+                }
             }
         }
         self.drawn = d;
     }
 
     /// Emits what [`Tokenizer::end_drawn`] does for the characters of `d`
-    /// in `range`.
-    fn row_word(&mut self, d: &Drawn, range: std::ops::Range<usize>, out: &mut Vec<Token>) {
+    /// in `range`, with the words that mark an age of `age` characters or
+    /// more.
+    fn row_word(
+        &mut self,
+        d: &Drawn,
+        range: std::ops::Range<usize>,
+        age: usize,
+        out: &mut Vec<Token>,
+    ) {
         self.work += cost::DRAWN;
         let places = &d.places[range.clone()];
-        let spells = places.len() >= MIN_SPELLED && d.letters >= 2 && d.other;
+        let spells = places.len() >= MIN_SPELLED
+            && d.letters >= 2
+            && (d.other || range.len() < d.text.len());
         let mut tokens = std::mem::take(&mut self.row_tokens);
         for text in [&d.text, &d.read]
             .into_iter()
@@ -1821,7 +1975,7 @@ impl Tokenizer {
             let text = &text[range.clone()];
             self.work += text.len() as u64 * cost::BYTE;
             tokens.clear();
-            for (from, to, hash) in age_words(text) {
+            for (from, to, hash) in age_words(text).filter(|(from, to, _)| to - from + 1 >= age) {
                 let (start, end) = (places[from].0, places[to].1);
                 tokens.push((Token::age_word(hash, start, end), true));
             }
@@ -1917,7 +2071,7 @@ fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut Strin
     let special = raw.bytes().any(|b| matches!(b, b'@' | b'$'));
     plain.clear();
     if special {
-        plain.extend(raw.chars().filter(|c| !matches!(c, '@' | '$')));
+        plain.extend(raw.split(['@', '$']));
     } else {
         plain.push_str(raw);
     }
@@ -1978,13 +2132,12 @@ fn make_plan(plan: &mut Plan, most: u32, plain: &mut String, swapped: &mut Strin
             plan.tokens.push((Token::new(0, plain), true));
         }
         if swappable() {
-            swapped.clear();
-            swapped.extend(raw.chars().map(|c| leet(c).unwrap_or(c)));
+            swap(raw, swapped, |_, letter| letter);
             if *swapped != *plain && swapped.chars().all(alphabetic) {
                 plan.tokens.push((Token::new(0, swapped), true));
             }
             plan.formed = extra_forms(&plan.word, most, &mut plan.tokens, swapped);
-            if extras_on(Extras::All) {
+            if extras_on(Extras::Spelled) {
                 for (from, to, hash) in whole_age_words(&plan.word) {
                     let [start, end] = [from, to].map(|at| part_of(&plan.word, at));
                     if end > start {
@@ -2129,6 +2282,93 @@ fn is_episode(run: &str) -> bool {
     })
 }
 
+/// Whether a row spells a number: a season, episode, date, version or
+/// resolution, or the word beside one. Its letters are words that stand
+/// beside a number ([`beside`]), or a single one where a number has it
+/// ([`SHAPES`]).
+fn numbered(row: &[u8]) -> bool {
+    let mut shape = [0; 6];
+    let mut n = 0;
+    let mut rest = row;
+    while !rest.is_empty() {
+        let run = rest.iter().take_while(|b| !b.is_ascii_digit()).count();
+        let letters = &rest[..run];
+        let digits = rest[run..].iter().take_while(|b| b.is_ascii_digit());
+        rest = &rest[run + digits.count()..];
+        let letter = match letters {
+            _ if all_beside(letters) => None,
+            [b] => Some(*b),
+            _ => return false,
+        };
+        // The last run may have no digits after it.
+        let digit =
+            (!rest.is_empty() || row.last().is_some_and(u8::is_ascii_digit)).then_some(b'0');
+        for b in letter.into_iter().chain(digit) {
+            if b == b'0' && n > 0 && shape[n - 1] == b'0' {
+                continue;
+            }
+            if n == shape.len() {
+                return false;
+            }
+            shape[n] = b;
+            n += 1;
+        }
+    }
+    let shape = &shape[..n];
+    !row.is_empty() && (n == 0 || SHAPES.iter().any(|s| s.as_bytes() == shape))
+}
+
+/// The shapes of a number that has single letters: a 0 for each run of its
+/// digits, and no word that stands beside a number.
+const SHAPES: [&str; 23] = [
+    "0", "s0", "e0", "s0e", "0e", "0e0", "s0e0", "s0e0e", "s0e0e0", "s0e0p", "s0e0i", "v0", "v0a",
+    "v0b", "v0a0", "v0b0", "v0r0", "0p", "0i", "0k", "0x0", "0x0p", "0x0i",
+];
+
+/// Whether `letters` are words that stand beside a number, one after the
+/// other: each place is looked at once, however many ways lead there.
+fn all_beside(letters: &[u8]) -> bool {
+    // A bit for each place a word ends at, or the first starts at.
+    let mut ends = 1u128;
+    debug_assert!(letters.len() <= MAX_PLANNED_BYTES);
+    for at in 0..letters.len() {
+        if ends >> at == 0 {
+            return false;
+        }
+        if ends >> at & 1 == 1 {
+            let words = beside(letters[at]).iter();
+            for w in words.filter(|w| letters[at..].starts_with(w.as_bytes())) {
+                ends |= 1 << (at + w.len());
+            }
+        }
+    }
+    ends >> letters.len() & 1 == 1
+}
+
+/// The words that stand beside a number and start with `first`.
+fn beside(first: u8) -> &'static [&'static str] {
+    match first {
+        b'a' => &["alpha", "am", "apr", "april", "aug", "august"],
+        b'b' => &["beta", "bit", "build"],
+        b'c' => &["cd", "ch", "chapter"],
+        b'd' => &["dec", "december", "disc", "disk", "dvd"],
+        b'e' => &["ep", "episode", "eps"],
+        b'f' => &["feb", "february", "fps", "fri"],
+        b'h' => &["hd"],
+        b'j' => &["jan", "january", "jul", "july", "jun", "june"],
+        b'm' => &["mar", "march", "may", "mon"],
+        b'n' => &["nd", "no", "nov", "november"],
+        b'o' => &["oct", "october"],
+        b'p' => &["part", "pm", "pt"],
+        b'r' => &["rc", "rd", "rev"],
+        b's' => &["season", "sep", "sept", "september", "st", "sun"],
+        b't' => &["th"],
+        b'v' => &["ver", "version", "vol", "volume"],
+        b'w' => &["wed"],
+        _ => &[],
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// The extra tokens this thread's tokenizers make, and charge for
@@ -2144,6 +2384,8 @@ pub(crate) enum Extras {
     /// A word's own.
     Words,
     /// Spelled-out words' too, and where a word ends.
+    Spelled,
+    /// What X-filter19-fix-c adds.
     All,
 }
 
@@ -2180,20 +2422,28 @@ fn extra_forms(raw: &str, most: u32, tokens: &mut Vec<(Token, bool)>, form: &mut
     let mut run: Option<(usize, u32)> = None;
     let mut letters: Option<(usize, u32, usize)> = None;
     let mut count = 0;
-    let mut chars = raw.char_indices();
+    let mut after = 0;
     loop {
-        let next = chars.next();
-        let at = next.map_or(raw.len(), |(i, _)| i);
-        if let Some((_, c)) = next {
+        let at = after;
+        let next = raw[at..].chars().next();
+        if let Some(c) = next {
+            after += c.len_utf8();
             if !matches!(c, '@' | '$') {
                 let d = c.is_ascii_digit();
                 part += u32::from(digit.is_some_and(|p| p != d));
                 digit = Some(d);
             }
             if alphabetic(c) {
-                run.get_or_insert((at, part));
-                letters.get_or_insert((at, part, at)).2 = at + c.len_utf8();
                 count += 1;
+                // The letters after it are of the same part.
+                if c.is_ascii() {
+                    let more = &raw.as_bytes()[after..];
+                    let more = more.iter().take_while(|b| b.is_ascii_alphabetic());
+                    let more = more.count();
+                    (after, count) = (after + more, count + more);
+                }
+                run.get_or_insert((at, part));
+                letters.get_or_insert((at, part, at)).2 = after;
                 continue;
             }
             if leet(c).is_some() {
@@ -2230,15 +2480,14 @@ fn extra_forms(raw: &str, most: u32, tokens: &mut Vec<(Token, bool)>, form: &mut
                         return formed;
                     }
                     let mut nth = 0;
-                    form.clear();
-                    form.extend(text.chars().map(|c| {
+                    swap(text, form, |c, letter| {
                         if c != '1' {
-                            return leet(c).unwrap_or(c);
+                            return letter;
                         }
                         let l = if ones <= 2 { way >> nth & 1 } else { way };
                         nth += 1;
                         if l == 1 { 'l' } else { 'i' }
-                    }));
+                    });
                     let t = Token::new(pos, form).as_extra();
                     // Beside the forms so far, only the word's whole and
                     // swapped ones, the last two before, can be the same.
@@ -2800,35 +3049,241 @@ pub(crate) mod tests {
             );
             out
         };
-        let mut checked = 0;
-        let mut charged = 0u64;
-        let mut tok = Tokenizer::default();
-        for case in 0..48u64 {
-            let (name, mut paths) = colliding(case * 7 + 1);
-            // Words of many parts, each with more tokens than an entry
-            // holds in place, and distinct numbers past every table.
-            paths.extend((0..3_000u64).map(|i| {
-                vec![
-                    format!("a{}b{}c{}d", i % 97, i % 89, i % 83),
-                    format!("{}", i * 7 + case),
-                ]
-            }));
-            let (work, cold, metered_out) = metered(&mut tok, &name, &paths);
-            if work > crate::core::BUDGET {
-                continue;
+        let pinned = |extras: Extras| {
+            EXTRAS.set(extras);
+            let mut checked = 0;
+            let mut charged = 0u64;
+            let mut tok = Tokenizer::default();
+            for case in 0..48u64 {
+                let (name, mut paths) = colliding(case * 7 + 1);
+                // Words of many parts, each with more tokens than an entry
+                // holds in place, and distinct numbers past every table.
+                paths.extend((0..3_000u64).map(|i| {
+                    vec![
+                        format!("a{}b{}c{}d", i % 97, i % 89, i % 83),
+                        format!("{}", i * 7 + case),
+                    ]
+                }));
+                let (work, cold, metered_out) = metered(&mut tok, &name, &paths);
+                if work > crate::core::BUDGET {
+                    continue;
+                }
+                checked += 1;
+                charged = charged.wrapping_mul(1_000_003).wrapping_add(work);
+                charged = charged.wrapping_mul(1_000_003).wrapping_add(cold);
+                let plain = unmetered(&mut Tokenizer::default(), &name, &paths);
+                assert_eq!(metered_out, plain, "case {case}");
             }
-            checked += 1;
-            charged = charged.wrapping_mul(1_000_003).wrapping_add(work);
-            charged = charged.wrapping_mul(1_000_003).wrapping_add(cold);
-            let plain = unmetered(&mut Tokenizer::default(), &name, &paths);
-            assert_eq!(metered_out, plain, "case {case}");
+            assert!(checked >= 24, "only {checked} cases fit the budget");
+            // Every case's work and cold work, folded, so no word is lost from
+            // a table and planned, or charged, again (last changed for the
+            // extra tokens, X-filter19-fix-c).
+            assert_eq!(checked, 48);
+            charged
+        };
+        // As version 11 of the core was charged, and with what's read since.
+        assert_eq!(pinned(Extras::Spelled), 14_910_903_126_563_065_138);
+        assert_eq!(pinned(Extras::All), 7_673_867_513_069_609_865);
+    }
+
+    /// What a read is charged decides what's too large to judge, so how the
+    /// work is done never changes it. These are the charges of version 11 of
+    /// the core, as numbers: work and cold work in the joined reading, then
+    /// in the earlier one. Reading more since is charged on top, only where
+    /// there's more to read ([`reading_more_only_adds_charges`]).
+    #[test]
+    fn a_read_is_charged_what_it_was() {
+        type Row = (&'static str, &'static [&'static [&'static str]], [u64; 4]);
+        let rows: &[Row] = &[
+            ("garden road.2024", &[], [756, 680, 756, 680]),
+            ("été", &[], [974, 1330, 974, 1330]),
+            ("é        a", &[], [1696, 3614, 1696, 3614]),
+            ("é - _ . , ! ( ) [ ] a", &[], [4574, 7024, 4574, 7024]),
+            ("é. / . / a", &[], [2234, 3614, 2234, 3614]),
+            ("é@@@@@@@@ $$$$ @ $", &[], [1947, 6052, 1947, 6052]),
+            ("лето дорога сезон лето", &[], [4991, 8058, 4991, 8058]),
+            ("ⅷ ㎏ ﬁ é e\u{301}", &[], [3988, 4720, 3988, 4720]),
+            ("gar\u{605}den ro\u{605}ad", &[], [4010, 4486, 3846, 4902]),
+            (
+                "gar\u{605}den1road2\u{605}garden3road",
+                &[],
+                [5420, 8860, 5196, 9216],
+            ),
+            ("\u{605} \u{605} \u{605}é", &[], [2275, 2162, 1345, 2162]),
+            ("g4rden r0ad 1l1 é", &[], [5707, 6924, 5707, 6924]),
+            ("2@2gardenroad2@2road é", &[], [4477, 7602, 4477, 7602]),
+            (
+                "né",
+                &[&["été", "a.  é"], &["été", "b /é"], &["лето", "a.  é"]],
+                [5974, 9606, 5974, 9606],
+            ),
+            (
+                "name",
+                &[&["gar\u{605}den", "é  1"], &["gar\u{605}den", "é  2"]],
+                [5446, 6134, 5376, 6342],
+            ),
+            // Two characters a table's length apart, which trade places.
+            (
+                "é \u{8E9} é \u{8E9} é \u{8E9}",
+                &[],
+                [1962, 4316, 1962, 4316],
+            ),
+            (
+                "é \u{820} \u{820} \u{820} \u{820}",
+                &[],
+                [1991, 3092, 1991, 3092],
+            ),
+        ];
+        let owned = |paths: &[&[&str]]| -> Vec<Vec<String>> {
+            paths
+                .iter()
+                .map(|p| p.iter().map(|s| s.to_string()).collect())
+                .collect()
+        };
+        // On a new tokenizer, and on one that has read all the rest.
+        let (mut joined, mut split) = (Tokenizer::default(), Tokenizer::splitting());
+        let mut charges = |name: &str, paths: &[Vec<String>]| {
+            let (work, cold, _) = metered(&mut Tokenizer::default(), name, paths);
+            let (split_work, split_cold, _) = metered(&mut Tokenizer::splitting(), name, paths);
+            let found = [work, cold, split_work, split_cold];
+            let (work, cold, _) = metered(&mut joined, name, paths);
+            let (split_work, split_cold, _) = metered(&mut split, name, paths);
+            assert_eq!([work, cold, split_work, split_cold], found, "{name}");
+            found
+        };
+        for extras in [Extras::Spelled, Extras::All] {
+            EXTRAS.set(extras);
+            for (name, paths, charged) in rows {
+                assert_eq!(charges(name, &owned(paths)), *charged, "{name} {paths:?}");
+            }
         }
-        assert!(checked >= 24, "only {checked} cases fit the budget");
-        // Every case's work and cold work, folded, so no word is lost from
-        // a table and planned, or charged, again (last changed for the
-        // extra tokens, X-filter04-08-fix).
-        assert_eq!(checked, 48);
-        assert_eq!(charged, 14_910_903_126_563_065_138);
+        // More to read in these, or to look at.
+        for (name, before, now) in [
+            (
+                "@ $ @ $ y o @ é",
+                [3260, 5376, 3260, 5376],
+                [3678, 5376, 3678, 5376],
+            ),
+            (
+                "g a r d e n é r 0 a d",
+                [5141, 8932, 5141, 8932],
+                [5990, 8932, 5990, 8932],
+            ),
+            (
+                "x g 4 r d e n x",
+                [2019, 1696, 2019, 1696],
+                [2745, 1696, 2745, 1696],
+            ),
+            (
+                "road / x g 4 r d e n 2 é",
+                [6802, 9662, 6802, 9662],
+                [7487, 9662, 7487, 9662],
+            ),
+            (
+                "s 0 1 e 0 1",
+                [1186, 1272, 1186, 1272],
+                [1274, 1272, 1274, 1272],
+            ),
+        ] {
+            EXTRAS.set(Extras::Spelled);
+            assert_eq!(charges(name, &[]), before, "{name}");
+            EXTRAS.set(Extras::All);
+            assert_eq!(charges(name, &[]), now, "{name}");
+        }
+        // And of many texts made of such pieces, folded into one number.
+        let pieces = [
+            " ", "  ", ".", "-", "/", "@", "$", "@@@@", "$ ", "a", "y", "1", "garden", "g4rden",
+            "2024", "é", "\u{8E9}", "\u{820}", "лето", "\u{437}", "\u{605}", "\u{2065}", "ﬁ", "½",
+            "سورة", "1l1",
+        ];
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut below = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        let (mut before, mut now) = (0u64, 0u64);
+        for _ in 0..4_000 {
+            let mut text = |most: usize| -> String {
+                (0..below(most))
+                    .map(|_| pieces[below(pieces.len())])
+                    .collect()
+            };
+            let name = text(90);
+            let paths: Vec<Vec<String>> = (0..3).map(|_| vec![text(6), text(30)]).collect();
+            for (extras, folded) in [(Extras::Spelled, &mut before), (Extras::All, &mut now)] {
+                EXTRAS.set(extras);
+                for n in charges(&name, &paths) {
+                    *folded = folded.wrapping_mul(1_000_003).wrapping_add(n);
+                }
+            }
+        }
+        assert_eq!(before, 15_249_017_327_288_663_727);
+        assert_eq!(now, 3_167_860_963_260_436_076);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
+
+        /// What a read has made since version 11 of the core only adds
+        /// tokens and work of reading the text: none where no three
+        /// characters stand on their own in a row and no spelling runs on
+        /// over the end of a word. (A judgment can still cost less, where a
+        /// hold comes before the classifier is asked.)
+        #[test]
+        fn reading_more_only_adds_charges(
+            pieces in proptest::collection::vec((
+                proptest::sample::select(vec![
+                    "a", "g", "x", "y", "4", "0", "2", "@", "$", "garden", "g4rden", "years", "2024",
+                    "é", "лето", "\u{437}", "\u{1D00}", "\u{D7}", "\u{6F6}", "\u{605}", "gar\u{605}den",
+                ]),
+                proptest::sample::select(vec![" ", " ", " ", ".", "-", "/", ""]),
+            ), 0..24),
+        ) {
+            let text: String = pieces.iter().map(|(p, gap)| format!("{p}{gap}")).collect();
+            for new in [Tokenizer::default, Tokenizer::splitting] {
+                let read = |extras| {
+                    EXTRAS.set(extras);
+                    metered(&mut new(), &text, &[])
+                };
+                let (before, now) = (read(Extras::Spelled), read(Extras::All));
+                proptest::prop_assert!(now.0 >= before.0 && now.1 == before.1, "{text:?}");
+                let mut left = now.2.clone();
+                for t in &before.2 {
+                    let at = left.iter().position(|l| l == t);
+                    proptest::prop_assert!(at.is_some(), "{text:?} {t:?}");
+                    left.remove(at.unwrap());
+                }
+                proptest::prop_assert!(left.iter().all(Token::extra), "{text:?}");
+                // Words of two characters or more, apart from each other.
+                let lone = pieces.iter().any(|(p, gap)| p.chars().count() < 2 || gap.is_empty());
+                if !lone {
+                    proptest::prop_assert_eq!(now, before, "{:?}", text);
+                }
+            }
+        }
+    }
+
+    /// So is a read of many signs, and one that passes its limit between
+    /// two words.
+    #[test]
+    fn long_runs_between_words_are_charged_what_they_were() {
+        let signs = format!("é {}", "@ ".repeat(70));
+        let charges = |mut tok: Tokenizer| {
+            let (work, cold, _) = metered(&mut tok, &signs, &[]);
+            [work, cold]
+        };
+        assert_eq!(charges(Tokenizer::default()), [2_689, 44_322]);
+        assert_eq!(charges(Tokenizer::splitting()), [2_689, 44_322]);
+        let stopped = |mut tok: Tokenizer| {
+            tok.meter(2_000);
+            tok.text(&format!("é{}garden", " ".repeat(1_000)), &mut Vec::new());
+            assert!(tok.over());
+            tok.work()
+        };
+        assert_eq!(stopped(Tokenizer::default()), 2_043);
+        assert_eq!(stopped(Tokenizer::splitting()), 2_043);
     }
 
     /// The earlier reading's tokenizer is kept per thread: a split read
@@ -3389,6 +3844,129 @@ pub(crate) mod tests {
         }
     }
 
+    /// A spelled-out word is read at its own place beside another character
+    /// on its own, before it, after it or both.
+    #[test]
+    fn a_spelled_out_word_is_read_beside_another_character() {
+        for spelled in spellings("garden")
+            .chain(digits_for_letters("garden"))
+            .step_by(3)
+        {
+            let letters: Vec<String> = spelled.chars().map(String::from).collect();
+            let word = letters.join(" ");
+            for c in ["x", "4", "2"] {
+                for (text, pos) in [
+                    (format!("{c} {word}"), 1),
+                    (format!("{word} {c}"), 0),
+                    (format!("{c} {word} {c}"), 1),
+                    (format!("plain {c} {word} {c} plain"), 2),
+                ] {
+                    // As its own word, or as the start of the row it's in.
+                    let mut out = Vec::new();
+                    Tokenizer::default().text(&text, &mut out);
+                    let found: Vec<u32> = out
+                        .iter()
+                        .filter(|t| t.hash == term_hash("garden"))
+                        .map(|t| t.pos)
+                        .collect();
+                    assert!(found.contains(&pos), "{text} {found:?}");
+                }
+            }
+        }
+        // However many of its characters are digits.
+        for (word, spelled) in [
+            ("garden", "g a r d e n"),
+            ("lexa", "l 3 x 4"),
+            ("golden", "g 0 l d 3 n"),
+            ("rolea", "r 0 l 3 4"),
+        ] {
+            for c in ["x", "4", "@"] {
+                for (text, pos) in [
+                    (format!("{c} {spelled}"), u32::from(c != "@")),
+                    (format!("{spelled} {c}"), 0),
+                    (format!("{c} {spelled} {c}"), u32::from(c != "@")),
+                ] {
+                    assert!(reads(&text, word, pos), "{text} {:?}", extras(&text));
+                }
+            }
+        }
+    }
+
+    /// So is a word that marks a number as an age.
+    #[test]
+    fn a_spelled_out_age_is_read_beside_another_character() {
+        for text in ["12 x y 3 a r s", "12 y 3 a r s x", "12 x y e 4 r s x"] {
+            // In its own place, whichever its characters are in the row.
+            let years = term_hash("years");
+            let at = 5 + u32::from(text.starts_with("12 x"));
+            let found = extras(text)
+                .iter()
+                .any(|t| (t.pos, t.hash, t.kind) == (at, years, Kind::ExtraEnd(4)));
+            assert!(found, "{text} {:?}", extras(text));
+        }
+    }
+
+    /// A row that spells a number is left whole: a season or episode, a
+    /// date, a version, a resolution.
+    #[test]
+    fn a_spelled_out_number_is_left_whole() {
+        for number in [
+            "s01e02",
+            "s1",
+            "season1",
+            "season01episode02",
+            "ep12",
+            "vol3",
+            "part2",
+            "12jan2024",
+            "2024mar05",
+            "3rd",
+            "20241223",
+            "v12",
+            "v1b2",
+            "ver2",
+            "version10",
+            "1080p",
+            "720i",
+            "4k",
+            "1920x1080",
+            "60fps",
+            "s01e01e02",
+            "1stjan",
+            "season2",
+            "episode28",
+            "march8",
+            "version26",
+            "15thmay",
+            "5thjan1",
+            "eps01",
+            "10beta",
+            "v10beta1",
+            "v10alpha1",
+            "mon1jan",
+            "season1e1",
+            "s1ep1",
+            "s1@e1",
+        ] {
+            assert!(numbered(number.replace('@', "").as_bytes()), "{number}");
+            let letters: Vec<String> = number.chars().map(String::from).collect();
+            for gap in [" ", ".", "-"] {
+                let text = format!("plain {} plain", letters.join(gap));
+                let read = |kind| {
+                    EXTRAS.set(kind);
+                    extras(&text)
+                };
+                assert_eq!(read(Extras::All), read(Extras::Spelled), "{text}");
+            }
+        }
+        for word in [
+            "garden", "g4rden", "xg4rden", "1garden2", "", "l3x4", "l3x4x", "4l3x4x", "0garden",
+            "g0ld3n",
+        ] {
+            assert!(!numbered(word.as_bytes()), "{word}");
+        }
+    }
+
     /// A row of characters is read by itself.
     #[test]
     fn a_row_is_read_by_itself() {
@@ -3527,6 +4105,150 @@ pub(crate) mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// Each word that stands beside a number is one, before it, after it,
+    /// by itself and beside each other word; so is each shape.
+    #[test]
+    fn every_word_beside_a_number_is_known() {
+        let words = "season episode eps ep vol volume part pt disc disk cd dvd chapter ch no \
+                     version ver rev build alpha beta rc st nd rd th fps am pm hd bit january \
+                     february march april june july august september october november december \
+                     jan feb mar apr may jun jul aug sept sep oct nov dec mon wed fri sun";
+        let words: Vec<&str> = words.split_whitespace().collect();
+        assert_eq!(
+            (b'a'..=b'z').map(|b| beside(b).len()).sum::<usize>(),
+            words.len()
+        );
+        let is = |row: String| assert!(numbered(row.as_bytes()), "{row}");
+        for w in &words {
+            is(w.to_string());
+            is(format!("{w}10"));
+            is(format!("10{w}"));
+            for other in &words {
+                is(format!("{w}{other}"));
+                is(format!("{w}4{other}"));
+            }
+            assert!(!numbered(format!("q{w}1").as_bytes()), "{w}");
+            assert!(!numbered(format!("1{w}q").as_bytes()), "{w}");
+        }
+        let shapes = "1 s1 e1 s1e 1e 1e1 s1e1 s1e1e s1e1e1 s1e1p s1e1i v1 v1a v1b v1a1 v1b1 \
+                      v1r1 1p 1i 1k 1x1 1x1p 1x1i";
+        assert_eq!(shapes.split_whitespace().count(), SHAPES.len());
+        for shape in shapes.split_whitespace() {
+            is(shape.to_string());
+            is(shape.replace('1', "10"));
+            if shape.starts_with('1') {
+                is(format!("may{shape}"));
+            }
+        }
+    }
+
+    /// Words one after the other are found however they split, as trying
+    /// every split finds them.
+    #[test]
+    fn words_beside_a_number_are_found_however_they_split() {
+        fn every_split(run: &str) -> bool {
+            run.is_empty()
+                || (1..=run.len()).any(|n| {
+                    beside(run.as_bytes()[0]).contains(&&run[..n]) && every_split(&run[n..])
+                })
+        }
+        let pieces = [
+            "ep", "eps", "sep", "sept", "s", "t", "th", "h", "no", "nov", "ver", "mar", "e", "p",
+        ];
+        let mut found = 0;
+        for case in 0..pieces.len().pow(4) {
+            let piece = |k: u32| pieces[case / pieces.len().pow(k) % pieces.len()];
+            let run: String = (0..4).map(piece).collect();
+            let is = all_beside(run.as_bytes());
+            assert_eq!(is, every_split(&run), "{run}");
+            found += usize::from(is);
+        }
+        assert!(found > 1_000, "{found}");
+        assert!(all_beside("eps".repeat(MAX_PLANNED_BYTES / 3).as_bytes()));
+    }
+
+    /// A sign among a number's characters is a letter of it, or none.
+    #[test]
+    fn a_number_with_signs_is_left_whole() {
+        for text in [
+            "m @ y 1",
+            "j @ n 1 4",
+            "p @ r t 1",
+            "1 $ t j a n",
+            "s 1 @ e 1",
+            "m a @ y 1",
+        ] {
+            let read = |kind| {
+                EXTRAS.set(kind);
+                extras(text)
+            };
+            assert_eq!(read(Extras::All), read(Extras::Spelled), "{text}");
+        }
+    }
+
+    /// Each word is found where it stands, and only there; an extra one
+    /// isn't.
+    #[test]
+    fn seen_words_are_found_by_their_place() {
+        let mut seen = Seen::default();
+        for places in [
+            &[][..],
+            &[0],
+            &[7],
+            &[3, 3, 9, 4, 3, 9],
+            &[5, 0, 5, 2],
+            &[u32::MAX, u32::MAX - 2],
+        ] {
+            let tokens: Vec<Token> = places
+                .iter()
+                .enumerate()
+                .map(|(i, p)| Token::new(*p, &format!("w{i}")))
+                .chain(places.iter().map(|p| Token::new(*p, "extra").as_extra()))
+                .collect();
+            seen.fill(&tokens);
+            let around = |p: &u32| [-2, -1, 0, 1, 2, 3].map(|d| i64::from(*p) + d);
+            for at in places
+                .iter()
+                .flat_map(around)
+                .chain([i64::MIN / 2, -1, 0, 1])
+            {
+                let words = |t: &&Token| !t.extra() && i64::from(t.pos) == at;
+                let there: Vec<u64> = tokens.iter().filter(words).map(|t| t.hash).collect();
+                assert_eq!(seen.at(at), there, "{places:?} at {at}");
+            }
+        }
+    }
+
+    /// One the first reading has at another place than the spelling does is.
+    #[test]
+    fn a_word_read_elsewhere_is_an_extra() {
+        let mut seen = 0;
+        for s in drawn_like('x').filter(|c| {
+            let mut ops = Vec::new();
+            plan_char(*c, &mut ops);
+            ops == [Op::End]
+        }) {
+            for z in confusables::ZEROS {
+                let d = char::from_u32(*z as u32 + 6).unwrap();
+                if std::iter::once(d).nfkd().ne([d]) {
+                    // The first reading has it as its value.
+                    continue;
+                }
+                let text = format!("{s}2garden3{d}");
+                let first: Vec<u32> = toks(&text)
+                    .iter()
+                    .filter(|t| t.hash == term_hash("garden"))
+                    .map(|t| t.pos)
+                    .collect();
+                if first == [1] {
+                    assert!(reads(&text, "garden", 2), "{text}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 10, "{seen}");
     }
 
     /// A word that starts with an s is read as any other: only a season and

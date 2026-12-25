@@ -893,7 +893,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **The bar:** a failure to set the option fails closed (a refused pin). The slice, X-vpn-bind-win, needs a fresh Opus review and a `/security-review` before merge, and records the `unsafe` block in its decisions file.
     - **Unchanged:** any other `unsafe` still needs the owner (§2.35).
 
-91. **Six build slots** (owner, 2026-11-28T18:01Z, in the runner session): "Yes, increase to 6 slots".
+91. **Six build slots** (owner, 2026-11-28T18:01Z, in the runner session): "Yes, increase to 6 slots". Replaced by §2.127: eight.
     - The runner had proposed going from four to six, with low-risk work in the two extra slots and stepping back if CI queues grow. `runner/slices.yaml` records it as `limits.phase_total: 6`. It replaces §2.85 D6's four build sessions; D6's two test sessions are unchanged (`limits.extra_shared` 2).
     - **The runner's speed-up commitments, made with the proposal.** They don't change the bar (runner/standards.md, the fresh Opus review, green CI):
       - the fresh review starts when the PR opens, in parallel with CI, not after it;
@@ -1089,7 +1089,7 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
      - The loop pauses while testerbox does other heavy work, such as an import pilot. Steps and scripts: `docs/operations/bench-runner.md`, "Optional: automatic restarts". Runner records r61; owner queue item 52 becomes the rotation.
 
 120. **Six slots again** (owner, 2026-12-19, in the runner session: "Raise to six slots").
-     - **What changes:** all six build slots run, in place of §2.110's four. That is §2.91's limit, so `limits.phase_total` in `runner/slices.yaml` stays at 6.
+     - **What changes:** all six build slots run, in place of §2.110's four. That is §2.91's limit, so `limits.phase_total` in `runner/slices.yaml` stays at 6 (eight since §2.127).
      - **Unchanged:** the rest of §2.110.
 
 121. **Duet merges its own build PRs and takes the six slots, then hands them back** (owner, 2026-12-20 to 2026-12-22, three decisions).
@@ -1125,6 +1125,31 @@ Extracted the same way from the owner's messages and answers in the "M0 - M2 sta
     - **Only three pushes,** all of commit `0bb1099cd6f353cdc62d7af0c7844babb44108ad`: `release/v0.6.0`, `v0.6.0-rc.1` and, once the release candidate has passed its soak, `v0.6.0`. The merge-guard hook lets exactly these through, for the runner's session only.
     - **Unchanged:** every other release line and tag, creating or editing releases, the release workflow, environments and rulesets stay the owner's, and so does the approval in GitHub's `release` environment, which every step that publishes an image, a package or an update waits for.
     - **It ends with 0.6.0.** The runner removes the exception from the hook once 0.6.0 is out. 1.0's tags need a new decision.
+
+125. **Release 0.6.0's 24-hour test runs on testerbox** (owner, 2026-12-22, about 04:30Z, in the runner session, asked "Can testerbox run one more 24-hour crawl, for this release?": "Allow it").
+    - It is a third DHT run on testerbox, through the VPN, beside the import recovery run and G-cr-qual (§2.123). It takes lodestar-host's place for this release only.
+    - **Unchanged:** the owner logs in to the VPN, the leak test runs before any crawl, and logs, databases and addresses stay on the machine.
+
+126. **The Legal Notice step shows a summary** (owner, 2026-12-22, in the runner session; two decisions; refines §2.38 and §2.40).
+    - **The summary** (04:49Z), asked "Should the Legal Notice step show a summary, with the full text one click away?": "Show a summary". This answers the visual audit's VA-037. It is for 1.0, not 0.6.0.
+      - **What the owner was told:** people still have to accept, the checkbox is always in view, and the full wording doesn't change.
+    - **The wording** (23:29Z), shown the summary word for word, with what it leaves out and that it is in English only: "Approve the wording". Any later change to those words goes back to the owner. The slice is X-va-legal-summary, which records the text.
+
+127. **Eight build sessions at once** (owner, 2026-12-22T23:03Z, in the runner session). The owner asked "Are there no slices that you could build in parallel if you had more sessions to control?". The runner recommended going from six to eight, with the extra two on work that hardly needs GitHub's machines. The owner: "Raise to eight".
+    - `limits.phase_total` in `runner/slices.yaml` goes from 6 to 8, replacing §2.91's number. The rest of §2.91 stands: filling every slot isn't required, and the runner steps back when CI queues.
+
+128. **An early security check of the 1.0 code** (owner, 2026-12-22, in the runner session, asked "Start the early security check of the 1.0 code now?": "Start security check").
+    - Eight read-only reviewers, one for each surface in `docs/security/v1/`, read what changed since that surface's last review, at `main` 4834f2b7. A second reviewer tried to disprove each serious finding.
+    - It doesn't replace G-v1-security, the review of the release candidate. Its findings are in [`docs/gates/v1/security/early-check.md`](gates/v1/security/early-check.md), by id, severity and surface.
+
+129. **The runner takes care of the open questions it can** (owner, 2026-12-22T14:52Z, in the runner session: "You take care of everything").
+    - **The runner's reading:** it decides performance, cost, order and wording questions itself, and tells the owner. Its first call: no paid GitHub plan for now, because the free CI fixes (X-ci-trim) come first.
+    - **Not covered:** loosening a security or content-safety rule, accepting a security finding as a risk, the Legal Notice's wording (§2.126), and the approvals in GitHub's `release` environment. Those stay the owner's.
+
+130. **The runner fills in and publishes releases** (owner, 2026-12-24, in the runner session: "I want you to do as much of this as you are able to, both now and in the future." Asked "May I change the repository's safety rule so that I can fill in and publish Lodestar's draft releases, starting with 0.6.0?": "Change the release rule").
+    - **What it may do:** put the text of `docs/releases/<tag>.md` into the draft that the release run made, and publish it. Only for a final version whose tag the owner pushed, only through `.github/scripts/publish_release.py`, which checks the draft first, and only in the runner's session.
+    - **What stays the owner's:** pushing the tag, and every approval in GitHub's `release` environment (§2.129), the update manifest's included.
+    - **What stays refused for every session:** creating, deleting or replacing a release or its files, pushing tags, and running the release workflow. It refines X-sec-S5-05-07.
 
 ## 3. Points still open (not decided by the owner)
 - **The libtorrent interop harness.** A commit adding it was rejected *(M0–M2, 10-20 23:41:23)*, possibly as an interruption rather than a refusal. It isn't built.

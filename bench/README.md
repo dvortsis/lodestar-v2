@@ -10,6 +10,7 @@ gates on (architecture §3, §8, §17). Run each in release:
 | `relevance` | Ranking quality: NDCG@10, MRR, recall@50 | `relevance (§8)` |
 | `size-report --dataset` | Every §3 size figure at 10M, with a JSON report ([10M mode](#10m-mode)) | none yet (M8-PERF-3) |
 | `search-bench --dataset` | Every §3 latency row at 10M, steady-state RSS, new torrent → searchable under ingest, cold start, with a JSON report | none yet (M8-PERF-3) |
+| `ingest-bench` | Coordinator ingest and grant p95 together, with four workers over mutual TLS, and the record size on the wire, with a JSON report. Not the 10M case. The worker's memory is `crates/lodestar/tests/worker_rss.rs`'s | none for the times (M8-PERF-2b); the workspace tests run `--smoke`, and `--gate --plant-stall`, which has to fail |
 | `reporting-overhead` (an example: it needs the API crate, a dev-dependency) | Insights' cost: search p95 and ingest with Insights open and the digest running, rollup bytes per year | `reporting overhead (§3)`, nightly |
 | `cold-start` (an example) | Time from a start to the first `/healthz` (`Pipeline::start`) and until crawling starts (the have-filter filled), on a synthetic store of N torrents; since X-healthz-count-async also until the start-up count lands (`counted_ms`) and how far the WAL grows while the fill holds its read snapshot under a side writer (`wal_peak_bytes`). `cargo run --release -p lodestar-bench --example cold-start -- [TORRENTS] [DIR]` (X-healthz-cold-start) | none (reported) |
 | `mem-titles` (an example) | The title-suggestion build's peak memory doesn't grow with the store: peak `Anonymous` at 2N within 8 MiB of N (X-import-drain-memory) | `soak screen (release candidates)` (`soak-screen.yml`: release branches and by hand), as shipped (musl) |
@@ -116,7 +117,7 @@ trigram field, the file index or the caches down, so those rows are
 | `rows` | Each `{id, budget_row, value, unit, budget, status, reason}`. |
 
 A row passes when `value <= budget`. `status` is one of `pass`, `fail`,
-`reported` (no budget in §3), `off` (not offered in this mode),
+`reported` (no budget in §3), `off` (not offered in this mode, or measured by another tool),
 `unavailable` (the build can't do it yet) or `unmeasured` (the value can't
 be trusted);
 the last three carry a `reason`. With `--gate`, a `--dataset` run exits 1

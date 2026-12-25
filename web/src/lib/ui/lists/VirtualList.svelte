@@ -45,8 +45,9 @@
 		onActivate?: (index: number, item: T) => void;
 		/** `onRow` is false when the key came from a control inside the row (a checkbox, a button). */
 		onKey?: (event: KeyboardEvent, ctx: { index: number; item: T; onRow: boolean }) => void;
-		/** Enables typeahead: the text a row is matched by. */
-		getText?: (item: T) => string;
+		/** Type to find, `typeahead(text)`: the row a typed character goes to. Its own module, so a list
+		 *  without it (search results) doesn't carry it. Read once. */
+		find?: (char: string, items: T[], active: number) => number | undefined;
 		/**
 		 * Cursor paging: rendering the sentinel row calls `onLoadMore` once per `items.length`.
 		 * A load that ends (`loadingMore` true→false) without new rows is requested again at once, so
@@ -85,7 +86,7 @@
 		onActiveChange,
 		onActivate,
 		onKey,
-		getText,
+		find,
 		hasMore = false,
 		loadingMore = false,
 		onLoadMore,
@@ -249,7 +250,8 @@
 	});
 
 	// --- keyboard ----------------------------------------------------------------------------
-	function setActive(index: number, focus = true) {
+	/** Row `index` becomes the active one, in view, and takes the focus unless told not to. */
+	export function moveTo(index: number, focus = true) {
 		if (!items.length) return;
 		const i = Math.min(Math.max(index, 0), items.length - 1);
 		const item = items[i] as T;
@@ -267,32 +269,7 @@
 		focusRow(activeIndex);
 	}
 	export function move(delta: number) {
-		setActive(activeIndex + delta);
-	}
-	export function moveTo(index: number, focus = true) {
-		setActive(index, focus);
-	}
-
-	let typed = '';
-	let typedAt = 0;
-	function typeahead(char: string): boolean {
-		if (!getText) return false;
-		const now = Date.now();
-		typed = now - typedAt > 700 ? char : typed + char;
-		typedAt = now;
-		const needle = typed.toLowerCase();
-		const same = typed.length > 1 && [...typed].every((c) => c === typed[0]);
-		const from = same ? activeIndex + 1 : activeIndex + (typed.length > 1 ? 0 : 1);
-		const n = items.length;
-		for (let step = 0; step < n; step++) {
-			const i = (from + step) % n;
-			const text = getText(items[i] as T).toLowerCase();
-			if (text.startsWith(same ? needle[0]! : needle)) {
-				setActive(i);
-				return true;
-			}
-		}
-		return false;
+		moveTo(activeIndex + delta);
 	}
 
 	function pageSize() {
@@ -312,29 +289,27 @@
 		onKey?.(event, { index, item, onRow });
 		if (event.defaultPrevented || !onRow) return;
 		const k = event.key;
-		const handled =
+		const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+		const to =
 			k === 'ArrowDown'
-				? (setActive(index + 1), true)
+				? index + 1
 				: k === 'ArrowUp'
-					? (setActive(index - 1), true)
+					? index - 1
 					: k === 'Home'
-						? (setActive(0), true)
+						? 0
 						: k === 'End'
-							? (setActive(items.length - 1), true)
+							? items.length - 1
 							: k === 'PageDown'
-								? (setActive(index + pageSize()), true)
+								? index + pageSize()
 								: k === 'PageUp'
-									? (setActive(index - pageSize()), true)
-									: k === 'Enter'
-										? (onActivate?.(index, item), true)
-										: k.length === 1 &&
-											  !event.ctrlKey &&
-											  !event.metaKey &&
-											  !event.altKey &&
-											  k !== ' '
-											? typeahead(k)
-											: false;
-		if (handled) event.preventDefault();
+									? index - pageSize()
+									: k.length === 1 && plain && k !== ' '
+										? find?.(k, items, activeIndex)
+										: undefined;
+		if (to !== undefined) moveTo(to);
+		else if (k === 'Enter') onActivate?.(index, item);
+		else return;
+		event.preventDefault();
 	}
 
 	function onclick(event: MouseEvent) {
@@ -347,7 +322,7 @@
 		// A click on a control inside the row (a checkbox) makes the row active and takes focus
 		// back to it, so the arrow keys keep working; it does not activate the row.
 		const onControl = target !== rowEl && !!target.closest('input,button,a,select,textarea');
-		setActive(index, onControl);
+		moveTo(index, onControl);
 		if (!onControl) onActivate?.(index, item);
 	}
 

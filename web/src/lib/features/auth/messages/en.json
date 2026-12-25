@@ -57,7 +57,9 @@
 	"auth_notice_failed": "Couldn't load the Legal Notice. Check that Lodestar is running, then try again.",
 	"auth_notice_retry": "Try again",
 	"auth_notice_title": "Legal Notice",
-	"auth_notice_lead": "Read the Legal Notice, then accept it to continue.",
-	"auth_notice_accept": "I have read it, continue",
-	"auth_notice_gate_changed": "The Legal Notice has changed again. Read the new version, then accept it."
+	"auth_notice_lead": "Read the Legal Notice, then confirm to continue.",
+	"auth_notice_summary_label": "Summary of the Legal Notice",
+	"auth_notice_summary_intro": "This is a short summary. The full Legal Notice is what counts, and what you confirm you have read.",
+	"auth_notice_full_show": "Read the full Legal Notice",
+	"auth_notice_full_hide": "Hide the full Legal Notice"
 }

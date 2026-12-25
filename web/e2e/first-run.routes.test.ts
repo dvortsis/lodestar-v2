@@ -17,7 +17,7 @@ test('a fresh instance opened at / lands on setup, at the Legal Notice', async (
 	mock.on('getAuthStatus', status(false, false, true));
 	await page.goto('/');
 	await expect(page).toHaveURL(/\/setup$/);
-	await expect(page.getByRole('region', { name: 'Legal Notice' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Summary of the Legal Notice' })).toBeVisible();
 	await expect(page.getByLabel('I have read the Legal Notice')).toBeVisible();
 	await expect(page.getByRole('search')).toHaveCount(0);
 	await expectNoA11yViolations(page);
@@ -37,7 +37,8 @@ test('after an update that needs the new notice, /search lands on the notice and
 	await expect(page).toHaveURL(/\/login\?next=%2Fsearch$/);
 	await expect(page.getByRole('heading', { name: 'Legal Notice', level: 1 })).toBeVisible();
 	await expect(page.getByLabel('Password')).toHaveCount(0);
-	await page.getByRole('button', { name: 'I have read it, continue' }).click();
+	await page.getByLabel('I have read the Legal Notice').check();
+	await page.getByRole('button', { name: 'Continue' }).click();
 	await expect(page).toHaveURL(/\/search$/);
 	await expect(page.getByRole('search')).toBeVisible();
 	expect(mock.calls('acceptLegalNotice')).toHaveLength(1);

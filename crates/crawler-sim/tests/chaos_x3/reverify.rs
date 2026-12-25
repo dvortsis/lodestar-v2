@@ -53,8 +53,8 @@ use super::{Folder, accepted, ensure, lock, prep, prepared, stored, token};
 
 /// One result in this many is checked here (1 in 200 in production).
 const ONE_IN: u64 = 2;
-/// From an offer to its check, which looks for the row once: the longest
-/// a commit may take here. It's 60 s in production.
+/// From an offer to its check: the longest a commit should take here (the
+/// next look at the row is a minute later). It's 60 s in production.
 const SETTLE: Duration = Duration::from_secs(10);
 const HONEST: usize = 2;
 const LIARS: usize = 2;

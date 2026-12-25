@@ -1,14 +1,17 @@
 <script lang="ts">
-	// The wizard's first step (§10.10.10, owner §2.38): the Legal Notice, rendered from the server's
-	// built-in copy, and the required "I have read the Legal Notice" box, unticked by default. It runs
-	// in /setup before the session exists, so it saves nothing itself: /setup sends `notice.version`
-	// with the password (POST /setup), and the server refuses any other version (409
-	// notice_required), which brings this step back with the new text.
-	import { tick } from 'svelte';
+	// The wizard's first step (§10.10.10, owner §2.38), and the sign-in gate's: the Legal Notice's
+	// summary with the full text one click away (owner §2.126), rendered from the server's built-in
+	// copy, and the required "I have read the Legal Notice" box, unticked by default. The box and the
+	// form's button (`children`) stay in view in a bar at the bottom of the window. It saves nothing
+	// itself: /setup sends `notice.version` with the password (POST /setup), the gate accepts it, and
+	// the server refuses any other version (409 notice_required), which brings this step back with the
+	// new text.
+	import { tick, type Snippet } from 'svelte';
 	import IconWarning from '~icons/ph/warning-circle-bold';
 	import Checkbox from '$lib/ui/fields/Checkbox.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import NoticeBox from '../auth/NoticeBox.svelte';
+	import NoticeSummary from '../auth/NoticeSummary.svelte';
 	import type { LegalNotice } from '../auth/notice';
 
 	interface Props {
@@ -21,6 +24,10 @@
 		/** Move focus to the notice once it has loaded, so a keyboard user can scroll it. */
 		focusOnLoad?: boolean;
 		onchange?: () => void;
+		/** See LegalNotice: 3 where a screen heading already names the notice. */
+		level?: 2 | 3;
+		/** Under the box, in the bar: the form's alert and its button. */
+		children?: Snippet;
 	}
 
 	let {
@@ -28,7 +35,9 @@
 		read = $bindable(false),
 		error,
 		focusOnLoad = false,
-		onchange
+		onchange,
+		level = 3,
+		children
 	}: Props = $props();
 
 	let root = $state<HTMLDivElement>();
@@ -37,8 +46,18 @@
 		if (!notice || !focusOnLoad || focused) return;
 		focused = true;
 		void tick().then(() =>
-			root?.querySelector<HTMLElement>('[data-testid="legal-notice"]')?.focus()
+			root
+				?.querySelector<HTMLElement>('[data-testid="legal-summary"], [data-testid="legal-notice"]')
+				?.focus()
 		);
+	});
+
+	// What takes focus stops above the bar, never behind it (WCAG 2.4.11).
+	let bar = $state(0);
+	$effect(() => {
+		const { style } = document.documentElement;
+		style.scrollPaddingBottom = `${bar}px`;
+		return () => (style.scrollPaddingBottom = '');
 	});
 
 	const message = $derived(
@@ -50,30 +69,72 @@
 	);
 </script>
 
-<div bind:this={root} class="flex flex-col gap-4" data-testid="legal-step">
-	<p class="text-body text-muted-text">{m.wizard_legal_intro()}</p>
-	<NoticeBox bind:notice level={3} />
+<div
+	bind:this={root}
+	style:padding-bottom="{bar}px"
+	class="legal-step flex flex-col gap-4"
+	data-testid="legal-step"
+>
+	<NoticeBox bind:notice {level}>
+		{#snippet children(loaded)}<NoticeSummary notice={loaded} {level} />{/snippet}
+	</NoticeBox>
 	<!-- Always drawn, so the notice arriving moves nothing; it can't be ticked before then. -->
-	<div class="flex flex-col gap-1">
-		<Checkbox
-			bind:checked={read}
-			name="notice"
-			label={m.wizard_legal_confirm()}
-			required
-			disabled={!notice}
-			aria-invalid={message ? true : undefined}
-			aria-describedby={message ? 'notice-error' : undefined}
-			onchange={() => onchange?.()}
-		/>
-		{#if message}
-			<p
-				id="notice-error"
-				class="flex items-start gap-1 text-small text-base-content"
-				data-testid="field-error"
-			>
-				<IconWarning class="mt-0.5 size-4 shrink-0 text-error" aria-hidden="true" />
-				<span>{message}</span>
-			</p>
-		{/if}
+	<div
+		bind:offsetHeight={bar}
+		class="legal-bar fixed inset-x-0 bottom-0 z-10 flex flex-col gap-3 border-t border-base-300 bg-base-200 py-3"
+		data-testid="legal-bar"
+	>
+		<div class="legal-box flex flex-col gap-1">
+			<Checkbox
+				bind:checked={read}
+				name="notice"
+				label={m.wizard_legal_confirm()}
+				required
+				disabled={!notice}
+				aria-invalid={message ? true : undefined}
+				aria-describedby={message ? 'notice-error' : undefined}
+				onchange={() => onchange?.()}
+			/>
+			{#if message}
+				<!-- Not ticked: focus goes to the box, which reads this out. Changed: nothing else would. -->
+				<p
+					id="notice-error"
+					role={error === 'changed' ? 'alert' : undefined}
+					class="flex items-start gap-1 text-small text-base-content"
+					data-testid="field-error"
+				>
+					<IconWarning class="mt-0.5 size-4 shrink-0 text-error" aria-hidden="true" />
+					<span>{message}</span>
+				</p>
+			{/if}
+		</div>
+		{@render children?.()}
 	</div>
 </div>
+
+<style>
+	/* Fixed to the window, not sticky: the step starts under the logo and headings, so in a short window
+	   or with large text a sticky bar could start out of view. As wide as the page's column (AuthPage),
+	   and never more than half the window: with an alert in it, or very large text, it scrolls. */
+	.legal-bar {
+		padding-inline: max(calc(var(--spacing) * 4), calc(50% - var(--container-sm) / 2));
+		max-block-size: 50svh;
+		overflow-y: auto;
+	}
+	/* In a very short window (a zoomed desktop, a phone on its side) the box and Continue share a row,
+	   under any alert. */
+	@media (height < 30rem) {
+		.legal-bar {
+			flex-flow: row wrap;
+			align-items: center;
+			padding-block: calc(var(--spacing) * 2);
+		}
+		.legal-box {
+			flex: 1 1 10rem;
+		}
+		.legal-bar > :global(:not(.legal-box, button)) {
+			order: -1;
+			flex-basis: 100%;
+		}
+	}
+</style>

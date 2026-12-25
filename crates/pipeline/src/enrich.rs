@@ -482,7 +482,8 @@ pub struct CandidatesRefiled {
     pub last: i64,
     /// Candidates a rule now holds back, removed and counted.
     pub held: usize,
-    /// Their swarm hashes: intake must refuse them now.
+    /// Their swarm hashes: what intake asks the store about again, which
+    /// may hold any of them or none.
     pub hashes: Vec<[u8; 20]>,
     /// The engine changed during the batch, so nothing was written: start
     /// the sweep again under the new rules.
@@ -539,14 +540,32 @@ pub fn refile_candidates_marking(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let held: Vec<CandidateHold> = page
-        .iter()
-        .filter_map(|c| judge_candidate(&engine, c, ctx.sealer, now))
-        .collect();
+    let mut held: Vec<CandidateHold> = Vec::new();
+    let core = std::cell::OnceCell::new();
+    for c in &page {
+        let Some(mut h) = judge_candidate(&engine, c, ctx.sealer, now) else {
+            continue;
+        };
+        // A rule of yours, a pack or a list is named: whether the core
+        // holds it too, where a torrent it reaches is stored.
+        if !h.rule.starts_with("CS-") && store.stored_under(&h.hashes)? {
+            let core = core.get_or_init(|| {
+                let mut core = (*engine).clone();
+                core.rules = Default::default();
+                core.packs = Default::default();
+                core.lists = Vec::new();
+                core
+            });
+            let beneath = judge_candidate(core, c, None, now);
+            h.core_beneath = beneath.is_some_and(|b| b.rule.starts_with("CS-"));
+        }
+        held.push(h);
+    }
     let refiled: Vec<_> = held
         .iter()
         .map(|h| lodestar_store::import::RefiledCandidate {
             id: h.id,
+            core_beneath: h.core_beneath,
             filtered: lodestar_store::Filtered {
                 hashes: &h.hashes,
                 rule: &h.rule,
@@ -590,6 +609,7 @@ pub fn refile_candidates_marking(
 struct CandidateHold {
     id: i64,
     hashes: Vec<[u8; 20]>,
+    core_beneath: bool,
     rule: String,
     action: u8,
     held: lodestar_store::Held,
@@ -648,6 +668,7 @@ fn judge_candidate(
     Some(CandidateHold {
         id: c.id,
         hashes: j.hashes,
+        core_beneath: false,
         rule: d.rule.id(),
         action: d.action.code(),
         held,

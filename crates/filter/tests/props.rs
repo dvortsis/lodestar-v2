@@ -3753,6 +3753,90 @@ fn budget_worst_case() {
             Box::new(|n| each(n, |i| vec![format!("{i} {}", "a 1 b word ".repeat(350))])),
         ),
         (
+            "rows of characters read in more ways",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "y b c 1 d word ".repeat(250))]
+                })
+            }),
+        ),
+        (
+            "rows of characters and signs read in more ways",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "@ a b 1 c $ word ".repeat(220))]
+                })
+            }),
+        ),
+        (
+            "short rows of letters",
+            Box::new(|n| each(n, |i| vec![format!("{i} {}", "a b c d word ".repeat(300))])),
+        ),
+        (
+            "rows of letters",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!(
+                        "{i} {}",
+                        "a b c d e f g h i j k l m n o p q r s t word ".repeat(45)
+                    )]
+                })
+            }),
+        ),
+        // Rows whose letters are words that stand beside a number, in more
+        // ways than one, but for the last.
+        (
+            "long rows of words beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    let row = format!("{}q word ", "e p s ".repeat(20));
+                    vec![format!("{i} {}", row.repeat(30))]
+                })
+            }),
+        ),
+        (
+            "short rows of words beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "e p s e p s e q word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "short rows of words and signs beside numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "s e p $ e p s q word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "rows that spell numbers",
+            Box::new(|n| {
+                each(n, |i| {
+                    vec![format!("{i} {}", "s e p s e p t 1 word ".repeat(190))]
+                })
+            }),
+        ),
+        (
+            "look-alikes around many parts",
+            Box::new(|n| {
+                each(n, |i| {
+                    let word = "\u{D7}a1b2c3d4e5f6g7h8i9j1k2l3m4n5o6p7\u{D7} ";
+                    vec![format!("{i} {}", word.repeat(60))]
+                })
+            }),
+        ),
+        (
+            "a look-alike between many parts",
+            Box::new(|n| {
+                each(n, |i| {
+                    let word = "a1b2c3d4e5f6g7h8\u{D7}a1b2c3d4e5f6g7h8 ";
+                    vec![format!("{i} {}", word.repeat(60))]
+                })
+            }),
+        ),
+        (
             "rows of characters, not ASCII",
             Box::new(|n| {
                 each(n, |i| {
@@ -3816,6 +3900,19 @@ fn budget_worst_case() {
             "paths of signs",
             Box::new(|n| each(n, |_| vec!["@".repeat(250), "$ ".repeat(125)])),
         ),
+        (
+            "signs before a letter of another script",
+            Box::new(|n| each(n, |_| vec![format!("{}\u{436}", "@".repeat(4_000))])),
+        ),
+        ("long words with a sign between digits", {
+            let set: Vec<char> = ('a'..='z').collect();
+            Box::new(move |n| {
+                each(n, |i| {
+                    let word = |k: usize| words(&set, 1_900, 1_900, (2 * i + k) as u64 + 7, " ");
+                    vec![format!("2@2{}2@2{}", word(0), word(1))]
+                })
+            })
+        }),
         (
             "characters far apart",
             Box::new(|n| {
@@ -4035,8 +4132,8 @@ fn budget_worst_case() {
             s
         }),
     )];
-    let speed = runner_speed();
-    println!("calibration: {speed:.2}× the reference's time");
+    let mut speed = Speed::now();
+    println!("calibration: {:.2}× the reference's time", speed.last);
     let shipped = Core::new(
         Lists::shipped().unwrap(),
         CsList::default(),
@@ -4112,6 +4209,7 @@ fn budget_worst_case() {
         };
         let judge = || assert!(std::hint::black_box(core.verdict(&it)).is_none());
         let core_ms = time(&judge);
+        let scaled = settle(label, core_ms / speed.beside(), &|| time(&judge));
         let engine_ms = time(&|| {
             std::hint::black_box(engine.judge(&it, None, 0));
         });
@@ -4120,7 +4218,6 @@ fn budget_worst_case() {
         let both_ms = time(&|| {
             std::hint::black_box(engine.judge_classified_with(&it, None, 0, true, None));
         });
-        let scaled = settle(label, core_ms / speed, &|| time(&judge));
         worst = worst.max(scaled);
         println!(
             "{label}: {} files, {:.2}M of {:.2}M units; core {core_ms:.2} ms ({scaled:.2} ms on the reference runner), engine {engine_ms:.2} ms, with the Adult reading {both_ms:.2} ms",
@@ -4189,7 +4286,7 @@ fn budget_worst_case() {
         };
         let judge = || assert!(std::hint::black_box(stand_in.verdict(&it)).is_none());
         let core_ms = time(&judge);
-        let scaled = settle(label, core_ms / speed, &|| time(&judge));
+        let scaled = settle(label, core_ms / speed.beside(), &|| time(&judge));
         worst = worst.max(scaled);
         println!(
             "{label}{counter}: {} files, name {} B, size {lo}; core {core_ms:.2} ms ({scaled:.2} ms on the reference runner)",
@@ -4228,7 +4325,7 @@ fn budget_worst_case() {
         };
         let time = || (0..6).map(|_| one()).fold(f64::MAX, f64::min);
         let ms = time();
-        let scaled = settle(&label, ms / speed, &time);
+        let scaled = settle(&label, ms / speed.beside(), &time);
         worst = worst.max(scaled);
         println!(
             "{label}: {} B; core {ms:.2} ms ({scaled:.2} ms on the reference runner)",
@@ -4245,19 +4342,42 @@ fn budget_worst_case() {
     );
 }
 
+/// The host's speed, calibrated again after each shape: it can change
+/// while the test runs.
+struct Speed {
+    last: f64,
+}
+
+impl Speed {
+    fn now() -> Speed {
+        Speed {
+            last: runner_speed(),
+        }
+    }
+
+    /// The faster of the calibrations before and after what was just
+    /// timed, so a slow one hides nothing.
+    fn beside(&mut self) -> f64 {
+        let before = std::mem::replace(&mut self.last, runner_speed());
+        before.min(self.last)
+    }
+}
+
+/// Past this, [`settle`] times a shape again: well under [`WORST_CASE_MS`],
+/// so one that comes near it is measured with care.
+const TIMED_AGAIN_MS: f64 = 10.0;
+
 /// `scaled`, a shape's time on the reference runner, timed again (`time`)
-/// up to three times where it's over the line, each beside a calibration
-/// of its own: the host's speed can change while the test runs. The
-/// lowest counts.
+/// up to three times where it's over [`TIMED_AGAIN_MS`], each beside
+/// calibrations of its own. The lowest counts.
 fn settle(label: &str, scaled: f64, time: &dyn Fn() -> f64) -> f64 {
     let mut lowest = scaled;
     for _ in 0..3 {
-        if lowest <= WORST_CASE_MS {
+        if lowest <= TIMED_AGAIN_MS {
             break;
         }
-        // The faster of the two, so a slow calibration hides nothing.
-        let (before, again) = (runner_speed(), time());
-        let now = again / before.min(runner_speed());
+        let mut speed = Speed::now();
+        let now = time() / speed.beside();
         println!("{label}: {lowest:.2} ms, timed again: {now:.2} ms");
         lowest = lowest.min(now);
     }

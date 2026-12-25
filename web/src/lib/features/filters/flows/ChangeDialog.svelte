@@ -462,7 +462,15 @@
 		{#if passwordError}<p class="sr-only" role="alert">{passwordError}</p>{/if}
 	</div>
 
+	<!-- For the main action. Outside the footer, whose layout counts what it holds. -->
+	{#if busy}<span id="{uid}-busy" class="sr-only">{m.filters_flows_busy()}</span>{/if}
 	{#snippet footer()}
+		<!-- Cancel first, then the other choices, the main action last: every dialog's order. -->
+		<Button onclick={() => onOpenChange(false)} data-testid="change-cancel">
+			{s.kind === 'done' || s.kind === 'failed'
+				? m.filters_flows_close()
+				: m.filters_flows_cancel()}
+		</Button>
 		{#if !active}
 			{#if formFooter}{@render formFooter()}{/if}
 		{/if}
@@ -475,7 +483,7 @@
 		{/if}
 		{#if form && (s.kind === 'review' || s.kind === 'confirm' || s.kind === 'failed')}
 			<!-- Back to the form step, with what was typed: the change can be corrected. -->
-			<Button variant="quiet" onclick={() => flow.cancel()} data-testid="change-back">
+			<Button onclick={() => flow.cancel()} data-testid="change-back">
 				{m.filters_flows_back()}
 			</Button>
 		{/if}
@@ -484,11 +492,6 @@
 				>{m.filters_flows_retry()}</Button
 			>
 		{/if}
-		<Button variant="quiet" onclick={() => onOpenChange(false)} data-testid="change-cancel">
-			{s.kind === 'done' || s.kind === 'failed'
-				? m.filters_flows_close()
-				: m.filters_flows_cancel()}
-		</Button>
 		{#if s.kind === 'review' || s.kind === 'confirm' || s.kind === 'applying'}
 			<Button
 				variant={dangerous ? 'danger' : 'primary'}
@@ -501,7 +504,6 @@
 			>
 				{primaryLabel}
 			</Button>
-			{#if busy}<span id="{uid}-busy" class="sr-only">{m.filters_flows_busy()}</span>{/if}
 		{/if}
 	{/snippet}
 </Dialog>

@@ -645,6 +645,12 @@ pub struct Source {
     /// The names of its stored credentials; their values are never
     /// returned.
     pub credentials: Vec<String>,
+    /// The names of the credentials this change removed, because they were
+    /// saved for the proxy or the address it replaced: enter them again.
+    /// Empty in every other answer.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub credentials_removed: Vec<String>,
     /// Fields `PATCH /sources/{id}` changes now.
     pub editable: Vec<String>,
     #[schema(inline)]
@@ -718,6 +724,7 @@ pub struct Source {
         "consent_version": "",
         "credential_spec": [],
         "credentials": [],
+        "credentials_removed": [],
         "editable": ["agents", "egress", "enabled", "priority", "schedule"],
         "egress": {
             "live": { "counts": { "answered": 0, "kill_switch_aborts": 0, "kill_switch_refusals": 0,

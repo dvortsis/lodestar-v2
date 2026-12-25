@@ -6,6 +6,7 @@ import Legal from './Legal.svelte';
 
 const NOTICE = {
 	version: 2,
+	summary: '- **What it does.** In short.',
 	text: '# Lodestar Legal Notice\n\n**Version 2 · 2026-11-04**\n\n## 1. Who publishes Lodestar\n\nText.'
 };
 
@@ -22,6 +23,9 @@ it('shows the notice with its version', async () => {
 	render(Legal);
 	const region = await screen.findByRole('region', { name: 'Legal Notice' });
 	expect(region.textContent).toContain('Who publishes Lodestar');
+	// The full text only: the summary is for setup and sign-in.
+	expect(screen.queryByText('What it does.')).toBeNull();
+	expect(screen.queryByRole('button')).toBeNull();
 	expect(screen.getByTestId('about-notice-version').textContent?.trim()).toBe('Version 2');
 	expect(screen.getByRole('heading', { level: 4, name: '1. Who publishes Lodestar' })).toBeTruthy();
 });

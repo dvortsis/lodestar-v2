@@ -77,7 +77,14 @@ A slower computer takes longer. Memory peaked at about 7.2 GiB at 10 million, mu
 
 ### 3.2 Left out of this release: workers and companions
 
-They come with 1.0 (runner, 2026-12-22). On `main` they're off until a user turns them on; `release_inactive.rs` checks workers; a companion is only ever installed by the user, which has no default to check. The release commit goes further: the server refuses to turn them on and the web page doesn't offer them. That switch and its tests are on the release commit only, and this section names them when it exists.
+They come with 1.0 (runner, 2026-12-22). On `main` they're off until a user turns them on; `release_inactive.rs` checks workers; a companion is only ever installed by the user, which has no default to check. The release commit goes further, with a build feature, `later`, that release builds leave out as they leave out `fixture` (`crates/lodestar/src/later.rs`, on the release line only). Without it:
+
+- `[cluster] enabled = true` stops the start, and `lodestar worker` and `lodestar companion` refuse, each saying why in plain words;
+- no companion manager starts, and every route under `/workers` and `/companions` except the empty list of workers is refused;
+- `/system` reports both off with no count, so the web page leaves their screens out of Settings, find and the command palette;
+- the Windows installer has no "Join an existing Lodestar as a worker" page.
+
+The Linux, Windows and Docker smokes check the real release builds: `packaging/smoke/flow.py later` asks every such route, read from the OpenAPI document, so a new one can't be missed.
 
 ## 4. Before the tag
 

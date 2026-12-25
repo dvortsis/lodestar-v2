@@ -1245,6 +1245,11 @@ impl Config {
         // A blank `LODESTAR_HTTP_ALLOWED_HOSTS` (a container template's empty field) is
         // unset too, so it leaves the file's list in place.
         let allowed_hosts = env("LODESTAR_HTTP_ALLOWED_HOSTS").filter(|v| !v.trim().is_empty());
+        // A blank `LODESTAR_INTENSITY` too: the app's setting then applies,
+        // where Unraid's template otherwise locks it.
+        let intensity = env("LODESTAR_INTENSITY").filter(|v| !v.trim().is_empty());
+        // And a blank `LODESTAR_DHT_PORT`, a field of the gluetun template.
+        let dht_port = env("LODESTAR_DHT_PORT").filter(|v| !v.trim().is_empty());
         let mut file_table = toml::Table::new();
         let mut config: Config = match file {
             Some((p, follow)) => {
@@ -1272,6 +1277,8 @@ impl Config {
                     "LODESTAR_WATCH_DIR" => watch_dir.is_some(),
                     "LODESTAR_HTTP_ALLOWED_HOSTS" => allowed_hosts.is_some(),
                     "LODESTAR_DATA_DIR" => data_dir.is_some(),
+                    "LODESTAR_INTENSITY" => intensity.is_some(),
+                    "LODESTAR_DHT_PORT" => dht_port.is_some(),
                     _ => env(k).is_some(),
                 })
                 .collect(),
@@ -1294,13 +1301,13 @@ impl Config {
                 .map(str::to_owned)
                 .collect();
         }
-        if let Some(v) = env("LODESTAR_DHT_PORT") {
+        if let Some(v) = dht_port {
             let port: u16 = v.parse().map_err(|_| parse("LODESTAR_DHT_PORT", &v))?;
             for addr in &mut config.dht.bind {
                 addr.set_port(port);
             }
         }
-        if let Some(v) = env("LODESTAR_INTENSITY") {
+        if let Some(v) = intensity {
             config.dht.intensity = toml::Value::String(v.clone())
                 .try_into()
                 .map_err(|_| parse("LODESTAR_INTENSITY", &v))?;
@@ -1309,9 +1316,13 @@ impl Config {
             config.dht.enabled = v.parse().map_err(|_| parse("LODESTAR_DHT_ENABLED", &v))?;
         }
         if let Some(v) = env("LODESTAR_EXIT_ON_NETWORK_LOSS") {
-            config.exit_on_network_loss = v
-                .parse()
-                .map_err(|_| parse("LODESTAR_EXIT_ON_NETWORK_LOSS", &v))?;
+            config.exit_on_network_loss = v.parse().map_err(|_| {
+                // Blank isn't unset here: that would mean off, and the
+                // gluetun template's field is on for a reason.
+                ConfigError(format!(
+                    "LODESTAR_EXIT_ON_NETWORK_LOSS: can't parse {v:?}: use true or false"
+                ))
+            })?;
         }
         if let Some(v) = env("LODESTAR_DHT_SAFE_RESTART") {
             config.dht.safe_restart = v
@@ -2278,6 +2289,69 @@ mod tests {
             "{}",
             e.0
         );
+    }
+
+    /// A blank `LODESTAR_INTENSITY`, which a container template's empty
+    /// field passes, is unset: the file's value stays, and the app's
+    /// setting isn't locked.
+    #[test]
+    fn a_blank_intensity_variable_counts_as_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[dht]\nintensity = \"low\"\n").unwrap();
+        for value in ["", "  "] {
+            let blank = |k: &str| (k == "LODESTAR_INTENSITY").then(|| value.to_owned());
+            let c = Config::load(Some(&path), blank).unwrap();
+            assert_eq!(c.dht.intensity, IntensityName::Low, "{value:?}");
+            assert!(!c.layers.in_env("LODESTAR_INTENSITY"), "{value:?}");
+            let c = Config::load(None, blank).unwrap();
+            assert_eq!(c.dht.intensity, Config::default().dht.intensity);
+        }
+        let set = |k: &str| (k == "LODESTAR_INTENSITY").then(|| "aggressive".to_owned());
+        let c = Config::load(Some(&path), set).unwrap();
+        assert_eq!(c.dht.intensity, IntensityName::Aggressive);
+        assert!(c.layers.in_env("LODESTAR_INTENSITY"));
+        // A word it doesn't know still stops the start, and is named.
+        let wrong = |k: &str| (k == "LODESTAR_INTENSITY").then(|| "turbo".to_owned());
+        let e = Config::load(None, wrong).unwrap_err();
+        assert_eq!(e.0, "LODESTAR_INTENSITY: can't parse \"turbo\"");
+    }
+
+    /// A blank `LODESTAR_DHT_PORT` is unset too: the file's port stays.
+    #[test]
+    fn a_blank_dht_port_variable_counts_as_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[dht]\nbind = [\"0.0.0.0:7000\"]\n").unwrap();
+        let ports = |c: &Config| c.dht.bind.iter().map(|a| a.port()).collect::<Vec<_>>();
+        for value in ["", "  "] {
+            let blank = |k: &str| (k == "LODESTAR_DHT_PORT").then(|| value.to_owned());
+            let c = Config::load(Some(&path), blank).unwrap();
+            assert_eq!(ports(&c), [7000], "{value:?}");
+            assert!(!c.layers.in_env("LODESTAR_DHT_PORT"), "{value:?}");
+            let c = Config::load(None, blank).unwrap();
+            assert_eq!(ports(&c), ports(&Config::default()));
+        }
+        let set = |v: &'static str| move |k: &str| (k == "LODESTAR_DHT_PORT").then(|| v.into());
+        let c = Config::load(Some(&path), set("6999")).unwrap();
+        assert_eq!(ports(&c), [6999]);
+        assert!(c.layers.in_env("LODESTAR_DHT_PORT"));
+        let e = Config::load(None, set("port")).unwrap_err();
+        assert_eq!(e.0, "LODESTAR_DHT_PORT: can't parse \"port\"");
+    }
+
+    /// Restart with gluetun can't be emptied by mistake: the start stops
+    /// and says what to enter.
+    #[test]
+    fn a_blank_exit_on_network_loss_says_what_to_enter() {
+        for value in ["", "yes"] {
+            let env = |k: &str| (k == "LODESTAR_EXIT_ON_NETWORK_LOSS").then(|| value.to_owned());
+            let e = Config::load(None, env).unwrap_err();
+            assert_eq!(
+                e.0,
+                format!("LODESTAR_EXIT_ON_NETWORK_LOSS: can't parse {value:?}: use true or false")
+            );
+        }
     }
 
     #[test]

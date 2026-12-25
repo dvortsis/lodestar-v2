@@ -473,6 +473,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/companions/{id}/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sets whom its web login is asked of, at once and without a restart in
+         *     one that runs. Asking fewer people (`not_local`) needs the admin
+         *     `password` (`428 confirm_required`); going back to `always` doesn't.
+         *     `200` once saved: `applied` says whether the companion does so now; when
+         *     it doesn't, it does from its next start.
+         */
+        put: operations["setCompanionLogin"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/companions/{id}/login/lodestar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Puts Lodestar's own web login, with a new random password, in place of
+         *     one you made in the companion, whose password you've lost, say. That
+         *     one stops working. The password is the credential `webui_password`,
+         *     shown by its reveal.
+         */
+        post: operations["useLodestarLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/companions/{id}/logs": {
         parameters: {
             query?: never;
@@ -2326,7 +2371,16 @@ export interface paths {
          *     source's `config` needs the admin `"password"` (`428
          *     confirm_required`, `401` when it's wrong). It applies at the next
          *     start; a torrent cache whose new list holds an address its
-         *     acknowledgement doesn't is switched off there. A purge isn't a field:
+         *     acknowledgement doesn't is switched off there.
+         *
+         *     A saved credential is only ever sent where it was saved for. A route
+         *     to another proxy, or to none, removes the proxy's login; an indexer
+         *     manager's `config` with another address removes its API key. A route
+         *     through another proxy, or a proxy switched on or off, also removes the
+         *     credentials of a source with an address that isn't `https`, because the
+         *     proxy could read them. An `account` source that loses what it needs is
+         *     turned off. `credentials_removed` names what went: enter it
+         *     again with `PATCH /sources/{id}/credentials`. A purge isn't a field:
          *     it's `POST /sources/{id}/purge` (`409 not_editable` here).
          */
         patch: operations["patchSource"];
@@ -4094,10 +4148,7 @@ export interface components {
              *     search index (only torrents arriving later are affected).
              */
             queued: number | null;
-            /**
-             * @description More stored torrents matched than are queued at once (1,000,000):
-             *     the rest are classified again when next re-enriched.
-             */
+            /** @description Always false: every stored torrent that matches is queued. */
             truncated: boolean;
         };
         /** @description `POST /classify/rules`. */
@@ -4457,6 +4508,8 @@ export interface components {
             /**
              * @description `host_settings_refused` (it refused its own settings),
              *     `login_not_asked` (its web page opened without a login),
+             *     `login_not_saved` (Lodestar couldn't save something about its
+             *     login, as on a full disk),
              *     `api_key_missing` (Lodestar has no key for it: make a new one) or
              *     `settings_damaged` (its settings file can't be read).
              */
@@ -4561,14 +4614,16 @@ export interface components {
             started?: string;
         };
         /**
-         * @description The web login of a companion Lodestar installed and keeps asking
-         *     everyone for one (Prowlarr).
+         * @description The web login of a companion Lodestar installed and looks after
+         *     (Prowlarr).
          */
         CompanionLogin: {
+            /** @description Whom it's asked of, as you chose: `always` unless you changed it. */
+            ask: "always" | "not_local";
             /**
              * @description The setting Lodestar replaced so that everyone is asked, until
              *     you've shown the password or, for a login of your own, for 30 days;
-             *     null when it replaced none.
+             *     null when it replaced none, or when `ask` isn't `always`.
              */
             changed: null | ("none" | "external" | "local");
             /**
@@ -4576,6 +4631,32 @@ export interface components {
              *     credential `webui_password`. Null when you made the login yourself.
              */
             user: string | null;
+        };
+        /** @description The choice was saved. */
+        CompanionLoginChanged: {
+            /**
+             * @description The companion does so now. False: it isn't running or didn't confirm
+             *     it, and it does from its next start.
+             */
+            applied: boolean;
+            /**
+             * @description Whom a companion's web login is asked of.
+             * @enum {string}
+             */
+            ask: "always" | "not_local";
+            id: string;
+        };
+        /**
+         * @description `PUT /companions/{id}/login`: whom to ask for its web login. `password`,
+         *     the admin password entered again, is needed for `not_local`.
+         */
+        CompanionLoginRequest: {
+            /**
+             * @description Whom a companion's web login is asked of.
+             * @enum {string}
+             */
+            ask: "always" | "not_local";
+            password?: string | null;
         };
         /** @description A companion's recent output, redacted again on the way out. */
         CompanionLogs: {
@@ -4882,7 +4963,8 @@ export interface components {
              * @description 1 while it judges the torrents it judges first; 2 while it judges
              *     every torrent in id order. The store serves the torrents up to
              *     `after` in either: a change made while the gate is set starts
-             *     phase 1 again and keeps what's served.
+             *     phase 1 again and keeps what's served. It stays 2 while only what
+             *     other sources say about them is left to judge.
              */
             phase: number;
             /**
@@ -4895,9 +4977,10 @@ export interface components {
             /**
              * Format: int64
              * @description Once the re-judge has failed to put aside the stored torrents
-             *     that wouldn't read in one of its batches three times in a row:
-             *     when the first of those failures was (Unix seconds). It tries the
-             *     batch again, and the store serves no more until it succeeds.
+             *     that wouldn't read in one of its batches, or to judge what other
+             *     sources say about them, three times in a row: when the first of
+             *     those failures was (Unix seconds). It tries again, and the store
+             *     serves no more until it succeeds.
              */
             stalled_since?: number | null;
         };
@@ -7025,9 +7108,9 @@ export interface components {
              *     `filesystem` says which), `ephemeral_ports` (Windows has too
              *     few ports left for outgoing connections; `value` ports are left
              *     and `ports` has the fix), or `filter_core_gate` (a change made the
-             *     core hold more, and the store serves only the torrents the core
-             *     re-judge has judged: `core_gate` says where the re-judge stands,
-             *     and it has no `value`). `data_filesystem` and
+             *     core hold more, and the store serves only the torrents judged again
+             *     since, with what other sources say about them: `core_gate` says
+             *     where that stands, and it has no `value`). `data_filesystem` and
              *     `ephemeral_ports` are checked at most hourly.
              *     A client shows a kind it doesn't know generically.
              */
@@ -7399,11 +7482,17 @@ export interface components {
         /**
          * @description `GET /legal/notice`: the Legal Notice this build shows.
          * @example {
+         *       "summary": "- **An example point.** What the notice says, in short.",
          *       "text": "# Lodestar Legal Notice and Network Risks\n\n**Version 6 · 2026-11-27**\n\nLodestar shows this notice before first use.\n\n## 1. Who publishes Lodestar\n- The **AGPL** lets you run, study, change and share it.\n- Open an issue at https://github.com/dvortsis/lodestar-v2.",
          *       "version": 6
          *     }
          */
         LegalNotice: {
+            /**
+             * @description A short summary of the notice, as a Markdown list, in English only.
+             *     The notice is what's confirmed; this is shown before it.
+             */
+            summary: string;
             /**
              * @description The notice as Markdown (headings, paragraphs, lists, bold, italics,
              *     code and links), in English only.
@@ -10563,6 +10652,12 @@ export interface components {
              *     returned.
              */
             credentials: string[];
+            /**
+             * @description The names of the credentials this change removed, because they were
+             *     saved for the proxy or the address it replaced: enter them again.
+             *     Empty in every other answer.
+             */
+            credentials_removed: string[];
             /** @description Fields `PATCH /sources/{id}` changes now. */
             editable: string[];
             /**
@@ -10879,6 +10974,7 @@ export interface components {
          *           "consent_version": "",
          *           "credential_spec": [],
          *           "credentials": [],
+         *           "credentials_removed": [],
          *           "editable": [
          *             "agents",
          *             "egress",
@@ -14031,6 +14127,182 @@ export interface operations {
             };
             /** @description `bad_body`. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `companions_unavailable`: companions are off in this process. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    setCompanionLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The catalogue id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionLoginRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionLoginChanged"];
+                };
+            };
+            /** @description `bad_password`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_companion`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `takes_no_login`, `not_installed`, `busy`, `not_wired`. Nothing was saved. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `bad_body`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `confirm_required`: no password. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `rate_limited`: too many password attempts. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `companions_unavailable`: companions are off in this process. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    useLodestarLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The catalogue id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionAccepted"];
+                };
+            };
+            /** @description `cross_origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unknown_companion`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `takes_no_login`, `not_installed`, `busy`, `login_not_set` (the companion didn't confirm it), `sandbox_level_dropped`, `not_wired`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };

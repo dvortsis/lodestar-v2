@@ -1838,6 +1838,7 @@ dependencies = [
  "postcard",
  "proptest",
  "ring",
+ "rustix",
  "rustls",
  "serde",
  "subtle",
