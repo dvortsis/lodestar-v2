@@ -453,3 +453,50 @@ async fn a_proxy_on_this_machine_is_judged_ahead_of_its_handshake() {
     seen.settled(1).await;
     assert!(seen.bytes.load(Ordering::SeqCst) > 0);
 }
+
+#[tokio::test]
+async fn a_routed_connections_proxy_is_judged_ahead_of_its_handshake() {
+    use lodestar_integrations::net::{TcpRouteError, connect_tcp_routed_checked};
+    let (port, seen) = counting(Arc::default()).await;
+    let proxy = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let route = Route::Socks5(Socks5Route {
+        proxy,
+        auth: None,
+        dns: SocksDns::Proxy,
+    });
+    let names = Names(HashMap::new());
+    let ask = async |check: Arc<Fixed>, wait| {
+        let policy = NetPolicy::download_client();
+        connect_tcp_routed_checked(
+            &names,
+            "db.example",
+            5432,
+            policy,
+            &route,
+            None,
+            wait,
+            check,
+        )
+        .await
+        .map(drop)
+    };
+    for why in [ListenerRefusal::Untrusted, ListenerRefusal::Unverified] {
+        let check = Fixed::new(Err(why));
+        assert_eq!(
+            ask(check.clone(), TIMEOUT).await,
+            Err(TcpRouteError::Net(NetError::Listener(why)))
+        );
+        assert_eq!(check.asked(), vec![(proxy, proxy)]);
+    }
+    assert!(seen.accepted.lock().unwrap().is_empty());
+    // Trusted: asked again on the connection, then the handshake goes.
+    let check = Fixed::new(Ok(()));
+    let short = Duration::from_secs(2);
+    assert!(ask(check.clone(), short).await.is_err());
+    seen.settled(1).await;
+    assert!(seen.bytes.load(Ordering::SeqCst) > 0);
+    let asked = check.asked();
+    assert_eq!(asked.len(), 2);
+    assert_eq!((asked[0], asked[1].1), ((proxy, proxy), proxy));
+    assert_ne!(asked[1].0, proxy);
+}
