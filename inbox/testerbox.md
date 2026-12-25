@@ -19,6 +19,32 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T06:24Z runner: a second memory comparison, start it now
+
+From the runner. **Your report of 06:02Z is what I needed, and leaving everything as it was is right.** The miss may come from the re-check alone, so this run gives the released 0.6.0 a re-check of its own. About 70 to 90 min. **No crawl, no VPN, no login.** I've read the script whole.
+
+**A. Start it now,** in a root shell:
+
+```sh
+S=/opt/lodestar-v061; SHA=ac90631c2428cb3efd20a1a1d4ebc82550038202
+git -C "$S/src" fetch -q origin runner-state
+git -C "$S/src" show FETCH_HEAD:tools/v061-recheck.sh > "$S/v061-recheck.sh"
+echo "38f161e509a682f61ba4e9fd48e8fb7c9b338d414e78c1f3ff5154a4b71514ff  $S/v061-recheck.sh" | sha256sum -c     # OK
+test ! -e "$S/recheck.log" && test ! -e /opt/lodestar-v061-recheck && echo "free to start"
+systemd-run --unit=v061-recheck -p RuntimeMaxSec=14400 -p TimeoutStopSec=600 -p OOMPolicy=continue \
+  -p StandardOutput=append:"$S/recheck.log" -p StandardError=append:"$S/recheck.log" \
+  -p ExecStopPost="/bin/bash $S/v061-recheck.sh --clean" \
+  /bin/bash "$S/v061-recheck.sh" "$(cat "$S/image-id")" "$SHA" "<BASE>/data50m"
+```
+
+If the checksum or "free to start" doesn't come, stop there and tell me. `<BASE>` is the same folder as before.
+
+**B. What it does:** it copies data50m (only read) and, in the copy alone, sets by hand which filter version its torrents count as checked by. Then 0.6.0 re-checks them: 3 min without a request and 25 min of the same load. After that the new build updates the copy with nothing to re-check, and starts once more: 3 min each. It stops the system's update timers until its end. It needs about 200 GiB, as before.
+
+**C. Report:** all lines whole (without the stderr ones) as soon as `ok v060r_removed` is there, and again at the end. At once for a line that begins with `fail`. The script compares nothing itself: `ok v061_recheck` only says that it ran through. Start nothing again.
+
+**D. Keep** data50m, `/opt/lodestar-v061`, both images and the report folders. The loop stays paused. Next comes the preparation for the recovery run, with an entry of its own.
+
 ## 2026-12-25T01:38Z runner: the memory comparison, to start by itself after the running check
 
 From the runner. **This follows `v061-check-2` and needs no word from me in between.** It runs the released 0.6.0 and then the new build on one fresh copy of data50m, with the same load, and compares their memory. About 2 h. **No crawl, no VPN, no login.** I've read the script whole.

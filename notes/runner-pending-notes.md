@@ -749,3 +749,43 @@ Answering the runner's four questions from the audit, each with its recommendati
 - Size grants 2026-12-25 for X-va-insights-phone (name to the owner; they replace the earlier figures): Insights overview 51,509 B, stage pages 32,620 B; stage charts 25,655 unchanged.
 - r66: small new slice after 1.0 unless an audit needs it sooner, X-chart-axes-large-text: at 200 % default font the axis text grows while the plot keeps 240 px, so the plot gets small.
 - 2026-12-25: #1720 X-pseudo-discover-clip merged (a460c660); main's CI run there cancelled (superseded). Next nightly shows whether the all-themes job is green.
+- X-search-style-retry: fresh review of 541d47f6 says MERGE AFTER FIXES (one test that passes too early, one sentence about Vite's new lock); the runner reads the difference, then its PR.
+- 2026-12-25: #1719 X-setup-texts merged (5e65efd6); main's CI run there cancelled (superseded).
+- v061-check-2 at 04:15Z: the re-check is done (46,760,904), 0 unreadable, 300 searches, slowest 148 ms; memory with swap 1,315 MiB (1,736 at 00:41Z, 1,515 at 02:22Z). End report next.
+- 2026-12-25: #1707 X-flake-ingest-bench-folder merged (bddb972e); main's CI run there cancelled (superseded by #1712, whose run must go to the end: it's the candidate for the recovery run's image).
+- 2026-12-25: #1717 X-stop-checkpoint merged (951cf74d); main's CI run there cancelled (superseded by #1712).
+- 2026-12-25T04:25:57Z: v061-check-2 ended; all checks ok except the two expected (large_memory, v061_check). Re-check 46,760,904 in about 178 min, 0 unreadable; 6,658 searches, p95 176 ms, slowest 705 ms; clean stop 11 s. v061-memory started right after.
+- 2026-12-25: #1712 X-filter19-fix-c merged (25d1e1b9). Main's full CI run there must go to the end (candidate for the recovery run's image; hold #1633 until picked).
+- #1723 X-flake-dialog-keys: its browser job failed on another old flake (detail.routes.test.ts:383, a cancelled animation ends `finished` with an error); fixed in the same PR for every such wait; #1711 and X-va-insights-phone wait for it.
+- #1723 approved at c3fef4bf; merges when green.
+- X-sec-SD-21-r2 pushed without PR at 598d99bb; its reviewer reads it for the last time.
+- X-worker-memory-return (send queue 8 → 4 MiB, runner under §2.26, if a full queue waits and never drops) and X-sampler-table-compact (the sampler's DHT node in a worker 120 → 42 MB at most, simulator goldens unchanged) are built locally; they go up after X-sec-SD-21-r2. r66: X-worker-peak-room (1.0, slot 2, after the sampler, before G-cr-qual).
+- X-search-style-retry approved at 4cacacee (fix round read); its PR opens now.
+- X-search-recheck-line: fresh review of 57c3f4a6 says MERGE AFTER FIXES (reviewer aaab2dccab732d5d8). Runner's refinement of 2026-11-23-X-index-banner-late.md: a line above the results may come, change or go in the frame in which a new query's rows replace the old ones; never on paging or a background refresh. Up to +120 B Search results, +40 B banners.
+- #1724 X-search-style-retry open at 4cacacee; merges when green.
+- 2026-12-25: #1722 X-sec-SD-26 merged (0847bc45); sizes merged with main ok (connection screens 19,181 B).
+- #1695 M8-CI: main 25d1e1b9 merged in, head 9c2a7258 (git's own merge, read); merges when green, then gates-v1.yml once by hand at a quiet hour.
+- X-cmp-pins-r2 at 5af8f3b8 (fix round), its reviewer reads the difference.
+- r66: X-flake-torrent-cache-promoted (1.0, slot 1), the entry comes with its PR.
+- #1724: its browser job failed once on detail.routes.test.ts:383 (the flake #1723 fixes); started again once at 05:05Z. Sizes merged with 0847bc45 ok.
+- 2026-12-25T05:04Z, v061-memory, 0.6.0's half (MiB, anon + shmem + swap, 46.8M torrents): idle 1,267; median under load (minutes 10 to 25) 1,324; peak 2,214. Limits for the other half: 1,393, 1,456, 2,767.
+- r66: docs/operations.md says the in-memory columns cost about 20 bytes a torrent, 200 MB at 10 million: it's 24 bytes and 240 MB (with the architecture's §16 note).
+- 2026-12-25: #1723 X-flake-dialog-keys merged (724cf622); 0847bc45's runs on main cancelled (superseded). #1711 brings main in once; X-va-insights-phone goes up without a PR.
+- #1725 X-flake-torrent-cache-promoted approved at 18bf82f2 (real cause: the test's item was old enough to age out); merges when green; delete its branch after.
+- 2026-12-25: main 25d1e1b9 is green in every push run (CI, Web, status connector, runner guard): the recovery run's IMAGE_SHA. #1633 X-index-bytes is free to merge again.
+- #1711 at 5d5f6d91 (main 724cf622 merged in, git's own merge, read); merges when green.
+- X-search-recheck-line's fix round at 7855f929 (Search results 48,705 B, banners 5,454 B), its reviewer reads the difference.
+- 2026-12-25T05:24Z: X-toast-over-dialog (1.0, slot 1, found by slot 7): touching a toast closes the dialog or sheet under it, on main. Entry comes with its PR; on R-v1-cut and G-v1-design. Until it merges, dialogs.routes.test.ts "a toast over a modal … closes alone" can fail on a busy machine for this reason (a real fault, no flake).
+- X-worker-memory-return and X-sampler-table-compact: public texts read (05:33Z); title of the first is now "A worker gives freed memory back at once". Send queue at 4 MiB: waits when full, never drops (met); throughput still to be compared, five alternating runs each.
+- 2026-12-25T05:36Z: #1724 X-search-style-retry merged (b4f41e3e), green on its one re-run; 724cf622's CI on main cancelled (superseded). Branch-delete list for the owner: X-pseudo-discover-clip X-setup-texts X-flake-ingest-bench-folder X-stop-checkpoint X-filter19-fix-c X-sec-SD-26 X-search-style-retry (all seven exist).
+- 2026-12-25T05:40Z: X-auth-ended-session assigned to slot 5 (1.0); its entry comes with its PR.
+- 2026-12-25T05:39Z: #1695 M8-CI merged (1298d1f4). No start by hand: gates-v1.yml runs by itself on Saturday 2026-12-26 at 17:23Z (about 32 machine hours); look at its result on 12-27. slice/M8-CI joins the branch-delete list (eight now).
+- gates-v1.yml: its fuzz job runs only on a start by hand; Saturday's scheduled run covers the rest. Start it once by hand after that run, at a quiet hour (reminder set for 2026-12-27T07:10Z), before the release candidate.
+- Sizes granted 2026-12-25T05:47Z, X-cmp-pins-r2: companions login setting 7,715 B; login and failure panel up to 3.6 KB if the new sentence needs it.
+- X-cmp-pins-r2: login and failure panel limit set to 3,537 B; one push follows when its checks pass, then reviewer a2441c54b33d9ffe9 reads 5af8f3b8..new head.
+- X-claims-index's fix round at 4a70a3dc, reviewer af920ccccfe3df702 reads the difference; ruling: the exact fill stays as pushed (about twice the time on an SSD).
+- X-search-recheck-line at 7855f929: MERGE AFTER FIXES (two tests, two sentences); then its PR opens directly and I read the last difference myself.
+- 2026-12-25T05:54Z: #1725 X-flake-torrent-cache-promoted merged (9e036080); 1298d1f4's CI left running (mostly done). Its branch joins the delete list (nine now).
+- 2026-12-25T06:04Z: X-va-insights-phone at 284e454d on slice/X-va-results-list (no PR yet), fresh reviewer running; title becomes "Insights on narrow screens, and its line charts". Sizes measured: Insights overview 51,370 B, stage pages 32,596, stage charts on demand 25,401. r66 adds X-va-insights-phone-b (VO-09, waits for the owner).
+- 2026-12-25T06:08Z: #1711 X-release-publish-job merged (a85379b8); 9e036080's CI cancelled (superseded). Its branch joins the delete list (ten now). OWNER_GRANT for publish_release.py is gone with it (check in X-sec-SD-18-20).
+- X-toast-over-dialog is #1726 at 8fb554ff (slot 1), fresh reviewer running; the fix sits in Toaster.svelte. Its link still closes what's open (ruled fine).
