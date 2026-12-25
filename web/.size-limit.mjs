@@ -2451,10 +2451,10 @@ export default [
 		// line chart's time-axis padding, day-tick labels and product font, and the histogram's tick picker
 		// and "Earlier" edge-bin gap; LinkedBars' own bar colour comes along.
 		// X-search-style-retry (runner §2.26): 31,872 → 31,884 B, as measured (+12 B): Vite 8.4.5's chunks.
-		// X-va-insights-phone (runner grant, 2026-12-24 and 25): 31,884 → 32,596 B, measured 32,596 B (+712 B): the overview's range
+		// X-va-insights-phone (runner grant, 2026-12-24 and 25): 31,884 → 32,678 B, measured 32,678 B (+794 B): the overview's range
 		// bar, "so far", the previous period, one line for what isn't measured, and a bar and rows that wrap at large text;
 		// the line chart's setup moved out.
-		'32596 B'
+		'32678 B'
 	),
 	// X-insights-story-stages (runner §2.26): the overview's first view, `/insights`: its own JS and CSS,
 	// the panels that mount after first paint included. uPlot, the print layout (loaded after mount) and
@@ -2484,16 +2484,16 @@ export default [
 		// X-sec-SD-01 (runner §2.26): 51,072 → 51,136 B, measured 51,083 B: a refused download opens as a page.
 		// X-va-insights-phone (runner grant, 2026-12-24): 51,136 → 51,381 B, measured 51,381 B (+245 B): the one-row bar on
 		// narrow screens and "so far"; the line chart's setup moved out.
-		// Then (runner grant, 2026-12-25) 51,381 → 51,370 B, measured 51,370 B with Vite 8.4.5: the same, and a failed Pause says so in
+		// Then (runner grant, 2026-12-25) 51,381 → 51,539 B, measured 51,539 B with Vite 8.4.5: the same, and a failed Pause says so in
 		// the row that stays.
-		'51370 B'
+		'51539 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
 		onDemandOf('/insights/[stage]', stageLazy),
-		// X-va-insights-phone (runner grant, 2026-12-24): 24,200 → 25,401 B, measured 25,401 B with Vite 8.4.5: the line chart's setup
+		// X-va-insights-phone (runner grant, 2026-12-24): 24,200 → 25,528 B, measured 25,528 B with Vite 8.4.5: the line chart's setup
 		// (lineOptions.ts) loads with uPlot instead of with the page, plus the band, "so far" and the narrow layout.
-		'25401 B'
+		'25528 B'
 	),
 	// The first-run wizard (S-wizard): /welcome's first view is the auth check, the shell and the
 	// progress list. Each step is a dynamic import made when it opens, so the first view stops at

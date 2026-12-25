@@ -43,6 +43,9 @@
 
 @media not (min-width: 64rem) {
 	/* Pause is apart from the range, and as large as a finger under any pointer. */
+	.ins-bar > .ins-bar-top {
+		grid-template-rows: minmax(var(--target-min), auto); /* before Pause arrives, too */
+	}
 	.ins-bar-top > button {
 		min-width: var(--target-min);
 		min-height: var(--target-min);
@@ -123,6 +126,9 @@
 }
 .ins-movement {
 	order: 1;
+	/* First in the DOM, last on a phone: held on to while the funnel above it loads, it would carry a
+	   jump to that funnel past it. */
+	overflow-anchor: none;
 }
 @media (min-width: 64rem) {
 	.ins-story {
@@ -136,6 +142,7 @@
 	}
 	.ins-movement {
 		order: 0;
+		overflow-anchor: auto;
 		grid-area: 1 / 1 / 2 / 9;
 	}
 	.ins-funnel {

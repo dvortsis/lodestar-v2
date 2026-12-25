@@ -151,7 +151,11 @@ export function buildOptions(args: {
 				}
 			}
 		},
-		cursor: { drag: { x: false, y: false } },
+		cursor: {
+			drag: { x: false, y: false },
+			// The pointer's dot in its line's colour, not the open ring's inside.
+			points: { fill: (_u, i) => palette.series[i - 1] ?? 'transparent' }
+		},
 		// Top and bottom keep uPlot's own; the right is the last time label's half.
 		padding: [narrow ? line + 8 : null, half, null, null],
 		hooks: {
@@ -170,6 +174,25 @@ export function buildOptions(args: {
 					};
 					if (narrow) text(args.unit, 0, bbox.top - 8 * r, 'left');
 					const last = u.data[0].length - 1;
+					// A whole period with none beside it has no line to be on: a dot.
+					args.series.forEach((s, n) => {
+						if (s.previous) return;
+						const v = u.data[n + 1]!;
+						const whole = (i: number) => v[i] != null && !isOpen(u, i);
+						ctx.fillStyle = palette.series[n]!;
+						for (let i = 0; i <= last; i++) {
+							if (!whole(i) || whole(i - 1) || whole(i + 1)) continue;
+							ctx.beginPath();
+							ctx.arc(
+								u.valToPos(u.data[0][i]!, 'x', true),
+								u.valToPos(v[i]!, 'y', true),
+								3 * r,
+								0,
+								2 * Math.PI
+							);
+							ctx.fill();
+						}
+					});
 					const top = Math.max(
 						...args.series.map((s, i) => (s.previous ? -1 : (u.data[i + 1]![last] ?? -1)))
 					);

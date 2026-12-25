@@ -116,10 +116,18 @@
 	outline-offset: var(--focus-ring-offset);
 }
 
-/* What takes focus stops under the sticky row, not behind it. The row's own controls never move the
-   page. The stage pages don't measure their row, so they keep room for two lines (large text). */
-.ins-page :is(a, button, [tabindex]):not(.ins-bar *) {
+/* What takes focus stops under what stays, not behind it. What stays (the row; from x-large, the
+   whole bar) never moves the page. The stage pages don't measure their row, so they keep room for two lines (large text). */
+.ins-page :is(a, button, input, [tabindex]) {
 	scroll-margin-top: calc(var(--ins-context-height, var(--spacing) * 28) + var(--spacing) * 4);
+}
+.ins-page .ins-bar-top :is(a, button, input, [tabindex]) {
+	scroll-margin-top: 0;
+}
+@media (min-width: 64rem) {
+	.ins-page .ins-bar :is(a, button, input, [tabindex]) {
+		scroll-margin-top: 0;
+	}
 }
 
 /* Levels */

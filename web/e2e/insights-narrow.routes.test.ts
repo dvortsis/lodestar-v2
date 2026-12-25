@@ -5,7 +5,7 @@ import {
 	NOW,
 	overviewFixture
 } from '../src/lib/features/insights/overview/fixtures';
-import { discoverFixture } from '../src/lib/features/insights/stages/fixtures';
+import { discoverFixture, indexFixture } from '../src/lib/features/insights/stages/fixtures';
 import { expectNoA11yViolations } from './a11y';
 import type { OpenApiMock } from './mock/openapi-mock';
 import { expect as base, test } from './support/test';
@@ -181,6 +181,118 @@ test('the keyboard goes from the range to Pause, then to what scrolls away', asy
 	}
 });
 
+for (const width of [320, 390]) {
+	test(`a stage tile's jump stays at its section while that loads, ${width} px`, async ({
+		page,
+		mock,
+		go
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		// The funnel loads only after the jump, whatever the machine's speed: a level loads when it's near
+		// the window or the browser is idle, so the one is held for the funnel, and the other is off.
+		await page.addInitScript(() => {
+			const w = window as unknown as { release: () => void };
+			const waiting: (() => void)[] = [];
+			let held = true;
+			w.release = () => {
+				held = false;
+				waiting.forEach((go) => go());
+			};
+			window.requestIdleCallback = () => 0;
+			window.IntersectionObserver = class extends IntersectionObserver {
+				constructor(seen: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+					super((entries, self) => {
+						const go = () => seen(entries, self);
+						if (held && entries.some((e) => e.target.closest('#insights-funnel'))) waiting.push(go);
+						else go();
+					}, options);
+				}
+			};
+		});
+		serve(mock);
+		await go('/insights');
+		await page.getByTestId('insights-stage-fetch').click();
+		const heading = page.locator('#insights-funnel-heading');
+		await expect(heading).toBeFocused();
+		const below = () =>
+			page.evaluate(() => {
+				const row = document.querySelector('.ins-bar-top')!.getBoundingClientRect().bottom;
+				return Math.round(
+					document.querySelector('#insights-funnel-heading')!.getBoundingClientRect().top - row
+				);
+			});
+		// Right under the row: the gap is 16 px, less the row's border.
+		await expect.poll(below).toBe(14);
+		await expect(page.getByTestId('insights-cohorts-panel')).toHaveCount(0);
+		await page.evaluate(() => (window as unknown as { release: () => void }).release());
+		await expect(page.getByTestId('insights-cohorts-panel')).toBeVisible();
+		await expect.poll(below).toBe(14);
+	});
+}
+
+for (const [how, open] of [
+	['tapped', (page: Page) => page.getByRole('radio', { name: 'Custom' }).click()],
+	['by the arrow keys', (page: Page) => page.keyboard.press('ArrowRight')]
+] as const) {
+	test(`"Custom" in the row that stays shows its form, ${how}`, async ({ page, mock, go }) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		serve(mock);
+		await go('/insights?range=all');
+		await toChart(page);
+		if (how !== 'tapped') {
+			await page.getByRole('radio', { name: '30 d' }).focus();
+			await page.getByRole('radio', { name: 'All' }).focus();
+			await page.keyboard.press('ArrowLeft');
+			await page.keyboard.press('ArrowRight');
+			await expect(page.getByRole('radio', { name: 'All' })).toBeFocused();
+			await toChart(page);
+		}
+		await open(page);
+		const from = page.getByTestId('insights-custom-from');
+		await expect(from).toBeInViewport({ ratio: 1 });
+		// A tap goes into the form. The arrows may only be passing "Custom": they keep their place.
+		await expect(
+			how === 'tapped' ? from : page.getByRole('radio', { name: 'Custom' })
+		).toBeFocused();
+		const [form, row] = [(await from.boundingBox())!, (await top(page).boundingBox())!];
+		expect(form.y).toBeGreaterThanOrEqual(row.y + row.height);
+	});
+}
+
+test('the row is as high before Pause arrives', async ({ page, mock, go }) => {
+	await page.setViewportSize({ width: 390, height: 800 });
+	serve(mock);
+	let release = () => {};
+	const held = new Promise<void>((done) => (release = done));
+	mock.on('getCrawler', async () => {
+		await held;
+		return crawlerFixture();
+	});
+	await go('/insights');
+	await drawn(page);
+	await expect(page.getByTestId('insights-pause')).toHaveCount(0);
+	const before = (await top(page).boundingBox())!.height;
+	release();
+	await expect(page.getByTestId('insights-pause')).toBeVisible();
+	expect((await top(page).boundingBox())!.height).toBe(before);
+});
+
+for (const id of ['insights-pause', 'insights-compare']) {
+	test(`${id} keeps focus when the window crosses 1024 px`, async ({ page, mock, go }) => {
+		await page.setViewportSize({ width: 1100, height: 800 });
+		serve(mock);
+		await go('/insights');
+		await page.getByTestId(id).focus();
+		for (const width of [900, 1100]) {
+			await page.setViewportSize({ width, height: 800 });
+			await expect(page.locator(`.ins-bar-top [data-testid="${id}"]`)).toHaveCount(
+				(id === 'insights-pause') === width < 1024 ? 1 : 0
+			);
+			await expect(page.getByTestId(id)).toBeFocused();
+		}
+	});
+}
+
 test('from 1024 px the whole bar stays, with one Pause in it', async ({ page, mock, go }) => {
 	await page.setViewportSize({ width: 1024, height: 800 });
 	serve(mock);
@@ -190,6 +302,28 @@ test('from 1024 px the whole bar stays, with one Pause in it', async ({ page, mo
 	for (const id of ['insights-pause', 'insights-compare'])
 		await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 });
 	await expect(page.getByRole('radio', { name: 'Aggressive' })).toBeInViewport({ ratio: 1 });
+});
+
+test("the bar's own controls aren't under the row once they scroll", async ({ page, mock, go }) => {
+	await page.setViewportSize({ width: 390, height: 800 });
+	serve(mock);
+	await go('/insights?range=custom&from=1700000000&to=1700600000');
+	await drawn(page);
+	for (const control of [
+		page.getByTestId('insights-compare'),
+		page.getByTestId('insights-custom-from'),
+		page.getByRole('radio', { name: 'Balanced' })
+	]) {
+		// In the window, but behind the row.
+		await control.evaluate((el) => scrollBy(0, el.getBoundingClientRect().top - 10));
+		await control.focus();
+		await expect
+			.poll(async () => {
+				const row = (await top(page).boundingBox())!;
+				return (await control.boundingBox())!.y - row.y - row.height;
+			})
+			.toBeGreaterThanOrEqual(0);
+	}
 });
 
 for (const [path, width] of [
@@ -306,6 +440,89 @@ for (const width of [390, 1440]) {
 		await expect(rows.filter({ hasText: 'so far' })).toHaveCount(1);
 	});
 }
+
+test('one whole hour before the open one is a dot', async ({ page, mock, go }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	serve(mock, {
+		trend: trend(60).map((p, i) => ({ ...p, searchable: i < 166 ? null : i === 166 ? 500 : 60 }))
+	});
+	await go('/insights');
+	await toChart(page);
+	// The line's colour, at the height of 500 on an axis that ends at 550, in the plot's last 12 px.
+	await expect
+		.poll(() =>
+			chart(page).evaluate((el) => {
+				const canvas = el.querySelector('canvas')!;
+				const probe = document.createElement('i');
+				probe.style.color = 'var(--data-1)';
+				el.append(probe);
+				const [r, g, b] = getComputedStyle(probe)
+					.color.match(/[\d.]+/g)!
+					.map(Number);
+				probe.remove();
+				const from = canvas.getBoundingClientRect();
+				const plot = el.querySelector('.u-over')!.getBoundingClientRect();
+				const k = canvas.width / from.width;
+				const y = plot.top + plot.height * (1 - 500 / 550);
+				const px = canvas
+					.getContext('2d')!
+					.getImageData(
+						(plot.right - from.left - 12) * k,
+						(y - 4 - from.top) * k,
+						12 * k,
+						8 * k
+					).data;
+				let n = 0;
+				for (let i = 0; i < px.length; i += 4)
+					if (Math.hypot(px[i]! - r!, px[i + 1]! - g!, px[i + 2]! - b!) < 30) n++;
+				return n;
+			})
+		)
+		.toBeGreaterThan(12);
+});
+
+test('stage pages: "so far" on counts, not on a reading; several series compare as dashed lines', async ({
+	page,
+	mock,
+	go
+}) => {
+	const index = indexFixture({ updated_at: NOW - 600, stale: null });
+	mock.on('getInsightsIndex', index);
+	await go('/insights/index');
+	// Searchable torrents is read at the end of each hour; new and removed ones are counted.
+	const total = page.getByTestId('insights-chart-index-total');
+	await expect(total).toBeVisible();
+	await expect(page.getByTestId('insights-chart-index-total-summary')).not.toContainText(
+		'still running'
+	);
+	await expect(page.getByTestId('insights-chart-index-total-table')).not.toContainText('so far');
+	const counted = page.locator('[data-testid^="insights-chart-index-"][data-testid$="-summary"]', {
+		hasText: 'The latest hour is still running.'
+	});
+	await expect(counted.first()).toBeVisible();
+
+	const discover = discoverFixture({ updated_at: NOW - 600 });
+	mock.on('getInsightsDiscover', {
+		...discover,
+		previous: { kpi: discover.kpi, range: discover.range, trend: discover.trend }
+	});
+	await go('/insights/discover?compare=1');
+	const keys = (id: string) =>
+		page
+			.getByTestId(`insights-line-${id}`)
+			.locator('tr.line-previous .u-marker')
+			.evaluateAll((els) =>
+				els.map((el) => {
+					const css = getComputedStyle(el);
+					return `${css.borderTopStyle} ${css.backgroundColor === 'rgba(0, 0, 0, 0)' ? 'line' : 'band'}`;
+				})
+			);
+	await expect.poll(() => keys('discover-harvested')).toEqual(['dashed band']);
+	await expect.poll(() => keys('discover-reported')).toEqual(Array(3).fill('dashed line'));
+	await expect(page.getByTestId('insights-chart-discover-reported-table')).toContainText(
+		'(so far)'
+	);
+});
 
 test('a range that has ended says nothing about "so far"', async ({ page, mock, go }) => {
 	serve(mock, { updated_at: NOW + 2 * HOUR });

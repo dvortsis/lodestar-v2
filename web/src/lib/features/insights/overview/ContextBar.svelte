@@ -76,6 +76,7 @@
 	const locale = $derived(currentLocale());
 	let shown = $state<RangeId>('7d');
 	let editing = $state(false);
+	let reveal = $state<'see' | 'focus'>();
 	// What the server has: reset whenever the status is refetched, so a failed change snaps back.
 	let level = $state<Intensity>('balanced');
 	$effect(() => {
@@ -89,6 +90,7 @@
 	$effect(() => {
 		const q = JSON.parse(queryKey) as InsightsQuery;
 		shown = q.range;
+		reveal = undefined;
 		editing = q.range === 'custom';
 		if (q.range === 'custom' && q.from !== undefined && q.to !== undefined) {
 			fromDay = dayOf(q.from);
@@ -149,6 +151,9 @@
 		shown = value as RangeId;
 		if (value === 'custom') {
 			editing = true;
+			// The form is in the part that scrolls away. A tap goes into it; the arrow keys, which may
+			// only be passing "Custom", keep their place.
+			if (!wide) reveal = document.activeElement?.matches(':focus-visible') ? 'see' : 'focus';
 			if (!fromDay) fromDay = toDay = dayOf(Date.now() / 1000);
 			return;
 		}
@@ -273,7 +278,7 @@
 	{#if editing}
 		<Lazy
 			load={() => import('./CustomRange.svelte')}
-			props={{ from: fromDay, to: toDay, fieldError, onapply: oncustom, oncancel: cancel }}
+			props={{ from: fromDay, to: toDay, fieldError, reveal, onapply: oncustom, oncancel: cancel }}
 			height="ins-sk-custom"
 		/>
 	{/if}

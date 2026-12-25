@@ -411,6 +411,13 @@ describe('a narrow chart, the previous period and the open one (X-va-insights-ph
 		expect(line.dash).toEqual([4, 4]);
 		expect(line.fill).toBeUndefined();
 	});
+	it('gives the pointer’s dot its line’s colour, ring or no ring', () => {
+		const fill = buildOptions({ ...args, soFar: 'so far' }).cursor!.points!.fill as unknown as (
+			u: unknown,
+			i: number
+		) => string;
+		expect([fill(null, 1), fill(null, 2)]).toEqual(['gray', 'red']);
+	});
 	it('ends the line before the open period and says "so far" beside its value', () => {
 		const u = { data: [[10, 20, 30]], valToPos: (v: number) => v };
 		type Gaps = (u: unknown, s: number, a: number, b: number, g: number[][]) => number[][];
