@@ -38,6 +38,17 @@ const ms = (value: string) => {
 };
 
 test.describe('controls on a fine pointer', () => {
+	// daisyUI's own rules sit in a layer below ours: only the computed style shows which one wins.
+	test('disabled controls are at 60%, over daisyUI', async ({ page, go }) => {
+		await go('/dev/ui/controls');
+		const label = page.getByTestId('buttons-default').getByRole('button', { name: 'Disabled' });
+		await expect(label).toBeDisabled({ timeout: 10_000 });
+		await expect(label).toHaveCSS('color', /\/ 0\.6\)$/, { timeout: 10_000 });
+		await go('/dev/ui/fields');
+		const toggle = page.getByRole('switch', { name: 'Disabled toggle' });
+		await expect(toggle).toHaveCSS('opacity', '0.6', { timeout: 10_000 });
+	});
+
 	test('every button is one of the two control heights', async ({ page, go }) => {
 		await go('/dev/ui/controls');
 		expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(false);

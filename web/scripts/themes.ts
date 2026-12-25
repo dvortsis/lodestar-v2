@@ -2,8 +2,8 @@
 //
 //   node --experimental-strip-types scripts/themes.ts [--dir <themes dir>] [--no-write] [--verbose]
 //
-// Reads themes/*.json (the Riverstone schema), derives every role token with OKLCH lightness
-// shifts only, runs the contrast gates and writes:
+// Reads themes/*.json (the Riverstone schema), derives every role token (mostly OKLCH lightness
+// shifts), runs the contrast gates and writes:
 //   src/lib/theme/critical.css   Riverstone light + dark, imported by app.css
 //   src/lib/theme/prepaint.js    the pre-paint script, also inlined into src/app.html
 //   static/themes.json           every other theme, fetched lazily

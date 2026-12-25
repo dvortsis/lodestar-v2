@@ -171,6 +171,26 @@
 	--color-backdrop: rgb(0 0 0 / 50%);
 }
 
+/* A disabled control is drawn at 60% (design-tokens.md §2), as SegmentedControl and Combobox draw
+   theirs: daisyUI's 20% to 30% left an outline of about 1.2:1. A field's text and placeholder drop
+   daisyUI's own 40% and 20%, so a locked setting stays readable, and a button's label is at 60%,
+   not 20%. In the utilities layer, over daisyUI's rules. The classes are in app.css's order, which
+   compresses best. */
+@layer utilities {
+	:is(.checkbox, .toggle, .radio, .range, .select, .input, .textarea):disabled {
+		opacity: 60%;
+	}
+	:is(.select, .input, .textarea):disabled {
+		color: inherit;
+		&::placeholder {
+			opacity: 1;
+		}
+	}
+	.btn:is(:disabled, [aria-disabled='true']) {
+		color: color-mix(in oklab, var(--color-base-content) 60%, transparent);
+	}
+}
+
 /*
  * Lodestar's own colour roles (docs/design-tokens.md §2). daisyUI has no slot for them, so the
  * compiler emits them only inside the theme blocks of critical.css, and Tailwind never generated
