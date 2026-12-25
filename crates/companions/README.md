@@ -79,14 +79,14 @@ Each entry has at least one of `native` and `container`. An entry needed for `vp
 - Each error names the rule (`Rule::code()`, a stable string) and where it happened, such as `entries[0].native.artifacts[1].pin.url`, or a line and column for a syntax error.
 - The location is built from the code's own field names and indexes, never from catalogue text.
 
-## Unpinned entries
+## Pinned and unpinned entries
 The v0.6 entries follow owner §2.47 (cq6):
 - **qBittorrent:** the userdocs static `qbittorrent-nox` on Linux x86_64 and aarch64; on Windows x64, upstream's installer, which Lodestar only shows with its pinned version and SHA-256 and never downloads or runs (owner cq4, CMP-11's `windows_qbittorrent`); and `lscr.io/linuxserver/qbittorrent`;
 - **Prowlarr:** upstream builds for Linux x86_64 and aarch64 and Windows x64, and `lscr.io/linuxserver/prowlarr`;
 - **gluetun:** container only, `docker.io/qmcgaw/gluetun`;
 - **FlareSolverr:** comes with CMP-12, opt-in.
 
-**Every artifact and image ships awaiting its pin until CMP-13's tool pins it.**
+**Every pin comes from CMP-13's tool** (`docs/decisions/2026-12-23-X-cmp-pins.md` names today's). FlareSolverr ships awaiting its pin.
 - **Its own state:** "awaiting pin" is `Pinned::AwaitingPin` (`"pin": null` or `"digest": null` in the JSON), never an empty or placeholder hash. `Artifact::pin()` and `Container::digest()` hand out a hash only when one is pinned.
 - **The APIs CMP-1, CMP-5 and CMP-7 call refuse it with a clear error.**
   - `Entry::installable(platform, arch)` returns the artifact and its pin, or a `NotAvailable` error:

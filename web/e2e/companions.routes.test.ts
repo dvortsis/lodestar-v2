@@ -213,7 +213,7 @@ test.describe('Settings → Companions', () => {
 		if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/ask-2.png` });
 		await page.getByTestId('password-dialog-input').fill('a password');
 		await page.getByTestId('password-dialog-confirm').click();
-		await expect(row.getByText("Saved. It's in effect now.")).toBeVisible();
+		await expect(row.getByText('Saved. Prowlarr does so now.')).toBeVisible();
 		expect(saved).toEqual({ ask: 'not_local', password: 'a password' });
 		if (process.env.SHOT) await row.screenshot({ path: `${process.env.SHOT}/ask-3.png` });
 	});
