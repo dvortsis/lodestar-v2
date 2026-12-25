@@ -62,7 +62,7 @@ You can go away after approval 1. **Give approvals 3 and 4 in one sitting,** abo
 (Invoke-RestMethod https://api.github.com/repos/dvortsis/lodestar-v2/releases/latest).tag_name
 ```
 
-It should print `v1.0.0`. A session then downloads everything as a user would and compares it (`release_verify.py`). It tells you **ALL FINE**, or what's wrong.
+It should print `v1.0.0`. A session then downloads everything as a user would and compares it (`release_verify.py`). It tells you **ALL FINE**, or what's wrong. That takes a few minutes: right after publishing, GitHub may not show everything yet, so the session looks a second time before it reports a fault.
 
 ## When to stop and write
 

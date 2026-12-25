@@ -32,6 +32,8 @@ An agent session does steps 1 to 3. The owner does step 4, only after the check 
 
 1. **On the day the release line leaves `main`,** `main` takes the next version: `python3 .github/scripts/set_version.py X.Y.Z`, by a pull request. Otherwise a nightly made after that day counts as older than the release and is offered it, though it may already hold a newer library format. The check below refuses the tag until it's done.
 2. **On the release line,** `python3 .github/scripts/set_version.py X.Y.Z --release` sets the version and pins the Unraid templates. It also lists each place in the README and the guide that names the last release, to go through by hand.
+   - **`migrates` and `reindex` in `docs/releases/vX.Y.Z.update.json`** say what the update to this release does: it changes the library's format, it rebuilds the search index. The update tests print what they saw, and compare it once the file is there.
+   - If the file says `false` and a later pull request adds a migration or a new index, that pull request goes red. Change the file in it.
 3. **The last pull request before the tag is against the release line itself.** It isn't merged. Wait until its checks are green, then ask whether its newest commit is ready. This changes nothing and makes no tag:
 
    ```bash
@@ -54,7 +56,7 @@ An agent session does steps 1 to 3. The owner does step 4, only after the check 
 python3 .github/scripts/release_verify.py vX.Y.Z
 ```
 
-It downloads every file and compares it with the signed checksums, and checks the build records, the image tags and both update lists. The last line is **ALL FINE**, **WRONG** with the part that is, or **NOT ALL KNOWN** when something didn't answer. If it's WRONG, tell the owner at once: people may be installing it.
+It downloads every file and compares it with the signed checksums, and checks the build records, the image tags and both update lists. The last line is **ALL FINE**, **WRONG** with the part that is, or **NOT ALL KNOWN** when something didn't answer. **In the first minutes after publishing,** GitHub may not show everything yet. The script tries again for only about 17 seconds. So wait a few minutes and run it again before you believe a WRONG. If it still says so, tell the owner at once: people may be installing it.
 
 **Then** add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this. If it's forgotten, the next release stops in its first job and names the missing version.
 

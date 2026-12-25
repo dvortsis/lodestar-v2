@@ -194,6 +194,14 @@ class Claims(unittest.TestCase):
             "& $py.Source -I (Join-Path $PSScriptRoot 'claims.py') $file @(if ($Tag) { $Tag })",
             """Assert ($LASTEXITCODE -eq 0) "the release's metadata doesn't say what the update does\""""])
 
+    def test_what_both_note(self):
+        """A saved copy means a changed format; other index folders mean a rebuilt index."""
+        sh, ps1 = ((ROOT / "packaging/smoke" / n).read_text(encoding="utf-8") for n in ("upgrade.sh", "upgrade.ps1"))
+        self.assertIn('echo "$version $([ -n "$copy" ] && echo yes || echo no) '
+                      '$([ "$(indexes)" = "$index" ] && echo no || echo yes)" >>"$did"', sh)
+        self.assertIn('$did += "$v $(if ($saved.Count) { \'yes\' } else { \'no\' }) '
+                      '$(if ((Get-Indexes) -eq $index) { \'no\' } else { \'yes\' })"', ps1)
+
     def test_the_releases_out_there(self):
         # 0.6.1's update as the real programs did it (format 26 to 27, one index throughout).
         meta = json.loads((ROOT / "docs/releases/v0.6.1.update.json").read_text(encoding="utf-8"))

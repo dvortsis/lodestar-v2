@@ -53,7 +53,7 @@ class World:
         self.release = {"tag_name": TAG, "name": "Lodestar 1.2.3", "draft": False, "prerelease": False, "id": 7,
                         "author": {"login": p.BOT}}
         self.releases = [self.release] + [{**self.release, "tag_name": t, "id": i + 100} for i, t in enumerate(others)]
-        self.latest, self.uploader, self.meta = TAG, p.BOT, dict(META)
+        self.latest, self.uploader, self.meta, self.subject = TAG, p.BOT, dict(META), None
         self.index, ones = index("this")
         self.images = {"1.2.3": self.index, "1.2": self.index, "latest": self.index, **ones}
         self.statement = {"predicateType": "https://slsa.dev/provenance/v1", "predicate": {"buildDefinition": {
@@ -99,7 +99,7 @@ class World:
         if path.startswith("contents/"):
             return json.dumps(self.meta).encode()
         if path.startswith("attestations/sha256:"):
-            subject = [{"digest": {"sha256": path.rsplit(":", 1)[1]}}]
+            subject = [{"digest": {"sha256": self.subject or path.rsplit(":", 1)[1]}}]
             return json.dumps({"attestations": [{"bundle": {"dsseEnvelope": {
                 "payload": b64({**self.statement, "subject": subject})}}}]}).encode()
         raise AssertionError(path)
@@ -176,6 +176,7 @@ class Look(unittest.TestCase):
             ("a wrong size", stable, lambda w: w.lists["stable"]["releases"][0]["artifacts"][0].update(size=1)),
             ("a second file for one target, first", stable, lambda w: w.lists["stable"]["releases"][0]["artifacts"].insert(
                 0, {**w.lists["stable"]["releases"][0]["artifacts"][0], "sha256": "0" * 64})),
+            ("another type", stable, lambda w: w.lists["stable"].update(type="lodestar-key")),
             ("another format", stable, lambda w: w.lists["stable"].update(format=2)),
             ("a candidate on stable", stable,
              lambda w: w.lists["stable"]["releases"].append({**w.lists["stable"]["releases"][1], "version": "1.3.0-rc.1"})),
@@ -192,9 +193,12 @@ class Look(unittest.TestCase):
                 w = World()
                 w.statement["predicate"]["buildDefinition"]["externalParameters"]["workflow"][key] = value
                 self.assertEqual(failed(w.look()), {packages, image})
-        w = World()
-        w.statement["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"] = "d" * 40
-        self.assertEqual(failed(w.look()), {packages, image})
+        for change in (lambda w: w.statement["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"].update(gitCommit="d" * 40),
+                       lambda w: w.statement.update(predicateType="https://cyclonedx.org/bom"),
+                       lambda w: setattr(w, "subject", "e" * 64)):  # a record for another file
+            w = World()
+            change(w)
+            self.assertEqual(failed(w.look()), {packages, image})
 
     def test_each_refusal_says_what_is_wrong(self):
         """These would also fail further on, with a reason that doesn't help."""
@@ -320,7 +324,9 @@ class Look(unittest.TestCase):
                         raise p.Refused(f"GitHub refused {asked}: gh: x (HTTP {code})")
                     return inner(asked, *args)
                 w.api = api
-                self.assertEqual({n: s for s, n, _ in w.look()}[part], want, (path, code))
+                state, why = next((s, why) for s, n, why in w.look() if n == part)
+                self.assertEqual(state, want, (path, code))
+                self.assertEqual("Wait a few and run this again" in why, code == 404)
 
     def test_the_registry(self):
         kinds = []
