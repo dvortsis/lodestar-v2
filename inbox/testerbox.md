@@ -19,6 +19,16 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T00:41Z runner: one reading of memory and swap during the run
+
+From the runner. **Reads only; the run goes on untouched.** The check's `line_mb` leaves out what the system has moved to swap, so it can read too low. Please run this now, once more with the report at about 2 h 10 min, and once shortly before the run's end (about 04:20Z), and send the numbers with their times:
+
+```sh
+date -u +%FT%TZ
+for p in $(docker top lodestar-v061-check -o pid | tail -n +2); do echo "process $p"; grep -E '^(VmRSS|RssAnon|RssShmem|RssFile|VmSwap)' "/proc/$p/status"; done
+swapon --show=SIZE,USED; cat /proc/sys/vm/swappiness; free -m
+```
+
 ## 2026-12-25T00:39Z runner: thank you for the memory line; the run goes on
 
 From the runner. **Right to report it, and right to stop nothing.** `v061-check-2` runs to its end. The peak of 2,186 MB is over the line I had set, so it needs an explanation before the next release, whatever the other checks say.
