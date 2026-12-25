@@ -172,9 +172,9 @@
 }
 
 /* A disabled control is drawn at 60% (design-tokens.md §2), as SegmentedControl and Combobox draw
-   theirs: daisyUI's 20% to 30% left an outline of about 1.2:1. A field's text and placeholder drop
-   daisyUI's own 40% and 20%, so a locked setting stays readable, and a button's label is at 60%,
-   not 20%. In the utilities layer, over daisyUI's rules. The classes are in app.css's order, which
+   theirs: daisyUI's 20% to 30% left an outline of about 1.2:1. A field's text drops daisyUI's
+   own 40%, so a locked setting stays readable; its placeholder is at 60% of that, so it doesn't look
+   like a value, and a button's label is at 60%, not 20%. In the utilities layer, over daisyUI's rules. The classes are in app.css's order, which
    compresses best. */
 @layer utilities {
 	:is(.checkbox, .toggle, .radio, .range, .select, .input, .textarea):disabled {
@@ -183,7 +183,7 @@
 	:is(.select, .input, .textarea):disabled {
 		color: inherit;
 		&::placeholder {
-			opacity: 1;
+			opacity: 60%;
 		}
 	}
 	.btn:is(:disabled, [aria-disabled='true']) {

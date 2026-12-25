@@ -8,10 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { contrast, deltaE, parseHex, toHex, toOklch, type Rgb } from './color.ts';
 import { START, compile } from '../src/lib/features/appearance/editor.ts';
 import {
-	BORDER_CHROMA,
-	BORDER_MIN,
 	DATA_SLOT,
-	INFO_GAP,
 	PREPAINT,
 	TOKEN_KEYS,
 	compileDir,
@@ -264,8 +261,8 @@ describe('field border and info', () => {
 	it('keeps a grey slate, and only moves it as far as the page needs', () => {
 		expect(derive(slate(dark, '#8C9BA7'))['--color-field-border']).toBe('#8C9BA7');
 		const t = derive(slate(light, '#8C9BA7'));
-		expect(Math.min(...onBoth(t))).toBeGreaterThanOrEqual(BORDER_MIN);
-		expect(Math.min(...onBoth(t))).toBeLessThan(BORDER_MIN + 0.1);
+		expect(Math.min(...onBoth(t))).toBeGreaterThanOrEqual(3);
+		expect(Math.min(...onBoth(t))).toBeLessThan(3.1);
 		// The data mark and the neutral fill don't follow it.
 		expect(t['--data-4']).toBe(t['--color-neutral']);
 		expect(t['--data-4']).not.toBe(t['--color-field-border']);
@@ -273,11 +270,11 @@ describe('field border and info', () => {
 
 	it('takes the border from the text when the slate is a colour', () => {
 		for (const [theme, least] of [
-			[light, BORDER_MIN],
+			[light, 3],
 			[dark, 4.5]
 		] as const) {
 			const t = derive(slate(theme, '#FFB000'));
-			expect(toOklch(t['--color-field-border']).c).toBeLessThan(BORDER_CHROMA);
+			expect(toOklch(t['--color-field-border']).c).toBeLessThan(0.045);
 			expect(Math.min(...onBoth(t))).toBeGreaterThanOrEqual(least);
 			expect(toOklch(t['--data-4']).c).toBeGreaterThan(0.1);
 		}
@@ -303,7 +300,7 @@ describe('field border and info', () => {
 		const warm = { ...dark, id: 'warm', colors: { ...dark.colors, primary: '#C9A860' } };
 		const t = derive(warm);
 		expect(toOklch(t['--color-info']).h).toBeCloseTo(toOklch('#527F91').h, -1);
-		expect(deltaE(t['--color-info'], t['--color-warning'])).toBeGreaterThanOrEqual(INFO_GAP);
+		expect(deltaE(t['--color-info'], t['--color-warning'])).toBeGreaterThanOrEqual(8);
 		// No better colour to take: it stays the primary, which the report names.
 		const none = derive({
 			...warm,
@@ -351,15 +348,15 @@ describe('field border and info', () => {
 						const { entry, failed } = compile({ ...START, id: 'custom', [mode]: palette }, mode);
 						const border = entry.values[TOKEN_KEYS.indexOf('--color-field-border')]!;
 						const where = `${mode} ${background} ${surface} ${s}: ${border}`;
-						expect(toOklch(border).c, where).toBeLessThan(BORDER_CHROMA + 0.005);
+						expect(toOklch(border).c, where).toBeLessThan(0.05);
 						const least = (c: string) => Math.min(contrast(c, background), contrast(c, surface));
 						const best = Math.max(...greys.map(least));
 						const fails = failed.some((l) => l.startsWith('field-border'));
 						// A tinted grey can miss what the best pure grey only just reaches.
-						if (best >= BORDER_MIN + 0.1) expect(least(border), where).toBeGreaterThanOrEqual(3);
+						if (best >= 3.1) expect(least(border), where).toBeGreaterThanOrEqual(3);
 						else expect(least(border), where).toBeGreaterThan(best - 0.3);
-						expect(fails, where).toBe(least(border) < BORDER_MIN);
-						if (best < BORDER_MIN) without++;
+						expect(fails, where).toBe(least(border) < 3);
+						if (best < 3) without++;
 					}
 		expect(without, 'pages with no border that reads').toBeGreaterThan(0);
 	});
@@ -726,14 +723,21 @@ describe('every theme family passes the gates (docs/themes.md, 24 families)', ()
 		}
 	});
 
+	// The figures of §10.18, written out: a test on the compiler's constants would follow them.
+	it('every info ink is apart from the warning', () => {
+		for (const { theme, tokens } of compiled)
+			expect(
+				deltaE(tokens['--color-info'], tokens['--color-warning']),
+				theme.id
+			).toBeGreaterThanOrEqual(8);
+	});
+
 	it('every field border is a grey that reads on the page and the surface', () => {
 		for (const { theme, tokens } of compiled) {
 			const border = tokens['--color-field-border'];
-			expect(toOklch(border).c, theme.id).toBeLessThanOrEqual(BORDER_CHROMA);
+			expect(toOklch(border).c, theme.id).toBeLessThanOrEqual(0.045);
 			for (const ground of ['--color-base-100', '--color-base-200'] as const)
-				expect(contrast(border, tokens[ground]), `${theme.id} ${ground}`).toBeGreaterThanOrEqual(
-					BORDER_MIN
-				);
+				expect(contrast(border, tokens[ground]), `${theme.id} ${ground}`).toBeGreaterThanOrEqual(3);
 		}
 	});
 
@@ -743,10 +747,10 @@ describe('every theme family passes the gates (docs/themes.md, 24 families)', ()
 		for (const c of ['checkbox', 'radio', 'toggle', 'range', 'input', 'select', 'textarea'])
 			expect(rule[1]!.split(', ')).toContain(`.${c}`);
 		const alpha = Number(rule[2]) / 100;
-		// What a field shows is faded once, with the field.
+		// A field's value fades once, with the field; its placeholder is fainter than a value.
 		const fields = /:is\(\.select, \.input, \.textarea\):disabled \{([^]*?)\n\t\}/.exec(css)![1]!;
 		expect(fields).toContain('color: inherit;');
-		expect(fields).toMatch(/&::placeholder \{\s*opacity: 1;/);
+		expect(fields).toMatch(/&::placeholder \{\s*opacity: 60%;/);
 		for (const { theme, tokens } of compiled)
 			for (const ground of ['--color-base-100', '--color-base-200'] as const) {
 				const [over, under] = [tokens['--color-field-border'], tokens[ground]].map(parseHex);
