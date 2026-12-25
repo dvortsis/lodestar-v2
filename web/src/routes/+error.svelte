@@ -18,6 +18,7 @@
 	);
 
 	const notFound = $derived(page.status === 404);
+	const title = (text: string) => (document.title = `${text} · Lodestar`);
 
 	// A 5xx may be the server failing, or nothing answering at all (the route's code or data could not
 	// be fetched). Ask the server: only when the request itself fails is this a connection problem.
@@ -29,19 +30,6 @@
 	// null: it couldn't load.
 	let Connection = $state<typeof import('$lib/shell/ConnectionView.svelte').default | null>();
 	let watch: Watch | undefined;
-	// The tab title while this page says something; the earlier one comes back when it goes.
-	let before = '';
-	let ours = '';
-	const say = (title: string) => {
-		before = document.title;
-		document.title = ours = title;
-	};
-	// Only if nothing has set a title since (the next page may set its own).
-	const unsay = () => {
-		if (ours && document.title === ours) document.title = before;
-		ours = '';
-	};
-
 	const seconds = (ms: number) =>
 		new Intl.NumberFormat(currentLocale(), {
 			style: 'unit',
@@ -54,20 +42,23 @@
 		if (page.status < 500) {
 			phase = 'ok';
 			// Now, not with the screen: kit announces the title as the navigation ends.
-			if (notFound) say(m.shell_fallback_not_found_title());
-			return unsay;
+			if (notFound) title(m.shell_fallback_not_found_title());
+			return;
 		}
 		phase = 'probing';
+		// What is wrong isn't known as the navigation ends, when the title is read out: not the last page's.
+		document.title = 'Lodestar';
 		let gone = false;
 		let late: ReturnType<typeof setTimeout> | undefined;
 		void serverAnswers().then((up) => {
 			if (gone) return;
 			if (up) {
 				phase = 'ok';
+				title(m.shell_fallback_error_title());
 				return;
 			}
 			phase = 'offline';
-			say(m.shell_fallback_offline_title());
+			title(m.shell_fallback_offline_title());
 			void import('$lib/shell/ConnectionView.svelte').then(
 				// Too late once the plain markup stands in: the message isn't said twice.
 				(mod) => Connection === undefined && (Connection = mod.default),
@@ -95,7 +86,6 @@
 			clearTimeout(late);
 			watch?.stop();
 			watch = undefined;
-			unsay();
 			removeEventListener('online', online);
 		};
 	});

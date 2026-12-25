@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { ticketed } from '$lib/api/download';
-	import { PAGE_BODY_FULL, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
+	import { PAGE_BODY, PAGE_FRAME, PAGE_H1, PAGE_HEADER } from '$lib/ui/layout/classes';
 	// The Insights overview (§10.9): one story, top to bottom. This file only composes: the data and
 	// the crawler controls live in `state.svelte.ts`, the URL contract in `query.ts`.
 	import { untrack, type Component } from 'svelte';
@@ -185,18 +185,19 @@
 
 <Hatch />
 <div class={PAGE_FRAME} data-page-frame="">
-	<div class={PAGE_BODY_FULL}>
+	<div class={PAGE_BODY}>
 		<div
 			class="ins-page"
 			data-testid="insights-page"
 			style:--ins-context-height="{contextHeight}px"
 		>
 			<!-- The print report has its own title (PrintReport). -->
-			<h1 class="{PAGE_H1} print:hidden" tabindex="-1">{m.insights_overview_title()}</h1>
-			<a
-				class="link ls-focus target w-fit text-small print:hidden"
-				href="{resolve('/help')}/insights">{m.help_link_insights()}</a
-			>
+			<header class="{PAGE_HEADER} print:hidden">
+				<h1 class={PAGE_H1} tabindex="-1">{m.insights_overview_title()}</h1>
+				<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/insights"
+					>{m.help_link_insights()}</a
+				>
+			</header>
 			{#if Print && overview}
 				<Print {rangeText} compare={query.compare} tz={displayTimeZone()} />
 			{/if}
