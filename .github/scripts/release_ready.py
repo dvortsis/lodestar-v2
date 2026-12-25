@@ -295,7 +295,8 @@ def look(tag, commit):
     elif lines and None not in lines and (line := line_to_move(commit, pulls, origin)):
         for state, name, detail in own_checks(tag, commit):
             if name == ON_LINE and state == REFUSED:
-                state, detail = LATER, f"only after {line} is moved to this commit, by fast-forward"
+                state, detail = LATER, (f"only after {line} is moved to this commit, by fast-forward.\nFor the owner's script: "
+                                         f"version {tag}, commit {commit}, {line} now at {origin[f'refs/heads/{line}']}")
             out.append((state, name, detail))
     elif lines and None not in lines and pulls is not None:
         out.append((REFUSED, "the commit is on main or a release line", "it's on neither, and no open pull request's "

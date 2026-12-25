@@ -1,6 +1,6 @@
 # Release runbook: the owner's four approvals
 
-What the owner sees after pushing a tag `vX.Y.Z`, what each approval makes public, and what to do when a job fails. It holds from the release after 0.6.1 on (`docs/decisions/2026-12-25-X-release-publish-needs.md`). The jobs are in `.github/workflows/release.yml`; the keys are described in `packaging/keys/README.md`.
+The owner's own page for the day is [release-day.md](release-day.md). This one has the reasons behind it, and what to do when a job fails: what the owner sees after pushing a tag `vX.Y.Z`, what each approval makes public, and what to do when a job fails. It holds from the release after 0.6.1 on (`docs/decisions/2026-12-25-X-release-publish-needs.md`). The jobs are in `.github/workflows/release.yml`; the keys are described in `packaging/keys/README.md`.
 
 ## The line
 
