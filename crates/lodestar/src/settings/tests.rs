@@ -307,6 +307,29 @@ fn a_saved_value_never_overrides_the_environment() {
     );
 }
 
+/// Unraid's template always passes the field: emptied, it leaves the
+/// setting to the app, and the app's value is the one after a restart.
+#[test]
+fn an_empty_intensity_variable_leaves_the_setting_to_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = config(dir.path(), None, &[("LODESTAR_INTENSITY", "")]);
+    {
+        let r = registry(dir.path(), &c);
+        assert_eq!(
+            field(&r, "crawler", "intensity"),
+            (json!("balanced"), SettingSource::Default, false)
+        );
+        r.patch("crawler", patch(json!({ "intensity": "low" })))
+            .unwrap();
+    }
+    let c = config(dir.path(), None, &[("LODESTAR_INTENSITY", "")]);
+    let r = registry(dir.path(), &c);
+    assert_eq!(
+        r.effective_config(&c).dht.intensity,
+        crate::config::IntensityName::Low
+    );
+}
+
 #[test]
 fn saved_values_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();

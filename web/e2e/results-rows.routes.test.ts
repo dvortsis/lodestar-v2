@@ -242,7 +242,10 @@ for (const width of [320, 390, 1366]) {
 			await page.keyboard.press('ArrowRight');
 			const rows = page.locator('main [data-row="version"]');
 			await expect(rows).toHaveCount(3);
-			await expect(rows.locator('.rr-title')).toHaveText(NAMES);
+			// In Compact a name is drawn in two parts, and is there whole to be read out.
+			await expect(
+				rows.locator(density === 'compact' ? '.rr-title .cl-whole' : '.rr-title')
+			).toHaveText(NAMES);
 			await page.evaluate(() => document.fonts.ready.then(() => undefined));
 			// A comfortable row has the room to show the whole name, however narrow.
 			if (density === 'comfortable')
@@ -329,6 +332,154 @@ for (const [width, density, drawer] of [
 		expect(await cut(page)).toEqual([]);
 	});
 }
+
+for (const width of [320, 390, 768]) {
+	test(`in Compact, long names of one resolution show their ends, ${width} px`, async ({
+		page,
+		mock
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		server(mock, () => body(versions(), { collapsed: true, groups: 7 }));
+		const long = `${ALIKE}.Directors.Cut.Remastered.1080p.BluRay.DTS-HD.MA.5.1`;
+		const names = [`${long}.x264-ONE`, `${long}.x265-TWO`, `${long} x265 - SIXX`];
+		// Not split: a right-to-left name, cut in two, could read in another order.
+		const rtl = `${ALIKE}.${'\u05d0'.repeat(20)}`;
+		mock.on('getTorrentSiblings', {
+			...siblings(hashOf(1)),
+			other_versions: group(
+				[...names, rtl].map((name, i) =>
+					hit({ id: 50 + i, hash: hashOf(50 + i), name, resolution: '1080p' })
+				)
+			)
+		});
+		await page.goto('/search?q=lantern&density=compact');
+		await expect(page.locator('[data-keys-ready]')).toBeVisible();
+		await page.locator('main [data-index="0"]').focus();
+		await page.keyboard.press('ArrowRight');
+		const titles = page.locator('main [data-row="version"] .rr-title');
+		await expect(titles).toHaveCount(4);
+		// Read out and copied, each name is one run of text.
+		for (const [i, name] of [...names, rtl].entries()) {
+			await expect(titles.nth(i)).toMatchAriaSnapshot(`- text: ${JSON.stringify(name)}`);
+			const copied = await titles.nth(i).evaluate((el) => {
+				getSelection()!.selectAllChildren(el);
+				return getSelection()!.toString();
+			});
+			expect(copied).toBe(name);
+		}
+		await page.evaluate(() => getSelection()!.removeAllRanges());
+		await page.evaluate(() => document.fonts.ready.then(() => undefined));
+		// The end is whole inside the title, after a start that gives way.
+		for (let i = 0; i < 3; i++) {
+			const seen = await titles.nth(i).evaluate((t) => {
+				const [, start, end] = [...t.children] as HTMLElement[];
+				const box = t.getBoundingClientRect();
+				const at = end!.getBoundingClientRect();
+				return {
+					cut: start!.scrollWidth > start!.clientWidth,
+					end: end!.textContent,
+					// Not half a pixel over: the title's own ellipsis would take the end's place.
+					whole: at.right <= box.right + 0.01 && at.left >= start!.getBoundingClientRect().right - 1
+				};
+			});
+			expect(seen).toEqual({ cut: true, end: names[i]!.slice(-12), whole: true });
+		}
+		await expect(titles.nth(3).locator('*')).toHaveCount(0);
+		expect(await cut(page)).toEqual([]);
+	});
+}
+
+for (const [width, scale] of [
+	[600, 2],
+	[1024, 1]
+] as const) {
+	test(`in Compact, an end wider than its title is cut with an ellipsis, ${width} px, ${scale * 100}% text`, async ({
+		page,
+		mock
+	}) => {
+		if (scale > 1) await enlarge(page, scale);
+		await page.setViewportSize({ width, height: 900 });
+		server(mock, () => body(versions(), { collapsed: true, groups: 7 }));
+		mock.on('getTorrentSiblings', {
+			...siblings(hashOf(1)),
+			other_versions: group([
+				hit({ id: 50, hash: hashOf(50), name: `${ALIKE}.WWMMWWMMWWMM`, resolution: '1080p' })
+			])
+		});
+		await page.goto('/search?q=lantern&density=compact');
+		await expect(page.locator('[data-keys-ready]')).toBeVisible();
+		await page.locator('main [data-index="0"]').focus();
+		await page.keyboard.press('ArrowRight');
+		const title = page.locator('main [data-row="version"] .rr-title');
+		await expect(title).toBeVisible();
+		if (scale === 1) {
+			await page.keyboard.press('Enter');
+			await expect(page.getByTestId('drawer')).toBeVisible();
+		}
+		await page.evaluate(() => document.fonts.ready.then(() => undefined));
+		const end = await title.evaluate((t) => {
+			const el = t.lastElementChild as HTMLElement;
+			return {
+				cut: el.scrollWidth > el.clientWidth,
+				past: el.getBoundingClientRect().right - t.getBoundingClientRect().right,
+				dots: getComputedStyle(el).textOverflow
+			};
+		});
+		expect(end.cut).toBe(true);
+		expect(end.past).toBeLessThanOrEqual(1);
+		expect(end.dots).toBe('ellipsis');
+	});
+}
+
+for (const width of [390, 700]) {
+	test(`at 200% text, hovering covers the whole end of a title and none of its facts, ${width} px`, async ({
+		page,
+		mock
+	}) => {
+		await enlarge(page, 2);
+		await page.setViewportSize({ width, height: 900 });
+		const name = `${ALIKE}.1080p.BluRay.x264-GRP`;
+		server(mock, () =>
+			body(
+				[
+					hit({ id: 1, hash: hashOf(1), title: null, name }),
+					hit({ id: 2, hash: hashOf(2), title: ALIKE, name }),
+					hit({ id: 3, hash: hashOf(3), title: ALIKE, name, others: 3 })
+				],
+				{ collapsed: true, groups: 3 }
+			)
+		);
+		await page.goto('/search?q=lantern&density=comfortable');
+		await expect(page.locator('[data-keys-ready]')).toBeVisible();
+		await page.evaluate(() => document.fonts.ready.then(() => undefined));
+		for (const i of [0, 1, 2]) {
+			const row = page.locator(`main [data-index="${i}"]`);
+			await row.hover({ position: { x: 20, y: 20 } });
+			await expect(row.locator('.rr-actions')).toHaveCSS('opacity', '1');
+			const gaps = await row.evaluate((el) => {
+				const at = (s: string) => el.querySelector(s)!.getBoundingClientRect();
+				const actions = at('.rr-actions').bottom;
+				return { title: actions - at('.rr-title').bottom, facts: at('.rr-facts').top - actions };
+			});
+			// The last of the title's line is the space under its letters.
+			expect(gaps.title, `row ${i}`).toBeGreaterThanOrEqual(-3);
+			expect(gaps.facts, `row ${i}`).toBeGreaterThanOrEqual(-3);
+		}
+	});
+}
+
+test('forced colours keep a rule between rows, and cut nothing for it', async ({ page, mock }) => {
+	await page.emulateMedia({ forcedColors: 'active' });
+	for (const density of ['comfortable', 'compact']) {
+		server(mock, () => body(versions(), { collapsed: true, groups: 7 }));
+		await page.goto(`/search?q=lantern&density=${density}`);
+		const row = page.locator('main [data-index="2"]');
+		await expect(row).toBeVisible();
+		await expect(row).toHaveCSS('border-top-style', 'solid');
+		await expect(row).toHaveCSS('border-top-width', '1px');
+		expect(await cut(page)).toEqual([]);
+	}
+});
 
 test('a group line that opens nothing has no pointer and no tint', async ({ page, mock }) => {
 	await page.setViewportSize({ width: 1366, height: 900 });

@@ -21,6 +21,12 @@
 	border: 1px solid var(--color-base-300);
 	border-radius: var(--radius-box);
 }
+/* As wide as the box, not the table: it stays in view when the columns scroll sideways. */
+.rt-foot {
+	position: sticky;
+	inset-inline-start: 0;
+	padding-block: var(--spacing); /* the box would cut a focus ring at its end */
+}
 .rt-table {
 	width: 100%;
 	min-width: max-content;

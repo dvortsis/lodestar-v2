@@ -437,8 +437,8 @@ pub fn listening(port: u16) -> Option<Listening> {
 
 /// Who holds the server side of the connection from `local` to `remote`,
 /// begun at `since`, as one holder bound at `remote`'s address (no holder
-/// when no live socket there has that pair), or `None` when that can't be
-/// told. On Windows, a process created after `since` can't be told: the
+/// when no socket on this machine has that pair), or `None` when that can't
+/// be told. On Windows, a process created after `since` can't be told: the
 /// socket can't have been its own when the connection began. It blocks.
 pub fn peer(local: SocketAddr, remote: SocketAddr, since: SystemTime) -> Option<Listening> {
     imp::peer(local, remote, since)
@@ -648,6 +648,26 @@ impl PeerCheck for PeerGuard {
             }
         })
     }
+
+    fn connected(
+        &self,
+        local: SocketAddr,
+        remote: SocketAddr,
+        since: SystemTime,
+    ) -> BoxFuture<'_, Result<(), ListenerRefusal>> {
+        Box::pin(async move {
+            let verdict = match self.listener_verdict(remote).await {
+                // Its listener may have gone once it had this connection.
+                Some(Verdict::Nobody) => self.verdict(local, remote, since).await,
+                v => v,
+            };
+            match verdict {
+                None | Some(Verdict::Trusted | Verdict::Nobody) => Ok(()),
+                Some(Verdict::Untrusted(_)) => Err(ListenerRefusal::Untrusted),
+                Some(Verdict::Unverified) => Err(ListenerRefusal::Unverified),
+            }
+        })
+    }
 }
 
 /// For tests: [`peer`] where the system can tell; elsewhere (macOS), the
@@ -843,6 +863,11 @@ mod imp {
         let mut rows = Vec::new();
         let mut listeners = Vec::new();
         for (text, v6) in listener::tables(proc, &late)? {
+            // Its server has closed it, or half of it: it's here, and whose
+            // it is can't be told.
+            if listener::closing_in_table(&text, v6, remote, local)? {
+                return None;
+            }
             rows.extend(listener::connection_in_table(&text, v6, remote, local)?);
             listeners.extend(listener::bound_in_table(&text, v6, remote.port())?);
         }
@@ -1007,6 +1032,59 @@ mod imp {
             fs::write(net.join("tcp"), format!("{header}{row}")).unwrap();
             fs::create_dir(net.join("tcp6")).unwrap();
             assert_eq!(peer_in(dir.path(), client, server, Account::Uid(7)), None);
+        }
+
+        /// Who a session without TLS may go to once it's connected: the
+        /// listener decides, and where it has gone, whoever holds the
+        /// connection does.
+        #[tokio::test]
+        async fn a_listener_that_goes_once_connected_is_judged_by_the_connection() {
+            use super::super::{Approved, PeerGuard};
+            use lodestar_integrations::net::{ListenerRefusal, PeerCheck as _};
+            let dir = tempfile::tempdir().unwrap();
+            fs::create_dir(dir.path().join("net")).unwrap();
+            let table = dir.path().join("net/tcp");
+            let client: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+            let server: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+            // Lodestar's account is 7, and 1001 another.
+            let (a, b) = (dir.path().to_owned(), dir.path().to_owned());
+            let guard = PeerGuard::new(std::sync::Arc::new(Approved::new()))
+                .with_listening(move |port| listening_in(&a, port, Account::Uid(7)))
+                .with_read(std::sync::Arc::new(move |local, remote, _| {
+                    peer_in(&b, local, remote, Account::Uid(7))
+                }));
+            let row = |remote: &str, state: &str, uid: u32, inode: u32| {
+                format!(
+                    "  0: 0100007F:1F90 {remote} {state} 00000000:00000000 00:00000000 00000000  {uid}        0 {inode} 1 0 100 0 0 10 0\n"
+                )
+            };
+            let listener = |uid| row("00000000:0000", "0A", uid, 4242);
+            let conn = |state, uid, inode| row("0100007F:C350", state, uid, inode);
+            let asked = async |rows: &[String]| {
+                fs::write(&table, format!("header\n{}", rows.concat())).unwrap();
+                let since = std::time::SystemTime::now();
+                guard.connected(client, server, since).await
+            };
+            let untrusted = Err(ListenerRefusal::Untrusted);
+            let unverified = Err(ListenerRefusal::Unverified);
+            // Opened by `root`, served under another account.
+            let served = [listener(0), conn("01", 1001, 5)];
+            assert_eq!(asked(&served).await, Ok(()));
+            assert_eq!(asked(&[listener(1001)]).await, untrusted);
+            // It closed its port once it had the connection.
+            assert_eq!(asked(&[conn("01", 1001, 5)]).await, untrusted);
+            assert_eq!(asked(&[conn("08", 1001, 5)]).await, untrusted);
+            assert_eq!(asked(&[conn("01", 0, 5)]).await, Ok(()));
+            // And half of the connection, which it can still read from.
+            for state in ["04", "05", "06", "07", "09", "0B"] {
+                assert_eq!(asked(&[conn(state, 1001, 5)]).await, unverified, "{state}");
+            }
+            // Not accepted, with its listener gone.
+            assert_eq!(asked(&[conn("03", 0, 0)]).await, unverified);
+            // Nothing here has it: a container's published port.
+            assert_eq!(asked(&[]).await, Ok(()));
+            let other = row("0100007F:C351", "01", 1001, 5);
+            assert_eq!(asked(&[other]).await, Ok(()));
         }
 
         #[test]

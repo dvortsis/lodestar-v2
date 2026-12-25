@@ -80,7 +80,7 @@ test('the actions menu opens from the keyboard and holds Block this…', async (
 			document
 				.getAnimations()
 				.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-				.map((a) => a.finished)
+				.map((a) => a.finished.catch(() => undefined))
 		)
 	);
 	await expectNoA11yViolations(page);

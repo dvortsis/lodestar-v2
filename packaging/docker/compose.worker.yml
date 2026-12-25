@@ -74,8 +74,10 @@ services:
       - lodestar-worker-data:/data
 
     # Only the DHT port is published. Host port 6882 so the worker can run on
-    # the same machine as the main Lodestar (6881). Forward this UDP port on
-    # your router for the best reach. No web UI, no cluster port.
+    # the same machine as the main Lodestar (6881). Recommended: don't
+    # forward it on your router; the worker works without that. Forwarding gives
+    # better reach, but it opens the port to the internet. No web UI, no cluster
+    # port.
     ports:
       - "6882:6881/udp"
 

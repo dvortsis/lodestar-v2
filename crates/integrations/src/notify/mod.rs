@@ -24,7 +24,7 @@ use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 use crate::BoxFuture;
-use crate::net::{AddrClass, NetError};
+use crate::net::{AddrClass, ListenerRefusal, NetError};
 
 /// A notification channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -173,9 +173,17 @@ pub enum DeliveryError {
     },
     Unreachable,
     Timeout,
+    /// Who listens at a mail server's address on this computer isn't
+    /// trusted, or can't be told. Nothing was sent.
+    MailListener(ListenerRefusal),
     /// Anything else (an unsafe redirect, a payload that couldn't be built).
     Failed(&'static str),
 }
+
+/// What a mail server's port held by another program tells you.
+const MAIL_LISTENER_UNTRUSTED: &str = "another account on this computer, or a companion Lodestar runs, is listening on the mail server's port, so Lodestar won't send anything there. Set the channel's Encryption to TLS or STARTTLS, or run the mail server as a system service that opens its port as root";
+/// The same where who listens can't be told.
+const MAIL_LISTENER_UNVERIFIED: &str = "Lodestar can't tell which program is listening on the mail server's port, so it won't send anything there. Set the channel's Encryption to TLS or STARTTLS, or run the mail server as a system service that opens its port as root";
 
 impl fmt::Display for DeliveryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -190,6 +198,12 @@ impl fmt::Display for DeliveryError {
             }
             DeliveryError::Unreachable => f.write_str("couldn't reach the endpoint"),
             DeliveryError::Timeout => f.write_str("the endpoint didn't answer in time"),
+            DeliveryError::MailListener(ListenerRefusal::Untrusted) => {
+                f.write_str(MAIL_LISTENER_UNTRUSTED)
+            }
+            DeliveryError::MailListener(ListenerRefusal::Unverified) => {
+                f.write_str(MAIL_LISTENER_UNVERIFIED)
+            }
             DeliveryError::Failed(why) => f.write_str(why),
         }
     }

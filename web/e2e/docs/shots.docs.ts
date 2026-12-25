@@ -294,7 +294,7 @@ test.describe('vpn', () => {
 		await expect(page.getByRole('heading', { name: 'VPN', exact: true })).toBeVisible();
 		const input = page.getByRole('textbox', { name: 'VPN interface', exact: true });
 		await input.fill('wg0');
-		await expect(page.getByText(/each has its own network setting in Sources/)).toBeVisible();
+		await expect(page.getByText(/they take your computer's usual route/)).toBeVisible();
 		// A window tall enough for the whole section, so the Crawler heading shows and the save
 		// bar sits below the field rather than over it.
 		await page.setViewportSize({ width: 1366, height: 1250 });

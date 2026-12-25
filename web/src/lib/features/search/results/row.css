@@ -23,6 +23,10 @@
    A group's "Loading" or "none" line opens nothing, so it has the rule alone. */
 [data-index]:has(.rr-row, .cl-row) {
 	box-shadow: inset 0 var(--border) 0 var(--color-base-300);
+	/* Forced colours drop shadows, and keep a border, in a colour of their own. */
+	@media (forced-colors: active) {
+		border-block-start: var(--border) solid;
+	}
 }
 [data-index]:has(.rr-row, .cl-more) {
 	cursor: pointer;
