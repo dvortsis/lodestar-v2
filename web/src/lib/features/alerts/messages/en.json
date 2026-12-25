@@ -49,7 +49,7 @@
 	"alerts_feed_label": "RSS feed address",
 	"alerts_feed_copy": "Copy",
 	"alerts_feed_copied": "Address copied",
-	"alerts_feed_copy_failed": "Couldn't copy. Select the address and copy it yourself.",
+	"alerts_feed_copy_failed": "Couldn't copy. The address is selected: copy it yourself.",
 	"alerts_feed_help": "Feed readers that can't sign in need a feed token from",
 	"alerts_feed_help_link": "Settings → Security",
 	"alerts_matches_label": "Alerts for {name}",

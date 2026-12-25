@@ -30,7 +30,7 @@
 	"compare_diff_partial_note": "Only files that one torrent has, or that all have, are listed. Files that some but not all have aren't.",
 	"compare_diff_truncated": "List shortened: open the torrent to see every file.",
 	"compare_diff_show_all": "Show all {count}",
-	"compare_diff_show_first": "Show only the first {count}",
+	"compare_diff_show_first": "Show the first {count}",
 	"compare_only_in": "Only in {letter}",
 	"compare_in_both": "In both",
 	"compare_in_all": "In all",

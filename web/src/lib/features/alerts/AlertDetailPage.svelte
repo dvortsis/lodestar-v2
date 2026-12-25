@@ -260,7 +260,7 @@
 						{#if feed}
 							<div class="al-feed">
 								<label class="al-feed-label" for="alert-feed">{m.alerts_feed_label()}</label>
-								<div class="flex flex-wrap gap-2">
+								<div class="al-copy flex flex-wrap gap-2">
 									<Input
 										id="alert-feed"
 										mono
@@ -409,6 +409,10 @@
 		flex-direction: column;
 		gap: calc(var(--spacing) * 1);
 		max-inline-size: var(--manuscript-width);
+	}
+	/* On a phone Copy goes under the address, which needs the width. */
+	.al-copy :global(input) {
+		flex-basis: 20rem;
 	}
 	.al-feed-label {
 		font-size: var(--text-small);

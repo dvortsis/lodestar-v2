@@ -102,7 +102,7 @@
 	"settings_about_licence_loading": "Loading licences",
 	"settings_about_licence_error": "Couldn't load the licence list.",
 	"settings_about_licence_search": "Search components",
-	"settings_about_licence_count": "{count} components",
+	"settings_about_licence_count": "Components: {count}",
 	"settings_about_licence_text": "Licence text",
 	"settings_about_credits": "Credits",
 	"settings_about_credit_fonts": "Fonts: Atkinson Hyperlegible Next and Mono, © Braille Institute, SIL Open Font License.",

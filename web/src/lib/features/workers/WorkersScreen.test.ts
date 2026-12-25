@@ -322,9 +322,7 @@ describe('Workers screen: the Danger zone', () => {
 			'Delete 12 torrents from alpha'
 		);
 		await fireEvent.click(within(dlg).getByTestId('worker-purge-unattributed'));
-		expect(
-			await within(dlg).findByText('More torrents, with no worker recorded for them: 5')
-		).toBeTruthy();
+		expect(await within(dlg).findByText('Other torrents, with no worker recorded: 5')).toBeTruthy();
 		expect(within(dlg).getByTestId('worker-purge-confirm').textContent).toContain(
 			'Delete 17 torrents from alpha'
 		);

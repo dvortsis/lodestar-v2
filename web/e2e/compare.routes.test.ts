@@ -214,11 +214,11 @@ test('a 2,000-row truncated list opens, scrolls to its last row and links to the
 	await section.locator('summary').click();
 	const rows = section.getByRole('listitem');
 	await expect(rows).toHaveCount(50);
-	const more = section.getByRole('button', { name: 'Show all 2,000' });
+	const more = section.getByRole('button', { name: 'Show the first 2,000' });
 	await more.focus();
 	await page.keyboard.press('Enter');
 	await expect(rows).toHaveCount(2000);
-	await expect(section.getByRole('button', { name: 'Show only the first 50' })).toBeFocused();
+	await expect(section.getByRole('button', { name: 'Show the first 50' })).toBeFocused();
 	await rows.last().scrollIntoViewIfNeeded();
 	await expect(rows.last()).toBeInViewport();
 	await expect(page.getByTestId('compare-diff-only-0-truncated').getByRole('link')).toHaveAttribute(

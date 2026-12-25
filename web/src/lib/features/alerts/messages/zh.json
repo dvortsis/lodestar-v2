@@ -49,7 +49,7 @@
 	"alerts_feed_label": "RSS 订阅地址",
 	"alerts_feed_copy": "复制",
 	"alerts_feed_copied": "已复制地址",
-	"alerts_feed_copy_failed": "无法复制。请选中地址自行复制。",
+	"alerts_feed_copy_failed": "无法复制。地址已选中，请自行复制。",
 	"alerts_feed_help": "无法登录的订阅阅读器需要订阅令牌，可在以下位置获取：",
 	"alerts_feed_help_link": "设置 → 安全",
 	"alerts_matches_label": "“{name}”的提醒",

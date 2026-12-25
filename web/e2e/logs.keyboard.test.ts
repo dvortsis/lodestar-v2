@@ -129,7 +129,7 @@ test('scrolling up stops following, shows Jump to latest, and Jump returns to th
 		.toBe(true);
 	const top = await list.evaluate((el) => el.scrollTop);
 	await stream.send([logLine(201)]);
-	await expect(page.getByRole('button', { name: /New lines: 1/ })).toBeVisible({ timeout: 10_000 });
+	await expect(page.getByRole('button', { name: /^1 new line / })).toBeVisible({ timeout: 10_000 });
 	expect(await list.evaluate((el) => el.scrollTop)).toBe(top);
 	await page.getByRole('button', { name: /Jump to latest/ }).click();
 	await expect(page.getByText('message 201')).toBeVisible({ timeout: 10_000 });

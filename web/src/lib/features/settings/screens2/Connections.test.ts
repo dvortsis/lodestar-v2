@@ -1005,7 +1005,7 @@ describe('Insights & digest', () => {
 	it('asks before it records searches, and Cancel saves nothing', async () => {
 		const privacy = await turnOnLogging();
 		expect(within(privacy).getByText(/text of each search/)).toBeTruthy();
-		expect(within(privacy).getByText(/deleted after 30 days/)).toBeTruthy();
+		expect(within(privacy).getByText(/before each search is deleted: 30\./)).toBeTruthy();
 		await fireEvent.click(within(privacy).getByRole('button', { name: 'Cancel' }));
 		await until(() => expect(screen.queryByRole('dialog')).toBeNull());
 		expect(patched()).toHaveLength(0);
@@ -1035,13 +1035,13 @@ describe('Insights & digest', () => {
 		await open('insights');
 		await fireEvent.click(await screen.findByRole('button', { name: 'Clear usage data…' }));
 		const confirm = await dialog();
-		expect(within(confirm).getByText('Logged searches this deletes: 1,204.')).toBeTruthy();
+		expect(within(confirm).getByText('This deletes 1,204 logged searches.')).toBeTruthy();
 		expect(posted('/usage/clear')).toHaveLength(0);
 		const cancel = within(confirm).getByRole('button', { name: 'Cancel' });
 		await until(() => expect(document.activeElement).toBe(cancel));
-		await fireEvent.click(within(confirm).getByRole('button', { name: 'Delete searches (1,204)' }));
+		await fireEvent.click(within(confirm).getByRole('button', { name: 'Delete 1,204 searches' }));
 		await until(() => expect(posted('/usage/clear')).toEqual([{ confirm: true }]));
-		await until(() => expect(screen.getByText('Searches deleted: 1,204.')).toBeTruthy());
+		await until(() => expect(screen.getByText('Deleted 1,204 searches.')).toBeTruthy());
 	});
 
 	it('deletes nothing when the dialog is cancelled, or when there is nothing to delete', async () => {
@@ -1055,13 +1055,24 @@ describe('Insights & digest', () => {
 		expect(posted('/usage/clear')).toHaveLength(0);
 	});
 
+	it('says one logged search as one', async () => {
+		server.next('GET /usage', { status: 200, body: { queries: 1 } });
+		server.next('POST /usage/clear', { status: 200, body: { queries: 1 } });
+		await open('insights');
+		await fireEvent.click(await screen.findByRole('button', { name: 'Clear usage data…' }));
+		const confirm = within(await dialog());
+		expect(confirm.getByText('This deletes 1 logged search.')).toBeTruthy();
+		await fireEvent.click(confirm.getByRole('button', { name: 'Delete 1 search' }));
+		await until(() => expect(screen.getByText('Deleted 1 search.')).toBeTruthy());
+	});
+
 	it('shows a failed clear as text', async () => {
 		server.next('GET /usage', { status: 200, body: { queries: 5 } });
 		server.next('POST /usage/clear', server.err(428, 'confirmation_required'));
 		await open('insights');
 		await fireEvent.click(await screen.findByRole('button', { name: 'Clear usage data…' }));
 		await fireEvent.click(
-			within(await dialog()).getByRole('button', { name: 'Delete searches (5)' })
+			within(await dialog()).getByRole('button', { name: 'Delete 5 searches' })
 		);
 		await until(() => expect(screen.getByText('msg confirmation_required')).toBeTruthy());
 	});

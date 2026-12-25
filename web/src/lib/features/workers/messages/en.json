@@ -118,7 +118,7 @@
 	"workers_purge_undo": "This can't be undone. The torrents come back only if another worker finds them again.",
 	"workers_purge_unattributed": "Also delete torrents no worker is recorded for",
 	"workers_purge_unattributed_help": "Torrents that workers stored with version 0.5.2, before Lodestar recorded which worker stored what. Counting them reads the whole library.",
-	"workers_purge_unattributed_count": "More torrents, with no worker recorded for them: {count}",
+	"workers_purge_unattributed_count": "Other torrents, with no worker recorded: {count}",
 	"workers_password": "Your admin password",
 	"workers_password_help": "Asked every time, because this can't be undone.",
 	"workers_password_needed": "Enter your password.",

@@ -16,6 +16,7 @@
 	const sections = $derived(diffSections(data));
 	let opened = $state.raw<Record<string, boolean>>({});
 	const FIRST = 50;
+	/** Which lists show in full, by torrent, so removing one doesn't open another's. */
 	let all = $state<Record<string, boolean>>({});
 
 	function toggled(s: DiffSection, open: boolean) {
@@ -39,19 +40,19 @@
 			</summary>
 			{#if opened[s.id] && s.list.files.length > 0}
 				{@const files = s.list.files}
+				{@const key = s.hash ?? s.id}
 				<!-- Above the list, so it stays where it was pressed. -->
 				{#if files.length > FIRST}
-					<Button
-						dense
-						onclick={() => (all[s.id] = !all[s.id])}
-						data-testid="compare-diff-{s.id}-all"
-						>{(all[s.id] ? m.compare_diff_show_first : m.compare_diff_show_all)({
-							count: formatCount(all[s.id] ? FIRST : files.length, locale)
+					<Button dense onclick={() => (all[key] = !all[key])} data-testid="compare-diff-{s.id}-all"
+						><!-- A list the server shortened never has them all. -->{(all[key] || s.list.truncated
+							? m.compare_diff_show_first
+							: m.compare_diff_show_all)({
+							count: formatCount(all[key] ? FIRST : files.length, locale)
 						})}</Button
 					>
 				{/if}
 				<ul>
-					{#each all[s.id] ? files : files.slice(0, FIRST) as f, i (i)}
+					{#each all[key] ? files : files.slice(0, FIRST) as f, i (i)}
 						<li class="cmp-file">
 							<Mono wrap>{f.path}</Mono>
 							<span class="cmp-size">{formatBytes(f.size, locale)}</span>
