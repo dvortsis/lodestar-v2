@@ -500,6 +500,7 @@ placement:
   - X-flake-insights-vpn-pill
   - X-stop-clean-on-save-fail
   - X-stop-clean-polish
+  - X-stop-checkpoint
   - X-index-ready-partial
   - X-e2e-events-nudge
   - X-index-enospc-recover
@@ -708,6 +709,7 @@ placement:
   - X-flake-cli-busy-binary
   - X-pseudo-discover-clip
   - X-flake-row-actions-size
+  - X-flake-ingest-bench-folder
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
@@ -1093,6 +1095,7 @@ placement:
   - M8-DR
   - M8-DR-a
   - X-va-legal-summary
+  - X-setup-texts
   - X-va-legal-summary-guide
   - X-va-dialogs
   - X-va-insights-phone
