@@ -53,13 +53,13 @@
 		aria-labelledby="updates-releases"
 		data-testid="updates-releases"
 	>
-		<h2 id="updates-releases" class="text-small font-semibold">
+		<h2 id="updates-releases" class="text-body-lg font-semibold">
 			{m.settings_updates_releases_heading()}
 		</h2>
 		{#each status.releases as r (r.version)}
 			{@const link = safeHttps(r.notes_url)}
 			<article class="flex flex-col gap-1" data-testid="updates-release-{r.version}">
-				<h3 class="font-semibold">
+				<h3 class="text-body font-semibold">
 					{m.settings_updates_release_title({ version: r.version, date: day(r.date) })}
 				</h3>
 				<p class="flex flex-wrap gap-1">
@@ -87,7 +87,7 @@
 		aria-labelledby="updates-history"
 		data-testid="updates-history"
 	>
-		<h2 id="updates-history" class="text-small font-semibold">
+		<h2 id="updates-history" class="text-body-lg font-semibold">
 			{m.settings_updates_history_heading()}
 		</h2>
 		{#if status.history.length}

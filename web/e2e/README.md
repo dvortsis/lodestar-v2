@@ -112,7 +112,7 @@ A new key screen, or a new theme, needs its baselines generated (below).
 
 After an intended visual change, a new key route or a new theme:
 
-1. Add an empty marker file `web/e2e/.update-snapshots` and push. The **E2E** run then executes `playwright test --update-snapshots` (with `all-themes`, so the whole 46-theme set), passes, and uploads every baseline as the `snapshot-baselines` artifact.
+1. Add an empty marker file `web/e2e/.update-snapshots` and push. The **E2E** run then executes `playwright test --update-snapshots` (with `all-themes`, so the whole 46-theme set), passes, and uploads every baseline as the `snapshot-baselines` artifact. This run is one job, not three parts.
 2. On a PR from a branch in this repository, the **commit regenerated baselines** job commits the new baselines to the PR branch for you. Pull them (`git pull --no-rebase`), review the PNG diffs, delete the marker file and push. That push runs CI again, because commits made by the workflow itself start no new runs, and the run compares against the new baselines.
 
    On a PR from a fork, the job doesn't run. Download the artifact instead, unzip it into `web/e2e/` (paths inside match the repo), delete the marker file, review the PNG diffs and push.
@@ -123,7 +123,7 @@ The same regeneration is available by hand from the Actions tab (E2E → Run wor
 
 **A PR that changes a fixture screen on purpose regenerates its baseline.** A pull request compares only the mock baselines, so the nightly run is the first to see a fixture baseline go stale: it went red that way on 2026-12-07 (Search's toolbar and rows) and 2026-12-20 (the Settings navigation). If your change is meant to move what one of the five screens shows (Search for `lantern`, Discover, Alerts, a torrent's page, Settings > General), with the mock baselines or without, carry the marker so CI regenerates the fixture ones too, and check each new image against the change you meant before removing it. An image that differs in a way you didn't mean (rows or versions gone, a count changed) is a regression to fix, not a baseline: the marker regenerates from whatever the server shows. Without the marker, you can still compare before merge with a manual dispatch on your branch (`update_snapshots` off).
 
-When a snapshot fails in CI, the `playwright-report` artifact holds the HTML report and the expected/actual/diff images (`test-results/`); an `*-actual.png` there can also be used as the new baseline.
+When a snapshot fails in CI, the failed part's `playwright-report-<n>` artifact (a pull request runs the suite as three jobs, `playwright (1 of 3)` and so on) holds the HTML report and the expected/actual/diff images (`test-results/`); an `*-actual.png` there can also be used as the new baseline.
 
 Type-check the harness with `npm run e2e:typecheck` (`tsc -p e2e`, also run in CI).
 

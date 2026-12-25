@@ -12,6 +12,7 @@ import {
 	shiftUntil,
 	simulate,
 	toOklch,
+	withLightness,
 	type Cvd,
 	type CvdModel
 } from './color.ts';
@@ -208,7 +209,7 @@ export const PINS: Record<string, Record<string, string>> = {
 		'--color-success': '#5B7763',
 		'--color-muted-text': '#567079',
 		'--data-other': '#567079',
-		'--color-field-border': '#8796A2',
+		'--color-field-border': '#82909C',
 		'--color-neutral': '#8796A2',
 		'--data-4': '#8796A2',
 		'--data-5': '#7E9B86',
@@ -316,6 +317,39 @@ function selectedTint(
 	return usual;
 }
 
+/** A field border reaches this on the page and on the surface. */
+export const BORDER_MIN = 3;
+/** The most chroma a theme's slate may have to outline fields: above it, it's a colour. */
+export const BORDER_CHROMA = 0.045;
+/** The border made from the text colour: its most chroma, and what it aims for in a dark theme. */
+const INK_CHROMA = 0.03;
+const INK_BORDER_DARK = 4.5;
+
+/**
+ * The border of fields and controls: a grey, whatever the theme. Its slate when that is one, and
+ * otherwise the text's hue with little chroma, moved from the page toward the text. When that way
+ * leads to nothing that reads on both grounds, the lightness that does best on the worse of them:
+ * the gate says so if that falls short.
+ */
+function fieldBorder(slate: string, text: string, bg: string, surface: string, mode: Mode): string {
+	const worst = (c: string) => Math.min(contrast(c, bg), contrast(c, surface));
+	const grey = toOklch(slate).c <= BORDER_CHROMA;
+	const ink = toOklch(text);
+	const start = grey
+		? slate
+		: fromOklch({ l: toOklch(bg).l, c: Math.min(ink.c, INK_CHROMA), h: ink.h });
+	const min = grey || mode === 'light' ? BORDER_MIN : INK_BORDER_DARK;
+	const direction = mode === 'light' ? 'darker' : 'lighter';
+	const shifted = shiftUntil(start, direction, (c) => worst(c) >= min);
+	if (worst(shifted) >= min) return shifted;
+	return Array.from({ length: 201 }, (_, i) => withLightness(start, i / 200)).reduce((best, c) =>
+		worst(c) > worst(best) ? c : best
+	);
+}
+
+/** Info must not look like a warning: the two differ by at least this ΔE_ok. */
+export const INFO_GAP = 8;
+
 /** Derive every role token for a theme. Values are upper-case #RRGGBB. */
 export function derive(theme: Theme): Tokens {
 	const { background: bg, surface, text, primary, accent, categorical: cat } = theme.colors;
@@ -330,6 +364,13 @@ export function derive(theme: Theme): Tokens {
 	const primaryInk = ink(primary, 4.5);
 	const accentInk = ink(accent, 4.5);
 	const warning = ink(cat[2]!, 4.5);
+	// Info is the primary ink, unless that is too near the warning (a warm primary): then it's the
+	// ink of the theme's first categorical colour, if that is further away.
+	const blueInk = ink(cat[0]!, 4.5);
+	const info =
+		deltaE(primaryInk, warning) < INFO_GAP && deltaE(blueInk, warning) > deltaE(primaryInk, warning)
+			? blueInk
+			: primaryInk;
 
 	const tc = toOklch(text);
 	const bgL = toOklch(bg).l;
@@ -361,13 +402,13 @@ export function derive(theme: Theme): Tokens {
 		'--color-secondary': primaryInk,
 		'--color-accent': accent,
 		'--color-neutral': slate,
-		'--color-info': primaryInk,
+		'--color-info': info,
 		'--color-success': accentInk,
 		'--color-warning': warning,
 		'--color-error': error,
 		'--color-accent-ink': accentInk,
 		'--color-muted-text': mutedText,
-		'--color-field-border': slate,
+		'--color-field-border': fieldBorder(slate, text, bg, surface, theme.mode),
 		'--color-hover': hover,
 		'--color-selected': selected,
 		'--data-other': mutedText,
@@ -434,6 +475,7 @@ export function evaluate(theme: Theme, t: Tokens): Report {
 		['primary-ink', '--color-primary'],
 		['accent-ink', '--color-accent-ink'],
 		['muted-text', '--color-muted-text'],
+		['info', '--color-info'],
 		['warning', '--color-warning'],
 		['error', '--color-error']
 	] as const) {
@@ -441,10 +483,12 @@ export function evaluate(theme: Theme, t: Tokens): Report {
 		add(`${name} on surface`, t[key], surface, 4.5);
 	}
 
-	// The focus ring is the primary ink; the field border must read on the surface it outlines.
+	// The focus ring is the primary ink; the field border must read on the page and on the
+	// surface, as fields stand on both.
 	add('focus ring on background', t['--color-primary'], bg, 3);
 	add('focus ring on surface', t['--color-primary'], surface, 3);
-	add('field-border on surface', t['--color-field-border'], surface, 3);
+	add('field-border on background', t['--color-field-border'], bg, BORDER_MIN);
+	add('field-border on surface', t['--color-field-border'], surface, BORDER_MIN);
 
 	for (let slot = 1; slot <= 6; slot++) {
 		add(`data-${slot} on surface`, t[`--data-${slot}` as keyof Tokens], surface, 3);
@@ -482,6 +526,14 @@ export function evaluate(theme: Theme, t: Tokens): Report {
 		min: 5,
 		severity: 'warn',
 		pass: normal.min >= 5
+	});
+	const infoGap = deltaE(t['--color-info'], t['--color-warning']);
+	checks.push({
+		label: 'info vs warning ΔE_ok',
+		value: infoGap,
+		min: INFO_GAP,
+		severity: 'warn',
+		pass: infoGap >= INFO_GAP
 	});
 	// The error hue must stay apart from the Software colour it is derived from.
 	const apart = deltaE(t['--color-error'], t['--data-3']);

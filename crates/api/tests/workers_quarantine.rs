@@ -63,6 +63,7 @@ fn worker(id: u32) -> Worker {
         clock_offset_ms: None,
         connected_since: None,
         display_name: None,
+        drained: false,
         version: None,
         vpn_down: false,
         clock_skewed: false,
