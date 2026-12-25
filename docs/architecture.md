@@ -1286,11 +1286,11 @@ Categorical (official, as amended): `#527F91` `#829F8A` `#C4A765` `#BF8173` `#8C
 | `accent-ink` (accent text/icons) | `#5B7763` (4.53:1) | `#A0C3A7` (as supplied) | ≥ 4.5:1 |
 | `accent` fill (selected chips, tints) | `#829F8A` with `text` on it | `#A0C3A7` with `background` on it | label contrast ≥ 4.5:1 or large/bold |
 | `muted-text` (meta, captions) | `#567079` (4.84:1 bg / 5.26:1 surface). The brand `muted` `#61787D` is only 4.30:1 on background, so it's used on surfaces only. | **`#B2C3C5`** (brand token; 9.19:1 / 7.34:1) | ≥ 4.5:1 on both |
-| `field-border` (inputs, essential boundaries) | `#8796A2` (3.04:1) | `#8C9BA7` (4.69:1) | ≥ 3:1 on surface |
+| `field-border` (inputs, essential boundaries) | `#82909C` (3.01:1 bg / 3.27:1 surface) | `#8C9BA7` (5.88:1 / 4.69:1) | ≥ 3:1 on bg and surface; a grey in every theme: the slate, or the text's hue when the theme's slate is a colour |
 | `divider` (decorative separation only) | **`#DCE4E1`** (brand `border`) | **`#354851`** (brand `border`) | no minimum; never the only cue |
 | `brand-star` (logo/compass star only, never a UI state colour) | `#D49A4A` | `#E0A95F` | brand-only; not used for meaning |
 | `hover` / `selected` tint | `#F1F5F6` / `#E7EDF0` | `#2A3B45` / `#30434D` | text on top ≥ 4.5:1 (8.7–10.6:1) |
-| `info` | = `primary-ink` | = `primary` | always icon + text |
+| `info` | = `primary-ink` | = `primary` | always icon + text; the first categorical colour's ink in a theme whose primary is within ΔE_ok 8 of its warning |
 | `success` | = `accent-ink` | `#A0C3A7` | always icon + text |
 | `warning` | `#896D2A` (from `#C4A765`) | `#C4A765` (5.78:1) | ≥ 4.5:1 |
 | `error` | `#B45253` (terracotta shifted ~12° redder, more chroma) | `#DC8080` (4.75:1 surface) | ≥ 4.5:1; distinct from the software-category colour |
@@ -1333,7 +1333,7 @@ With the plum swap, all six colours are distinct under normal vision. Under colo
 - **Gates (the build fails on any):**
   - text ≥ 4.5:1 on background and surface (High Contrast requires ≥ 7:1);
   - every `*-ink` ≥ 4.5:1;
-  - field border and focus ring ≥ 3:1;
+  - field border and focus ring ≥ 3:1 on background and surface;
   - every data colour ≥ 3:1 on surface;
   - categorical minimum pairwise ΔE_ok ≥ 5 under normal vision. Below that it's a warning, plus a deuteranopia/protanopia simulation report. Riverstone is grandfathered with the mitigations above.
 - **Output:**

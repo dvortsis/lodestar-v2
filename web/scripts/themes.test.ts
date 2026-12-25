@@ -5,9 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { contrast, deltaE, toOklch } from './color.ts';
+import { contrast, deltaE, parseHex, toHex, toOklch, type Rgb } from './color.ts';
+import { START, compile } from '../src/lib/features/appearance/editor.ts';
 import {
+	BORDER_CHROMA,
+	BORDER_MIN,
 	DATA_SLOT,
+	INFO_GAP,
 	PREPAINT,
 	TOKEN_KEYS,
 	compileDir,
@@ -61,7 +65,7 @@ const CONTRACT: Record<'light' | 'dark', Tokens> = {
 		'--color-error-content': '#FFFFFF',
 		'--color-accent-ink': '#5B7763',
 		'--color-muted-text': '#567079',
-		'--color-field-border': '#8796A2',
+		'--color-field-border': '#82909C',
 		'--color-hover': '#F1F5F6',
 		'--color-selected': '#E7EDF0',
 		'--data-1': '#527F91',
@@ -240,6 +244,116 @@ describe('derivation rules', () => {
 	it('chooses content colours by contrast', () => {
 		expect(L['--color-primary-content']).toBe('#FFFFFF');
 		expect(D['--color-primary-content']).toBe('#141F25');
+	});
+});
+
+describe('field border and info', () => {
+	const onBoth = (t: Tokens) =>
+		(['--color-base-100', '--color-base-200'] as const).map((g) =>
+			contrast(t['--color-field-border'], t[g])
+		);
+	const slate = (theme: Theme, hex: string): Theme => ({
+		...theme,
+		id: 'probe',
+		colors: {
+			...theme.colors,
+			categorical: theme.colors.categorical.map((c, i) => (i === 4 ? hex : c))
+		}
+	});
+
+	it('keeps a grey slate, and only moves it as far as the page needs', () => {
+		expect(derive(slate(dark, '#8C9BA7'))['--color-field-border']).toBe('#8C9BA7');
+		const t = derive(slate(light, '#8C9BA7'));
+		expect(Math.min(...onBoth(t))).toBeGreaterThanOrEqual(BORDER_MIN);
+		expect(Math.min(...onBoth(t))).toBeLessThan(BORDER_MIN + 0.1);
+		// The data mark and the neutral fill don't follow it.
+		expect(t['--data-4']).toBe(t['--color-neutral']);
+		expect(t['--data-4']).not.toBe(t['--color-field-border']);
+	});
+
+	it('takes the border from the text when the slate is a colour', () => {
+		for (const [theme, least] of [
+			[light, BORDER_MIN],
+			[dark, 4.5]
+		] as const) {
+			const t = derive(slate(theme, '#FFB000'));
+			expect(toOklch(t['--color-field-border']).c).toBeLessThan(BORDER_CHROMA);
+			expect(Math.min(...onBoth(t))).toBeGreaterThanOrEqual(least);
+			expect(toOklch(t['--data-4']).c).toBeGreaterThan(0.1);
+		}
+	});
+
+	it('fails a border that reads on the surface alone', () => {
+		const labels = failures(evaluate(light, { ...L, '--color-field-border': '#8796A2' })).map(
+			(c) => c.label
+		);
+		expect(labels).toEqual(['field-border on background']);
+	});
+
+	it('info is the primary, or the first categorical colour when that is near the warning', () => {
+		expect(L['--color-info']).toBe(L['--color-primary']);
+		const warm = { ...dark, id: 'warm', colors: { ...dark.colors, primary: '#C9A860' } };
+		const t = derive(warm);
+		expect(toOklch(t['--color-info']).h).toBeCloseTo(toOklch('#527F91').h, -1);
+		expect(deltaE(t['--color-info'], t['--color-warning'])).toBeGreaterThanOrEqual(INFO_GAP);
+		// No better colour to take: it stays the primary, which the report names.
+		const none = derive({
+			...warm,
+			colors: {
+				...warm.colors,
+				categorical: warm.colors.categorical.map((c, i) => (i === 0 ? '#C4A765' : c))
+			}
+		});
+		expect(none['--color-info']).toBe(none['--color-primary']);
+		const warned = evaluate(warm, none).checks.filter((c) => !c.pass);
+		expect(warned.map((c) => [c.label, c.severity])).toContainEqual([
+			'info vs warning ΔE_ok',
+			'warn'
+		]);
+	});
+
+	// A custom theme can have any page: the editor compiles it on every change.
+	const PAGES = [
+		'#000000',
+		'#050505',
+		'#FFFFFF',
+		'#FDFDFD',
+		'#777777',
+		'#0000FF',
+		'#FF0000'
+	].concat(['#00FF00', '#FFFF00', '#FF00FF', '#003300', '#FFD0E0']);
+	const SLATES = ['#8C9BA7', '#FFB000', '#000000', '#FFFFFF'];
+	const greys = Array.from(
+		{ length: 256 },
+		(_, i) => `#${i.toString(16).padStart(2, '0').repeat(3)}`
+	);
+
+	it('the editor gives any page a grey border that reads wherever one can', () => {
+		let without = 0;
+		for (const mode of ['light', 'dark'] as const)
+			for (const background of PAGES)
+				for (const surface of PAGES)
+					for (const s of SLATES) {
+						const palette = {
+							...START[mode],
+							background,
+							surface,
+							categorical: START[mode].categorical.map((c, i) => (i === 4 ? s : c))
+						};
+						const { entry, failed } = compile({ ...START, id: 'custom', [mode]: palette }, mode);
+						const border = entry.values[TOKEN_KEYS.indexOf('--color-field-border')]!;
+						const where = `${mode} ${background} ${surface} ${s}: ${border}`;
+						expect(toOklch(border).c, where).toBeLessThan(BORDER_CHROMA + 0.005);
+						const least = (c: string) => Math.min(contrast(c, background), contrast(c, surface));
+						const best = Math.max(...greys.map(least));
+						const fails = failed.some((l) => l.startsWith('field-border'));
+						// A tinted grey can miss what the best pure grey only just reaches.
+						if (best >= BORDER_MIN + 0.1) expect(least(border), where).toBeGreaterThanOrEqual(3);
+						else expect(least(border), where).toBeGreaterThan(best - 0.3);
+						expect(fails, where).toBe(least(border) < BORDER_MIN);
+						if (best < BORDER_MIN) without++;
+					}
+		expect(without, 'pages with no border that reads').toBeGreaterThan(0);
 	});
 });
 
@@ -602,6 +716,31 @@ describe('every theme family passes the gates (docs/themes.md, 24 families)', ()
 				expect(c, `${theme.id} ${label}-content`).toBeGreaterThanOrEqual(4.5);
 			}
 		}
+	});
+
+	it('every field border is a grey that reads on the page and the surface', () => {
+		for (const { theme, tokens } of compiled) {
+			const border = tokens['--color-field-border'];
+			expect(toOklch(border).c, theme.id).toBeLessThanOrEqual(BORDER_CHROMA);
+			for (const ground of ['--color-base-100', '--color-base-200'] as const)
+				expect(contrast(border, tokens[ground]), `${theme.id} ${ground}`).toBeGreaterThanOrEqual(
+					BORDER_MIN
+				);
+		}
+	});
+
+	it('a disabled control keeps an outline that can be seen, on the page and the surface', () => {
+		const css = readFileSync(join(root, 'src/lib/theme/tokens.css'), 'utf8');
+		const rule = /:is\(([^)]*)\):disabled \{\s*opacity: (\d+)%;/.exec(css)!;
+		for (const c of ['checkbox', 'radio', 'toggle', 'range', 'input', 'select', 'textarea'])
+			expect(rule[1]!.split(', ')).toContain(`.${c}`);
+		const alpha = Number(rule[2]) / 100;
+		for (const { theme, tokens } of compiled)
+			for (const ground of ['--color-base-100', '--color-base-200'] as const) {
+				const [over, under] = [tokens['--color-field-border'], tokens[ground]].map(parseHex);
+				const drawn = toHex(over!.map((v, i) => v * alpha + under![i]! * (1 - alpha)) as Rgb);
+				expect(contrast(drawn, tokens[ground]), `${theme.id} ${ground}`).toBeGreaterThan(1.8);
+			}
 	});
 
 	it('text on the hover and selected tints reaches 4.5:1', () => {
