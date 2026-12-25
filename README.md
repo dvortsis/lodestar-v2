@@ -66,7 +66,7 @@ flowchart LR
   I --> S["5. Serve<br/>Web UI & REST API"]
 ```
 
-In order: **Discover** walks the DHT for infohashes and **Fetch** pulls the metadata dictionary over BEP 9. **Understand** classifies titles and file trees, **Index** commits rows to SQLite and Tantivy, and **Serve** answers searches over the web UI and REST API. Torznab is planned.
+In order: **Discover** walks the DHT for infohashes and **Fetch** pulls the metadata dictionary over BEP 9. **Understand** classifies titles and file trees, **Index** commits rows to SQLite and Tantivy, and **Serve** answers searches over the web UI, the REST API and Torznab.
 
 ## Interface tour
 

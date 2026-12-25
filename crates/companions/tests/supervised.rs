@@ -189,8 +189,32 @@ async fn a_held_companion_fails_its_health_check_at_once() {
 /// one outside is granted.
 #[tokio::test]
 async fn each_start_checks_the_downloads_folder_it_names() {
+    // Again in a process of its own, whose `HOME` is a folder of the test's.
+    #[cfg(unix)]
+    if std::env::var_os("LODESTAR_TEST_OWN_HOME").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".config")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "each_start_checks_the_downloads_folder_it_names"])
+            .env("HOME", home.path())
+            .env("LODESTAR_TEST_OWN_HOME", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
     let w = World::new(Some(RouteKind::Socks5));
     let s = w.supervised().await;
+    #[cfg(unix)]
+    {
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        for bad in [home.clone(), home.join(".config")] {
+            w.routes.0.lock().unwrap().as_mut().unwrap().downloads = Some(bad);
+            let l = w.launch("prowlarr", 9696);
+            assert_eq!(s.start(l).await, Err("downloads_home"));
+        }
+    }
     let own = w.data.path().join("companions").join("prowlarr");
     let inside = own.join("downloads");
     std::fs::create_dir_all(&inside).unwrap();

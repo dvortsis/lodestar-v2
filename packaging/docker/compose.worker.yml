@@ -42,7 +42,6 @@ services:
       # FIRST START ONLY: comes from your shell (step 2), blank afterwards.
       # Never write a real token in this file.
       LODESTAR_TOKEN: ${LODESTAR_TOKEN:-}
-      # LODESTAR_INTENSITY: balanced   # low | balanced | aggressive
       # The user and group the worker runs as. The default, 65532, is the
       # safe choice: leave these commented out unless the files in /data must
       # belong to a particular account (find its IDs with `id`). Never use 0:

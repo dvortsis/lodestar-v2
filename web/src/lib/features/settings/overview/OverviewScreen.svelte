@@ -257,11 +257,11 @@
 						>{sentence(a)}</span
 					>
 					{#if a.href}
-						<a class="ls-focus text-primary underline" href={resolve(a.href as Route)}
+						<a class="target ls-focus text-primary underline" href={resolve(a.href as Route)}
 							>{m.settings_overview_go_logs()}</a
 						>
 					{:else if a.screen}
-						<a class="ls-focus text-primary underline" href={href(`/settings/${a.screen}`)}
+						<a class="target ls-focus text-primary underline" href={href(`/settings/${a.screen}`)}
 							>{m.settings_overview_go({ screen: titleOf(a.screen) })}</a
 						>
 					{/if}
@@ -281,14 +281,15 @@
 				{@const state = startState(r)}
 				<li
 					class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2"
+					id="start-{r.id}"
 					data-testid="start-row"
 				>
 					<span class="font-medium">{startTitle(r)}</span>
 					<span class="min-w-0 break-words">
-						{#if state}<span class="text-muted-text">{state} · </span>{/if}{#if r.guide}
+						{#if state}<span class="text-muted-text">{`${state} · `}</span>{/if}{#if r.guide}
 							<!-- eslint-disable svelte/no-navigation-without-resolve -- external https URL to the user guide, the fixed BACKUP_GUIDE -->
 							<a
-								class="ls-focus text-primary underline"
+								class="target ls-focus text-primary underline"
 								href={r.guide}
 								target="_blank"
 								rel="noopener noreferrer"
@@ -297,8 +298,9 @@
 								></a
 							>
 							<!-- eslint-enable svelte/no-navigation-without-resolve -->
-						{:else}<a class="ls-focus text-primary underline" href={href(`/settings/${r.screen}`)}
-								>{startAction(r)}</a
+						{:else}<a
+								class="target ls-focus text-primary underline"
+								href={href(`/settings/${r.screen}`)}>{startAction(r)}</a
 							>{/if}
 					</span>
 				</li>
@@ -329,7 +331,8 @@
 			<section aria-labelledby="changed-{g.id}" class="flex flex-col gap-1">
 				<h3 id="changed-{g.id}" class="font-medium">
 					{#if g.linked}
-						<a class="ls-focus text-primary underline" href={href(`/settings/${g.id}`)}>{g.title}</a
+						<a class="target ls-focus text-primary underline" href={href(`/settings/${g.id}`)}
+							>{g.title}</a
 						>
 					{:else}
 						{g.title}
@@ -348,7 +351,7 @@
 						>
 							{#if g.linked}
 								<a
-									class="ls-focus text-primary underline"
+									class="target ls-focus text-primary underline"
 									href={href(`/settings/${g.id}#${fieldAnchor(r.spec.key)}`)}
 									>{fieldLabel(r.spec)}</a
 								>

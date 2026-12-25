@@ -87,6 +87,15 @@ lodestar_log::catalogue! {
         message: "Every other session was signed out",
         fields: { client: Client },
     }
+    /// Someone signed out while the list of signed-out sessions was full,
+    /// so the session key was replaced, which ends every session.
+    AUTH_SIGN_OUT_LIST_FULL {
+        id: "auth.sign_out_list_full",
+        component: Auth,
+        level: Warn,
+        message: "The list of signed-out sessions was full, so every session was signed out; a script should use an API key, not sign in",
+        fields: {},
+    }
     /// Trusted-proxy sign-in was turned on or off, or its proxies
     /// changed: how many ranges are trusted, never who signs in.
     AUTH_PROXY_CHANGED {

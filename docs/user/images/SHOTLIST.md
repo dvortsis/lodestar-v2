@@ -27,8 +27,8 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 5.3 | Status pill in normal and stalled states | Release UI | Pending release capture |
 | 7.2 | Settings → Outputs with the Torznab address and a key named Prowlarr | Mock fixtures | Present (`outputs-light.png`, `outputs-dark.png`, from `npm run docs:shots`); newer than v0.5.1. The address shows the test server's origin |
 | 7.3 | Prowlarr's Generic Torznab form with URL, API Path `/api` and API Key | Owner | Pending capture from Prowlarr, with the key hidden and the version in the caption |
-| 7.7 | bitmagnet export section of Settings → Outputs | Mock fixtures | Present (`outputs-export-light.png`, `outputs-export-dark.png`); newer than v0.5.1 |
-| 7.7 | bitmagnet export showing Done | Fixture capture | Pending; needs an export-job fixture in `web/e2e/docs/shots.docs.ts` (newer than v0.5.1) |
+| 7.8 | bitmagnet export section of Settings → Outputs | Mock fixtures | Present (`outputs-export-light.png`, `outputs-export-dark.png`); newer than v0.5.1 |
+| 7.8 | bitmagnet export showing Done | Fixture capture | Pending; needs an export-job fixture in `web/e2e/docs/shots.docs.ts` (newer than v0.5.1) |
 | 8.5 | Settings → Companions with qBittorrent, its health and the Install dialog (newer than v0.5.1) | Fixture capture | Pending; `companions.routes.test.ts` has no docs shots yet, so add a test to `web/e2e/docs/shots.docs.ts`; until then `images/companions/companions-screen-illustration.svg` (labels from `web/src/lib/features/settings/companions/messages/en.json`) |
 | 8.5 | The Install dialog's **Sandbox** line, with the warning and the checkbox at **Off** (newer than v0.5.1) | Fixture capture | Pending; needs a test in `web/e2e/docs/shots.docs.ts` |
 | 8.5 | A companion row held with **Not started: its sandbox level dropped**, its two levels and **Start at this level** (newer than v0.5.1) | Fixture capture | Pending; needs a test in `web/e2e/docs/shots.docs.ts` and a fixture row with `held` |

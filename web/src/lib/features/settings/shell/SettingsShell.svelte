@@ -2,6 +2,7 @@
 	import { PAGE_BODY_FULL, PAGE_FRAME } from '$lib/ui/layout/classes';
 	import type { Snippet } from 'svelte';
 	import { onMount, setContext } from 'svelte';
+	import { afterNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { m } from '$lib/paraglide/messages.js';
@@ -35,6 +36,7 @@
 		void (lazy = import('./find-keys')).then((mod) => {
 			if (!live) return;
 			icons = mod.NAV_ICONS;
+			follow = mod.showCurrent;
 			void mod.checkAvailable().then((ids) => {
 				if (live) hidden = ids;
 			});
@@ -45,8 +47,19 @@
 			off?.();
 		};
 	});
+	afterNavigate(({ type }) => {
+		const y = scrollY;
+		void lazy?.then((mod) => mod.arrive(type === 'enter', y));
+	});
 	const overview = $derived(page.url.pathname.replace(/\/$/, '') === '/settings');
 	const finding = $derived(Panel !== undefined && query.trim() !== '');
+	// From 1024 px the list scrolls in its own box, at the current screen's item (find-keys.ts).
+	let list = $state<HTMLElement>();
+	let follow = $state.raw<typeof import('./find-keys').showCurrent>();
+	$effect(() => {
+		void [page.params.section, hidden, finding];
+		return follow?.(list);
+	});
 	const href = (path: string) => resolve(withDensity(path, page.url.searchParams) as Route);
 	// Below 1024 px the Overview lists the screens after Needs attention and Start here (§10.10.2): it
 	// renders this navigation there, and the aside's copy shows from 1024 px only.
@@ -81,33 +94,37 @@
 	<div class={PAGE_BODY_FULL}>
 		<div class="settings-shell grid gap-8 x-large:items-start">
 			<!-- Below 1024 px the list shows on the Overview alone; a screen opens full width. -->
+			<!-- `justify-start!`: a touch target centres its label; these line up with the box. -->
 			<aside class="settings-navigation flex-col gap-6 x-large:flex {overview ? 'flex' : 'hidden'}">
 				<a
-					class="ls-focus text-title font-semibold"
+					class="target ls-focus justify-start! text-title font-semibold"
 					href={href('/settings')}
 					aria-current={overview ? 'page' : undefined}>{m.settings_shell_title()}</a
 				>
-				<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/settings"
-					>{m.help_link_settings()}</a
+				<a
+					class="link ls-focus target w-fit justify-start! text-small"
+					href="{resolve('/help')}/settings">{m.help_link_settings()}</a
 				>
 				<label class="flex flex-col gap-2 text-small">
 					{m.settings_shell_filter_sections()}
 					<input
-						class="input ls-focus w-full"
+						class="input ls-focus w-full border-field-border"
 						type="search"
 						bind:value={query}
 						bind:this={input}
 						onfocus={ask}
 					/>
 				</label>
-				{#if Panel && input}
-					<Panel {input} bind:query clear={() => (query = '')} {hidden} />
-				{/if}
-				<div class="hidden flex-col x-large:flex">{@render nav()}</div>
+				<div class="settings-list" bind:this={list}>
+					{#if Panel && input}
+						<Panel {input} bind:query clear={() => (query = '')} {hidden} />
+					{/if}
+					<div class="hidden flex-col x-large:flex">{@render nav()}</div>
+				</div>
 			</aside>
 			<div class="flex w-full max-w-(--manuscript-width) min-w-0 flex-col gap-6">
 				{#if !overview}<a
-						class="ls-focus text-primary underline x-large:hidden"
+						class="ls-focus target w-fit text-primary underline x-large:hidden"
 						href={href('/settings')}>{m.settings_shell_back()}</a
 					>{/if}
 				{@render children()}
@@ -128,6 +145,16 @@
 		.settings-navigation {
 			position: sticky;
 			top: calc(var(--spacing) * 6);
+			/* `--above`: what is above it on the page (find-keys.ts); until then, the top bar. */
+			max-height: max(20rem, calc(100dvh - var(--above, 81px) - var(--spacing) * 6));
+		}
+		/* The room at its sides is for the focus rings, which the box would cut off. */
+		.settings-list {
+			min-height: 0;
+			margin-inline: calc(var(--spacing) * -1);
+			padding: var(--spacing);
+			overflow-y: auto;
+			overscroll-behavior: contain;
 		}
 	}
 </style>

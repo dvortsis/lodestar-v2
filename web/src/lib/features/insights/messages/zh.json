@@ -371,5 +371,10 @@
 	"insights_health_working_all": "Lodestar 运行正常。迄今已有 {count} 个种子可供搜索。",
 	"insights_health_working_all_one": "Lodestar 运行正常。迄今已有 1 个种子可供搜索。",
 	"insights_stage_one_reading": "此范围内只有一次读数。{readings}。",
-	"insights_stage_chart_summary_harvest": "{range} 内的{title}（{unit}），按首次收集时间统计。"
+	"insights_stage_chart_summary_harvest": "{range} 内的{title}（{unit}），按首次收集时间统计。",
+	"insights_overview_so_far": "截至目前",
+	"insights_overview_open_hour": "最近一小时仍在进行中。",
+	"insights_overview_open_day": "最近一天仍在进行中。",
+	"insights_overview_vs_previous_points": "（百分点）对比上一周期",
+	"insights_stage_more_na": "暂无数据：{names}"
 }

@@ -8,9 +8,9 @@ own review, like `DOWNLOAD_HOSTS` in `crates/companions/src/catalogue.rs`.
 - `signature` is per artifact: `None` where upstream signs nothing (the SHA-256
   pin is then the only gate), or an `OpenPgp` naming the signature file's
   suffix and the upstream keys, pinned by full fingerprint. Each key's public
-  half is committed as `keys/<FINGERPRINT>.asc`. No key is pinned today: no
-  artifact the catalogue can hold is signed upstream (see
-  `docs/decisions/2026-11-11-CMP-13.md`).
+  half is committed as `keys/<FINGERPRINT>.asc`. One key is
+  pinned today: qBittorrent's release key, for its Windows installer (see
+  `docs/decisions/2026-11-12-X-cmp13-installer-pins.md`).
 - `image_tag` is the registry tag whose digest is pinned for the container.
 - `checks` are the pin-time checks run on the downloaded build.
 """

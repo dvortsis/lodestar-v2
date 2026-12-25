@@ -21,6 +21,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
+#[path = "support/refused.rs"]
+mod refused;
+use refused::refused_addr;
+
 /// Long enough for the slowest CI runner; no test waits this long unless
 /// it fails.
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -603,12 +607,7 @@ async fn malformed_or_refusing_proxy_replies_fail_cleanly() {
 #[tokio::test]
 async fn an_unreachable_proxy_fails_without_a_direct_fallback() {
     let srv = server(b"").await;
-    // Bind and drop a listener so its port is (very likely) closed.
-    let closed = TcpListener::bind((LO, 0))
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let (_held, closed) = refused_addr();
     let route = Route::Socks5(Socks5Route {
         proxy: closed,
         dns: SocksDns::Local,

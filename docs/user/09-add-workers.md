@@ -316,6 +316,8 @@ Open **Settings → Workers** on the main Lodestar. Each row shows whether a wor
 
 **The budget.** Each worker has its own limits, because it has its own connection and CPU. Set **Intensity** to **Low**, **Balanced** or **Aggressive**. Balanced is the default. Aggressive opens many more connections, and some home routers can't track that many. **Crawl the DHT** set to **Off** keeps the worker fetching and processing, but stops its own crawling.
 
+Set a worker's intensity here, in the main Lodestar. The worker doesn't use the **Intensity** field of its Unraid template, or `LODESTAR_INTENSITY`.
+
 **The status pill.** The pill at the top of every page shows the fleet after the searchable count. It gives how many workers are running, and how many are paused or offline. It also gives the torrents per hour the whole cluster stored in the last full hour. It shows only while the pill shows its count.
 
 **Insights.** Open **Insights** and choose the **Discover** or **Fetch** stage. Each has a **By worker** table for this server and each worker. On **Discover** it shows **Granted**, **Rediscovered** and **Dropped**. On **Fetch** it shows **Committed**, **Lost** and **Marked private**.

@@ -770,7 +770,7 @@ const WRITES: &[(&str, &str, Reaches)] = &[
     ),
     ("store/import.rs", "merge", Reaches::Logs),
     ("store/lib.rs", "set_enrichments_at", Reaches::Logs),
-    ("store/lib.rs", "set_rejudged_by", Reaches::Logs),
+    ("store/lib.rs", "write_rejudged", Reaches::Logs),
     ("store/lib.rs", "sweep_by_torrent", Reaches::Logs),
     (
         "store/lib.rs",
@@ -820,7 +820,7 @@ const WRITES: &[(&str, &str, Reaches)] = &[
     ("store/snapshots.rs", "purge_one", COPY),
     ("store/snapshots/purges.rs", "release", COPY),
     ("store/snapshots/purges.rs", "torrents", COPY),
-    ("store/unverified.rs", "purge_source", Reaches::Logs),
+    ("store/unverified.rs", "purge_source_within", Reaches::Logs),
     ("store/workers.rs", "clear_remote", Reaches::Logs),
     ("store/workers.rs", "delete_ids", Reaches::Logs),
 ];

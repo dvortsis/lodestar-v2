@@ -265,8 +265,12 @@ $("login").addEventListener("submit", async (e) => {
   if (r.ok) { keep(r.data.page_value); gate(); }
 });
 $("logout").addEventListener("click", async () => {
-  if ((await post("/api/v1/logout", {})).ok) keep("");
-  gate();
+  const r = await post("/api/v1/logout", {});
+  // Signed out here either way; the second says what the server couldn't save.
+  const unsaved = r.data.error?.code === "sign_out_not_saved";
+  if (r.ok || unsaved) keep("");
+  await gate();
+  $("login-err").textContent = unsaved ? r.data.error.message : "";
 });
 $("search").addEventListener("submit", async (e) => {
   e.preventDefault();

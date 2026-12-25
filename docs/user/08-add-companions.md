@@ -31,7 +31,7 @@ Lodestar stays a [metadata](glossary.md#metadata) index. A companion downloads o
 
 Lodestar's built-in catalogue lists the companions. It ships inside the program and changes only with a release. A download is offered only when the catalogue holds a checked **SHA-256** for it (a [checksum](glossary.md#checksum)).
 
-In the build this chapter was written against, no entry has its checked download yet. Installs from the app say **This companion isn't available to install yet.** The Compose and Unraid files are refused for the same reason. Until a release pins them, run the companion as its own [container](glossary.md#container), or install it yourself. Today only qBittorrent can then be added to Lodestar (section 8.7).
+Three companions have their checked download: qBittorrent, Prowlarr and gluetun. FlareSolverr doesn't, so installing it says **This companion isn't available to install yet.** Its Compose and Unraid files are refused for the same reason.
 
 <details>
 <summary>What about i2pd and the others?</summary>
@@ -104,7 +104,7 @@ The command never starts anything. It refuses some input:
 - a folder with a part starting with a dot, such as `.ssh`;
 - any value with a `$` in it.
 
-It also refuses when the companion's image isn't pinned yet in your version. The message says **awaiting_pin**. Nothing is written without a pinned image digest.
+It also refuses a companion whose image isn't pinned in your version, which today is only FlareSolverr. The message says **awaiting_pin**. Nothing is written without a pinned image digest.
 
 Useful options:
 
@@ -187,7 +187,7 @@ When Lodestar runs directly on Windows or Linux, it can install a companion itse
 
 *Figure 8.2: Settings → Companions, one companion's row. An illustration, not a capture: the labels come from the app and the version is an example.*
 
-Each install asks you first. Lodestar shows what it will download and does nothing until you confirm. Today no download is pinned (section 8.1), so these steps are refused until a release pins one.
+Each install asks you first. Lodestar shows what it will download and does nothing until you confirm.
 
 > [!IMPORTANT]
 > Lodestar installs only what the catalogue lists, only from the hosts the catalogue lists, and only when the file's SHA-256 matches the pinned one. A file that doesn't match is refused.
@@ -209,7 +209,7 @@ Where Lodestar runs in a container, it can't install a companion itself. Use sec
 
 The first-run wizard has the same step, under **Download client**. Select **Install qBittorrent for me**, check the details, type the **Downloads folder** and select **Confirm and install**. Select **Not now** to skip it. The wizard offers this only where Lodestar can install it itself, which means native Linux, not Windows, Docker or Unraid.
 
-The terminal commands are below. Today `install` answers `awaiting_pin` and shows nothing to confirm, because no build is pinned. Once a release pins one, the terminal still can't start companions (`not_wired`), so install from the app.
+The terminal commands are below. The terminal can't start companions yet: `install` shows what it would install, and then answers `not_wired`. So install from the app.
 
 ```bash
 lodestar companion list
@@ -301,7 +301,7 @@ A companion installed before this check existed has no saved level. Its first st
 
 ### What Lodestar keeps an eye on
 
-Lodestar checks each companion's health every 30 seconds. After three failed checks it restarts it, waiting 1 second, then 2, doubling up to 5 minutes. After five crashes within 10 minutes it stops restarting it. The row then shows **Not responding**. Select **Restart** to try again. **Logs** shows its recent output, with passwords removed.
+Lodestar checks each companion's health every 30 seconds. After three failed checks it restarts it, waiting 1 second, then 2, doubling up to 5 minutes. After five crashes within 10 minutes it stops restarting it. The row then shows **Not responding**. Select **Restart** to try again. If the row says that qBittorrent's downloads folder is your home folder, remove qBittorrent and install it again with another folder, such as `/srv/downloads`: your downloads stay. **Logs** shows its recent output, with passwords removed.
 
 ### Install qBittorrent on Windows
 
@@ -317,7 +317,7 @@ The only official qBittorrent for Windows is an installer. It needs an administr
 4. If Windows Firewall asks about qBittorrent, allow **Private networks** only, or select **Cancel**. Lodestar reaches it on `127.0.0.1`.
 5. In Lodestar, follow section 8.7. Lodestar finds qBittorrent at `http://localhost:8080`.
 
-Lodestar is tested with qBittorrent 4.6.0 to 5.2.x. When its set-up step arrives **(planned)**, it will refuse a version outside that range.
+Use qBittorrent 5.3.1 or a later 5.3 release. If yours is older, update it first. When its set-up step arrives **(planned)**, it will refuse a version outside that range.
 
 On the qBittorrent row, the message says **This one is set up through the guided setup, not downloaded by Lodestar.** That is expected.
 
@@ -456,13 +456,14 @@ If you've lost the password of your own login, select **Login setting** on the r
 - **Always (recommended).** Everyone signs in, on this computer too. This is how it starts, after an update too.
 - **Not for local addresses.** Nobody has to sign in on this computer. Lodestar asks for **Your Lodestar password** before it saves this.
 
-**Result:** The row says **Saved. It's in effect now.** Prowlarr isn't restarted. Going back to **Always** needs no password. If someone else may have used Prowlarr in the meantime, also make a new API key under **Passwords and keys**.
+**Result:** The row says **Saved. Prowlarr does so now.** Lodestar restarts Prowlarr when the setting needs it, so saving can take a little longer. If Prowlarr doesn't start again, everyone still has to sign in, and the row says so. Going back to **Always** needs no password. If Prowlarr doesn't confirm it, Lodestar restarts it. If the row then says that Prowlarr didn't start, select **Restart** to try again. If someone else may have used Prowlarr in the meantime, also make a new API key under **Passwords and keys**.
 
 > [!WARNING]
-> With **Not for local addresses**, anything on this computer can control Prowlarr without a login: every program, every person who uses it, and any Docker container on this computer.
+> With **Not for local addresses**, anything on this computer can control Prowlarr without a login: every program, every person who uses it, any Docker container on this computer, or a website you open in a browser on this computer.
 >
 > - **Keep Always if a program on this computer opens Prowlarr to others,** such as a [reverse proxy](glossary.md#tls-reverse-proxy) or a tunnel. Visitors who come through it may get in without a login, from your home network and possibly from the internet.
 > - Lodestar keeps Prowlarr's web page on this computer. It can't tell whether another program passes visitors on.
+> - Prowlarr then answers only at `127.0.0.1`, `localhost` and this computer's name. If you open it by another name, add that name under **Allowed Hosts** in Prowlarr's own settings, then select **Restart** for it in Lodestar. Lodestar keeps a list of your own as it is.
 
 If Prowlarr doesn't start because it refuses one of its own settings, its row says so. For a setting kept in Prowlarr's file, the row gives the file and the line to delete. Deleting it puts that setting back to normal and changes nothing else.
 
@@ -507,7 +508,7 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **This can't be done yet.** | Only qBittorrent can be added under **Companions you already run** today. |
 | **Lodestar is using a download client you set up yourself.** | You already added a download client by hand. Remove it in **Settings → Integrations**, then install qBittorrent from Lodestar again. |
 | A port is already in use | A companion Lodestar installed always uses its usual port on this computer, `8080` or `9696`, and can't be moved. Find the other program, stop it or move it, then select **Restart**. On Windows run `netstat -ano \| findstr :8080`. On Linux run `ss -ltnp`. |
-| **This companion isn't available to install yet.** | This version of Lodestar has no checked download for it. Run it as its own container (section 8.3 or 8.4), or install it yourself and use section 8.7. |
+| **This companion isn't available to install yet.** | This version of Lodestar has no checked download for it, and no checked image for its Compose or Unraid files either. Today that's only FlareSolverr, which Lodestar works without. |
 | **Lodestar is running in a container, so it can't install this program itself.** | Run the companion as its own container (section 8.3 or 8.4). |
 | **This program isn't available for this computer.** | There's no build for your system. Install it yourself and use section 8.7. |
 | **The sandbox on this computer is now lower than the level this companion was installed with, …** | Its sandbox level dropped. Find out why first, then accept the lower level only if you're sure. See [When the sandbox level drops](#when-the-sandbox-level-drops). |
@@ -515,7 +516,7 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **Something else is changing this companion. Try again in a minute.** | An install or restart is running. Wait for it to finish. |
 | **The Prowlarr source uses your own Prowlarr.** | Keep using your own Prowlarr. Lodestar never replaces it with its own. |
 | **Enter a downloads folder.** | qBittorrent needs one the first time Lodestar installs it. Type the full path of an existing folder, such as `/srv/downloads`. |
-| **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc`, or a home folder itself such as `/home/alex`, can't be used; a folder inside it, such as `/home/alex/Downloads`, can. |
+| **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc`, a home folder itself such as `/home/alex`, a folder that holds it, or a hidden folder in it such as `/home/alex/.config` can't be used, wherever your home folder is. An ordinary folder inside it, such as `/home/alex/Downloads`, can. |
 | **Lodestar can't write to that folder.** | Give Lodestar write access to the folder. With the Linux service, see the note in section 8.5. |
 | **That folder doesn't exist.** | Create the downloads folder first, then select **Install** again. |
 | **That folder is inside Lodestar's data folder or contains it.** | Choose a folder that has nothing to do with Lodestar's data folder, such as `/srv/downloads`. Downloads there could fill the disk Lodestar's database is on. |

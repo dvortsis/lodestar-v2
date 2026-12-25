@@ -57,3 +57,10 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# As releases build it. Its range cursor subtracts the wrong way round when an
+# exclusion asks about a document behind it, which wraps harmlessly in a release
+# (X-range-docset-overflow, crates/search/tests/range_exclude.rs). Our own crates
+# keep the checks.
+[profile.dev.package.tantivy]
+overflow-checks = false

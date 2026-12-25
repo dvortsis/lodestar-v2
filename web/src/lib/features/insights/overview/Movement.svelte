@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Level 2, Movement (§10.9.2): two separate, aligned line charts on the same times, never a
 	// dual axis. A null point is a gap (paused or not running), never 0. With Compare on, the
-	// previous period is a muted series. Hour buckets and annotations are shown in the display zone,
+	// previous period is a shaded band under the line. Hour buckets and annotations are shown in the display zone,
 	// day buckets in UTC, as the server counts them (docs/metrics.md §2, X-labels).
 	import LineChart from '$lib/charts/LineChart.svelte';
 	import { ticketed } from '$lib/api/download';
@@ -19,7 +19,7 @@
 	import type { Route } from './href';
 	import { csvHref } from './links';
 	import { importText } from './imports';
-	import type { Overview } from './model';
+	import { lastIsOpen, type Overview } from './model';
 	import type { InsightsQuery } from './query';
 
 	interface Props {
@@ -49,17 +49,25 @@
 		return p;
 	});
 	let failed = $state(false);
+	const open = $derived(lastIsOpen(overview.trend, bucket, overview.updated_at));
+	const soFar = $derived(m.insights_overview_so_far());
+	const summary = (title: string) =>
+		m.insights_overview_chart_summary({ title, unit, range: rangeText }) +
+		(open
+			? ` ${bucket === 'hour' ? m.insights_overview_open_hour() : m.insights_overview_open_day()}`
+			: '');
 
 	function series(field: 'searchable' | 'harvested', label: string) {
 		const own = { label, values: overview.trend.map((p) => p[field]), token: '--data-1' };
 		return prev
 			? [
-					own,
 					{
 						label: m.insights_overview_previous_period(),
 						values: prev.map((p) => p[field]),
-						token: '--color-muted-text'
-					}
+						token: '--color-muted-text',
+						previous: 'band' as const
+					},
+					own
 				]
 			: [own];
 	}
@@ -69,7 +77,9 @@
 		formatCount({ value: typeof v === 'object' && v !== null ? v.value : v, approx: true }, l);
 	function rows(field: 'searchable' | 'harvested') {
 		return overview.trend.map((p, i) => ({
-			at: formatDateFull(p.at, locale, { timeZone: tz, bucket }),
+			at:
+				formatDateFull(p.at, locale, { timeZone: tz, bucket }) +
+				(open && i === overview.trend.length - 1 ? ` (${soFar})` : ''),
 			value: field === 'harvested' ? approxCount(p[field], locale) : fmt(p[field]),
 			previous:
 				field === 'harvested' ? approxCount(prev?.[i]?.[field], locale) : fmt(prev?.[i]?.[field])
@@ -114,7 +124,7 @@
 		<ChartPanel
 			id="ins-{c.id}"
 			title={c.title}
-			summary={m.insights_overview_chart_summary({ title: c.title, unit, range: rangeText })}
+			summary={summary(c.title)}
 			caption={c.title}
 			columns={columns(c.title)}
 			rows={rows(c.field)}
@@ -126,7 +136,8 @@
 			<LineChart
 				{times}
 				series={series(c.field, c.title)}
-				label={m.insights_overview_chart_summary({ title: c.title, unit, range: rangeText })}
+				label={summary(c.title)}
+				soFar={open ? soFar : undefined}
 				{unit}
 				format={c.field === 'harvested' ? approxCount : formatCount}
 				axisFormat={formatCompact}

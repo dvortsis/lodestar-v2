@@ -185,8 +185,6 @@ async fn only_the_answers_that_sign_in_carry_the_value() {
         assert!(!r.text.contains(&page), "{uri}");
         assert!(!r.text.contains("page_value"), "{uri}");
     }
-    let r = f.post("/logout", &c, json!({})).await;
-    assert!(!r.text.contains("page_value"), "{}", r.text);
 
     // A change of password, and signing out the others, start new ones.
     let new = "another long password";
@@ -208,6 +206,17 @@ async fn only_the_answers_that_sign_in_carry_the_value() {
     );
     assert!(f.auth.session_id(&alone.0, &alone.1).is_some());
     assert!(f.auth.session_id(&changed.0, &changed.1).is_none());
+
+    // Nor does signing out answer with one.
+    let r = f
+        .post(
+            "/logout",
+            &[("cookie", &alone.0), (PAGE, &alone.1)],
+            json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(!r.text.contains("page_value"), "{}", r.text);
 }
 
 /// After signing out, the next sign-in starts a new session.
@@ -476,4 +485,44 @@ async fn a_page_from_before_the_header_is_told_to_reload() {
             .await,
     );
     session(&f.post("/login", &[], json!({ "password": PASSWORD })).await);
+}
+
+/// Signing out in one browser leaves the others signed in, now and after a
+/// restart.
+#[tokio::test]
+async fn signing_out_leaves_the_other_sessions() {
+    let f = fixture();
+    let (cookie, page) = f.set_up().await;
+    let other = session(&f.post("/login", &[], json!({ "password": PASSWORD })).await);
+    let r = f
+        .post("/logout", &[("cookie", &cookie), (PAGE, &page)], json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let c = [("cookie", other.0.as_str()), (PAGE, other.1.as_str())];
+    assert_eq!(f.get("/api/v1/auth/proxy", &c).await.status, StatusCode::OK);
+    let restarted = Auth::load(&f._dir.path().join("auth.json"), false).unwrap();
+    assert!(restarted.session_id(&other.0, &other.1).is_some());
+}
+
+/// A sign-out that can't be saved answers with its own error, and still
+/// clears the browser's cookie.
+#[tokio::test]
+async fn a_sign_out_that_cant_be_saved_says_so() {
+    let f = fixture();
+    let (cookie, page) = f.set_up().await;
+    std::fs::create_dir(f._dir.path().join("auth.json.tmp")).unwrap();
+    let c = [("cookie", cookie.as_str()), (PAGE, page.as_str())];
+    let r = f.post("/logout", &c, json!({})).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(r.code(), "sign_out_not_saved");
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("signed out in this browser")
+    );
+    assert_eq!(r.cookie().as_deref(), Some("lodestar_session="));
+    // Without a session there's nothing to save.
+    let r = f.post("/logout", &[], json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
 }

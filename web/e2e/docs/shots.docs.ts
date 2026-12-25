@@ -150,10 +150,17 @@ for (const mode of ['light', 'dark'] as const) {
 		});
 
 		test(`insights-${mode}`, async ({ page, go, mock }) => {
-			mock.on('getInsightsOverview', overviewFixture());
+			// A normal day, at the fixture's own time, so nothing reads as months ahead or stalled.
+			mock.on('getInsightsOverview', overviewFixture({ exceptions: [] }));
 			mock.on('getCrawler', crawlerFixture());
+			await page.clock.pauseAt(new Date((OVERVIEW_NOW + 60) * 1000));
+			await liveEvents(page, crawlerEvent({ at: OVERVIEW_NOW + 60 }));
 			await go('/insights');
-			await expect(page.getByRole('heading', { name: 'Insights' })).toBeVisible();
+			await engage(page);
+			// The clock is paused: let the top bar's own timers run so it mounts.
+			await page.clock.runFor(31_000);
+			await expect(page.getByTestId('status-pill-text')).toBeVisible({ timeout: 15_000 });
+			await expect(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
 			await ready(page);
 			await capture(page, `insights-${mode}`, undefined, { fullPage: false });
 		});
