@@ -790,6 +790,314 @@ async fn fake_plain_server(reply: Vec<u8>) -> u16 {
     port
 }
 
+/// A server on 127.0.0.1 with no TLS that answers the startup message
+/// with the first of `replies`, and each message after it with the next.
+/// The receiver gets every byte the client sent after its startup
+/// message, once the client is gone.
+async fn stand_in(replies: Vec<Vec<u8>>) -> (u16, tokio::sync::oneshot::Receiver<Vec<u8>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        tx.send(answer(tcp, replies).await).ok();
+    });
+    (port, rx)
+}
+
+async fn answer<S>(mut s: S, replies: Vec<Vec<u8>>) -> Vec<u8>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let len = s.read_u32().await.unwrap() as usize;
+    s.read_exact(&mut vec![0; len - 4]).await.unwrap();
+    let mut sent = Vec::new();
+    for reply in replies {
+        s.write_all(&reply).await.ok();
+        let mut head = [0; 5];
+        if s.read_exact(&mut head).await.is_err() {
+            return sent;
+        }
+        sent.extend_from_slice(&head);
+        let len = u32::from_be_bytes(head[1..].try_into().unwrap()) as usize;
+        let mut body = vec![0; len - 4];
+        s.read_exact(&mut body).await.unwrap();
+        sent.extend(body);
+    }
+    s.read_to_end(&mut sent).await.ok();
+    sent
+}
+
+/// An authentication message of this kind.
+fn auth(kind: u32, data: &[u8]) -> Vec<u8> {
+    let mut msg = header(b'R', 8 + data.len() as u32);
+    msg.extend_from_slice(&kind.to_be_bytes());
+    msg.extend_from_slice(data);
+    msg
+}
+
+const OFFER: &[u8] = b"SCRAM-SHA-256\0\0";
+const PW: &[u8] = b"correct horse";
+
+fn plain_settings(port: u16, password: Option<&[u8]>) -> Settings {
+    let mut s = Settings::new("127.0.0.1", "bitmagnet", "reader");
+    s.port = port;
+    s.tls = Tls::PlaintextLoopback;
+    s.password = password.map(|p| Password::new(p.to_vec()));
+    s
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_tls_only_scram_is_answered() {
+    use SignInRefusal::*;
+    for (first, want) in [
+        (auth(3, b""), ClearText),
+        (auth(5, b"salt"), Md5),
+        // Kerberos, SCM, GSS and SSPI, and a kind there is none of.
+        (auth(2, b""), Other),
+        (auth(6, b""), Other),
+        (auth(7, b""), Other),
+        (auth(9, b""), Other),
+        (auth(99, b""), Other),
+        // SASL without SCRAM-SHA-256, and SCRAM's later steps first.
+        (auth(10, b"SCRAM-SHA-256-PLUS\0\0"), Other),
+        (auth(10, b"OAUTHBEARER\0\0"), Other),
+        (auth(11, b"r=a,s=YQ==,i=4096"), Other),
+        (auth(12, b"v=YQ=="), Other),
+        // Too short to say what it asks, and too long to be one.
+        (header(b'R', 4), Other),
+        (auth(10, &[b'a'; 5_000]), Other),
+        // A password is set, and isn't asked for.
+        (auth(0, b""), NotAsked),
+    ] {
+        let (port, sent) = stand_in(vec![first.clone()]).await;
+        let got = conn::connect(&plain_settings(port, Some(PW))).await;
+        assert_eq!(got.map(|_| ()), Err(Refusal::SignIn(want)), "{first:?}");
+        assert_eq!(sent.await.unwrap(), b"", "{first:?}");
+    }
+}
+
+/// Connects to a server that offers SCRAM and answers the client's first
+/// message with `first`, then with `then`.
+async fn scram(
+    first: impl Fn(&str) -> Vec<u8> + Send + 'static,
+    then: Vec<u8>,
+) -> (Result<(), Refusal>, usize) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let len = s.read_u32().await.unwrap() as usize;
+        s.read_exact(&mut vec![0; len - 4]).await.unwrap();
+        s.write_all(&auth(10, OFFER)).await.unwrap();
+        assert_eq!(s.read_u8().await.unwrap(), b'p');
+        let len = s.read_u32().await.unwrap() as usize;
+        let mut hello = vec![0; len - 4];
+        s.read_exact(&mut hello).await.unwrap();
+        // The first message names no user and holds a random nonce only.
+        let hello = String::from_utf8(hello).unwrap();
+        let (_, nonce) = hello.split_once("n,,n=,r=").unwrap();
+        s.write_all(&first(nonce)).await.unwrap();
+        // The proof, if the client goes on.
+        let mut proof = Vec::new();
+        if let Ok(tag) = s.read_u8().await {
+            let len = s.read_u32().await.unwrap() as usize;
+            proof.resize(len - 4, 0);
+            s.read_exact(&mut proof).await.unwrap();
+            assert_eq!(tag, b'p');
+            s.write_all(&then).await.ok();
+            // Nothing more until the client goes.
+            let mut rest = Vec::new();
+            s.read_to_end(&mut rest).await.ok();
+            assert!(rest.is_empty(), "{rest:?}");
+        }
+        proof.len()
+    });
+    let got = conn::connect(&plain_settings(port, Some(PW))).await;
+    (got.map(|_| ()), server.await.unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scram_exchange_is_bounded_and_the_server_proves_itself() {
+    use SignInRefusal::*;
+    let rounds = |i: &'static str| {
+        move |nonce: &str| auth(11, format!("r={nonce}x,s=c2FsdA==,i={i}").as_bytes())
+    };
+    let fail = |r| Err(Refusal::SignIn(r));
+    // Out of range, before a proof is computed.
+    for i in ["0", "1", "4095", "100001", "4294967295", "99999999999999"] {
+        let (got, proof) = scram(rounds(i), Vec::new()).await;
+        assert_eq!((got, proof), (fail(Rounds), 0), "{i}");
+    }
+    // The most that's let through is what the client computes too.
+    let (_, proof) = scram(rounds("100000"), auth(0, b"")).await;
+    assert!(proof > 0);
+    // Not a count, or more than SCRAM's three fields.
+    for i in ["", "-1", "+4096", "4096 ", "4096,m=x"] {
+        let (got, proof) = scram(rounds(i), Vec::new()).await;
+        assert_eq!((got, proof), (fail(Other), 0), "{i}");
+    }
+    // A nonce that isn't built on the client's.
+    let (got, proof) = scram(|_| auth(11, b"r=another,s=c2FsdA==,i=4096"), Vec::new()).await;
+    assert_eq!((got, proof), (fail(Unproved), 0));
+    // The exchange runs, and the server's answer doesn't prove anything.
+    for (then, want) in [
+        (
+            auth(12, b"v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+            Unproved,
+        ),
+        (auth(0, b""), Other),
+        (auth(3, b""), ClearText),
+        (auth(5, b"salt"), Md5),
+        (auth(10, OFFER), Other),
+    ] {
+        let (got, proof) = scram(rounds("4096"), then.clone()).await;
+        assert_eq!(got, fail(want), "{then:?}");
+        assert!(proof > 0, "{then:?}");
+    }
+    // The server's own refusal still comes through as one.
+    let (got, _) = scram(rounds("4096"), auth_refusal()).await;
+    assert_eq!(got, Err(Refusal::Unavailable("auth_failed")));
+}
+
+#[test]
+fn a_second_sign_in_is_refused_and_split_reads_change_nothing() {
+    let run = |password: bool, messages: &[Vec<u8>], size: usize| {
+        let meter = conn::Meter::new();
+        let read = through_guard_signing_in(messages.concat(), vec![size], &meter, password);
+        (
+            read.map(|b| b.len()).ok(),
+            meter.refusal(Refusal::Cancelled),
+        )
+    };
+    let scram = [
+        auth(10, OFFER),
+        auth(11, b"r=ab,s=YQ==,i=100000"),
+        auth(12, b"v=YQ=="),
+        auth(0, b""),
+        header(b'Z', 4),
+    ];
+    let all = scram.concat().len();
+    // What an offer may hold beside its kind (4 bytes).
+    const MOST: usize = 4_096 - 4;
+    for size in [1, 3, 7, 4096] {
+        // SCRAM once, and no sign-in at all when there's no password.
+        assert_eq!(run(true, &scram, size), (Some(all), Refusal::Cancelled));
+        let trust = [auth(0, b""), header(b'Z', 4)];
+        assert_eq!(run(false, &trust, size).1, Refusal::Cancelled);
+        // Anything asked for after it.
+        for (again, want) in [
+            (auth(0, b""), SignInRefusal::Other),
+            (auth(3, b""), SignInRefusal::ClearText),
+            (auth(5, b"salt"), SignInRefusal::Md5),
+            (auth(10, OFFER), SignInRefusal::Other),
+        ] {
+            for start in [&scram[..], &trust[..]] {
+                let messages = [start, std::slice::from_ref(&again)].concat();
+                let password = start.len() > 2;
+                assert_eq!(
+                    run(password, &messages, size),
+                    (None, Refusal::SignIn(want)),
+                    "{again:?} {size}"
+                );
+            }
+        }
+        // An offer as long as is read, and one byte more.
+        for (more, want) in [
+            (0, (Some(all + MOST - OFFER.len()), Refusal::Cancelled)),
+            (1, (None, Refusal::SignIn(SignInRefusal::Other))),
+        ] {
+            let mut offer = OFFER[..OFFER.len() - 1].to_vec();
+            offer.resize(MOST + more, b'x');
+            let mut long = scram.clone();
+            long[0] = auth(10, &offer);
+            assert_eq!(run(true, &long, size), want, "{more} {size}");
+        }
+        // Signed in before the server showed its proof.
+        let early = [scram[0].clone(), scram[1].clone(), auth(0, b"")];
+        assert_eq!(
+            run(true, &early, size),
+            (None, Refusal::SignIn(SignInRefusal::Other))
+        );
+    }
+}
+
+proptest! {
+    /// Whatever a server sends to sign in with, however it's split: only
+    /// SCRAM's exchange is read to its end when a password is set.
+    #[test]
+    fn no_other_sign_in_gets_through(
+        messages in prop::collection::vec(
+            prop_oneof![
+                Just(auth(0, b"")),
+                Just(auth(10, OFFER)),
+                Just(auth(12, b"v=YQ==")),
+                (0u32..2_000_000).prop_map(|i| auth(11, format!("r=a,s=YQ==,i={i}").as_bytes())),
+                (0u32..14, prop::collection::vec(any::<u8>(), 0..40))
+                    .prop_map(|(kind, data)| auth(kind, &data)),
+            ],
+            1..6,
+        ),
+        sizes in prop::collection::vec(1usize..40, 1..5),
+    ) {
+        let read = through_guard_signing_in(messages.concat(), sizes, &conn::Meter::new(), true);
+        let kinds: Vec<u8> = messages.iter().map(|m| m[8]).collect();
+        let order = [10, 11, 12, 0];
+        let in_order = kinds.len() <= 4 && kinds == order[..kinds.len()];
+        if read.is_ok() {
+            prop_assert!(in_order, "{kinds:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_unix_socket_follows_the_same_sign_in_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::UnixListener::bind(dir.path().join(".s.PGSQL.5432")).unwrap();
+    let mut s = plain_settings(5432, Some(PW));
+    s.host = dir.path().to_str().unwrap().into();
+    for (first, want) in [
+        (auth(3, b""), SignInRefusal::ClearText),
+        (auth(5, b"salt"), SignInRefusal::Md5),
+        (auth(0, b""), SignInRefusal::NotAsked),
+    ] {
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            answer(socket, vec![first]).await
+        };
+        let (got, sent) = tokio::join!(async { conn::connect(&s).await.map(|_| ()) }, server);
+        assert_eq!(got, Err(Refusal::SignIn(want)));
+        assert_eq!(sent, b"");
+    }
+}
+
+#[test]
+fn the_sign_in_messages_name_the_ways_out() {
+    for why in [
+        SignInRefusal::ClearText,
+        SignInRefusal::Md5,
+        SignInRefusal::Other,
+    ] {
+        let text = Refusal::SignIn(why).to_string();
+        for part in ["SCRAM", "password_encryption", "again", "connect with TLS"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        // The restore checker has no TLS to offer.
+        let short = why.to_string();
+        assert!(short.contains("password_encryption"), "{short}");
+        assert!(!short.contains("connect with TLS"), "{short}");
+        assert!(!short.contains("--allow-plaintext"), "{short}");
+    }
+    let md5 = Refusal::SignIn(SignInRefusal::Md5);
+    assert!(md5.to_string().contains("PostgreSQL 13 and older"));
+    assert_eq!(md5.label(), "sign_in_refused");
+    // Put right, the same job carries on.
+    assert_eq!(md5.job_reason(), Some(Reason::SourceUnavailable));
+}
+
 /// A message header: a tag and a length that counts itself.
 fn header(tag: u8, len: u32) -> Vec<u8> {
     let mut h = vec![tag];
@@ -872,6 +1180,25 @@ fn through_guard(
     sizes: Vec<usize>,
     meter: &conn::Meter,
 ) -> std::io::Result<Vec<u8>> {
+    read_guard(data, sizes, meter, None)
+}
+
+/// [`through_guard`] of a connection without TLS.
+fn through_guard_signing_in(
+    data: Vec<u8>,
+    sizes: Vec<usize>,
+    meter: &conn::Meter,
+    password: bool,
+) -> std::io::Result<Vec<u8>> {
+    read_guard(data, sizes, meter, Some(signin::SignIn::new(password)))
+}
+
+fn read_guard(
+    data: Vec<u8>,
+    sizes: Vec<usize>,
+    meter: &conn::Meter,
+    sign_in: Option<signin::SignIn>,
+) -> std::io::Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     let mut g = conn::Guard::new(
         Chunked {
@@ -882,6 +1209,7 @@ fn through_guard(
         },
         meter.clone(),
     );
+    g.sign_in = sign_in;
     let mut out = Vec::new();
     tokio::runtime::Builder::new_current_thread()
         .build()

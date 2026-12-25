@@ -100,6 +100,40 @@ pub(crate) fn saved_ports(s: &Integrations) -> Vec<u16> {
     ports
 }
 
+/// The approval an integrations row keeps, when it counts at a start: by
+/// account, under its own port's key, for a port in `saved`, and with no
+/// other approval in force there already.
+fn kept(key: &str, row: &str, saved: &[u16], approved: &Approved) -> Option<(u16, Listener)> {
+    StoredListener::from_row(row)
+        .and_then(|s| s.listener())
+        .filter(|(port, l)| {
+            saved.contains(port)
+                && key == row_key(*port)
+                && matches!(l, Listener::Account(_))
+                && approved.get(*port).is_none_or(|g| &g == l)
+        })
+}
+
+/// The approvals by account in force after a start of the server over
+/// `store`, by port: the companions' (`companions`), then the ones kept for
+/// the ports `saved` names. For a command that runs outside the server.
+pub(crate) fn saved_approvals(
+    store: &Store,
+    companions: Vec<(u16, Listener)>,
+    saved: &[u16],
+) -> Approved {
+    let approved = Approved::new();
+    for (port, l) in companions {
+        approved.set(port, l);
+    }
+    for (key, row) in store.settings_with_prefix(ROW_PREFIX).unwrap_or_default() {
+        if let Some((port, l)) = kept(&key, &row, saved, &approved) {
+            approved.set(port, l);
+        }
+    }
+    approved
+}
+
 /// The system's answers for `host`.
 fn system_names(host: &str, port: u16) -> Vec<IpAddr> {
     (host, port)
@@ -269,15 +303,7 @@ impl Listeners {
             .unwrap_or_default();
         let mut stale = Vec::new();
         for (key, row) in rows {
-            let kept = StoredListener::from_row(&row)
-                .and_then(|s| s.listener())
-                .filter(|(port, l)| {
-                    saved.contains(port)
-                        && key == row_key(*port)
-                        && matches!(l, Listener::Account(_))
-                        && self.approved.get(*port).is_none_or(|g| &g == l)
-                });
-            match kept {
+            match kept(&key, &row, saved, &self.approved) {
                 Some((port, l)) => {
                     self.approved.set(port, l.clone());
                     lock(&self.ours).insert(port, l);

@@ -48,7 +48,15 @@ An agent session does steps 1 to 3. The owner does step 4, only after the check 
 
 ## After a release
 
-Add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this. If it's forgotten, the next release stops in its first job and names the missing version.
+**Check what's public.** An agent session runs this once the last job is green. It changes nothing:
+
+```bash
+python3 .github/scripts/release_verify.py vX.Y.Z
+```
+
+It downloads every file and compares it with the signed checksums, and checks the build records, the image tags and both update lists. The last line is **ALL FINE**, **WRONG** with the part that is, or **NOT ALL KNOWN** when something didn't answer. If it's WRONG, tell the owner at once: people may be installing it.
+
+**Then** add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this. If it's forgotten, the next release stops in its first job and names the missing version.
 
 A version that was tagged but never released gets an entry with the reason instead of a row: `{"version": "X.Y.Z", "never_released": "…"}`.
 

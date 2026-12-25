@@ -83,6 +83,7 @@ jobs:
       # the version command every file that carries the version (X-release-ready).
       - run: python3 -I .github/scripts/test_release_ready.py
       - run: python3 -I .github/scripts/test_set_version.py
+      - run: python3 -I .github/scripts/test_release_verify.py
       # The Linux unit's address families, as the owner set them (§2.113,
       # X-systemd-netlink); stdlib and instant, so it catches any slice's edit.
       - name: systemd unit families

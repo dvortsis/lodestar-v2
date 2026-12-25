@@ -293,9 +293,12 @@ async fn the_reader_role_cant_write_and_rls_cant_hide_rows() {
         "bitmagnet_reader",
         "--dbname",
         &db,
-    ])
-    .arg("--password-file")
-    .arg(&pw_file);
+    ]);
+    // CI's server trusts every login, and with a password set the checker
+    // goes on only when it's asked for.
+    if s.password.is_some() {
+        c.arg("--password-file").arg(&pw_file);
+    }
     let out = c.output().unwrap();
     let (json, summary) = text(&out);
     assert_eq!(out.status.code(), Some(0), "{summary}\n{json}");
@@ -504,8 +507,7 @@ async fn the_password_never_reaches_argv_or_output() {
     let db = database(&s, "secret", "SQL_ASCII", true).await;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("pw");
-    // The file wins over PGPASSWORD, so a server that checks passwords would
-    // see this one. CI's trusts every login, so both only need to not leak.
+    // The file wins over PGPASSWORD. Neither may show anywhere.
     let in_file = "file-secret-7f3a9c";
     let in_env = "env-secret-2b8d41";
     std::fs::write(&file, format!("{in_file}\n")).unwrap();
@@ -531,13 +533,11 @@ async fn the_password_never_reaches_argv_or_output() {
         let (stdout, stderr) = text(&out);
         let all = format!("{stdout}{stderr}");
         assert!(!all.contains(in_file) && !all.contains(in_env), "{all}");
-        if dbname == db {
-            // Only reached when the server accepts the login.
-            if s.password.is_none() {
-                assert_eq!(out.status.code(), Some(0), "{all}");
-            }
-        } else {
-            assert_eq!(out.status.code(), Some(2), "{all}");
+        // A server that trusts every login never asks for it, and one that
+        // checks refuses it.
+        assert_eq!(out.status.code(), Some(2), "{all}");
+        if s.password.is_none() {
+            assert!(all.contains("didn't ask for it"), "{all}");
         }
     }
     drop_database(&s, &db).await;

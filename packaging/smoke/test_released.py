@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claims  # noqa: E402
 import released  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,6 +127,36 @@ class Forgotten(unittest.TestCase):
         for tags in ([], ["v1.0.0"], ["v0.5.1-rc.1"]):
             with self.subTest(tags), self.assertRaises(ValueError):
                 self.forgotten(["0.5.1"], "v0.7.0", tags)
+
+
+class Claims(unittest.TestCase):
+    """migrates and reindex say what the update test saw."""
+
+    SEEN = [("0.5.1", True, True), ("0.6.0", True, False), ("0.6.1", False, False)]
+
+    def wrong(self, migrates, reindex, min_from, seen=None):
+        meta = {"migrates": migrates, "reindex": reindex, "min_from": min_from}
+        return [w.split('"')[1] if '"' in w else w for w in claims.wrong(meta, self.SEEN if seen is None else seen)]
+
+    def test_only_versions_that_may_update_directly_count(self):
+        self.assertEqual(self.wrong(True, True, None), [])
+        self.assertEqual(self.wrong(True, True, "0.5.1"), [])
+        self.assertEqual(self.wrong(True, False, "0.6.0"), [])
+        self.assertEqual(self.wrong(False, False, "0.6.1"), [])
+
+    def test_each_wrong_claim_is_named(self):
+        self.assertEqual(self.wrong(False, True, None), ["migrates"])
+        self.assertEqual(self.wrong(True, False, None), ["reindex"])
+        self.assertEqual(self.wrong(True, True, "0.6.1"), ["migrates", "reindex"])
+
+    def test_nothing_to_compare_with_is_no_pass(self):
+        for args in ((True, True, "0.7.0"), (False, False, None, [])):
+            self.assertEqual(len(self.wrong(*args)), 1)
+
+    def test_the_releases_out_there(self):
+        # 0.6.1's update as the real programs did it (format 26 to 27, one index throughout).
+        meta = json.loads((ROOT / "docs/releases/v0.6.1.update.json").read_text(encoding="utf-8"))
+        self.assertEqual(claims.wrong(meta, [("0.5.1", True, True), ("0.6.0", True, False)]), [])
 
 
 if __name__ == "__main__":

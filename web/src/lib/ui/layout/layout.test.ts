@@ -1,36 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import {
-	PAGE_BODY_FULL,
-	PAGE_BODY_MANUSCRIPT,
-	PAGE_BODY_WIDE,
-	PAGE_FRAME,
-	PAGE_H1,
-	PAGE_HEADER
-} from './classes';
+import * as classes from './classes';
+import * as reading from './reading';
 
-const all = {
-	PAGE_FRAME,
-	PAGE_BODY_FULL,
-	PAGE_BODY_WIDE,
-	PAGE_BODY_MANUSCRIPT,
-	PAGE_HEADER,
-	PAGE_H1
-};
+const all = { ...classes, ...reading };
+const { PAGE_BODY, PAGE_BODY_FULL, PAGE_COLUMN, PAGE_FRAME, PAGE_H1 } = all;
 const tokens = (s: string) => s.split(/\s+/);
 
 describe('page frame classes', () => {
-	it('has the shared gutters, 16 px and 24 px from large, and is never centred', () => {
+	it('has the shared gutters, 16 px and 24 px from large', () => {
 		expect(tokens(PAGE_FRAME)).toEqual(
 			expect.arrayContaining(['px-4', 'large:px-6', 'py-4', 'large:py-6', 'print:p-0'])
 		);
-		for (const value of Object.values(all)) expect(tokens(value)).not.toContain('mx-auto');
 	});
 
-	it('caps the content box only by width, and never the gutters', () => {
-		expect(PAGE_BODY_FULL).not.toContain('max-w');
-		expect(tokens(PAGE_BODY_WIDE)).toContain('max-w-7xl');
-		expect(tokens(PAGE_BODY_MANUSCRIPT)).toContain('max-w-(--manuscript-width)');
-		expect(PAGE_FRAME).not.toContain('max-w');
+	it('has two widths, both centred, and a reading column at the start of its page', () => {
+		expect(tokens(PAGE_FRAME)).toEqual(expect.arrayContaining(['mx-auto', 'max-w-shell']));
+		expect(tokens(PAGE_BODY)).toEqual(expect.arrayContaining(['mx-auto', 'max-w-page']));
+		expect(PAGE_BODY_FULL).not.toMatch(/max-w|mx-auto/);
+		expect(tokens(PAGE_COLUMN)).toContain('max-w-(--manuscript-width)');
+		expect(tokens(PAGE_COLUMN)).not.toContain('mx-auto');
 	});
 
 	it('is the display h1 with the shared focus ring', () => {
