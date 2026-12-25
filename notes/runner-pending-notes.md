@@ -789,3 +789,9 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-25T06:04Z: X-va-insights-phone at 284e454d on slice/X-va-results-list (no PR yet), fresh reviewer running; title becomes "Insights on narrow screens, and its line charts". Sizes measured: Insights overview 51,370 B, stage pages 32,596, stage charts on demand 25,401. r66 adds X-va-insights-phone-b (VO-09, waits for the owner).
 - 2026-12-25T06:08Z: #1711 X-release-publish-job merged (a85379b8); 9e036080's CI cancelled (superseded). Its branch joins the delete list (ten now). OWNER_GRANT for publish_release.py is gone with it (check in X-sec-SD-18-20).
 - X-toast-over-dialog is #1726 at 8fb554ff (slot 1), fresh reviewer running; the fix sits in Toaster.svelte. Its link still closes what's open (ruled fine).
+- X-auth-ended-session is #1727 at e612e84e (slot 5); fresh reviewer next.
+- #1726 at 8fb554ff: every check green; waits for its fresh reviewer.
+- #1726 at 8fb554ff: MERGE AFTER FIXES (touch: a swipe outside first); reviewer ac10f870af37c87e3 reads the difference. #1727's fresh reviewer started.
+- #1728 X-search-recheck-line approved at 183b9851 (last difference and merge read); Search results 48,476 B, banners 5,449 B (Vite 8.4.5). Merges when green; #1633 and it both touch search.
+- 2026-12-25T06:42Z: X-claims-index approved at 4a70a3dc; two small edits, main merged in, then its PR opens directly. After 1.0: its fill could check a batch once in claim order (days at 50M on a hard disk with nothing cached).
+- Heartbeat 2026-12-25T06:38Z: unsafe guard "ok" on a85379b8; nothing new that blocks; no nightly of 12-25 had started yet.
