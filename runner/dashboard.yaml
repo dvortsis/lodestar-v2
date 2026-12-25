@@ -500,6 +500,7 @@ placement:
   - X-flake-insights-vpn-pill
   - X-stop-clean-on-save-fail
   - X-stop-clean-polish
+  - X-stop-checkpoint
   - X-index-ready-partial
   - X-e2e-events-nudge
   - X-index-enospc-recover
