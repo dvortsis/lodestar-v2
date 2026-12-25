@@ -3,18 +3,19 @@
 # way back the guide gives: the released version, this image, `lodestar rollback`, the released
 # version again, and forward again, all on one data folder.
 #
-#   packaging/smoke/upgrade.sh IMAGE
+#   packaging/smoke/upgrade.sh IMAGE [TAG]
+#
+# With the tag of a release, only the versions older than it (released.py).
 #
 # Each library is crates/lodestar/tests/fixtures/<name>, which that released version wrote
 # (make-library.sh there makes one for the next release). The
 # containers crawl nothing and scrape nothing. Every wait is a condition with a deadline (flow.py).
 set -euo pipefail
-new=${1:?usage: upgrade.sh IMAGE}
+new=${1:?usage: upgrade.sh IMAGE [TAG]}
 repo=ghcr.io/dvortsis/lodestar-v2
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 # The released versions an update must keep working from, each one entry: also upgrade.ps1's.
-rows=$(python3 -I -c 'import json, sys
-for r in json.load(open(sys.argv[1])): print(r["version"], r["image"], r["library"])' "$root/packaging/smoke/released.json")
+rows=$(python3 -I "$root/packaging/smoke/released.py" ${2:+"$2"})
 [ -n "$rows" ] || { echo "::error::released.json lists no version"; exit 1; }
 port=${PORT:-18095}
 name=lodestar-upgrade
@@ -40,7 +41,7 @@ serve() { # IMAGE: start it on the folder, sign in and find the library, stop it
 }
 saved() { as_root find "$data" -maxdepth 1 -name 'lodestar.pre-v*.db' -printf '%f\n'; }
 
-while read -r version digest library <&3; do
+while read -r version library digest _ <&3; do
   old=$repo@$digest
   data=$(mktemp -d)
   cp -r "$root/crates/lodestar/tests/fixtures/$library/data/." "$data/"

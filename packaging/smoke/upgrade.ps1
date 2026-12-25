@@ -6,14 +6,13 @@
 
   -Msi : this release's MSI, of a higher version than every released one, as a user's update is.
          Needs an elevated shell and a PC without Lodestar.
+  -Tag : the tag of a release: only the versions older than it (released.py).
 
   Each library is crates/lodestar/tests/fixtures/<name>, which that released version wrote. The
   service crawls and scrapes nothing (config.toml). Every wait is a condition with a deadline.
 #>
-param([Parameter(Mandatory)][string]$Msi)
+param([Parameter(Mandatory)][string]$Msi, [string]$Tag)
 $ErrorActionPreference = 'Stop'
-# The released versions an update must keep working from, each one entry: also upgrade.sh's.
-$released = @(Get-Content -Raw (Join-Path $PSScriptRoot 'released.json') | ConvertFrom-Json)
 $Msi = (Resolve-Path $Msi).ProviderPath
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $url = 'http://127.0.0.1:8090'
@@ -22,9 +21,15 @@ $dataDir = Join-Path $env:ProgramData 'Lodestar'
 $logs = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
 
 function Assert($ok, $msg) { if (-not $ok) { throw "UPDATE CHECK FAILED: $msg" } }
-Assert ($released.Count -gt 0) 'released.json lists no version'
 $py = Get-Command python -ErrorAction SilentlyContinue
 Assert ($null -ne $py) 'python is needed (packaging/smoke/flow.py)'
+# The released versions an update must keep working from, each one entry: also upgrade.sh's.
+$lines = @(& $py.Source -I (Join-Path $PSScriptRoot 'released.py') @(if ($Tag) { $Tag }))
+Assert ($LASTEXITCODE -eq 0 -and $lines.Count -gt 0) 'released.json has no version to update from'
+$released = foreach ($line in $lines) {
+  $version, $library, $image, $msiSum = $line -split ' '
+  [pscustomobject]@{ version = $version; library = $library; msi = $msiSum }
+}
 
 function Install([string]$file, [string]$what) {
   $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/i', "`"$file`"", '/qn', '/norestart', '/l*v', "`"$logs\msi-update-$what.log`"")

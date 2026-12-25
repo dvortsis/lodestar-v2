@@ -240,7 +240,9 @@ jobs:
             --state "$state" --expect UTC
 
       - name: Update from each released image, and back
-        run: packaging/smoke/upgrade.sh lodestar:smoke
+        env:
+          TAG: ${{ needs.package-gate.outputs.tag }}
+        run: packaging/smoke/upgrade.sh lodestar:smoke "$TAG"
 
       - name: Compose file is valid
         run: docker compose -f docker-compose.yml config --quiet
@@ -755,6 +757,12 @@ jobs:
       - name: Unraid templates are pinned to this release
         if: startsWith(github.ref, 'refs/tags/')
         run: python3 packaging/unraid/validate.py --release "$GITHUB_REF_NAME"
+
+      # The update test has a released version to start from (smoke and
+      # package-windows run it): missing there, they'd fail much later.
+      - name: The update test knows the version before this release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python3 -I packaging/smoke/released.py "$GITHUB_REF_NAME"
 
       # The update manifest's metadata file (level, manual steps, ...) must be on
       # the tagged commit. The manifest job runs last, after the image is out,
@@ -1344,20 +1352,21 @@ jobs:
 
       - name: Update from each released MSI, and back
         shell: pwsh
+        env:
+          TAG: ${{ needs.package-gate.outputs.tag }}
         run: |
-          # A release's MSI is newer than every released one. Any other build has Cargo.toml's
-          # version, which may be older: Windows would see a downgrade. So the same program goes
-          # into an MSI one patch above the newest released version.
-          $newest = (Get-Content -Raw packaging/smoke/released.json | ConvertFrom-Json).version |
-            ForEach-Object { [version]$_ } | Sort-Object | Select-Object -Last 1
+          # A release is newer than every version it's tested from. Any other build has
+          # Cargo.toml's version, which may be older: Windows would see a downgrade. So the same
+          # program goes into an MSI one patch above the newest released version.
           $msi = "$PWD/dist/lodestar-$($env:MSI_VERSION)-x86_64.msi"
-          if ([version]$env:MSI_VERSION -le $newest) {
-            if ($env:GITHUB_REF -like 'refs/tags/*') { throw "released.json already lists $newest, and this release is $env:MSI_VERSION" }
+          if (-not $env:TAG) {
+            $newest = (Get-Content -Raw packaging/smoke/released.json | ConvertFrom-Json).version |
+              ForEach-Object { [version]$_ } | Sort-Object | Select-Object -Last 1
             $next = "$($newest.Major).$($newest.Minor).$($newest.Build + 1)"
             packaging/windows/build-msi.ps1 -Version $next -OutDir "$env:RUNNER_TEMP/update"
             $msi = "$env:RUNNER_TEMP/update/lodestar-$next-x86_64.msi"
           }
-          packaging/smoke/upgrade.ps1 -Msi $msi
+          packaging/smoke/upgrade.ps1 -Msi $msi -Tag $env:TAG
 
       - name: MSI logs
         if: failure()

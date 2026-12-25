@@ -10,8 +10,12 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import released  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARIES = ROOT / "crates/lodestar/tests/fixtures"
@@ -53,6 +57,33 @@ class Released(unittest.TestCase):
         script = (LIBRARIES / "make-library.sh").read_text(encoding="utf-8")
         for r in ROWS:
             self.assertRegex(script, rf"(?m)^{r['library']}\) version={re.escape(r['version'])} sum=[0-9a-f]{{64}} ;;$")
+
+
+class Starts(unittest.TestCase):
+    """Which released versions a build is updated from."""
+
+    def starts(self, versions, tag):
+        rows, left_out = released.starts([{"version": v} for v in versions], tag)
+        return [r["version"] for r in rows], left_out
+
+    def test_a_build_without_a_tag_is_newer_than_all(self):
+        self.assertEqual(self.starts(["0.5.1", "1.0.0"], ""), (["0.5.1", "1.0.0"], []))
+
+    def test_a_patch_for_an_older_line_leaves_newer_ones_out(self):
+        self.assertEqual(self.starts(["0.5.1", "0.6.1", "0.10.0", "1.0.0"], "v0.6.2"),
+                         (["0.5.1", "0.6.1"], ["0.10.0", "1.0.0"]))
+
+    def test_a_release_candidate(self):
+        self.assertEqual(self.starts(["0.6.0", "0.6.1"], "v1.0.0-rc.1"), (["0.6.0", "0.6.1"], []))
+        # Older than the release of the same number.
+        self.assertEqual(self.starts(["0.6.0", "0.6.1"], "v0.6.1-rc.1"), (["0.6.0"], ["0.6.1"]))
+
+    def test_no_version_to_start_from_fails(self):
+        for versions, tag in ((["1.0.0"], "v0.6.0"), ([], "v0.6.0"), (["0.6.1"], "v0.6.1"),
+                              # Its own line's last release has no row yet.
+                              (["0.5.1", "0.6.1"], "v0.7.1"), (["0.6.1"], "main")):
+            with self.subTest(versions=versions, tag=tag), self.assertRaises(ValueError):
+                self.starts(versions, tag)
 
 
 if __name__ == "__main__":

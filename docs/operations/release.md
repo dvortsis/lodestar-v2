@@ -28,7 +28,7 @@ The times are v0.6.1's. Approval 1 can be given about 2 minutes after the tag, a
 
 ## After a release
 
-Add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this.
+Add the released version to the update test, so the next release is tested against it (`packaging/smoke/released.json`). It's one line in `crates/lodestar/tests/fixtures/make-library.sh`, one run of that script, a README beside the library, and one row. An agent session does this. If it's forgotten, the line's next patch release stops in its first job and says so.
 
 ## When a job fails
 
