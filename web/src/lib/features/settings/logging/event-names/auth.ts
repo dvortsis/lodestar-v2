@@ -37,6 +37,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_auth_sessions_revoked_n,
 		m.settings_logging_ev_auth_sessions_revoked_h
 	],
+	'auth.sign_out_list_full': [
+		m.settings_logging_ev_auth_sign_out_list_full_n,
+		m.settings_logging_ev_auth_sign_out_list_full_h
+	],
 	'auth.proxy_changed': [
 		m.settings_logging_ev_auth_proxy_changed_n,
 		m.settings_logging_ev_auth_proxy_changed_h

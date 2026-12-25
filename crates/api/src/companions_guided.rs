@@ -121,6 +121,11 @@ fn message(code: &str) -> Option<&'static str> {
         "no_temporary_password" => "Paste qBittorrent's temporary password first.",
         "bad_value" => "That doesn't look like qBittorrent's temporary password.",
         "busy" => "That is already running. Try again in a moment.",
+        // The version is the catalogue's pin: a test in `lodestar` holds the
+        // two together.
+        "qbittorrent_version_unsupported" => {
+            "On Windows, Lodestar sets up qBittorrent 5.3.1 or a later 5.3 release, and yours is another version. Update an older one first: install 5.3.1 from qBittorrent's download page, then try again."
+        }
         "loopback_name" => {
             "That name points at this computer. Enter it as localhost, with the same port."
         }

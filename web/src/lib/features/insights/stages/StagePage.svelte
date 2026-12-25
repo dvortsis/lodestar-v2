@@ -26,6 +26,7 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import SegmentedControl from '$lib/ui/controls/SegmentedControl.svelte';
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
+	import { lastIsOpen } from '../overview/model';
 	import ChartPanel from '../overview/ChartPanel.svelte';
 	import type { Route } from '../overview/href';
 	import { csvHref, searchHref, stageHref, STAGES, type Stage } from '../overview/links';
@@ -41,6 +42,7 @@
 		type RangeId
 	} from '../overview/query';
 	import Skeleton from '../overview/Skeleton.svelte';
+	import { wideScreen } from '../overview/wide.svelte';
 	import '../overview/insights.css';
 	import {
 		binEdges,
@@ -293,12 +295,52 @@
 			.join('; ');
 
 	const metricText = (x: Metric, v: number | null | undefined) => formatMetric(x, v, locale);
+	const screen = wideScreen();
+	const wide = $derived(screen.current);
+	// Counts of the period still running; a snapshot is a reading, whole at any time.
+	const open = $derived(!!data && lastIsOpen(data.trend, bucket, data.updated_at));
+	const soFar = $derived(m.insights_overview_so_far());
+	const openText = $derived(
+		bucket === 'hour' ? m.insights_overview_open_hour() : m.insights_overview_open_day()
+	);
+	/** Measurements the server can't give yet share one line (VA-021). */
+	const lacking = $derived(model?.more.filter((x) => x.value === null) ?? []);
 	const hasPrev = (x: Metric) => query.compare && x.previous !== undefined;
 </script>
 
 {#snippet metricValue(x: Metric)}
 	<span class="ins-num" data-testid="insights-stage-{x.key}-value">{metricText(x, x.value)}</span>
 	{#if x.value === null}<span class="sr-only">{m.insights_stage_na()}</span>{/if}
+{/snippet}
+
+{#snippet context()}
+	{#if query.range !== 'all'}
+		<Button
+			variant={query.compare ? 'primary' : 'secondary'}
+			dense
+			aria-pressed={query.compare}
+			onclick={() => void goto(resolve(compareLink as Route), { keepFocus: true, noScroll: true })}
+			data-testid="insights-stage-compare"
+		>
+			{m.insights_overview_compare()}
+		</Button>
+	{/if}
+	{#if reason}
+		<a
+			class="ins-link target"
+			href={resolve(withContext(`/insights/${stage}`, query) as Route)}
+			data-testid="insights-reason-chip"
+			>{m.insights_stage_reason_reset({ reason: reasonName(reason) })}</a
+		>
+	{/if}
+	{#if data}
+		<span class="ins-muted ins-grow" data-testid="insights-stage-updated">
+			{m.insights_overview_stale_since()}
+			<RelativeTime seconds={data.updated_at} timeZone={zone} /> · {m.insights_overview_tz({
+				tz: zone
+			})}
+		</span>
+	{/if}
 {/snippet}
 
 <div class={PAGE_FRAME} data-page-frame="">
@@ -338,45 +380,21 @@
 				</ol>
 			</nav>
 
-			<div class="ins-row" data-testid="insights-stage-context">
-				<SegmentedControl
-					options={ranges}
-					value={query.range}
-					label={m.insights_overview_range_label()}
-					onchange={(r) =>
-						void goto(resolve(rangeLink(r as RangeId) as Route), {
-							keepFocus: true,
-							noScroll: true
-						})}
-				/>
-				{#if query.range !== 'all'}
-					<Button
-						variant={query.compare ? 'primary' : 'secondary'}
-						dense
-						aria-pressed={query.compare}
-						onclick={() =>
-							void goto(resolve(compareLink as Route), { keepFocus: true, noScroll: true })}
-						data-testid="insights-stage-compare"
-					>
-						{m.insights_overview_compare()}
-					</Button>
-				{/if}
-				{#if reason}
-					<a
-						class="ins-link target"
-						href={resolve(withContext(`/insights/${stage}`, query) as Route)}
-						data-testid="insights-reason-chip"
-						>{m.insights_stage_reason_reset({ reason: reasonName(reason) })}</a
-					>
-				{/if}
-				{#if data}
-					<span class="ins-muted ins-grow" data-testid="insights-stage-updated">
-						{m.insights_overview_stale_since()}
-						<RelativeTime seconds={data.updated_at} timeZone={zone} /> · {m.insights_overview_tz({
-							tz: zone
-						})}
-					</span>
-				{/if}
+			<div class="ins-bar" data-testid="insights-stage-context">
+				<div class="ins-row ins-bar-top">
+					<SegmentedControl
+						options={ranges}
+						value={query.range}
+						label={m.insights_overview_range_label()}
+						onchange={(r) =>
+							void goto(resolve(rangeLink(r as RangeId) as Route), {
+								keepFocus: true,
+								noScroll: true
+							})}
+					/>
+					{#if wide}{@render context()}{/if}
+				</div>
+				{#if !wide}<div class="ins-row">{@render context()}</div>{/if}
 			</div>
 
 			{#if phase === 'error'}
@@ -408,8 +426,8 @@
 					<div class="ins-kpis ins-kpis-fit" data-testid="insights-stage-kpis">
 						{#each model.kpis as x (x.key)}
 							<div class="ins-card" data-testid="insights-stage-kpi-{x.key}">
-								<span class="ins-muted">{x.label}</span>
-								<span class="ins-status">{@render metricValue(x)}</span>
+								<span class="ins-kpi-note">{x.label}</span>
+								<span class="ins-kpi-value">{@render metricValue(x)}</span>
 								{#if x.snapshot}
 									<span class="ins-kpi-note" data-testid="insights-stage-{x.key}-snapshot"
 										>{m.insights_stage_snapshot()}</span
@@ -440,6 +458,8 @@
 
 				{#each model.charts as c (c.id)}
 					{@const times = data.trend.map((p) => p.at)}
+					{@const running = open && !c.snapshot}
+					{@const several = c.series.length > 1}
 					<section class="ins-section" aria-labelledby="ins-{c.id}-h">
 						<h2 id="ins-{c.id}-h" class="ins-heading">{c.title}</h2>
 						<p class="ins-sub">
@@ -461,7 +481,8 @@
 							<ChartPanel
 								id="ins-{c.id}"
 								title={c.title}
-								summary={summaryOf(c)}
+								untitled
+								summary={running ? `${summaryOf(c)} ${openText}` : summaryOf(c)}
 								caption={c.title}
 								columns={[
 									{ key: 'at', label: m.insights_overview_col_time() },
@@ -473,7 +494,9 @@
 									])
 								]}
 								rows={data.trend.map((p, i) => ({
-									at: formatDateFull(p.at, locale, { timeZone: tz, bucket }),
+									at:
+										formatDateFull(p.at, locale, { timeZone: tz, bucket }) +
+										(running && i === data!.trend.length - 1 ? ` (${soFar})` : ''),
 									...Object.fromEntries(
 										c.series.flatMap((s) => [
 											[s.key, fmtPoint(c.approx, s.values[i])],
@@ -491,18 +514,20 @@
 								<LineChart
 									{times}
 									series={c.series.flatMap((s, i) => [
-										{ label: s.label, values: s.values, token: `--data-${i + 1}` },
 										...(query.compare && s.previous
 											? [
 													{
 														label: previousLabel(s.label),
 														values: s.previous,
-														token: '--color-muted-text'
+														token: several ? `--data-${i + 1}` : '--color-muted-text',
+														previous: several ? ('line' as const) : ('band' as const)
 													}
 												]
-											: [])
+											: []),
+										{ label: s.label, values: s.values, token: `--data-${i + 1}` }
 									])}
-									label={summaryOf(c)}
+									label={running ? `${summaryOf(c)} ${openText}` : summaryOf(c)}
+									soFar={running ? soFar : undefined}
 									unit={unitOf(c)}
 									format={c.approx ? approxCount : formatCount}
 									axisFormat={formatCompact}
@@ -616,33 +641,34 @@
 
 				<section class="ins-section" aria-labelledby="ins-s-more">
 					<h2 id="ins-s-more" class="ins-heading">{m.insights_stage_more()}</h2>
-					<div>
-						<dl class="ins-list" data-testid="insights-stage-more">
-							{#each model.more as x (x.key)}
-								<div class="ins-item-row" data-testid="insights-stage-more-{x.key}">
-									<dt>{x.label}</dt>
-									<dd class="ins-num">
-										{@render metricValue(x)}
-										{#if x.value === null}
-											<span class="ins-muted" data-testid="insights-stage-{x.key}-na"
-												>{m.insights_stage_na()}</span
-											>
-										{:else if hasPrev(x)}
-											<span class="ins-muted" data-testid="insights-stage-{x.key}-previous"
-												>· {metricText(x, x.previous)}</span
-											>
-										{/if}
-									</dd>
-								</div>
-							{/each}
-							{#each model.notes as n (n.key)}
-								<div class="ins-item-row">
-									<dt>{n.label}</dt>
-									<dd data-testid="insights-stage-note-{n.key}">{n.text}</dd>
-								</div>
-							{/each}
-						</dl>
-					</div>
+					<dl class="ins-list ins-more" data-testid="insights-stage-more">
+						{#each model.more.filter((x) => x.value !== null) as x (x.key)}
+							<div class="ins-item-row" data-testid="insights-stage-more-{x.key}">
+								<dt>{x.label}</dt>
+								<dd class="ins-num">
+									{@render metricValue(x)}
+									{#if hasPrev(x)}
+										<span class="ins-muted" data-testid="insights-stage-{x.key}-previous"
+											>· {metricText(x, x.previous)}</span
+										>
+									{/if}
+								</dd>
+							</div>
+						{/each}
+						{#each model.notes as n (n.key)}
+							<div class="ins-item-row">
+								<dt>{n.label}</dt>
+								<dd data-testid="insights-stage-note-{n.key}">{n.text}</dd>
+							</div>
+						{/each}
+					</dl>
+					{#if lacking.length}
+						<p class="ins-sub" data-testid="insights-stage-more-na">
+							{m.insights_stage_more_na({
+								names: new Intl.ListFormat(locale).format(lacking.map((x) => x.label))
+							})}
+						</p>
+					{/if}
 				</section>
 
 				{#if Workers && (stage === 'discover' || stage === 'fetch')}
@@ -684,6 +710,15 @@
 </div>
 
 <style>
+	/* A value stands near its label, not across a wide page. */
+	.ins-more {
+		max-width: 30rem;
+	}
+	.ins-kpi-value {
+		font-size: var(--text-display);
+		line-height: var(--text-display--line-height);
+		font-weight: var(--font-weight-semibold);
+	}
 	/* The tiles share the row: as many as fit at the tile size, each growing to fill it, so three
 	   tiles do not leave two columns empty (§10.9.2's five fixed columns are the overview's). The
 	   tile may shrink from 12 rem to 9.5 rem so that five (Index, with imports) share the 976 px

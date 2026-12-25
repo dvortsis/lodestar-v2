@@ -15,12 +15,49 @@
       "native": {
         "release": "https://github.com/userdocs/qbittorrent-nox-static/releases/download/",
         "artifacts": [
-          {"platform": "linux", "arch": "x86_64", "archive": "binary", "executable": null, "pin": null},
-          {"platform": "linux", "arch": "aarch64", "archive": "binary", "executable": null, "pin": null},
-          {"platform": "windows", "arch": "x86_64", "archive": "installer", "executable": null, "pin": null}
+          {
+            "platform": "linux",
+            "arch": "x86_64",
+            "archive": "binary",
+            "executable": null,
+            "pin": {
+              "version": "5.3.1",
+              "url": "https://github.com/userdocs/qbittorrent-nox-static/releases/download/release-5.3.1_v2.1.3/x86_64-qbittorrent-nox",
+              "size": 73949600,
+              "sha256": "ed7d36084fb8aaa58bb2183562aebd5965eb6f645199e784e7984c148cc9a6ad",
+              "upstream_sig": {"kind": "none"}
+            }
+          },
+          {
+            "platform": "linux",
+            "arch": "aarch64",
+            "archive": "binary",
+            "executable": null,
+            "pin": {
+              "version": "5.3.1",
+              "url": "https://github.com/userdocs/qbittorrent-nox-static/releases/download/release-5.3.1_v2.1.3/aarch64-qbittorrent-nox",
+              "size": 70952072,
+              "sha256": "49e6c3b60b5a6235c1d149d9a56ce0a0c2e34f9a6603cfa60b5ac71eb2cc3ad2",
+              "upstream_sig": {"kind": "none"}
+            }
+          },
+          {
+            "platform": "windows",
+            "arch": "x86_64",
+            "archive": "installer",
+            "executable": null,
+            "release": "https://downloads.sourceforge.net/project/qbittorrent/qbittorrent-win32/",
+            "pin": {
+              "version": "5.3.1",
+              "url": "https://downloads.sourceforge.net/project/qbittorrent/qbittorrent-win32/qbittorrent-5.3.1/qbittorrent_5.3.1_x64_setup.exe",
+              "size": 50567475,
+              "sha256": "836d0f415fdf195cb861a3bc88ac603d2bf4480f78a334d512ad0e458e7c8db5",
+              "upstream_sig": {"kind": "verified_at_pin", "fingerprint": "D8F3DA77AAC6741053599C136E4A2D025B7CC9A2"}
+            }
+          }
         ]
       },
-      "container": {"image": "lscr.io/linuxserver/qbittorrent", "digest": null, "name": "qbittorrent"},
+      "container": {"image": "lscr.io/linuxserver/qbittorrent", "digest": "sha256:af8cc154ff9011302b023e3e9b62366e6c5abaadacb9cbb18b8c346a2802835e", "name": "qbittorrent"},
       "ports": [
         {"name": "webui", "port": 8080, "proto": "tcp", "exposure": "internal"},
         {"name": "p2p", "port": 6881, "proto": "tcp", "exposure": "p2p"},
@@ -43,12 +80,48 @@
       "native": {
         "release": "https://github.com/Prowlarr/Prowlarr/releases/download/",
         "artifacts": [
-          {"platform": "linux", "arch": "x86_64", "archive": "tar_gz", "executable": "Prowlarr/Prowlarr", "pin": null},
-          {"platform": "linux", "arch": "aarch64", "archive": "tar_gz", "executable": "Prowlarr/Prowlarr", "pin": null},
-          {"platform": "windows", "arch": "x86_64", "archive": "zip", "executable": "Prowlarr/Prowlarr.exe", "pin": null}
+          {
+            "platform": "linux",
+            "arch": "x86_64",
+            "archive": "tar_gz",
+            "executable": "Prowlarr/Prowlarr",
+            "pin": {
+              "version": "3.2.1.5871",
+              "url": "https://github.com/Prowlarr/Prowlarr/releases/download/v3.2.1.5871/Prowlarr.master.3.2.1.5871.linux-core-x64.tar.gz",
+              "size": 104286172,
+              "sha256": "70997b717873236879c997141d52d30f767aad8f5c0bdb230559262a7c675593",
+              "upstream_sig": {"kind": "none"}
+            }
+          },
+          {
+            "platform": "linux",
+            "arch": "aarch64",
+            "archive": "tar_gz",
+            "executable": "Prowlarr/Prowlarr",
+            "pin": {
+              "version": "3.2.1.5871",
+              "url": "https://github.com/Prowlarr/Prowlarr/releases/download/v3.2.1.5871/Prowlarr.master.3.2.1.5871.linux-core-arm64.tar.gz",
+              "size": 99595774,
+              "sha256": "4b2b644e2dc9be3bbed3492dc593c2c62b574df1b378b098701dd919accb31b8",
+              "upstream_sig": {"kind": "none"}
+            }
+          },
+          {
+            "platform": "windows",
+            "arch": "x86_64",
+            "archive": "zip",
+            "executable": "Prowlarr/Prowlarr.exe",
+            "pin": {
+              "version": "3.2.1.5871",
+              "url": "https://github.com/Prowlarr/Prowlarr/releases/download/v3.2.1.5871/Prowlarr.master.3.2.1.5871.windows-core-x64.zip",
+              "size": 119633232,
+              "sha256": "4c95884a8786309ebf8205b3519810e29bc3a8d394f2e0f748f5e87d932c71d9",
+              "upstream_sig": {"kind": "none"}
+            }
+          }
         ]
       },
-      "container": {"image": "lscr.io/linuxserver/prowlarr", "digest": null, "name": "prowlarr"},
+      "container": {"image": "lscr.io/linuxserver/prowlarr", "digest": "sha256:e89b1e7cabe90c1764742170febaaf01bb8feb2e59c1bbcdb76a3db20fd33c3f", "name": "prowlarr"},
       "ports": [
         {"name": "webui", "port": 9696, "proto": "tcp", "exposure": "internal"}
       ],
@@ -67,7 +140,7 @@
       "opt_in": false,
       "hosts": [],
       "native": null,
-      "container": {"image": "docker.io/qmcgaw/gluetun", "digest": null, "name": "gluetun"},
+      "container": {"image": "docker.io/qmcgaw/gluetun", "digest": "sha256:fa19cc76b2af13d57a8d3dc3066f2ada061b1c761b8aecf989b3877c0486e027", "name": "gluetun"},
       "ports": [
         {"name": "control", "port": 8000, "proto": "tcp", "exposure": "internal"}
       ],

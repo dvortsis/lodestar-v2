@@ -558,14 +558,38 @@ fn refuse_pending_rewrite(dir: &ConfigDir, name: &str) -> Result<(), ConfigError
 
 /// Prowlarr's elements, children of `<Config>`, in the order they're
 /// added when missing.
-const PROWLARR_KEYS: [&str; 5] = [
+const PROWLARR_KEYS: [&str; 6] = [
     "BindAddress",
     "ApiKey",
     "AuthenticationMethod",
     "AuthenticationRequired",
     // Its older switch, which overrides the method while it's on.
     "AuthenticationEnabled",
+    // Read only as it starts, unlike the login above.
+    "AllowedHosts",
 ];
+
+/// What Lodestar sets as the hosts Prowlarr answers for, where it has to
+/// name some: this computer's own names, which it answers for anyway.
+const LOCAL_HOSTS: &str = "127.0.0.1,localhost";
+
+/// Whether a host list names none, as Prowlarr reads it: it passes over the
+/// addresses that mean "every address", and with nothing left it answers
+/// for any host.
+pub(crate) fn names_no_host(list: &str) -> bool {
+    (list.split([',', ';'])).all(|h| matches!(h.trim(), "" | "0.0.0.0" | "[::]" | "::"))
+}
+
+/// The list to set in place of `list` for a login asked as `ask` says, if
+/// any: asking fewer people, it has to name some. A list of yours is kept,
+/// and Lodestar's own goes with that choice.
+pub(crate) fn hosts_instead(list: &str, ask: LoginAsk) -> Option<&'static str> {
+    match ask {
+        LoginAsk::NotLocal if names_no_host(list) => Some(LOCAL_HOSTS),
+        LoginAsk::Always if list == LOCAL_HOSTS => Some(""),
+        _ => None,
+    }
+}
 
 /// The login setting of a `config.xml` that Lodestar replaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -609,11 +633,12 @@ impl ReplacedLogin {
 struct LoginWas {
     basic: bool,
     open: Option<ReplacedLogin>,
+    hosts: String,
 }
 
 fn login_was(text: &str) -> Result<LoginWas, ConfigError> {
     let mut reader = Reader::from_str(text);
-    let mut found: [Vec<String>; 3] = Default::default();
+    let mut found: [Vec<String>; 4] = Default::default();
     let mut inside: Option<usize> = None;
     let slot = |e: &BytesStart<'_>| {
         PROWLARR_KEYS[2..]
@@ -651,10 +676,11 @@ fn login_was(text: &str) -> Result<LoginWas, ConfigError> {
             _ => {}
         }
     }
-    let [method, required, enabled] = found.map(|v| match v.as_slice() {
-        [one] => one.trim().to_ascii_lowercase(),
+    let [method, required, enabled, hosts] = found.map(|v| match v.as_slice() {
+        [one] => one.trim().to_owned(),
         _ => String::new(),
     });
+    let [method, required, enabled] = [method, required, enabled].map(|v| v.to_ascii_lowercase());
     let basic = enabled == "true" || matches!(method.as_str(), "basic" | "1");
     let open = match method.as_str() {
         _ if basic => None,
@@ -666,11 +692,13 @@ fn login_was(text: &str) -> Result<LoginWas, ConfigError> {
     Ok(LoginWas {
         basic,
         open: open.or(local.then_some(ReplacedLogin::Local)),
+        hosts,
     })
 }
 
 /// `config.xml` with `BindAddress` and `ApiKey` set and a login asked for as
-/// `ask` says, from the existing file's text if there is one, and the login
+/// `ask` says, naming its hosts where that takes it ([`hosts_instead`]),
+/// from the existing file's text if there is one, and the login
 /// setting that replaces. The text holds the key, so it's a
 /// [`Secret`].
 pub fn prowlarr_config(
@@ -689,7 +717,10 @@ pub fn prowlarr_config(
         LoginAsk::Always => "Enabled",
         LoginAsk::NotLocal => "DisabledForLocalAddresses",
     };
-    let values = [BIND_ADDRESS, api_key.expose(), method, required, "False"];
+    let hosts = was.as_ref().map_or("", |w| w.hosts.as_str());
+    let hosts = hosts_instead(hosts, ask).unwrap_or(hosts);
+    let key = api_key.expose();
+    let values = [BIND_ADDRESS, key, method, required, "False", hosts];
     // A new file is an empty `<Config>` with our elements added.
     let (bom, text) = split_bom(existing.unwrap_or("<Config>\n</Config>\n"));
     let mut reader = Reader::from_str(text);
@@ -792,7 +823,10 @@ pub fn prowlarr_config(
         return Err(malformed("no complete <Config> element", None));
     }
     let text = into_secret(Zeroizing::new(w.into_inner()))?;
-    Ok((text, was.and_then(|w| w.open).filter(|o| !o.chosen(ask))))
+    Ok((
+        text,
+        was.as_ref().and_then(|w| w.open).filter(|o| !o.chosen(ask)),
+    ))
 }
 
 fn is_ours_or_root(e: &BytesStart<'_>) -> bool {

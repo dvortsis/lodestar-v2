@@ -4,6 +4,7 @@ import {
 	lossRows,
 	sortExceptions,
 	isFirstHour,
+	lastIsOpen,
 	startupState,
 	type Exception,
 	type FunnelTotal
@@ -89,5 +90,15 @@ describe('isFirstHour', () => {
 		expect(isFirstHour('yes', true, o(0))).toBe(false);
 		expect(isFirstHour('no', false, o(0))).toBe(false);
 		expect(isFirstHour('check', false, o(0))).toBe(false);
+	});
+});
+
+describe('lastIsOpen', () => {
+	const trend = [{ at: 0 }, { at: 3600 }];
+	it('is open until the last bucket has ended', () => {
+		expect(lastIsOpen(trend, 'hour', 7199)).toBe(true);
+		expect(lastIsOpen(trend, 'hour', 7200)).toBe(false);
+		expect(lastIsOpen(trend, 'day', 7200)).toBe(true);
+		expect(lastIsOpen([], 'hour', 0)).toBe(false);
 	});
 });

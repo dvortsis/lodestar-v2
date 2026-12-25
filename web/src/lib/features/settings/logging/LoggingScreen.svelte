@@ -84,7 +84,7 @@
 
 <h1 id="logging-title" class={PAGE_H1} tabindex="-1">{m.settings_logging_title()}</h1>
 <p class="text-muted-text">{m.settings_logging_purpose()}</p>
-<a class="self-start underline" href={resolve('/logs')}>{m.settings_logging_open_live()}</a>
+<a class="target self-start underline" href={resolve('/logs')}>{m.settings_logging_open_live()}</a>
 {#if parts && catalog}
 	<parts.Banners {catalog} {form} />
 {:else if partsFailed}

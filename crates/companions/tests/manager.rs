@@ -22,8 +22,8 @@ use lodestar_companions::fetch::{Chunks, FetchError, Opened, Source};
 use lodestar_companions::inputs::PortNumber;
 use lodestar_companions::layout::Install;
 use lodestar_companions::manager::{
-    ApiConfigure, Downloader, Fault, Health, Host, InstallToken, Launch, Manager, ManagerError,
-    Parts, Refusal, RowError, Rows, Run, SandboxStatus,
+    ApiConfigure, DOWNLOADS_HOME, Downloader, Fault, Health, Host, InstallToken, Launch, Manager,
+    ManagerError, Parts, Refusal, RowError, Rows, Run, SandboxStatus,
 };
 use lodestar_companions::sandbox_record;
 use lodestar_companions::state::{self, Step};
@@ -199,6 +199,8 @@ struct FakeRun {
     started: Mutex<Vec<String>>,
     stops: AtomicUsize,
     sick: AtomicBool,
+    /// Every start is refused with this.
+    refuse: Mutex<Option<&'static str>>,
     /// When set, `start` says so on `parked` and waits for `release`:
     /// an install held mid-step, for the operation guard's tests.
     park: AtomicBool,
@@ -246,6 +248,9 @@ impl Run for FakeRun {
     fn start(&self, l: Launch) -> BoxFuture<'_, Result<(), &'static str>> {
         assert!(l.executable.is_file(), "started a program that isn't there");
         assert!(l.executable.starts_with(&l.install));
+        if let Some(code) = *self.refuse.lock().unwrap() {
+            return Box::pin(async move { Err(code) });
+        }
         let version = l
             .install
             .file_name()
@@ -1194,6 +1199,40 @@ async fn a_failed_update_rolls_back_and_restarts_the_previous_version() {
         assert_eq!(*w.run.started.lock().unwrap(), ["5.0.2", "5.0.3", "5.0.2"]);
         assert_eq!(w.rows.keys().len(), 1);
     }
+}
+
+/// A start that refuses the downloads folder fails the install with that
+/// reason, and a first install is undone. An update goes back to the
+/// earlier version; refused as well, its row keeps the reason until it
+/// starts.
+#[tokio::test]
+async fn a_downloads_folder_refused_at_the_start_is_the_installs_answer() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let refuse = |code| *w.run.refuse.lock().unwrap() = code;
+    let answer = Err(ManagerError::Step {
+        step: "start",
+        code: DOWNLOADS_HOME,
+    });
+    refuse(Some(DOWNLOADS_HOME));
+    let m = w.manager(catalogue("5.0.2"), LINUX);
+    assert_eq!(m.install(&token("5.0.2")).await, answer);
+    assert_eq!(w.on_disk(), None);
+    assert!(w.rows.keys().is_empty());
+    assert!(m.snapshot().borrow().companions.is_empty());
+
+    refuse(None);
+    m.install(&token("5.0.2")).await.unwrap();
+    drop(m);
+    refuse(Some(DOWNLOADS_HOME));
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    assert_eq!(m.install(&token("5.0.3")).await, answer);
+    assert_eq!(w.on_disk(), Some(("5.0.2".into(), None)));
+    assert_eq!(m.not_configured(&qbt()), Some(DOWNLOADS_HOME));
+    refuse(None);
+    m.start(&qbt()).await.unwrap();
+    assert_eq!(m.not_configured(&qbt()), None);
+    assert_eq!(*w.run.started.lock().unwrap(), ["5.0.2", "5.0.2"]);
 }
 
 #[tokio::test]

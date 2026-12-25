@@ -140,10 +140,6 @@ fn builtin_entries_follow_the_owner_decisions() {
     }
     let w = q.artifact(Platform::Windows, Arch::X86_64).unwrap();
     assert!(w.executable.is_none());
-    assert_eq!(
-        q.installable(Platform::Windows, Arch::X86_64).unwrap_err(),
-        NotAvailable::AwaitingPin
-    );
     // The image itself is readable only once pinned (the crate's own
     // unit test checks it's lscr.io/linuxserver/qbittorrent).
     assert!(q.container.is_some());
@@ -186,35 +182,36 @@ fn builtin_entries_follow_the_owner_decisions() {
     }
 }
 
-/// Pins come from CMP-13's tool. Until then every compiled-in entry is
-/// awaiting its pin, and the APIs CMP-1, CMP-5 and CMP-7 use refuse it
-/// with a clear error: the fail-safe state.
+/// Every pin comes from CMP-13's tool. FlareSolverr has none, and the APIs
+/// CMP-1, CMP-5 and CMP-7 use refuse it with a clear error: the fail-safe
+/// state.
 #[test]
-fn builtin_entries_await_their_pins_and_are_refused() {
+fn only_flaresolverr_awaits_its_pins() {
     let c = builtin().unwrap();
     for e in c.entries() {
-        assert!(e.awaiting_pin(), "{}: v0.6 entries ship unpinned", e.id);
+        let waits = e.id.as_str() == "flaresolverr";
+        assert_eq!(e.awaiting_pin(), waits, "{}", e.id);
         for &(platform, arch) in SUPPORTED {
             match e.installable(platform, arch) {
+                Ok((_, pin)) => assert!(!waits && pin.size > 0),
                 Err(NotAvailable::AwaitingPin) => {
-                    assert!(e.artifact(platform, arch).is_some())
+                    assert!(waits && e.artifact(platform, arch).is_some())
                 }
                 Err(NotAvailable::NoPlatform) => assert!(e.artifact(platform, arch).is_none()),
                 Err(NotAvailable::NoBuild) => assert!(e.native.is_none()),
+                #[allow(unreachable_patterns)]
                 Err(other) => panic!("{}: {other:?}", e.id),
-                Ok(_) => panic!("{}: installable before CMP-13 pinned it", e.id),
             }
         }
         match e.renderable() {
-            Err(NotAvailable::AwaitingPin) => assert!(e.container.is_some()),
-            Err(NotAvailable::NoBuild) => assert!(e.container.is_none()),
+            Ok(_) => assert!(!waits),
+            Err(NotAvailable::AwaitingPin) => assert!(waits),
             Err(other) => panic!("{}: {other:?}", e.id),
-            Ok(_) => panic!("{}: renderable before CMP-13 pinned it", e.id),
         }
     }
     // The errors say why, plainly.
-    let q = c.get("qbittorrent").unwrap();
-    let e = q.installable(Platform::Linux, Arch::X86_64).unwrap_err();
+    let f = c.get("flaresolverr").unwrap();
+    let e = f.installable(Platform::Linux, Arch::X86_64).unwrap_err();
     assert_eq!(e, NotAvailable::AwaitingPin);
     assert!(e.to_string().contains("isn't pinned"));
     assert_eq!(
@@ -234,7 +231,10 @@ fn builtin_pins_are_well_formed_where_present() {
         for &(platform, arch) in SUPPORTED {
             if let Ok((a, pin)) = e.installable(platform, arch) {
                 assert_eq!(a.platform, platform);
-                assert!(e.allows_host(pin.url.host()));
+                // An installer is yours to download: Lodestar never fetches it.
+                let yours = INSTALLER_SOURCES.contains(&pin.url.host());
+                assert_eq!(yours, a.release.is_some());
+                assert_eq!(e.allows_host(pin.url.host()), !yours);
                 assert!(pin.size > 0 && pin.size <= MAX_ARTIFACT_SIZE);
                 assert_eq!(pin.sha256.to_hex().len(), 64);
             }
@@ -1101,14 +1101,14 @@ fn reads_an_installer_pinned_from_its_own_folder() {
 
 #[test]
 fn an_unpinned_installer_needs_no_folder_and_old_catalogues_load() {
-    // The builtin catalogue, written before the field, names none.
-    let c = builtin().unwrap();
-    let artifacts = c.entries().iter().filter_map(|e| e.native.as_ref());
-    assert!(
-        artifacts
-            .flat_map(|n| &n.artifacts)
-            .all(|a| a.release.is_none())
-    );
+    // In the builtin catalogue only qBittorrent's installer names one.
+    for e in builtin().unwrap().entries() {
+        for a in e.native.iter().flat_map(|n| &n.artifacts) {
+            let installer = e.id.as_str() == "qbittorrent" && a.platform == Platform::Windows;
+            assert_eq!(a.release.is_some(), installer, "{}", e.id);
+        }
+    }
+    // One written before the field names none.
     let mut v = with_installer();
     let a = installer(&mut v).as_object_mut().unwrap();
     a.remove("release");

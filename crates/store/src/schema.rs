@@ -38,6 +38,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (25, V25),
     (26, V26),
     (27, V27),
+    (28, V28),
 ];
 
 /// X-cluster-reconcile-keys (`docs/decisions/2026-12-19-X-cluster-reconcile-keys.md`):
@@ -74,6 +75,50 @@ CREATE TABLE subscription_reads (
     PRIMARY KEY (sub_id, pending)
 ) STRICT, WITHOUT ROWID;
 ALTER TABLE subscriptions ADD COLUMN unfinished INTEGER NOT NULL DEFAULT 0;
+";
+
+/// X-claims-index (`docs/decisions/2026-12-24-X-claims-index.md`): the
+/// payload signature of each file list a claim gives
+/// ([`crate::claim_sigs`]), by signature. The triggers keep it with every
+/// claim written, changed or deleted from now on, through `claim_sig`,
+/// which every store connection has. The claims stored before are filled
+/// in by the writer. A row that's there already stays: `NOT EXISTS`, as
+/// the conflict rule of the statement that fires a trigger replaces an
+/// `OR IGNORE` in it. `LIMIT 1` keeps SQLite from working the signature
+/// out twice. An older build refuses the newer store, and a
+/// rollback to a copy from before V28 has no table.
+const V28: &str = "
+CREATE TABLE claim_sigs (
+    sig        INTEGER NOT NULL,
+    torrent_id INTEGER NOT NULL,
+    source_id  INTEGER NOT NULL,
+    PRIMARY KEY (sig, torrent_id, source_id)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER claim_sig_added AFTER INSERT ON torrent_claims BEGIN
+    INSERT INTO claim_sigs (sig, torrent_id, source_id)
+        SELECT s, new.torrent_id, new.source_id
+        FROM (SELECT claim_sig(new.data) AS s LIMIT 1)
+        WHERE s IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM claim_sigs
+            WHERE sig = s AND torrent_id = new.torrent_id AND source_id = new.source_id);
+END;
+CREATE TRIGGER claim_sig_changed AFTER UPDATE OF torrent_id, source_id, data ON torrent_claims
+WHEN new.data IS NOT old.data OR new.torrent_id IS NOT old.torrent_id
+    OR new.source_id IS NOT old.source_id
+BEGIN
+    DELETE FROM claim_sigs WHERE sig = claim_sig(old.data)
+        AND torrent_id = old.torrent_id AND source_id = old.source_id;
+    INSERT INTO claim_sigs (sig, torrent_id, source_id)
+        SELECT s, new.torrent_id, new.source_id
+        FROM (SELECT claim_sig(new.data) AS s LIMIT 1)
+        WHERE s IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM claim_sigs
+            WHERE sig = s AND torrent_id = new.torrent_id AND source_id = new.source_id);
+END;
+CREATE TRIGGER claim_sig_removed AFTER DELETE ON torrent_claims BEGIN
+    DELETE FROM claim_sigs WHERE sig = claim_sig(old.data)
+        AND torrent_id = old.torrent_id AND source_id = old.source_id;
+END;
 ";
 
 /// X-pair-keys (`docs/decisions/2026-12-19-X-pair-keys.md`): the hybrid
@@ -2275,12 +2320,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V26 builds all
-    /// refuse a V27 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V27 builds all
+    /// refuse a V28 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 27);
+        assert_eq!(latest, 28);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
@@ -2549,6 +2594,42 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, (1, 0));
+    }
+
+    /// V28 on a V27 store with a claim: its signature isn't in the table
+    /// yet, and one written from then on is.
+    #[test]
+    fn v28_keeps_the_signatures_of_claims() {
+        const V: usize = 28;
+        let count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT count(*) FROM claim_sigs", [], |r| r.get(0))
+                .unwrap()
+        };
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn, 0).unwrap();
+        crate::claim_sigs::register(&conn).unwrap();
+        migrate_with(&mut conn, None, &MIGRATIONS[..V - 1]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sources (id, plugin, version, state, added_at)
+                 VALUES (1, 'feed', '1', 0, 0), (2, 'other', '1', 0, 0);
+             INSERT INTO torrents (id, info_hash, name, size, piece_len, piece_count, file_count,
+                 info_size, flags, discovered_at, metadata_at, last_seen_at)
+                 VALUES (1, zeroblob(20), 'x', 1, 1, 1, 1, 1, 0, 0, 0, 0);
+             INSERT INTO torrent_claims (torrent_id, source_id, flags, data)
+                 VALUES (1, 1, 0, x'ffffffffffffffff');",
+        )
+        .unwrap();
+        migrate_with(&mut conn, None, &MIGRATIONS[..V]).unwrap();
+        assert_eq!(version(&conn), V as i64);
+        assert_eq!(count(&conn), 0);
+        conn.execute_batch(
+            "INSERT INTO torrent_claims (torrent_id, source_id, flags, data)
+                 VALUES (1, 2, 0, x'ffffffffffffffff')",
+        )
+        .unwrap();
+        assert_eq!(count(&conn), 1);
+        conn.execute_batch("DELETE FROM torrents").unwrap();
+        assert_eq!(count(&conn), 0);
     }
 
     /// V21 on a V20 store with items from two sources on two networks,

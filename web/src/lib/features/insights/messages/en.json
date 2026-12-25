@@ -371,5 +371,10 @@
 	"insights_health_working_all": "Lodestar is working. So far, it has made {count} torrents searchable.",
 	"insights_health_working_all_one": "Lodestar is working. So far, it has made 1 torrent searchable.",
 	"insights_stage_one_reading": "Only one reading in this range. {readings}.",
-	"insights_stage_chart_summary_harvest": "{title} {unit} over {range}, by first harvest."
+	"insights_stage_chart_summary_harvest": "{title} {unit} over {range}, by first harvest.",
+	"insights_overview_so_far": "so far",
+	"insights_overview_open_hour": "The latest hour is still running.",
+	"insights_overview_open_day": "The latest day is still running.",
+	"insights_overview_vs_previous_points": "points vs previous period",
+	"insights_stage_more_na": "Not available yet: {names}"
 }

@@ -110,9 +110,77 @@ pub fn clear(dir: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether no choice is there. One that can't be read is there.
+pub(crate) fn absent(dir: &Path) -> bool {
+    let found = fs::symlink_metadata(dir.join(LOGIN_FILE));
+    found.is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Has everyone asked from now on: saved, or else the choice is removed, or
+/// emptied if it can't be. Either asks everyone. The caller holds the
+/// companion's operation slot.
+pub(crate) fn save_always(dir: &Path) -> Result<(), StateError> {
+    if save(dir, LoginAsk::Always).is_ok() {
+        return Ok(());
+    }
+    if clear(dir).is_ok() {
+        // That may have made the room it takes. Saved, it's known as yours.
+        let _ = save(dir, LoginAsk::Always);
+        return Ok(());
+    }
+    Ok(empty(&dir.join(LOGIN_FILE))?)
+}
+
+fn empty(path: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut o = fs::OpenOptions::new();
+    o.write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    o.open(path)?.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everyone_is_asked_however_it_can_be_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(LOGIN_FILE);
+        save(d.path(), LoginAsk::NotLocal).unwrap();
+        save_always(d.path()).unwrap();
+        assert!(load(d.path()).going_back);
+        // No other file can be written: the choice goes.
+        fs::create_dir_all(d.path().join(LOGIN_TMP).join("x")).unwrap();
+        save_always(d.path()).unwrap();
+        assert!(absent(d.path()));
+        // What isn't a file is neither removed nor emptied.
+        fs::create_dir_all(path.join("x")).unwrap();
+        save_always(d.path()).unwrap_err();
+        assert!(!absent(d.path()));
+        // Emptied, it asks everyone, and it's still there.
+        fs::remove_dir_all(&path).unwrap();
+        fs::write(&path, r#"{"format":1,"ask":"not_local"}"#).unwrap();
+        assert_eq!(load(d.path()).ask, LoginAsk::NotLocal);
+        empty(&path).unwrap();
+        assert_eq!(load(d.path()), Choice::default());
+        assert!(!absent(d.path()));
+        #[cfg(unix)]
+        {
+            let real = d.path().join("real");
+            fs::write(&real, "kept").unwrap();
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&real, &path).unwrap();
+            empty(&path).unwrap_err();
+            assert_eq!(fs::read(&real).unwrap(), b"kept");
+        }
+    }
 
     #[test]
     fn a_choice_round_trips() {

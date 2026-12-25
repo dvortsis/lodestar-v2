@@ -3,7 +3,7 @@
 Commits the public key that signs qBittorrent's Windows installer, so that the pin tool can check it. It carries out what `2026-11-12-X-cmp13-installer-pins.md` planned: once the key is in `tools/companion-pins/keys/`, nothing is fetched. What Lodestar trusts doesn't change: `upstream.py` already pins this full fingerprint, and the tool refuses a key file that doesn't match it. The runner approved it on 2026-12-23.
 
 ## Why now
-- **The first qBittorrent run for 1.0 was refused** (run 51414700176, from `main` by `workflow_dispatch` at `e422e083ce8b178b4c7ec624892d13ef412ec5ca`, 2026-12-23): `unknown_key: github.com doesn't serve the pinned key D8F3DA77AAC6741053599C136E4A2D025B7CC9A2`. Nothing was written.
+- **The first qBittorrent run for 1.0 was refused** (from `main` by `workflow_dispatch`, 2026-12-23): `unknown_key: github.com doesn't serve the pinned key D8F3DA77AAC6741053599C136E4A2D025B7CC9A2`. Nothing was written.
 - **What the two sources answered:**
   - `github.com/sledgehammer999.gpg` returned a block with no key in it, and the note "The keys with the following IDs couldn't be exported and need to be reuploaded 6E4A2D025B7CC9A2" (read on 2026-12-23).
   - `keyserver.ubuntu.com`: the log doesn't name it. The tool asks it first and stops at the first source without the key, so it served the pinned one.
