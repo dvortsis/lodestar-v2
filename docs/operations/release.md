@@ -31,14 +31,16 @@ The times are v0.6.1's. Approval 1 can be given about 2 minutes after the tag, a
 An agent session does all of this. The owner makes the tag only after the check says READY.
 
 1. **On the day the release line leaves `main`,** `main` takes the next version: `python3 .github/scripts/set_version.py X.Y.Z`, by a pull request. Otherwise a nightly made after that day counts as older than the release and is offered it, though it may already hold a newer library format. The check below refuses the tag until it's done.
-2. **On the release line,** `python3 .github/scripts/set_version.py X.Y.Z --release` sets the version and pins the Unraid templates. It also lists each line of the README and the guide that names the last release, to go through by hand.
+2. **On the release line,** `python3 .github/scripts/set_version.py X.Y.Z --release` sets the version and pins the Unraid templates. It also lists each place in the README and the guide that names the last release, to go through by hand.
 3. **On the commit to be tagged,** ask whether it's ready. This changes nothing and makes no tag:
 
    ```bash
-   git fetch --tags origin && python3 .github/scripts/release_ready.py vX.Y.Z COMMIT
+   python3 .github/scripts/release_ready.py vX.Y.Z COMMIT
    ```
 
-   It runs what the release's first job runs, on that commit, and names everything that's missing at once. It also asks whether `main` is on a higher version, whether the tag is free, and whether the four checks passed on that commit. The last line is **READY**, **NOT READY**, or **NOT KNOWN** when it couldn't find something out, such as a check that never ran there. NOT KNOWN isn't a yes: look it up, or push so that the check runs.
+   It runs what the release's first job runs, on that commit, and names everything that's missing at once. It also asks whether `main` is on a higher version, whether the tag is free, and whether the four checks passed on that commit. The last line is **READY**, **NOT READY**, or **NOT KNOWN** when something isn't settled: this clone is behind, a check is still running or never ran there. NOT KNOWN isn't a yes. The line above it says what to do.
+
+   A pull request's checks count only when its base was already part of the commit; otherwise GitHub tested a merge and not the commit. So make the last pull request against the release line itself, before the tag.
 
 ## After a release
 

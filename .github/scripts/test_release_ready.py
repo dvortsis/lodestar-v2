@@ -1,108 +1,234 @@
 #!/usr/bin/env python3
-"""release_ready.py: it runs release.yml's own steps and never says READY for
-something it couldn't find out."""
+"""release_ready.py: it runs release.yml's own steps, in a small repository
+with an origin and a stand-in for GitHub, and never says READY for something
+that isn't settled."""
 import contextlib
 import io
+import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_ready as r  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
+STEPS = """      - name: line
+        run: git merge-base --is-ancestor HEAD origin/main
+      - name: where
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          [ "$GITHUB_REF $GITHUB_REF_NAME $EVENT" = "refs/tags/v1.0.0 v1.0.0 push" ]
+          [ "$GITHUB_SHA" = "$(git rev-parse HEAD)" ]
+          [ -f Cargo.toml ] && [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ]
+          [ "$SHARED" = yes ] && echo x >>"$GITHUB_OUTPUT"
+      - name: bare
+        run: '[ -z "${GH_TOKEN:-}${LODESTAR_ANY:-}" ]'
+"""
+FLOW = "name: Release\non: push\nenv:\n  SHARED: 'yes'\njobs:\n  package-gate:\n    runs-on: ubuntu-latest\n    steps:\n" \
+       "      - uses: actions/checkout@x\n        with:\n          fetch-depth: 0\n"
 
 
-def check(name, conclusion="success", status="completed", started="2026-12-25T10:00:00Z", slug="github-actions", id=1):
-    return {"name": name, "conclusion": conclusion, "status": status, "started_at": started, "app": {"slug": slug}, "id": id}
+def git(folder, *args):
+    who = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    return subprocess.run(["git", *args], cwd=folder, env={**os.environ, **who}, check=True, capture_output=True,
+                          text=True).stdout.strip()
 
 
-ALL = [check(n) for n in r.REQUIRED]
+class Repository(unittest.TestCase):
+    """origin has main at 1.1.0, release/v1.0 and the tag v0.9.0; the clone is at release/v1.0."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.origin, self.dir = Path(d.name, "origin"), Path(d.name, "clone")
+        self.origin.mkdir()
+        git(self.origin, "init", "-q", "-b", "main")
+        self.commit(self.origin, "1.0.0")
+        git(self.origin, "tag", "v0.9.0")
+        git(self.origin, "branch", "release/v1.0")
+        self.commit(self.origin, "1.1.0")
+        git(d.name, "clone", "-q", str(self.origin), str(self.dir))
+        git(self.dir, "checkout", "-q", "release/v1.0")
+        self.sha = git(self.dir, "rev-parse", "HEAD")
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.dir)
+        self.runs = [self.run_(f, i) for i, f in enumerate(r.REQUIRED.values(), 1)]
+        self.results = [self.result(n, i) for i, n in enumerate(r.REQUIRED, 1)]
+        self.pulls = [{"head": {"sha": self.sha}, "base": {"ref": "release/v1.0", "sha": self.sha}}]
+        self.breaks = lambda cmd: False
+        self.real = r.run
+
+    def commit(self, folder, version, steps=STEPS):
+        path = folder / r.WORKFLOW
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(FLOW + steps, encoding="utf-8")
+        (folder / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n', encoding="utf-8")
+        git(folder, "add", "-A")
+        git(folder, "commit", "-q", "-m", version)
+
+    def run_(self, file, suite, event="workflow_dispatch", status="completed", number=1):
+        return {"path": f".github/workflows/{file}", "event": event, "status": status, "run_number": number,
+                "check_suite_id": suite, "head_branch": "slice/x"}
+
+    def result(self, name, suite, conclusion="success"):
+        return {"name": name, "conclusion": conclusion, "check_suite": {"id": suite}}
+
+    def fake(self, *cmd, **kw):
+        if self.breaks(cmd):
+            return subprocess.CompletedProcess(cmd, 128, "", "no")  # as git does; 1 would be an answer
+        if cmd[0] != "gh":
+            return self.real(*cmd, **kw)
+        page = int(cmd[2].rsplit("=", 1)[1])
+        for word, key, items in (("actions/runs", "workflow_runs", self.runs), ("check-runs", "check_runs", self.results),
+                                 ("pulls?", None, self.pulls)):
+            if word in cmd[2]:
+                part = items[(page - 1) * 100:page * 100]
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(
+                    {key: part, "total_count": len(items)} if key else part), "")
+        raise AssertionError(cmd)
+
+    def look(self, tag="v1.0.0", commit=None):
+        with mock.patch.object(r, "run", self.fake), mock.patch.dict(os.environ, {"GH_TOKEN": "t", "LODESTAR_ANY": "x"}):
+            return r.look(tag, commit or self.sha)
+
+    def states(self, **kw):
+        return {name: state for state, name, _ in self.look(**kw)}
+
+    def code(self, results):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = r.show(results, "v1.0.0", "c")
+        self.assertEqual("\nREADY" in out.getvalue(), code == 0)
+        return code
+
+    def test_ready(self):
+        results = self.look()
+        self.assertEqual(self.code(results), 0, results)
+        self.assertEqual([n for _, n, _ in results], [
+            "this clone is up to date", "line", "where", "bare", "main carries a higher version", "the tag is free",
+            "check ci-ok", "check web-ok", "check e2e-ok", "check runner-guard"])
+        self.assertEqual(git(self.dir, "worktree", "list").count("\n"), 0)
+
+    def test_a_command_that_fails_is_never_ready(self):
+        cases = {"ls-remote": lambda c: "ls-remote" in c, "for-each-ref": lambda c: "for-each-ref" in c,
+                 "worktree": lambda c: "worktree" in c and "add" in c, "show": lambda c: "show" in c,
+                 "ancestor": lambda c: "merge-base" in c, "runs": lambda c: "actions/runs" in c[-1],
+                 "results": lambda c: "check-runs" in c[-1]}
+        for name, self.breaks in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual(self.code(self.look()), 0)
+        self.breaks = cases["worktree"]
+        self.assertEqual(self.states()["release.yml's own checks"], r.UNKNOWN)
+        self.breaks = cases["ancestor"]
+        self.assertEqual(self.states()["the commit is on main or a release line"], r.UNKNOWN)
+        for name in ("runs", "results"):
+            self.breaks = cases[name]
+            self.assertEqual(self.states()["GitHub's checks on the commit"], r.UNKNOWN)
+
+    def test_the_steps_run_in_the_commits_own_checkout(self):
+        git(self.dir, "checkout", "-q", "main")
+        self.assertEqual(self.code(self.look()), 0)
+
+    def test_a_missing_program_is_a_line_not_a_crash(self):
+        done = r.run("no-such-program-here")
+        self.assertEqual((done.returncode, done.stderr), (127, "no-such-program-here isn't installed"))
+
+    def test_a_commit_off_the_lines_is_not_run(self):
+        self.commit(self.dir, "1.0.0", "      - name: mine\n        run: touch ../ran\n")
+        states = self.states(commit=git(self.dir, "rev-parse", "HEAD"))
+        self.assertEqual(states["the commit is on main or a release line"], r.REFUSED)
+        self.assertNotIn("mine", states)
+
+    def test_a_clone_behind_origin_settles_nothing(self):
+        name = "this clone is up to date"
+        for change in (lambda: git(self.origin, "tag", "v0.9.1"), lambda: self.commit(self.origin, "1.2.0"),
+                       lambda: git(self.origin, "branch", "release/v0.9")):
+            change()
+            self.assertEqual(self.states()[name], r.UNKNOWN)
+            self.assertNotEqual(self.code(self.look()), 0)
+            subprocess.run(r.FETCH, shell=True, check=True, capture_output=True)
+            self.assertEqual(self.states()[name], r.OK)
+        git(self.dir, "tag", "v0.9.2")  # one origin doesn't have
+        self.assertEqual(self.states()[name], r.UNKNOWN)
+
+    def test_no_tags_at_all_isnt_a_free_tag(self):
+        git(self.origin, "tag", "-d", "v0.9.0")
+        self.assertEqual(self.states()["the tag is free"], r.UNKNOWN)
+
+    def test_a_taken_tag(self):
+        git(self.origin, "tag", "-a", "-m", "x", "v1.0.0")
+        self.assertEqual(self.states()["the tag is free"], r.REFUSED)
+        self.assertEqual(self.states(tag="v1.0.1")["the tag is free"], r.OK)
+
+    def test_a_pull_requests_run_counts_only_when_it_tested_the_commit(self):
+        self.runs[0] = self.run_("ci.yml", 1, "pull_request")
+        self.assertEqual(self.states()["check ci-ok"], r.OK)
+        self.pulls[0]["base"]["ref"] = "main"  # ahead of the commit: GitHub tested a merge
+        self.assertEqual(self.states()["check ci-ok"], r.UNKNOWN)
+        self.pulls[0]["base"] = {"ref": "gone", "sha": self.sha}  # its branch was deleted
+        self.assertEqual(self.states()["check ci-ok"], r.OK)
+        self.pulls[0]["head"]["sha"] = "f" * 40
+        self.assertEqual(self.states()["check ci-ok"], r.UNKNOWN)
+        self.pulls[0]["head"]["sha"] = self.sha
+        self.breaks = lambda c: "pulls?" in c[-1]
+        self.assertEqual(self.states()["check ci-ok"], r.UNKNOWN)
+
+    def test_a_list_is_whole_or_nothing(self):
+        self.results += [self.result(f"other {i}", 50) for i in range(120)]
+        self.assertEqual(self.code(self.look()), 0)
+        self.breaks = lambda c: "check-runs" in c[-1] and c[-1].endswith("page=2")
+        self.assertEqual(self.states()["GitHub's checks on the commit"], r.UNKNOWN)
+
+    def test_a_list_shorter_than_its_total_is_no_list(self):
+        def answer(total):
+            done = subprocess.CompletedProcess([], 0, json.dumps({"check_runs": [1, 2], "total_count": total}), "")
+            with mock.patch.object(r, "run", lambda *a: done):
+                return r.listed("x?", "check_runs")
+        self.assertEqual(answer(2), [1, 2])
+        self.assertIsNone(answer(3))
 
 
-class Workflow(unittest.TestCase):
-    def steps(self):
-        import yaml
-        jobs = yaml.safe_load((ROOT / r.WORKFLOW).read_text(encoding="utf-8"))["jobs"]
-        return [s for s in jobs[r.JOB]["steps"] if "run" in s]
+class Checks(unittest.TestCase):
+    def state(self, *runs):
+        """ci-ok's state for (event, status, conclusion or None, number) runs."""
+        all_, results = [], []
+        for i, (event, status, conclusion, number) in enumerate(runs):
+            all_.append({"path": ".github/workflows/ci.yml", "event": event, "status": status, "run_number": number,
+                         "check_suite_id": i})
+            if conclusion:
+                results.append({"name": "ci-ok", "conclusion": conclusion, "check_suite": {"id": i}})
+        return next(s for s, n, _ in r.checks(all_, results, True) if n == "check ci-ok")
 
-    def test_every_step_of_the_first_job_is_known(self):
-        # A new step in a form this doesn't know would make every answer NOT KNOWN: teach it here.
-        for step in self.steps():
-            with self.subTest(step.get("name")):
-                self.assertIsNotNone(r.applies(step.get("if", ""), "v1.2.3"))
-                self.assertIsNotNone(r.steps_env(step.get("env")))
-                self.assertNotIn("${{", step["run"])
-
-    def test_a_condition_or_a_value_it_doesnt_know_is_not_guessed(self):
-        self.assertIsNone(r.applies("github.actor == 'x'", "v1.2.3"))
-        self.assertIsNone(r.steps_env({"A": "${{ secrets.KEY }}"}))
-        self.assertEqual(r.steps_env({"E": "${{ github.event_name }}", "B": "${{ github.event.pull_request.base.sha }}",
-                                      "L": "${{ join(github.event.pull_request.labels.*.name, ',') }}", "N": 1}),
-                         {"E": "push", "B": "", "L": "", "N": "1"})
-
-    def test_a_candidate_needs_no_release_text(self):
-        cond = "startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')"
-        self.assertTrue(r.applies(cond, "v1.0.0"))
-        self.assertFalse(r.applies(cond, "v1.0.0-rc.1"))
-
-    def gate(self, steps, tag="v1.2.3"):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d, r.WORKFLOW)
-            path.parent.mkdir(parents=True)
-            path.write_text("jobs:\n  package-gate:\n    steps:\n      - uses: actions/checkout@x\n" + steps, encoding="utf-8")
-            return list(r.gate(Path(d), tag, "c" * 40))
-
-    def test_it_goes_on_after_a_refusal_and_names_each(self):
-        got = self.gate("      - name: one\n        run: |\n          echo '::error::first'\n          exit 1\n"
-                        "      - name: two\n        run: 'true'\n"
-                        "      - name: three\n        run: |\n          echo plain >&2\n          exit 3\n"
-                        "      - name: four\n        if: github.actor == 'x'\n        run: 'true'\n")
-        self.assertEqual([(s, n) for s, n, _ in got], [(r.REFUSED, "one"), (r.OK, "two"), (r.REFUSED, "three"),
-                                                       (r.UNKNOWN, "four")])
-        self.assertEqual((got[0][2], got[2][2]), ("first", "plain"))
-
-    def test_the_steps_see_the_tag_to_come(self):
-        got = self.gate("      - name: it\n        env:\n          EVENT: ${{ github.event_name }}\n        run: |\n"
-                        "          [ \"$GITHUB_REF $GITHUB_REF_NAME $EVENT\" = 'refs/tags/v1.2.3 v1.2.3 push' ]\n"
-                        "          echo x >>\"$GITHUB_OUTPUT\"\n          false | true\n"
-                        "      - name: pipe\n        run: false | cat\n")
-        self.assertEqual([s for s, _, _ in got], [r.REFUSED, r.REFUSED])  # pipefail, as on GitHub
-        self.assertEqual(self.gate("      - name: it\n        run: '[ \"$GITHUB_REF\" = refs/tags/v1.2.3 ]'\n")[0][0], r.OK)
-
-
-class GitHub(unittest.TestCase):
-    def states(self, answer):
-        return {name.removeprefix("check "): state for state, name, _ in r.checks(answer)}
-
-    def test_the_four_checks(self):
-        self.assertEqual(set(self.states(ALL).values()), {r.OK})
+    def test_one_run(self):
+        self.assertEqual(self.state(("push", "completed", "success", 1)), r.OK)
         for bad in ("failure", "cancelled", "skipped", "timed_out", "neutral"):
-            with self.subTest(bad):
-                self.assertEqual(self.states(ALL[1:] + [check("ci-ok", bad)])["ci-ok"], r.REFUSED)
+            self.assertEqual(self.state(("push", "completed", bad, 1)), r.REFUSED)
+        self.assertEqual(self.state(), r.UNKNOWN)
+        self.assertEqual(self.state(("push", "completed", None, 1)), r.UNKNOWN)
 
-    def test_not_run_still_running_or_no_answer_is_unknown(self):
-        self.assertEqual(self.states(ALL[1:])["ci-ok"], r.UNKNOWN)
-        self.assertEqual(self.states(ALL[1:] + [check("ci-ok", None, "in_progress")])["ci-ok"], r.UNKNOWN)
-        self.assertEqual(list(self.states(None).values()), [r.UNKNOWN])
-        self.assertEqual(self.states(ALL[1:] + [check("ci-ok", slug="someone-else")])["ci-ok"], r.UNKNOWN)
+    def test_a_run_still_going_settles_nothing(self):
+        for status in ("queued", "in_progress", "waiting", "pending", "requested"):
+            self.assertEqual(self.state(("push", "completed", "success", 1), ("schedule", status, None, 2)), r.UNKNOWN)
+            # Also with a result already, and when a newer run of the event has ended.
+            self.assertEqual(self.state(("push", status, "success", 1)), r.UNKNOWN)
+            self.assertEqual(self.state(("push", status, None, 1), ("push", "completed", "success", 2)), r.UNKNOWN)
 
-    def test_the_newest_run_of_a_check_counts(self):
-        old, new = "2026-12-25T10:00:00Z", "2026-12-25T11:00:00Z"
-        for first, last, want in (("failure", "success", r.OK), ("success", "failure", r.REFUSED)):
-            runs = [check("ci-ok", last, started=new, id=2), check("ci-ok", first, started=old)]
-            with self.subTest(last):
-                self.assertEqual(self.states(ALL[1:] + runs)["ci-ok"], want)
+    def test_events_that_disagree_are_never_ok(self):
+        for a, b in (("success", "failure"), ("failure", "success")):
+            self.assertEqual(self.state(("push", "completed", a, 1), ("schedule", "completed", b, 2)), r.UNKNOWN)
 
-    def test_the_tag(self):
-        listed = "a\trefs/tags/v1.2.3\nb\trefs/tags/v1.2.30\n"
-        for tag, out, want in (("v1.2.3", listed, r.REFUSED), ("v1.2.4", listed, r.OK), ("v1.2", listed, r.OK),
-                               ("v1.2.4", None, r.UNKNOWN)):
-            with self.subTest(tag=tag, out=out):
-                self.assertEqual([s for s, _, _ in r.free(tag, out)], [want])
+    def test_the_newest_run_of_an_event_counts(self):
+        for a, b, want in (("failure", "success", r.OK), ("success", "failure", r.REFUSED)):
+            for runs in ([("push", "completed", a, 1), ("push", "completed", b, 2)],
+                         [("push", "completed", b, 2), ("push", "completed", a, 1)]):
+                self.assertEqual(self.state(*runs), want)
 
     def test_main_is_ahead_of_the_release(self):
         cargo = '[workspace.package]\nversion = "%s"\n'
@@ -113,6 +239,65 @@ class GitHub(unittest.TestCase):
                 self.assertEqual([s for s, _, _ in r.main_ahead(tag, cargo % main)], [want])
         for unreadable in (None, "", "[package]\n"):
             self.assertEqual([s for s, _, _ in r.main_ahead("v1.0.0", unreadable)], [r.UNKNOWN])
+
+
+class Workflow(unittest.TestCase):
+    def test_everything_in_the_first_job_is_known(self):
+        # Something new there, in a form this doesn't know, would make every answer NOT KNOWN: teach it.
+        import yaml
+        flow = yaml.safe_load((ROOT / r.WORKFLOW).read_text(encoding="utf-8"))
+        job = flow["jobs"][r.JOB]
+        self.assertEqual(r.strange("workflow", flow) + r.strange("job", job), [])
+        self.assertIsNotNone(r.steps_env(flow.get("env")))
+        for step in job["steps"]:
+            with self.subTest(step.get("name", step.get("uses"))):
+                self.assertEqual(r.strange("checkout" if "uses" in step else "run step", step), [])
+                if "uses" in step:
+                    self.assertTrue(step["uses"].startswith("actions/checkout@"))
+                    continue
+                self.assertIsNotNone(r.applies(step.get("if", ""), "v1.2.3"))
+                self.assertIsNotNone(r.steps_env(step.get("env")))
+                self.assertNotIn("${{", step["run"])
+
+    def gate(self, steps, top="", job="", tag="v1.2.3"):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, r.WORKFLOW)
+            path.parent.mkdir(parents=True)
+            path.write_text(f"{top}jobs:\n  package-gate:\n{job}    steps:\n{steps}", encoding="utf-8")
+            return [(s, n, why) for s, n, why in r.gate(Path(d), tag, "c" * 40)]
+
+    def test_what_it_doesnt_know_is_not_known(self):
+        plain = "      - name: it\n        run: 'true'\n"
+        self.assertEqual([s for s, _, _ in self.gate(plain)], [r.OK])
+        for change in ({"top": "defaults:\n  run:\n    shell: sh\n"}, {"top": "env:\n  A: ${{ secrets.A }}\n"},
+                       {"job": "    if: false\n"}, {"job": "    env:\n      A: b\n"}, {"job": "    needs: x\n"},
+                       {"job": "    defaults: {}\n"}, {"job": "    container: x\n"}):
+            with self.subTest(change):
+                self.assertEqual([s for s, _, _ in self.gate(plain, **change)], [r.UNKNOWN])
+        for line in ("if: github.actor == 'x'", "env: {A: '${{ secrets.A }}'}", "working-directory: x", "shell: sh",
+                     "continue-on-error: true", "timeout-minutes: 1"):
+            with self.subTest(line):
+                self.assertEqual([s for s, _, _ in self.gate(f"{plain}        {line}\n")], [r.UNKNOWN])
+        for step in ("      - name: it\n        run: echo ${{ github.sha }}\n", "      - uses: x/y@z\n",
+                     "      - uses: actions/checkout@x\n        with: {ref: main}\n",
+                     "      - uses: actions/checkout@x\n        if: false\n"):
+            with self.subTest(step):
+                self.assertEqual([s for s, _, _ in self.gate(step)], [r.UNKNOWN])
+
+    def test_it_goes_on_after_a_refusal_and_names_each(self):
+        got = self.gate("      - name: one\n        run: |\n          echo '::error::first'\n          exit 1\n"
+                        "      - name: two\n        run: 'true'\n"
+                        "      - name: three\n        run: |\n          echo plain >&2\n          exit 3\n"
+                        "      - name: pipe\n        run: false | cat\n")
+        self.assertEqual([(s, n) for s, n, _ in got], [(r.REFUSED, "one"), (r.OK, "two"), (r.REFUSED, "three"),
+                                                       (r.REFUSED, "pipe")])
+        self.assertEqual((got[0][2], got[2][2]), ("first", "plain"))
+
+    def test_a_candidate_needs_no_release_text(self):
+        step = ("      - name: text\n        if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')\n"
+                "        run: 'false'\n")
+        self.assertEqual([s for s, _, _ in self.gate(step)], [r.REFUSED])
+        self.assertEqual(self.gate(step, tag="v1.0.0-rc.1"), [])
 
 
 class Verdict(unittest.TestCase):
@@ -127,11 +312,10 @@ class Verdict(unittest.TestCase):
         # Everything it runs itself. `gh api` without a method or a field is a GET.
         text = Path(r.__file__).read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r'\brun\("([^"]+)", "([^"]+)"', text)),
-                         {("bash", "--noprofile"), ("git", "rev-parse"), ("git", "worktree"), ("git", "show"),
-                          ("git", "ls-remote"), ("gh", "api")})
+                         {("bash", "--noprofile"), ("git", "merge-base"), ("git", "rev-parse"), ("git", "worktree"),
+                          ("git", "show"), ("git", "ls-remote"), ("git", "for-each-ref"), ("gh", "api")})
         self.assertEqual(len(re.findall(r"\brun\(", text)), len(re.findall(r'\brun\("', text)) + 2)  # its definition, and subprocess.run in it
-        self.assertEqual(re.findall(r'"gh", "api", (.*)\)\n', text),
-                         ['f"repos/{REPOSITORY}/commits/{commit}/check-runs?per_page=100&page={page}"'])
+        self.assertEqual(re.findall(r'"gh", "api", (.*)\)\n', text), ['f"repos/{REPOSITORY}/{path}per_page=100&page={page}"'])
 
     def test_a_malformed_tag_is_refused(self):
         for tag in ("1.2.3", "v1.2", "v1.2.3+x", "main"):

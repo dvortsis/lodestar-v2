@@ -9,7 +9,7 @@ and fuzz/Cargo.lock, and web/src/lib/api/openapi.json. With --release it also
 pins the Unraid templates to it (packaging/unraid/pin.py).
 
 What people read isn't changed: a sentence that names a version may be about
-the release before. With --release it lists each line of those pages that names
+the release before. With --release it lists each place in those pages that names
 the newest version in packaging/smoke/released.json, to go through by hand.
 It changes files only: no commit, no tag, no push.
 """
@@ -79,7 +79,7 @@ def changes(root, new):
 
 
 def mentions(root, version):
-    """Each line of the pages people read that names `version`."""
+    """Each place in the pages people read that names `version`, with the words around it."""
     word = re.compile(rf"(?<![\d.]){re.escape(version)}(?!\.?\d)")
     for top in READ:
         path = root / top
@@ -87,8 +87,9 @@ def mentions(root, version):
             if page.name == "revisions.md":
                 continue  # history
             for n, line in enumerate(page.read_text(encoding="utf-8").splitlines(), 1):
-                if word.search(line):
-                    yield f"{page.relative_to(root)}:{n}: {line.strip()[:120]}"
+                for m in word.finditer(line):
+                    start = max(0, m.start() - 60)
+                    yield f"{page.relative_to(root)}:{n}: {'…' * (start > 0)}{line[start:m.end() + 40].strip()}"
 
 
 def main():
@@ -114,7 +115,7 @@ def main():
     rows = json.loads((ROOT / "packaging/smoke/released.json").read_text(encoding="utf-8"))
     last = rows[-1]["version"]
     if last != args.version:
-        print(f"\nThese lines name {last}. Which of them should name {args.version}?")
+        print(f"\nThese places name {last}. Which of them should name {args.version}?")
         for line in mentions(ROOT, last):
             print(f"  {line}")
     return done.returncode
