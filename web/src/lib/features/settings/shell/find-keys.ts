@@ -1,4 +1,5 @@
-// `/` focuses the Settings search box while a Settings page is open (§10.10.3). The key goes
+// What the Settings navigation loads once it shows: its icons, the scroll to the current screen's item
+// and the `/` key. `/` focuses the Settings search box while a Settings page is open (§10.10.3). The key goes
 // through the keys registry in a `settings` scope, so it shows in the shortcuts help and never
 // shares the key with Search's own `/` (that one is in the `search` scope, which isn't active here).
 import { keys } from '$lib/keys';
@@ -25,6 +26,18 @@ export function registerFindKey(box: () => HTMLElement | undefined): () => void 
 		off();
 		pop();
 	};
+}
+
+/**
+ * Brings the current screen's item into view in the list's own box. Only that box scrolls: the page
+ * stays where it is, and so does the focus.
+ */
+export function showCurrent(list?: HTMLElement): void {
+	const item = list?.querySelector('[aria-current="page"]')?.getBoundingClientRect();
+	if (!list || !item) return;
+	const box = list.getBoundingClientRect();
+	if (item.top < box.top || item.bottom > box.bottom)
+		list.scrollTop += item.top - box.top - (box.height - item.height) / 2;
 }
 
 let panel: Promise<typeof import('./FindPanel.svelte')> | undefined;

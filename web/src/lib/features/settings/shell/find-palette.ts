@@ -6,7 +6,7 @@ import { m } from '$lib/paraglide/messages.js';
 import type { Route } from '$lib/shell/nav';
 import { onSessionOk } from '$lib/api/client';
 import { checkAvailable } from './availability';
-import { highlight, loadFindIndex, search } from './find';
+import { loadFindIndex, search, show } from './find';
 
 /** The fields that match, as palette options; none when the index can't load (signed out, offline). */
 let failedAt = 0;
@@ -37,7 +37,7 @@ export async function settingsRows(query: string) {
 		open: () => {
 			stopHighlight?.();
 			void goto(resolve(entry.href as Route)).then(() => {
-				if (entry.spec) stopHighlight = highlight(entry.spec.key);
+				stopHighlight = show(entry);
 			});
 		}
 	}));

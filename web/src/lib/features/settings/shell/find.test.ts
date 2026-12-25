@@ -9,13 +9,14 @@ import {
 	clearFindIndex,
 	describeValue,
 	FIELD_SCREENS,
-	highlight,
 	loadFindIndex,
 	matches,
 	normalize,
 	search,
+	show,
 	type FindEntry
 } from './find';
+import { HAND_BUILT_FIELDS, PARTS } from './find-parts';
 import { INERT, screens } from './screens';
 
 type SettingsIndex = components['schemas']['SettingsIndex'];
@@ -98,7 +99,7 @@ describe('the index on the golden schema', () => {
 
 	it('indexes fields only for screens whose form opens #field', async () => {
 		const entries = await loadFindIndex();
-		const fieldScreens = new Set(entries.filter((e) => e.spec).map((e) => e.screen));
+		const fieldScreens = new Set(entries.filter((e) => e.spec && !e.place).map((e) => e.screen));
 		expect(fieldScreens.size).toBeGreaterThan(3);
 		for (const id of fieldScreens) {
 			const screen = screens.find((s) => s.id === id)!;
@@ -109,6 +110,33 @@ describe('the index on the golden schema', () => {
 		}
 		for (const id of ['appearance', 'updates', 'logging', 'language'])
 			expect(fieldScreens.has(id), id).toBe(false);
+		// The others are shown by `show` itself, on the screens named for them.
+		const placed = new Set(entries.filter((e) => e.spec && e.place).map((e) => e.screen));
+		expect([...placed].sort()).toEqual([...new Set(Object.values(HAND_BUILT_FIELDS))].sort());
+	});
+
+	it.each(['en', 'zh'] as const)('reaches every part of a hand-built screen (%s)', async (lang) => {
+		setLocale(lang, { reload: false });
+		const entries = await loadFindIndex();
+		for (const [screen, id, text] of PARTS) {
+			const href = `/settings${screen && `/${screen}`}#${id}`;
+			const [label, words = ''] = text().split(' | ');
+			expect(hrefs(search(entries, label!, 500)), id).toContain(href);
+			for (const word of words.split(' ').filter(Boolean))
+				expect(hrefs(search(entries, word, 500)), `${id} by “${word}”`).toContain(href);
+		}
+	});
+
+	it('finds what the visual audit could not (VA-029)', async () => {
+		const entries = await loadFindIndex();
+		const first = (q: string) => search(entries, q)[0]?.href;
+		expect(first('theme')).toBe('/settings/appearance#ap-theme');
+		expect(first('density')).toBe('/settings/appearance#ap-density');
+		expect(first('shortcut')).toContain('/settings/keyboard#');
+		expect(first('change password')).toBe('/settings/security#security-password');
+		expect(first('backups')).toBe('/settings#start-backups');
+		expect(hrefs(search(entries, 'malware'))).toContain('/settings/filters#filters-packs-h');
+		expect(first('time zone')).toBe('/settings/language#preferences.time_zone');
 	});
 
 	it('finds a field by its config.toml key, its environment name and its help', async () => {
@@ -155,7 +183,8 @@ describe('the index on the golden schema', () => {
 					'href',
 					'hay',
 					'head',
-					...(e.spec ? ['spec'] : [])
+					...(e.spec ? ['spec'] : []),
+					...(e.place ? ['place'] : [])
 				].sort()
 			);
 	});
@@ -195,13 +224,29 @@ describe('the highlight', () => {
 		el.id = 'network.dht_port';
 		el.innerHTML = '<div data-control></div>';
 		document.body.append(el);
-		const stop = highlight('network.dht_port' as FieldSpec['key']);
+		const stop = show({ spec: view.spec('network.dht_port')! });
 		expect(el.style.outline).toContain('2px solid');
 		vi.advanceTimersByTime(2100);
 		expect(el.style.outline).toBe('');
 		stop();
 		el.remove();
 		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	it('goes to a part itself: outlines its section and focuses its heading', () => {
+		vi.stubGlobal('matchMedia', () => ({ matches: true }));
+		document.body.innerHTML =
+			'<section><h2 id="security-password">Change password</h2><input /></section><section id="ap-illustrations"><input /></section>';
+		const [first, second] = [...document.querySelectorAll('section')];
+		show({ place: 'security-password' })();
+		expect(first!.style.outline).toContain('2px solid');
+		expect(document.activeElement?.id).toBe('security-password');
+		// A part with no heading: its first control.
+		show({ place: 'ap-illustrations' })();
+		expect(second!.style.outline).toContain('2px solid');
+		expect(document.activeElement).toBe(second!.querySelector('input'));
+		document.body.innerHTML = '';
 		vi.unstubAllGlobals();
 	});
 });

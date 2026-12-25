@@ -10,7 +10,7 @@ vi.mock('./find', () => ({
 	search: () => [],
 	describe: () => Promise.resolve(undefined),
 	forgetValues: () => {},
-	highlight: () => () => {}
+	show: () => () => {}
 }));
 
 beforeEach(() => {

@@ -23,7 +23,7 @@ vi.mock('./find', () => {
 		search: (all: typeof entries, q: string) => all.filter((e) => e.hay.includes(q.trim())),
 		describe: () => Promise.resolve(undefined),
 		forgetValues: () => {},
-		highlight: () => () => {}
+		show: () => () => {}
 	};
 });
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));

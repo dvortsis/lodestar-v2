@@ -1,5 +1,5 @@
-// Finding a setting (§10.10.3, UI review I12): one index of every Settings screen and every field,
-// built the first time the box is focused or the command palette is searched, in the current
+// Finding a setting (§10.10.3, UI review I12): one index of every Settings screen, every field and
+// every listed part of a hand-built screen (find-parts.ts), built the first time the box is focused or the command palette is searched, in the current
 // locale. It holds labels, help, group names, `config.toml` keys, `LODESTAR_*` names and keywords,
 // never a value: a result's value is read when it is shown (`describe`), and a secret's only as
 // "Set" or "Not set". This whole module loads on demand; the shell carries none of it.
@@ -9,15 +9,20 @@ import { displayValue } from '../form/display';
 import { loadMessages, fieldHelp, fieldLabel, settingText } from '../form/messages';
 import { getSection } from '../form/requests';
 import { fieldAnchor, loadSettingsIndex } from '../form/schema';
-import type { FieldKey, FieldSpec, SettingSource } from '../form/types';
+import type { FieldSpec, SettingSource } from '../form/types';
+import { focusSettingField } from '../form/focus';
+import { HAND_BUILT_FIELDS, PARTS } from './find-parts';
 import { aboutOf, groups, INERT, isHidden, screens, type Screen } from './screens';
 
 export interface FindEntry {
 	/** The screen's id, which is `/settings/<screen>`. */
 	screen: string;
 	screenTitle: string;
-	/** Absent for an entry that is a whole screen. */
+	/** A field; absent for a whole screen and for a part. */
 	spec?: FieldSpec;
+	/** The element a hand-built screen shows it in, by id: its own code doesn't open `#<id>`, so
+	 * `show` scrolls there and focuses it. */
+	place?: string;
 	/** The label, or the screen's title. */
 	label: string;
 	/** "Crawling › Crawler › Advanced": where it lives. */
@@ -33,8 +38,8 @@ export interface FindEntry {
 /**
  * The screens whose own form opens `#<field>` (it reveals Advanced, scrolls and focuses): the
  * generated ones (SectionForm, GroupedForm) and the connection screens on GroupedForm. A field of
- * any other screen (Appearance, Updates, Logging, Language) isn't indexed: the screen is, and a
- * jump to it would land on its top, with Advanced maybe still closed.
+ * any other screen isn't indexed as one, except those `HAND_BUILT_FIELDS` names: the screen is, and
+ * its parts (find-parts.ts), so a jump never lands on a field behind a closed Advanced.
  */
 export const FIELD_SCREENS: ReadonlySet<string> = new Set([
 	'integrations',
@@ -130,6 +135,32 @@ export function loadFindIndex(): Promise<FindEntry[]> {
 					out.push(fieldEntry(spec, screen, group));
 				}
 			}
+			for (const [where, id] of Object.entries(HAND_BUILT_FIELDS)) {
+				const [section, group] = where.split('.') as [string, string];
+				const screen = screens.find((s) => s.id === id);
+				if (!screen || !names.includes(section)) continue;
+				for (const spec of index.fieldsOf([section]))
+					if (spec.group === group)
+						out.push({
+							...fieldEntry(spec, screen, settingText(`settings.group.${group}`)),
+							place: fieldAnchor(spec.key)
+						});
+			}
+			for (const [id, place, text] of PARTS) {
+				const screen = screens.find((s) => s.id === id);
+				const label = text().split(' | ')[0]!;
+				const title = screen?.title() ?? m.settings_shell_title();
+				out.push({
+					screen: id,
+					screenTitle: title,
+					place,
+					label,
+					trail: screen ? trailOf(screen, false) : title,
+					href: `/settings${screen ? `/${screen.id}` : ''}#${place}`,
+					hay: normalize(`${text()} ${title}`),
+					head: normalize(label)
+				});
+			}
 			return out;
 		})();
 		// A failure forgets only its own attempt, never a newer one (a locale switch meanwhile).
@@ -213,11 +244,15 @@ export async function describe(entry: FindEntry): Promise<Described | undefined>
 }
 
 /**
- * After a jump: wait for the field to be on the page, then show where it is for about two
- * seconds. With reduced motion it's a still outline; otherwise the outline fades. The screen's own
- * hash handling has already scrolled to it and focused it. Gives up after `within` ms.
+ * After a jump: wait for the result's place to be on the page, then show where it is for about two
+ * seconds. With reduced motion it's a still outline; otherwise the outline fades. A generated
+ * screen's own hash handling has already scrolled to its field and focused it; a hand-built screen
+ * leaves that to this. Gives up after `within` ms.
  */
-export function highlight(key: FieldKey, within = 10_000): () => void {
+export function show(entry: Pick<FindEntry, 'spec' | 'place'>, within = 10_000): () => void {
+	const { spec, place } = entry;
+	const id = place ?? spec?.key;
+	if (!id) return () => {};
 	let stop = false;
 	const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 	const started = performance.now();
@@ -240,13 +275,28 @@ export function highlight(key: FieldKey, within = 10_000): () => void {
 	};
 	const look = () => {
 		if (stop) return;
-		const el = document.getElementById(key);
-		if (el?.querySelector('[data-control]')) return mark(el);
-		if (performance.now() - started < within) requestAnimationFrame(look);
+		const el = document.getElementById(id);
+		if (spec ? el?.querySelector('[data-control]') : el) {
+			if (spec && place) focusSettingField(place);
+			mark(spec ? el! : reach(el!));
+		} else if (performance.now() - started < within) requestAnimationFrame(look);
 	};
 	look();
 	return () => {
 		stop = true;
 		clearTimeout(timer);
 	};
+}
+
+/** Scrolls to a part and focuses it: its heading, so a screen reader reads where it is, or the
+ * first control of a part that has none. Returns what to outline. */
+function reach(el: HTMLElement): HTMLElement {
+	const heading = /^H\d$/.test(el.tagName);
+	const area = (heading && el.closest('section')) || el;
+	area.scrollIntoView?.({ block: 'nearest' });
+	el.scrollIntoView?.({ block: heading ? 'start' : 'nearest' });
+	if (heading) el.tabIndex = -1;
+	const target = heading ? el : el.querySelector<HTMLElement>('input, select, button, a[href]');
+	target?.focus({ preventScroll: true });
+	return area as HTMLElement;
 }
