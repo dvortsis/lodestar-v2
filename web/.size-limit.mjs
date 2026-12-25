@@ -75,7 +75,7 @@ if (preloaded.length)
 	);
 
 // uPlot, and the per-worker breakdown (WK-17), which loads only when the server sends `by_worker`.
-const stageLazy = [/uplot/i, /WorkerBreakdown/];
+const stageLazy = [/uplot/i, /charts\/lineOptions/, /WorkerBreakdown/];
 const entry = (name, path, limit) => ({ name, path, limit, gzip: true, running: false });
 
 // A route's own JS and CSS is its first view (runner decision, §2.19): static imports, plus dynamic
@@ -2460,7 +2460,10 @@ export default [
 		// line chart's time-axis padding, day-tick labels and product font, and the histogram's tick picker
 		// and "Earlier" edge-bin gap; LinkedBars' own bar colour comes along.
 		// X-search-style-retry (runner §2.26): 31,872 → 31,884 B, as measured (+12 B): Vite 8.4.5's chunks.
-		'31884 B'
+		// X-va-insights-phone (runner grant, 2026-12-24 and 25): 31,884 → 32,806 B, measured 32,806 B (+922 B): the overview's range
+		// bar, "so far", the previous period, one line for what isn't measured, and a bar and rows that wrap at large text;
+		// the line chart's setup moved out.
+		'32806 B'
 	),
 	// X-insights-story-stages (runner §2.26): the overview's first view, `/insights`: its own JS and CSS,
 	// the panels that mount after first paint included. uPlot, the print layout (loaded after mount) and
@@ -2469,7 +2472,9 @@ export default [
 	// UX-start: 48.3 -> 48.512 KB, measured 48,507 B: the first-hour pipeline replaces the charts, plus its strings.
 	routeEntry(
 		'Insights overview (own JS + CSS)',
-		own('/insights', { onDemand: [/uplot/i, /insights\/print\/PrintReport/, /privacy\/door/] }),
+		own('/insights', {
+			onDemand: [/uplot/i, /charts\/lineOptions/, /insights\/print\/PrintReport/, /privacy\/door/]
+		}),
 		// X-vpn-bind-ui (runner §2.26): 48.512 → 49.11 KB, measured 49,103 B: the VPN-down line and its
 		// six plain reasons (en and zh) and `vpn.ts`. Then 49.11 → 49.25 KB (flagged), measured 49,244 B:
 		// the VPN-down health sentence and stale banner (en and zh) and the hold-aware refetch.
@@ -2486,12 +2491,18 @@ export default [
 		// X-core-gate-stuck-copy (runner §2.26, 2026-12-20): 50,432 → 50,560 B, measured 50,459 B
 		// (with the review round): "No action needed." as its own line, left out while the re-judge is stuck (en and zh).
 		// X-sec-SD-01 (runner §2.26): 51,072 → 51,136 B, measured 51,083 B: a refused download opens as a page.
-		'51136 B'
+		// X-va-insights-phone (runner grant, 2026-12-24): 51,136 → 51,381 B, measured 51,381 B (+245 B): the one-row bar on
+		// narrow screens and "so far"; the line chart's setup moved out.
+		// Then (runner grant, 2026-12-25) 51,381 → 51,712 B, measured 51,712 B with Vite 8.4.5: the same, and a failed Pause says so in
+		// the row that stays.
+		'51712 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
 		onDemandOf('/insights/[stage]', stageLazy),
-		'24.2 KB'
+		// X-va-insights-phone (runner grant, 2026-12-24): 24,200 → 25,528 B, measured 25,528 B with Vite 8.4.5: the line chart's setup
+		// (lineOptions.ts) loads with uPlot instead of with the page, plus the band, "so far" and the narrow layout.
+		'25528 B'
 	),
 	// The first-run wizard (S-wizard): /welcome's first view is the auth check, the shell and the
 	// progress list. Each step is a dynamic import made when it opens, so the first view stops at

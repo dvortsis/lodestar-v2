@@ -92,3 +92,13 @@ export function lossRows(total: Pick<FunnelTotal, 'losses' | 'loss_share'>): Los
 		.map(([reason, count]) => ({ reason, count, share: total.loss_share[reason] ?? null }))
 		.sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
 }
+
+/** The last bucket hasn't ended yet, so its count is only what happened so far. */
+export function lastIsOpen(
+	trend: readonly { at: number }[],
+	bucket: 'hour' | 'day' | 'week',
+	updatedAt: number
+): boolean {
+	const last = trend.at(-1);
+	return !!last && last.at + { hour: 3600, day: 86_400, week: 604_800 }[bucket] > updatedAt;
+}
