@@ -19,7 +19,6 @@
 	"settings_shell_changed_only": "Show changed only",
 	"settings_shell_no_changed": "No changed settings in this section.",
 	"settings_shell_advanced": "Advanced ({count})",
-	"settings_shell_unavailable": "This Settings screen is not available in this build.",
 	"settings_shell_server_unavailable": "This server does not provide settings for this section.",
 	"settings_shell_network_readonly": "Network settings are read-only in this build. Address recovery and connection checks are not yet available here.",
 	"settings_shell_guarded_readonly": "Settings that need a separate confirmation flow are read-only in this screen.",

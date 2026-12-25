@@ -190,7 +190,7 @@ test('torrent_not_found: says so and goes back to Search', async ({ page, go, mo
 	mock.error('getTorrent', 404, 'torrent_not_found', 'No such torrent');
 	mock.on('searchGet', searchBody([]));
 	await go(`/t/${HASH}`);
-	const box = page.getByTestId('detail-not-found');
+	const box = page.getByTestId('state-screen');
 	await expect(box).toContainText("This torrent isn't in the index");
 	await expect(box.getByRole('link', { name: 'Back to Search' })).toHaveAttribute(
 		'href',

@@ -26,11 +26,21 @@
 	// from one error to the next, so the check runs again for every new error (status or address).
 	let phase = $state<'probing' | 'offline' | 'ok'>('ok');
 	let line = $state('');
-	let Connection = $state<typeof import('$lib/shell/ConnectionView.svelte').default>();
+	// null: it couldn't load.
+	let Connection = $state<typeof import('$lib/shell/ConnectionView.svelte').default | null>();
 	let watch: Watch | undefined;
-	// The tab title while offline; the page's own title comes back when this error is replaced.
-	let savedTitle: string | undefined;
-	let offlineTitle: string | undefined;
+	// The tab title while this page says something; the earlier one comes back when it goes.
+	let before = '';
+	let ours = '';
+	const say = (title: string) => {
+		before = document.title;
+		document.title = ours = title;
+	};
+	// Only if nothing has set a title since (the next page may set its own).
+	const unsay = () => {
+		if (ours && document.title === ours) document.title = before;
+		ours = '';
+	};
 
 	const seconds = (ms: number) =>
 		new Intl.NumberFormat(currentLocale(), {
@@ -43,7 +53,9 @@
 		void page.url.href;
 		if (page.status < 500) {
 			phase = 'ok';
-			return;
+			// Now, not with the screen: kit announces the title as the navigation ends.
+			if (notFound) say(m.shell_fallback_not_found_title());
+			return unsay;
 		}
 		phase = 'probing';
 		let gone = false;
@@ -54,12 +66,10 @@
 				return;
 			}
 			phase = 'offline';
-			savedTitle = document.title;
-			offlineTitle = m.shell_fallback_offline_title();
-			document.title = offlineTitle;
+			say(m.shell_fallback_offline_title());
 			void import('$lib/shell/ConnectionView.svelte').then(
 				(mod) => (Connection = mod.default),
-				() => {} // the plain markup below stands in
+				() => (Connection = null) // the plain markup below stands in
 			);
 			watch = watchServer({
 				probe: () => serverAnswers(),
@@ -80,58 +90,54 @@
 			gone = true;
 			watch?.stop();
 			watch = undefined;
-			// Only if nothing has set a title since (the next page sets its own).
-			if (savedTitle !== undefined && document.title === offlineTitle) document.title = savedTitle;
-			savedTitle = undefined;
-			offlineTitle = undefined;
+			unsay();
 			removeEventListener('online', online);
 		};
 	});
 </script>
 
-{#if phase === 'probing'}
-	<!-- Nothing yet: not an error screen that may turn out to be the connection one. -->
-{:else if phase === 'offline' && Connection}
-	<Connection kind="offline" status={line} onretry={() => watch?.retryNow()} />
-{:else if phase === 'offline'}
-	<section class="mx-auto flex w-full max-w-5xl flex-col gap-4 p-6" data-testid="state-screen">
-		<h1 class="text-display font-semibold">{m.shell_fallback_offline_title()}</h1>
-		<p class="text-body text-muted-text">{m.shell_fallback_offline_text()}</p>
-		<div class="flex flex-wrap items-center gap-2">
+<!-- While the server is being asked: nothing, not an error screen that may turn out to be the
+     connection one. The plain markup stands in for the screens, which look the same but for the art. -->
+{#if phase === 'offline'}
+	{#if Connection}
+		<Connection kind="offline" status={line} onretry={() => watch?.retryNow()} />
+	{:else if Connection === null}
+		<section
+			class="mx-auto grid max-w-4xl justify-items-center gap-4 p-6 text-center"
+			data-testid="state-screen"
+		>
+			<h1 class="text-display font-semibold">{m.shell_fallback_offline_title()}</h1>
+			<p role="alert" class="text-body-lg text-muted-text">{m.shell_fallback_offline_text()}</p>
 			<button type="button" class="btn btn-primary" onclick={() => watch?.retryNow()}
 				>{m.shell_fallback_retry()}</button
 			>
-			<p
-				role="status"
-				aria-live="polite"
-				data-testid="offline-status"
-				class="text-small text-muted-text"
-			>
+			<p role="status" data-testid="offline-status" data-offline class="text-small text-muted-text">
 				{line}
 			</p>
-		</div>
-	</section>
-{:else if View}
-	<View />
-{:else if failed}
-	<section class="mx-auto flex w-full max-w-5xl flex-col gap-4 p-6" data-testid="state-screen">
-		<h1 class="text-display font-semibold">
-			{notFound ? m.shell_fallback_not_found_title() : m.shell_fallback_error_title()}
-		</h1>
-		{#if !notFound}
-			<p class="font-mono text-small text-muted-text">
-				{m.shell_fallback_error_code({ status: String(page.status) })}
-			</p>
-		{/if}
-		<div class="flex flex-wrap gap-2">
+		</section>
+	{/if}
+{:else if phase === 'ok'}
+	{#if View}
+		<View />
+	{:else if failed}
+		<section
+			class="mx-auto grid max-w-4xl justify-items-center gap-4 p-6 text-center"
+			data-testid="state-screen"
+		>
+			<h1 class="text-display font-semibold">
+				{notFound ? m.shell_fallback_not_found_title() : m.shell_fallback_error_title()}
+			</h1>
+			{#if !notFound}
+				<p class="text-small text-muted-text">
+					{m.shell_fallback_error_code({ status: String(page.status) })}
+				</p>
+			{/if}
 			<a href={resolve('/search')} class="btn btn-primary">{m.shell_fallback_home()}</a>
 			{#if !notFound}
-				<button
-					type="button"
-					class="btn btn-outline border-field-border"
-					onclick={() => location.reload()}>{m.shell_fallback_retry()}</button
+				<button type="button" class="btn" onclick={() => location.reload()}
+					>{m.shell_fallback_retry()}</button
 				>
 			{/if}
-		</div>
-	</section>
+		</section>
+	{/if}
 {/if}
