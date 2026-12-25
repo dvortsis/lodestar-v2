@@ -61,6 +61,7 @@ impl SettingsApi for FakeSettings {
                     let value = SettingValue {
                         read_only: env.is_some(),
                         env,
+                        is_default: true,
                         restart_required: false,
                         secrets_set: Vec::new(),
                         source: SettingSource::Default,

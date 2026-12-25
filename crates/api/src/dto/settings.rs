@@ -86,6 +86,12 @@ pub struct SettingValue {
     /// The variable that set it when `source` is `env`; null otherwise.
     #[schema(required = true)]
     pub env: Option<String>,
+    /// The value is the default, wherever it's set. For a field that holds
+    /// a secret: none is set; nothing is compared.
+    /// Always sent; optional in the schema so older clients and fixtures
+    /// stay valid.
+    #[serde(default)]
+    pub is_default: bool,
     /// Can't be changed in the app: set by the environment, or never
     /// editable here.
     pub read_only: bool,

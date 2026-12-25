@@ -164,7 +164,7 @@
 
 <li class="flex flex-col gap-3 border-b border-field-border py-4" data-companion={c.id}>
 	<div class="flex flex-wrap items-center gap-2">
-		<h3 class="text-small font-semibold" tabindex="-1" bind:this={heading}>{c.name}</h3>
+		<h3 class="text-body font-semibold" tabindex="-1" bind:this={heading}>{c.name}</h3>
 		{#if health === 'healthy'}
 			<Badge variant="success">{m.settings_companions_health_healthy()}</Badge>
 		{:else if health === 'unhealthy'}

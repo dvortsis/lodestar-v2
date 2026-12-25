@@ -35,7 +35,7 @@
 		aria-labelledby="filters-packs-detail-h"
 		data-testid="filters-pack-panels"
 	>
-		<h2 id="filters-packs-detail-h" class="text-small font-semibold">
+		<h2 id="filters-packs-detail-h" class="text-body-lg font-semibold">
 			{m.filters_packs_detail_heading()}
 		</h2>
 		{#if corpus && !corpus.error && !corpus.passes}
