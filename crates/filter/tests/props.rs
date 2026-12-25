@@ -517,21 +517,55 @@ const REFERENCE_RATIO: f64 = 3.919;
 /// runs and the arithmetic (runner, 2026-10-30): the table never moves to
 /// make a run pass.
 const ENGINE_SPEED: &[EngineSpeed] = &[
-    // Not measured again on 2026-12-25, for want of a job on one: these are its
-    // jobs of 2026-11-01..11-04. 1.097 (1.070-1.143 over them) × 10.665 ÷
-    // 10.59, so it reads its times as it did by the older CALIB_TYPICAL_NS.
+    // Not measured on today's engine, for want of a job on one: these are its
+    // jobs on the engine before #1699. 1.132 (1.102-1.197 over them), taken
+    // at a reference calibration of 11.06 µs, × 10.665 ÷ 11.06.
     EngineSpeed {
         model: "8573C",
-        skew: 1.105,
+        skew: 1.092,
         runs: &[
-            41919270308,
-            41904747201,
-            41439674586,
-            41433116185,
-            41339386827,
+            51446144507,
+            51374177184,
+            51191197164,
+            51140298397,
+            51140228621,
+            50996080941,
+            50963297713,
+            50721158819,
+            50721153522,
+            50715712737,
+            50684618408,
+            50674380646,
+            50656217225,
+            50637090118,
+            50601333674,
+            50582922705,
+            50572553868,
+            50570566706,
+            50565315223,
+            50536374237,
+            50514030312,
+            50485956795,
+            50465637853,
+            50462080576,
+            50429836713,
+            50351477645,
+            50332167685,
+            50328926575,
+            50320734657,
+            50311564457,
+            50296769258,
+            50272295307,
+            50259444557,
+            50226304467,
+            50212618434,
+            50165996144,
+            50093529289,
+            50085654922,
+            50012377401,
         ],
-        dates: "2026-11-01..11-04",
-        code: "38789bcb..5bebdb89",
+        dates: "2026-12-17..12-23",
+        code: "541cdf58..6d453372",
     },
     // 0.792-0.890 over its jobs.
     EngineSpeed {
@@ -549,7 +583,8 @@ const ENGINE_SPEED: &[EngineSpeed] = &[
         dates: "2026-12-24..12-25",
         code: "f5e207bf..d2d13556",
     },
-    // 0.898-0.914 over its jobs; provisional, from 3 jobs.
+    // 0.898-0.914 over its jobs; provisional, from 3 jobs. #1699's own job,
+    // 51446828160, is left out: with it, 0.907, the more lenient figure.
     EngineSpeed {
         model: "EPYC 9V74",
         skew: 0.899,
@@ -557,15 +592,24 @@ const ENGINE_SPEED: &[EngineSpeed] = &[
         dates: "2026-12-24",
         code: "afca25f5..320f71d7",
     },
-    // Not measured again on 2026-12-25, likewise: its jobs of
-    // 2026-11-04..11-05. 1.038 (1.033-1.048 over them) × 10.665 ÷ 10.59;
-    // provisional, from 4 jobs.
+    // Not measured on today's engine, likewise: its jobs on the engine before
+    // #1699. 1.048 (1.019-1.065 over them) × 10.665 ÷ 11.06.
     EngineSpeed {
         model: "8370C",
-        skew: 1.045,
-        runs: &[41937536173, 41931557263, 41914687461, 41908571127],
-        dates: "2026-11-04..11-05",
-        code: "38fd9309..7e02eacd",
+        skew: 1.010,
+        runs: &[
+            51109459194,
+            51060162613,
+            50898369499,
+            50881281185,
+            50586945567,
+            50449469432,
+            50289780246,
+            50242025430,
+            50194446855,
+        ],
+        dates: "2026-12-18..12-22",
+        code: "2956293a..590e48dd",
     },
     // Provisional, from 1 job.
     EngineSpeed {
@@ -1564,10 +1608,10 @@ fn an_unlisted_model_scales_by_the_calibration() {
 fn a_listed_model_scales_by_its_calibration_and_skew() {
     // #210's CI job, as fixed inputs: calibration 9.86 µs, mixed
     // 43.4 µs (its median pass, as the gate read it then).
-    // 9.86 ÷ 10.665 × 1.105 = 1.021594.
+    // 9.86 ÷ 10.665 × 1.092 = 1.009575.
     let s = scaling("INTEL(R) XEON(R) PLATINUM 8573C", 9.86, 43.4);
-    assert!((s.speed - 1.021594).abs() < 1e-6, "{}", s.speed);
-    assert!((48.0 / s.speed - 46.99).abs() < 0.01);
+    assert!((s.speed - 1.009575).abs() < 1e-6, "{}", s.speed);
+    assert!((48.0 / s.speed - 47.54).abs() < 0.01);
     // Its skew (43.4 ÷ 9.86 ÷ 3.919 = 1.123) is within MODEL_DRIFT.
     assert!(s.notes.iter().all(|n| !n.starts_with("::warning::")));
 }
