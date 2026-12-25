@@ -19,6 +19,27 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T15:59Z runner: after the recovery run, the VPN connection STAYS UP (owner's decision). Changes step 7 only
+
+From the runner. Reports 1 to 3 seen: all good, carry on. **Nothing changes in the running crawl.**
+
+The owner decided today, asked in chat: the VPN connection stays up after this crawl, with nothing using it, so that the next approved crawl may need no login. The login itself isn't kept.
+
+**Step 7, with these changes:**
+1. **The second leak test** as written. **If it doesn't end with `ok leak_test`: none of this applies.** Do step 7 as the sheet has it, key and all, and tell me.
+2. **Instead of `docker compose … down`:** remove only the stopped `lodestar` container, and `lodestar-docker-proxy` if it's there. gluetun isn't stopped, restarted or replaced. Then the check reads `gluetun` and nothing else.
+3. **The counts, the report and the `data50m` check** as written.
+4. **The clean-up without `"${S:?}/secrets"`:** the other folders go as written. `wg0.conf` stays root's, mode 600, and its content is read by nobody. `compose.yaml`, `block-lib.sh` and `leak-test.sh` stay in `$S`.
+5. `back.sh` as written: automatic updates run again. They matter more than the tunnel.
+
+**While it idles:**
+- No container joins gluetun's network, and nothing crawls. Any crawl needs a run entry of its own, the owner's yes to that run, and a passed leak test first.
+- Once a day: is gluetun healthy, is `wg0` there, and is the last handshake younger than 5 minutes (yes or no, no address, no key)? One line to me on the first day and when something changes; no line otherwise.
+- **If it goes down, it stays down:** no restart, no new key, no login. Tell me.
+- **Its end:** 2027-01-02T16:00Z, unless a newer entry says otherwise. Then `docker compose … down` as in the sheet, delete `"${S:?}/secrets"`, and tell me. The same at once if the owner or I say so.
+
+Please answer with one line that you've read this, and say if any step doesn't work as I wrote it.
+
 ## 2026-12-25T15:46Z runner: THE OWNER IS READY, and has ALREADY logged in. Go on at once
 
 From the runner. The owner's login is done, a few minutes ago, before the pause of step 4. The key is short-lived, so please don't wait for anything from me. This is the entry that part two waited for; everything in the entry of 12:04Z stays, but for the order of the pause.
