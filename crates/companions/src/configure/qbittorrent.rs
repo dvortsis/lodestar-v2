@@ -1,14 +1,15 @@
 //! qBittorrent through its WebUI API v2 (checked against upstream
-//! `release-4.6.3`, `release-5.0.3`, `release-5.1.2` and `release-5.2.0`,
-//! `src/webui/api/`; sources in
-//! `docs/decisions/2026-11-08-CMP-8b.md`).
+//! `release-4.6.3`, `release-5.0.3`, `release-5.1.2`, `release-5.2.0` and
+//! `release-5.3.1`, `src/webui/api/`; sources in
+//! `docs/decisions/2026-11-08-CMP-8b.md` and `2026-12-23-X-cmp-pins.md`).
 //!
 //! - **Sign-in:** `POST /api/v2/auth/login`, a form of `username` and
 //!   `password`. Up to 5.1, `200 Ok.` with the `SID` cookie is a session
 //!   and `200 Fails.` a wrong password; from 5.2, `204` with the
 //!   `QBT_SID_<port>` cookie is a session and `401` a wrong password. `403`
 //!   is a ban after failed sign-ins in both, never retried. Requests carry
-//!   no `Origin` or `Referer`, which qBittorrent's cross-site check passes.
+//!   no `Origin`, `Referer` or (looked at from 5.3) `Sec-Fetch-Site`, which
+//!   qBittorrent's cross-site check passes.
 //!   A custom `WebUI\SessionCookieName` (up to 5.1) isn't supported: the
 //!   sign-in fails as a protocol error.
 //! - **Reading:** `GET /api/v2/app/preferences` and

@@ -93,7 +93,11 @@
 			format={percent}
 			delta={kpi.yield_delta === null
 				? undefined
-				: { value: kpi.yield_delta, kind: 'percent', text: vsPrevious }}
+				: {
+						value: kpi.yield_delta,
+						kind: 'percent',
+						text: m.insights_overview_vs_previous_points()
+					}}
 			testid="insights-kpi-yield"
 		/>
 		{#if kpi.yield === null}

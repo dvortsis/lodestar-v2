@@ -125,6 +125,12 @@ class Case(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="pins-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         doc = json.loads(CATALOGUE.read_text())
+        # The shipped entries as they were before any pin, so a run can pin some of them.
+        for entry in doc["entries"]:
+            for artifact in (entry["native"] or {}).get("artifacts", []):
+                artifact["pin"] = None
+                artifact.pop("release", None)
+            entry["container"]["digest"] = None
         doc["entries"].append(test_entry())
         self.cat = self.tmp / "catalogue.json"
         self.cat.write_text(pin.format_catalogue(doc))
@@ -389,9 +395,10 @@ class CommittedKeys(unittest.TestCase):
             if isinstance(s, upstream.OpenPgp)
             for k in s.keys
         }
-        for path in pin.KEYS.glob("*.asc"):
+        files = sorted(pin.KEYS.glob("*.asc"))
+        self.assertEqual([p.stem for p in files], sorted(pinned))
+        for path in files:
             with self.subTest(path.name), tempfile.TemporaryDirectory(prefix="pins-key-") as home:
-                self.assertIn(path.stem, pinned)
                 pin.gpg_run(GPG, home, ["--import", str(path)])
                 listing = pin.gpg_run(GPG, home, ["--with-colons", "--list-keys"]).stdout
                 self.assertEqual(pin.primaries(listing), [path.stem])

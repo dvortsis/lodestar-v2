@@ -73,7 +73,9 @@ for (const width of [320, 390, 1366]) {
 		await expect
 			.poll(async () => {
 				const h = await heading.boundingBox();
-				const bar = await page.getByTestId('insights-bar').boundingBox();
+				// Below 1024 px only the bar's first row stays (X-va-insights-phone).
+				const stays = width < 1024 ? '.ins-bar-top' : '.ins-bar';
+				const bar = await page.locator(stays).boundingBox();
 				return !!h && !!bar && h.y >= bar.y + bar.height;
 			})
 			.toBe(true);

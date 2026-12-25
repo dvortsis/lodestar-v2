@@ -24,6 +24,8 @@
 		query: InsightsQuery;
 		/** Show the table without the toggle (the chart could not load). */
 		forceTable?: boolean;
+		/** The section's own heading is the title: the panel doesn't repeat it. */
+		untitled?: boolean;
 		testid: string;
 		children: Snippet;
 	}
@@ -37,6 +39,7 @@
 		csv,
 		query,
 		forceTable = false,
+		untitled = false,
 		testid,
 		children
 	}: Props = $props();
@@ -47,7 +50,11 @@
 
 <div class="ins-card" data-testid={testid}>
 	<div class="ins-card-head">
-		<h3 class="ins-card-title">{title}</h3>
+		{#if untitled}<p class="ins-summary" data-testid="{testid}-summary">{summary}</p>{:else}<h3
+				class="ins-card-title"
+			>
+				{title}
+			</h3>{/if}
 		<div class="ins-actions">
 			{#if !forceTable}
 				<Button
@@ -72,7 +79,7 @@
 			{/if}
 		</div>
 	</div>
-	<p class="ins-summary" data-testid="{testid}-summary">{summary}</p>
+	{#if !untitled}<p class="ins-summary" data-testid="{testid}-summary">{summary}</p>{/if}
 	{@render children()}
 	<div id="{id}-table">
 		<DataTableAlternative {caption} {columns} {rows} {visible} testid="{testid}-table" />

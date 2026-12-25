@@ -43,7 +43,8 @@ fn catalogue(digest: &str) -> Catalogue {
         }));
     }
     for e in entries.iter_mut() {
-        if e["container"]["digest"].is_null() {
+        // In place of the shipped pin too, so a new one leaves these alone.
+        if e["container"].is_object() {
             e["container"]["digest"] = json!(format!("sha256:{digest}"));
         }
     }
@@ -669,17 +670,12 @@ fn refuses_wrong_shapes() {
 
 #[test]
 fn unpinned_images_are_refused() {
+    // FlareSolverr is the one that still waits for its pins.
     let cat = lodestar_companions::builtin().expect("builtin");
-    let Some(entry) = cat.get("qbittorrent") else {
-        panic!("no qbittorrent")
-    };
-    if entry.renderable().is_ok() {
-        return; // pinned by CMP-13; nothing to refuse.
-    }
     let err = compose(
         cat,
-        &id("qbittorrent"),
-        &input("qbittorrent", Route::Direct),
+        &id("flaresolverr"),
+        &input("flaresolverr", Route::Direct),
     );
     assert_eq!(
         err,

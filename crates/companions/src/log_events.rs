@@ -52,8 +52,8 @@ lodestar_log::catalogue! {
         message: "A companion was installed",
         fields: { companion: Label, version: Label },
     }
-    /// Installing or updating a companion stopped at a step, and what it
-    /// had done was undone (CMP-5). `step` names the step (`fetch`,
+    /// Installing, updating or starting a companion stopped at a step; what
+    /// an install or update had done was undone (CMP-5). `step` names the step (`fetch`,
     /// `stage`, `health`, …, or `leftover` for a folder left to sweep);
     /// `reason` is the step's own code.
     INSTALL_FAILED {

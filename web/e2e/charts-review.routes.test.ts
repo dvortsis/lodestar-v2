@@ -79,11 +79,12 @@ test.describe('Insights', () => {
 			'Each percentage is of the stage before.'
 		);
 		await expect(page.getByTestId('insights-funnel-stored-sub')).not.toContainText('stage');
-		// Side by side, each panel keeps its own height (I26).
-		const align = await page
+		// Side by side, the two panels are equally high (VA-053; I26 had each at its own height).
+		const heights = await page
 			.getByTestId('insights-funnel-panel')
-			.evaluate((el) => getComputedStyle(el.parentElement!).alignItems);
-		expect(align).toBe('start');
+			.evaluate((el) => [...el.parentElement!.children].map((c) => c.clientHeight));
+		expect(heights).toHaveLength(2);
+		expect(heights[0]).toBe(heights[1]);
 	});
 
 	test('the line charts use the product font and the legend has no dangling colon (I24, P1)', async ({
