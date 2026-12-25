@@ -705,6 +705,7 @@ placement:
   - X-restore-search-time
   - X-flake-snapshot-clock
   - X-flake-cli-busy-binary
+  - X-flake-row-actions-size
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
