@@ -1106,6 +1106,7 @@ placement:
   - X-discover-restart-note
   - X-search-retry-focus
   - X-search-style-retry
+  - X-auth-ended-session
   - X-files-tab-matched
   - X-upload-answer
   - X-restart-page-load

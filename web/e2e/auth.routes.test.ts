@@ -308,3 +308,67 @@ test('a session with the Legal Notice pending sees it at /login?next=…, confir
 	await expect(page.getByText('Loaded with a session')).toBeVisible();
 	expect(mock.calls('acceptLegalNotice')[0]!.postDataJSON()).toEqual({ version: NOTICE_VERSION });
 });
+
+test('a session that ends on the Legal Notice goes to sign-in, then back to the notice', async ({
+	page,
+	mock
+}) => {
+	let session = true;
+	let accepted = false;
+	mock.on('getAuthStatus', () => ({
+		status: 200,
+		body: { logged_in: session, notice_required: session && !accepted, setup_required: false }
+	}));
+	mock.on('getFilters', () =>
+		accepted ? { status: 200, body: {} } : { status: 409, body: envelope('notice_required') }
+	);
+	mock.on('acceptLegalNotice', () => {
+		if (!session)
+			return { status: 401, body: { ...envelope('login_required'), setup_required: false } };
+		accepted = true;
+		return { status: 200, body: { ok: true } };
+	});
+	mock.on('login', () => {
+		session = true;
+		return { status: 200, body: { ok: true } };
+	});
+	const notice = page.getByRole('heading', { name: 'Legal Notice', level: 1 });
+	await page.goto('/dev/auth?q=ubuntu');
+	await expect(notice).toBeVisible();
+	session = false;
+	await readNotice(page);
+	await expect(page.getByRole('heading', { name: 'Sign in', level: 1 })).toBeVisible();
+	await expect(page.getByLabel('Password')).toBeFocused();
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	expect(new URL(page.url()).searchParams.get('next')).toBe('/dev/auth?q=ubuntu');
+	await expectNoA11yViolations(page);
+	await page.getByLabel('Password').fill('correct horse battery');
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	// The notice again, its box clear: it was never recorded.
+	await expect(notice).toBeVisible();
+	await expect(page.getByLabel('I have read the Legal Notice')).not.toBeChecked();
+	await readNotice(page);
+	await expect(page).toHaveURL(/\/dev\/auth\?q=ubuntu$/);
+	await expect(page.getByText('Loaded with a session')).toBeVisible();
+	expect(mock.calls('acceptLegalNotice')).toHaveLength(2);
+});
+
+test('/welcome with the Legal Notice pending shows the notice, then the wizard', async ({
+	page,
+	go,
+	mock
+}) => {
+	let accepted = false;
+	mock.on('getAuthStatus', () => ({
+		status: 200,
+		body: { logged_in: true, notice_required: !accepted, setup_required: false }
+	}));
+	mock.on('acceptLegalNotice', () => {
+		accepted = true;
+		return { status: 200, body: { ok: true } };
+	});
+	await go('/welcome');
+	await expect(page.getByRole('heading', { name: 'Legal Notice', level: 1 })).toBeVisible();
+	await readNotice(page);
+	await expect(page.getByRole('heading', { name: 'Finish setting up', level: 1 })).toBeVisible();
+});
