@@ -28,6 +28,7 @@ use lodestar_store::{Store, StoreConfig};
 use tantivy::directory::{Directory, DirectoryLock, Lock, MmapDirectory};
 
 use crate::cache::{CacheConfig, ResultCache};
+use crate::hashes::StoreHashes;
 use crate::index::{Compat, Error, Indexer, Result, SearchIndex};
 use crate::lease::{LeaseConfig, Leases};
 use crate::live::{CommitHook, Committed, IndexStats, LiveConfig, LiveIndexer};
@@ -852,7 +853,11 @@ impl Serving {
         let serving = config
             .ranking
             .apply(serving)
-            .with_generations(config.generations())?;
+            .with_generations(config.generations())?
+            .with_hash_ids(Arc::new(StoreHashes::open(
+                store_path,
+                config.store.clone(),
+            )?));
         // STORE-03: before the live indexer or a build takes another id.
         // A build in progress is checked too, when this start resumes it.
         let resumed = (from.is_some() && building.exists())
@@ -1588,7 +1593,11 @@ fn rebuild_and_swap(
     let new = config
         .ranking
         .apply(SearchIndex::open(&final_dir)?)
-        .with_generations(config.generations())?;
+        .with_generations(config.generations())?
+        .with_hash_ids(Arc::new(StoreHashes::open(
+            store_path,
+            config.store.clone(),
+        )?));
     // The old live indexer stops (committing) before the new index's
     // last catch-up, so everything readers could see in the old index is
     // in the new one when they move.
@@ -2702,7 +2711,11 @@ mod tests {
             let tree = store.files(id).unwrap().unwrap();
             w.add_document(strip(TorrentDoc::new(&row, &tree).to_document(fields)))
                 .unwrap();
-            for d in crate::files::file_docs(id as u64, &tree) {
+            for d in crate::files::file_docs(
+                id as u64,
+                &tree,
+                lodestar_store::hold_sig::layout(row.piece_len, row.flags),
+            ) {
                 fw.add_document(strip(d.to_document(file_fields))).unwrap();
             }
         }

@@ -29,6 +29,7 @@ use crate::compile;
 use crate::doc::{DocEnrichment, TorrentDoc};
 use crate::files::{self, FileFields};
 use crate::filter::{FastRange, PostFilter};
+use crate::hashes::{HashIds, Resolved};
 use crate::population::{self, Availability, FieldAvailability, Generations, PopState};
 use crate::query::{Node, When};
 use crate::retry_dir::Retrying;
@@ -75,6 +76,9 @@ pub enum Error {
     /// field (`search.trigram` off, X-trigram-switch): refused rather
     /// than verified against every name.
     RegexOff,
+    /// The query names an info hash and this index has nowhere to look it
+    /// up ([`SearchIndex::with_hash_ids`]).
+    NoHashes,
 }
 
 impl std::fmt::Display for Error {
@@ -109,6 +113,7 @@ impl std::fmt::Display for Error {
                 "regex search is off on this server: its trigram index isn't built \
                  (search.trigram is off)"
             ),
+            Error::NoHashes => write!(f, "this index has no store to look info hashes up in"),
         }
     }
 }
@@ -196,6 +201,8 @@ pub struct SearchIndex {
     /// The `/…/` verify permits (X-regex-permit): the process's pool,
     /// unless [`SearchIndex::with_regex_permits`] gave this index its own.
     regex_permits: Arc<crate::regex_permit::Permits>,
+    /// Where `hash:` is resolved ([`crate::hashes`]).
+    hash_ids: Option<Arc<dyn HashIds>>,
 }
 
 /// Tantivy's `MmapDirectory` (0.27) caches a weak entry for every file it
@@ -342,14 +349,17 @@ fn resolve_fields(f: &Fields, r: &Resolver<'_>) -> Fields {
     let m = |f: Field| r.get(f);
     Fields {
         id: m(f.id),
-        hash: m(f.hash),
+        // Set by the caller from the index's own schema: v10's has none.
+        hash: compile::ABSENT,
         name: m(f.name),
         path: m(f.path),
         text: m(f.text),
         ext: m(f.ext),
         flag: m(f.flag),
         size: m(f.size),
+        filter_size: m(f.filter_size),
         files: m(f.files),
+        filter_files: m(f.filter_files),
         largest: m(f.largest),
         piece_len: m(f.piece_len),
         discovered: m(f.discovered),
@@ -368,6 +378,7 @@ fn resolve_fields(f: &Fields, r: &Resolver<'_>) -> Fields {
         source: m(f.source),
         network: m(f.network),
         payload_sig: m(f.payload_sig),
+        payload_sig_key: m(f.payload_sig_key),
         payload_sig_flags: m(f.payload_sig_flags),
         group_key: m(f.group_key),
         group_minhash: m(f.group_minhash),
@@ -375,7 +386,30 @@ fn resolve_fields(f: &Fields, r: &Resolver<'_>) -> Fields {
         file_bucket: m(f.file_bucket),
         file_ext_bucket: m(f.file_ext_bucket),
         title_identity: m(f.title_identity),
+        // Decided by the caller from the index's own schema
+        // ([`narrow_keys`]).
+        narrow_keys: f.narrow_keys,
     }
+}
+
+/// Whether an index with `schema` holds v10's 32-bit key terms: whether
+/// it has `payload_sig_key`. Before v10 `payload_sig`, `title_identity`
+/// and `group_minhash` hold full 64-bit terms, and `payload_sig` is its
+/// own term.
+fn narrow_keys(schema: &Schema) -> bool {
+    schema.get_field("payload_sig_key").is_ok()
+}
+
+/// The info-hash terms of an index with `schema`: before v10, its `hash`
+/// field; [`compile::ABSENT`] since.
+fn hash_terms(schema: &Schema) -> Field {
+    schema
+        .get_field("hash")
+        .ok()
+        .filter(|f| {
+            schema.get_field_entry(*f).field_type().value_type() == tantivy::schema::Type::Bytes
+        })
+        .unwrap_or(compile::ABSENT)
 }
 
 fn resolve_file_fields(f: &FileFields, r: &Resolver<'_>) -> FileFields {
@@ -573,9 +607,25 @@ pub struct Compiled {
     /// snapshot searched: the segment cache keys on what each resolves to
     /// there (`sorted::cache_key`, SEARCH-02).
     pub(crate) refs: Vec<compile::SamePayload>,
+    /// What its info hashes resolved to; also part of `key`. A lease's
+    /// later passes reuse it ([`How`]).
+    pub(crate) hashes: Arc<Resolved>,
     /// Its file clauses' per-segment document sets, dropped when the last
     /// pass running over them ends ([`Compiled::pass`]).
     pub(crate) joins: files::Joins,
+}
+
+/// How a compile departs from a search's own: what it takes from an
+/// earlier compile on the same snapshot, and whose sizes it reads.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct How<'a> {
+    /// An earlier compile's verified `/…/` clauses.
+    pub regex: Option<&'a crate::regex_verify::Shared>,
+    /// What an earlier compile's info hashes resolved to.
+    pub hashes: Option<&'a Resolved>,
+    /// `size:` and `files:` read the filter's own ([`Fields::filter_size`],
+    /// [`Fields::filter_files`]).
+    pub rule_sizes: bool,
 }
 
 impl Compiled {
@@ -806,7 +856,10 @@ impl SearchIndex {
         std::fs::create_dir_all(&files_dir).map_err(Error::Io)?;
         let (schema, fields) = schema::build();
         let (main, file) = (MmapDirectory::open(dir)?, MmapDirectory::open(&files_dir)?);
-        let index = Index::open_or_create(wrap(main.clone(), dir), schema)?;
+        let index = Index::builder()
+            .schema(schema)
+            .settings(schema::settings())
+            .open_or_create(wrap(main.clone(), dir))?;
         let (file_schema, file_fields) = files::schema();
         let file_index = Index::builder()
             .schema(file_schema)
@@ -851,14 +904,21 @@ impl SearchIndex {
             to: &old,
             absent: Default::default(),
         };
-        let fields = resolve_fields(&fields, &r);
+        let mut fields = resolve_fields(&fields, &r);
+        fields.narrow_keys = narrow_keys(&old);
+        fields.hash = hash_terms(&old);
         let fr = Resolver {
             from: &file_schema,
             to: &old_files,
             absent: Default::default(),
         };
         let file_fields = resolve_file_fields(&file_fields, &fr);
-        let absent = r.absent.into_inner();
+        let mut absent = r.absent.into_inner();
+        // v10's fields are never reported: an older index's `payload_sig`
+        // is its own term, which `sig:` reads there (an index without
+        // `payload_sig` already reports that), and without `filter_size` a
+        // rule reads `size`.
+        absent.retain(|n| !schema::V10_FIELDS.contains(&n.as_str()));
         let file_absent = fr.absent.into_inner();
         if absent.iter().any(|n| REQUIRED.contains(&n.as_str()))
             || file_absent
@@ -918,7 +978,10 @@ impl SearchIndex {
         let (schema, fields) = schema::build();
         let (file_schema, file_fields) = files::schema();
         SearchIndex::wrap(
-            Index::create_in_ram(schema),
+            Index::builder()
+                .schema(schema)
+                .settings(schema::settings())
+                .create_in_ram()?,
             fields,
             Index::builder()
                 .schema(file_schema)
@@ -972,6 +1035,7 @@ impl SearchIndex {
             generations,
             population,
             regex_permits: crate::regex_permit::shared(),
+            hash_ids: None,
         })
     }
 
@@ -1010,6 +1074,14 @@ impl SearchIndex {
     /// threads.
     pub fn with_regex_permits(mut self, permits: usize) -> SearchIndex {
         self.regex_permits = crate::regex_permit::Permits::new(permits);
+        self
+    }
+
+    /// Resolves `hash:` and `sig:<info hash>` in `source`, the store this
+    /// index follows ([`crate::hashes`]). [`crate::Serving`] sets it. Set
+    /// it before cloning the index for other threads.
+    pub fn with_hash_ids(mut self, source: Arc<dyn HashIds>) -> SearchIndex {
+        self.hash_ids = Some(source);
         self
     }
 
@@ -1537,6 +1609,30 @@ impl SearchIndex {
         self.compile_cancelled(node, now, utc_offset, false, cancel)
     }
 
+    /// Whether a rule's `size:` and `files:` ([`SearchIndex::query_rule`])
+    /// read each torrent's size and file count as the filter does. An index
+    /// without the columns (before v10) reads those shown.
+    pub fn reads_rule_sizes(&self) -> bool {
+        self.fields.filter_size != compile::ABSENT && self.fields.filter_files != compile::ABSENT
+    }
+
+    /// [`SearchIndex::query_cancelled`] for a filter rule's query, at UTC:
+    /// its `size:` reads each torrent's size as the filter does
+    /// ([`Fields::filter_size`]), where a search reads the size shown. On
+    /// an index without that column (before v10) both read the size shown.
+    pub fn query_rule(
+        &self,
+        node: &Node,
+        now: i64,
+        cancel: &crate::CancelToken,
+    ) -> Result<Compiled> {
+        let how = How {
+            rule_sizes: true,
+            ..How::default()
+        };
+        self.compile_shared(node, now, 0, false, cancel, None, how)
+    }
+
     /// `node`, compiled, and narrowed to the torrents whose v7
     /// `title_identity` term is `key` ([`crate::doc::TitleIdentityParts::key`]):
     /// "other versions of this" by one term (B13b), where a phrase query
@@ -1560,11 +1656,9 @@ impl SearchIndex {
         if self.fields.title_identity == compile::ABSENT {
             return Ok(None);
         }
+        // v10: the 32-bit term, each match checked against `group_key`.
         let term: Box<dyn Query> = Box::new(tantivy::query::ConstScoreQuery::new(
-            Box::new(TermQuery::new(
-                Term::from_field_u64(self.fields.title_identity, key),
-                IndexRecordOption::Basic,
-            )),
+            crate::key::KeyQuery::identity(&self.fields, key),
             0.0,
         ));
         let Some(term) = self.prefilter("title_identity", &self.searcher(), term) else {
@@ -1594,17 +1688,11 @@ impl SearchIndex {
         now: i64,
         cancel: &crate::CancelToken,
     ) -> Result<Compiled> {
-        let term: Box<dyn Query> = if self.fields.payload_sig == compile::ABSENT {
-            Box::new(tantivy::query::EmptyQuery)
-        } else {
-            Box::new(tantivy::query::ConstScoreQuery::new(
-                Box::new(TermQuery::new(
-                    Term::from_field_u64(self.fields.payload_sig, sig),
-                    IndexRecordOption::Basic,
-                )),
-                0.0,
-            ))
-        };
+        // v10: the 32-bit term, each match checked against the column.
+        let term: Box<dyn Query> = Box::new(tantivy::query::ConstScoreQuery::new(
+            crate::key::KeyQuery::sig(&self.fields, sig),
+            0.0,
+        ));
         let mut compiled = self.compile_cancelled(node, now, 0, false, cancel)?;
         let query = std::mem::replace(&mut compiled.query, Box::new(tantivy::query::EmptyQuery));
         compiled.query = Box::new(BooleanQuery::new(vec![
@@ -1649,13 +1737,15 @@ impl SearchIndex {
         limit: usize,
         offset: usize,
     ) -> Result<(Results, bool)> {
-        let exact = self.search_page(&self.query_at(node, now, utc_offset), sort, limit, offset)?;
+        let exact = self.try_compile(node, now, utc_offset, false)?;
+        let exact = self.search_page(&exact, sort, limit, offset)?;
         if exact.total >= STEM_FALLBACK_BELOW {
             return Ok((exact, false));
         }
-        let Some(stemmed) = self.query_stemmed(node, now, utc_offset) else {
+        if !compile::has_stem_alternative(node) {
             return Ok((exact, false));
-        };
+        }
+        let stemmed = self.try_compile(node, now, utc_offset, true)?;
         let wider = self.search_page(&stemmed, sort, limit, offset)?;
         Ok(if wider.total > exact.total {
             (wider, true)
@@ -1667,11 +1757,30 @@ impl SearchIndex {
     /// Infallible, so never refused: with `search.trigram` off a `/…/`
     /// clause verifies every name, as on an index still backfilling its
     /// grams. Searches compile through [`SearchIndex::compile_shared`],
-    /// which refuses it ([`Error::RegexOff`]).
+    /// which refuses it ([`Error::RegexOff`]). A query whose info hashes
+    /// can't be looked up matches nothing here; whoever must tell that from
+    /// no match uses [`SearchIndex::try_compile`].
     pub(crate) fn compile(&self, node: &Node, now: i64, utc_offset: i32, stems: bool) -> Compiled {
+        self.try_compile(node, now, utc_offset, stems)
+            .unwrap_or_else(|_| {
+                let nothing = Node::Not {
+                    of: Box::new(Node::All),
+                };
+                self.try_compile(&nothing, now, utc_offset, stems)
+                    .expect("nothing to look up and nothing to cancel")
+            })
+    }
+
+    /// [`SearchIndex::compile`], with a failed look-up as the error it is.
+    pub(crate) fn try_compile(
+        &self,
+        node: &Node,
+        now: i64,
+        utc_offset: i32,
+        stems: bool,
+    ) -> Result<Compiled> {
         let cancel = crate::CancelToken::new();
-        self.compile_unrefused(node, now, utc_offset, stems, &cancel, None, None)
-            .expect("uncancelled compilation preserves file-query fallback")
+        self.compile_unrefused(node, now, utc_offset, stems, &cancel, None, How::default())
     }
 
     pub(crate) fn compile_cancelled(
@@ -1697,7 +1806,15 @@ impl SearchIndex {
         cancel: &crate::CancelToken,
         snapshot: Option<u64>,
     ) -> Result<Compiled> {
-        self.compile_shared(node, now, utc_offset, stems, cancel, snapshot, None)
+        self.compile_shared(
+            node,
+            now,
+            utc_offset,
+            stems,
+            cancel,
+            snapshot,
+            How::default(),
+        )
     }
 
     /// `node` compiled for `lease`'s snapshot, its `/…/` clauses reusing
@@ -1720,12 +1837,16 @@ impl SearchIndex {
             stems,
             cancel,
             Some(lease.searcher().generation().generation_id()),
-            Some(&shared),
+            How {
+                regex: Some(&shared),
+                hashes: Some(&lease.compiled().hashes),
+                ..How::default()
+            },
         )
     }
 
-    /// [`SearchIndex::compile_at`], its `/…/` clauses reusing `regex_shared`'s
-    /// where the pattern is the same (see [`SearchIndex::compile_on_lease`]).
+    /// [`SearchIndex::compile_at`], its `/…/` clauses and info hashes taken
+    /// from `how` where it has them (see [`SearchIndex::compile_on_lease`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn compile_shared(
         &self,
@@ -1735,12 +1856,12 @@ impl SearchIndex {
         stems: bool,
         cancel: &crate::CancelToken,
         snapshot: Option<u64>,
-        regex_shared: Option<&crate::regex_verify::Shared>,
+        how: How<'_>,
     ) -> Result<Compiled> {
         if self.regex_off() && node.regex_clauses() > 0 {
             return Err(Error::RegexOff);
         }
-        self.compile_unrefused(node, now, utc_offset, stems, cancel, snapshot, regex_shared)
+        self.compile_unrefused(node, now, utc_offset, stems, cancel, snapshot, how)
     }
 
     /// [`SearchIndex::compile_shared`] without its `search.trigram` check:
@@ -1754,7 +1875,7 @@ impl SearchIndex {
         stems: bool,
         cancel: &crate::CancelToken,
         snapshot: Option<u64>,
-        regex_shared: Option<&crate::regex_verify::Shared>,
+        how: How<'_>,
     ) -> Result<Compiled> {
         cancel.check()?;
         // The search's regex budget starts before anything is planned,
@@ -1762,6 +1883,14 @@ impl SearchIndex {
         let regexes = node.regex_clauses();
         let regex_deadline =
             (regexes > 0).then(|| cancel.regex_deadline(crate::regex_verify::budget()));
+        // One look-up for every info hash the query names, unless the
+        // index has terms of its own for them (before v10).
+        let hashes = if self.fields.hash == compile::ABSENT {
+            crate::hashes::resolve(node, self.hash_ids.as_ref(), how.hashes, cancel)?
+        } else {
+            Resolved::new()
+        };
+        let rule_sizes = how.rule_sizes && self.reads_rule_sizes();
         // `file:(…)` clauses run on the file index first, but for what
         // the torrent index's bucket terms answer (X-search-files-5).
         let buckets = self.bucket_terms_ready(snapshot);
@@ -1856,7 +1985,9 @@ impl SearchIndex {
                 && self.availability_at("name_trigram", snapshot) == Availability::Ready,
             remote_terms,
             regex_deadline,
-            regex_shared,
+            regex_shared: how.regex,
+            hashes: &hashes,
+            rule_sizes,
             regex_permits: &self.regex_permits,
             phrases: &phrases,
             negated: false,
@@ -1909,6 +2040,17 @@ impl SearchIndex {
         if remote_terms {
             key.push_str("@remote");
         }
+        // And a rule's `size:`, which reads another column.
+        if rule_sizes {
+            key.push_str("@rule-sizes");
+        }
+        // The ids its hashes name now: a hash stored since, or stored
+        // under a second torrent, is another query.
+        for (hash, ids) in &hashes {
+            key.push_str("@hash");
+            hash.iter().for_each(|b| key.push_str(&format!("{b:02x}")));
+            key.push_str(&format!("={ids:?}"));
+        }
         cancel.check()?;
         Ok(Compiled {
             query,
@@ -1920,6 +2062,7 @@ impl SearchIndex {
             hot: self.hot.clone(),
             regex: regexes > 0,
             refs,
+            hashes: Arc::new(hashes),
             joins,
         })
     }
@@ -1958,15 +2101,16 @@ impl SearchIndex {
 
     /// The torrent with this swarm hash, if indexed.
     pub fn find_hash(&self, hash: &InfoHash) -> Result<Option<u64>> {
-        if self.fields.hash == compile::ABSENT {
-            return Ok(None);
-        }
-        let q = TermQuery::new(
-            Term::from_field_bytes(self.fields.hash, &hash.0),
-            IndexRecordOption::Basic,
-        );
+        let ids = match &self.hash_ids {
+            _ if self.fields.hash != compile::ABSENT => Vec::new(),
+            None => return Err(Error::NoHashes),
+            Some(s) => s
+                .ids(&[hash.0], &crate::CancelToken::new())?
+                .remove(&hash.0)
+                .unwrap_or_default(),
+        };
         let q = Compiled {
-            query: Box::new(q),
+            query: compile::hash_query(&self.fields, &hash.0, &ids),
             filters: Vec::new(),
             boosts: None,
             key: String::new(),
@@ -1975,6 +2119,7 @@ impl SearchIndex {
             hot: None,
             regex: false,
             refs: Vec::new(),
+            hashes: Arc::default(),
             joins: files::Joins::default(),
         };
         Ok(self.search(&q, 1)?.hits.first().map(|h| h.id))
@@ -2383,10 +2528,15 @@ impl SearchIndex {
         if bands.is_empty() || field == compile::ABSENT {
             return Ok((Vec::new(), false));
         }
+        // v10's 32-bit terms: two bands can share one, which only adds a
+        // candidate the caller's check on the stored sizes turns down.
         let any: Vec<(Occur, Box<dyn Query>)> = bands
             .iter()
             .map(|&band| {
-                let q = TermQuery::new(Term::from_field_u64(field, band), IndexRecordOption::Basic);
+                let q = TermQuery::new(
+                    crate::key::band_term(self.fields(), band),
+                    IndexRecordOption::Basic,
+                );
                 (Occur::Should, Box::new(q) as Box<dyn Query>)
             })
             .collect();
@@ -2401,16 +2551,14 @@ impl SearchIndex {
         // The caller's identical clones share its bands but are never
         // "similar": leave them out before the limit, so they don't take
         // places in the window.
-        let sig_field = self.fields().payload_sig;
+        // Exactly those: the 32-bit term checked against the column, so
+        // a torrent whose signature only shares its term stays in.
         if let Some(sig) = except_sig
-            && sig_field != compile::ABSENT
+            && self.fields().sig_terms() != compile::ABSENT
         {
             clauses.push((
                 Occur::MustNot,
-                Box::new(TermQuery::new(
-                    Term::from_field_u64(sig_field, sig),
-                    IndexRecordOption::Basic,
-                )) as Box<dyn Query>,
+                crate::key::KeyQuery::sig(self.fields(), sig),
             ));
         }
         let both = BooleanQuery::new(clauses);
@@ -2478,6 +2626,13 @@ struct Loaded {
     row: lodestar_store::TorrentRow,
     tree: lodestar_store::FileTree,
     enriched: DocEnrichment,
+}
+
+impl Loaded {
+    /// What decides which of its flagged files count as padding.
+    fn layout(&self) -> lodestar_classify::payload::Layout {
+        lodestar_store::hold_sig::layout(self.row.piece_len, self.row.flags)
+    }
 }
 
 fn load(store: &mut Store, id: i64) -> Result<Option<Loaded>> {
@@ -3267,7 +3422,7 @@ impl Indexer {
                 if files_due {
                     crate::delete::delete_term(&files.writer, file_term);
                     if let Some(t) = &t {
-                        for d in files::file_documents(id as u64, &t.tree, ff) {
+                        for d in files::file_documents(id as u64, &t.tree, t.layout(), ff) {
                             files.writer.add_document(d)?;
                         }
                     }
@@ -3367,7 +3522,7 @@ impl Indexer {
                 let w = &mut self.files.writer;
                 crate::delete::delete_term(w, Term::from_field_u64(ff.torrent, id as u64));
                 if let Some(t) = &t {
-                    for d in files::file_documents(id as u64, &t.tree, &ff) {
+                    for d in files::file_documents(id as u64, &t.tree, t.layout(), &ff) {
                         w.add_document(d)?;
                     }
                 }
@@ -3438,7 +3593,12 @@ impl Indexer {
             }
             if id > self.files.last_id {
                 if let Some(t) = &t {
-                    for d in files::file_documents(id as u64, &t.tree, &self.index.files.fields) {
+                    for d in files::file_documents(
+                        id as u64,
+                        &t.tree,
+                        t.layout(),
+                        &self.index.files.fields,
+                    ) {
                         self.files.writer.add_document(d)?;
                     }
                 }

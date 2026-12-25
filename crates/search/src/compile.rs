@@ -17,7 +17,9 @@ use tantivy::schema::{Field, IndexRecordOption};
 
 use crate::files::{IdSet, IdsQuery};
 use crate::filter::{CheckQuery, FastRange};
+use crate::hashes::{self, Hash};
 use crate::keep_score::KeepScore;
+use crate::key::KeyQuery;
 use crate::prefix::PrefixQuery;
 use crate::query::{
     DateField, MAX_PHRASE_POSITIONS, MAX_QUERY_PHRASE_POSITIONS, Network, Node, NumField, ShareBy,
@@ -72,6 +74,13 @@ pub(crate) struct Cx<'a> {
     /// segment cache's key and the query's weight read one answer per
     /// snapshot (SEARCH-02). Callers pass `&[]`.
     pub refs: &'a [SamePayload],
+    /// What the query's info hashes resolved to ([`crate::hashes`]);
+    /// empty on an index with `hash` terms of its own.
+    pub hashes: &'a hashes::Resolved,
+    /// Whether `size:` and `files:` read the filter's own where a document
+    /// has one ([`Fields::filter_size`], [`Fields::filter_files`]): a
+    /// filter rule's search.
+    pub rule_sizes: bool,
     /// Whether `name_trigram` is complete in the snapshot searched, so a
     /// `/…/` clause may prefilter on it (RX-1); otherwise it verifies
     /// every name.
@@ -268,10 +277,10 @@ fn file_clauses_in(node: &Node, negated: bool, out: &mut Vec<(Node, bool)>) {
 /// or join is needed (X-search-files-4, option (a), runner 2026-11-05).
 /// It differs from the file index only by coverage: smart coverage
 /// leaves small images and documents out of a large pack's file
-/// documents, and hidden files out of every torrent's, and the torrent's
-/// extensions keep them. A clause of two or more atoms still runs on the
-/// file index, since it asks about one file; alternatives of extensions
-/// alone (`file:(ext:a | ext:b)`) are one clause, `ext:a,b`.
+/// documents, and the torrent's extensions keep them. A clause of two or
+/// more atoms still runs on the file index, since it asks about one file;
+/// alternatives of extensions alone (`file:(ext:a | ext:b)`) are one
+/// clause, `ext:a,b`.
 ///
 /// Such a clause is still listed by [`file_clauses`], for its matched
 /// files; `files::compile` marks it so the search's file pass skips it.
@@ -588,7 +597,7 @@ pub(crate) fn compile(node: &Node, f: &Cx<'_>, now: i64) -> Parts {
         .filter(|n| visibility_clause(n))
         .filter_map(|n| compile_opt(n, f, now))
         .collect();
-    let refs = payload_refs(node, f.fields, &visible);
+    let refs = payload_refs(node, f, &visible);
     let cx = Cx {
         visible: &visible,
         refs: &refs,
@@ -937,6 +946,27 @@ fn liftable(n: &Node, f: &Cx<'_>) -> bool {
 /// A liftable node as a fast-field check.
 fn fast_range(node: &Node, cx: &Cx<'_>, now: i64) -> Option<FastRange> {
     Some(match node {
+        // The filter's own size: `filter_size` where a document has one,
+        // else `size`.
+        Node::Range {
+            field: NumField::Size,
+            lo,
+            hi,
+        } if cx.rule_sizes => FastRange::First {
+            fields: ["filter_size", "size"],
+            lo: lo.unwrap_or(0),
+            hi: hi.unwrap_or(u64::MAX),
+        },
+        // And its own file count.
+        Node::Range {
+            field: NumField::Files,
+            lo,
+            hi,
+        } if cx.rule_sizes => FastRange::First {
+            fields: ["filter_files", "files"],
+            lo: lo.unwrap_or(0),
+            hi: hi.unwrap_or(u64::MAX),
+        },
         Node::Range { field, lo, hi } if field.is_fast() => FastRange::U64 {
             field: fast_name(*field).to_owned(),
             lo: lo.unwrap_or(0),
@@ -1335,6 +1365,10 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             })
         }
         n if always_lifted(n) => checked(n, f, now),
+        n @ Node::Range {
+            field: NumField::Size | NumField::Files,
+            ..
+        } if f.rule_sizes => checked(n, f, now),
         Node::Range { field, lo, hi } => {
             let fld = num_field(*field, f);
             if fld == ABSENT {
@@ -1483,25 +1517,54 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
             ))
         }
         Node::Hash { hash } => match hex20(hash) {
-            Some(bytes) if f.hash != ABSENT => Box::new(TermQuery::new(
-                Term::from_field_bytes(f.hash, &bytes),
-                IndexRecordOption::Basic,
-            )),
-            _ => Box::new(EmptyQuery),
+            Some(hash) => hash_query(f.fields, &hash, ids_of(f.hashes, &hash)),
+            None => Box::new(EmptyQuery),
         },
         Node::Sig { sig } => match (hex16(sig), hex20(sig)) {
-            (Some(sig), _) => sig_term(f.payload_sig, f.payload_sig_flags, sig),
-            (None, Some(hash)) if f.hash != ABSENT => {
+            (Some(sig), _) => sig_term(f.fields, true, sig),
+            (None, Some(hash)) => {
                 let kept = f.refs.iter().find(|r| r.hash == hash);
                 debug_assert!(kept.is_some(), "sig:<info hash> not in the query's refs");
                 Box::new(match kept {
                     Some(r) => r.clone(),
-                    None => SamePayload::new(hash, f.fields, f.visible),
+                    None => SamePayload::new(hash, f, f.visible),
                 })
             }
             _ => Box::new(EmptyQuery),
         },
     })
+}
+
+/// The ids `hash` resolved to; none when it isn't stored.
+fn ids_of<'a>(hashes: &'a hashes::Resolved, hash: &Hash) -> &'a [u64] {
+    hashes.get(hash).map_or(&[], Vec::as_slice)
+}
+
+/// The documents with info hash `hash`: by the index's own `hash` term
+/// (before v10), else those with the `ids` the store gives it
+/// ([`crate::hashes`]). An id term scores as a hash's did: both are held
+/// by one document, without frequencies or norms.
+pub(crate) fn hash_query(f: &Fields, hash: &Hash, ids: &[u64]) -> Q {
+    if f.hash != ABSENT {
+        return Box::new(TermQuery::new(
+            Term::from_field_bytes(f.hash, hash),
+            IndexRecordOption::Basic,
+        ));
+    }
+    let mut terms: Vec<Q> = ids
+        .iter()
+        .map(|id| -> Q {
+            Box::new(TermQuery::new(
+                Term::from_field_u64(f.id, *id),
+                IndexRecordOption::Basic,
+            ))
+        })
+        .collect();
+    match terms.len() {
+        0 => Box::new(EmptyQuery),
+        1 => terms.pop().expect("one term"),
+        _ => Box::new(BooleanQuery::union(terms)),
+    }
 }
 
 /// The documents with `sig` as either payload signature variant: their
@@ -1512,19 +1575,24 @@ fn compile_in(node: &Node, f: &Cx<'_>, now: i64, scope: &[ScopeItem]) -> Option<
 /// ([`Node::population_fields`]). Each term scores a constant,
 /// [`SIG_OWN_SCORE`] above [`SIG_FLAGS_SCORE`], so torrents that hold
 /// `sig` as their own rank above those that hold it only as their flags'
-/// variant, however rare either is.
-fn sig_term(field: Field, flags_field: Field, sig: u64) -> Q {
-    let mut terms: Vec<(Occur, Q)> = [(field, SIG_OWN_SCORE), (flags_field, SIG_FLAGS_SCORE)]
+/// variant, however rare either is. Its own signature is a 32-bit term
+/// checked against the 64-bit column in v10 ([`KeyQuery::sig`]); the
+/// flags' variant, without a column, stays a 64-bit term. `with_flags`
+/// false leaves the flags' variant out.
+fn sig_term(f: &Fields, with_flags: bool, sig: u64) -> Q {
+    let own = (f.sig_terms() != ABSENT).then(|| (KeyQuery::sig(f, sig), SIG_OWN_SCORE));
+    let flags = (with_flags && f.payload_sig_flags != ABSENT).then(|| {
+        let q: Q = Box::new(TermQuery::new(
+            Term::from_field_u64(f.payload_sig_flags, sig),
+            IndexRecordOption::Basic,
+        ));
+        (q, SIG_FLAGS_SCORE)
+    });
+    let mut terms: Vec<(Occur, Q)> = own
         .into_iter()
-        .filter(|(f, _)| *f != ABSENT)
-        .map(|(f, score)| {
-            let q: Q = Box::new(ConstScoreQuery::new(
-                Box::new(TermQuery::new(
-                    Term::from_field_u64(f, sig),
-                    IndexRecordOption::Basic,
-                )),
-                score,
-            ));
+        .chain(flags)
+        .map(|(q, score)| {
+            let q: Q = Box::new(ConstScoreQuery::new(q, score));
             (Occur::Should, q)
         })
         .collect();
@@ -1557,9 +1625,11 @@ const SIG_FLAGS_SCORE: f32 = 0.5;
 /// hash answers.
 #[derive(Debug, Clone)]
 pub(crate) struct SamePayload {
-    hash: [u8; 20],
-    hash_field: Field,
-    sig_field: Field,
+    hash: Hash,
+    /// The torrent with that hash ([`hash_query`]).
+    own: Arc<dyn Query>,
+    /// The index's fields: `payload_sig`'s column and its terms.
+    fields: Fields,
     visible: Arc<Vec<Q>>,
     /// The last resolution and the snapshot it was made on, shared by
     /// every clone: the segment cache's key and the weight of one search
@@ -1586,9 +1656,8 @@ fn snapshot(searcher: &Searcher) -> Snapshot {
 
 /// One [`SamePayload`] per distinct `sig:<info hash>` in `node`, file
 /// clauses included, each checked against the query's visibility clauses
-/// (`visible`). None on an index without the `hash` field, where the
-/// clause compiles to nothing.
-fn payload_refs(node: &Node, f: &Fields, visible: &[Q]) -> Vec<SamePayload> {
+/// (`visible`).
+fn payload_refs(node: &Node, f: &Cx<'_>, visible: &[Q]) -> Vec<SamePayload> {
     fn walk(n: &Node, out: &mut Vec<[u8; 20]>) {
         match n {
             Node::Sig { sig } => {
@@ -1602,9 +1671,6 @@ fn payload_refs(node: &Node, f: &Fields, visible: &[Q]) -> Vec<SamePayload> {
             Node::Not { of } | Node::File { of } => walk(of, out),
             _ => {}
         }
-    }
-    if f.hash == ABSENT {
-        return Vec::new();
     }
     let mut hashes = Vec::new();
     walk(node, &mut hashes);
@@ -1644,11 +1710,11 @@ const VISIBILITY_FLAGS: [&str; 4] = [
 ];
 
 impl SamePayload {
-    fn new(hash: [u8; 20], f: &Fields, visible: &[Q]) -> SamePayload {
+    fn new(hash: Hash, f: &Cx<'_>, visible: &[Q]) -> SamePayload {
         SamePayload {
             hash,
-            hash_field: f.hash,
-            sig_field: f.payload_sig,
+            own: hash_query(f.fields, &hash, ids_of(f.hashes, &hash)).into(),
+            fields: *f.fields,
             visible: Arc::new(visible.iter().map(|q| q.box_clone()).collect()),
             memo: Arc::default(),
             #[cfg(test)]
@@ -1705,21 +1771,18 @@ impl SamePayload {
     /// The signature of the torrent with this hash in `searcher`'s
     /// snapshot, if it's indexed and its document carries one.
     fn resolve(&self, searcher: &Searcher) -> tantivy::Result<Option<u64>> {
-        if self.sig_field == ABSENT {
+        if self.fields.payload_sig == ABSENT {
             return Ok(None);
         }
-        let own: Q = Box::new(TermQuery::new(
-            Term::from_field_bytes(self.hash_field, &self.hash),
-            IndexRecordOption::Basic,
-        ));
+        let own = self.own.box_clone();
         let reference = BooleanQuery::new(
             std::iter::once(own)
                 .chain(self.visible.iter().map(|q| q.box_clone()))
                 .map(|q| (Occur::Must, q))
                 .collect(),
         );
-        let name = searcher.schema().get_field_name(self.sig_field);
-        // One torrent per hash: at most one live document matches.
+        let name = searcher.schema().get_field_name(self.fields.payload_sig);
+        // Usually one torrent; of two sharing the hash, the first found.
         let found = searcher.search(&reference, &tantivy::collector::DocSetCollector)?;
         let Some(addr) = found.into_iter().min() else {
             return Ok(None);
@@ -1737,14 +1800,11 @@ impl Query for SamePayload {
         let searcher = scoring.searcher().ok_or_else(|| {
             tantivy::TantivyError::InvalidArgument("sig: needs the searcher it runs on".into())
         })?;
-        let own: Q = Box::new(TermQuery::new(
-            Term::from_field_bytes(self.hash_field, &self.hash),
-            IndexRecordOption::Basic,
-        ));
+        let own = self.own.box_clone();
         let q: Q = match self.resolved(searcher)? {
             Some(sig) => Box::new(BooleanQuery::new(vec![
                 (Occur::Should, own),
-                (Occur::Should, sig_term(self.sig_field, ABSENT, sig)),
+                (Occur::Should, sig_term(&self.fields, false, sig)),
             ])),
             None => own,
         };
@@ -1939,7 +1999,7 @@ fn hex16(s: &str) -> Option<u64> {
     u64::from_str_radix(s, 16).ok()
 }
 
-fn hex20(s: &str) -> Option<[u8; 20]> {
+pub(crate) fn hex20(s: &str) -> Option<[u8; 20]> {
     if s.len() != 40 {
         return None;
     }

@@ -114,7 +114,11 @@ fn store(root: &Path) -> (Store, Vec<Info>) {
 }
 
 fn index(root: &Path, store: &mut Store) -> SearchIndex {
-    let index = SearchIndex::open(&index_dir(root)).unwrap();
+    let ids =
+        lodestar_search::hashes::StoreHashes::open(&root.join("s.db"), StoreConfig::default());
+    let index = SearchIndex::open(&index_dir(root))
+        .unwrap()
+        .with_hash_ids(std::sync::Arc::new(ids.unwrap()));
     let mut w = index.writer(HEAP).unwrap();
     while w.catch_up(store, 1000).unwrap() > 0 {}
     w.commit().unwrap();

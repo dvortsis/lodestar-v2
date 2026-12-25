@@ -160,7 +160,11 @@ fn total(
             true,
             deadline,
             Some(searcher.generation().generation_id()),
-            Some(&shared),
+            crate::index::How {
+                regex: Some(&shared),
+                hashes: Some(&exact.hashes),
+                ..crate::index::How::default()
+            },
         )?;
         let Some(wider) = count(&wide)? else {
             return Ok(None);

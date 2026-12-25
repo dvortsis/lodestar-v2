@@ -37,6 +37,12 @@ pub(crate) enum FastRange {
         /// written when non-zero); `None` fails it.
         missing: Option<u64>,
     },
+    /// The first of two columns the document has a value in.
+    First {
+        fields: [&'static str; 2],
+        lo: u64,
+        hi: u64,
+    },
     I64 {
         field: &'static str,
         lo: i64,
@@ -70,6 +76,7 @@ pub(crate) struct PostFilter<'a, C> {
 pub(crate) enum Check {
     /// No column: no document in the segment has the field.
     U64(Option<Column<u64>>, u64, u64, Option<u64>),
+    First([Option<Column<u64>>; 2], u64, u64),
     I64(Column<i64>, i64, i64),
     Ids(Column<u64>, Arc<IdSet>),
     /// The segment's id column, and the hot columns (`None`: nothing
@@ -104,6 +111,10 @@ impl Check {
                 .as_ref()
                 .and_then(|c| c.first(doc))
                 .or(*missing)
+                .is_some_and(|v| *lo <= v && v <= *hi),
+            Check::First(cols, lo, hi) => cols
+                .iter()
+                .find_map(|c| c.as_ref()?.first(doc))
                 .is_some_and(|v| *lo <= v && v <= *hi),
             Check::I64(col, lo, hi) => col.first(doc).is_some_and(|v| *lo <= v && v <= *hi),
             Check::Ids(col, ids) => col.first(doc).is_some_and(|id| ids.contains(id)),
@@ -145,6 +156,11 @@ fn check(
             hi,
             missing,
         } => Check::U64(fast.column_opt(field)?, *lo, *hi, *missing),
+        FastRange::First {
+            fields: [a, b],
+            lo,
+            hi,
+        } => Check::First([fast.column_opt(a)?, fast.column_opt(b)?], *lo, *hi),
         FastRange::I64 { field, lo, hi } => Check::I64(fast.i64(field)?, *lo, *hi),
         FastRange::Ids { ids } => Check::Ids(fast.u64("id")?, ids.clone()),
         FastRange::Hot { col, lo, hi } => Check::Hot(fast.u64("id")?, hot.cloned(), *col, *lo, *hi),
