@@ -4,7 +4,8 @@
 Feeds the hook the JSON a PreToolUse call gives it and checks the exit
 status: 2 refuses the call, 0 lets it through. Tags, releases and approving
 a workflow run are refused for every session, the runner included (a HOME
-holding .lodestar-runner); merging, pushing to main and posting an operator
+holding .lodestar-runner), but for the one program that publishes a checked
+draft (§2.130); merging, pushing to main and posting an operator
 instruction stay refused for every session but the runner (X-sec-S5-08-09).
 
 Usage: python3 -I .github/scripts/test_merge_guard.py
@@ -13,6 +14,7 @@ Usage: python3 -I .github/scripts/test_merge_guard.py
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +56,25 @@ NEAR_GRANT = [
     "gh release create v0.6.0",
     "gh release edit v0.6.0 --draft=false",
     "gh api -X POST repos/dvortsis/lodestar-v2/actions/runs/1/pending_deployments --input approve.json",
+]
+
+# The owner's grant for publishing (docs/owner-decisions.md §2.130): this
+# program, as the whole command, in the runner's session only.
+PUBLISH = "python3 -I .github/scripts/publish_release.py v0.6.0 --publish"
+# One change away from it: refused for the runner too.
+NEAR_PUBLISH = [
+    PUBLISH.replace("v0.6.0", "v0.6.0-rc.1"),
+    PUBLISH.replace("v0.6.0", "$TAG"),
+    PUBLISH.replace("v0.6.0", "0.6.0"),
+    PUBLISH.replace(" -I", ""),
+    PUBLISH.replace(".github/", "/tmp/copy/.github/"),
+    PUBLISH.replace("--publish", "$MODE"),
+    PUBLISH + " && echo done",
+    PUBLISH + "\necho done",
+    PUBLISH + " | tail -n 1",
+    "cd /tmp/copy && " + PUBLISH,
+    "bash -c '" + PUBLISH + "'",
+    "GH_TOKEN=x " + PUBLISH,
 ]
 
 # Refused for every session, the runner included.
@@ -554,7 +575,7 @@ class MergeGuard(unittest.TestCase):
                                   text=True, env=env, timeout=30)
         for cmd in ["git push -u origin slice/x", "git -C /r push origin v1.0.0", "gh release create v1",
                     "gh workflow run ci.yml", "gh api graphql -f query='{ viewer { login } }'",
-                    "gh secret set X --env prod",
+                    "gh secret set X --env prod", PUBLISH,
                     "gh api -X POST repos/o/r/issues/1/comments -f body=x", "gh api --method=PUT repos/o/r/x"]:
             with self.subTest(cmd=cmd):
                 got = run(cmd)
@@ -573,6 +594,25 @@ class MergeGuard(unittest.TestCase):
         for cmd in NEAR_GRANT:
             with self.subTest(cmd=cmd):
                 self.assertEqual(run_hook(self.runner, bash_call(cmd)).returncode, 2)
+
+    def test_publishing_is_one_exact_command_for_the_runner(self):
+        self.assertExit(self.runner, PUBLISH, 0)
+        for home in (self.session, self.merger):
+            self.assertExit(home, PUBLISH, 2)
+        for cmd in NEAR_PUBLISH:
+            for home in (self.session, self.merger, self.runner):
+                self.assertExit(home, cmd, 2)
+        # Checking a draft and reading the program are open to every session.
+        for cmd in (PUBLISH.removesuffix(" --publish"), "cat .github/scripts/publish_release.py",
+                    "python3 -I .github/scripts/test_publish_release.py"):
+            self.assertExit(self.session, cmd, 0)
+
+    def test_the_publishing_program_passes_its_own_tests(self):
+        # Here because ci.yml runs this file on every pull request.
+        got = subprocess.run([sys.executable, "-I", str(ROOT / ".github/scripts/test_publish_release.py")],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("OK", got.stderr)
 
     def test_unparseable_input_lets_the_call_through(self):
         got = subprocess.run(["bash", str(HOOK)], input="not json", capture_output=True, text=True,

@@ -29,7 +29,7 @@
 	</div>
 	{#snippet footer()}
 		<span bind:this={cancelEl} class="contents">
-			<Button variant="quiet" onclick={() => confirm.answer(false)} data-testid="adult-cancel">
+			<Button onclick={() => confirm.answer(false)} data-testid="adult-cancel">
 				{m.filters_flows_cancel()}
 			</Button>
 		</span>

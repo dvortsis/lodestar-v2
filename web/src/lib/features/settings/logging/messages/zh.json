@@ -771,6 +771,8 @@
 	"settings_logging_ev_update_dir_sync_unsupported_h": "此驱动器无法确认数据已写入磁盘。",
 	"settings_logging_ev_update_overlay_unreadable_n": "更新信息无法读取",
 	"settings_logging_ev_update_overlay_unreadable_h": "无法读取更新信息。",
+	"settings_logging_ev_update_rollback_credentials_removed_n": "回滚移除了来源的凭据",
+	"settings_logging_ev_update_rollback_credentials_removed_h": "自快照以来，该来源的网络设置已更改。请重新输入凭据。",
 	"settings_logging_ev_update_probation_passed_n": "新版本已确认",
 	"settings_logging_ev_update_probation_passed_h": "新版本运行良好，予以保留。",
 	"settings_logging_ev_update_probation_failed_n": "新版本已回滚",

@@ -271,6 +271,11 @@ pub struct Config {
     /// together sample it no faster than one install. 1 (the default) is
     /// a single install; 0 reads as 1.
     pub sample_interval_scale: u8,
+    /// Whether the node may sample and start lookups now, asked before each
+    /// tick's: while it says no, neither starts and nothing is dropped. It
+    /// acts at once where [`NodeHandle::set_paused`] has to arrive first.
+    /// `None` (the default) is always.
+    pub may_start: Option<MayStart>,
     /// X-vpn-bind: crawl only through this guard's network interface.
     /// Every socket is pinned to it before it binds
     /// ([`lodestar_network_policy::iface::pin`]), so a missing interface
@@ -315,6 +320,16 @@ impl RestartConfig {
             clock: Arc::new(crate::restart::SystemClock),
             inline_io: false,
         }
+    }
+}
+
+/// A live check of whether anything may be started ([`Config::may_start`]).
+#[derive(Clone)]
+pub struct MayStart(pub Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl std::fmt::Debug for MayStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MayStart")
     }
 }
 
@@ -398,6 +413,7 @@ impl Default for Config {
             utp: None,
             shard: None,
             sample_interval_scale: 1,
+            may_start: None,
             guard: None,
             sampler_cooldown_split: false,
             sample_backoff_escalate: false,
@@ -1310,6 +1326,8 @@ pub struct Snapshot {
     /// The intensity the node runs at now.
     pub intensity: Intensity,
     pub paused: bool,
+    /// [`Config::sample_interval_scale`] as it is now.
+    pub sample_interval_scale: u8,
     /// What other nodes report as our address.
     pub external: ExternalVotes,
     /// How long ago each of the most recent distinct networks (/24 or

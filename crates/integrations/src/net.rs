@@ -450,7 +450,17 @@ pub async fn resolve_checked(
     for ip in &addrs {
         policy.check(*ip)?;
     }
-    Ok(addrs)
+    Ok(ipv4_loopback_first(addrs))
+}
+
+/// A name for this computer (`localhost`) is tried at `127.0.0.1` first:
+/// many apps listen there and not at `::1`, which the system may give first.
+/// Any other name's answers keep their order.
+fn ipv4_loopback_first(mut addrs: Vec<IpAddr>) -> Vec<IpAddr> {
+    if addrs.iter().all(|ip| classify(*ip) == AddrClass::Loopback) {
+        addrs.sort_by_key(|ip| ip.is_ipv6());
+    }
+    addrs
 }
 
 /// Adapts a [`Resolve`] plus a policy to reqwest's resolver hook, so every
@@ -2007,6 +2017,21 @@ async fn read_array<const N: usize>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_for_this_computer_is_tried_at_ipv4_first() {
+        let ips =
+            |v: &[&str]| -> Vec<IpAddr> { v.iter().map(|s| s.parse().expect("an ip")).collect() };
+        for (was, now) in [
+            (["::1", "127.0.0.1"], ["127.0.0.1", "::1"]),
+            (["127.0.0.1", "::1"], ["127.0.0.1", "::1"]),
+            // Any other name keeps its order.
+            (["fd00::1", "10.0.0.1"], ["fd00::1", "10.0.0.1"]),
+            (["::1", "10.0.0.1"], ["::1", "10.0.0.1"]),
+        ] {
+            assert_eq!(ipv4_loopback_first(ips(&was)), ips(&now));
+        }
+    }
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};

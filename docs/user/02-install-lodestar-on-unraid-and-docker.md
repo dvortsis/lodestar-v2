@@ -202,6 +202,76 @@ Two log messages point at this step:
 - **"started as root without the SETUID/SETGID capabilities"**: the container was started with those permissions removed. Unraid's template doesn't do this. In Compose, remove `cap_drop: ALL`, or add `cap_add: [SETUID, SETGID, CHOWN]` after it.
 - **The data folder "doesn't look like Lodestar's"**: **Data** already holds other files and belongs to someone else, so Lodestar won't take it over. Point **Data** at an empty folder.
 
+### If the data folder belongs to another user
+<!-- index: data folder owner; chown; belongs to another user -->
+
+Lodestar normally makes **Data** belong to its own user on start. It can't always:
+
+- The container was started with Docker's `--user` option (`user:` in Compose), so Lodestar never has the right to change owners.
+- The container was started without the CHOWN permission, for example with `cap_drop: ALL`.
+- A database file was copied or restored by another user, into a folder that already belongs to Lodestar.
+
+Lodestar then stops. **(Newer than v0.6.0)** The log names the folder or the files, the user that owns them and the user Lodestar runs as. For an empty folder that Docker made, it also prints the command that fixes it. v0.6.0 often says only "Permission denied" or "unable to open database file".
+
+**Recommended:** set **PUID** and **PGID**, and remove `--user` or `user:`. Lodestar then takes the folder over itself on the next start. With a [named volume](glossary.md#named-volume-and-bind-mount), Compose's default, that's all you need: there is no folder of your own to change.
+
+If that doesn't fit, find your case:
+
+| What you see | What to do |
+|---|---|
+| The log prints a command | Stop Lodestar, run the command in a terminal on the server, and start it again |
+| The log says the folder holds other files | It isn't Lodestar's folder. Map an empty folder to `/data` instead |
+| `/data` is mapped read-only (`:ro`) | Map an empty folder that Lodestar can write in instead |
+| Docker runs rootless or with `userns-remap` | Use a named volume. Docker sets its owner, and user numbers in the log aren't the server's |
+| Lodestar runs in an LXC container, without Docker | Follow the steps below in a terminal inside that container |
+| It's a [worker](glossary.md#worker) | Follow [A worker](#a-worker) above. A worker never takes a folder over |
+| The folder is empty, or holds Lodestar's files from a copy or a restore | Follow the steps below |
+
+> [!CAUTION]
+> Type the folder's path exactly. Never run these commands on `appdata`, `/mnt/user` or a whole share: they change the owner of everything inside. Run them only on Lodestar's own folder instead.
+
+1. Stop Lodestar.
+2. In a terminal on the server, list what the folder holds. On Unraid, leave out `sudo` here and below.
+
+    ```bash
+    sudo ls -lA "<your-data-folder>"
+    ```
+
+   **Result:** The list is empty, or `lodestar.db` is in it and you know the rest. If not, it isn't Lodestar's folder: map an empty folder to `/data` instead.
+3. Look for other disks or shares mounted inside the folder. The command in step 5 would change their files too.
+
+    ```bash
+    findmnt -lno TARGET | grep -F "$(realpath "<your-data-folder>")/"
+    ```
+
+   **Result:** Nothing is printed. If a folder is listed, unmount it, or leave out step 5 and map an empty folder to `/data` instead.
+4. Look for files that also have a name somewhere else. A new owner would apply there too.
+
+    ```bash
+    sudo find "<your-data-folder>" -type f -links +1
+    ```
+
+   **Result:** Nothing is printed. If a file is listed, don't go on. Map an empty folder to `/data` and [restore a backup](03-keep-lodestar-safe.md#37-back-up-and-restore) there.
+5. In the same terminal, run the command for your setup. Replace `99:100` or `65532:65532` with the user the log says Lodestar runs as.
+
+   Unraid, with your own **Data** path if you changed it:
+
+    ```bash
+    chown -R 99:100 /mnt/cache/appdata/lodestar
+    ```
+
+   Docker, where `<your-data-folder>` is the folder you mapped to `/data`:
+
+    ```bash
+    sudo chown -R 65532:65532 "<your-data-folder>"
+    ```
+
+   **Result:** Nothing is printed.
+6. Start Lodestar.
+   **Result:** The log no longer names another user, and the web page opens.
+
+**To undo it,** run the same command again with the owner the log named first, such as `chown -R 0:0`. If the folder's files had different owners, this gives them all the same one.
+
 ## 2.4 Install with Docker Compose
 <!-- index: Docker Compose; named volume; bind mount; docker-compose.yml -->
 
@@ -393,14 +463,22 @@ To create the admin password:
 
 2. Find the line that contains `enter setup token` and copy the word right after it. The line also has a time and a level at its start.
 3. Open `http://<server-ip>:8090` in your browser. Replace `<server-ip>` with your server's address, or use `localhost` on the same machine. With Compose, use the address `docker compose port lodestar 8090` printed in [section 2.4](#24-install-with-docker-compose) step 8.
-4. Read the **Legal Notice**. It says what Lodestar does on your network, what it finds, and what is yours to decide. Scroll the box to read all of it. Select **I have read the Legal Notice**, then **Continue**.
+4. Read the **Legal Notice**. It says what Lodestar does on your network, what it finds, and what is yours to decide.
+
+    **Setup shows a summary first** (newer than v0.6.0). Select **Read the full Legal Notice** to open the whole text under the summary. The full text is what counts, and what you confirm you have read.
+
+    Scroll the box to read all of it. Then select **I have read the Legal Notice**, and **Continue**.
+
 5. Paste the token, then select **Continue**.
 6. Choose a password from your password manager, enter it twice, and select **Create password and sign in**.
    **Result:** Lodestar signs you in and opens **Finish setting up**, a short wizard of optional steps. It prints no token again.
 7. Go through the steps, or skip any of them. You can change everything later in **Settings**.
 
+![The setup page's first step, Legal Notice: a summary of six points, and at the bottom of the window the outlined checkbox I have read the Legal Notice above the Continue button.](images/setup-notice.png)
+*Figure 2.3: The Legal Notice step with its summary (newer than v0.6.0).*
+
 ![The setup page's second step, Setup token, with the field for the token and Continue below it.](images/setup-screen.png)
-*Figure 2.3: The setup token comes after the Legal Notice.*
+*Figure 2.4: The setup token comes after the Legal Notice.*
 
 The crawler starts only once setup is done. Finish setup promptly all the same, so nobody else on your network can claim the instance. The library fills slowly while the DHT routing table warms up.
 
@@ -412,6 +490,8 @@ The crawler starts only once setup is done. Finish setup promptly all the same, 
 To read the notice again later, open **More** → **About**. The **Legal** section shows it.
 
 If you set up Lodestar on release candidate rc.1, rc.2 or rc.3, it never showed you the notice. After the update, the next time you open Lodestar it shows the notice first. Read it and select **I have read it, continue**. It shows again only when a later version changes the notice in substance. Apps that use an API key or a feed link keep working meanwhile.
+
+**Newer than v0.6.0:** when the notice shows again, it opens on the same summary as in setup. Select **Read the full Legal Notice** and read it. Then select **I have read the Legal Notice**, and **Continue**.
 
 > [!NOTE]
 > **Worked example**

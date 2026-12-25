@@ -376,6 +376,10 @@ export const NAMES: Record<string, [name: () => string, help: () => string]> = {
 		m.settings_logging_ev_update_overlay_unreadable_n,
 		m.settings_logging_ev_update_overlay_unreadable_h
 	],
+	'update.rollback_credentials_removed': [
+		m.settings_logging_ev_update_rollback_credentials_removed_n,
+		m.settings_logging_ev_update_rollback_credentials_removed_h
+	],
 	'update.probation_passed': [
 		m.settings_logging_ev_update_probation_passed_n,
 		m.settings_logging_ev_update_probation_passed_h

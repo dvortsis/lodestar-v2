@@ -106,6 +106,17 @@ lodestar_log::catalogue! {
         message: "An entry in the update folder couldn't be read; skipped",
         fields: { error: Error },
     }
+    /// The snapshot a rollback restores lost a source's credentials: the
+    /// source's own network setting, or its proxy's login, has changed
+    /// since. One line for each source.
+    ROLLBACK_CREDENTIALS_REMOVED {
+        id: "update.rollback_credentials_removed",
+        component: System,
+        level: Warn,
+        message: "A rollback removed a source's saved credentials, because its network setting has \
+                  changed since; enter them again",
+        fields: { plugin: Label },
+    }
     /// The new version passed its self-test: the update is kept.
     UPDATE_PROBATION_PASSED {
         id: "update.probation_passed",
