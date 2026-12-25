@@ -414,7 +414,7 @@ describe('DeleteAlertDialog', () => {
 		document.body.innerHTML = '';
 		await mount(false);
 		expect(screen.queryByText(/RSS feed/)).toBeNull();
-		expect(screen.getByText("Its alerts are deleted. This can't be undone.")).toBeTruthy();
+		expect(screen.getByText("Its matches are deleted. This can't be undone.")).toBeTruthy();
 	});
 	it('deletes, then reports', async () => {
 		api.deleteSavedSearch.mockResolvedValue({ ok: true });
@@ -456,7 +456,9 @@ describe('the detail page', () => {
 		expect(screen.getByTestId('alert-open-search').getAttribute('href')).toBe(
 			'/search?q=lantern+keeper&sort=size'
 		);
-		expect((screen.getByTestId('alert-feed') as HTMLInputElement).value).toBe('/api/v1/feeds/1');
+		expect((screen.getByTestId('alert-feed') as HTMLInputElement).value).toBe(
+			`${location.origin}/api/v1/feeds/1`
+		);
 		expect(screen.getByRole('link', { name: 'Settings → Security' }).getAttribute('href')).toBe(
 			'/settings/security'
 		);

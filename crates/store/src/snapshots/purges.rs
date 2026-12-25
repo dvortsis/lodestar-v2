@@ -707,6 +707,7 @@ fn rest(tx: &Connection, id: i64) -> Result<()> {
         tx.execute("DELETE FROM source_state WHERE source_id = ?1", [id])?;
     }
     if has_table(tx, "fetch_queue")? {
+        crate::queue_log::fold(tx)?;
         tx.execute("DELETE FROM fetch_queue WHERE source = ?1", [id])?;
     }
     for table in ["cohort_hour", "cohort_day"] {

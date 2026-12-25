@@ -184,7 +184,7 @@ describe('a pack with nothing pending', () => {
 		await waitFor(() =>
 			expect(screen.getByTestId('pack-corpus-malware').textContent).toContain('2 to look at')
 		);
-		expect(screen.getByTestId('pack-corpus-malware').textContent).toContain('1 known gaps');
+		expect(screen.getByTestId('pack-corpus-malware').textContent).toContain('Known gaps: 1');
 	});
 });
 

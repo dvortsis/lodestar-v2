@@ -1635,7 +1635,9 @@ export default [
 	// `isMagnet` check and the "no link" toast (detail_magnet_unavailable, en and zh) for a torrent
 	// whose server magnet is empty.
 	// X-alert-noun (runner grant, 2026-12-05): 22.96 KB → 22,967 B, measured 22,967 B (+7 B): the messages index grows by this slice's new keys.
-	routeEntry('Compare route (own JS + CSS)', own('/compare'), '23296 B'),
+	// X-va-small-marks (runner grant, 2026-12-25): 23,296 → 23,398 B, measured 23,386 B: a mark on every row that
+	// differs, and "Show all" over a long file list.
+	routeEntry('Compare route (own JS + CSS)', own('/compare'), '23398 B'),
 	// X-help: the help landing (topics, term list, search box) and a topic (its text, the term popover
 	// and, on "Something's wrong", the logs and report sections): lazy routes, outside the Search budget.
 	// The popover ("What's this?", Bits UI) loads after the topic is shown: its own entry.
@@ -1710,7 +1712,9 @@ export default [
 	// X-va-table-end (runner's under-100 B rule, 2026-12-24): 37,506 → 37,582 B, measured 37,582 B (+76 B): as Discover's.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 37,582 → 37,660 B, measured 37,653 B: an alert that's gone says so, and leads
 	// back, even if its screen can't load.
-	routeEntry('Alert route (own JS + CSS)', alertView, '37660 B'),
+	// X-va-small-marks (runner grant, 2026-12-25): 37,660 → 38,166 B, measured 38,154 B: the feed's whole address
+	// with Copy.
+	routeEntry('Alert route (own JS + CSS)', alertView, '38166 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),

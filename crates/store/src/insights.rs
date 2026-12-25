@@ -183,6 +183,13 @@ pub struct SearchableCodes {
     pub delay: u32,
 }
 
+/// `rollup_hour.metric` of the funnel's transitions by event time (dim =
+/// stage, key = reason). Persisted.
+pub const FUNNEL_EVENTS: u32 = 14;
+
+/// `cohort_hour.stage` for "harvested". Persisted.
+pub const HARVESTED_STAGE: u8 = 1;
+
 /// The `dim` of a torrent with no content type yet.
 pub const UNCLASSIFIED: u32 = 255;
 

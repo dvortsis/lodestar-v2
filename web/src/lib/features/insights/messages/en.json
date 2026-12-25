@@ -122,7 +122,7 @@
 	"insights_overview_exc_none": "Nothing needs attention",
 	"insights_overview_exc_since": "Since",
 	"insights_overview_exc_index_lag": "The search index is {lag} behind new torrents.",
-	"insights_overview_exc_cohort_stalled": "{count} keys are waiting, but nothing has been stored for a while.",
+	"insights_overview_exc_cohort_stalled": "Keys waiting: {count}. Nothing has been stored for a while.",
 	"insights_overview_exc_filter_stand_ins_rejudged": "Saved filter rows that couldn't be read work again. What filtering held back in their place was checked again with your rules: {released} released, {kept} still held. Made while they couldn't be read, for you to review in Settings → Filters & Safety: {adult} adult holds (some may come from other rules or your corrections), {dropped} dropped, {hidden} hidden.",
 	"insights_overview_exc_filter_core_gate_1": "Filtering is checking stored torrents again after a rules change, the likeliest first. Until it's done, search and browse show only the torrents already checked.",
 	"insights_overview_exc_filter_core_gate_2": "Filtering is checking every stored torrent again after a rules change: {percent} done. Until it's done, search and browse show only the torrents already checked.",
