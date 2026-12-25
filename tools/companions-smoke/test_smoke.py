@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""The smoke's own checks, against small stand-ins on this computer.
+
+Run: python3 -I -m unittest discover -s tools/companions-smoke -p 'test_*.py' -v
+
+What matters is that a check fails when it should. Standard library only.
+"""
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lib  # noqa: E402
+import smoke  # noqa: E402
+
+SS = """LISTEN 0 512 127.0.0.1:9696 0.0.0.0:*
+LISTEN 0 512 [::1]:9696 [::]:*
+LISTEN 0 128 0.0.0.0:22 0.0.0.0:*
+LISTEN 0 512 *:8080 *:*
+LISTEN 0 512 [fe80::1%eth0]:8081 [::]:*
+"""
+
+
+class Parsers(unittest.TestCase):
+    def test_the_newest_setup_token_is_read(self):
+        journal = "enter setup token 0000-1111-2222-3333 address=x\nenter setup token 2714-7A68-74D0-73EA address=x\n"
+        self.assertEqual(lib.setup_token(journal), "2714-7A68-74D0-73EA")
+        self.assertIsNone(lib.setup_token("no setup token here"))
+
+    def test_the_temporary_password_is_read(self):
+        said = "The WebUI administrator username is: admin\nA temporary password is provided for this session: aB3dE\n"
+        self.assertEqual(lib.temporary_password(said), "aB3dE")
+        self.assertIsNone(lib.temporary_password("Web UI: http://localhost:8080"))
+
+    def test_only_this_computers_own_addresses_pass(self):
+        self.assertEqual(lib.listeners(SS, 9696), ["127.0.0.1", "::1"])
+        self.assertTrue(lib.loopback_only(lib.listeners(SS, 9696)))
+        self.assertEqual(lib.listeners(SS, 8081), ["fe80::1"])
+        for port in (22, 8080, 8081):
+            self.assertFalse(lib.loopback_only(lib.listeners(SS, port)), port)
+        # Nothing there is no pass either, and 969 isn't 9696.
+        self.assertFalse(lib.loopback_only(lib.listeners(SS, 969)))
+
+    def test_a_refused_download_is_told_from_other_failures(self):
+        line = "companions.install_failed: x companion=prowlarr step={} reason={}".format
+        for why in ("http_status", "timeout", "network"):
+            self.assertTrue(lib.fetch_refused(f"{line('start', 'x')}\n{line('fetch', why)}\nother"), why)
+        for why in ("download_mismatch", "download_too_large", "redirect_refused", "download_io"):
+            self.assertFalse(lib.fetch_refused(line("fetch", why)), why)
+        self.assertFalse(lib.fetch_refused(f"{line('fetch', 'timeout')}\n{line('start', 'timeout')}"))
+        self.assertFalse(lib.fetch_refused("other"))
+
+    def test_lines_that_name_a_refusal(self):
+        lines = ["started", "mkdir /srv: Read-only file system", "mkdir /srv: Read-only file system", "Permission denied"]
+        self.assertEqual(lib.denied_lines(lines), [lines[1], lines[3]])
+
+    def test_the_catalogue_and_the_notice_have_what_the_smoke_reads(self):
+        k = smoke.Smoke(lib.Report(lambda _: None), None, None)
+        self.assertEqual((k.port("qbittorrent"), k.port("prowlarr")), (8080, 9696))
+        self.assertRegex(smoke.LEGAL.read_text(), r"NOTICE_VERSION: u32 = \d+")
+        for companion in ("qbittorrent", "prowlarr"):
+            pins = [a["pin"] for a in k.entries[companion]["native"]["artifacts"] if a["platform"] == "linux"]
+            self.assertTrue(all(pins), companion)
+
+
+class Reports(unittest.TestCase):
+    def finished(self, r: lib.Report, said: list[str]) -> tuple[int, str, str]:
+        """The exit code, the public part and the opened report."""
+        with tempfile.TemporaryDirectory() as d:
+            key, cert, summary = (Path(d) / n for n in ("k.pem", "c.pem", "s.md"))
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=test", "-days", "2",
+                            "-keyout", key, "-out", cert], check=True, capture_output=True)
+            code = r.finish(cert, summary)
+            sealed = said[said.index("=== companions smoke report: begin ===") + 1]
+            opened = subprocess.run(["openssl", "cms", "-decrypt", "-binary", "-inform", "PEM", "-inkey", key, "-recip", cert],
+                                    input=sealed.encode(), check=True, capture_output=True).stdout.decode()
+            said.remove(sealed)
+            return code, "\n".join(said) + summary.read_text(), opened
+
+    def test_a_failure_is_named_in_the_encrypted_report_only(self):
+        said = []
+        r = lib.Report(said.append, actions=True)
+        r.hide("hunter2")
+        r.check("the first check", True)
+        r.check("the second check", False, "it said hunter2")
+        r.note("a note", "to read")
+        code, public, opened = self.finished(r, said)
+        self.assertEqual(code, 1)
+        self.assertEqual(said[0], "::add-mask::hunter2")
+        self.assertEqual(public.count("hunter2"), 1)
+        for word in ("first", "second", "note", "FAIL"):
+            self.assertNotIn(word, public)
+        self.assertEqual(opened, "Failed:\n[FAIL] the second check: it said [hidden]\n\nAll rows:\n"
+                         "[ok] the first check\n[FAIL] the second check: it said [hidden]\n[note] a note: to read\n")
+
+    def test_checks_that_all_held_are_named(self):
+        said = []
+        r = lib.Report(said.append)
+        r.check("the first check", True, "302")
+        r.check("the website check", True, private=True)
+        r.note("a note", "to read")
+        code, public, opened = self.finished(r, said)
+        self.assertEqual(code, 0)
+        self.assertNotIn("website", public)
+        self.assertIn("and 1 more", public)
+        self.assertIn("[ok] the website check", opened)
+        self.assertIn("- the first check", public)
+        self.assertNotIn("302", public)
+        self.assertNotIn("a note", public)
+
+    def test_a_download_that_is_refused_is_no_fault_of_the_program(self):
+        said = []
+        r, ran = lib.Report(said.append), []
+        def refused():
+            raise lib.CouldntRun("a download was refused")
+        smoke.stages(r, [("one", refused), ("two", lambda: ran.append(2))])
+        code, public, _ = self.finished(r, said)
+        self.assertEqual((code, ran, r.failed()), (1, [], 0))
+        self.assertIn("couldn't run to its end: a download was refused", public)
+
+    def test_a_refused_download_hides_no_failure(self):
+        r = lib.Report(lambda _: None)
+        r.check("the first check", False)
+        r.couldnt_run = "a download was refused"
+        self.assertEqual(r.public(), ["The smoke didn't pass. What didn't hold is in the encrypted report only."])
+
+    def test_a_value_is_masked_before_anything_else(self):
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import lib; lib.Report(actions=True).hide('hunter2'); sys.stdin.read()"
+        with subprocess.Popen([sys.executable, "-I", "-c", code, str(Path(lib.__file__).parent)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+            # The child waits for its input to end, so a line kept back
+            # never comes.
+            late = threading.Timer(20, p.kill)
+            late.start()
+            self.assertEqual(p.stdout.readline(), "::add-mask::hunter2\n")
+            late.cancel()
+            p.stdin.close()
+
+    def test_an_interrupt_is_told_in_the_report_only(self):
+        r = lib.Report(lambda _: None)
+        def interrupted():
+            raise KeyboardInterrupt
+        smoke.whole(r, [("one", interrupted)], lambda: None)
+        self.assertEqual((r.failed(), len(r.public())), (1, 1))
+
+    def test_what_cant_be_encrypted_isnt_printed(self):
+        said = []
+        r = lib.Report(said.append)
+        r.check("the first check", False, "why")
+        self.assertEqual(r.finish(Path("/nonexistent.pem")), 1)
+        self.assertNotIn("first", "".join(said))
+        self.assertIn("::error::The report couldn't be encrypted, so it isn't printed.", said)
+
+    def test_the_repositorys_certificate_can_be_encrypted_to(self):
+        self.assertIsNotNone(lib.seal("x", smoke.CERTIFICATE))
+
+    def test_a_stage_that_stops_leaves_the_next_to_run(self):
+        r, ran = lib.Report(lambda _: None), []
+        def broken():
+            raise ValueError("odd")
+        smoke.stages(r, [
+            ("one", lambda: r.need("needed", False)), ("two", broken), ("three", lambda: ran.append(3))])
+        self.assertEqual((ran, r.failed()), ([3], 2))
+
+    def test_without_its_set_up_nothing_runs(self):
+        r, ran = lib.Report(lambda _: None), []
+        smoke.stages(r, [("set up", lambda: r.need("needed", False)), ("two", lambda: ran.append(2))])
+        self.assertEqual((ran, r.failed()), ([], 1))
+
+
+class Prowlarr(BaseHTTPRequestHandler):
+    """Answers as `self.server.as_it` says Prowlarr is set."""
+
+    def log_message(self, *args):
+        pass
+
+    def answer(self, status: int, body: bytes = b"") -> None:
+        self.send_response(status)
+        if self.server.as_it["cors"] and self.headers.get("Origin"):
+            self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        it = self.server.as_it
+        host = self.headers["Host"].rpartition(":")[0]
+        if it["hosts"] and host not in ("127.0.0.1", "localhost"):
+            return self.answer(400)
+        if self.path.startswith("/api/"):
+            return self.answer(401 if it["key"] else 200)
+        if it["login"]:
+            return self.answer(302)
+        self.answer(200, b'{"apiKey":"k"}')
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.answer(401 if self.server.as_it["key"] else 201)
+
+
+class Outside(unittest.TestCase):
+    """The looks from outside, at one that's right and ones that aren't."""
+
+    def look(self, what, **as_it) -> list[str]:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Prowlarr)
+        server.as_it = {"login": True, "key": True, "hosts": True, "cors": False} | as_it
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        report = lib.Report(lambda _: None)
+        k = smoke.Smoke(report, None, None)
+        k.port = lambda _: server.server_port
+        k.here_only = lambda _: None
+        what(k)
+        return [name for kind, name, _ in report.rows if kind == "FAIL"]
+
+    def test_one_that_asks_everyone(self):
+        everyone = lambda k: k.asks_everyone("now")
+        self.assertEqual(self.look(everyone), [])
+        self.assertEqual(len(self.look(everyone, login=False)), 2)
+        self.assertEqual(self.look(everyone, key=False), ["prowlarr: its API asks for a key, now"])
+
+    def test_one_open_to_this_computer(self):
+        here = lambda k: k.opens_here("now")
+        self.assertEqual(self.look(here, login=False), [])
+        self.assertEqual(len(self.look(here)), 2)
+
+    def test_what_a_website_gets(self):
+        site = lambda k: k.from_a_website("now")
+        self.assertEqual(self.look(site, login=False), [])
+        self.assertEqual(self.look(site, login=False, hosts=False), ["website: a name of its own isn't answered, now"])
+        self.assertEqual(self.look(site, login=False, cors=True), ["website: it can't read /, now", "website: it can't read /initialize.json, now"])
+        self.assertEqual(len(self.look(site, login=False, key=False)), 2)
+
+
+class Fences(unittest.TestCase):
+    def test_https_is_let_out_and_everything_else_refused(self):
+        rules = []
+        real, smoke.run = smoke.run, lambda *args: rules.append(args)
+        self.addCleanup(setattr, smoke, "run", real)
+        smoke.Fence().add("61184-65519")
+        for tool in ("iptables", "ip6tables"):
+            mine = [r for r in rules if r[0] == tool]
+            # `-I` puts each first: the exception, set last, is met first.
+            self.assertEqual([r[-1] for r in mine], ["REJECT", "ACCEPT"])
+            self.assertIn("443", mine[1])
+            self.assertTrue(all(r[2:7] == ("-I", "OUTPUT", "!", "-o", "lo") for r in mine))
+
+    def test_no_rule_is_no_fence(self):
+        self.assertFalse(smoke.Fence().stands())
+
+    def test_a_crawler_that_runs_is_noticed(self):
+        class Up:
+            stands = staticmethod(lambda: True)
+        for said, ok in (({"paused": True, "dht": None}, True), ({"paused": False, "dht": None}, False),
+                         ({"paused": True, "dht": {}}, False), ({"paused": True}, False), ({}, False)):
+            api = lib.Lodestar("http://127.0.0.1:1", "p")
+            api.call = lambda *_, said=said: lib.Answer(200, {}, json.dumps(said).encode())
+            r = lib.Report(lambda _: None)
+            smoke.stages(r, [("one", lambda: smoke.Smoke(r, None, api, Up).quiet("now"))])
+            self.assertEqual(r.failed() == 0, ok, said)
+
+
+class Writes(BaseHTTPRequestHandler):
+    """Takes a write as Lodestar does: JSON, and from its own page. Busy once."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        code = "fine"
+        if self.headers.get("Content-Type") != "application/json":
+            code = "unsupported_media_type"
+        elif self.headers.get("Origin") != "http://" + self.headers["Host"]:
+            code = "cross_origin"
+        elif self.server.busy:
+            self.server.busy, code = False, "busy"
+        answer = json.dumps({"error": {"code": code}, "body": body.decode()}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+
+class Client(unittest.TestCase):
+    def test_a_write_is_sent_as_lodestar_takes_it(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Writes)
+        server.busy = False
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        api = lib.Lodestar(f"http://127.0.0.1:{server.server_port}", "p")
+        self.assertEqual(api.call("POST", "/crawler/pause").json(), {"error": {"code": "fine"}, "body": ""})
+        self.assertEqual(api.call("POST", "/x", {"a": 1}).json()["body"], '{"a": 1}')
+        server.busy = True
+        self.assertEqual(api.call("POST", "/x").code, "busy")
+        server.busy = True
+        self.assertEqual(api.when_free("POST", "/x").code, "fine")
+
+    def test_a_refusal_is_known_by_its_code(self):
+        a = lib.Answer(409, {}, json.dumps({"error": {"code": "busy"}}).encode())
+        self.assertEqual(a.code, "busy")
+        self.assertEqual(lib.Answer(502, {}, b"<html>").code, "502")
+        self.assertEqual(lib.Answer(200, {}, b"[]").code, "200")
+
+    def test_nothing_there_is_no_answer(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), Prowlarr) as s:
+            port = s.server_port
+        self.assertIsNone(lib.Web(f"http://127.0.0.1:{port}").try_send("GET", "/"))
+
+
+if __name__ == "__main__":
+    unittest.main()
