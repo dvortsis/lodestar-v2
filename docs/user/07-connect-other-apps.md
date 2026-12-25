@@ -192,7 +192,7 @@ An alert can have an RSS feed: a page that a feed reader, or a torrent client th
 You turn the feed on when you create the alert. An alert you already have can't get one later: create it again.
 
 1. On **Search**, search for what you want to follow, and select **Create alert**.
-2. Tick **RSS feed**, then select **Create alert** ([section 5.4](05-use-lodestar.md#create-an-alert-from-a-search)).
+2. Give it a **Name**, tick **RSS feed**, then select **Create alert** ([section 5.4](05-use-lodestar.md#create-an-alert-from-a-search)).
 3. Open the alert on **Alerts**, and copy its **RSS feed address**, such as `/api/v1/feeds/12`.
 4. Go to **Settings → Security**. Under **New key or token**, enter a **Name**, such as your feed reader's.
 5. Under **Kind**, choose **Feed token: reads every feed, nothing else**. Select **Create…** and confirm with your password.
@@ -208,7 +208,7 @@ You turn the feed on when you create the alert. An alert you already have can't 
 > [!WARNING]
 > The whole address is a secret: whoever has it can read all your feeds. Use a feed reader on your own network, and never forward `8090` to reach one on the internet. If the address leaks, revoke the token on **Settings → Security** and create a new one.
 
-If the reader says **404** or "not found", check the number in the address, and that the alert's page shows an **RSS feed address**.
+If the reader says **404** or "not found", check the number in the address, and that the alert's page shows an **RSS feed address**. If it says **401**, the token is wrong or revoked: create a new one, and change the address in the reader.
 
 ## 7.8 Export your torrents to bitmagnet
 <!-- index: bitmagnet export; Include adult torrents; Jobs; incomplete export -->

@@ -74,7 +74,7 @@ These are in **Settings → Search & ranking**. **Trigram index** is behind **Ad
 | `watch.after` | After adding a file | Move to added/ or failed/ | Leave as it is | The other choice deletes files that were added. |
 | `trackers.scrape` (`enabled` under `[scrape]`, or `LODESTAR_SCRAPE_ENABLED`) | Ask trackers for peer counts | On | On | In **Settings → Trackers**. Off, most seeder counts stay empty. Applies after restart. |
 | `trackers.trackers` (`trackers` under `[scrape]`) | Tracker list | Public trackers | Leave as it is | Never add a private tracker: its address holds your personal key. Applies after restart. |
-| `integrations.clients` | Download clients | None | Only the ones you use | In **Settings → Integrations**. Up to 8. Each adds a **Send to** button. |
+| `integrations.clients` | Download clients | None | Only the ones you use | In **Settings → Integrations**. Up to 8. **Send to** uses the **Default client**, or the first one if you haven't picked one. |
 
 ## Logging settings
 
@@ -93,7 +93,7 @@ These are in `config.toml` only, under `[cluster]`. Both apply after a restart (
 
 | Setting (key) | Default | Recommended | Notes |
 |---|---|---|---|
-| `enabled` | `false` | `false`, unless you add workers | **(Newer than v0.6.1)** Opens the port that workers connect to. |
+| `enabled` | `false` | `false`, unless you add workers | **(Newer than v0.6.1)** Opens the port that workers connect to. Up to v0.6.1, `true` stops Lodestar from starting. |
 | `listen` | `0.0.0.0:8091` | Leave as it is | **(Newer than v0.6.1)** The address and port for workers. Never forward it on your router. |
 
 ## Notification and digest settings

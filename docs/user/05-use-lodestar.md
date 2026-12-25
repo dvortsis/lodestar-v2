@@ -20,7 +20,7 @@ Type words in the search box: a torrent must contain all of them. Each result sh
   <img src="images/search-light.png" alt="Lodestar Search screen with the filters on the left and a file composition bar on each result"></picture>
 *Figure 5.1: The Search screen filtered by resolution, with the filters on the left and file composition bars on each row.*
 
-These cover most searches. **Syntax**, beside the search box, shows them too:
+These cover most searches. **Syntax**, beside the search box, shows most of them too:
 
 | Type | To find |
 |---|---|
@@ -43,7 +43,7 @@ These cover most searches. **Syntax**, beside the search box, shows them too:
 
 **Sort** above the results changes the order: by **Relevance** (the default), date, size or number of files.
 
-In the seeders column, **—** means that Lodestar hasn't asked yet. **0** means that it asked, and nobody is sharing the whole torrent.
+Where a result shows its seeders, **—** means that Lodestar hasn't asked yet. **0** means that it asked, and nobody is sharing the whole torrent.
 
 ### Know what a search leaves out
 <!-- index: hidden results; Show unverified; Imported; Show adult content -->
@@ -128,13 +128,13 @@ Select a result to open its detail drawer without leaving your search. On a phon
 
 - **Copy magnet** copies the magnet link, to paste into a download client.
 - **Open in torrent client** hands the link to the torrent app on this device.
-- **Send to …** hands the torrent to a download client you've set up in **Settings → Integrations**. It shows only once there is one.
+- **Send to …** hands the torrent to your default download client. It shows only once you've added one in **Settings → Integrations**.
 - The **⋯** menu has **Open full page**, which gives the torrent its own page, and **Block this…**, which adds a filter rule that hides it.
 
 ## 5.3 Browse Discover and Insights
 <!-- index: Discover; Insights; crawler health -->
 
-**Discover** lists the newest torrents, of every type or of one, such as **Movie**, **TV** or **Music**. Once Lodestar has enough history, two more lists can show: **Rising**, by seeders gained over the last week, and **Recently resolved**. Select a torrent to open its page.
+**Discover** lists the newest torrents, of every type or of one, such as **Movie**, **TV** or **Music**. Select a torrent to open its page.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/discover-dark.png">
@@ -150,7 +150,7 @@ To give your network a rest, select **Pause crawler** on this screen; search kee
   <img src="images/insights-light.png" alt="Lodestar Insights overview showing pipeline stage cards and status counters"></picture>
 *Figure 5.4: The Insights overview with the five stages and the key numbers.*
 
-**Status pill.** The pill at the top of the screen shows how the crawler is doing. Select it to open **Insights**.
+**Status pill.** The pill at the top of the screen shows how the crawler is doing. Select it to open **Insights**. On a narrow screen, the pill shows only its icon.
 
 | The pill says | What it means |
 |---|---|
@@ -163,6 +163,7 @@ To give your network a rest, select **Pause crawler** on this screen; search kee
 | **Needs attention** | Nothing new is being stored, or new torrents are stored but can't be searched yet. |
 | **Restart needed** | Saved settings apply after a restart. The pill opens **Settings**, where you can restart. |
 | **Rebuilding index** | Lodestar is rebuilding the search index and shows its progress. |
+| **Index rebuild failed** | The search index couldn't be rebuilt. Open **Logs** and look for "Index: rebuilding failed": it says why. |
 | **Reconnecting** | The page lost contact with Lodestar and is trying again. |
 
 When the pill says **Needs attention**, select it. On **Insights**, read the sentence at the top, any warning below it, and the **Needs attention** section. If that doesn't help, see [section 6.3](06-troubleshooting.md#63-get-help).
