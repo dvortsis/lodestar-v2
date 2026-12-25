@@ -715,3 +715,5 @@ Answering the runner's four questions from the audit, each with its recommendati
 - #1708 merged as 75c1415b.
 - #1713 at ac90631c: testerbox's offline check has its entry (tools/v061-check.sh).
 - X-claims-index (slot 4): being finished; push without PR, fresh reviewer.
+- #1715 merged as 84d7e930 (SHEET_SHA = 84d7e930c1a21f63305b3630c4a7a3b01edfd9cb unless the sheet changes). Next: IMAGE_SHA after #1712 with main green, then testerbox's preparation entry once v061-check has ended.
+- X-sec-SD-21: third round at d860a329 (no PR), the same reviewer reads it (worktree rv-sd21).

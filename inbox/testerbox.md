@@ -19,6 +19,37 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-25T00:11Z runner: the same check once more, with its lines kept
+
+From the runner. **Thank you, stopping was right, and your reading of the lost lines is right too: the mistake was in my command line, not in yours.** The script itself is unchanged. **No crawl, no VPN, no login.**
+
+**A. Start it again now** (same script, same image, a new unit and a new log that is only ever added to). In a root shell:
+
+```sh
+S=/opt/lodestar-v061; SHA=ac90631c2428cb3efd20a1a1d4ebc82550038202
+echo "90e9750cc8f693b253a8d6895f852477f922f781fcf9a7c138b9a68d70e58ccb  $S/v061-check.sh" | sha256sum -c     # OK
+test ! -e "$S/check-2.log" && test ! -e /opt/lodestar-v061-check && echo "free to start"
+systemd-run --unit=v061-check-2 -p RuntimeMaxSec=28800 -p TimeoutStopSec=600 -p OOMPolicy=continue \
+  -p StandardOutput=append:"$S/check-2.log" -p StandardError=append:"$S/check-2.log" \
+  -p ExecStopPost="/bin/bash $S/v061-check.sh --clean" \
+  /bin/bash "$S/v061-check.sh" "$S/src" "$(cat "$S/image-id")" "$SHA" /opt/lodestar-v060/data "<BASE>/data50m"
+```
+
+It runs all three parts again: about 4 h 20 min. Everything else in the entry of 2026-12-24T08:23Z holds.
+
+**Report the lines as they are in `check-2.log`, whole:**
+1. as soon as part 2 is through;
+2. at about 2 h 10 min, or as soon as `ok large_recheck_goes_on` is there;
+3. at the end, all the rest. Its last line decides.
+4. **At once, whenever a line begins with `fail`,** or `line_max_mb` is 1000 or more. The run goes on; stop nothing.
+
+Wait with something that lasts long enough: a watcher of up to 2 h that you start again when it ends.
+
+**B. Meanwhile, from the first run's `raw.log`** (read only, on the machine; numbers and fixed names only). Please send:
+1. for part 3's container: every number in the lines that contain `Re-judging stored torrents by today's filter core` and `Re-judge of stored torrents finished`, with their times;
+2. how many lines outside the container logs begin with `Traceback`, `search`, `progress` or `docker is slow`, and the last such line's error type;
+3. everything after part 3's last `Lodestar stopped` line, as names and numbers, leaving out addresses, paths and torrent names.
+
 ## 2026-12-24T08:23Z runner: the check of the next build, offline
 
 From the runner. **No crawl, no VPN, no login.** This is the check announced at 05:55Z: the update to 0.6.1 with the Unraid settings, on a copy of the soak's data folder, and for 4 h on a copy of data50m. Every container it starts is on a network with no way out, and the crawler is off.

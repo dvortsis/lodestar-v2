@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-24T06:40:11Z",
+  "updated_at": "2026-12-25T00:11:25Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-24T06:40:11Z",
+  "last_heartbeat": "2026-12-25T00:11:25Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,26 +11940,26 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-24T06:40:11Z",
+    "updated": "2026-12-25T00:11:25Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-recovery-sheet-2",
+        "slice": "X-stop-checkpoint",
         "role": "build",
         "agent": "claude",
-        "doing": "The instructions for the long crawl on the test machine are in review. A private content-filter fix is approved and in GitHub's tests",
-        "since": "2026-12-24T06:40:11Z",
+        "doing": "A clean stop leaves an empty write-ahead log: ready for review. A private content-filter fix is merged next",
+        "since": "2026-12-25T00:11:25Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
       },
       {
         "slot": 2,
-        "slice": "X-data-folder-owner",
+        "slice": "X-sec-SD-21",
         "role": "build",
         "agent": "claude",
-        "doing": "A clearer message about whose the data folder is, in the last part of GitHub's tests. A private fix and the smaller search index come next",
-        "since": "2026-12-24T06:40:11Z",
+        "doing": "A private fix for workers is in its third review. The smaller search index is being tested on the newest code",
+        "since": "2026-12-25T00:11:25Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn8rS1ftrSjA1hGU236"
@@ -11969,7 +11969,7 @@
         "slice": "X-release-publish-job",
         "role": "build",
         "agent": "claude",
-        "doing": "Version 0.6.1 is in its last tests before it goes to GitHub. Releases that publish themselves after the last approval are approved",
+        "doing": "Version 0.6.1: GitHub's tests are green, the check on the test machine runs once more, and the guide's change comes next",
         "since": "2026-12-24T05:39:52Z",
         "status": "active",
         "owner": "runner",
@@ -11977,21 +11977,21 @@
       },
       {
         "slot": 4,
-        "slice": "X-sec-SD-04",
+        "slice": "X-claims-index",
         "role": "build",
         "agent": "claude",
-        "doing": "A private content-filter fix is approved and in GitHub's tests. A database index comes next",
+        "doing": "A database index for the content-filter area is being built and measured",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
-        "since": "2026-12-24T00:40:24Z"
+        "since": "2026-12-25T00:11:25Z"
       },
       {
         "slot": 5,
         "slice": "X-flake-ingest-bench-folder",
         "role": "build",
         "agent": "claude",
-        "doing": "A private fix for torrent sources and an unsteady benchmark test are approved. Styles that load again after a failure come next",
+        "doing": "Styles that load again after a failure are ready and wait for one merge. The long checks for 1.0 wait for free test machines",
         "since": "2026-12-24T05:39:52Z",
         "status": "active",
         "owner": "runner",
@@ -12013,7 +12013,7 @@
         "slice": "X-va-table-end",
         "role": "build",
         "agent": "claude",
-        "doing": "The end of the table view and Insights on phones are ready and wait for two merges",
+        "doing": "The end of the table view is ready for its pull request. Insights on phones follows",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-24T05:39:52Z",
@@ -12021,13 +12021,13 @@
       },
       {
         "slot": 8,
-        "slice": "X-search-recheck-line",
+        "slice": "X-setup-texts",
         "role": "build",
         "agent": "claude",
-        "doing": "Search says when the library is being checked again. Dialogs that fit every screen and the guide's Legal Notice steps are approved",
+        "doing": "The setup texts match what Lodestar does: in its last checks. The guide for 1.0 follows",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-24T06:40:11Z",
+        "since": "2026-12-25T00:11:25Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-24T06:40:11Z",
+  "heartbeat": "2026-12-25T00:11:25Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
