@@ -86,6 +86,11 @@ jobs:
       - run: python3 .github/scripts/test_workflow_concurrency.py
       - run: python3 -I .github/scripts/test_macos_nightly.py
       - run: python3 -I .github/scripts/test_gates_v1.py
+      # The guide's settings reference against the server's own list of settings
+      # (X-settings-doc-check). Here, not behind a filter: the page, the
+      # settings and the screens' labels each change in different pull requests.
+      - run: python3 -I .github/scripts/settings_doc.py
+      - run: python3 -I .github/scripts/test_settings_doc.py
       # One compiler for CI, the release packages and the image (INFRA-08):
       # rust-toolchain.toml names an exact version; the Dockerfile's build
       # image tag and every stable toolchain step in the workflows name the
