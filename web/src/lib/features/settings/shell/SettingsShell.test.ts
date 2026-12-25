@@ -156,4 +156,11 @@ it('goes to the part its address names each time a Settings page has opened, unt
 	opened('enter');
 	await settled();
 	expect(shown).toHaveBeenCalledTimes(3);
+	// Scrolled before the module that goes there was in.
+	(document.activeElement as HTMLElement).blur();
+	opened();
+	vi.stubGlobal('scrollY', 500);
+	await settled();
+	vi.unstubAllGlobals();
+	expect(shown).toHaveBeenCalledTimes(3);
 });

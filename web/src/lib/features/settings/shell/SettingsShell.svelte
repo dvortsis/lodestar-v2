@@ -47,7 +47,10 @@
 			off?.();
 		};
 	});
-	afterNavigate(({ type }) => void lazy?.then((mod) => mod.arrive(type === 'enter')));
+	afterNavigate(({ type }) => {
+		const y = scrollY;
+		void lazy?.then((mod) => mod.arrive(type === 'enter', y));
+	});
 	const overview = $derived(page.url.pathname.replace(/\/$/, '') === '/settings');
 	const finding = $derived(Panel !== undefined && query.trim() !== '');
 	// From 1024 px the list scrolls in its own box, at the current screen's item (find-keys.ts).

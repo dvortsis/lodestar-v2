@@ -1720,8 +1720,8 @@ export default [
 	// X-crfix-web (runner §2.26, 2026-12-05): +135 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk.
 	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 	// 33.71 KB → 33,792 B, measured 33,722 B.
-	// X-va-settings (runner §2.26, 2026-12-25), +~200 B: the scrolling list → 34,100 B, as measured.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '34100 B'),
+	// X-va-settings (runner §2.26, 2026-12-25), +~200 B: the scrolling list → 34,110 B, as measured.
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '34110 B'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -1938,29 +1938,29 @@ export default [
 					// measured 32,080 B.
 					// X-filter16-fix (runner §2.26): 32,192 → 32,330 B, measured 32,298 B (main 32,116 B), for
 					// loading the notice about exceptions that don't apply; its text is on demand.
-					// X-va-settings (runner §2.26, 2026-12-25), +~222 B: the scrolling list → 32,685 B, as measured.
-					'32685 B'
+					// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 32,695 B, as measured.
+					'32695 B'
 				: name === 'JobsScreen'
-					? // X-va-settings (runner §2.26, 2026-12-25), +~222 B: the Settings list scrolls by itself, at the current screen:
-						// 28,608 → 28,767 B, as measured.
-						'28767 B'
+					? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
+						// 28,608 → 28,777 B, as measured.
+						'28777 B'
 					: name === 'BlocklistsScreen'
-						? // X-va-settings (runner §2.26, 2026-12-25), +~222 B: the Settings list scrolls by itself, at the current screen:
-							// 30,720 → 30,842 B, as measured.
-							'30842 B'
+						? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
+							// 30,720 → 30,852 B, as measured.
+							'30852 B'
 						: name === 'CompanionsScreen'
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
 								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
 								// + loading the web login's part (X-sec-S6-05): 34.46 → 34.6 KB, measured 34.47 kB.
 								// + the page's own value in the API client (X-sec-SD-01): 34,848 B, measured 34,807 B.
 								// + the login setting's button and panel (X-sec-S6-05-b): 35,040 B, measured 34,996 B.
-								// X-va-settings (runner §2.26, 2026-12-25), +~222 B: the Settings list scrolls by itself, at the current screen:
-								// 35,040 → 35,144 B, as measured.
-								'35144 B'
+								// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
+								// 35,040 → 35,154 B, as measured.
+								'35154 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
-									// X-va-settings (runner §2.26, 2026-12-25), +~222 B: the scrolling list → 36,258 B, as measured.
-									'36258 B'
+									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,268 B, as measured.
+									'36268 B'
 								: name === 'NotificationsScreen'
 									? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.51 KB → 46,548 B, measured
 										// 46,548 B (+38 B): the form engine's own control for a server-made secret.
@@ -1990,9 +1990,9 @@ export default [
 													: name === 'UploadScreen'
 														? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 															// 27.84 KB → 28,032 B, measured 27,906 B.
-															// X-va-settings (runner §2.26, 2026-12-25), +~222 B: the Settings list scrolls by itself, at the current screen:
-															// 28,288 → 28,425 B, as measured.
-															'28425 B'
+															// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
+															// 28,288 → 28,435 B, as measured.
+															'28435 B'
 														: name === 'UpdatesScreen'
 															? // Room for X-sec-SD-06 beside X-sec-SD-01-b and X-sec-SD-23 (runner §2.26, 2026-12-23):
 																// 45 KB → 45,248 B, measured 45,176 B with all three.
@@ -2087,9 +2087,9 @@ export default [
 	entry('Settings screen icons (on demand)', settingsIconsLazy, '1.66 KB'),
 	// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 	// 6 KB → 6,400 B, measured 6,292 B (with the command palette's own `/system` check).
-	// X-va-settings (runner §2.26, 2026-12-25): 6,400 → 9,871 B, measured 9,871 B (main 6,241 B): the hand-built
+	// X-va-settings (runner §2.26, 2026-12-25): 6,400 → 9,919 B, measured 9,919 B (main 6,241 B): the hand-built
 	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
-	entry('Settings find (on demand)', settingsFindLazy, '9871 B'),
+	entry('Settings find (on demand)', settingsFindLazy, '9919 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
 	entry(
 		'Alert dialogs (on demand)',

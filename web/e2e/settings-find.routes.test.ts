@@ -94,6 +94,22 @@ test.describe('Settings search: going there', () => {
 		await expect(box(page)).toBeFocused();
 	});
 
+	test('a scroll by anything else ends it too', async ({ page }) => {
+		const release = await heldKeys(page);
+		await page.goto('/settings/security#security-cookies');
+		const heading = page.getByRole('heading', { name: 'Secure cookies' });
+		await expect(heading).toBeFocused();
+		expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+		// As a screen reader or the browser's own find bar does: no wheel, key or pointer.
+		await page.evaluate(() => scrollTo(0, 0));
+		release();
+		await expect(page.getByText('App 12')).toBeAttached();
+		await page.evaluate(
+			() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+		);
+		expect(await page.evaluate(() => scrollY)).toBe(0);
+	});
+
 	test('with unsaved changes, it goes there only once they are discarded', async ({ page, go }) => {
 		await go('/settings/crawler');
 		const paused = page.locator('[data-field="crawler.paused"]').getByRole('switch');

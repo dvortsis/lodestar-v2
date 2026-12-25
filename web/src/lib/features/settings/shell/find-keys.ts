@@ -61,16 +61,16 @@ let arrival: AbortController | undefined;
 /**
  * A Settings page opened, by a search result, a link, Back or Forward: goes to the part or field its
  * address names (find.ts `show`). Anything the person does ends it, so a page that loads slowly
- * never takes the focus or the scroll from them. `first`: the app opened here, and may have been in
- * use before this module loaded.
+ * never takes the focus or the scroll from them. They may have begun before this module loaded: `y`
+ * is where the page was scrolled to when it opened, and `first` that the app opened here.
  */
-export function arrive(first: boolean): void {
+export function arrive(first: boolean, y: number): void {
 	arrival?.abort();
 	const id = location.hash.slice(1);
-	if (!id || (first && document.activeElement !== document.body)) return;
+	if (!id || scrollY !== y || (first && document.activeElement !== document.body)) return;
 	const mine = (arrival = new AbortController());
 	const { signal } = mine;
-	for (const type of ['keydown', 'pointerdown', 'wheel', 'touchstart', 'click', 'input'])
+	for (const type of ['keydown', 'pointerdown', 'wheel', 'click', 'input'])
 		addEventListener(type, () => mine.abort(), { signal, capture: true, passive: true });
 	// In a timeout, because the router resets the focus and the scroll in one for an address with a
 	// hash, set just before this.

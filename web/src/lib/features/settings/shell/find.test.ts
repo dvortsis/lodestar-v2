@@ -220,25 +220,43 @@ describe('what a result says of its value', () => {
 });
 
 describe('going to a place', () => {
-	/** Runs the frames `show` asks for, one call each. */
+	/** The frames `show` asks for: one after the page changed, none while it's idle. */
 	let frames: FrameRequestCallback[] = [];
-	const frame = () => frames.splice(0).forEach((run) => run(0));
+	const change = async () => {
+		document.body.append(document.createElement('i'));
+		await Promise.resolve();
+		const asked = frames.length;
+		frames.splice(0).forEach((run) => run(0));
+		return asked;
+	};
 	/** Where each element is in the window, by id; the page itself doesn't scroll here. */
 	const at: Record<string, number> = {};
 	const scrolled: string[] = [];
+	/** What was outlined, with the last frame's colour. */
+	const outlined: [HTMLElement, unknown][] = [];
 	const go = (id: string, signal = new AbortController().signal, within?: number) =>
 		show(id, signal, within);
 
 	beforeEach(() => {
 		frames = [];
 		scrolled.length = 0;
-		vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run));
+		outlined.length = 0;
+		let n = 0;
+		vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => {
+			frames.push(run);
+			return ++n;
+		});
 		vi.stubGlobal('matchMedia', () => ({ matches: true }));
 		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
 			this: HTMLElement
 		) {
 			return { top: at[this.id] ?? 0 } as DOMRect;
 		});
+		HTMLElement.prototype.animate = function (this: HTMLElement, frames) {
+			expect((frames as Keyframe[])[0]!.outline).toContain('2px solid');
+			outlined.push([this, (frames as Keyframe[])[1]!.outlineColor]);
+			return {} as Animation;
+		};
 		HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
 			if (this.id) scrolled.push(this.id);
 		};
@@ -247,54 +265,98 @@ describe('going to a place', () => {
 		document.body.innerHTML = '';
 		for (const id of Object.keys(at)) delete at[id];
 		delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+		delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
 		vi.unstubAllGlobals();
-		vi.useRealTimers();
 	});
 
 	const password =
 		'<section><h2 id="security-password">Change password</h2></section><input id="else" />';
 
-	it('outlines a field once it is on the page, and clears it', () => {
-		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	it('outlines a field once it is on the page, once, still with reduced motion', async () => {
 		go('network.dht_port');
-		expect(frames).toHaveLength(1);
+		expect(frames).toHaveLength(0);
 		document.body.innerHTML = '<div id="network.dht_port"><div data-control><input /></div></div>';
-		frame();
+		await change();
 		const el = document.getElementById('network.dht_port')!;
-		expect(el.style.outline).toContain('2px solid');
 		expect(document.activeElement).toBe(el.querySelector('input'));
-		vi.advanceTimersByTime(2100);
-		expect(el.style.outline).toBe('');
+		at[el.id] = 90;
+		await change();
+		expect(outlined).toEqual([[el, undefined]]);
+		// Without it, the outline fades.
+		vi.stubGlobal('matchMedia', () => ({ matches: false }));
+		go('network.dht_port');
+		expect(outlined.at(-1)).toEqual([el, 'transparent']);
 	});
 
 	it('goes to a part itself: outlines its section and focuses its heading', () => {
 		document.body.innerHTML = `${password}<section id="ap-illustrations"><input /></section>`;
 		const [first, second] = [...document.querySelectorAll('section')];
 		go('security-password');
-		expect(first!.style.outline).toContain('2px solid');
+		expect(outlined.at(-1)![0]).toBe(first);
 		expect(document.activeElement?.id).toBe('security-password');
 		// A part with no heading: its first control.
 		go('ap-illustrations');
-		expect(second!.style.outline).toContain('2px solid');
+		expect(outlined.at(-1)![0]).toBe(second);
 		expect(document.activeElement).toBe(second!.querySelector('input'));
 	});
 
-	it('goes there again when something above it loads late, and only then', () => {
+	it('goes there again when something above it loads late, and only then', async () => {
 		document.body.innerHTML = password;
 		at['security-password'] = 300;
 		go('security-password');
 		expect(scrolled).toEqual(['security-password']);
-		frame();
+		await change();
 		expect(scrolled).toHaveLength(1);
 		at['security-password'] = 1400;
-		frame();
+		await change();
 		expect(scrolled).toHaveLength(2);
-		frame();
+		await change();
 		expect(scrolled).toHaveLength(2);
 	});
 
-	it('stops when the person does something, moves the focus or leaves', () => {
-		const moved = (stop: (person: AbortController) => void) => {
+	it('stops at a scroll nothing on the page made, whatever made it', async () => {
+		document.body.innerHTML = password;
+		at['security-password'] = 300;
+		go('security-password');
+		vi.stubGlobal('scrollY', 200);
+		at['security-password'] = 100; // the same place on the page
+		window.dispatchEvent(new Event('scroll'));
+		at['security-password'] = 1400;
+		expect(await change()).toBe(0);
+		expect(scrolled).toHaveLength(1);
+		// The browser keeping its place while something loads above is no such scroll.
+		vi.stubGlobal('scrollY', 0);
+		at['security-password'] = 300;
+		go('security-password');
+		vi.stubGlobal('scrollY', 1000);
+		window.dispatchEvent(new Event('scroll'));
+		expect(scrolled).toHaveLength(3);
+		expect(await change()).toBe(1);
+	});
+
+	it('gives the focus back when what had it is drawn anew', async () => {
+		document.body.innerHTML = '<div id="start-backups"><a href="/a">Set up</a></div>';
+		go('start-backups');
+		expect(document.activeElement?.textContent).toBe('Set up');
+		document.getElementById('start-backups')!.innerHTML = '<a href="/b">Change</a>';
+		expect(document.activeElement).toBe(document.body);
+		await change();
+		expect(document.activeElement?.textContent).toBe('Change');
+		document.body.innerHTML = password;
+		go('security-password');
+		document.querySelector('section')!.innerHTML = '<h2 id="security-password">Again</h2>';
+		await change();
+		expect(document.activeElement?.textContent).toBe('Again');
+	});
+
+	it('outlines the form a heading is in', () => {
+		document.body.innerHTML = '<section><form><h2 id="security-password">P</h2></form></section>';
+		go('security-password');
+		expect(outlined.map(([el]) => el)).toEqual([document.querySelector('form')]);
+	});
+
+	it('stops when the person does something, moves the focus or leaves', async () => {
+		const moved = async (stop: (person: AbortController) => void) => {
 			document.body.innerHTML = password;
 			at['security-password'] = 300;
 			frames = [];
@@ -304,34 +366,38 @@ describe('going to a place', () => {
 			go('security-password', person.signal);
 			stop(person);
 			at['security-password'] = 1400;
-			frame();
-			return [scrolled.length, frames.length];
+			await change();
+			return [scrolled.length, await change()];
 		};
-		expect(moved((person) => person.abort())).toEqual([1, 0]);
-		expect(moved(() => document.getElementById('else')!.focus())).toEqual([1, 0]);
-		expect(moved(() => history.replaceState(null, '', '#other'))).toEqual([1, 0]);
-		expect(moved(() => {})).toEqual([2, 1]);
+		expect(await moved((person) => person.abort())).toEqual([1, 0]);
+		expect(await moved(() => document.getElementById('else')!.focus())).toEqual([1, 0]);
+		expect(await moved(() => history.replaceState(null, '', '#other'))).toEqual([1, 0]);
+		expect(await moved(() => {})).toEqual([2, 1]);
 	});
 
-	it('never takes the focus once the person did something before the place was there', () => {
+	it('never takes the focus once the person did something before the place was there', async () => {
 		document.body.innerHTML = '<input id="else" />';
 		const person = new AbortController();
 		go('security-password', person.signal);
 		document.getElementById('else')!.focus();
 		person.abort();
 		document.body.insertAdjacentHTML('beforeend', '<h2 id="security-password">Password</h2>');
-		frame();
+		await change();
 		expect(document.activeElement?.id).toBe('else');
-		expect(frames).toHaveLength(0);
+		expect(await change()).toBe(0);
 	});
 
-	it('leaves any other id alone, and gives up in the end', () => {
+	it('leaves any other id alone, and gives up in the end', async () => {
 		document.body.innerHTML = '<main id="main"><input /></main>';
-		go('main');
+		const other = new AbortController();
+		go('main', other.signal);
+		await change();
 		expect(scrolled).toEqual([]);
 		expect(document.activeElement).toBe(document.body);
-		frames = [];
+		other.abort();
+		await change();
+		document.body.innerHTML = '';
 		go('security-password', undefined, -1);
-		expect(frames).toHaveLength(0);
+		expect(await change()).toBe(0);
 	});
 });

@@ -236,72 +236,81 @@ export async function describe(entry: FindEntry): Promise<Described | undefined>
 	}
 }
 
-/** Outlines what was gone to for about two seconds: still with reduced motion, otherwise fading. */
+/** Outlines what was gone to for two seconds: still with reduced motion, otherwise fading. */
 function mark(el: HTMLElement): void {
-	el.style.outline = '2px solid var(--color-primary)';
-	el.style.outlineOffset = 'calc(var(--spacing) * 2)';
-	const clear = () => {
-		el.style.outline = '';
-		el.style.outlineOffset = '';
+	const line = {
+		outline: '2px solid var(--color-primary)',
+		outlineOffset: 'calc(var(--spacing) * 2)'
 	};
-	const anim = matchMedia('(prefers-reduced-motion: reduce)').matches
-		? undefined
-		: el.animate?.([{ outlineColor: 'var(--color-primary)' }, { outlineColor: 'transparent' }], {
-				duration: 2000,
-				easing: 'ease'
-			});
-	if (anim) anim.onfinish = clear;
-	else setTimeout(clear, 2000);
+	const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+	el.animate([line, still ? line : { ...line, outlineColor: 'transparent' }], 2000);
 }
 
 /**
- * Goes to the part or the field with this id on the page that just opened: waits for it (up to
- * `within` ms), scrolls to it, focuses it and outlines it. Then it stays aligned for `within` ms
- * more while the page above it still loads. `signal` ends all of it: the person did something
- * (find-keys.ts `arrive`). So do another address and a focus that moved elsewhere. Any other id is
- * left alone.
+ * Goes to the part or the field with this id on the page that just opened: waits for it,
+ * scrolls to it, focuses it and outlines it, then keeps it aligned while the page still loads, all
+ * for `within` ms at most. It's looked at again only when the page changes, so an idle page costs
+ * nothing. A focused element that is drawn anew gets the focus back. `signal` ends all of it: the
+ * person did something (find-keys.ts `arrive`). So do another address, a focus that moved elsewhere
+ * and a scroll while the place stayed where it is on the page, as a screen reader or the browser's
+ * own search makes. Any other id is left alone.
  */
-export function show(id: string, signal: AbortSignal, within = 10_000): void {
+export function show(id: string, signal: AbortSignal, within = 20_000): void {
 	const part = PARTS.some(([, place]) => place === id);
-	const here = () => location.pathname + location.hash;
-	const at = here();
-	let until = performance.now() + within;
+	const at = location.href;
+	const until = performance.now() + within;
 	let shown: HTMLElement | undefined;
 	let top = 0;
 	let focused: Element | null = null;
+	let scroll = scrollY;
+	let due = 0;
+	const observer = new MutationObserver(() => (due ||= requestAnimationFrame(look)));
 	const look = () => {
-		if (signal.aborted || here() !== at || performance.now() > until) return;
+		due = 0;
 		const now = document.activeElement;
-		if (focused && now !== focused && now !== document.body) return;
 		const el = document.getElementById(id);
+		// Its place on the page, which a scroll alone doesn't change.
+		const y = el ? Math.round(el.getBoundingClientRect().top + scrollY) : 0;
+		if (
+			signal.aborted ||
+			location.href !== at ||
+			performance.now() > until ||
+			(scrollY !== scroll && y === top) ||
+			(focused && now !== focused && now !== document.body)
+		) {
+			removeEventListener('scroll', look);
+			return observer.disconnect();
+		}
 		// A field behind a closed Advanced waits for its form to open it.
 		if (el && (part || el.querySelector('[data-control]')) && el.checkVisibility?.() !== false) {
-			// Its place on the page, so a scroll alone changes nothing.
-			const y = Math.round(el.getBoundingClientRect().top + scrollY);
-			if (el !== shown || y !== top) {
-				const area = part ? reach(el, el !== shown) : el;
+			const anew = el !== shown || !focused?.isConnected;
+			if (anew || y !== top) {
+				const area = part ? reach(el, anew) : el;
 				if (!part) focusSettingField(id);
-				if (!shown) {
-					mark(area);
-					until = performance.now() + within;
-				}
+				if (!shown) mark(area);
 				shown = el;
 				top = y;
+				scroll = scrollY;
 				focused = document.activeElement;
 			}
 		}
-		requestAnimationFrame(look);
 	};
+	observer.observe(document.body, {
+		attributes: true,
+		childList: true,
+		subtree: true
+	});
+	addEventListener('scroll', look);
 	look();
 }
 
-/** Scrolls to a part and, the first time, focuses it: its heading, so a screen reader reads where
+/** Scrolls to a part and, if `focus`, focuses it: its heading, so a screen reader reads where
  * it is, or the first control of a part that has none. Returns what to outline. */
 function reach(el: HTMLElement, focus: boolean): HTMLElement {
 	const heading = /^H\d$/.test(el.tagName);
-	const area = (heading && el.closest('section')) || el;
-	area.scrollIntoView?.({ block: 'nearest' });
-	el.scrollIntoView?.({ block: heading ? 'start' : 'nearest' });
+	const area = (heading && el.closest('section, form')) || el;
+	area.scrollIntoView({ block: 'nearest' });
+	el.scrollIntoView({ block: heading ? 'start' : 'nearest' });
 	if (focus) {
 		if (heading) el.tabIndex = -1;
 		const target = heading ? el : el.querySelector<HTMLElement>('input, select, button, a[href]');
