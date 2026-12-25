@@ -1579,10 +1579,11 @@ export default [
 	// X-first-view-headroom: the Toaster is the shell's lazy chunk (Chrome fetches it right after
 	// mount, outside the first-view JS), so it had no entry. What it brings beyond Search's first
 	// view: measured 5,955 B (its icons and messages included); limit measured + 2%.
+	// X-toast-over-dialog: presses on a toast keep what's under it open: limit = measured (+26 B).
 	entry(
 		'Toaster (on demand)',
 		requireMeasuredJs('Toaster (on demand)', ownChunk('src/lib/ui/feedback/Toaster.svelte')),
-		'6074 B'
+		'6100 B'
 	),
 	...(appEntry
 		? [entry('Route table (app.js)', [appEntry], `${(1.26 + 0.04 * routeCount).toFixed(2)} KB`)]

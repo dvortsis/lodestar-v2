@@ -140,15 +140,17 @@ describe('Toaster', () => {
 		render(Toaster, { dismissLabel: 'Close' });
 		toast.push({ text: 'Alert created', action: { label: 'View', href: '/alerts/7' } });
 		flushSync();
-		const outside = vi.fn();
+		const pressed: (EventTarget | null)[] = [];
+		const outside = (e: Event) => pressed.push(e.target);
 		document.addEventListener('pointerdown', outside);
 		const press = (el: Element, type = 'pointerdown') =>
 			el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
 		press(screen.getByText('Alert created'));
 		press(screen.getByRole('button', { name: 'Close' }));
-		expect(outside).not.toHaveBeenCalled();
+		// In its place, one on the document, which ends the wait an earlier swipe left behind.
+		expect(pressed).toEqual([document, document]);
 		press(screen.getByRole('link', { name: 'View' }));
-		expect(outside).toHaveBeenCalledTimes(1);
+		expect(pressed[2]).toBe(screen.getByRole('link', { name: 'View' }));
 		document.removeEventListener('pointerdown', outside);
 		// Dismiss leaves focus where it is. The text can still be selected.
 		expect(press(screen.getByRole('button', { name: 'Close' }), 'mousedown')).toBe(false);

@@ -74,6 +74,20 @@ async function expectOpen(page: Page, panel: Locator) {
 	await expect(panel).toHaveAttribute('data-state', 'open');
 }
 
+/** A finger drawn over the page beside everything that's open. The browser makes no click of it. */
+async function swipe(page: Page) {
+	const cdp = await page.context().newCDPSession(page);
+	const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', y?: number) =>
+		cdp.send('Input.dispatchTouchEvent', {
+			type,
+			touchPoints: y === undefined ? [] : [{ x: 4, y }]
+		});
+	await touch('touchStart', 40);
+	for (const y of [70, 100, 130]) await touch('touchMove', y);
+	await touch('touchEnd');
+	await cdp.detach();
+}
+
 for (const [name, layer] of Object.entries(LAYERS)) {
 	test(`a toast over a ${name}: a held press on it leaves the ${name} open`, async ({
 		page,
@@ -117,6 +131,27 @@ test.describe('by touch', () => {
 			await expect(toast).toHaveCount(0);
 			await expectOpen(page, panel);
 			await expect(layer.field(panel)).toBeFocused();
+			await page.touchscreen.tap(2, 2);
+			await expect(panel).toHaveCount(0);
+		});
+
+	for (const [name, layer] of Object.entries(LAYERS))
+		test(`a swipe outside a ${name}, then a tap on a toast, leaves the ${name} open`, async ({
+			page,
+			go
+		}) => {
+			const toast = await withToast(page, go);
+			const panel = await open(page, layer);
+			for (const on of [
+				toast.getByText("Couldn't count the results."),
+				toast.getByRole('button', { name: 'Dismiss' })
+			]) {
+				await swipe(page);
+				await expectOpen(page, panel);
+				await on.tap();
+				await expectOpen(page, panel);
+			}
+			await expect(toast).toHaveCount(0);
 			await page.touchscreen.tap(2, 2);
 			await expect(panel).toHaveCount(0);
 		});
