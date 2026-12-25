@@ -1816,8 +1816,9 @@ export default [
 		'3.52 KB'
 	),
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
-	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins).
-	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7.7 KB'),
+	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
+	// 7,715 B with `main`'s newer Vite.
+	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7715 B'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
