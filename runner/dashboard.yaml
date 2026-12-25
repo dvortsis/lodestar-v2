@@ -708,6 +708,7 @@ placement:
   - X-flake-cli-busy-binary
   - X-pseudo-discover-clip
   - X-flake-row-actions-size
+  - X-flake-ingest-bench-folder
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-release-paths
