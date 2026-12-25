@@ -37,7 +37,7 @@
 	"search_facets_earlier": "Earlier",
 	"search_facets_to": "Upper bound",
 	"search_facets_histogram": "{facet} histogram: {summary}",
-	"search_facets_bins_summary": "{bins} bins from {from} to {to}; the most is {peak} torrents",
+	"search_facets_bins_summary": "{bins} bins from {from} to {to}; most torrents in one: {peak}",
 	"search_facets_missing": "{count} with no value",
 	"search_facets_last_24h": "24 h",
 	"search_facets_last_7d": "7 d",

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PAGE_BODY_FULL, PAGE_FRAME } from '$lib/ui/layout/classes';
+	import { PAGE_BODY, PAGE_FRAME } from '$lib/ui/layout/classes';
 	import type { Snippet } from 'svelte';
 	import { onMount, setContext } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
@@ -91,7 +91,7 @@
 {/snippet}
 
 <div class={PAGE_FRAME} data-page-frame="">
-	<div class={PAGE_BODY_FULL}>
+	<div class={PAGE_BODY}>
 		<div class="settings-shell grid gap-8 x-large:items-start">
 			<!-- Below 1024 px the list shows on the Overview alone; a screen opens full width. -->
 			<!-- `justify-start!`: a touch target centres its label; these line up with the box. -->

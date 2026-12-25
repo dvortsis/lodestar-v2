@@ -56,7 +56,8 @@ Exit status: 0 done, 1 failed, 2 bad arguments, 3 refused for safety
 #[derive(Debug, Parser, PartialEq, Eq)]
 #[command(
     name = "lodestar",
-    // The whole version: a nightly or a development build says so.
+    // The whole version, so CI's nightly and development builds say what they
+    // are. A plain local build has only the number.
     version = env!("LODESTAR_BUILD_VERSION"),
     after_help = AFTER_HELP,
     disable_help_subcommand = true

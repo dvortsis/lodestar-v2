@@ -185,7 +185,7 @@ describe('Assist combobox', () => {
 		mount();
 		await type('res');
 		expect(await screen.findByText('1,284')).toBeTruthy();
-		expect(said).toEqual(['2 suggestions. Arrow keys choose, Tab accepts, Esc closes.']);
+		expect(said).toEqual(['Suggestions: 2. Arrow keys choose, Tab accepts, Esc closes.']);
 	});
 
 	it('marks an estimated count with ≈ (and says "about" to a screen reader); exact stays plain', async () => {

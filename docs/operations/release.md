@@ -28,17 +28,23 @@ The times are v0.6.1's. Approval 1 can be given about 2 minutes after the tag, a
 
 ## Before the tag
 
-An agent session does all of this. The owner makes the tag only after the check says READY.
+An agent session does steps 1 to 3. The owner does step 4, only after the check says READY.
 
 1. **On the day the release line leaves `main`,** `main` takes the next version: `python3 .github/scripts/set_version.py X.Y.Z`, by a pull request. Otherwise a nightly made after that day counts as older than the release and is offered it, though it may already hold a newer library format. The check below refuses the tag until it's done.
-2. **On the release line,** `python3 .github/scripts/set_version.py X.Y.Z --release` sets the version and pins the Unraid templates. It also lists each line of the README and the guide that names the last release, to go through by hand.
-3. **On the commit to be tagged,** ask whether it's ready. This changes nothing and makes no tag:
+2. **On the release line,** `python3 .github/scripts/set_version.py X.Y.Z --release` sets the version and pins the Unraid templates. It also lists each place in the README and the guide that names the last release, to go through by hand.
+3. **The last pull request before the tag is against the release line itself.** It isn't merged. Wait until its checks are green, then ask whether its newest commit is ready. This changes nothing and makes no tag:
 
    ```bash
-   git fetch --tags origin && python3 .github/scripts/release_ready.py vX.Y.Z COMMIT
+   python3 .github/scripts/release_ready.py vX.Y.Z COMMIT
    ```
 
-   It runs what the release's first job runs, on that commit, and names everything that's missing at once. It also asks whether `main` is on a higher version, whether the tag is free, and whether the four checks passed on that commit. The last line is **READY**, **NOT READY**, or **NOT KNOWN** when it couldn't find something out, such as a check that never ran there. NOT KNOWN isn't a yes: look it up, or push so that the check runs.
+   It runs what the release's first job runs, on that commit, and names everything that's missing at once. It also asks whether `main` is on a higher version, whether the tag is free, and whether the four checks passed on that commit. The last line is one of these:
+   - **READY, once the line is moved:** go on with step 4. "Tag is on main or a release line" then shows `--`, because step 4 does that part.
+   - **NOT READY:** the lines with `NO` say what's missing.
+   - **NOT KNOWN:** something isn't settled, such as a clone that is behind or a check that is still running. It isn't a yes. The lines with `??` say what to do.
+
+   Its checks count only when the commit already holds the whole release line; otherwise GitHub tested a merge and not the commit. Don't change the pull request's base: its checks then don't count any more.
+4. **The owner's script for the day** moves the release line to that commit by fast-forward and makes the tag on it, together. No session pushes a release line or a tag. GitHub then shows the pull request as merged. Don't use its merge button: that makes a new commit, on which `e2e-ok` never runs, so the check can't say READY for it.
 
 ## After a release
 

@@ -338,6 +338,14 @@ impl DocKeys {
                 .flat_map(|f| &f.path)
                 .map(|s| s.len() + 1)
                 .sum::<usize>();
+        let blooms = 2 * Bloom::size_for(bytes);
+        // Without room for them the keys are of nothing.
+        let (name, files, bytes) = if crate::memory::take(blooms) {
+            (name, files, bytes)
+        } else {
+            ("", &[][..], 0)
+        };
+        let (counted, mut asked) = (crate::memory::counted(), 0);
         let mut scan = Scan {
             out: IdMap::with_capacity_and_hasher(256, Default::default()),
             pairs: Bloom::for_text(bytes),
@@ -374,6 +382,18 @@ impl DocKeys {
             let Some((file, dirs)) = f.path.split_last() else {
                 continue;
             };
+            // What it holds by now, three times: each part may grow with
+            // the next text, the larger one beside the smaller. The rest is
+            // for what's made of the words on first use.
+            if counted {
+                let most = 3 * scan.bytes();
+                if most > asked {
+                    if !crate::memory::take(most - asked) {
+                        break;
+                    }
+                    asked = most;
+                }
+            }
             let (known, at) = folders.longest(dirs, &mut scan.recent);
             scan.at = at;
             for k in known..dirs.len() {
@@ -948,10 +968,14 @@ impl Bloom {
     /// Sized for a text of `bytes`: eight bits per byte, a little more
     /// than enough for its pairs, at least 8,192.
     fn for_text(bytes: usize) -> Bloom {
-        let bits = (bytes * 8).next_power_of_two().clamp(1 << 13, 1 << 23);
         Bloom {
-            bits: vec![0; bits / 64],
+            bits: vec![0; Bloom::size_for(bytes) / 8],
         }
+    }
+
+    /// The bytes [`Bloom::for_text`] takes.
+    fn size_for(bytes: usize) -> usize {
+        (bytes * 8).next_power_of_two().clamp(1 << 13, 1 << 23) / 8
     }
 
     /// The two bits of a key.
@@ -1436,6 +1460,24 @@ fn pairs(out: &mut Bloom, a: &[u64], b: &[u64]) {
 }
 
 impl<'a> Scan<'a> {
+    /// The bytes held by what grows with the texts read.
+    fn bytes(&self) -> usize {
+        const KEY: usize = size_of::<(u64, u32)>();
+        let v = &self.vocabulary;
+        // A crowded text's own bytes are in `buf` as well.
+        let crowded = v.crowded.capacity();
+        crate::memory::table(self.out.capacity(), KEY)
+            + crate::memory::table(crowded, size_of::<String>())
+            + v.buf.capacity() * if crowded == 0 { 1 } else { 2 }
+            + v.words.capacity() * size_of::<Entry>()
+            + self.words.capacity() * size_of::<Kept>()
+            + self.places.capacity() * size_of::<At>()
+            + self.near_words.capacity() * size_of::<(u64, u32, u32)>()
+            + (self.near.as_ref()).map_or(0, |n| {
+                crate::memory::table(n.closest.capacity(), size_of::<(u64, u8)>())
+            })
+    }
+
     /// Adds one token of ASCII text, at most [`MAX_TOKEN_BYTES`] long, from
     /// its pieces: its key, and its text and starts when it's new.
     fn token(&mut self, hash: u64, pieces: &[&[u8]]) {

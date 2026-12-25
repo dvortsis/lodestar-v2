@@ -217,7 +217,7 @@ impl ResultsBatch {
             }
             write_record(&mut w, r)?;
             if w.out.len() > MAX_PAYLOAD {
-                return Err(Error::TooLarge("payload"));
+                return Err(Error::TooLarge(super::PAYLOAD));
             }
         }
         for s in sealed {
@@ -226,7 +226,7 @@ impl ResultsBatch {
             }
             s.write(&mut w);
             if w.out.len() > MAX_PAYLOAD {
-                return Err(Error::TooLarge("payload"));
+                return Err(Error::TooLarge(super::PAYLOAD));
             }
         }
         Ok(w.out)

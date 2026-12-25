@@ -1,9 +1,11 @@
 <script lang="ts">
 	// The file comparison (§10.6): disclosures, collapsed by default, headed with the server's
-	// `count`. The server sends at most 2,000 rows a list; rows outside the viewport are skipped by
-	// `content-visibility`, so a long list scrolls smoothly without a virtual scroller (no extra JS).
+	// `count`. The server sends at most 2,000 rows a list; the first 50 show, and the rest on request.
+	// Rows outside the viewport are skipped by `content-visibility`, so a long list scrolls smoothly
+	// without a virtual scroller (no extra JS).
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { formatBytes, formatCount } from '$lib/format';
+	import Button from '$lib/ui/controls/Button.svelte';
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { torrentHref } from './href';
@@ -13,6 +15,9 @@
 	const locale = $derived(currentLocale());
 	const sections = $derived(diffSections(data));
 	let opened = $state.raw<Record<string, boolean>>({});
+	const FIRST = 50;
+	/** Which lists show in full, by torrent, so removing one doesn't open another's. */
+	let all = $state<Record<string, boolean>>({});
 
 	function toggled(s: DiffSection, open: boolean) {
 		opened = { ...opened, [s.id]: open };
@@ -34,8 +39,20 @@
 				{s.title} · <span data-testid="compare-diff-{s.id}-count">{filesText(s)}</span>
 			</summary>
 			{#if opened[s.id] && s.list.files.length > 0}
+				{@const files = s.list.files}
+				{@const key = s.hash ?? s.id}
+				<!-- Above the list, so it stays where it was pressed. -->
+				{#if files.length > FIRST}
+					<Button dense onclick={() => (all[key] = !all[key])} data-testid="compare-diff-{s.id}-all"
+						><!-- A list the server shortened never has them all. -->{(all[key] || s.list.truncated
+							? m.compare_diff_show_first
+							: m.compare_diff_show_all)({
+							count: formatCount(all[key] ? FIRST : files.length, locale)
+						})}</Button
+					>
+				{/if}
 				<ul>
-					{#each s.list.files as f, i (i)}
+					{#each all[key] ? files : files.slice(0, FIRST) as f, i (i)}
 						<li class="cmp-file">
 							<Mono wrap>{f.path}</Mono>
 							<span class="cmp-size">{formatBytes(f.size, locale)}</span>

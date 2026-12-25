@@ -248,9 +248,7 @@ describe('network check step', () => {
 		);
 		await fireEvent.click(await screen.findByRole('button', { name: 'Retest' }));
 		await waitFor(() =>
-			expect(screen.getByTestId('wizard-net-limited').textContent).toContain(
-				'Try again in 20 seconds'
-			)
+			expect(screen.getByTestId('wizard-net-limited').textContent).toContain('Try again in 20 s.')
 		);
 	});
 

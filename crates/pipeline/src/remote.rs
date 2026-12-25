@@ -86,6 +86,7 @@ use lodestar_store::{Preparer, QueueHolder, QueuedKey, SourceId, flags};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
+use crate::books::Books;
 use crate::parse::Parses;
 use crate::reverify::{Offers, Refetch, Reverifier, ReverifyStats, Sampler, Verdicts};
 use crate::rollups::{Admit, Rollups, metric};
@@ -459,6 +460,9 @@ pub struct RemoteIntake {
     /// The coordinator's have-filter, once the pipeline sets it: no lease
     /// is granted until it's filled (X-healthz-cold-start).
     have: OnceLock<Weak<crate::Have>>,
+    /// Where a late result's correction is counted with its key's saved
+    /// row, once the pipeline sets it.
+    books: OnceLock<Arc<Books>>,
     pub stats: Arc<RemoteStats>,
     /// The coordinator's own fetcher for re-verification (WK-13b), once
     /// the pipeline sets it.
@@ -594,11 +598,18 @@ impl RemoteIntake {
             admit: Mutex::new(Admit::default()),
             server: RwLock::new(None),
             have: OnceLock::new(),
+            books: OnceLock::new(),
             stats: Arc::new(RemoteStats::default()),
             refetch: OnceLock::new(),
             reverify: RwLock::new(None),
             reverify_stats: Arc::new(ReverifyStats::default()),
         }
+    }
+
+    /// The books of the pipeline's coordinator. Set once, before a server
+    /// runs.
+    pub(crate) fn set_books(&self, books: Arc<Books>) {
+        let _ = self.books.set(books);
     }
 
     /// The coordinator's own fetcher for re-verification, and the node's
@@ -1189,26 +1200,31 @@ impl RemoteIntake {
         // in one step under the authority's lock: a claim, an expiry or
         // another feed in between makes this record stale, never a second
         // lease or a second correction.
-        let Some(token) = self
-            .authority
-            .restore_if_free(worker, key, record, now, checked_at)
-        else {
+        // Its first lease ended with a terminal outcome (it isn't stored or
+        // in flight), and this one will end with another: one correction
+        // beside them keeps harvested = Σ terminal − late + in flight.
+        let leased = self.books.get_or_init(Arc::default).late(
+            &key,
+            &record,
+            || {
+                self.authority
+                    .restore_if_free(worker, key, record, now, checked_at)
+            },
+            || {
+                self.rollups.add(
+                    record.cohort * 3600,
+                    metric::LATE_RESULTS,
+                    record.source,
+                    0,
+                    1,
+                );
+            },
+        );
+        let Some(token) = leased else {
             bump(&self.stats.stale);
             return None;
         };
         r.token = token;
-        // Its first lease ended with a terminal outcome (it isn't stored or
-        // in flight), and this one will end with another: one correction
-        // beside them keeps harvested = Σ terminal − late + in flight.
-        if crate::in_funnel(record.cohort) {
-            self.rollups.add(
-                record.cohort * 3600,
-                metric::LATE_RESULTS,
-                record.source,
-                0,
-                1,
-            );
-        }
         bump(&self.stats.late);
         bump(&self.stats.committed);
         Some(r)

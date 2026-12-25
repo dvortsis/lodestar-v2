@@ -80,6 +80,30 @@ class Parts(unittest.TestCase):
             with self.assertRaises(s.Refused):
                 s.workspace(text, "1.0.0")
 
+    def test_a_lock_file_or_an_api_file_at_another_version_is_refused(self):
+        for name, old, new in (("fuzz/Cargo.lock", 'version = "1.0.0"', 'version = "0.9.0"'),
+                               (s.OPENAPI, '"version": "1.0.0"', '"version": "0.9.0"')):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                for file, text in (("Cargo.toml", '[workspace.package]\nversion = "1.0.0"\n'), ("Cargo.lock", LOCK),
+                                   ("fuzz/Cargo.lock", LOCK), (s.OPENAPI, '{"info": {"version": "1.0.0"}, "paths": {}}')):
+                    p = Path(d, file)
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(text.replace(old, new) if file == name else text, encoding="utf-8")
+                with self.assertRaisesRegex(s.Refused, name):
+                    s.changes(Path(d), "1.1.0")
+
+    def test_a_long_line_shows_the_place_it_means(self):
+        with tempfile.TemporaryDirectory() as d:
+            for top in s.READ:
+                p = Path(d, top)
+                (p.parent if p.suffix else p).mkdir(parents=True, exist_ok=True)
+                if p.suffix:
+                    p.write_text("", encoding="utf-8")
+            Path(d, "README.md").write_text("x" * 300 + " v0.6.1 here and 0.6.1", encoding="utf-8")
+            found = list(s.mentions(Path(d), "0.6.1"))
+        self.assertEqual(len(found), 2)
+        self.assertIn("v0.6.1 here", found[0])
+
     def test_the_lines_that_name_a_version(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
