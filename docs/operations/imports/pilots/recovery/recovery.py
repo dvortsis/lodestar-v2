@@ -3,12 +3,37 @@
 feeder upgrades imported torrents whose metadata isn't verified, measured
 on testerbox over one 24 h DHT run through the VPN.
 
-Four commands, all run as root on testerbox with `python3 -I`:
+The commands, all run as root on testerbox with `python3 -I`:
 
-  count DB              the start or end counts, read-only, with the
+  count DB [--end]      the start or end counts, read-only, with the
                         server stopped: stored torrents, partial file
                         lists, imports not yet verified, and the rows the
-                        feeder can queue. One JSON object on stdout.
+                        feeder can queue. One JSON object on stdout. It
+                        leaves no file beside the store, so a store with a
+                        write-ahead log is a stop. With --end that log is
+                        read too: the copy goes next.
+  fold DB               writes a copy's write-ahead log into its store. A
+                        server that stops cleanly can still leave one.
+  state DB              what the preparation compares: the schema version,
+                        the core version the torrents were judged by,
+                        whether a re-judge is under way, and the verify
+                        feeder's place. Read like `count`.
+  settle --url URL --container NAME --password-file FILE --since EPOCH
+         --until EPOCH --rejudge yes|no
+                        waits while the prepared server re-judges the
+                        stored torrents and its index catches up.
+  prepared BEFORE AFTER --schema SCHEMA_RS --core CORE_RS
+                        checks two `state` results: the store is migrated
+                        and judged by this build, and the feeder hasn't
+                        moved.
+  seal DATA IMAGE_ID    one digest of a copy's files (path, size, time,
+                        mode, owner) and the image: the crawl's copy is the
+                        prepared one, whole and untouched.
+  crawling --container NAME --since EPOCH --until EPOCH
+                        waits until the run's server crawls: the DHT, the
+                        scrape and the feeder are on, fetches rise between
+                        two looks, Docker calls it healthy, and no re-judge
+                        has started.
   watch --until EPOCH --start EPOCH --out DIR --stack DIR
                         every minute, gluetun's and Lodestar's container
                         state, the Docker events since the last check, and
@@ -30,6 +55,7 @@ anything else in it is dropped unread, and `report` checks its own output
 (`clean`) ahead of printing it.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -38,6 +64,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 METRICS_URL = "http://127.0.0.1:8090/metrics"
@@ -80,6 +107,15 @@ VERIFIED = 2
 
 class Stop(Exception):
     """A stop: the run ends here, and the reason goes in the report."""
+
+
+class Unread(Stop):
+    """Docker didn't answer, or not in a way that can be read. The watch
+    stops on it like on any other stop; a wait looks again (MISSED)."""
+
+
+# What a wait takes for one look that failed, not for an answer.
+MISSED = (Unread, OSError, subprocess.TimeoutExpired, ValueError, LookupError, AttributeError)
 
 
 # ---- scrape ---------------------------------------------------------------
@@ -154,10 +190,10 @@ def inspect(name, run=subprocess.run):
     r = run(["docker", "inspect", "--type", "container", "-f", FORMAT, name],
             capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
-        raise Stop("STOP: %s can't be inspected" % name)
+        raise Unread("STOP: %s can't be inspected" % name)
     parts = r.stdout.strip().split("|")
     if len(parts) != 6:
-        raise Stop("STOP: %s's state can't be read" % name)
+        raise Unread("STOP: %s's state can't be read" % name)
     cid, started, running, restarts, health, pid = parts
     return {"id": cid, "started": started, "running": running == "true",
             "restarts": restarts, "health": health, "pid": pid}
@@ -317,11 +353,40 @@ COUNTS = {
 }
 
 
-def counts(db, connect=sqlite3.connect):
-    """The start or end counts, read-only (`mode=ro`), server stopped."""
+def open_stopped(db, connect=sqlite3.connect, log_too=False):
+    """The store of a stopped server, read-only. `immutable`, because a plain
+    read-only open leaves root's own -shm and -wal files beside it, which
+    Lodestar's account then can't open. That skips a write-ahead log, so a
+    store that has one is a stop, unless `log_too` reads it as well."""
     if not os.path.isfile(db) or os.path.islink(db):
         raise Stop("STOP: no store file")
-    conn = connect("file:%s?mode=ro" % db, uri=True)
+    wal = db + "-wal"
+    log = os.path.lexists(wal) and os.lstat(wal).st_size > 0
+    if log and not log_too:
+        raise Stop("STOP: the store has a write-ahead log")
+    return connect("file:%s?mode=ro%s" % (db, "" if log else "&immutable=1"), uri=True)
+
+
+def fold(db, connect=sqlite3.connect):
+    """The write-ahead log of a stopped copy written into its store, by SQLite
+    itself, and gone. Never for `data50m`, which is only read."""
+    wal = db + "-wal"
+    if not os.path.isfile(db) or os.path.realpath(db) != os.path.abspath(db):
+        raise Stop("STOP: no store file, or its path goes through a link")
+    had = os.path.lexists(wal) and os.lstat(wal).st_size > 0
+    conn = connect("file:%s?mode=rw" % db, uri=True)
+    try:
+        busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+    finally:
+        conn.close()
+    if busy or (os.path.lexists(wal) and os.lstat(wal).st_size > 0):
+        raise Stop("STOP: the write-ahead log can't be written into the store")
+    return {"folded": had}
+
+
+def counts(db, connect=sqlite3.connect, log_too=False):
+    """The start or end counts, read-only, server stopped."""
+    conn = open_stopped(db, connect, log_too)
     try:
         return {k: conn.execute(q).fetchone()[0] for k, q in COUNTS.items()}
     finally:
@@ -357,6 +422,213 @@ def versions(db, schema_rs_path, connect=sqlite3.connect):
     if store is None or store > build:
         raise Stop("STOP: the store's schema version doesn't fit the build")
     return {"store": store, "build": build, "pending": store < build}
+
+
+# ---- the preparation ----------------------------------------------------------
+
+SILENT_LOOKS = 10  # a minute apart
+CORE = re.compile(r"^pub const CORE_VERSION: i64 = (\d+);", re.M)
+FEED = ("verify_feed.cursor", "verify_feed.pass_started", "verify_feed.rest_until")
+
+
+def core_version(core_rs):
+    """The core version a build judges by, from crates/filter/src/core.rs."""
+    found = CORE.findall(core_rs)
+    if len(found) != 1:
+        raise Stop("STOP: the build's core version can't be read")
+    return int(found[0])
+
+
+def state(db, connect=sqlite3.connect):
+    """What the preparation changes, and what it mustn't."""
+    conn = open_stopped(db, connect)
+    try:
+        schema = conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0]
+        rows = dict(conn.execute(
+            "SELECT key, value FROM settings WHERE key IN "
+            "('filter.core.judged', 'filter.core.pass', '%s')" % "', '".join(FEED)))
+    finally:
+        conn.close()
+    whole = {k: int(v) for k, v in rows.items()}
+    return {"schema": schema, "core": whole.get("filter.core.judged"),
+            "rejudging": "filter.core.pass" in whole,
+            "feed": {k.split(".")[1]: whole[k] for k in FEED if k in whole}}
+
+
+def check_prepared(before, after, schema, core):
+    """The copy is this build's, and the crawl starts where the imports left it."""
+    if after["schema"] != schema:
+        raise Stop("STOP: the prepared store isn't at the build's schema")
+    if after["rejudging"] or after["core"] != core:
+        raise Stop("STOP: the prepared store isn't judged by the build's core")
+    if after["feed"] != before["feed"]:
+        raise Stop("STOP: the verify feeder moved during the preparation")
+
+
+def log_events(container, since, run=subprocess.run):
+    """How often each re-judge event stands in a container's log since a
+    time. Only counts leave this function."""
+    x = run(["docker", "logs", "--since", str(int(since)), container],
+            capture_output=True, text=True, timeout=120, errors="replace")
+    if x.returncode != 0:
+        raise Unread("STOP: %s's log can't be read" % container)
+    text = x.stdout + x.stderr
+    return {k: len(re.findall(r"\bpipeline\.core_rejudge_%s\b" % k, text))
+            for k in ("started", "done", "failed", "stalled")}
+
+
+class Api:
+    """The prepared server's own API, signed in with the password the
+    preparation made: the session's cookie, and the page's own value that
+    goes with it."""
+
+    def __init__(self, url, password):
+        self.url, self.password, self.session = url, password, None
+
+    def call(self, path, body=None):
+        headers = {"Content-Type": "application/json", "Origin": self.url,
+                   "X-Lodestar-Page": self.session[1] if self.session else "none"}
+        if self.session:
+            headers["Cookie"] = self.session[0]
+        data = None if body is None else json.dumps(body).encode()
+        return urllib.request.urlopen(
+            urllib.request.Request(self.url + path, data=data, headers=headers), timeout=60)
+
+    def lag(self):
+        """Seconds the index is behind the store; signs in when there's no
+        session, or it has ended."""
+        try:
+            if self.session is None:
+                with self.call("/api/v1/login", {"password": self.password}) as f:
+                    self.session = (f.headers["Set-Cookie"].split(";")[0], json.load(f)["page_value"])
+            with self.call("/api/v1/stats") as f:
+                return json.load(f)["index_lag_s"]
+        except urllib.error.HTTPError:
+            self.session = None
+            raise
+
+
+def settle(a, clock=time.time, sleep=time.sleep, seen=None, up=None, lag=None):
+    """Until the re-judge is done (when one is due) and the index holds every
+    stored torrent, looked at twice a minute apart. A batch that fails is
+    tried again by Lodestar, and a range it skips is judged later, so neither
+    ends the wait: `done` comes only once every torrent is judged. Both are
+    counted. A server that ends, one that doesn't answer for SILENT_LOOKS
+    looks in a row, a re-judge that isn't due, or the time limit is a stop."""
+    seen = seen or (lambda: log_events(a.container, a.since))
+    up = up or (lambda: inspect(a.container)["running"])
+    if lag is None:
+        lag = Api(a.url, read(a.password_file).strip()).lag
+    began, quiet, silent = clock(), 0, 0
+    while True:
+        if clock() >= a.until:
+            raise Stop("STOP: the preparation passed its time limit")
+        settled = False
+        try:
+            if not up():
+                raise Stop("STOP: the preparation's server ended")
+            n = seen()
+            if a.rejudge == "no" and n["started"]:
+                raise Stop("STOP: a re-judge started that wasn't due")
+            settled = (a.rejudge == "no" or n["done"] > 0) and lag() == 0
+            silent = 0
+        except MISSED:  # one look that fails isn't worth a day's work
+            silent += 1
+            if silent == SILENT_LOOKS:
+                raise Stop("STOP: the preparation's server doesn't answer")
+        quiet = quiet + 1 if settled else 0
+        if quiet == 2:
+            return {"settled_s": round(clock() - began), "rejudge_failed": n["failed"],
+                    "rejudge_stalled": n["stalled"]}
+        sleep(WATCH_EVERY)
+
+
+def seal(data, image):
+    """One digest over every file and folder of a copy, by path, kind and mode,
+    size, time and owner, and the image it was prepared with. `cp -a` keeps
+    all of these, so a whole copy of the prepared copy has the same seal."""
+    h = hashlib.sha256(image.encode())
+
+    def failed(_):
+        raise Stop("STOP: the copy can't be read")
+
+    if not os.path.isdir(data) or os.path.islink(data):
+        raise Stop("STOP: no copy")
+    for root, dirs, files in os.walk(data, onerror=failed):
+        dirs.sort()
+        for name in [""] + sorted(files) + [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+            path = os.path.join(root, name) if name else root
+            s = os.lstat(path)
+            size = s.st_size if name else 0
+            target = os.readlink(path) if os.path.islink(path) else ""
+            row = (os.path.relpath(path, data), s.st_mode, size, s.st_mtime_ns, s.st_uid, s.st_gid, target)
+            h.update(repr(row).encode())
+    return h.hexdigest()
+
+
+# ---- the crawl's start -------------------------------------------------------
+
+# What only a server with its DHT, its scrape and its verify feeder on shows.
+CRAWL_SERIES = ("dht_routing_nodes", "verify_feed_max_id", "fetch_attempts_total")
+
+
+def crawl_look(text):
+    """Three numbers of a scrape: the DHT's nodes, the feeder's highest id and
+    the fetch attempts, summed over their labels. None for one that's missing."""
+    out = {}
+    for raw in text.splitlines():
+        m = LINE.match(raw.strip())
+        if m and m.group(1).startswith(PREFIX) and m.group(1)[len(PREFIX):] in CRAWL_SERIES:
+            name = m.group(1)[len(PREFIX):]
+            out[name] = out.get(name, 0.0) + float(m.group(3))
+    return [out.get(k) for k in CRAWL_SERIES]
+
+
+def crawling(a, clock=time.time, sleep=time.sleep, look=None, seen=None, get=None, env=None):
+    """Until the run's server crawls: nodes in the DHT's table, the feeder
+    walking, more fetch attempts than at the look before, and Docker calling
+    the container healthy (its first change to that is an event the watch
+    would stop on). A server that ended, a re-judge, or a switch-off the
+    container was given is a stop at once. A look that fails is taken again.
+    The time limit is a stop, so a held or paused crawler ends the run within
+    minutes."""
+    look = look or (lambda: inspect(a.container))
+    seen = seen or (lambda: log_events(a.container, a.since))
+    get = get or scrape
+    env = env or (lambda: container_env(a.container))
+    before = None
+    while clock() < a.until:
+        try:
+            c = look()
+            if not c["running"]:
+                raise Stop("STOP: lodestar not running")
+            if switched_off(env()):
+                raise Stop("STOP: the DHT or the scrape is switched off for the run")
+            if any(seen().values()):
+                raise Stop("STOP: a re-judge runs")
+            nodes, walked, tried = crawl_look(get())
+            if (c["health"] == "healthy" and before is not None and nodes and walked
+                    and tried is not None and tried > before):
+                return
+            before = tried if tried is not None else before
+        except MISSED:
+            pass
+        sleep(30)
+    raise Stop("STOP: nothing is being fetched")
+
+
+def container_env(name, run=subprocess.run):
+    x = run(["docker", "inspect", "--type", "container", "-f", "{{json .Config.Env}}", name],
+            capture_output=True, text=True, timeout=30)
+    if x.returncode != 0:
+        raise Unread("STOP: %s can't be inspected" % name)
+    return json.loads(x.stdout) or []
+
+
+def switched_off(env):
+    """Whether a container's environment carries the preparation's switches."""
+    names = {e.partition("=")[0] for e in env}
+    return bool(names & {"LODESTAR_DHT_ENABLED", "LODESTAR_SCRAPE_ENABLED"})
 
 
 # ---- report -----------------------------------------------------------------
@@ -525,6 +797,30 @@ def args(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("count")
     c.add_argument("db")
+    c.add_argument("--end", action="store_true", help="after the run: read a write-ahead log too")
+    fo = sub.add_parser("fold")
+    fo.add_argument("db")
+    st = sub.add_parser("state")
+    st.add_argument("db")
+    se = sub.add_parser("settle")
+    se.add_argument("--url", required=True)
+    se.add_argument("--container", required=True)
+    se.add_argument("--password-file", required=True)
+    se.add_argument("--since", type=float, required=True)
+    se.add_argument("--until", type=float, required=True)
+    se.add_argument("--rejudge", choices=("yes", "no"), required=True)
+    pr = sub.add_parser("prepared")
+    pr.add_argument("before", help="the `state` before the preparation")
+    pr.add_argument("after", help="the `state` after it")
+    pr.add_argument("--schema", required=True, help="the build's crates/store/src/schema.rs")
+    pr.add_argument("--core", required=True, help="the build's crates/filter/src/core.rs")
+    sl = sub.add_parser("seal")
+    sl.add_argument("data")
+    sl.add_argument("image")
+    cr = sub.add_parser("crawling")
+    cr.add_argument("--container", required=True)
+    cr.add_argument("--since", type=float, required=True)
+    cr.add_argument("--until", type=float, required=True)
     w = sub.add_parser("watch")
     w.add_argument("--until", type=float, required=True, help="the 24 h cap, epoch seconds")
     w.add_argument("--start", type=float, required=True, help="the warm-up's end, epoch seconds")
@@ -541,20 +837,40 @@ def args(argv=None):
     return a
 
 
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def prepared(a):
+    before, after = json.loads(read(a.before)), json.loads(read(a.after))
+    check_prepared(before, after, build_version(read(a.schema)), core_version(read(a.core)))
+    return {"prepared": True, "schema": after["schema"], "core": after["core"]}
+
+
+# Each prints one JSON object, or a stop and exit 1.
+COMMANDS = {
+    "count": lambda a: counts(a.db, log_too=a.end),
+    "fold": lambda a: fold(a.db),
+    "state": lambda a: state(a.db),
+    "versions": lambda a: versions(a.db, a.schema_rs),
+    "settle": settle,
+    "prepared": prepared,
+    "seal": lambda a: {"seal": seal(a.data, a.image)},
+    "crawling": lambda a: {"crawling": crawling(a) is None},
+}
+
+
 def main(argv=None):
     a = args(argv)
-    if a.cmd == "count":
+    if a.cmd in COMMANDS:
         try:
-            print(json.dumps(counts(a.db), sort_keys=True))
-        except (Stop, sqlite3.Error) as e:
-            print(json.dumps({"stopped": str(e) if isinstance(e, Stop) else "STOP: the store can't be read"}))
+            print(json.dumps(COMMANDS[a.cmd](a), sort_keys=True))
+        except Stop as e:
+            print(json.dumps({"stopped": str(e)}))
             return 1
-        return 0
-    if a.cmd == "versions":
-        try:
-            print(json.dumps(versions(a.db, a.schema_rs), sort_keys=True))
-        except (Stop, sqlite3.Error, OSError) as e:
-            print(json.dumps({"stopped": str(e) if isinstance(e, Stop) else "STOP: the versions can't be read"}))
+        except Exception as e:  # noqa: BLE001  its text could name a path or an address
+            print(json.dumps({"stopped": "STOP: %s failed (%s)" % (a.cmd, type(e).__name__)}))
             return 1
         return 0
     if a.cmd == "watch":

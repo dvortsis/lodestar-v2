@@ -131,7 +131,7 @@
 <svelte:window onpointerdown={onwindowpointerdown} />
 
 <!-- The live region is always in the DOM so screen readers register it before content arrives.
-     Toasts never take focus. -->
+     Toasts never take focus. They're a layer above modals (z-50), whose backdrop would dim them. -->
 <div
 	role="region"
 	aria-label={label ?? m.common_notifications()}
@@ -140,7 +140,7 @@
 	bind:this={region}
 	{onfocusin}
 	{onfocusout}
-	class="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex flex-col gap-2 large:left-auto large:w-(--toast-width)"
+	class="toaster pointer-events-none fixed inset-x-4 bottom-4 z-60 flex flex-col gap-2 large:left-auto large:w-(--toast-width)"
 >
 	{#each toasts.items as item (item.id)}
 		{@const Icon = icons[item.kind]}
@@ -174,6 +174,10 @@
 </div>
 
 <style>
+	/* At the top while a dialog or a bottom sheet is open: its buttons are at the bottom. */
+	:global(:root:has(.ls-dialog, .ls-sheet[data-side='bottom'])) .toaster {
+		inset-block: calc(var(--spacing) * 4) auto;
+	}
 	/* Opacity only. --duration-banner is 0 under reduced motion, so the toast just appears. */
 	.toast-in {
 		animation: toast-in var(--duration-banner) var(--ease-out);

@@ -77,10 +77,11 @@ pub use compress::{BlobCodec, Codec, Compressed};
 pub use filetree::{CodecError, FileTree};
 pub use filter::{
     ASIDE_PIN_PREFIX, CORE_AFTER_KEY, CORE_EPOCH_KEY, CORE_FOUND_KEY, CORE_GATE_AFTER_KEY,
+    CORE_GATE_CLAIMS_FAILED_KEY, CORE_GATE_CLAIMS_FAILED_SINCE_KEY, CORE_GATE_CLAIMS_KEY,
     CORE_GATE_FAILED_KEY, CORE_GATE_FAILED_SINCE_KEY, CORE_GATE_KEY, CORE_GATE_SQL,
     CORE_GATE_STALL_AFTER, CORE_HELD_KEY, CORE_JUDGED_KEY, CORE_PASS_KEY, CORE_PHASE_KEY,
     CORE_SEEN_KEY, CORE_START_KEY, CORE_UNREADABLE_KEY, CoreGate, CorePass, FLOOR_RULES,
-    FilesBound, FilterHit, FilterState, Filtered, Floored, Held, HoldRow, KEPT_RULES,
+    FilesBound, FilterHit, FilterState, Filtered, Floored, GATE_DONE, Held, HoldRow, KEPT_RULES,
     LATEST_HITS_CHUNK, Quarantined, Refiled, SHADOW, SigAside, Tombstone, WORKER_FLOOR_PREFIX,
     held_rule, hold_rank, is_floor_hold, is_kept_hold,
 };
@@ -115,6 +116,7 @@ pub use schema::{PACKS_DEFAULTS_KEY, PACKS_FRESH_KEY, SNAPSHOT_MARGIN, latest_sc
 pub use settings::RawSetting;
 pub use sources::{
     MAX_SOURCES, QueueHolder, QueuedKey, SourceId, SourceRow, SourceSetting, SourceState,
+    SourceWrites,
 };
 pub use subscriptions::{ListCounts, NewSubscription, Refresh, Subscription};
 pub use swarm::{
@@ -167,6 +169,21 @@ pub mod flags {
     /// stored torrents ([`crate::Store::set_rejudged_at`]) keeps them,
     /// adding what today's rules give, and never clears one.
     pub const MARKS_KEPT: i64 = 1 << 16;
+    /// What the info dict alone says ([`crate::Prepared::flags`]): a check
+    /// of a remote row ([`crate::Store::settle_remote`]) compares these.
+    pub const FROM_DICT: i64 = PRIVATE | V2 | HYBRID | PADDING | SYMLINKS | SINGLE_FILE | WARNINGS;
+    /// What this server sets on a row, whatever its dict says: never a
+    /// difference in such a check.
+    pub const SET_HERE: i64 = IMPORTED
+        | BACKFILL
+        | FILES_PARTIAL
+        | PRIVATE_SOURCE
+        | HIDDEN
+        | DEMOTED
+        | FLAGGED
+        | REMOTE_UNVERIFIED
+        | LIST_PENDING
+        | MARKS_KEPT;
     /// What no reader serves ([`crate::Store::serves`]): a row with any of
     /// these bits isn't shown, sent or indexed.
     pub const UNSERVED: i64 = LIST_PENDING;

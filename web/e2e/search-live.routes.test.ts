@@ -87,3 +87,71 @@ test('a full registry (429) falls back to the 30 s probe', async ({ page, go, mo
 		await expect(banner).toHaveText('4 new results', { timeout: 1_000 });
 	}).toPass({ timeout: 10_000 });
 });
+
+test('the count lasts as long as its rows: a page or the drawer keeps it, another search starts over', async ({
+	page,
+	go,
+	mock
+}) => {
+	const events = await liveEvents(page);
+	server(mock, (sent) =>
+		body(hits(50, sent.cursor ? 50 : 0), { next_cursor: sent.cursor ? null : 'p2', total: 100 })
+	);
+	let n = 0;
+	mock.on('registerSearchLive', (() => ({
+		status: 200,
+		body: { id: `a${++n}`, since: 100 }
+	})) as never);
+	const banner = page.getByTestId('results-live');
+	/** News for the registration in use, once the page holds it. */
+	const news = async (registered: number) => {
+		await expect.poll(() => events.answered(LIVE), { timeout: 10_000 }).toBe(registered);
+		await events.send('search_live', { id: `a${registered}`, matched: 4, through: 105 });
+		await expect(banner).toHaveText('4 new results');
+	};
+	const calls = () => [
+		mock.calls('registerSearchLive').length,
+		mock.calls('releaseSearchLive').length
+	];
+	await page.setViewportSize({ width: 1366, height: 800 });
+	await go('/search?q=lantern');
+	await expect(page.locator('[data-keys-ready]')).toBeVisible();
+	await news(1);
+
+	// The drawer, twice: the same registration, and the banner stays.
+	for (let i = 0; i < 2; i++) {
+		await rowOf(page, 1).focus();
+		await page.keyboard.press('Enter');
+		await expect(page.getByTestId('drawer')).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(page.getByTestId('drawer')).toHaveCount(0);
+		await expect(rowOf(page, 1)).toBeFocused();
+		await expect(banner).toHaveText('4 new results');
+		expect(calls()).toEqual([1, 0]);
+	}
+
+	// The next page goes under the rows; what is new is above them.
+	await page.locator('[data-results-more]').focus();
+	await expect(page.getByTestId('results-end')).toBeAttached();
+	await expect(banner).toHaveText('4 new results');
+	expect(calls()).toEqual([1, 0]);
+
+	// Another sort, another query, and Back to the first: each starts from nothing, on its own
+	// registration, with the one before released.
+	await page.locator('.tb select[id$="-sort"]').selectOption({ label: 'Largest' });
+	await expect(banner).toHaveCount(0);
+	await news(2);
+	await expect.poll(calls).toEqual([2, 1]);
+	const box = page.getByRole('combobox', { name: 'Search torrents' });
+	await box.focus();
+	await page.keyboard.press('End');
+	await page.keyboard.type(' keeper');
+	await page.keyboard.press('Enter');
+	await expect(banner).toHaveCount(0);
+	await news(3);
+	await expect.poll(calls).toEqual([3, 2]);
+	await page.goBack();
+	await expect(banner).toHaveCount(0);
+	await news(4);
+	await expect.poll(calls).toEqual([4, 3]);
+});

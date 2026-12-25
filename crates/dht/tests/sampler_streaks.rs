@@ -44,6 +44,7 @@ fn config(bootstrap: Vec<String>, escalate: bool) -> Config {
         utp: None,
         shard: None,
         sample_interval_scale: 1,
+        may_start: None,
         sampler_cooldown_split: false,
         sample_backoff_escalate: escalate,
         guard: None,

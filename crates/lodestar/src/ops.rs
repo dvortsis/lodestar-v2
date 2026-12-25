@@ -522,6 +522,7 @@ fn source(v: SourceView, companion: CompanionState) -> Source {
         consent_version: v.consent_version.clone(),
         credential_spec: credential_spec(policy.credentials),
         credentials: v.credentials.clone(),
+        credentials_removed: v.credentials_removed.clone(),
         editable: editable(v.status.config_editable),
         egress: SourceEgress {
             live: v.status.egress.as_ref().map(egress_live),
@@ -816,6 +817,23 @@ impl OpsApi for Ops {
                 .update_credentials(id, &self.credentials, changes)
                 .await
                 .map(|v| self.source(v))
+                .map_err(source_error)
+        })
+    }
+
+    fn hand_over_source(
+        &self,
+        id: u8,
+        expected: Option<String>,
+        config: String,
+        credential: (&'static str, Secret),
+        row: (&'static str, String),
+    ) -> BoxFuture<'_, Result<bool, OpsError>> {
+        Box::pin(async move {
+            let id = SourceId::new(id).ok_or(OpsError::UnknownSource)?;
+            self.control
+                .hand_over_source(id, &self.credentials, expected, config, credential, row)
+                .await
                 .map_err(source_error)
         })
     }

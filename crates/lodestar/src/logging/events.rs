@@ -1458,6 +1458,56 @@ lodestar_log::catalogue! {
         message: "A worker's result didn't match the torrent this server fetched itself",
         fields: { worker: Label, mismatch: Label },
     }
+    /// Most of a worker's re-verifications (WK-13b) settled nothing: nobody
+    /// had those torrents, or this server reads them in another way. Once
+    /// per worker and start; it's no quarantine.
+    WORKERS_CHECKS_UNVERIFIABLE {
+        id: "workers.checks_unverifiable",
+        component: Workers,
+        level: Warn,
+        message: "Most of a worker's checked results couldn't be confirmed",
+        fields: { worker: Label, checked: Label, unverifiable: Label },
+    }
+    /// Most of a worker's results picked for re-verification were never
+    /// checked: too many at once, or this server couldn't get to them in
+    /// time. Once per worker and start.
+    WORKERS_CHECKS_DROPPED {
+        id: "workers.checks_dropped",
+        component: Workers,
+        level: Warn,
+        message: "Most of a worker's results picked for a check weren't checked: this server couldn't get to them",
+        fields: { worker: Label, picked: Label, dropped: Label },
+    }
+    /// A worker sent two different results for one torrent it was given.
+    /// Once per worker and start.
+    WORKERS_CONTRADICTED {
+        id: "workers.contradicted",
+        component: Workers,
+        level: Warn,
+        message: "A worker sent two different results for the same torrent",
+        fields: { worker: Label },
+    }
+    /// Once a day, for each worker that sent results: how many, how many of
+    /// them this server really compared with the torrent itself, and that
+    /// as a share of 100,000 (500 is the aim). `gone`: the torrent was no
+    /// longer that worker's to check, or never stored. `put_off`: checks
+    /// this server had to try again later.
+    WORKERS_CHECKED {
+        id: "workers.checked",
+        component: Workers,
+        level: Info,
+        message: "How many of a worker's results were checked in the last day",
+        fields: {
+            worker: Label,
+            results: Label,
+            checked: Label,
+            per_100k: Label,
+            unverifiable: Label,
+            gone: Label,
+            dropped: Label,
+            put_off: Label,
+        },
+    }
     /// A worker was quarantined: it gets no new work, its leases went back
     /// to other workers, and what it sends is refused until it's released.
     WORKERS_QUARANTINED {

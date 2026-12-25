@@ -132,6 +132,19 @@ pub trait SourcePlugin: Send + Sync {
         Err(ConfigRefusal("this source has no settings to change"))
     }
 
+    /// The addresses a start would contact, built from the settings saved
+    /// now (`None`: nothing is saved), for a plugin whose address comes from
+    /// them; empty while they name none. Each in its parsed form, so two
+    /// spellings of one address are equal. The credentials the plugin
+    /// declares are only ever sent there, so a change of address drops
+    /// them. `None` from a plugin that doesn't say: if its settings can be
+    /// written, any change of them counts as another address, and as one
+    /// that isn't `https`. A plugin whose settings can't be written needn't
+    /// say: its manifest lists its addresses.
+    fn saved_addresses(&self, _config: Option<&str>) -> Option<Vec<String>> {
+        None
+    }
+
     /// Whether it reads its credentials once, when it's built, and keeps
     /// using those until the next start. A credential saved since then
     /// is shown as waiting for a restart (`restart_required`). Plugins

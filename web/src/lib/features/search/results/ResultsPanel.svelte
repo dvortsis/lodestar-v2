@@ -348,10 +348,7 @@
 					// Another width (a phone turned round) is another layout: `y` means nothing in it.
 					if (was?.active !== active || was.width !== innerWidth) return;
 					scrollTo(0, y); // last: the list has taken in the layout without the drawer
-					if (list?.columns?.() !== was.cols)
-						list?.returnTo?.(y); // Cards: once its columns are back
-					// "N new results" may have come meanwhile, over the row's old place.
-					else pins?.clear();
+					if (list?.columns?.() !== was.cols) list?.returnTo?.(y); // Cards: once its columns are back
 				});
 		};
 	});
@@ -432,7 +429,9 @@
 		if (!foot?.contains(document.activeElement)) return;
 		const more = had > from;
 		const over = results.expired && results.refining;
-		const here = onScreen(foot);
+		// In Table, not below the end of its box either.
+		const box = foot.closest('.rt-scroll')?.getBoundingClientRect();
+		const here = onScreen(foot) && !(box && foot.getBoundingClientRect().top > box.bottom);
 		void tick().then(() =>
 			over || (more && here)
 				? nav()?.moveTo(over ? 0 : from)
@@ -442,6 +441,12 @@
 						)
 						?.focus({ preventScroll: !here })
 		);
+	});
+	// The rows an expired page brings may all be new: the row with focus goes, and row 1 takes it.
+	$effect.pre(() => {
+		void results.query;
+		if (!results.expired || !listEl?.contains(document.activeElement)) return;
+		void tick().then(() => document.activeElement === document.body && nav()?.moveTo(0));
 	});
 	// A failed search or a list that started over says so above the rows. A reader further down goes
 	// to it, as to a new query's rows: the filter shows as applied, but the rows are the old ones.
@@ -470,7 +475,8 @@
 			return;
 		}
 		// From outside the list, j/k go to the active row first (row 1 on a fresh list).
-		if (listEl?.contains(document.activeElement)) nav()?.move(by);
+		const at = document.activeElement;
+		if (listEl?.contains(at) && !foot?.contains(at)) nav()?.move(by);
 		else nav()?.moveTo(active);
 	}
 
@@ -498,7 +504,9 @@
 		)?.dataset.hash;
 	}
 	function focusOut(event: FocusEvent) {
-		if (listEl?.contains(event.relatedTarget as Node | null)) return;
+		const to = event.relatedTarget as Node | null;
+		// Table's foot is in the list's element, and is no row.
+		if (listEl?.contains(to) && !foot?.contains(to)) return;
 		setCommandTarget(null);
 	}
 
@@ -676,6 +684,36 @@
 	}
 </script>
 
+<!-- Under the last row: Load more, the end line, or a failed page. Table has it in its own scroll box. -->
+{#snippet under()}
+	<div bind:this={foot}>
+		<div class="rp-foot">
+			{#if results.hasMore}
+				<Button
+					dense
+					data-results-more
+					loading={results.loadingMore}
+					onclick={() => void results.loadMore()}>{m.search_results_load_more()}</Button
+				>
+			{:else if !results.moreError}
+				<p class="rp-end" tabindex="-1" data-results-end data-testid="results-end">
+					{m.search_results_end()}
+				</p>
+			{/if}
+		</div>
+		{#if results.moreError}
+			{@const off = patternOff(results.moreError)}
+			<!-- Pattern searches turned off since the first page: the results banner's message,
+				 and no Retry, which would fail again; focus moves to the message instead. -->
+			<Banner kind="error" class="rp-banner" action={off ? undefined : retry}>
+				<span tabindex="-1" data-results-retry={off || null}
+					>{off ? m.search_results_error_pattern_off() : m.search_results_more_error()}</span
+				>
+			</Banner>
+		{/if}
+	</div>
+{/snippet}
+
 <!-- The banners' Retry, the footer's too (`retry` reloads the next page after a failed one). -->
 {#snippet retry()}
 	<Button dense data-results-retry onclick={() => void results.retry()}
@@ -805,6 +843,7 @@
 							hasMore={results.hasMore}
 							onLoadMore={() => void results.loadMore()}
 							onOpen={(h: SearchHit) => void open(h)}
+							foot={under}
 							bind:active
 						/>
 					{/if}
@@ -832,7 +871,7 @@
 						{#snippet row(r)}
 							{#if G && G.isGroupRow(r)}
 								<div role="gridcell" class="rp-cell" data-hash={G.hitOf(r).hash}>
-									<G.VersionRow row={r} testid="result-{r.key}" />
+									<G.VersionRow row={r} {density} testid="result-{r.key}" />
 								</div>
 							{:else}
 								{@const hit = r as SearchHit}
@@ -865,32 +904,7 @@
 					</VirtualList>
 				{/if}
 			</div>
-			<div bind:this={foot}>
-				<div class="rp-foot">
-					{#if results.hasMore}
-						<Button
-							dense
-							data-results-more
-							loading={results.loadingMore}
-							onclick={() => void results.loadMore()}>{m.search_results_load_more()}</Button
-						>
-					{:else if !results.moreError}
-						<p class="rp-end" tabindex="-1" data-results-end data-testid="results-end">
-							{m.search_results_end()}
-						</p>
-					{/if}
-				</div>
-				{#if results.moreError}
-					{@const off = patternOff(results.moreError)}
-					<!-- Pattern searches turned off since the first page: the results banner's message,
-					     and no Retry, which would fail again; focus moves to the message instead. -->
-					<Banner kind="error" class="rp-banner" action={off ? undefined : retry}>
-						<span tabindex="-1" data-results-retry={off || null}
-							>{off ? m.search_results_error_pattern_off() : m.search_results_more_error()}</span
-						>
-					</Banner>
-				{/if}
-			</div>
+			{#if !tableView}{@render under()}{/if}
 			{#if Bar && selection.count > 0}<Bar />{/if}
 		{/if}
 	{/if}

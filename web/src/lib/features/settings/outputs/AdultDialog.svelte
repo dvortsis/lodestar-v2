@@ -23,7 +23,7 @@
 	</div>
 	{#snippet footer()}
 		<span bind:this={cancelEl} class="contents">
-			<Button variant="quiet" onclick={() => onanswer(false)} data-testid="outputs-adult-cancel">
+			<Button onclick={() => onanswer(false)} data-testid="outputs-adult-cancel">
 				{m.settings_outputs_adult_cancel()}
 			</Button>
 		</span>

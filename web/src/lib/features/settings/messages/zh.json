@@ -420,7 +420,7 @@
 	"settings_screen_listener_password": "您的 Lodestar 密码",
 	"settings_screen_listener_approve": "批准并重新测试",
 	"settings_screen_listener_changed": "此端口上监听的应用已变化。请重新测试以查看其运行账户。",
-	"settings_screen_listener_unverified": "Lodestar 无法确定是哪个账户在此地址上监听，因此不会发送凭据。如果应用运行在容器中，请输入容器在其网络上的地址，或使用应用的 HTTPS 地址。",
+	"settings_screen_listener_unverified": "Lodestar 无法确定是哪个程序在此地址上监听，因此不会发送凭据。如果应用运行在容器中，请输入容器在其网络上的地址，或使用应用的 HTTPS 地址。如果配套组件与该应用使用同一账户运行，请让 Lodestar 使用单独的账户运行。",
 	"settings_screen_listener_approved": "已批准：端口 {port} 上的 {account}",
 	"settings_screen_listener_remove": "撤销批准"
 }

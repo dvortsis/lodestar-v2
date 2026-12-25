@@ -625,7 +625,7 @@ mod tests {
     }
 
     /// While the core gate is set, a collection lists and counts only
-    /// the entries the core re-judge has judged.
+    /// the entries the core has judged again.
     #[test]
     fn a_collection_leaves_out_what_the_core_gate_holds_back() {
         let mut s = test_store(4);
@@ -643,6 +643,8 @@ mod tests {
         s.set_core_switch("CS-3a", true).unwrap();
         assert!(shown(&s).is_empty());
         assert_eq!(s.collections_shown(false, None).unwrap()[0].items, 0);
+        // The claims are judged: the re-judge alone moves it.
+        s.set_core_gate_claims(crate::GATE_DONE, i64::MAX).unwrap();
         let pass = s.core_rejudge_due(1).unwrap().unwrap();
         let second = crate::CorePass {
             phase: 2,
