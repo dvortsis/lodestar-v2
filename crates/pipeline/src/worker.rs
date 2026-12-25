@@ -597,7 +597,7 @@ impl PrepareStage {
                     while let Some(item) = pending.pop_front() {
                         let fk: &FetchedKey = item.borrow();
                         let source_adult = adult.any(fk.sources);
-                        match prepare_one(
+                        match prepare_caught(
                             &mut preparer,
                             &engine,
                             &parses,
@@ -797,6 +797,35 @@ impl Done {
     }
 }
 
+/// [`prepare_one`], with a panic in it (a bug) kept to its own torrent: an
+/// `Invalid` loss, so the stage and every other key go on. The loss ends
+/// the key's lease, and nothing tries it again: found once more while the
+/// pool remembers it, it's a loss without a fetch
+/// ([`WorkerFunnel::duplicate`]), and after that one fetch and one loss.
+fn prepare_caught(
+    preparer: &mut Preparer,
+    engine: &Engine,
+    parses: &Parses,
+    oversize: &OversizeCounts,
+    fk: &FetchedKey,
+    source_adult: bool,
+) -> Result<Done, Loss> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        prepare_one(preparer, engine, parses, oversize, fk, source_adult)
+    }))
+    .unwrap_or_else(|_| {
+        // Neither the preparer nor the thread's buffers are used again as
+        // the panic left them.
+        *preparer = preparer.renewed();
+        lodestar_filter::memory::start_over();
+        lodestar_log::log_event!(
+            crate::log_events::PREPARE_CRASHED,
+            key = lodestar_log::Torrent(&fk.key.0)
+        );
+        Err(Loss::Invalid)
+    })
+}
+
 /// Parses, prepares, enriches and judges one fetched info dict. A key in
 /// the floor's hash list is refused before parsing; every other verdict
 /// goes to the writer, which records it and re-checks it (§19.4).
@@ -848,6 +877,8 @@ fn prepare_one(
             );
             Loss::Invalid
         })?;
+    #[cfg(test)]
+    tests::panic_if_asked(&prepared.name);
     // Enrichment runs here, on the worker side (§19.4).
     let files = file_list(info);
     let (enriched, class) = crate::enrich::enrich_infos(&prepared.name, &files);
@@ -938,6 +969,13 @@ mod tests {
 
     const K: InfoHash = InfoHash([1; 20]);
     const H: Duration = Duration::from_secs(1200);
+
+    /// A torrent of this name makes `prepare_one` panic, as a bug would.
+    const CRASHES: &str = "The prepare stage fails on this one";
+
+    pub(super) fn panic_if_asked(name: &str) {
+        assert!(name != CRASHES, "asked to fail by a test");
+    }
 
     fn tracking() -> WorkerLeases {
         WorkerLeases::tracking_out(H)
@@ -1744,6 +1782,96 @@ mod tests {
         assert_eq!(gate.excluded(Excluded::InvalidMetainfo), 1);
         assert_eq!(gate.excluded(Excluded::FailedVerification), 0);
         assert_eq!(gate.new_verified(Origin::Network), 0);
+    }
+
+    /// A torrent whose preparing panics is one loss, once per lease: the
+    /// torrents before and after it, in its batch and in later ones, are
+    /// prepared as ever, and the stage ends only when its input does. The
+    /// same torrent again, under a new lease, is one loss again.
+    #[tokio::test]
+    async fn a_torrent_that_panics_is_lost_alone() {
+        let raws = [
+            info("Before"),
+            info(CRASHES),
+            info("After"),
+            info(CRASHES),
+            info("Last"),
+        ];
+        let source = SourceId::new(1).unwrap();
+        // All in one batch, then one at a time.
+        for batch_max in [8, 1] {
+            let coordinator = Arc::new(Coordinator::new(1, 600, Arc::new(FunnelCounts::default())));
+            let leases = Arc::new(WorkerLeases::default());
+            let gate = Arc::new(GateStats::new(0));
+            let stats = Arc::new(WriterStats::default());
+            let store = Store::open_in_memory(StoreConfig::default()).unwrap();
+            let stage = PrepareStage {
+                oversize: Arc::default(),
+                parses: Parses::main(16 << 20),
+                worker: WorkerId::LOCAL,
+                preparer: store.preparer(),
+                filter: Arc::new(crate::default_filter()),
+                reports: coordinator.clone(),
+                leases: leases.clone(),
+                stats: stats.clone(),
+                gate: gate.clone(),
+                adult: AdultSources::default(),
+                batch_max,
+                batch_wait: Duration::from_millis(1),
+            };
+            let (in_tx, in_rx) = mpsc::channel(8);
+            let (out_tx, mut out_rx) = mpsc::channel(8);
+            let task = tokio::spawn(stage.run(in_rx, out_tx));
+            for (n, raw) in raws.iter().enumerate() {
+                let key = InfoHash(lodestar_peer_wire::testing::Seed::v1(raw.clone()).info_hash);
+                // The same torrent again only once its first loss ended
+                // its lease, as a source would find it again.
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    while leases.holds(&key) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the loss ended the lease");
+                let claim = Claim {
+                    key,
+                    source,
+                    strategy: 0,
+                    at: 0,
+                };
+                let Claimed::Granted(token) = coordinator.claim(WorkerId::LOCAL, claim, 0) else {
+                    panic!("granted: torrent {n}")
+                };
+                leases.insert(key, token);
+                let fk = FetchedKey {
+                    key,
+                    fetched: Fetched {
+                        info: raw.clone(),
+                        v2: false,
+                        encrypted: false,
+                        pex: Vec::new(),
+                        client: None,
+                    },
+                    source,
+                    sources: 1 << source.get(),
+                    cohort: 0,
+                    strategy: 0,
+                    discovered_at: 0,
+                    private_source: false,
+                };
+                in_tx.send(fk).await.unwrap();
+            }
+            drop(in_tx);
+            let mut names = Vec::new();
+            while let Some(r) = out_rx.recv().await {
+                names.push(r.torrent.name);
+            }
+            task.await.expect("the stage ended with its input");
+            assert_eq!(names, ["Before", "After", "Last"]);
+            assert_eq!(stats.invalid.load(Ordering::Relaxed), 2, "one a lease");
+            assert_eq!(gate.excluded(Excluded::InvalidMetainfo), 2);
+            assert!(leases.is_empty(), "no lease is left behind");
+        }
     }
 
     /// Prepare judges a fetched torrent's other view too: a rule that only
