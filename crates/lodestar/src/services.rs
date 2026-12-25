@@ -1774,10 +1774,10 @@ async fn record_stop(mut store: Store, queued: usize) -> bool {
 
 /// Folds the stop's last writes into the store's main file (blocking). The
 /// writer's own checkpoint came before them, and SQLite's at the last close
-/// isn't certain: a connection can still be open as the process ends, and
-/// of two that close at the same moment, each can take the other for one
-/// that stays (X-stop-checkpoint). A failure is logged and no more: the
-/// writes are safe in the WAL, which the next open reads.
+/// isn't certain: of two connections that close at the same moment, each can
+/// take the other for one that stays (X-stop-checkpoint). A failure is
+/// logged and no more: the writes are safe in the WAL, which the next open
+/// reads.
 fn empty_the_log(store: &Store) {
     let error = match store.checkpoint_within(LAST_CHECKPOINT_WAIT) {
         Ok(true) => return,
@@ -2728,8 +2728,9 @@ mod stop_tests {
     }
 
     /// A reader that keeps the WAL from being emptied costs the stop
-    /// [`LAST_CHECKPOINT_WAIT`], not the store's 5 s busy timeout, and the
-    /// stop is still clean.
+    /// [`LAST_CHECKPOINT_WAIT`], not the connection's busy timeout, and the
+    /// stop is still clean. That timeout is 30 s here, not the store's 5, so
+    /// a slow machine's stop can't be taken for one without the limit.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_reader_on_the_wal_holds_a_stop_for_its_limit_only() {
         crate::test_log::install();
@@ -2748,16 +2749,16 @@ mod stop_tests {
             .connection()
             .execute_batch("BEGIN; SELECT count(*) FROM events;")
             .unwrap();
+        let store = stopped.store;
+        let timeout = Duration::from_secs(30);
+        store.connection().busy_timeout(timeout).unwrap();
         let began = std::time::Instant::now();
-        let stop = finish_stop(Some(stopped.store), stopped.failed, stopped.queued).await;
+        let stop = finish_stop(Some(store), stopped.failed, stopped.queued).await;
         let took = began.elapsed();
         assert_eq!(stop, Stop::Clean);
         assert!(wal_bytes(&db) > 0, "the reader held nothing");
         assert!(took >= LAST_CHECKPOINT_WAIT, "{took:?}");
-        assert!(
-            took < LAST_CHECKPOINT_WAIT + Duration::from_secs(3),
-            "{took:?}"
-        );
+        assert!(took < Duration::from_secs(10), "{took:?}");
         assert!(crate::test_log::text().lines().any(|l| {
             l.contains(r#"event="pipeline.checkpoint_failed""#) && l.contains("busy")
         }));

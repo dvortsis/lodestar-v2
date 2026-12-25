@@ -2261,6 +2261,8 @@ impl Store {
     /// [`checkpoint`](Store::checkpoint), waiting at most `wait` for other
     /// connections instead of the store's busy timeout. Whether the WAL is
     /// empty now: a reader still on it, or a writer, leaves it as it is.
+    /// While another connection is checkpointing, SQLite says busy at once,
+    /// without waiting.
     pub fn checkpoint_within(&self, wait: std::time::Duration) -> Result<bool> {
         self.conn.busy_timeout(wait)?;
         let busy = self
