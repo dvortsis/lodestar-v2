@@ -11,4 +11,4 @@ After a rules change that makes the child-safety core hold more, Lodestar checks
   - **It's the same for everybody who may read it.** Only a signed-in session can: the endpoint refuses API keys, as before.
 - **A stuck check reads the same here.** Insights says what to do about it. There's no link to it, which would have cost more bytes.
 - **What it costs the server:** the read takes 20 µs (median; 70 µs at the 99th percentile) while a check runs, and 3 µs otherwise, on a store with 5 million torrents, measured on a cloud machine. It's one seek for the highest id and a few settings by key, so it doesn't grow with the library.
-- **Sizes** (runner, §2.26): "Search results" 48,330 → 48,452 B and "Search index-state banners" 4,639 → 5,441 B. Search's first load doesn't change.
+- **Sizes** (runner, §2.26): "Search results" 48,595 → 48,707 B and "Search index-state banners" 4,639 → 5,441 B. Search's first load doesn't change.
