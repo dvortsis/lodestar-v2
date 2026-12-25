@@ -5,13 +5,17 @@ name: Companions, for real
 # shipped systemd unit, and looks at them from outside
 # (tools/companions-smoke/README.md). Not part of `ci-ok`.
 #
+# A second job runs the pinned gluetun with Lodestar's Compose text and a
+# stand-in for the VPN provider, and records what leaves its network.
+#
 # This log is public. It names the checks only when all of them held;
 # otherwise the report is encrypted to fuzz/findings.pem. Don't add a step
 # that prints the service's journal or a companion's answers.
 #
 # Nothing crawls: the DHT is off and the crawler paused, firewall rules set
 # before the first start let the service out over HTTPS only, qBittorrent has
-# no torrent and Prowlarr no indexer. The smoke checks each of these.
+# no torrent and Prowlarr no indexer. The smoke checks each of these. The
+# container behind gluetun only tries a few fixed addresses.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -20,6 +24,8 @@ on:
       - "tools/companions-smoke/**"
       - "crates/companions/data/catalogue.json"
       - "packaging/systemd/lodestar.service"
+      - "packaging/companions/gluetun-post-rules.txt"
+      - "crates/companions/tests/golden/compose/gluetun.yml"
       # Read by the smoke: the certificate and the Legal Notice's version.
       - "fuzz/findings.pem"
       - "crates/api/src/legal.rs"
@@ -73,3 +79,21 @@ jobs:
           # `exec`: a cancelled job's signal reaches the smoke, which still prints its report.
           exec sudo env GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
             python3 -I tools/companions-smoke/smoke.py --lodestar target/release/lodestar
+
+  gluetun:
+    name: real gluetun, leak test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: the smoke's own tests
+        run: python3 -I -m unittest discover -s tools/companions-smoke -p 'test_*.py' -v
+      - name: tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends tcpdump wireguard-tools
+      - name: leak test
+        timeout-minutes: 30
+        run: |
+          exec sudo env GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$GITHUB_STEP_SUMMARY" \
+            python3 -I tools/companions-smoke/leak.py

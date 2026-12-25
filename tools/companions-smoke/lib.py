@@ -174,8 +174,8 @@ class Report:
         self._row("ok" if ok else "FAIL", name, detail)
         return ok
 
-    def need(self, name: str, ok: bool, detail: str = "") -> None:
-        if not self.check(name, ok, detail):
+    def need(self, name: str, ok: bool, detail: str = "", private: bool = False) -> None:
+        if not self.check(name, ok, detail, private):
             raise StageFailed(name)
 
     def note(self, name: str, detail: str) -> None:
