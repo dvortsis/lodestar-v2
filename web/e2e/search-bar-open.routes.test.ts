@@ -228,6 +228,91 @@ for (const text of [1, 2])
 		await expect.poll(whole).toBeGreaterThanOrEqual(1);
 	});
 
+for (const [what, query] of [
+	[
+		'long query',
+		'lantern keeper res:1080p codec:x265 size:>=4000 lang:en -cam audio:flac group:foo'
+	],
+	['240-character word', 'lantern'.repeat(35).slice(0, 240)]
+] as const)
+	for (const width of [320, 768])
+		test(`a ${what} stays inside the bar, ${width} px`, async ({ page, go, mock }) => {
+			server(mock, () => body(hits(3)));
+			await page.setViewportSize({ width, height: 800 });
+			await go(`/search?q=${encodeURIComponent(query)}`);
+			await expect(page.locator('#search-query-message[data-live]')).toHaveCount(1);
+			await expect(field(page)).toHaveText(query);
+			expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+			const syntax = (await button(page, 'Syntax').boundingBox())!;
+			expect(syntax.x + syntax.width).toBeLessThanOrEqual(width);
+		});
+
+// Safari doesn't focus a button or a checkbox that is pressed: focus goes to the nearest parent that
+// can have it, <main> as a rule. There's no WebKit here, so the press is imitated.
+const pressLikeSafari = (page: Page) =>
+	page.evaluate(() =>
+		addEventListener(
+			'mousedown',
+			(event) => {
+				if (!(event.target as Element).closest('button, label, input[type="checkbox"]')) return;
+				event.preventDefault();
+				document.querySelector('main')!.focus();
+			},
+			true
+		)
+	);
+for (const [name, role, title] of [
+	['Builder', 'region', 'Query builder'],
+	['Natural phrasing', 'region', 'Natural phrasing preview'],
+	['Syntax', 'dialog', 'Search syntax']
+] as const)
+	test(`${name} opens at the first press in Safari`, async ({ page, go, mock }) => {
+		server(mock, () => body(hits(3)));
+		await go('/search?q=lantern');
+		await expect(grid(page)).toBeVisible();
+		await pressLikeSafari(page);
+		await button(page, name).click();
+		await expect(page.getByRole(role, { name: title })).toBeVisible();
+	});
+
+test('Escape closes the column chooser after a press in Safari', async ({ page, go, mock }) => {
+	server(mock, () => body(hits(3)));
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await go('/search?q=lantern&view=table');
+	await expect(page.getByTestId('results-table')).toBeVisible();
+	await pressLikeSafari(page);
+	await page.getByTestId('table-columns').click();
+	const chooser = page.getByTestId('table-chooser');
+	await chooser.getByTestId('table-col-leechers').click();
+	await expect(page.getByTestId('table-th-leechers')).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(chooser).toHaveCount(0);
+});
+
+test("Enter says so when the editor can't load, and searches after a reload", async ({
+	page,
+	go,
+	mock
+}) => {
+	server(mock, () => body(hits(3)));
+	const gate = await scripts(page);
+	await go('/search');
+	gate.mode = 'fail';
+	await field(page).click();
+	await page.keyboard.type('lantern');
+	const asked = gate.asked;
+	await page.keyboard.press('Enter');
+	await expect(page.locator('#search-query-message')).toContainText('Reload the page');
+	expect(asked).toBeGreaterThan(0);
+	gate.release();
+	await page.reload();
+	await field(page).click();
+	await page.keyboard.type('lantern');
+	await page.keyboard.press('Enter');
+	await expect(page).toHaveURL(/[?&]q=lantern/);
+	await expect(grid(page)).toBeVisible();
+});
+
 test('the toolbar has two text sizes, and room before the banner', async ({ page, go, mock }) => {
 	server(mock, () => body(hits(20)));
 	await page.setViewportSize({ width: 1366, height: 800 });

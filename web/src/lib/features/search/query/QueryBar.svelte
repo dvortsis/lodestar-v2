@@ -98,19 +98,22 @@
 			.then(tick)
 			.then(() => live);
 
-	const openSyntax = async (event: MouseEvent) => {
-		const button = event.currentTarget as HTMLElement;
+	// Both open only if focus is still where the press left it: a slow load mustn't pull it from typing.
+	// Read at the press, as Safari doesn't focus a button that is pressed.
+	const openSyntax = async () => {
+		const at = document.activeElement;
 		const loaded = await (await ready())?.loadSyntax();
-		if (!loaded) return; // the chunk didn't load: the button stays, and a press tries again
-		// Open only if the user is still at the button: a slow load mustn't pull focus from typing.
-		const still = document.activeElement === button || document.activeElement === document.body;
+		if (!loaded) return; // the chunk didn't load: the bar says so
+		const still = document.activeElement === at;
 		Syntax = loaded;
 		if (still) syntaxOpen = true;
 	};
 
 	/** Builder and Natural phrasing are there from the first paint (§10.4): a press loads the rest. */
-	const openPanel = async (which: 'natural' | 'builder', button: HTMLElement) =>
-		(await ready())?.openPanel(which, button);
+	const openPanel = async (which: 'natural' | 'builder') => {
+		const at = document.activeElement;
+		(await ready())?.openPanel(which, at);
+	};
 
 	const tryQuery = async (query: string) => (await ready())?.tryQuery(query);
 
@@ -124,7 +127,7 @@
 	aria-labelledby="search-query-label"
 >
 	<span id="search-query-label" class="sr-only">{m.search_query_label()}</span>
-	<div class="flex basis-full items-center gap-2">
+	<div class="flex w-full items-center gap-2">
 		<div class="relative min-w-0 flex-1">
 			<!-- The listbox (S-search-4) attaches here: aria-controls, and aria-expanded while open.
 			     ARIA 1.2 needs aria-controls only while the popup is shown, which it never is yet. -->
@@ -154,6 +157,7 @@
 					if (e.key === 'Enter' && !Live) {
 						e.preventDefault();
 						pendingSubmit = true;
+						engage(); // again, if it failed before: the bar says when it can't
 					}
 				}}
 			></div>
@@ -180,13 +184,13 @@
 	<button
 		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
 		aria-expanded={panel === 'builder'}
-		onclick={(e) => openPanel('builder', e.currentTarget)}>{m.search_assist_builder()}</button
+		onclick={() => openPanel('builder')}>{m.search_assist_builder()}</button
 	>
 	<button
 		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
 		aria-expanded={panel === 'natural'}
 		disabled={!text.trim()}
-		onclick={(e) => openPanel('natural', e.currentTarget)}>{m.search_assist_natural()}</button
+		onclick={() => openPanel('natural')}>{m.search_assist_natural()}</button
 	>
 	{#if Live}
 		<Live

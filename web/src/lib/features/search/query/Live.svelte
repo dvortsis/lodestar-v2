@@ -85,7 +85,10 @@
 			recordRecent = r.addRecent;
 			Assist = a.default;
 		});
-		assisting.catch(() => (assisting = undefined)); // the next press or key tries again
+		assisting.catch(() => {
+			assisting = undefined;
+			awaitUser(); // the next key or focus tries again
+		});
 		return assisting;
 	}
 
@@ -100,7 +103,11 @@
 	/** The Syntax popover, Builder or Natural phrasing couldn't load (as QueryBar's own `failed`). */
 	let failed = $state(false);
 
-	export async function openPanel(which: 'natural' | 'builder', button: HTMLElement) {
+	/** Counts the presses: the last one wins, whichever part loads first. */
+	let presses = 0;
+
+	export async function openPanel(which: 'natural' | 'builder', at: Element | null) {
+		const press = ++presses;
 		if (panel === which) return closePanel();
 		failed = false;
 		try {
@@ -109,8 +116,8 @@
 					? (await import('../assist/Natural.svelte')).default
 					: (await import('../assist/Builder.svelte')).default;
 			await loadAssist();
-			// Typing again, or at the other button: a slow load mustn't pull focus from there.
-			if (document.activeElement !== button && document.activeElement !== document.body) return;
+			// Focus went elsewhere, to typing say: a slow load mustn't pull it back.
+			if (press !== presses || document.activeElement !== at) return;
 			if (which === 'natural') Natural = loaded as typeof Natural;
 			else Builder = loaded as typeof Builder;
 			panel = which;
@@ -160,12 +167,13 @@
 		// Autocomplete loads when the user starts: already in the bar, else at the first focus or key.
 		// A pasted link alone loads nothing of it, and shows none of its row (no layout shift).
 		if (document.activeElement === el) void loadAssist();
-		else {
-			el.addEventListener('focus', startAssist, { once: true });
-			el.addEventListener('input', startAssist, { once: true });
-		}
+		else awaitUser();
 	});
 	const startAssist = () => void loadAssist();
+	function awaitUser() {
+		el.addEventListener('focus', startAssist, { once: true });
+		el.addEventListener('input', startAssist, { once: true });
+	}
 	onDestroy(() => {
 		el.removeEventListener('focus', startAssist);
 		el.removeEventListener('input', startAssist);

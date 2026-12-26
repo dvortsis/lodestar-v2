@@ -10,8 +10,8 @@ export interface LiveApi {
 	tryQuery(query: string): void;
 	focusEnd(): void;
 	/** Opens Builder or Natural phrasing under the bar, or closes the one that is open. Nothing opens
-	 *  if its chunk doesn't load, or if focus has left the button by the time it has. */
-	openPanel(which: 'natural' | 'builder', button: HTMLElement): Promise<void>;
+	 *  if its chunk doesn't load, or if focus is no longer at `at` (where the press left it) by then. */
+	openPanel(which: 'natural' | 'builder', at: Element | null): Promise<void>;
 	/** Writes typed text the debounce hasn't yet into the URL (bounded; W5's `flush`). */
 	flush(): Promise<void>;
 	/** The Syntax popover (its own chunk, loaded on first open); nothing if it doesn't load. */
