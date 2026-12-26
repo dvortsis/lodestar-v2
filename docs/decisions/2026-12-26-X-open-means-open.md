@@ -15,6 +15,7 @@ Resting the pointer or the focus on a search result loads its details ahead of a
 - **A search for a single hit asks nobody** (`limit=1`). The app sends those for a count, for a query's own text and for a torrent it already has. The block dialog's count asked about the top match before, even one a filter hides.
 - **Unchanged:** the first ten hits of a search and of Discover's Newest, which is one, are still asked about (runner); an API key's read never counted; what's asked later while a drawer is open.
 - **Words:** the setting says only what it turns off, and the two sources' texts don't say when they ask, so no text was wrong. The guide and `docs/operations.md` now say when Lodestar asks, whom, and what the scrape's switch doesn't stop.
+- **Size:** the drawer and `/t` grow by 20 B. The drawer's gate goes from 29,082 to 29,102 B (runner's grant); `/t` stays within its gate.
 
 ## Tests
 

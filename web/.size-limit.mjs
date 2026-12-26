@@ -2479,7 +2479,9 @@ export default [
 	// X-va-page-frame-b (runner's under-40 B rule, 2026-12-25): 29,048 → 29,064 B, measured 29,056 B (+16 B): the box around what follows the summary.
 	// X-verify-opened-first (runner grant, 2026-12-25): 29,064 → 29,082 B, CI measured 29,070 B (+28 B from this change): it
 	// tells the server that a torrent was opened.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29082 B'),
+	// X-open-means-open (runner grant, 2026-12-26): 29,082 → 29,102 B, 29,090 B expected in CI (+20 B): an opening that never
+	// showed its torrent is said again on a reload.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29102 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
