@@ -2451,7 +2451,9 @@ export default [
 	// X-search-style-retry (runner §2.26): 29,003 → 29,027 B, as measured (+24 B): Vite 8.4.5's chunks.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 29,027 → 29,048 B, measured 29,040 B (+13 B): the words the drawer and the page share.
 	// X-va-page-frame-b (runner's under-40 B rule, 2026-12-25): 29,048 → 29,064 B, measured 29,056 B (+16 B): the box around what follows the summary.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29064 B'),
+	// X-verify-opened-first (runner grant, 2026-12-25): 29,064 → 29,082 B, CI measured 29,070 B (+28 B from this change): it
+	// tells the server that a torrent was opened.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29082 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
