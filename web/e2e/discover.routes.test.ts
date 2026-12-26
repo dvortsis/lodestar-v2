@@ -616,6 +616,19 @@ test.describe('states', () => {
 		);
 	});
 
+	test('a Retry that fails again keeps the focus on Retry', async ({ page, go, mock }) => {
+		mock.on('getSettings', showAdultSettings(false));
+		mock.error('getDiscover', 502, 'bad_gateway', 'bad gateway');
+		await go('/discover');
+		const retry = page.getByRole('button', { name: 'Try again' });
+		await expect(retry).toBeVisible();
+		await expect(retry).not.toBeFocused(); // the page's first failure takes no focus
+		await retry.focus();
+		await page.keyboard.press('Enter');
+		await expect.poll(() => mock.calls('getDiscover').length).toBe(2);
+		await expect(retry).toBeFocused();
+	});
+
 	test('a network error says what happened and Retry loads it', async ({ page, go, mock }) => {
 		mock.on('getSettings', showAdultSettings(false));
 		mock.error('getDiscover', 500, 'internal', 'boom');
