@@ -1914,6 +1914,7 @@ dependencies = [
  "lodestar-metainfo",
  "lodestar-network-policy",
  "lodestar-utp",
+ "mimalloc",
  "proptest",
  "rand 0.10.3",
  "sha1",

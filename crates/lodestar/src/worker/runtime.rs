@@ -137,7 +137,7 @@ pub struct Config {
     pub pool: PoolConfig,
     /// The commit's compression level, for the preparer.
     pub compression_level: i32,
-    /// Bytes of sealed results waiting for the session (WK-7's 8 MiB).
+    /// Bytes of sealed results waiting for the session or for its answer.
     pub outbound_bytes: usize,
     /// Dial peers in private ranges (tests and LAN-only setups).
     pub allow_private: bool,
@@ -2505,12 +2505,13 @@ async fn report(
     waiting
 }
 
-/// A batch of results sent and not yet accepted. Its records keep their
-/// bytes in the outbound queue's budget until then.
+/// A batch of results sent and not yet accepted. Only the encoded batch is
+/// kept, not its records too; their bytes stay in the outbound queue's
+/// budget until it's accepted.
 struct InFlight {
     payload: Vec<u8>,
     leases: Vec<([u8; 20], u64)>,
-    _held: Vec<Held<SealedRecord>>,
+    _charge: Vec<Charge>,
     sent: bool,
     /// Refused for now; sent again on the next retry tick.
     refused: bool,
@@ -2523,6 +2524,22 @@ struct InFlight {
     /// spooled one's age runs from this, not from when it was spooled, so
     /// the 24 h cap stays inside the wire key's two days (WK-11).
     at: i64,
+}
+
+/// `first` and what's queued behind it, up to about one batch.
+fn gather(
+    first: Held<SealedRecord>,
+    outbound: &mut ByteReceiver<SealedRecord>,
+) -> Vec<Held<SealedRecord>> {
+    let mut size = first.get().weigh();
+    let mut held = vec![first];
+    while size < MAX_OPAQUE - BATCH_SLACK
+        && let Ok(more) = Inbox::try_recv(outbound)
+    {
+        size += more.get().weigh();
+        held.push(more);
+    }
+    held
 }
 
 /// Puts records into batches (`encode`) in flight. A record that can't be
@@ -2544,17 +2561,22 @@ fn batch_up(
         s.leases.done(&r.key, r.token);
         s.losses.lost(&r.key, r.token, Loss::GaveUp);
     }
-    for (batch, payload, part) in batches {
-        let leases = part
-            .iter()
-            .map(|h| (h.get().key.0, h.get().token.0))
-            .collect();
+    for (batch, mut payload, part) in batches {
+        // It may wait long for its answer: no spare room meanwhile.
+        payload.shrink_to_fit();
+        let (leases, charge) = part
+            .into_iter()
+            .map(|h| {
+                let (r, charge) = h.into_parts();
+                ((r.key.0, r.token.0), charge)
+            })
+            .unzip();
         flight.insert(
             batch,
             InFlight {
                 payload,
                 leases,
-                _held: part,
+                _charge: charge,
                 sent: false,
                 refused: false,
                 counted: false,
@@ -2698,7 +2720,7 @@ async fn send_results(
                         InFlight {
                             payload: r.payload,
                             leases: r.leases,
-                            _held: Vec::new(),
+                            _charge: Vec::new(),
                             sent: false,
                             refused: false,
                             counted: true,
@@ -2724,24 +2746,16 @@ async fn send_results(
         tokio::select! {
             record = outbound.recv() => {
                 let Some(first) = record else { return };
-                let mut held = vec![first];
-                let mut size = held[0].get().weigh();
-                while size < MAX_OPAQUE - BATCH_SLACK
-                    && let Ok(more) = Inbox::try_recv(&mut outbound)
-                {
-                    size += more.get().weigh();
-                    held.push(more);
-                }
+                let held = gather(first, &mut outbound);
                 batch_up(&s, held, &mut next_batch, &mut flight);
             }
             Some(done) = flush.recv() => {
                 // Everything queued now goes into batches, and every batch
                 // not on the wire goes out on the current session.
-                let mut held = Vec::new();
-                while let Ok(more) = Inbox::try_recv(&mut outbound) {
-                    held.push(more);
+                while let Ok(first) = Inbox::try_recv(&mut outbound) {
+                    let held = gather(first, &mut outbound);
+                    batch_up(&s, held, &mut next_batch, &mut flight);
                 }
-                batch_up(&s, held, &mut next_batch, &mut flight);
                 // A drain doesn't wait for the retry tick: refused batches
                 // go again too.
                 // Marked seen, so a session that came in the same wake
@@ -5100,9 +5114,14 @@ pub(crate) mod tests {
 
     /// A sealed record for `n`, as the judge would make it.
     pub(crate) fn sealed(n: usize) -> SealedRecord {
+        sealed_named(n, &format!("record {n}"))
+    }
+
+    /// [`sealed`], of a torrent named `name`.
+    fn sealed_named(n: usize, name: &str) -> SealedRecord {
         use lodestar_pipeline::wire::ResultRecord;
         use lodestar_pipeline::wire::filter_snapshot::WireKey;
-        let raw = info(&format!("record {n}"));
+        let raw = info(name);
         let parsed = lodestar_metainfo::Info::parse(&raw).unwrap();
         let torrent = Preparer::from_dict(None, 3, false)
             .prepare(&parsed, Some(&raw))
@@ -5146,6 +5165,33 @@ pub(crate) mod tests {
             keys.extend(part.iter().map(|r| r.key));
         }
         assert_eq!(keys, records.iter().map(|r| r.key).collect::<Vec<_>>());
+    }
+
+    /// A batch in flight keeps its encoded bytes and nothing more, while
+    /// its records' bytes stay counted in the outbound queue until it goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_batch_in_flight_is_held_once_and_counted() {
+        let rt = Runtime::start(config(Arc::new(MapFetch::default())));
+        let records: Vec<SealedRecord> = (0..4).map(sealed).collect();
+        let cap: usize = records[..3].iter().map(Weigh::weigh).sum();
+        let (out, mut queue) = byte_queue::<SealedRecord>(cap, 8);
+        for r in &records[..3] {
+            out.send(r.clone()).await.unwrap();
+        }
+        let first = Inbox::try_recv(&mut queue).unwrap();
+        let held = gather(first, &mut queue);
+        assert_eq!(held.len(), 3, "all that's queued goes together");
+        let (mut next, mut flight) = (1, BTreeMap::new());
+        batch_up(&rt.shared, held, &mut next, &mut flight);
+        let [f] = &flight.values().collect::<Vec<_>>()[..] else {
+            panic!("one batch");
+        };
+        assert_eq!(f.payload.capacity(), f.payload.len());
+        assert_eq!(f.leases.len(), 3);
+        let mut more = Box::pin(out.send(records[3].clone()));
+        assert!(now_or_not(more.as_mut()).is_none(), "still counted");
+        flight.clear();
+        more.await.unwrap();
     }
 
     /// A result whose snapshot never comes is let go after the wait with a
@@ -5367,6 +5413,59 @@ pub(crate) mod tests {
         };
         assert_eq!(p.batch, first.batch);
         drop((old, new, out));
+    }
+
+    /// A flush takes everything queued, however many batches that is: with
+    /// no session, all of it is in the spool when the flush answers. On one
+    /// thread, so nothing runs between queueing the records and asking for
+    /// the flush, nor between its answer and the check. The session task
+    /// may take a batch by itself before it sees the flush, so more than
+    /// four are queued, several times over.
+    #[tokio::test]
+    async fn a_flush_offline_spools_every_batch_queued() {
+        use crate::worker::spool::SpoolConfig;
+        use lodestar_pipeline::spool::Caps;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::start(Config {
+            spool: Some(SpoolConfig {
+                dir: dir.path().to_path_buf(),
+                caps: Caps::default(),
+                sealer: Arc::new(lodestar_integrations::SecretStore::from_key(&[4; 32])),
+            }),
+            ..config(Arc::new(MapFetch::default()))
+        });
+        let sp = rt.spool().expect("a spool");
+        let out = rt.test_outbound();
+        let mut records = Vec::new();
+        let mut bytes = 0;
+        while bytes <= 4 * MAX_OPAQUE {
+            // Long names: the queue is full at 4,096 records too.
+            let n = records.len();
+            let r = sealed_named(n, &format!("record {n} {}", "long ".repeat(400)));
+            bytes += r.weigh();
+            records.push(r);
+        }
+        assert!(records.len() < 4096, "all wait at once");
+        let c = rt.counts();
+        for round in 1..=5 {
+            // Without tokio's budget, which would let others run.
+            tokio::task::unconstrained(async {
+                for r in &records {
+                    out.send(r.clone()).await.unwrap();
+                }
+            })
+            .await;
+            rt.flush(Instant::now()).await;
+            // No wait: each is counted once its batch is on disk.
+            assert_eq!(
+                c.sent.load(Ordering::Relaxed),
+                round * records.len() as u64,
+                "round {round}"
+            );
+        }
+        let batches = sp.stats().unwrap().appended.load(Ordering::Relaxed);
+        assert!(batches > 4 * 5, "{batches} batches");
+        rt.shutdown().await;
     }
 
     /// A session over a link of `capacity` frames: at 1, a coordinator

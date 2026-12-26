@@ -461,13 +461,21 @@ mod linux {
         write(run.join("canary"));
         write(other.join("config.xml"));
         let exe = install.join("fake");
-        std::fs::copy(me(), &exe).unwrap_or_else(|e| panic!("{e}"));
+        copy_program(&exe);
         Setup {
             _tmp: tmp,
             data,
             install,
             exe,
         }
+    }
+
+    /// This binary, copied by another process: a child another test starts
+    /// meanwhile inherits this one's open files until its own `exec`, and
+    /// Linux refuses to run a file somebody has open for writing.
+    fn copy_program(to: &Path) {
+        let done = std::process::Command::new("cp").arg(me()).arg(to).status();
+        assert!(done.is_ok_and(|s| s.success()), "cp to {}", to.display());
     }
 
     fn sandbox(limits: Limits) -> Sandbox {
@@ -514,6 +522,15 @@ mod linux {
         let ring = sup
             .logs(&id("qbittorrent"))
             .unwrap_or_else(|| panic!("no ring"));
+        // A start that fails says so here, not as output that never comes.
+        let mut st = sup
+            .status(&id("qbittorrent"))
+            .unwrap_or_else(|| panic!("none"));
+        let got = wait_status(&mut st, "a start", |s| {
+            matches!(s.state, State::Running | State::NeedsAttention(_))
+        })
+        .await;
+        assert_eq!(got.state, State::Running, "{got:?}");
         (sup, ring)
     }
 

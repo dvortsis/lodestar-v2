@@ -10,8 +10,9 @@ use room::Case;
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// The most the resident set may grow: three times the room.
-const GROWTH: usize = 3 * WORKER_ROOM;
+/// The most the resident set may grow: one and a half times the room, with
+/// the purge delay a worker runs with.
+const GROWTH: usize = WORKER_ROOM + WORKER_ROOM / 2;
 
 fn status(key: &str) -> usize {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();

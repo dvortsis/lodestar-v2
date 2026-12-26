@@ -547,11 +547,11 @@ fn the_worker_queues_fit_the_budget() {
     let q = Queues::worker();
     assert_eq!(q.fetched_bytes, Some(FETCHED_BYTES));
     assert_eq!(FETCHED_BYTES, 4 * MIB);
-    assert_eq!(OUTBOUND_BYTES, 8 * MIB);
-    // Q5: pool 46, have-filter 31 during a swap, inbound 8, outbound 8,
+    assert_eq!(OUTBOUND_BYTES, 4 * MIB);
+    // Q5: pool 46, have-filter 31 during a swap, inbound 8, outbound 4,
     // DHT and routing 60, prepare and filter snapshot 40, runtime 30.
     let q5 = (46 + 31 + 8 + OUTBOUND_BYTES / MIB + 60 + 40 + 30) * MIB;
-    assert_eq!(q5, 223 * MIB);
+    assert_eq!(q5, 219 * MIB);
     let steady = q5 + FETCHED_BYTES;
     assert!(steady <= BUDGET, "{} MB", steady / 1_000_000);
     // The fetched queue's rows fit in Q5's prepare line.
@@ -572,7 +572,7 @@ fn the_worker_queues_fit_the_budget() {
         FetchOptions::default().max_metadata,
     );
     assert!(steady + defaults > BUDGET, "X-fetch-pool-bytes caps it");
-    // What's left for it: about 18 MB, so the pool's cap is on the bytes
+    // What's left for it: about 22 MB, so the pool's cap is on the bytes
     // it holds in finished fetches, not only their count.
     let headroom = BUDGET - steady;
     assert!(headroom >= 16 * 1_000_000, "{} MB", headroom / 1_000_000);

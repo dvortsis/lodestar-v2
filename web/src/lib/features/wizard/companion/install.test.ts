@@ -466,6 +466,8 @@ describe('during and after the install', () => {
 		offerReply = () => ok({ ...OFFER, replaces: '5.0.3' });
 		await open();
 		await fireEvent.click(await askButton());
-		expect((await screen.findByTestId('wizard-cmp-offer')).textContent).toContain('replaces 5.0.3');
+		expect((await screen.findByTestId('wizard-cmp-offer')).textContent).toContain(
+			`${OFFER.version} (replaces 5.0.3)`
+		);
 	});
 });
