@@ -720,6 +720,7 @@ placement:
   - X-pseudo-discover-clip
   - X-flake-row-actions-size
   - X-flake-ingest-bench-folder
+  - X-flake-companion-start
   - X-flake-torrent-cache-promoted
   - X-flake-peer-check-port
   - X-flake-insights-table-toggle
