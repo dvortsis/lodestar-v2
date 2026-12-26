@@ -113,6 +113,8 @@ class Repository(unittest.TestCase):
     def test_ready(self):
         results = self.look()
         self.assertEqual(self.code(results), 0, results)
+        self.assertEqual(results[1], (r.OK, r.ON_LINE, "For the owner's script: version v1.0.0, "
+                                      f"commit {self.sha}, release/v1.0 now at {self.sha}"))
         self.assertEqual([n for _, n, _ in results], [
             "this clone is up to date", r.ON_LINE, "where", "bare", "main carries a higher version", "the tag is free",
             "check ci-ok", "check web-ok", "check e2e-ok", "check runner-guard"])
@@ -171,13 +173,15 @@ class Repository(unittest.TestCase):
         self.assertIn("mine", self.states())
 
     def test_a_pull_requests_head_is_ready_before_the_line_is_moved_to_it(self):
+        line = self.sha
         git(self.dir, "commit", "-q", "--allow-empty", "-m", "the last one")
         self.sha = self.pulls[0]["head"]["sha"] = git(self.dir, "rev-parse", "HEAD")
         self.pulls[0]["state"] = "open"
         results = self.look()
         self.assertEqual(self.code(results), 0, results)
         self.assertEqual([(n, why) for s, n, why in results if s != r.OK],
-                         [(r.ON_LINE, "only after release/v1.0 is moved to this commit, by fast-forward")])
+                         [(r.ON_LINE, "only after release/v1.0 is moved to this commit, by fast-forward.\nFor the owner's script: "
+                            f"version v1.0.0, commit {self.sha}, release/v1.0 now at {line}")])
         self.assertEqual(next(s for s, n, _ in results if n == r.ON_LINE), r.LATER)
         # The line has moved on by itself: a fast-forward isn't possible any more.
         git(self.origin, "checkout", "-q", "release/v1.0")

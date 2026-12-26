@@ -694,11 +694,15 @@ placement:
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
+  - X-cmp-add-watch
   - X-settings-doc-check
   - X-workers-say-so
   - X-rollback-guide
   - X-upgrade-smoke-main
   - X-release-ready
+  - X-release-verify
+  - X-release-sheet
+  - X-release-level
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
@@ -1118,8 +1122,10 @@ placement:
   - X-va-small-marks
   - X-va-settings
   - X-va-settings-b
+  - X-about-support
   - X-va-page-frame
   - X-va-page-frame-a
+  - X-va-page-frame-b
   - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
