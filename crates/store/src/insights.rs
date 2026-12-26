@@ -82,6 +82,31 @@ pub(crate) fn write(
     Ok(())
 }
 
+/// [`write`] for a running pipeline, whose counts wait in memory for a few
+/// seconds: a source purged meanwhile has none any more, so its are left out.
+pub(crate) fn write_live(
+    conn: &Connection,
+    counters: &[Counter],
+    cohorts: &[CohortCount],
+    events: &[Event],
+) -> Result<()> {
+    if counters.is_empty() && cohorts.is_empty() {
+        return write(conn, &[], &[], events);
+    }
+    let purged = crate::sources::purged_mask(conn)?;
+    if purged == 0 {
+        return write(conn, counters, cohorts, events);
+    }
+    let gone = |source: u32| source < 64 && purged & (1u64 << source) != 0;
+    let counters: Vec<Counter> = (counters.iter().copied())
+        .filter(|c| !(crate::unverified::BY_SOURCE.contains(&c.metric) && gone(c.dim)))
+        .collect();
+    let cohorts: Vec<CohortCount> = (cohorts.iter().copied())
+        .filter(|c| !gone(u32::from(c.source.get())))
+        .collect();
+    write(conn, &counters, &cohorts, events)
+}
+
 impl Store {
     /// One metric's counters for hours in `from..to`.
     pub fn rollup(&self, metric: u32, from: i64, to: i64) -> Result<Vec<Counter>> {

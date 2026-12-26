@@ -19,7 +19,7 @@ use lodestar_metainfo::InfoHash;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::insights::FUNNEL_EVENTS;
-use crate::sources::{QueueDelta, QueueHolder, QueuedKey, SourceId, SourceState};
+use crate::sources::{QueueDelta, QueueHolder, QueuedKey, SourceId, SourceState, purged_mask};
 use crate::{CohortCount, Counter, Error, Result};
 
 /// `settings` keys of the entries: this, then the entry's number in
@@ -192,16 +192,6 @@ fn fold_from(conn: &mut Connection, fold_at: i64) {
     };
     // The periodic save says when the table can't be written.
     let _ = folded();
-}
-
-fn purged_mask(conn: &Connection) -> Result<u64> {
-    let mut stmt = conn.prepare_cached("SELECT id FROM sources WHERE state = ?1")?;
-    let ids = stmt.query_map([SourceState::Purged as i64], |r| r.get::<_, i64>(0))?;
-    let mut mask = 0;
-    for id in ids {
-        mask |= 1u64 << SourceId::from_sql(id?)?.get();
-    }
-    Ok(mask)
 }
 
 fn encode(ended: &[(InfoHash, SourceId)], added: &[QueuedKey]) -> Vec<u8> {
@@ -477,6 +467,10 @@ pub(crate) fn fold(conn: &Connection) -> Result<()> {
 /// attempts and private mark as `keys` has them (its first entry for a
 /// key); a row it doesn't name keeps them and names no holder. Few changes
 /// are written row by row, many with the whole table ([`REWRITE_PART`]).
+///
+/// Once entries were dropped ([`give_up`]), the table lacks what they held,
+/// so `keys` are its rows, with the entries since applied. The counts have
+/// moved on, so the mark stays 0 until the next start.
 pub(crate) fn refresh(conn: &Connection, keys: &[QueuedKey]) -> Result<()> {
     refresh_with(conn, keys, REWRITE_PART)
 }
@@ -497,10 +491,16 @@ fn refresh_with(conn: &Connection, keys: &[QueuedKey], rewrite_part: usize) -> R
         None => QueuedKey { held: None, ..row },
     };
     let mut changes = changes(conn)?;
+    let dropped = setting(conn, COUNTED)? == Some(0);
+    let before = if dropped {
+        wanted.values().map(|&&k| k).collect()
+    } else {
+        table(conn)?
+    };
     let mut rows = Vec::new();
     // Indices of `rows` to write, and keys whose row goes.
     let (mut written, mut gone) = (Vec::new(), Vec::new());
-    for row in table(conn)? {
+    for row in before {
         let new = match changes.remove(&row.info_hash) {
             Some(new) => new,
             None => Some(row),
@@ -519,8 +519,8 @@ fn refresh_with(conn: &Connection, keys: &[QueuedKey], rewrite_part: usize) -> R
         written.push(rows.len());
         rows.push(as_wanted(row));
     }
-    if (written.len() + gone.len()) * rewrite_part > rows.len() {
-        // Nearly every page changes: written whole and in key order, the
+    if dropped || (written.len() + gone.len()) * rewrite_part > rows.len() {
+        // Nearly every page changes, or none is known: written whole and in key order, the
         // table takes the fewest.
         conn.execute("DELETE FROM fetch_queue", [])?;
         rows.sort_unstable_by_key(|r| r.info_hash.0);
@@ -788,6 +788,42 @@ mod tests {
         let largest = (100..200).map(|n| batch(conn, n)).max().unwrap();
         assert!((1_000..2_000).contains(&largest), "{largest}");
         assert_eq!(setting(conn, COUNTED).unwrap(), Some(0));
+    }
+
+    /// Once entries were dropped, a save writes the queue it's given, with
+    /// what came since. The mark stays 0 until the next start.
+    #[test]
+    fn a_save_after_a_drop_writes_the_whole_queue() {
+        let mut s = store();
+        write(&mut s, &[], &[key(1, 5), key(2, 5)]);
+        s.refresh_fetch_queue(&[]).unwrap();
+        set(s.connection(), COUNTED, 5).unwrap();
+        // Lost with the entries: 1 ended, 3 and 4 found.
+        write(&mut s, &[1], &[key(3, 6), key(4, 6)]);
+        give_up(s.connection()).unwrap();
+        assert_eq!(s.load_fetch_queue().unwrap(), [key(1, 5), key(2, 5)]);
+        // Written since the queue was taken: 4 ended, 5 found.
+        write(&mut s, &[4], &[key(5, 7)]);
+        let held = QueuedKey {
+            held: Some(QueueHolder {
+                worker: 7,
+                token: 9,
+            }),
+            ..key(3, 6)
+        };
+        s.refresh_fetch_queue(&[key(2, 5), held, key(4, 6)])
+            .unwrap();
+        assert_eq!(s.load_fetch_queue().unwrap(), [key(2, 5), held, key(5, 7)]);
+        assert_eq!(entries(&s), 0);
+        assert_eq!(setting(s.connection(), COUNTED).unwrap(), Some(0));
+        // Again at the next.
+        s.refresh_fetch_queue(&[key(2, 5)]).unwrap();
+        assert_eq!(s.load_fetch_queue().unwrap(), [key(2, 5)]);
+        // A start's queue is the counts' again, so a save adds and removes
+        // no row.
+        set(s.connection(), COUNTED, 6).unwrap();
+        s.refresh_fetch_queue(&[key(8, 8)]).unwrap();
+        assert_eq!(s.load_fetch_queue().unwrap(), [key(2, 5)]);
     }
 
     /// An entry that can't be read stops nothing: a read has the table

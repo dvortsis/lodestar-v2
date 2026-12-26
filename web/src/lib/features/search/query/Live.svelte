@@ -22,16 +22,31 @@
 	interface Props {
 		el: HTMLElement;
 		searchState?: SearchState;
+		/** No suggestions (QueryBar). */
+		quiet?: boolean;
 		/** The message line's id (the editor's aria-describedby). */
 		message: string;
 		onescape: () => boolean;
-		onempty: (empty: boolean) => void;
+		/** The bar's text, each time it changes. */
+		ontext: (text: string) => void;
 		/** True once if Enter was pressed before this part loaded. */
 		takeSubmit: () => boolean;
 		/** An IME composition is open right now (the static bar tracks it from first paint). */
 		composing: () => boolean;
+		/** The panel open under the bar (its buttons are the static bar's). */
+		panel: 'natural' | 'builder' | null;
 	}
-	let { el, searchState, message, onescape, onempty, takeSubmit, composing }: Props = $props();
+	let {
+		el,
+		searchState,
+		quiet,
+		message,
+		onescape,
+		ontext,
+		takeSubmit,
+		composing,
+		panel = $bindable()
+	}: Props = $props();
 	const s = $derived(searchState ?? search);
 
 	let editor: Editor | undefined;
@@ -60,7 +75,6 @@
 	let Natural = $state<typeof import('../assist/Natural.svelte').default>();
 	let Builder = $state<typeof import('../assist/Builder.svelte').default>();
 	let recordRecent: ((q: string) => void) | undefined;
-	let panel = $state<'natural' | 'builder' | null>(null);
 	let assisting: Promise<unknown> | undefined;
 	function loadAssist() {
 		assisting ??= Promise.all([
@@ -70,6 +84,10 @@
 		]).then(([a, r]) => {
 			recordRecent = r.addRecent;
 			Assist = a.default;
+		});
+		assisting.catch(() => {
+			assisting = undefined;
+			awaitUser(); // the next key or focus tries again
 		});
 		return assisting;
 	}
@@ -82,16 +100,30 @@
 		if (run) submit();
 	}
 
-	async function openPanel(which: 'natural' | 'builder') {
+	/** The Syntax popover, Builder or Natural phrasing couldn't load (as QueryBar's own `failed`). */
+	let failed = $state(false);
+
+	/** Counts the presses: the last one wins, whichever part loads first. */
+	let presses = 0;
+
+	export async function openPanel(which: 'natural' | 'builder', at: Element | null) {
+		const press = ++presses;
 		if (panel === which) return closePanel();
-		const loaded =
-			which === 'natural'
-				? (await import('../assist/Natural.svelte')).default
-				: (await import('../assist/Builder.svelte')).default;
-		await loadAssist();
-		if (which === 'natural') Natural = loaded as typeof Natural;
-		else Builder = loaded as typeof Builder;
-		panel = which;
+		failed = false;
+		try {
+			const loaded =
+				which === 'natural'
+					? (await import('../assist/Natural.svelte')).default
+					: (await import('../assist/Builder.svelte')).default;
+			await loadAssist();
+			// Focus went elsewhere, to typing say: a slow load mustn't pull it back.
+			if (press !== presses || document.activeElement !== at) return;
+			if (which === 'natural') Natural = loaded as typeof Natural;
+			else Builder = loaded as typeof Builder;
+			panel = which;
+		} catch {
+			failed = true; // the button stays, and a press tries again
+		}
 	}
 	function closePanel() {
 		panel = null;
@@ -122,7 +154,7 @@
 			onchange: setText,
 			onsubmit: submit,
 			onescape,
-			onrender: (text) => onempty(!text),
+			onrender: ontext,
 			composing: midComposition
 		});
 		// Whatever was typed before this loaded. After the URL sync above (effects run in order), so
@@ -135,12 +167,13 @@
 		// Autocomplete loads when the user starts: already in the bar, else at the first focus or key.
 		// A pasted link alone loads nothing of it, and shows none of its row (no layout shift).
 		if (document.activeElement === el) void loadAssist();
-		else {
-			el.addEventListener('focus', startAssist, { once: true });
-			el.addEventListener('input', startAssist, { once: true });
-		}
+		else awaitUser();
 	});
 	const startAssist = () => void loadAssist();
+	function awaitUser() {
+		el.addEventListener('focus', startAssist, { once: true });
+		el.addEventListener('input', startAssist, { once: true });
+	}
 	onDestroy(() => {
 		el.removeEventListener('focus', startAssist);
 		el.removeEventListener('input', startAssist);
@@ -273,24 +306,35 @@
 		return s.flush();
 	}
 
-	export async function loadSyntax(): Promise<SyntaxComponent> {
-		return (await import('./SyntaxPopover.svelte')).default;
+	export async function loadSyntax(): Promise<SyntaxComponent | undefined> {
+		failed = false;
+		try {
+			return (await import('./SyntaxPopover.svelte')).default;
+		} catch {
+			failed = true;
+		}
 	}
 </script>
 
-<!-- One text-small line, always (nothing shifts on the bare page); an error's text wraps rather than
-     being cut, so its "what to do" part stays readable at 320 px (WCAG 1.4.10). -->
-<p id={message} data-live role="status" class="text-small" class:text-error={!!syntax}>
+<!-- Beside Builder and Natural phrasing, and on a line of its own below `large` (bar.css). An error's
+     text wraps rather than being cut, so its "what to do" part stays readable at 320 px (WCAG 1.4.10). -->
+<p
+	id={message}
+	data-live
+	role="status"
+	class="min-w-0 flex-1 text-small"
+	class:text-error={!!syntax || failed}
+>
 	{#if syntax}
 		<IconError class="qt-icon inline size-4" aria-hidden="true" />
 		{m.search_query_error_lead()}
 		{syntax.message}
-	{:else}
-		&nbsp;
+	{:else if failed}
+		{m.search_query_part_failed()}
 	{/if}
 </p>
 {#if unchecked}
-	<Banner kind="error" title={m.search_query_check_failed()}>
+	<Banner kind="error" title={m.search_query_check_failed()} class="w-full">
 		{m.search_query_check_failed_body()}
 		{#snippet action()}
 			<Button dense onclick={submit}>{m.search_query_retry()}</Button>
@@ -311,26 +355,13 @@
 	     below don't move when it arrives (§10.1, no layout shift). An unseen, inert chip and "Clear
 	     all", so the height is the strip's own, a coarse pointer's 44 px targets included. -->
 	<div
-		class="flex flex-wrap items-center gap-2 opacity-0"
+		class="flex w-full flex-wrap items-center gap-2 opacity-0"
 		aria-hidden="true"
 		inert
 		data-testid="filter-strip-reserve"
 	>
 		<Chip onremove={() => {}} removeLabel=""><span>&nbsp;</span></Chip>
 		<Button variant="quiet" dense>{m.search_filters_clear_all()}</Button>
-	</div>
-{/if}
-{#if Assist}
-	<div class="assist-actions">
-		<Button
-			variant="quiet"
-			dense
-			aria-expanded={panel === 'builder'}
-			onclick={() => void openPanel('builder')}>{m.search_assist_builder()}</Button
-		>
-		<Button variant="quiet" dense disabled={blank} onclick={() => void openPanel('natural')}
-			>{m.search_assist_natural()}</Button
-		>
 	</div>
 {/if}
 {#if panel === 'natural' && Natural}
@@ -358,6 +389,7 @@
 {#if Assist}
 	<Assist
 		{el}
+		{quiet}
 		text={() => editor?.text ?? ''}
 		accept={acceptText}
 		{announce}

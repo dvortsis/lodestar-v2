@@ -55,6 +55,8 @@
 .tb-count {
 	margin: 0;
 	min-height: 1lh;
+	font-size: var(--text-body);
+	line-height: var(--text-body--line-height);
 	font-variant-numeric: tabular-nums;
 	color: var(--color-muted-text);
 }
@@ -112,6 +114,12 @@
 	align-items: center;
 	gap: calc(var(--spacing) * 2);
 }
+/* 8 px from the toolbar, where its row leaves none (beside the Filters button it does). */
+@media (width < 40rem) or (width >= 64rem) {
+	.tb ~ .rp > .rp-growing {
+		margin-block-start: calc(var(--spacing) * 2);
+	}
+}
 /* "Still growing" stays visible, as one compact line on a phone: caption size, tight padding, and a
    16 px icon (status is icon and text). */
 @media (width < 40rem) {
@@ -163,6 +171,7 @@
 	}
 }
 .tb-lbl {
+	font-size: var(--text-caption);
 	display: flex;
 	align-items: center;
 	gap: calc(var(--spacing) * 2);

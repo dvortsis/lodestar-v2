@@ -1,14 +1,16 @@
-@import 'tailwindcss';
+/* Classes are looked for in src alone. By default Tailwind reads all of web/, and a word in an e2e
+   helper, a script, a theme or a licence that is also a class ("timeline", "sepia") shipped its
+   styles: 1.7 kB, 0.3 kB of it gzipped in every page's first load (X-flake-axe-fade). */
+@import 'tailwindcss' source('.');
 /* Docs are prose, not class sources: a word like "select" must not pull in daisyUI's .select. */
-@source not "../**/*.md";
-/* Tests and build scripts hold sample class strings (`!mt-[2px]`) that are not in the app. */
-@source not "../scripts";
+@source not "./**/*.md";
 /* Showcase-only routes: a production build must not ship their classes. Dev and test builds link
    them into src/routes/dev (gitignored, so auto-detection skips it); the explicit @source below
    scans that link, which is absent from production builds. */
 @source not "./dev-routes";
 @source "./routes/dev";
-@source not "../**/*.test.ts";
+/* Tests hold sample class strings (`!mt-[2px]`) that are not in the app. */
+@source not "./**/*.test.ts";
 /* themes: false = no built-in daisyUI theme CSS; the compiler's variables (critical.css) drive
    all colour, and tokens.css sets the shape variables. */
 @plugin 'daisyui' {

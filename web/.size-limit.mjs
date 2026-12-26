@@ -1570,7 +1570,9 @@ export default [
 	// X-search-style-retry (runner, 2026-12-24): 45,120 → 44,800 B, measured 44,780 B: Vite 8.4.5's bundler.
 	// X-search-route-room (runner, 2026-12-25): 44,800 → 43,117 B, measured 42,867 B. The 250 B over the measure are on
 	// purpose, here and in "Total first load": room for the fixes 1.0 still needs. Don't lower it to the measured size.
-	entry('Search route JS (initial)', search.js, '43117 B'),
+	// X-va-search-bar-open (runner grant, 2026-12-25): 43,117 → 43,649 B, measured 43,399 B, the same room again: Builder and
+	// Natural phrasing are in the first paint, and the bar says when a part can't load.
+	entry('Search route JS (initial)', search.js, '43649 B'),
 	// LEGAL-1 (runner §2.26): +64 B for the Legal Notice's box and its token (measured 19.67 KB on
 	// the tree with main merged, residue 16 B, rounded up to 64 B). Still under the §10.1 20 KB.
 	// X-results-drawer-adaptive (runner §2.26): +2 B for --results-min-width-drawer (19,722 B).
@@ -1604,10 +1606,11 @@ export default [
 	// 2026-12-25): measured 81,744 B with the disabled controls' rules and a visible field border.
 	// X-va-page-frame (runner grant, 2026-12-25): 81,792 → 81,857 B, measured 81,845 B: the centred frame, and a title per page.
 	// X-search-route-room (runner, 2026-12-25): 81,857 → 80,179 B, measured 79,929 B, with 250 B of room on purpose.
+	// X-va-search-bar-open (runner grant, 2026-12-25): 80,179 → 80,729 B, measured 80,479 B, the same room again.
 	entry(
 		'Total first load',
 		['build/index.html', ...search.js, ...search.css, ...firstPaintFonts],
-		'80179 B'
+		'80729 B'
 	),
 	// Latin subset of Atkinson Hyperlegible Next, fetched at first layout; a preload costs LCP (§10.1).
 	entry('Fonts on first paint', firstPaintFonts, '35 KB'),
@@ -1678,7 +1681,9 @@ export default [
 		// tint, and hover actions clear of its facts.
 		// X-va-table-end (runner's under-100 B rule, 2026-12-24): 37,059 → 37,143 B, measured 37,143 B (+84 B): the shared
 		// row's rule in forced colours, and a title a feature can set out its own way.
-		'37143 B'
+		// X-discover-restart-note (runner grant, 2026-12-26): 37,143 → 37,367 B, measured 37,355 B (+226 B): a list that starts over brings
+		// the reader and the focus to its line, and the line goes with the next page.
+		'37367 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
