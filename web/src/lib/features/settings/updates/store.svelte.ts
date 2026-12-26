@@ -55,18 +55,8 @@ const passwordRefusal = (e: unknown): e is ApiError =>
 	e instanceof ApiError &&
 	(e.status === 401 || e.code === 'confirm_required' || e.code === 'rate_limited');
 
-/** Why the Windows update helper didn't roll back (`handed_unanswered`). An install of the running
- * version, which a queue can still hold on Linux, fails with other codes. */
-const ROLLBACK_CODES = [
-	'busy',
-	'no_previous_version',
-	'snapshot_missing',
-	'io',
-	'request_stale',
-	'request_version',
-	'refused',
-	'helper_unanswered'
-];
+/** Why an install of the version that runs is refused: on Linux, a queue can still hold one. */
+const INSTALL_CODES = ['not_candidate', 'unknown_version', 'version_skipped'];
 
 export class UpdatesStore {
 	status = $state<Status>();
@@ -81,8 +71,6 @@ export class UpdatesStore {
 	error = $state<Failure | null>(null);
 	/** A server-worded reason for the last refusal, when it gave one. */
 	reason = $state('');
-	/** The version the last `failed` event names. */
-	failedVersion = $state<string | null>(null);
 	/** `GET /updates` said this process serves no update engine. */
 	unavailable = $state(false);
 	/** The version the live install step concerns. */
@@ -105,15 +93,14 @@ export class UpdatesStore {
 				this.stepVersion = this.step ? e.version : null;
 				this.progress = { done: e.bytes_done, total: e.bytes_total };
 				if (e.state === 'failed') {
+					this.reason = e.error ?? '';
 					// An install that was accepted and then failed: its stable code, never a URL. Or a
 					// rollback on Windows that didn't happen: it names the version that runs. Decided now,
 					// as that version can change under a banner that stays.
 					this.error =
-						ROLLBACK_CODES.includes(e.error ?? '') && e.version === this.status?.running.version
+						e.version === this.status?.running.version && !INSTALL_CODES.includes(this.reason)
 							? 'rollback_refused'
 							: 'install_failed';
-					this.reason = e.error ?? '';
-					this.failedVersion = e.version;
 				}
 				if (!isStep(e.state)) void this.refresh();
 			},

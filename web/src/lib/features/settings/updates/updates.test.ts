@@ -903,6 +903,7 @@ describe('the Updates screen', () => {
 			['no_previous_version', 'No earlier version is kept', '早期版本'],
 			['snapshot_missing', 'The snapshot of your data', '数据快照'],
 			['io', "couldn't read or write its update files", '无法读写'],
+			['a_newer_code', "a reason this version of Lodestar doesn't describe", '未说明的原因'],
 			['request_stale', "a reason this version of Lodestar doesn't describe", '未说明的原因'],
 			['helper_unanswered', 'never answered', '没有回应']
 		])(
@@ -914,9 +915,7 @@ describe('the Updates screen', () => {
 				failed(code);
 				const text = () => screen.getByTestId('updates-error').textContent ?? '';
 				await until(() => expect(text()).toContain(en));
-				expect(text()).toMatch(
-					/^The rollback didn't happen\. Nothing was changed, and you're still on 0\.5\.2\. /
-				);
+				expect(text()).toMatch(/^The rollback didn't happen, and nothing was changed\. /);
 				expect(text()).not.toContain(code);
 				expect(text()).not.toContain('install failed');
 				document.body.innerHTML = '';
@@ -925,7 +924,7 @@ describe('the Updates screen', () => {
 				await screen.findByTestId('updates-rollback');
 				failed(code);
 				await until(() => expect(text()).toContain(zh));
-				expect(text()).toMatch(/^回滚没有进行。没有任何更改，当前仍是 0\.5\.2。/);
+				expect(text()).toMatch(/^回滚没有进行，也没有任何更改。/);
 			}
 		);
 

@@ -249,10 +249,7 @@
 			: kind === 'rollback_unavailable'
 				? m.settings_updates_error_rollback_unavailable({ reason: rollbackWhy() })
 				: kind === 'rollback_refused'
-					? m.settings_updates_error_rollback_refused({
-							version: store.failedVersion ?? '',
-							reason: rollbackWhy()
-						})
+					? m.settings_updates_error_rollback_refused({ reason: rollbackWhy() })
 					: kind === 'install_failed'
 						? m.settings_updates_error_install_failed({
 								reason:
