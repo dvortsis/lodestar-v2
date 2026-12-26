@@ -698,6 +698,8 @@ placement:
   - X-workers-say-so
   - X-rollback-guide
   - X-upgrade-smoke-main
+  - X-release-ready
+  - X-release-verify
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
@@ -1120,6 +1122,7 @@ placement:
   - X-va-settings-b
   - X-va-page-frame
   - X-va-page-frame-a
+  - X-search-route-room
   - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note

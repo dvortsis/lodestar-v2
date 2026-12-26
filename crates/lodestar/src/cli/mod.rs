@@ -56,7 +56,9 @@ Exit status: 0 done, 1 failed, 2 bad arguments, 3 refused for safety
 #[derive(Debug, Parser, PartialEq, Eq)]
 #[command(
     name = "lodestar",
-    version,
+    // The whole version, so CI's nightly and development builds say what they
+    // are. A plain local build has only the number.
+    version = env!("LODESTAR_BUILD_VERSION"),
     after_help = AFTER_HELP,
     disable_help_subcommand = true
 )]
@@ -1925,5 +1927,15 @@ mod tests {
     fn the_definition_is_consistent() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    /// A nightly's or a development build's `--version` isn't a release's.
+    #[test]
+    fn the_version_is_the_whole_one() {
+        use clap::CommandFactory;
+        assert_eq!(
+            Cli::command().get_version(),
+            Some(env!("LODESTAR_BUILD_VERSION"))
+        );
     }
 }

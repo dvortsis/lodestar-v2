@@ -12,11 +12,13 @@ import {
 	firstLoadGraph,
 	statusIconsGroup,
 	keysGroup,
+	kitSvelteNames,
 	routePreloads,
 	stripPreloadsOf,
 	svelteBarrel,
 	vendorGroup
 } from './scripts/first-load.mjs';
+import { slimParaglide } from './scripts/paraglide-runtime.mjs';
 
 // Dev, build and test all need messages/*.json; the merge is idempotent and cheap.
 const merged = mergeMessages(import.meta.dirname);
@@ -120,11 +122,13 @@ export default defineConfig({
 			// No URL or cookie strategy: the locale is a client setting (src/lib/i18n/locale.ts).
 			strategy: ['globalVariable', 'baseLocale']
 		}),
+		slimParaglide(),
 		tailwindcss(),
 		sveltekit(),
 		licenses(),
 		chunkGraph(),
 		svelteBarrel(),
+		kitSvelteNames(),
 		firstLoadGraph(),
 		stripPreloadsOf(/\/src\/routes\/(search\/\+page|\+layout|\+error)\.svelte$/),
 		Icons({ compiler: 'svelte' }),
