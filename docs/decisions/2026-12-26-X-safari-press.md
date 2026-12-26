@@ -14,6 +14,15 @@ Safari doesn't focus a button that is pressed. Focus goes to the nearest parent 
 - **Two lines got tests of their own:** Enter asks again for an editor that couldn't load, and the panel button pressed last wins in Safari too.
 - **The pictures of the empty Search page from 768 px up, and the theme set's, are drawn anew.** They still lacked Builder and Natural phrasing, as a small change on a large picture stays under the comparison's tolerance.
 
+## A part of the shell that can't load is no uncaught error
+
+A browser test of the search bar turned red in CI on errors of the shell: nine of its on-demand parts had nobody to catch a failed load.
+
+- **Each is caught where it starts,** and the page goes on without it: the sign-in handler, the saved language, the full header, the toasts, the error screen fetched ahead, the pill's progress and restart facts.
+- **The palette and the overflow menu ask again** at the next Ctrl+K, hover or press. A palette that couldn't load no longer counts as open, unseen.
+- **`web/e2e/shell-parts.routes.test.ts` fails each part in turn.** The search bar's tests now fail only the part they're about, with the same helper (`web/e2e/support/chunk.ts`), not every script on the page.
+- **Left as it is:** if the full header can't load, the static one stays, with its links but without the status, the palette and, on a phone, the menu, until a reload. Nothing says so.
+
 ## Left for after 1.0 (X-focus-nowhere)
 
 Someone who presses with the mouse and goes on with the keyboard or a screen reader starts from `<main>`, at the top of the page. Nothing is stuck. All from reading the code. One shared helper for "focus is nowhere" that counts `<main>` as well as `<body>` would cover most of it.
@@ -23,4 +32,4 @@ Someone who presses with the mouse and goes on with the keyboard or a screen rea
 - **Focus moved only when it is on `<body>`,** after the pressed button is gone: Filters and Blocklists after a change, Logging's files and banners, Jobs, Insights' Undo line, the companion chip, Search's filter chips. Likewise Logging's presets, which take focus back only if they still had it.
 - **Settings' select and switch fields:** a check that waits for the field to lose focus may only run at Save.
 
-- **Owns:** `web/src/lib/features/search/query/{QueryBar,Live}.svelte`, `web/src/lib/features/search/query/engage-again.test.ts`, the Search pictures, `web/src/lib/ui/overlays/Popover.svelte`, `web/src/lib/features/shortcuts/ShortcutsField.{svelte,test.ts}`, `web/e2e/safari-press.routes.test.ts`, `web/e2e/support/safari-press.ts`, `web/e2e/search-bar-open.routes.test.ts`, its plan entry and placement, this file.
+- **Owns:** `web/src/lib/shell/{Shell,Chrome,TopBar}.svelte`, `web/src/routes/+layout.ts`, `web/e2e/shell-parts.routes.test.ts`, `web/e2e/support/chunk.ts`, `web/src/lib/features/search/query/{QueryBar,Live}.svelte`, `web/src/lib/features/search/query/engage-again.test.ts`, the Search pictures, `web/src/lib/ui/overlays/Popover.svelte`, `web/src/lib/features/shortcuts/ShortcutsField.{svelte,test.ts}`, `web/e2e/safari-press.routes.test.ts`, `web/e2e/support/safari-press.ts`, `web/e2e/search-bar-open.routes.test.ts`, its plan entry and placement, this file.

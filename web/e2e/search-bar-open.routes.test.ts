@@ -1,9 +1,9 @@
 // X-va-search-bar-open (§10.4, visual audit VA-004 and VA-012): Builder and Natural phrasing are
 // under the query field from the first paint, so the results never move at the first click; and the
 // results toolbar's text sizes. Name ends in `routes.test.ts` so the `core` project runs it.
-import { readdirSync, readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { body, expect, grid, hits, server } from './search-results.fixtures';
+import { chunk } from './support/chunk';
 import { pressLikeSafari } from './support/safari-press';
 import { test } from './support/test';
 import { enlarge } from './support/text-size';
@@ -67,44 +67,13 @@ test('spaces alone are nothing for Natural phrasing to read', async ({ page, go 
 	await expect(button(page, 'Natural phrasing')).toBeEnabled();
 });
 
-/** What only one part's chunk contains. */
+/** The parts of the bar that load on demand. */
 const PART = {
-	editor: '<p data-live',
-	Builder: 'assist-grow',
-	'Natural phrasing': 'assist-chips',
-	Syntax: 'Search syntax'
+	editor: 'src/lib/features/search/query/Live.svelte',
+	Builder: 'src/lib/features/search/assist/Builder.svelte',
+	'Natural phrasing': 'src/lib/features/search/assist/Natural.svelte',
+	Syntax: 'src/lib/features/search/query/SyntaxPopover.svelte'
 };
-
-/** Holds, or fails, one part's chunk while it is set; `release` lets a held one go, and waits until
- * it's there. Every other script passes: the shell and the results still load theirs meanwhile. */
-async function chunk(page: Page, part: keyof typeof PART) {
-	const dir = new URL('../build/_app/immutable/chunks/', import.meta.url);
-	const names = readdirSync(dir).filter(
-		(name) => name.endsWith('.js') && readFileSync(new URL(name, dir), 'utf8').includes(PART[part])
-	);
-	expect(names, `the chunk with ${PART[part]}`).toHaveLength(1);
-	const held: (() => void)[] = [];
-	const gate = {
-		mode: 'pass' as 'pass' | 'hold' | 'fail',
-		asked: 0,
-		release: async () => {
-			gate.mode = 'pass';
-			const waiting = held.splice(0);
-			if (!waiting.length) return;
-			const loaded = page.waitForEvent('requestfinished', (r) => r.url().endsWith(names[0]!));
-			waiting.forEach((go) => go());
-			await loaded;
-		}
-	};
-	await page.route(`**/_app/immutable/chunks/${names[0]}`, async (route) => {
-		if (gate.mode === 'pass') return route.fallback();
-		gate.asked++;
-		if (gate.mode === 'fail') return route.abort();
-		await new Promise<void>((go) => held.push(go));
-		return route.fallback();
-	});
-	return gate;
-}
 
 // Whether a second press can fetch a part that failed depends on the browser (Chromium 141 never asks
 // again), so what holds everywhere is tested: the bar says so, and after a reload the press works.
@@ -123,7 +92,7 @@ for (const [name, late] of [
 		const errors: string[] = [];
 		page.on('pageerror', (error) => errors.push(error.message));
 		// On a bare page the press needs the editor first.
-		const gate = await chunk(page, late ? name : 'editor');
+		const gate = await chunk(page, PART[late ? name : 'editor']);
 		await go(late ? '/search?q=lantern' : '/search');
 		if (late) {
 			await field(page).click();
@@ -151,7 +120,7 @@ for (const [name, late] of [
 
 test('a panel that loads slowly leaves someone typing alone', async ({ page, go, mock }) => {
 	server(mock, () => body(hits(3)));
-	const gate = await chunk(page, 'Natural phrasing');
+	const gate = await chunk(page, PART['Natural phrasing']);
 	await go('/search?q=lantern');
 	await field(page).click();
 	await assisted(page);
@@ -174,7 +143,7 @@ for (const safari of [false, true])
 		mock
 	}) => {
 		server(mock, () => body(hits(3)));
-		const gate = await chunk(page, 'Builder');
+		const gate = await chunk(page, PART['Builder']);
 		await go('/search?q=lantern');
 		await field(page).click();
 		await assisted(page);
@@ -304,7 +273,7 @@ test("Enter says so when the editor can't load, and searches after a reload", as
 	mock
 }) => {
 	server(mock, () => body(hits(3)));
-	const gate = await chunk(page, 'editor');
+	const gate = await chunk(page, PART['editor']);
 	await go('/search');
 	gate.mode = 'fail';
 	await field(page).click();
@@ -342,7 +311,7 @@ for (const width of [320, 768, 1366, 2560])
 
 test("a part that couldn't load is no longer said after a search", async ({ page, go, mock }) => {
 	server(mock, () => body(hits(3)));
-	const gate = await chunk(page, 'Builder');
+	const gate = await chunk(page, PART['Builder']);
 	await go('/search?q=lantern');
 	await field(page).click();
 	await assisted(page);

@@ -101,9 +101,12 @@
 		// hook owns W5's single `onLoginRequired` slot.
 		let gone = false;
 		let uninstall: (() => void) | undefined;
-		void import('$lib/features/auth/session.svelte').then((auth) => {
-			if (!gone) uninstall = auth.installAuthHandlers();
-		});
+		void import('$lib/features/auth/session.svelte').then(
+			(auth) => {
+				if (!gone) uninstall = auth.installAuthHandlers();
+			},
+			() => {}
+		);
 		return () => {
 			gone = true;
 			uninstall?.();
@@ -129,14 +132,17 @@
 				e?.type !== 'keydown' &&
 				e?.target instanceof Element &&
 				!!e.target.closest('#boot-header .x-large\\:hidden');
-			void import('./Chrome.svelte').then(async (mod) => {
-				want = focusKey(document.activeElement) ?? want;
-				Chrome = mod.default;
-				await tick();
-				regain(false);
-				const button = document.getElementById('menu-button');
-				if (menu && button?.getAttribute('aria-expanded') === 'false') button.click();
-			});
+			void import('./Chrome.svelte').then(
+				async (mod) => {
+					want = focusKey(document.activeElement) ?? want;
+					Chrome = mod.default;
+					await tick();
+					regain(false);
+					const button = document.getElementById('menu-button');
+					if (menu && button?.getAttribute('aria-expanded') === 'false') button.click();
+				},
+				() => {}
+			); // the static bar stays, with its links
 		};
 		const timer = setTimeout(go, CHROME_AFTER_MS);
 		for (const e of ENGAGED) addEventListener(e, go, { capture: true, passive: true });
