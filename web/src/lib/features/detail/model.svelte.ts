@@ -41,6 +41,10 @@ export class DetailModel {
 			if (revalidate && current) this.load(current);
 		});
 		this.clear();
+		// Somebody opened it, which loading it doesn't say: hover does that too. A retry or a reload is
+		// the same opening. Nothing waits for the answer or shows a failure.
+		if (hash !== this.hash)
+			void api.post('/torrents/{hash}/opened', { path: { hash } }).catch(() => {});
 		this.hash = hash;
 		void this.fetchDetail(hash, this.generation, detailGeneration());
 	}

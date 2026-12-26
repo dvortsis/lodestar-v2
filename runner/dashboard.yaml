@@ -691,6 +691,7 @@ placement:
   - X-cleanup-fits-quota
   - X-release-dead-code
   - X-index-bytes-1m
+  - X-insights-speed
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
@@ -699,6 +700,7 @@ placement:
   - X-workers-say-so
   - X-rollback-guide
   - X-upgrade-smoke-main
+  - X-upgrade-smoke-forms
   - X-release-ready
   - X-release-verify
   - X-release-sheet
@@ -1316,6 +1318,7 @@ placement:
   - X-import-hot-stamp
   - X-import-verify-refetch
   - X-verify-feed-share
+  - X-verify-opened-first
   - X-sig-change-aside
   - X-healthz-cold-start
   - X-healthz-count-async
