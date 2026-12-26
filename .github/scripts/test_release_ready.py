@@ -113,6 +113,8 @@ class Repository(unittest.TestCase):
     def test_ready(self):
         results = self.look()
         self.assertEqual(self.code(results), 0, results)
+        self.assertEqual(results[1], (r.OK, r.ON_LINE, "For the owner's script: version v1.0.0, "
+                                      f"commit {self.sha}, release/v1.0 now at {self.sha}"))
         self.assertEqual([n for _, n, _ in results], [
             "this clone is up to date", r.ON_LINE, "where", "bare", "main carries a higher version", "the tag is free",
             "check ci-ok", "check web-ok", "check e2e-ok", "check runner-guard"])

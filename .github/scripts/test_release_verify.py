@@ -381,6 +381,9 @@ class Look(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(r.show(results, TAG), want)
             self.assertEqual("ALL FINE" in out.getvalue(), want == 0)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            r.show([(r.WRONG, "a", "one\ntwo")], TAG)
+        self.assertEqual(out.getvalue(), f"NO  a\n      one\n      two\n\nWRONG: {TAG}\n")
 
     def test_it_only_reads(self):
         text = Path(r.__file__).read_text(encoding="utf-8")

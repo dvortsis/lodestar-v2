@@ -290,13 +290,16 @@ def look(tag, commit):
         found = listed(f"pulls?state=all&head={REPOSITORY.split('/')[0]}:{urllib.parse.quote(branch)}&", None)
         pulls = None if found is None or pulls is None else pulls + found
     lines = [ancestor(commit, sha) for name, sha in origin.items() if LINE.fullmatch(name)]
+    def values(line):
+        return f"For the owner's script: version {tag}, commit {commit}, {line} now at {origin[f'refs/heads/{line}']}"
     if True in lines:
-        out += own_checks(tag, commit)
+        on = [n for n, there in zip((n for n in origin if LINE.fullmatch(n)), lines) if there and n != "refs/heads/main"]
+        said = "\n".join(values(n.removeprefix("refs/heads/")) for n in on)
+        out += [(s, n, said if n == ON_LINE and s == OK else why) for s, n, why in own_checks(tag, commit)]
     elif lines and None not in lines and (line := line_to_move(commit, pulls, origin)):
         for state, name, detail in own_checks(tag, commit):
             if name == ON_LINE and state == REFUSED:
-                state, detail = LATER, (f"only after {line} is moved to this commit, by fast-forward.\nFor the owner's script: "
-                                         f"version {tag}, commit {commit}, {line} now at {origin[f'refs/heads/{line}']}")
+                state, detail = LATER, f"only after {line} is moved to this commit, by fast-forward.\n{values(line)}"
             out.append((state, name, detail))
     elif lines and None not in lines and pulls is not None:
         out.append((REFUSED, "the commit is on main or a release line", "it's on neither, and no open pull request's "
