@@ -17,6 +17,7 @@
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
 	import { showBidi } from '$lib/util/bidi';
 	import { TYPE_LABELS as TYPE } from '$lib/util/content-labels';
+	import { missed } from '$lib/ui/part/part';
 	import { ensureSearchPath } from '../query/path';
 	import type { SearchHit } from '../results/ResultRow.svelte';
 	import { results } from '../results/results.svelte';
@@ -81,7 +82,11 @@
 	let Chooser = $state<typeof import('./ColumnChooser.svelte').default>();
 	let choosing = $state(false);
 	async function choose() {
-		Chooser ??= (await import('./ColumnChooser.svelte')).default;
+		try {
+			Chooser ??= (await import('./ColumnChooser.svelte')).default;
+		} catch {
+			return missed();
+		}
 		choosing = !choosing;
 	}
 

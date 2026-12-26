@@ -16,6 +16,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { toast } from '$lib/ui/feedback/toasts.svelte';
 	import { copyText } from '$lib/util/clipboard';
+	import { missed } from '$lib/ui/part/part';
 	import { torrentTabHref } from './links';
 	import type { Density, SearchHit } from './ResultRow.svelte';
 
@@ -48,7 +49,7 @@
 		void import('$lib/ui/overlays/Menu.svelte').then((mod) => {
 			Menu = mod.default;
 			open = true;
-		});
+		}, missed);
 		// The Send item joins when the client's name arrives; the menu doesn't wait for it.
 		void import('$lib/features/detail/send')
 			.then((s) => s.sendLabel())
