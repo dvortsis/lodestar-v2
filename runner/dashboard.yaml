@@ -855,6 +855,7 @@ placement:
   - CR-5
   - X-recovery-sheet-2
   - X-cr-qual-sheet
+  - X-cr-qual-watch-start
   - G-cr-qual
   - CR-COMB
   - G-v06-crawler
