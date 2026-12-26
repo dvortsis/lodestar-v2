@@ -65,6 +65,20 @@ def listeners(ss: str, port: int) -> list[str]:
     return sorted(set(out))
 
 
+def windows_listeners(netstat: str, port: int) -> list[str]:
+    """The same from `netstat -ano`. A listener is known by its far end, port
+    0: the word for its state is in the language of the computer."""
+    out = []
+    for line in netstat.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or fields[0] != "TCP" or not fields[2].endswith(":0"):
+            continue
+        address, _, p = fields[1].rpartition(":")
+        if p == str(port):
+            out.append(address.strip("[]").split("%")[0])
+    return sorted(set(out))
+
+
 def loopback_only(addresses: list[str]) -> bool:
     """Whether something listens, and on this computer's own addresses only."""
     return bool(addresses) and all(a in LOOPBACK for a in addresses)

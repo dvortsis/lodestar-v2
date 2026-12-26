@@ -14,7 +14,6 @@ import argparse
 import hashlib
 import json
 import os
-import pwd
 import re
 import secrets
 import shutil
@@ -104,6 +103,23 @@ class Fence:
 class Service:
     """Lodestar's systemd service."""
 
+    what = "the shipped unit"
+    companions = COMPANIONS
+    # The sandbox levels an install may show here.
+    levels = ("full", "partial")
+    traces = True
+
+    def listening(self, port: int) -> list[str]:
+        return listeners(run("ss", "-Hltn"), port)
+
+    def processes(self) -> dict[int, str]:
+        return processes("lodestar.service")
+
+    def kernel(self) -> list[str]:
+        """What the kernel said of a program it stopped or refused."""
+        said = run("journalctl", "-k", "-o", "cat", "--no-pager").splitlines()
+        return [x for x in said if re.search(r"DENIED|SECCOMP|segfault|oom-kill", x)]
+
     def restart(self) -> None:
         run("systemctl", "daemon-reload")
         run("systemctl", "restart", "lodestar")
@@ -135,8 +151,9 @@ class Watching(threading.Thread):
     """Looks on while an install runs: a failed one is undone, and its program
     is gone with it. Lodestar shows no output of one that isn't installed yet."""
 
-    def __init__(self, port: int):
+    def __init__(self, service, port: int):
         super().__init__(daemon=True)
+        self._service = service
         self.listened = False
         self.seen: dict[int, str] = {}
         self._port = port
@@ -144,8 +161,8 @@ class Watching(threading.Thread):
 
     def run(self) -> None:
         while not self._over.wait(0.2):
-            self.listened = self.listened or bool(listeners(run("ss", "-Hltn"), self._port))
-            self.seen |= processes("lodestar.service")
+            self.listened = self.listened or bool(self._service.listening(self._port))
+            self.seen |= self._service.processes()
 
     def end(self) -> None:
         self._over.set()
@@ -155,7 +172,7 @@ class Watching(threading.Thread):
 class Smoke:
     def __init__(self, report: Report, service, api: Lodestar, fence=None):
         self.report, self.service, self.api, self.fence = report, service, api, fence
-        self.entries = {e["id"]: e for e in json.loads(CATALOGUE.read_text())["entries"]}
+        self.entries = {e["id"]: e for e in json.loads(CATALOGUE.read_text(encoding="utf-8"))["entries"]}
 
     # Steps the stages share.
 
@@ -201,7 +218,7 @@ class Smoke:
         port = self.port(companion)
         r = self.api.when_free("POST", f"/companions/{companion}/restart")
         self.report.need(f"{companion}: it can be restarted, {when}", r.status == 202, r.code)
-        self.report.need(f"{companion}: its old page goes away, {when}", bool(wait(lambda: not listeners(run("ss", "-Hltn"), port), 60, 0.05)))
+        self.report.need(f"{companion}: its old page goes away, {when}", bool(wait(lambda: not self.service.listening(port), 60, 0.05)))
         self.report.need(f"{companion}: its page is back, {when}", bool(wait(lambda: self.ready(companion), START)))
         self.healthy(companion, f"{companion}: it's healthy after its restart, {when}")
 
@@ -244,12 +261,16 @@ class Smoke:
         )
         level = offer["sandbox"]["level"]
         self.report.note(f"{companion}: sandbox", f"{level} ({offer['sandbox']['reason']})")
-        self.report.need(f"{companion}: a sandbox holds", level in ("full", "partial"), level)
+        self.report.need(f"{companion}: its sandbox is what it should be here", level in self.service.levels, level)
         body = {"version": offer["version"], "sha256": offer["sha256"]}
         if downloads:
             body["downloads"] = str(downloads)
+        if level == "none":
+            r = self.api.call("POST", f"/companions/{companion}/install", body)
+            self.report.need(f"{companion}: without a sandbox it installs only once that's accepted", r.code == "unsandboxed_unconfirmed", r.code)
+            body["accept_unsandboxed"] = True
         before, refused = len(self.service.journal()), self.fence.refused()
-        watching = Watching(self.port(companion))
+        watching = Watching(self.service, self.port(companion))
         watching.start()
         try:
             r = self.api.call("POST", f"/companions/{companion}/install", body, timeout=900)
@@ -262,7 +283,8 @@ class Smoke:
             if start_failed(r.status, r.code):
                 self.logs(companion, last=30)
                 self.why(companion, journal, watching, self.fence.refused() - refused)
-                self.traced(companion, body)
+                if self.service.traces:
+                    self.traced(companion, body)
         return r
 
     def why(self, companion: str, journal: str, watching: Watching, refused: int) -> None:
@@ -271,8 +293,7 @@ class Smoke:
             self.report.note("lodestar said", scrub(line))
         for line in self.service.mounts():
             self.report.note("how its folders are mounted", line)
-        kernel = [x for x in run("journalctl", "-k", "-o", "cat", "--no-pager").splitlines() if re.search(r"DENIED|SECCOMP|segfault|oom-kill", x)]
-        for line in kernel[-10:]:
+        for line in self.service.kernel()[-10:]:
             self.report.note("the kernel said", scrub(line))
         self.report.note(f"{companion}: something listened on its port meanwhile", str(watching.listened))
         self.report.note(f"{companion}: packets the smoke's own firewall refused meanwhile", str(refused))
@@ -282,7 +303,7 @@ class Smoke:
 
     def here_only(self, companion: str) -> None:
         port = self.port(companion)
-        found = listeners(run("ss", "-Hltn"), port)
+        found = self.service.listening(port)
         self.report.check(f"{companion}: its web page listens on this computer only", loopback_only(found), ", ".join(found) or "nothing listens")
         mine = own_address()
         if mine and mine != "127.0.0.1":
@@ -297,9 +318,9 @@ class Smoke:
         r = self.api.when_free("POST", f"/companions/{companion}/remove", {"confirm": companion}, timeout=120)
         self.report.need(f"{companion}: it can be removed", r.status == 200, r.code)
         self.report.check(f"{companion}: Lodestar lists it as not installed", self.api.row(companion).get("installed") is None)
-        self.report.check(f"{companion}: its folder is gone", not (COMPANIONS / companion).exists())
+        self.report.check(f"{companion}: its folder is gone", not (self.service.companions / companion).exists())
         port = self.port(companion)
-        self.report.check(f"{companion}: nothing listens on its port", bool(wait(lambda: not listeners(run("ss", "-Hltn"), port), 20)))
+        self.report.check(f"{companion}: nothing listens on its port", bool(wait(lambda: not self.service.listening(port), 20)))
 
     def service_refusals(self) -> None:
         """What the system refused Lodestar itself and what its own log warns
@@ -324,7 +345,7 @@ class Smoke:
         token = wait(lambda: setup_token(self.service.journal()), 30)
         self.report.need("Lodestar logs its setup token", bool(token))
         self.report.hide(token)
-        notice = int(re.search(r"NOTICE_VERSION: u32 = (\d+)", LEGAL.read_text()).group(1))
+        notice = int(re.search(r"NOTICE_VERSION: u32 = (\d+)", LEGAL.read_text(encoding="utf-8")).group(1))
         r = self.api.set_up(token, notice)
         self.report.need("Lodestar is set up", r.status == 200, r.code)
         r = self.api.call("POST", "/crawler/pause")
@@ -333,7 +354,7 @@ class Smoke:
 
     def prowlarr(self) -> None:
         r = self.install("prowlarr")
-        self.report.need("prowlarr: it installs under the shipped unit", r.status == 200, r.code)
+        self.report.need(f"prowlarr: it installs under {self.service.what}", r.status == 200, r.code)
         self.healthy("prowlarr", "prowlarr: it runs and is healthy")
         self.no_indexers()
         self.here_only("prowlarr")
@@ -565,6 +586,7 @@ def own_qbittorrent(fence: Fence) -> OwnQBittorrent:
     """The program under an account of its own, quiet from its first start."""
     home = ACCOUNT_HOME
     run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", str(home), "--shell", "/usr/sbin/nologin", ACCOUNT)
+    import pwd  # not on Windows, whose smoke uses this file's stages (windows.py)
     account = pwd.getpwnam(ACCOUNT)
     fence.add(str(account.pw_uid))
     settings = home / "qBittorrent/config"
