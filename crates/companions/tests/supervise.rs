@@ -1335,21 +1335,37 @@ async fn only_the_childs_own_listener_counts() {
     let other = mine.local_addr().unwrap_or_else(|e| panic!("{e}")).port();
     let (_held, unused) = refused::refused_addr();
     let unused = unused.port();
-    let got = tokio::task::spawn_blocking(move || {
-        (owner(port, pid), owner(other, pid), owner(unused, pid))
-    })
-    .await
-    .unwrap_or_else(|e| panic!("{e}"));
+    // On a busy computer a look can run out of time and say it can't tell:
+    // that one is made again.
+    let until = Instant::now() + Duration::from_secs(60);
+    let look = move |port| loop {
+        let got = owner(port, pid);
+        if got != Owner::Unknown || Instant::now() >= until {
+            return got;
+        }
+    };
+    let got = tokio::task::spawn_blocking(move || (look(port), look(other), look(unused)))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(got, (Owner::Ours, Owner::Other, Owner::Nobody));
     // The child's run, held on the test's port: refused, and why.
     let bindings = Bindings::new();
     assert!(bindings.hold(other, rx.clone()));
-    assert!(!bindings.try_ready(other, || async { true }).await);
-    assert!(!bindings.ready(other));
+    loop {
+        assert!(!bindings.try_ready(other, || async { true }).await);
+        assert!(!bindings.ready(other));
+        if bindings.refusal(other) != Some("listener_unverified") || Instant::now() >= until {
+            break;
+        }
+    }
     assert_eq!(bindings.refusal(other), Some("listener_not_ours"));
     // On its own port: ready.
     assert!(bindings.hold(port, rx.clone()));
-    assert!(bindings.try_ready(port, || async { true }).await);
+    while !bindings.try_ready(port, || async { true }).await {
+        let why = bindings.refusal(port);
+        assert_eq!(why, Some("listener_unverified"));
+        assert!(Instant::now() < until, "it never got ready");
+    }
     drop(mine);
     sup.shutdown().await;
 }
