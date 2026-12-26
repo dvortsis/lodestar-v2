@@ -47,6 +47,15 @@ lodestar_log::catalogue! {
         message: "The update couldn't be installed",
         fields: { error: Label },
     }
+    /// A rollback on Windows didn't happen (the code says why). The running
+    /// version carries on.
+    UPDATE_ROLLBACK_FAILED {
+        id: "update.rollback_failed",
+        component: System,
+        level: Warn,
+        message: "The rollback didn't happen",
+        fields: { error: Label },
+    }
     /// An install was stopped by the shutdown before its switch. Not a
     /// failure: nothing changed, the version isn't held back, and one
     /// queued for the window stays queued for the next start.

@@ -12256,7 +12256,12 @@ export interface components {
             bytes_done: number | null;
             /** Format: int64 */
             bytes_total: number | null;
-            /** @description A stable error code with `failed`. */
+            /**
+             * @description A stable error code with `failed`. Two codes aren't failures:
+             *     Windows' next start finishes what `install_restart` and
+             *     `rollback_pending` name. With `rolled_back` from
+             *     Windows' update helper, why: `manual` (asked for) or `selftest`.
+             */
             error: string | null;
             state: components["schemas"]["UpdatesState"];
             /** @description The release it concerns, when there is one. */
@@ -12295,7 +12300,10 @@ export interface components {
              *     couldn't confirm which account owns some running processes: nothing
              *     was installed or changed, Install now tries again, and the Windows
              *     Event Log entry from the update helper gives their count; display
-             *     only) and `rollback_unavailable` (an
+             *     only) and `rollback_pending` (a rollback that the helper finishes at
+             *     the next start of Windows; display only) and `install_restart` (the
+             *     update is installed, and the old program runs until Windows restarts;
+             *     display only) and `rollback_unavailable` (an
              *     update is offered, but a failed one couldn't be rolled back: the
              *     signed list has no installer for the running version and the update
              *     helper isn't known to keep one; display only) and

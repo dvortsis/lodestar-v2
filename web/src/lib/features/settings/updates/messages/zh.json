@@ -244,5 +244,11 @@
 	"settings_updates_rollback_reason_io": "Lodestar 无法读写其更新文件。请检查可用磁盘空间，然后重试。",
 	"settings_updates_rollback_reason_helper_unavailable": "Windows 无法启动任务 Lodestar update helper。请重启 Windows，然后重试。如果无效，请运行安装程序的“修复”。",
 	"settings_updates_rollback_reason_helper_unanswered": "Lodestar update helper 一直没有回应。任务计划程序会显示其上次运行。请重启 Windows，然后重试。如果无效，请运行安装程序的“修复”。",
-	"settings_updates_error_rollback_refused": "回滚没有进行，也没有任何更改。{reason}"
+	"settings_updates_error_rollback_refused": "回滚没有进行，也没有任何更改。{reason}",
+	"settings_updates_notice_rollback_pending": "回滚尚未完成",
+	"settings_updates_notice_rollback_pending_body": "请重启 Windows，它会自动完成。",
+	"settings_updates_rollback_reason_halted": "原因见 Lodestar 数据文件夹中的 updates\\result.json（仅限管理员）。",
+	"settings_updates_failed_helper_unanswered": "更新助手没有回应。它仍可能在 Windows 下次启动时安装更新。",
+	"settings_updates_notice_install_restart": "更新已安装",
+	"settings_updates_notice_install_restart_body": "请重启 Windows 以完成。"
 }
