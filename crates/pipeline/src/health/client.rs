@@ -43,7 +43,8 @@ pub enum Outcome {
     Banned = 2,
     /// Any other failure: network, protocol, HTTP status, refusal.
     Error = 3,
-    /// Not asked: the tracker was backing off, down or banned.
+    /// Not asked: the tracker was backing off, down or banned, or the
+    /// crawler was paused.
     Skipped = 4,
     /// Answered after its round closed: the answers were dropped. Counted
     /// by the scheduler, which knows the round is gone.
@@ -83,6 +84,41 @@ pub(crate) struct Done {
     /// How many of the job's leading hashes were asked about, a failed
     /// request's included: 0 for a skip, fewer than all for a partial job.
     pub asked: usize,
+    /// How many it would have asked about had no pause stopped it: the
+    /// hashes from `asked` up to here went unasked for the pause alone.
+    pub cut: usize,
+}
+
+/// How often scraping was paused and resumed: odd while paused.
+#[derive(Debug)]
+pub(crate) struct Pauses(AtomicU64);
+
+impl Pauses {
+    pub fn new(paused: bool) -> Pauses {
+        Pauses(AtomicU64::new(u64::from(paused)))
+    }
+
+    /// The same twice, and not a pause ([`is_pause`](Self::is_pause)): it
+    /// ran all the time between.
+    pub fn count(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    pub fn is_pause(count: u64) -> bool {
+        count % 2 == 1
+    }
+
+    pub fn paused(&self) -> bool {
+        Pauses::is_pause(self.count())
+    }
+
+    /// Counts nothing when it already is as asked. [`crate::Control`]
+    /// makes one change at a time.
+    pub fn set(&self, paused: bool) {
+        if self.paused() != paused {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
 }
 
 /// What the scheduler can see of a tracker task without asking it.
@@ -181,6 +217,17 @@ pub(crate) struct ClientTask {
     /// X-vpn-bind: while the crawl's interface is down, jobs are skipped
     /// (no request, no failure counted against the tracker).
     pub guard: Option<Arc<lodestar_network_policy::iface::Guard>>,
+    /// The crawler's pause: looked at before each request.
+    pub pauses: Arc<Pauses>,
+}
+
+/// How a job went: the parts of [`Done`] the task works out.
+#[derive(Debug, PartialEq, Eq)]
+struct Scraped {
+    answers: Vec<Option<Counts>>,
+    outcome: Outcome,
+    asked: usize,
+    cut: usize,
 }
 
 impl ClientTask {
@@ -189,7 +236,12 @@ impl ClientTask {
         self.publish();
         while let Some(job) = jobs.recv().await {
             self.gate.busy.store(true, Ordering::Relaxed);
-            let (answers, outcome, asked) = self.scrape(&job).await;
+            let Scraped {
+                answers,
+                outcome,
+                asked,
+                cut,
+            } = self.scrape(&job).await;
             self.record(outcome);
             self.publish();
             self.gate.busy.store(false, Ordering::Relaxed);
@@ -199,6 +251,7 @@ impl ClientTask {
                 answers,
                 outcome,
                 asked,
+                cut,
             };
             if done.send(d).await.is_err() {
                 return;
@@ -225,6 +278,12 @@ impl ClientTask {
         }
     }
 
+    /// Whether the crawler is paused: by the count, or because its
+    /// interface is down, which the task can see before the count says so.
+    fn paused(&self) -> bool {
+        self.pauses.paused() || self.vpn_down()
+    }
+
     fn publish(&self) {
         self.gate
             .ready_at
@@ -234,9 +293,7 @@ impl ClientTask {
             .store(self.pacer.interval().as_millis() as u64, Ordering::Relaxed);
     }
 
-    /// The answers for the leading hashes answered, the outcome, and how
-    /// many leading hashes were asked about.
-    async fn scrape(&mut self, job: &Job) -> (Vec<Option<Counts>>, Outcome, usize) {
+    async fn scrape(&mut self, job: &Job) -> Scraped {
         let now = self.clock.now();
         let limit = (now + self.max_wait.as_millis() as u64).min(job.deadline_ms);
         let per_request = self.tracker.max_hashes().max(1);
@@ -249,8 +306,14 @@ impl ClientTask {
             .unwrap_or(usize::MAX)
             .saturating_mul(per_request)
             .min(job.hashes.len());
-        if take == 0 || self.vpn_down() || self.off_family() {
-            return (Vec::new(), Outcome::Skipped, 0);
+        let paused = self.paused();
+        if take == 0 || paused || self.off_family() {
+            return Scraped {
+                answers: Vec::new(),
+                outcome: Outcome::Skipped,
+                asked: 0,
+                cut: if paused { take } else { 0 },
+            };
         }
         let hashes = &job.hashes[..take];
         let mut answers = Vec::with_capacity(take);
@@ -260,12 +323,21 @@ impl ClientTask {
             // X-vpn-bind: again after the wait, which can be most of a
             // round; the HTTP client is pinned to the device only, so a
             // drop or a lost family meanwhile must stop the request here.
-            if self.vpn_down() || self.off_family() {
-                if answers.is_empty() {
-                    return (answers, Outcome::Skipped, 0);
-                }
+            // So must a pause.
+            let paused = self.paused();
+            if paused || self.off_family() {
                 let asked = answers.len();
-                return (answers, Outcome::Ok, asked);
+                let outcome = if asked == 0 {
+                    Outcome::Skipped
+                } else {
+                    Outcome::Ok
+                };
+                return Scraped {
+                    answers,
+                    outcome,
+                    asked,
+                    cut: if paused { take } else { asked },
+                };
             }
             let now = self.clock.now();
             self.pacer.start(now);
@@ -296,11 +368,21 @@ impl ClientTask {
                     );
                     // Earlier requests' answers stand.
                     let asked = answers.len() + chunk.len();
-                    return (answers, outcome, asked);
+                    return Scraped {
+                        answers,
+                        outcome,
+                        asked,
+                        cut: asked,
+                    };
                 }
             }
         }
-        (answers, Outcome::Ok, take)
+        Scraped {
+            answers,
+            outcome: Outcome::Ok,
+            asked: take,
+            cut: take,
+        }
     }
 
     fn record(&self, outcome: Outcome) {
@@ -356,6 +438,7 @@ mod tests {
             })),
             gate: Arc::default(),
             guard: Some(guard),
+            pauses: Arc::new(Pauses::new(false)),
         }
     }
 
@@ -382,8 +465,12 @@ mod tests {
             }
         });
         let mut t = task(guard.clone());
-        let (answers, outcome, asked) = t.scrape(&job()).await;
-        assert_eq!((answers.len(), outcome, asked), (0, Outcome::Skipped, 0));
+        let s = t.scrape(&job()).await;
+        assert_eq!(
+            (s.answers.len(), s.outcome, s.asked),
+            (0, Outcome::Skipped, 0)
+        );
+        assert_eq!(s.cut, 1, "stopped by the pause that comes with it");
         assert_eq!(t.pacer.failures(), 0, "not a failure");
         up.store(true, Ordering::SeqCst);
         guard.poll();
@@ -409,8 +496,11 @@ mod tests {
             Tracker::new(&url, Default::default(), Default::default(), &client).unwrap()
         };
         let mut t = task_for(guard.clone(), http("http://[2001:db8::66]:6969/announce"));
-        let (answers, outcome, asked) = t.scrape(&job()).await;
-        assert_eq!((answers.len(), outcome, asked), (0, Outcome::Skipped, 0));
+        let s = t.scrape(&job()).await;
+        assert_eq!(
+            (s.answers.len(), s.outcome, s.asked),
+            (0, Outcome::Skipped, 0)
+        );
         assert_eq!(t.pacer.failures(), 0, "not a failure");
         let v4 = task_for(guard, http("http://203.0.113.9:6969/announce"));
         assert!(!v4.off_family(), "a family it has: asked");
@@ -462,10 +552,10 @@ mod tests {
             };
             guard.poll();
         });
-        let (answers, outcome, asked) = t.scrape(&job).await;
+        let s = t.scrape(&job).await;
         drop_v4.await.unwrap();
         assert_eq!(
-            (answers.len(), outcome, asked),
+            (s.answers.len(), s.outcome, s.asked),
             (per_request, Outcome::Ok, per_request)
         );
         assert_eq!(

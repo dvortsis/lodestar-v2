@@ -13,6 +13,14 @@
 //! one only skips rounds. Private torrents, and those only private sources
 //! reported, are never scraped: a public tracker or the DHT would learn
 //! the hash (§18.7).
+//!
+//! **Paused** ([`Pauses`]), whatever the reason, no round starts and no
+//! request goes out: a tracker's task looks before each one. What's on its
+//! way is still answered. A torrent the pause left partly asked goes back
+//! to its lane unwritten, so its stored numbers stay and it can't read as
+//! dead for a tracker or node that wasn't asked. Interest during a pause
+//! isn't kept. Afterwards the lanes go on, the first round an interval
+//! later.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -30,7 +38,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::aggregate::{DhtSeen, aggregate};
-use super::client::{ClientTask, Clock, Done, Gate, Job, Outcome, TrackerStatus};
+use super::client::{ClientTask, Clock, Done, Gate, Job, Outcome, Pauses, TrackerStatus};
 use super::lanes::{Lane, Lanes, Weights};
 use super::schedule::{Before, Schedule, Seen};
 use super::trackers::{Health, Pacer};
@@ -121,11 +129,26 @@ pub struct HealthHandle {
     rediscovered: mpsc::Sender<i64>,
     stats: Arc<HealthStats>,
     trackers: Arc<Vec<Arc<Mutex<TrackerStatus>>>>,
+    pauses: Arc<Pauses>,
 }
 
 impl HealthHandle {
-    /// Someone looked at this torrent: scrape it soon. Never waits.
+    /// Pauses or resumes every scrape, of trackers and of the DHT
+    /// ([`crate::Control`]'s to call).
+    pub fn set_paused(&self, paused: bool) {
+        self.pauses.set(paused);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.pauses.paused()
+    }
+
+    /// Someone looked at this torrent: scrape it soon. Never waits. Not
+    /// kept while paused: a resume doesn't work off what was looked at.
     pub fn interest(&self, id: i64) {
+        if self.is_paused() {
+            return;
+        }
         if self.interest.try_send(id).is_err() {
             inc(&self.stats.hints_dropped);
         }
@@ -172,8 +195,9 @@ pub(crate) struct Setup {
     pub out: mpsc::Sender<Vec<SwarmUpdate>>,
     pub rollups: Arc<Rollups>,
     pub shutdown: Shutdown,
-    /// The setup hold (LEGAL-2): no round starts before it lifts.
-    pub setup_done: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Starts paused: by the setting, for setup (LEGAL-2) or for the
+    /// crawl's interface. [`crate::Control`] lifts it.
+    pub paused: bool,
 }
 
 /// X-vpn-bind: whether a tracker can be asked with the crawl limited to an
@@ -201,6 +225,7 @@ pub(crate) fn spawn(mut s: Setup) -> (HealthHandle, JoinHandle<Store>) {
     let (dht_tx, dht_rx) = mpsc::channel(256);
     let stats = Arc::new(HealthStats::default());
     let clock = Clock::new();
+    let pauses = Arc::new(Pauses::new(s.paused));
     s.cfg.udp.deny = s.cfg.deny.clone();
     s.cfg.http.deny = s.cfg.deny.clone();
     // X-vpn-bind: with a guard, HTTP scrapes go only through its
@@ -278,6 +303,7 @@ pub(crate) fn spawn(mut s: Setup) -> (HealthHandle, JoinHandle<Store>) {
             status: status.clone(),
             gate: gate.clone(),
             guard: s.cfg.udp.guard.clone(),
+            pauses: pauses.clone(),
         };
         // The longest one request can take: over UDP a connect and a
         // scrape, each with its retries. Capped at half a round, so a
@@ -313,6 +339,7 @@ pub(crate) fn spawn(mut s: Setup) -> (HealthHandle, JoinHandle<Store>) {
         rediscovered: redisc_tx,
         stats: stats.clone(),
         trackers: Arc::new(statuses),
+        pauses: pauses.clone(),
     };
     let scheduler = Scheduler {
         dht_permits: Arc::new(Semaphore::new(s.cfg.dht_in_flight.max(1))),
@@ -331,6 +358,8 @@ pub(crate) fn spawn(mut s: Setup) -> (HealthHandle, JoinHandle<Store>) {
         new_after: 0,
         last_refill: None,
         last_launch: None,
+        pauses_seen: pauses.count(),
+        pauses,
     };
     let inputs = Inputs {
         interest: interest_rx,
@@ -338,24 +367,7 @@ pub(crate) fn spawn(mut s: Setup) -> (HealthHandle, JoinHandle<Store>) {
         done: done_rx,
         dht: dht_rx,
     };
-    let (mut shutdown, hold) = (s.shutdown, s.setup_done);
-    let task = tokio::spawn(async move {
-        // Held until setup (LEGAL-2), nothing is asked of any tracker or
-        // node. Hints that arrive meanwhile queue while there's room, then
-        // drop and count as ever (`try_send`); the lanes refill from the
-        // store once it runs.
-        if let Some(hold) = hold {
-            tokio::select! {
-                biased;
-                () = shutdown.requested() => {
-                    let mut scheduler = scheduler;
-                    return scheduler.store.take().expect("store");
-                }
-                () = crate::setup_hold::released(hold) => {}
-            }
-        }
-        scheduler.run(inputs, shutdown).await
-    });
+    let task = tokio::spawn(scheduler.run(inputs, s.shutdown));
     (handle, task)
 }
 
@@ -417,14 +429,26 @@ struct Round {
     waiting_dht: usize,
     /// Per item: whether some tracker sent a request with its hash.
     asked: Vec<bool>,
+    /// Per item: whether a pause kept a tracker or the DHT from being
+    /// asked about it.
+    cut: Vec<bool>,
+    /// [`Pauses::count`] when it started: another now, and a pause came
+    /// since.
+    pauses: u64,
     deadline: Instant,
 }
 
 /// Which of a round's items to write: those some tracker or the DHT was
 /// asked about. The rest learned nothing, not even an outage, and go back
-/// to their lanes.
-fn settle(asked: &[bool], dht_asked: &[bool]) -> Vec<bool> {
-    asked.iter().zip(dht_asked).map(|(t, d)| *t || *d).collect()
+/// to their lanes. So does one a pause cut short: those not asked may be
+/// the ones that know it.
+fn settle(asked: &[bool], dht_asked: &[bool], cut: &[bool]) -> Vec<bool> {
+    asked
+        .iter()
+        .zip(dht_asked)
+        .zip(cut)
+        .map(|((t, d), cut)| (*t || *d) && !cut)
+        .collect()
 }
 
 /// The rounds whose deadline has passed at `now`.
@@ -455,6 +479,9 @@ struct Scheduler {
     new_after: i64,
     last_refill: Option<Instant>,
     last_launch: Option<Instant>,
+    pauses: Arc<Pauses>,
+    /// [`Pauses::count`] at the last tick.
+    pauses_seen: u64,
 }
 
 /// What a round needs from the store per torrent.
@@ -515,6 +542,18 @@ impl Scheduler {
                 return false;
             }
         }
+        // Read once, before anything is chosen: a round notes the count it
+        // started under, so a pause that comes meanwhile shows.
+        let pauses = self.pauses.count();
+        if pauses != self.pauses_seen {
+            self.pauses_seen = pauses;
+            // The first round comes an interval after a resume, by when
+            // the DHT node has resumed too.
+            self.last_launch = Some(now);
+        }
+        if Pauses::is_pause(pauses) {
+            return true;
+        }
         if self
             .last_refill
             .is_none_or(|t| t.elapsed() >= self.cfg.refill_every)
@@ -531,7 +570,7 @@ impl Scheduler {
             && self.can_ask()
         {
             self.last_launch = Some(now);
-            self.launch().await;
+            self.launch(pauses).await;
         }
         true
     }
@@ -616,7 +655,7 @@ impl Scheduler {
         }
     }
 
-    async fn launch(&mut self) {
+    async fn launch(&mut self, pauses: u64) {
         let now = unix_now();
         let mut items = Vec::with_capacity(self.cfg.round_size);
         let mut hashes = Vec::with_capacity(self.cfg.round_size);
@@ -704,6 +743,8 @@ impl Scheduler {
             waiting_trackers: 0,
             waiting_dht: 0,
             asked: vec![false; n],
+            cut: vec![false; n],
+            pauses,
             deadline: Instant::now() + self.cfg.round_deadline,
         };
         let now_ms = self.clock.now();
@@ -791,6 +832,9 @@ impl Scheduler {
         for a in r.asked.iter_mut().take(d.asked) {
             *a = true;
         }
+        for c in r.cut.iter_mut().take(d.cut).skip(d.asked) {
+            *c = true;
+        }
         for (slot, a) in r.answers.iter_mut().zip(d.answers) {
             slot.push((d.tracker, a));
         }
@@ -811,6 +855,14 @@ impl Scheduler {
             return;
         };
         r.waiting_dht = r.waiting_dht.saturating_sub(1);
+        // A paused node answers nothing at once, which isn't "nobody has
+        // it".
+        if est.is_none()
+            && r.pauses != self.pauses.count()
+            && let Some(c) = r.cut.get_mut(i)
+        {
+            *c = true;
+        }
         if let Some(e) = est {
             inc(&self.stats.dht_estimates);
             if let Some(slot) = r.dht.get_mut(i) {
@@ -833,13 +885,13 @@ impl Scheduler {
             return true;
         };
         let now = unix_now();
-        let write = settle(&r.asked, &r.dht_asked);
+        let write = settle(&r.asked, &r.dht_asked, &r.cut);
         self.lanes.finish(r.items.iter().map(|i| i.id));
         let mut updates = Vec::with_capacity(r.items.len());
         for (i, item) in r.items.iter().enumerate() {
             // Nobody asked about it (every tracker skipped, or a partial
             // job stopped short, and no DHT): nothing was learned, not
-            // even an outage. Back to its lane.
+            // even an outage. Or a pause cut it short. Back to its lane.
             if !write[i] {
                 self.lanes.push(item.lane, item.id);
                 continue;
@@ -988,6 +1040,8 @@ mod tests {
             waiting_trackers: 0,
             waiting_dht: 0,
             asked: vec![false; n],
+            cut: vec![false; n],
+            pauses: 0,
             deadline,
         }
     }
@@ -995,12 +1049,71 @@ mod tests {
     #[test]
     fn only_what_someone_asked_about_is_written() {
         // Nobody asked: every item goes back to its lane.
-        assert_eq!(settle(&[false; 3], &[false; 3]), [false; 3]);
+        assert_eq!(settle(&[false; 3], &[false; 3], &[false; 3]), [false; 3]);
         // A partial job asked about the first two; the DHT about the last.
         assert_eq!(
-            settle(&[true, true, false, false], &[false, false, false, true]),
+            settle(
+                &[true, true, false, false],
+                &[false, false, false, true],
+                &[false; 4]
+            ),
             [true, true, false, true]
         );
+        // A pause cut the second and the last short.
+        assert_eq!(
+            settle(
+                &[true, true, false, false],
+                &[false, false, false, true],
+                &[false, true, false, true]
+            ),
+            [true, false, false, false]
+        );
+    }
+
+    /// A paused node answers every scrape with nothing at once. For a
+    /// torrent only the DHT shows alive, that mustn't read as dead: it goes
+    /// back to its lane, and its stored numbers stay.
+    #[tokio::test]
+    async fn a_dht_scrape_a_pause_refused_isnt_nobody_there() {
+        for pause in [false, true] {
+            let store = Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
+            let (out, mut updates) = mpsc::channel(1);
+            let (dht_tx, _dht_rx) = mpsc::channel(1);
+            let pauses = Arc::new(Pauses::new(false));
+            let mut s = Scheduler {
+                cfg: HealthConfig::default(),
+                store: Some(store),
+                lanes: Lanes::new(Weights::default()),
+                rounds: HashMap::new(),
+                next_round: 1,
+                jobs: Vec::new(),
+                clock: Clock::new(),
+                dht: Arc::default(),
+                dht_tx,
+                dht_permits: Arc::new(Semaphore::new(1)),
+                out,
+                rollups: Arc::default(),
+                stats: Arc::default(),
+                new_after: 0,
+                last_refill: None,
+                last_launch: None,
+                pauses: pauses.clone(),
+                pauses_seen: 0,
+            };
+            let mut r = round(1, Instant::now() + Duration::from_secs(60));
+            r.items[0].lane = Lane::Due;
+            // The one tracker doesn't know it; the DHT is still out.
+            r.asked = vec![true];
+            r.answers = vec![vec![(1, Some(Counts::default()))]];
+            r.dht_asked = vec![true];
+            r.waiting_dht = 1;
+            s.rounds.insert(0, r);
+            pauses.set(pause);
+            s.on_dht(0, 0, None).await;
+            assert!(s.rounds.is_empty(), "the round is closed");
+            assert_eq!(updates.try_recv().is_err(), pause, "stored: {}", !pause);
+            assert_eq!(s.lanes.len(Lane::Due), usize::from(pause));
+        }
     }
 
     #[test]
