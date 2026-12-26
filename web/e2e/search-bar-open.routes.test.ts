@@ -1,6 +1,7 @@
 // X-va-search-bar-open (§10.4, visual audit VA-004 and VA-012): Builder and Natural phrasing are
 // under the query field from the first paint, so the results never move at the first click; and the
 // results toolbar's text sizes. Name ends in `routes.test.ts` so the `core` project runs it.
+import { readdirSync, readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { body, expect, grid, hits, server } from './search-results.fixtures';
 import { pressLikeSafari } from './support/safari-press';
@@ -66,18 +67,36 @@ test('spaces alone are nothing for Natural phrasing to read', async ({ page, go 
 	await expect(button(page, 'Natural phrasing')).toBeEnabled();
 });
 
-/** Holds, or fails, every script asked for while it is set; `release` lets the held ones go. */
-async function scripts(page: Page) {
+/** What only one part's chunk contains. */
+const PART = {
+	editor: '<p data-live',
+	Builder: 'assist-grow',
+	'Natural phrasing': 'assist-chips',
+	Syntax: 'Search syntax'
+};
+
+/** Holds, or fails, one part's chunk while it is set; `release` lets a held one go, and waits until
+ * it's there. Every other script passes: the shell and the results still load theirs meanwhile. */
+async function chunk(page: Page, part: keyof typeof PART) {
+	const dir = new URL('../build/_app/immutable/chunks/', import.meta.url);
+	const names = readdirSync(dir).filter(
+		(name) => name.endsWith('.js') && readFileSync(new URL(name, dir), 'utf8').includes(PART[part])
+	);
+	expect(names, `the chunk with ${PART[part]}`).toHaveLength(1);
 	const held: (() => void)[] = [];
 	const gate = {
 		mode: 'pass' as 'pass' | 'hold' | 'fail',
 		asked: 0,
-		release: () => {
+		release: async () => {
 			gate.mode = 'pass';
-			held.splice(0).forEach((go) => go());
+			const waiting = held.splice(0);
+			if (!waiting.length) return;
+			const loaded = page.waitForEvent('requestfinished', (r) => r.url().endsWith(names[0]!));
+			waiting.forEach((go) => go());
+			await loaded;
 		}
 	};
-	await page.route(/\/_app\/.*\.js/, async (route) => {
+	await page.route(`**/_app/immutable/chunks/${names[0]}`, async (route) => {
 		if (gate.mode === 'pass') return route.fallback();
 		gate.asked++;
 		if (gate.mode === 'fail') return route.abort();
@@ -102,9 +121,9 @@ for (const [name, late] of [
 	}) => {
 		server(mock, () => body(hits(3)));
 		const errors: string[] = [];
-		// Not on a bare page: its first press also loads the shell's own parts, which fail here too.
-		if (late) page.on('pageerror', (error) => errors.push(error.message));
-		const gate = await scripts(page);
+		page.on('pageerror', (error) => errors.push(error.message));
+		// On a bare page the press needs the editor first.
+		const gate = await chunk(page, late ? name : 'editor');
 		await go(late ? '/search?q=lantern' : '/search');
 		if (late) {
 			await field(page).click();
@@ -123,7 +142,7 @@ for (const [name, late] of [
 		await expect(message).toContainText('Reload the page');
 		await expect(opened).toHaveCount(0);
 		expect(errors).toEqual([]);
-		gate.release();
+		await gate.release();
 		await page.reload();
 		await button(page, name).click();
 		await expect(opened).toBeVisible();
@@ -132,7 +151,7 @@ for (const [name, late] of [
 
 test('a panel that loads slowly leaves someone typing alone', async ({ page, go, mock }) => {
 	server(mock, () => body(hits(3)));
-	const gate = await scripts(page);
+	const gate = await chunk(page, 'Natural phrasing');
 	await go('/search?q=lantern');
 	await field(page).click();
 	await assisted(page);
@@ -143,8 +162,7 @@ test('a panel that loads slowly leaves someone typing alone', async ({ page, go,
 	await field(page).click();
 	await page.keyboard.type(' keeper');
 	await expect(field(page)).toHaveText(/keeper/);
-	gate.release();
-	await page.waitForLoadState('networkidle');
+	await gate.release();
 	await expect(field(page)).toBeFocused();
 	await expect(page.getByRole('region', { name: 'Natural phrasing preview' })).toHaveCount(0);
 });
@@ -156,7 +174,7 @@ for (const safari of [false, true])
 		mock
 	}) => {
 		server(mock, () => body(hits(3)));
-		const gate = await scripts(page);
+		const gate = await chunk(page, 'Builder');
 		await go('/search?q=lantern');
 		await field(page).click();
 		await assisted(page);
@@ -165,12 +183,10 @@ for (const safari of [false, true])
 		gate.mode = 'hold';
 		await button(page, 'Builder').click();
 		await expect.poll(() => gate.asked).toBeGreaterThan(0);
-		gate.mode = 'pass';
 		await button(page, 'Natural phrasing').click();
 		const natural = page.getByRole('region', { name: 'Natural phrasing preview' });
 		await expect(natural).toBeVisible();
-		gate.release();
-		await page.waitForLoadState('networkidle');
+		await gate.release();
 		await expect(natural).toBeVisible();
 		await expect(page.getByRole('region', { name: 'Query builder' })).toHaveCount(0);
 	});
@@ -288,7 +304,7 @@ test("Enter says so when the editor can't load, and searches after a reload", as
 	mock
 }) => {
 	server(mock, () => body(hits(3)));
-	const gate = await scripts(page);
+	const gate = await chunk(page, 'editor');
 	await go('/search');
 	gate.mode = 'fail';
 	await field(page).click();
@@ -297,7 +313,7 @@ test("Enter says so when the editor can't load, and searches after a reload", as
 	await page.keyboard.press('Enter');
 	await expect(page.locator('#search-query-message')).toContainText('Reload the page');
 	expect(asked).toBeGreaterThan(0);
-	gate.release();
+	await gate.release();
 	await page.reload();
 	await field(page).click();
 	await page.keyboard.type('lantern');
@@ -326,7 +342,7 @@ for (const width of [320, 768, 1366, 2560])
 
 test("a part that couldn't load is no longer said after a search", async ({ page, go, mock }) => {
 	server(mock, () => body(hits(3)));
-	const gate = await scripts(page);
+	const gate = await chunk(page, 'Builder');
 	await go('/search?q=lantern');
 	await field(page).click();
 	await assisted(page);
@@ -335,7 +351,7 @@ test("a part that couldn't load is no longer said after a search", async ({ page
 	gate.mode = 'fail';
 	await button(page, 'Builder').click();
 	await expect(message).toContainText('Reload the page');
-	gate.release();
+	await gate.release();
 	await field(page).click();
 	await page.keyboard.press('End');
 	await page.keyboard.type(' keeper');
