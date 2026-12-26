@@ -703,6 +703,7 @@ placement:
   - X-release-verify
   - X-release-sheet
   - X-release-level
+  - X-vs-bitmagnet-testerbox
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
@@ -721,9 +722,11 @@ placement:
   - X-pseudo-discover-clip
   - X-flake-row-actions-size
   - X-flake-ingest-bench-folder
+  - X-flake-companion-start
   - X-flake-torrent-cache-promoted
   - X-flake-peer-check-port
   - X-flake-insights-table-toggle
+  - X-flake-axe-fade
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-ci-e2e-shards

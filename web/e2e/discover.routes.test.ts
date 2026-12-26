@@ -244,6 +244,298 @@ test.describe('paging', () => {
 		await expect(page.locator('main [data-index="50"]')).toBeInViewport({ ratio: 1 });
 	});
 
+	const EXPIRED = {
+		status: 410,
+		body: { error: { code: 'cursor_expired', message: 'expired', field: 'cursor' } }
+	} as const;
+	for (const width of [390, 1366])
+		test(`a list that starts over says so where the reader is, ${width} px`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 800 });
+			mock.on('getSettings', showAdultSettings(false));
+			let expired = false;
+			// The new rows still hold the last one, at the end: the list must not follow the focus there.
+			const fresh = [hit(90), hit(91), ...page1.slice(2)];
+			mock.on('getDiscover', (request) => {
+				if (cursorOf(request)) {
+					if (expired)
+						return response({ newest: newest({ hits: [hit(60)], total: 51, offset: 50 }) });
+					expired = true;
+					return EXPIRED;
+				}
+				return response({
+					newest: newest({ hits: expired ? fresh : page1, total: 51, next_cursor: 'c1' })
+				});
+			});
+			await go('/discover');
+			const said = page.getByTestId('discover-restarted');
+			const announced = page.getByTestId('discover-announce');
+			await expect(page.getByTestId(`discover-row-${hash(1)}`).first()).toBeVisible();
+			await expect(said).toHaveCount(0);
+			await expect(announced).toHaveText('');
+			// The rows and buttons the focus goes to on the way: a screen reader reads each.
+			const watch = () =>
+				page.evaluate(() => {
+					const seen: string[] = ((window as unknown as { seen: string[] }).seen = []);
+					addEventListener('focusin', (e) => {
+						const el = e.target as HTMLElement;
+						const at = el.dataset.index ?? el.closest('button')?.textContent?.trim();
+						if (at) seen.push(at);
+					});
+				});
+			if (width === 390) {
+				await page.getByRole('button', { name: 'Load more torrents' }).focus();
+				await watch();
+				await page.keyboard.press('Enter');
+			} else {
+				// At this width the next page comes by itself, here for a reader on the last rows.
+				await page.locator('main [data-index="0"]').focus();
+				await watch();
+				await page.keyboard.press('End');
+			}
+			await expect(said).toBeInViewport({ ratio: 1 });
+			await expect(announced).toHaveText(
+				'The list changed while you were reading it, so it started again from the top.'
+			);
+			const first = page.locator('main [data-index="0"]');
+			await expect(first).toBeFocused();
+			await expect(first).toBeInViewport({ ratio: 1 });
+			await expect(first).toContainText(fresh[0]!.name);
+			expect(await page.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual(
+				width === 390 ? ['0'] : ['49', '0'] // End goes to the last row first
+			);
+			// Page 2 isn't asked for until the reader does.
+			expect(mock.calls('getDiscover').filter(cursorOf)).toHaveLength(1);
+
+			// The next page takes the line away, out of sight, and moves nothing on screen.
+			await page.keyboard.press('End');
+			if (width === 390) {
+				await page.getByRole('button', { name: 'Load more torrents' }).focus();
+				await page.keyboard.press('Enter');
+			}
+			await expect(page.getByTestId(`discover-row-${hash(60)}`).first()).toBeAttached();
+			await expect(said).toHaveCount(0);
+			await expect(announced).toHaveText('');
+			await expect(page.locator('main [data-index]:focus')).toBeInViewport({ ratio: 1 });
+		});
+
+	test('a list that starts over brings a reader who only scrolls, and leaves the focus alone', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 1366, height: 800 });
+		mock.on('getSettings', showAdultSettings(false));
+		let first = 0;
+		mock.on('getDiscover', (request) => {
+			if (cursorOf(request))
+				return first > 1
+					? response({ newest: newest({ hits: [hit(60)], total: 51, offset: 50 }) })
+					: EXPIRED;
+			first++;
+			return response({ newest: newest({ hits: page1, total: 51, next_cursor: 'c1' }) });
+		});
+		await go('/discover');
+		await expect(page.getByTestId(`discover-row-${hash(1)}`).first()).toBeVisible();
+		await toEnd(page);
+		await expect(page.getByTestId('discover-restarted')).toBeInViewport({ ratio: 1 });
+		expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+		// Once: a list that asked for page 2 again by itself would go round and round.
+		expect(first).toBe(2);
+		expect(mock.calls('getDiscover')).toHaveLength(3);
+		// At the end again, the next page comes as ever.
+		await toEnd(page);
+		await expect(page.getByTestId(`discover-row-${hash(60)}`).first()).toBeVisible();
+		expect(first).toBe(2);
+	});
+
+	// A list whose top isn't on a whole pixel, as at display scales of 125% or 150%: `scrollY` is.
+	for (const top of ['24.3px', '24.5px', '24.6px', '24.8px'])
+		test(`the line shows for a reader who only scrolls, the list starting at a part of a pixel, ${top}`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width: 1366, height: 800 });
+			mock.on('getSettings', showAdultSettings(false));
+			mock.on('getDiscover', (request) =>
+				cursorOf(request)
+					? EXPIRED
+					: response({ newest: newest({ hits: page1, total: 60, next_cursor: 'c1' }) })
+			);
+			await go('/discover');
+			await page.addStyleTag({ content: `[data-page-frame] { padding-top: ${top} !important }` });
+			await expect(page.getByTestId(`discover-row-${hash(1)}`).first()).toBeVisible();
+			await toEnd(page);
+			// All of it but a part of a pixel of its padding.
+			await expect(page.getByTestId('discover-restarted')).toBeInViewport({ ratio: 0.98 });
+		});
+
+	for (const width of [390, 1366])
+		test(`a list that can't start over says so in view, once, and Retry starts it, ${width} px`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width, height: 800 });
+			mock.on('getSettings', showAdultSettings(false));
+			let expired = false;
+			let failing = true;
+			mock.on('getDiscover', (request) => {
+				if (cursorOf(request)) {
+					expired = true;
+					return EXPIRED;
+				}
+				return expired && failing
+					? { status: 502, body: { error: { code: 'bad_gateway', message: 'bad gateway' } } }
+					: response({ newest: newest({ hits: page1, total: 60, next_cursor: 'c1' }) });
+			});
+			await go('/discover');
+			await expect(page.getByTestId(`discover-row-${hash(1)}`).first()).toBeVisible();
+			if (width === 390) {
+				await page.getByRole('button', { name: 'Load more torrents' }).focus();
+				await page.keyboard.press('Enter');
+			} else {
+				await page.locator('main [data-index="0"]').focus();
+				await page.keyboard.press('End');
+			}
+			const retry = page.getByRole('button', { name: 'Try again' });
+			await expect(retry).toBeInViewport({ ratio: 1 });
+			await expect(retry).toBeFocused();
+			// The first page, page 2, the first page again; then nothing until the reader asks.
+			await expect
+				.poll(() => mock.calls('getDiscover').length, { intervals: [200, 200, 200, 200, 200] })
+				.toBe(3);
+			await toEnd(page);
+			await expect(page.locator('main [data-index="49"]')).toBeInViewport();
+			expect(mock.calls('getDiscover')).toHaveLength(3);
+			failing = false;
+			await retry.focus();
+			await page.keyboard.press('Enter');
+			await expect(page.getByTestId('discover-restarted')).toBeInViewport({ ratio: 1 });
+			await expect(page.locator('main [data-index="0"]')).toBeFocused();
+			await expect(retry).toHaveCount(0);
+		});
+
+	test('a list that starts over with nothing in it gives the focus to its heading', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		mock.on('getSettings', showAdultSettings(false));
+		let expired = false;
+		mock.on('getDiscover', (request) => {
+			if (cursorOf(request)) {
+				expired = true;
+				return EXPIRED;
+			}
+			return response({
+				newest: expired
+					? newest({ hits: [], total: 0 })
+					: newest({ hits: page1, total: 60, next_cursor: 'c1' })
+			});
+		});
+		await go('/discover');
+		await page.getByRole('button', { name: 'Load more torrents' }).focus();
+		await page.keyboard.press('Enter');
+		await expect(page.getByTestId('discover-restarted')).toBeInViewport({ ratio: 1 });
+		await expect(page.getByRole('heading', { level: 2, name: 'Newest' })).toBeFocused();
+	});
+
+	test('the line stays while it is in sight, though the next page comes, and is said by one region', async ({
+		page,
+		go,
+		mock
+	}) => {
+		// Tall enough for the list's end and its start at once.
+		await page.setViewportSize({ width: 1366, height: 4200 });
+		mock.on('getSettings', showAdultSettings(false));
+		let expired = false;
+		mock.on('getDiscover', (request) => {
+			if (!cursorOf(request))
+				return response({ newest: newest({ hits: page1, total: 51, next_cursor: 'c1' }) });
+			if (expired) return response({ newest: newest({ hits: [hit(60)], total: 51, offset: 50 }) });
+			expired = true;
+			return EXPIRED;
+		});
+		await go('/discover');
+		await expect(page.getByTestId(`discover-row-${hash(60)}`).first()).toBeAttached();
+		const said = page.getByTestId('discover-restarted');
+		await expect(said).toBeVisible();
+		await expect(said.locator('[role="status"], [role="alert"], [aria-live]')).toHaveCount(0);
+		await expect(page.getByTestId('discover-announce')).toContainText('started again');
+	});
+
+	test('a new tab, chosen while the list starts over or after it, never shows the line', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		mock.on('getSettings', showAdultSettings(false));
+		let answer = () => {};
+		let held: Promise<void> | undefined;
+		let expired = false;
+		mock.on('getDiscover', async (request) => {
+			if (cursorOf(request)) {
+				expired = true;
+				return EXPIRED;
+			}
+			if (expired) await held;
+			return {
+				status: 200,
+				body: response({ newest: newest({ hits: page1, total: 60, next_cursor: 'c1' }) })
+			};
+		});
+		const hold = () => (held = new Promise((done) => (answer = done)));
+		await go('/discover');
+		const more = page.getByRole('button', { name: 'Load more torrents' });
+		const said = page.getByTestId('discover-restarted');
+		const announced = page.getByTestId('discover-announce');
+		// While it starts over.
+		hold();
+		await more.click();
+		await expect.poll(() => mock.calls('getDiscover').length).toBe(3);
+		await page.getByTestId('discover-tab-movie').click();
+		await expect.poll(() => mock.calls('getDiscover').length).toBe(4);
+		answer();
+		await expect(announced).toContainText('60');
+		await expect(said).toHaveCount(0);
+		// After it, with a slow answer: not over the new tab's placeholders either.
+		held = undefined;
+		await more.click();
+		await expect(said).toBeVisible();
+		hold();
+		await page.getByTestId('discover-tab-tv').click();
+		await expect(page.getByTestId('discover-skeleton')).toBeVisible();
+		await expect(said).toHaveCount(0);
+		answer();
+		await expect(announced).toContainText('60');
+		await expect(said).toHaveCount(0);
+	});
+
+	test('the line that a list started over goes with a new tab', async ({ page, go, mock }) => {
+		await page.setViewportSize({ width: 390, height: 800 });
+		mock.on('getSettings', showAdultSettings(false));
+		mock.on('getDiscover', (request) =>
+			cursorOf(request)
+				? EXPIRED
+				: response({ newest: newest({ hits: page1, total: 60, next_cursor: 'c1' }) })
+		);
+		await go('/discover');
+		await page.getByRole('button', { name: 'Load more torrents' }).click();
+		const said = page.getByTestId('discover-restarted');
+		await expect(said).toBeInViewport({ ratio: 1 });
+		await expectNoA11yViolations(page);
+		await page.getByTestId('discover-tab-movie').click();
+		await expect(page.getByTestId('discover-announce')).toContainText('60');
+		await expect(said).toHaveCount(0);
+	});
+
 	test('scrolling to the end asks for the next page with the same type, and appends', async ({
 		page,
 		go,
