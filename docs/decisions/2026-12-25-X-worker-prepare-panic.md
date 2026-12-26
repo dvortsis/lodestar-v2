@@ -12,3 +12,4 @@ The runner approved the slice by message (2026-12-25Z).
 - **It isn't remembered as refused either.** A later version may read it.
 - **Nothing half done is used again.** The next torrent gets a new preparer, and the thread's word plans and buffers in the filter start over (`lodestar_filter::memory::start_over`). What the torrent held of the stage's room is freed as the panic unwinds.
 - **A panic outside one torrent's preparing** ends the stage and stops the worker, so its service manager starts it again (WK-10d). That's unchanged.
+- **A worker whose stderr nobody reads ends with its own exit status** (runner, 2026-12-26Z). Every line a worker prints goes through `cli::util::say`, which doesn't mind a reader that has gone, where `eprintln!` panics.
