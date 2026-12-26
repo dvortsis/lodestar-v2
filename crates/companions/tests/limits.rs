@@ -77,6 +77,12 @@ fn fake_companion() {
                 let got = openat2(CWD, ".", OFlags::PATH, Mode::empty(), ResolveFlags::empty());
                 let _ = writeln!(out, "OPENAT2 {:?}", got.err());
             }
+            for (k, folder) in std::env::vars_os() {
+                if let Some(name) = k.to_str().and_then(|k| k.strip_prefix("FAKE_FOLDER_")) {
+                    let wrote = std::fs::write(Path::new(&folder).join("f"), b"x").is_ok();
+                    let _ = writeln!(out, "WRITE_{name} {}", if wrote { "ok" } else { "denied" });
+                }
+            }
             let wrote = std::fs::write("probe.txt", b"x").is_ok();
             let _ = writeln!(out, "WRITE_HOME {}", if wrote { "ok" } else { "denied" });
         }
@@ -703,6 +709,51 @@ mod linux {
         sup.shutdown().await;
     }
 
+    /// Each start's sandbox has the one downloads folder that start names:
+    /// after a change, in either direction, never the other one as well.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_has_the_one_downloads_folder_it_names() {
+        let s = setup("qbittorrent");
+        let sb = sandbox(Limits::default());
+        let folders = ["OWN", "NEW"].map(|n| s.data.parent().unwrap().join(n));
+        for f in &folders {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        let enforced = landlock_enforced(&s, &sb);
+        for (at, other) in [(0, 1), (1, 0), (0, 1)] {
+            let mut sup = Supervisor::new(s.data.clone(), sb.hook(), fast())
+                .await
+                .unwrap();
+            let [own, new] = folders.clone().map(PathBuf::into_os_string);
+            let (mode, data) = (OsString::from("probe"), s.data.clone().into_os_string());
+            let env = [
+                ("FAKE_MODE", &mode),
+                ("FAKE_DATA", &data),
+                ("FAKE_FOLDER_OWN", &own),
+                ("FAKE_FOLDER_NEW", &new),
+            ];
+            let raw = spec(&s.data, "qbittorrent", s.exe.clone(), &env);
+            let confinement = Confinement {
+                install: s.install.clone(),
+                downloads: Some(folders[at].clone()),
+            };
+            let (wrapped, _) = sb.prepare(raw, &confinement).unwrap();
+            sup.add(companion(wrapped)).unwrap();
+            let ring = sup.logs(&id("qbittorrent")).unwrap();
+            wait_lines(&ring, "WRITE_HOME", 1).await;
+            let all = ring.lines();
+            let said = |i: usize, how: &str| {
+                let line = format!("WRITE_{} {how}", ["OWN", "NEW"][i]);
+                assert!(all.contains(&line), "{line:?}: {all:?}");
+            };
+            said(at, "ok");
+            if enforced {
+                said(other, "denied");
+            }
+            sup.shutdown().await;
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_granted_folder_swapped_for_a_link_is_never_followed() {
         let s = setup("qbittorrent");
@@ -790,9 +841,15 @@ mod linux {
     async fn a_launcher_that_cant_launch_fails_the_start() {
         // A damaged plan, and a target that became a link out of
         // `<data>/companions/`: the launcher exits, the hook sees it and the
-        // start fails, so nothing is recorded.
+        // start fails, so nothing is recorded. So does a program that can't
+        // be run, by its mode or for want of what runs it.
         logged();
-        for case in ["damaged plan", "target outside companions"] {
+        for (case, want) in [
+            ("damaged plan", "launcher_bad_plan"),
+            ("target outside companions", "launcher_bad_target"),
+            ("not executable", "launcher_exec_denied"),
+            ("no loader", "launcher_exec_missing"),
+        ] {
             let s = setup("qbittorrent");
             let sb = sandbox(Limits::default());
             let mut sup = Supervisor::new(s.data.clone(), sb.hook(), fast())
@@ -820,6 +877,12 @@ mod linux {
                         *v = OsString::from("garbage");
                     }
                 }
+            } else if case == "not executable" {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::Permissions::from_mode(0o644);
+                std::fs::set_permissions(&s.exe, mode).unwrap();
+            } else if case == "no loader" {
+                std::fs::write(&s.exe, "#!/nowhere/loader\n").unwrap();
             } else {
                 // After `prepare`, the installed program becomes a link to
                 // a program outside `companions/`.
@@ -838,7 +901,7 @@ mod linux {
             assert!(got.restarts >= 2, "{case}");
             // The log has the launcher's own code, once.
             let code = got.not_started.unwrap();
-            assert!(code.starts_with("launcher_"), "{case}: {code}");
+            assert_eq!(code, want, "{case}");
             let line =
                 format!("companions.start_failed companion=qbittorrent reason={code} exit=0");
             let logged = logged();

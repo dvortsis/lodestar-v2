@@ -47,7 +47,7 @@ flowchart LR
     I[Anyone on the internet] -. no route .-> A
 ```
 
-*Figure 3.1: Only devices on your home network reach the web UI.*
+*Diagram: only devices on your home network reach the web UI.*
 
 In words: your laptop reaches the server's home-network address and opens the web UI. Nothing on the internet has a way in, because the router forwards nothing to it.
 
@@ -73,7 +73,7 @@ A VPS has no home router in front of it. With Docker Compose, keep `LODESTAR_WEB
 
    Save and close the editor. In nano, press **Ctrl+O**, **Enter**, then **Ctrl+X**.
 
-3. Start the service, then check the address:
+3. In the same terminal, start the service, then check the address:
 
     ```bash
     sudo systemctl enable --now lodestar
@@ -184,7 +184,7 @@ flowchart LR
     RC --> N
 ```
 
-*Figure 3.2: The three routes from Lodestar to the BitTorrent network.*
+*Diagram: the three routes from Lodestar to the BitTorrent network.*
 
 In words: in route A, Lodestar has no network of its own and sends everything through the gluetun container. In route B, Lodestar sends its crawl traffic only through the VPN's [network interface](glossary.md#network-interface). In route C, traffic goes through your router with your home IP address.
 
@@ -206,7 +206,7 @@ flowchart LR
     B[Your browser] --> G
 ```
 
-*Figure 3.3: Lodestar's traffic leaves through gluetun.*
+*Diagram: Lodestar's traffic leaves through gluetun.*
 
 In words: Lodestar sends everything through the gluetun container to your VPN provider and on to the network. Your browser also reaches the web UI through gluetun.
 
@@ -235,7 +235,7 @@ To run it:
     mkdir lodestar && cd lodestar
     ```
 
-2. Download Lodestar's post-rules file and check it:
+2. In that folder, download Lodestar's post-rules file and check it:
 
     ```bash
     curl -fsSL -o post-rules.txt https://raw.githubusercontent.com/dvortsis/lodestar-v2/1118f82d27de39d8d616eb822544beb7e6af093c/packaging/companions/gluetun-post-rules.txt
@@ -258,13 +258,13 @@ To run it:
         environment:
           TZ: Etc/UTC
           # Fill these in from your VPN provider. Lodestar never sees them.
-          VPN_SERVICE_PROVIDER: "FILL_IN_YOURSELF"
+          VPN_SERVICE_PROVIDER: "<your-vpn-provider>"
           VPN_TYPE: wireguard
           VPN_INTERFACE: wg0
           # Many VPN providers don't answer pings: check the VPN with DNS.
           HEALTH_SMALL_CHECK_TYPE: dns
-          WIREGUARD_PRIVATE_KEY: "FILL_IN_YOURSELF"
-          WIREGUARD_ADDRESSES: "FILL_IN_YOURSELF"
+          WIREGUARD_PRIVATE_KEY: "<your-private-key>"
+          WIREGUARD_ADDRESSES: "<your-vpn-address>"
         volumes:
           # Lodestar's post-rules: they close the gap when the VPN drops.
           - ./post-rules.txt:/iptables/post-rules.txt:ro
@@ -297,12 +297,12 @@ To run it:
       lodestar-data:
     ```
 
-4. Replace each `FILL_IN_YOURSELF` with the values from your VPN provider's WireGuard setup page. Keep `VPN_INTERFACE: wg0`: the post-rules name the tunnel `wg0`.
+4. Replace `<your-vpn-provider>`, `<your-private-key>` and `<your-vpn-address>` with the values from your VPN provider's WireGuard setup page. Keep `VPN_INTERFACE: wg0`: the post-rules name the tunnel `wg0`.
 
    On a home server, also save the server's address in `.env`, as in [section 2.4](02-install-lodestar-on-unraid-and-docker.md#24-install-with-docker-compose) steps 5 and 6. The web UI then opens from your home network.
 
    gluetun's own documentation lists the provider names it accepts. A provider it doesn't list (`VPN_SERVICE_PROVIDER: custom`) also needs its endpoint and public key: see gluetun's [custom provider page](https://github.com/qdm12/gluetun-wiki/blob/main/setup/providers/custom.md).
-5. Check that your Docker Compose is version 2.17 or later, then check the file and start gluetun alone:
+5. In the same terminal, check that your Docker Compose is version 2.17 or later. Then check the file and start gluetun alone:
 
     ```bash
     docker compose version
@@ -310,7 +310,7 @@ To run it:
     ```
 
    **Result:** The first line shows the version, such as `Docker Compose version v2.29.7`. An older version refuses the file with "Additional property restart is not allowed": update Docker first. `docker compose config -q` prints nothing when the file is valid, and Docker starts only gluetun. If gluetun keeps restarting, run `docker compose logs gluetun` to see why.
-6. Before Lodestar starts, check that gluetun loaded the post-rules:
+6. Before Lodestar starts, check in the same terminal that gluetun loaded the post-rules:
 
     ```bash
     docker compose exec gluetun iptables -S OUTPUT | head -4
@@ -318,7 +318,7 @@ To run it:
     ```
 
    **Result:** After the first line (`-P OUTPUT DROP`), the next three lines name `wg0`: one ends in `CONNMARK --set-xmark 0x800000/0x800000` and two end in `-j DROP`. The second command shows the `wg0` link. If either is different, gluetun is running without the rules: check steps 2 to 4 before you start Lodestar. gluetun skips a missing rules file without a word, so this check is the only proof.
-7. Start Lodestar:
+7. Start Lodestar in the same terminal:
 
     ```bash
     docker compose up -d
@@ -484,7 +484,7 @@ Both are usually off. Some sharing features turn forwarding on, such as Internet
 
 1. Connect your VPN, so its connection is in the list too.
 2. From Start, open **PowerShell**.
-3. Run this command. It only reads the settings and changes nothing:
+3. Run this command in PowerShell. It only reads the settings and changes nothing:
 
     ```powershell
     Get-NetIPInterface | Format-Table InterfaceAlias, AddressFamily, WeakHostSend, Forwarding
@@ -509,7 +509,7 @@ You don't have to repeat this check. Lodestar looks at both settings every 2 sec
 
    ![Settings, Crawler section: the VPN interface field under VPN, outlined, with wg0 typed in and the note about sources and companions below it.](images/settings-vpn-interface.png)
 
-   *Figure 3.4: The VPN interface field. Empty means any connection.*
+   *Figure 3.1: The VPN interface field. Empty means any connection.*
 4. Restart Lodestar. The setting **Applies after restart**.
 
    **Result:** Lodestar crawls, and the status pill doesn't say **VPN down**. If it says **VPN down**, the reason after it tells you why (table below).
@@ -534,7 +534,7 @@ Lodestar checks the interface every 2 seconds, and at once when a send fails. Wh
 
 ![Insights with the status pill showing VPN down and the crawler line explaining that wg0 is down.](images/insights-vpn-down.png)
 
-*Figure 3.5: VPN down in the status pill and on Insights.*
+*Figure 3.2: VPN down in the status pill and on Insights.*
 
 | Reason shown | What to do |
 |---|---|
@@ -708,7 +708,7 @@ This update is one-way: v0.5.1 can't open your library afterwards. It also rebui
    - **Docker Compose:** set `image:` to `ghcr.io/dvortsis/lodestar-v2:0.6.1`. Then run `docker compose pull`, and after it `docker compose up -d`.
    - **Windows MSI:** install the new MSI over the old one ([section 4.4](04-install-on-windows-and-linux.md#44-install-on-windows)).
    - **Windows portable ZIP:** replace everything in its folder except `data`, then start it.
-   - **Linux service:** repeat steps 1 to 3 of [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux) with the new download, then run `sudo systemctl restart lodestar`.
+   - **Linux service:** repeat steps 1 to 3 of [section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux) with the new download, then run `sudo systemctl restart lodestar`. Step 3 there replaces `lodestar.service` too. If you changed yours, first put those changes in `sudo systemctl edit lodestar`.
 5. Sign in, read the updated Legal Notice and select **I have read it, continue**. Until you've added the name from step 3, open Lodestar by its IP address, or at `http://localhost:8090` on the machine itself.
 6. Confirm the version: open **Settings**, then **About**.
    **Result:** It reads **Lodestar 0.6.1**. If the page has no **Settings → About**, or shows another number, you're still on the old version: repeat step 4.
@@ -779,7 +779,7 @@ To back up on Unraid:
 
    `/data` inside the container is your **Data** folder, `/mnt/cache/appdata/lodestar`.
 
-2. Copy that folder off the [cache pool](glossary.md#cache-pool), to a private share whose **Primary storage** is **Array** (see above). Replace `<backup-folder>` with the name printed and `<share>` with a private share you already have:
+2. Copy that folder off the [cache pool](glossary.md#cache-pool), to a private share whose **Primary storage** is **Array** (see above). In the same terminal, replace `<backup-folder>` with the name printed and `<share>` with a private share you already have:
 
     ```bash
     cp -a /mnt/cache/appdata/lodestar/backups/<backup-folder> /mnt/user/<share>/
@@ -796,7 +796,9 @@ To restore on Unraid:
     rm -f /mnt/cache/appdata/lodestar/lodestar.db-wal /mnt/cache/appdata/lodestar/lodestar.db-shm
     ```
 
-3. Copy the files from the backup, then give them to Lodestar's user. Lodestar can't open files that belong to someone else, and won't start. Replace `<share>` and `<backup-folder>` as before. If you changed **PUID** and **PGID**, use your numbers in place of `99:100`:
+3. Copy the files from the backup, then give them to Lodestar's user.
+
+   Lodestar can't open files that belong to someone else, and won't start. If you changed **PUID** and **PGID**, use your numbers in place of `99:100`. In the same terminal, replace `<share>` and `<backup-folder>` as before:
 
     ```bash
     cd /mnt/user/<share>/<backup-folder>
@@ -819,7 +821,15 @@ To restore on Unraid:
    If the data folder has no index for this version, the command prints `There's no search index yet.` instead. A folder Lodestar never started on is one example. That's fine: the start builds one. Until it's finished, searches use any index an older version left in the folder, so results can be incomplete or out of date.
 5. On the Docker tab, select the **Lodestar** icon, then **Start**.
    **Result:** Lodestar rebuilds the search index from the database. Results fill in while it runs.
-6. Sign out the other sessions and replace your API keys. The backup brings back the admin password, sessions and API keys that existed when it was made, including any key you revoked since. Sign in with the password from that time. Open the web UI, go to **Settings**, then **Security**, and select **Sign out other sessions…**. Revoke every API key listed there, including any you had revoked before, because the restore brings those back live. Then create new keys and paste them into the apps that use them. If you changed the admin password since the backup, change it again on the same page: the old one works until you do. Changing it also signs out every other browser.
+6. Sign out the other sessions and replace your API keys.
+
+   The backup brings back the admin password, sessions and API keys that existed when it was made, including any key you revoked since. So sign in with the password from that time. Then:
+
+   - Go to **Settings**, then **Security**, and select **Sign out other sessions…**.
+   - Revoke every API key listed there, including any you had revoked before: the restore brings those back live.
+   - Create new keys and paste them into the apps that use them.
+
+   If you changed the admin password since the backup, change it again on the same page: the old one works until you do. Changing it also signs out every other browser.
 
 You can also copy the whole data folder while Lodestar is stopped. That copy includes a matching index, so step 4 doesn't apply when you restore it. After you put it back, give everything in it to Lodestar's user: `chown -R 99:100 /mnt/cache/appdata/lodestar`.
 
@@ -847,7 +857,7 @@ On Unraid:
 
 2. On the Docker tab, select the **Lodestar** icon, then **Edit**. Select **Add another Path, Port, Variable, Label or Device** and choose **Path**. Set **Name** to `Backups`, **Container Path** to `/backups` and **Host Path** to `/mnt/user/<share>/lodestar-backups`. Select **Add**, then **Apply**.
    **Result:** Unraid recreates the container and starts it.
-3. Make the backup:
+3. In the Unraid terminal, make the backup:
 
     ```bash
     docker exec Lodestar /lodestar backup --to /backups
@@ -859,7 +869,7 @@ To restore it, follow the Unraid restore steps above, with `<share>/lodestar-bac
 
 With Docker Compose, use a folder on another disk of the Docker host. Replace `/srv/backup-disk` with a folder on that disk. `65532` is the image's default user. If you set `PUID` and `PGID`, use your numbers:
 
-1. Make the folder, owned by Lodestar's user and closed to other accounts:
+1. In a terminal on the Docker host, make the folder, owned by Lodestar's user and closed to other accounts:
 
     ```bash
     sudo install -d -o 65532 -g 65532 -m 700 /srv/backup-disk/lodestar-backups
@@ -871,7 +881,7 @@ With Docker Compose, use a folder on another disk of the Docker host. Replace `/
           - /srv/backup-disk/lodestar-backups:/backups
     ```
 
-3. Make the backup:
+3. Make the backup in the same terminal:
 
     ```bash
     docker exec lodestar /lodestar backup --to /backups
@@ -891,7 +901,7 @@ With Compose and the recommended [named volume](glossary.md#named-volume-and-bin
 
 To back up, follow the two steps below. Or write the backup straight to another disk of the Docker host instead ([Write backups straight to another disk or share](#write-backups-straight-to-another-disk-or-share)).
 
-1. Make the backup. Lodestar must be running:
+1. In a terminal on the Docker host, make the backup. Lodestar must be running:
 
     ```bash
     docker exec lodestar /lodestar backup
@@ -899,7 +909,7 @@ To back up, follow the two steps below. Or write the backup straight to another 
 
    **Result:** It prints `Backup written to /data/backups/lodestar-backup-<time>`, the files and the restore hint, as on Unraid.
 
-2. Copy the folder out of the volume, into the current folder. Replace `<backup-folder>` with the name printed, such as `lodestar-backup-20261115-121546`:
+2. In the same terminal, copy the folder out of the volume, into the current folder. Replace `<backup-folder>` with the name printed, such as `lodestar-backup-20261115-121546`:
 
     ```bash
     docker cp lodestar:/data/backups/<backup-folder> .
@@ -909,20 +919,20 @@ To back up, follow the two steps below. Or write the backup straight to another 
 
 To restore, with the backup folder in the current folder:
 
-1. Stop Lodestar:
+1. In a terminal in the folder with `docker-compose.yml`, stop Lodestar:
 
     ```bash
     docker compose stop lodestar
     ```
 
-2. Delete the old write-ahead files, which belong to the old database:
+2. In the same terminal, delete the old write-ahead files, which belong to the old database:
 
     ```bash
     docker run --rm -v lodestar_lodestar-data:/data busybox:1.36 rm -f /data/lodestar.db-wal /data/lodestar.db-shm
     ```
 
    The image has no shell, so these steps use the small `busybox` image to reach the volume. **Result:** The command prints nothing.
-3. Copy the files from the backup into the volume, then give them to Lodestar's user. `65532` is the image's default user. If you set `PUID` and `PGID`, use your numbers:
+3. In the same terminal, copy the files from the backup into the volume, then give them to Lodestar's user. `65532` is the image's default user. If you set `PUID` and `PGID`, use your numbers:
 
     ```bash
     docker run --rm -v lodestar_lodestar-data:/data -v "$PWD/<backup-folder>":/backup:ro busybox:1.36 cp /backup/lodestar.db /backup/seal.key /backup/auth.json /data/
@@ -930,7 +940,7 @@ To restore, with the backup folder in the current folder:
     ```
 
    **Result:** Both commands print nothing. If the backup has a `config.toml`, add `/backup/config.toml` to the first command, before `/data/`, and `/data/config.toml` to the end of the second.
-4. Mark the search index for rebuild:
+4. In the same terminal, mark the search index for rebuild:
 
     ```bash
     docker compose run --rm lodestar reindex
@@ -939,7 +949,7 @@ To restore, with the backup folder in the current folder:
    **Result:** It prints `The search index is marked for rebuild.` If it says `refused` and that the store is open in another process, Lodestar is still running: repeat step 1.
 
    If the data folder has no index for this version, the command prints `There's no search index yet.` instead. A folder Lodestar never started on is one example. That's fine: the start builds one. Until it's finished, searches use any index an older version left in the folder, so results can be incomplete or out of date.
-5. Start Lodestar:
+5. Start Lodestar in the same terminal:
 
     ```bash
     docker compose start lodestar
@@ -957,7 +967,7 @@ On Windows, `lodestar backup` finds the data folder by itself, so you don't need
 
 If you choose where the backup goes with `--to`, choose a folder on an NTFS drive. A FAT32 or exFAT drive, such as many USB sticks, can't keep the backup private, so the backup stops there. Lodestar never changes or deletes a backup written with `--to`. Keep it private, and delete it once you're done with it.
 
-If the command says `no store at`, it names the folder it looked in. Point it at the folder that holds `lodestar.db`, for example `D:\Lodestar`, then run it again in the same window:
+If the command says `no store at`, it names the folder it looked in. In the same PowerShell, point it at the folder that holds `lodestar.db` with this line, here for `D:\Lodestar`. Then run the backup command again.
 
 ```powershell
 $env:LODESTAR_DATA_DIR = 'D:\Lodestar'
@@ -966,7 +976,7 @@ $env:LODESTAR_DATA_DIR = 'D:\Lodestar'
 To back up an installed Lodestar (the MSI):
 
 1. From Start, open **PowerShell** with **Run as administrator**. Only administrators and the service can open the data folder.
-2. Paste:
+2. Paste this in PowerShell:
 
     ```powershell
     & 'C:\Program Files\Lodestar\lodestar.exe' backup
@@ -974,14 +984,14 @@ To back up an installed Lodestar (the MSI):
 
    Lodestar can keep running.
    **Result:** The command prints `Backup written to` and a folder under `C:\ProgramData\Lodestar\backups`, with the files it holds, as on Unraid.
-3. Copy that folder to a private place off this PC, for example a USB drive. Replace `<backup-folder>` with the name printed and `E:\` with your drive:
+3. Copy that folder to a private place off this PC, for example a USB drive. In the same PowerShell, replace `<backup-folder>` with the name printed and `E:\` with your drive:
 
     ```powershell
     Copy-Item -Recurse 'C:\ProgramData\Lodestar\backups\<backup-folder>' 'E:\'
     ```
 
    **Result:** The copy finishes without an error.
-4. Delete the copy left in `C:\ProgramData\Lodestar\backups` once it's safe elsewhere. It holds `auth.json` and `seal.key`, the keys listed above. Replace `<backup-folder>` as before:
+4. Delete the copy left in `C:\ProgramData\Lodestar\backups` once it's safe elsewhere. It holds `auth.json` and `seal.key`, the keys listed above. In the same PowerShell, replace `<backup-folder>` as before:
 
     ```powershell
     Remove-Item -Recurse 'C:\ProgramData\Lodestar\backups\<backup-folder>'
@@ -997,25 +1007,25 @@ You can skip steps 3 and 4 and write the backup straight to the other drive with
 
 To restore an installed Lodestar:
 
-1. Open **PowerShell** with **Run as administrator**, then stop the service:
+1. Open **PowerShell** with **Run as administrator**. In that PowerShell, stop the service:
 
     ```powershell
     Stop-Service Lodestar
     ```
 
-2. Delete the old write-ahead files, which belong to the old database. Check the paths before you run it:
+2. Delete the old write-ahead files, which belong to the old database. Check the paths, then run this in the same PowerShell:
 
     ```powershell
     Remove-Item -Force -ErrorAction SilentlyContinue 'C:\ProgramData\Lodestar\lodestar.db-wal', 'C:\ProgramData\Lodestar\lodestar.db-shm'
     ```
 
-3. Copy the files from the backup. Replace `E:\<backup-folder>` with where your backup is. Add `config.toml` to the list only if the backup has one:
+3. Copy the files from the backup. Add `config.toml` to the list only if the backup has one. In the same PowerShell, replace `E:\<backup-folder>` with where your backup is:
 
     ```powershell
     Copy-Item 'E:\<backup-folder>\lodestar.db', 'E:\<backup-folder>\seal.key', 'E:\<backup-folder>\auth.json' 'C:\ProgramData\Lodestar\'
     ```
 
-4. Mark the search index for rebuild:
+4. In the same PowerShell, mark the search index for rebuild:
 
     ```powershell
     & 'C:\Program Files\Lodestar\lodestar.exe' reindex
@@ -1024,7 +1034,7 @@ To restore an installed Lodestar:
    **Result:** It prints `The search index is marked for rebuild.` If it says `refused`, the service is still running: repeat step 1.
 
    If the data folder has no index for this version, the command prints `There's no search index yet.` instead. A folder Lodestar never started on is one example. That's fine: the start builds one. Until it's finished, searches use any index an older version left in the folder, so results can be incomplete or out of date.
-5. Start the service:
+5. Start the service in the same PowerShell:
 
     ```powershell
     Start-Service Lodestar
@@ -1145,7 +1155,7 @@ Use the copy you made before the update. What you deleted or blocked since then 
 
      **Result:** The last line says `Your copy is back.` The newer library stays beside it until you delete it.
 
-     Without that line, your library is still the newer one. Fix what the message names, such as a full disk, and paste the block again. You can delete a folder whose name starts with `lodestar-back-`.
+     Without that line, your library is still the newer one, in its place or in a folder whose name starts with `lodestar-newer-`. Fix what the message names, such as a full disk, and paste the block again. You can delete a folder whose name starts with `lodestar-back-`.
 2. **Do you use VPN interface?** v0.5.1 doesn't have that setting. Before you start v0.5.1, turn on the kill switch in your VPN app.
 3. Install the [v0.5.1 download](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1) the way you installed v0.6.1, and start it.
    **Result:** Lodestar runs v0.5.1 with your library from before the update.

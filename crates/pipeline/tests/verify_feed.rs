@@ -413,13 +413,16 @@ async fn a_key_on_the_floor_is_never_queued() {
 }
 
 /// X-verify-opened-first: opening a torrent on the floor asks for nothing.
-/// One opened after it is asked for, so the feeder had read both.
+/// One opened after it is asked for, so the feeder had read both. Opened
+/// again once its lookup found nobody, it isn't asked for a second time:
+/// the running feeder remembers it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_opened_torrent_on_the_floor_is_never_queued() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path().join("lodestar.db"), StoreConfig::default()).unwrap();
     let (floored, first) = import_whole(&mut store, &info_dict("Floored And Opened"));
-    let (key, last) = import_whole(&mut store, &info_dict("Only Opened"));
+    let (key, second) = import_whole(&mut store, &info_dict("Only Opened"));
+    let (after, last) = import_whole(&mut store, &info_dict("Opened After"));
     store
         .set_verify_walk(Walk {
             cursor: last,
@@ -438,14 +441,26 @@ async fn an_opened_torrent_on_the_floor_is_never_queued() {
     let m = pipeline.monitor();
     let opened = m.verify_opened().expect("the feeder runs");
     opened.ask(first);
-    opened.ask(last);
-    until("the other one asked for", || {
-        asked.lock().unwrap().contains(&key)
+    opened.ask(second);
+    let v = m.verify_stats();
+    until("the other one's lookup over", || {
+        v.lost_no_metadata.load(Ordering::Relaxed) == 1
     })
     .await;
-    assert_eq!(m.verify_stats().queued_opened.load(Ordering::Relaxed), 1);
+    assert_eq!(v.queued_opened.load(Ordering::Relaxed), 1);
+    opened.ask(second);
+    opened.ask(last);
+    until("the last one asked for", || {
+        asked.lock().unwrap().contains(&after)
+    })
+    .await;
+    assert_eq!(v.queued_opened.load(Ordering::Relaxed), 2);
     pipeline.shutdown().await.unwrap();
-    assert_eq!(asked.lock().unwrap().as_slice(), [key], "never the first");
+    assert_eq!(
+        asked.lock().unwrap().as_slice(),
+        [key, after],
+        "never the first, and each other one once"
+    );
 }
 
 /// Your correction of an import holds when the running node verifies it

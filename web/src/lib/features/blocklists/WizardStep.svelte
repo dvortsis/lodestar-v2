@@ -10,6 +10,7 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Checkbox from '$lib/ui/fields/Checkbox.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
+	import { missed } from '$lib/ui/part/part';
 	import { connectLists } from './connect.svelte';
 	import type { Strictness, Subscriptions } from './lists';
 	import StrictnessNote from './StrictnessNote.svelte';
@@ -79,7 +80,8 @@
 			review = !!strictness;
 			return false;
 		}
-		const flows = await (await import('../filters/flows-door')).load();
+		const flows = await import('../filters/flows-door').then((door) => door.load()).catch(missed);
+		if (!flows) return false; // nothing was changed: stay, and Continue tries again
 		const result = await connectLists(chosen, flows, stop.signal);
 		if (!result.failed) {
 			await load();

@@ -1831,7 +1831,7 @@
             }
           },
           "409": {
-            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here, or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`.",
+            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here (`start_noexec`: programs can't run from the companions folder; `start_noexec_unknown`: that couldn't be read), or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9616,7 +9616,7 @@
           "torrents"
         ],
         "summary": "Says that somebody opened a torrent",
-        "description": "The detail drawer and the torrent's page send it once when they open. If\nit's an import that isn't verified yet, Lodestar asks the network for its\nmetadata next. Loading the details doesn't say so: the app also does that\nfor a result the pointer rests on.",
+        "description": "The detail drawer and the torrent's page send it once when they open.\nLodestar then asks others about that torrent, as your settings allow: the\ntrackers for its peer counts, the sources you turned on that look a\ntorrent up, and the network for the metadata of an import that isn't\nverified yet. Loading the details asks nobody: the app also does that for\na result the pointer rests on.",
         "operationId": "openTorrent",
         "parameters": [
           {
@@ -15831,6 +15831,7 @@
       "Connection": {
         "type": "object",
         "required": [
+          "added",
           "count",
           "kind",
           "last_checked_at",
@@ -15838,13 +15839,22 @@
           "state"
         ],
         "properties": {
+          "added": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The companions you added yourself, beside the `count` Lodestar\ninstalled. Null for every other kind.",
+            "minimum": 0
+          },
           "count": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
-            "description": "How many are enabled (sources, lists, integrations); null for the\nDHT, and for what this build doesn't have yet.",
+            "description": "How many: trackers asked, sources running that connect out, lists\nenabled, integrations and channels set up, companions installed,\nworkers joined. Null for the DHT and updates, and where it couldn't\nbe read.",
             "minimum": 0
           },
           "kind": {
@@ -15852,6 +15862,7 @@
             "description": "Something Lodestar connects to (§10.10.13 \"No telemetry, ever\").",
             "enum": [
               "dht",
+              "trackers",
               "sources",
               "blocklist_subscriptions",
               "integrations",
@@ -15883,11 +15894,12 @@
                 "enum": [
                   "on",
                   "paused",
+                  "waiting",
                   "off"
                 ]
               }
             ],
-            "description": "Null for what this build doesn't have yet (updates until the\nupdate engine, companions and workers until v0.6)."
+            "description": "Null where it couldn't be read, and for updates where Lodestar\ncan't check for them."
           }
         }
       },
@@ -20344,6 +20356,7 @@
         "type": "object",
         "description": "What an install or update would fetch, shown before you confirm it.\nThe confirmation echoes `version` and `sha256` exactly.",
         "required": [
+          "disk_read_only",
           "id",
           "licence",
           "name",
@@ -20354,6 +20367,10 @@
           "version"
         ],
         "properties": {
+          "disk_read_only": {
+            "type": "boolean",
+            "description": "The disk is read-only for Lodestar, as its Linux service is set up:\nit can save downloads only in a folder the system opened to it. A\nfolder that passes the install's own check is still taken."
+          },
           "id": {
             "type": "string"
           },
@@ -27643,6 +27660,7 @@
         "description": "`GET /stats`: what the global bar and status pill show\n(`docs/metrics.md` §7.6).",
         "required": [
           "data_bytes",
+          "dht_enabled",
           "disk_free_bytes",
           "fetched_per_hour",
           "harvested_per_hour",
@@ -27664,6 +27682,10 @@
             "format": "int64",
             "description": "Bytes the data directory holds (database, index, state).",
             "minimum": 0
+          },
+          "dht_enabled": {
+            "type": "boolean",
+            "description": "The DHT is on in the settings this process started with. Still true\nwhile the crawler is paused, waits for the VPN or finds no nodes."
           },
           "disk_free_bytes": {
             "type": [
@@ -27750,6 +27772,7 @@
         },
         "example": {
           "data_bytes": 9126805504,
+          "dht_enabled": true,
           "disk_free_bytes": null,
           "fetched_per_hour": 1260.0,
           "harvested_per_hour": 184320.0,
@@ -28407,6 +28430,7 @@
           "channel": "stable",
           "connections": [
             {
+              "added": null,
               "count": null,
               "kind": "dht",
               "last_checked_at": null,
@@ -29470,7 +29494,7 @@
               "string",
               "null"
             ],
-            "description": "A stable error code with `failed`."
+            "description": "A stable error code with `failed`. Two codes aren't failures:\nWindows' next start finishes what `install_restart` and\n`rollback_pending` name. With `rolled_back` from\nWindows' update helper, why: `manual` (asked for) or `selftest`."
           },
           "state": {
             "$ref": "#/components/schemas/UpdatesState"
@@ -29550,7 +29574,7 @@
             "items": {
               "type": "string"
             },
-            "description": "`revoked_key`, `clock_behind`, `clock_ahead`, `trust_damaged`,\n`pending_unwritable`, `bad_overlay`, `rolled_back`,\n`manifest_lapsed`, `channel_unavailable`, `channel_moved` (the\nchannel was set to Nightly, which this version doesn't offer, so\nLodestar follows Beta; shown while Beta is followed, until the next\nstart), `check_not_saved` (the\nlast check's times couldn't be saved and won't survive a\nrestart), `updater_unreadable` (the saved update state couldn't be\nread, so automatic updates are held; pausing or resuming saves a\nnew state, which rewrites the file and ends the hold) and, on\nWindows, `install_failed` (the update helper's last answer, for a version\nnewer than the running one, wasn't `installed`; display only) and\n`install_blocked` (that answer was a blocked install: Windows\nwouldn't start the service, nothing changed, and the helper tries\nagain at the next boot unless updates are switched off or paused\nfirst; display only) and `install_blocked_off` (the same, while\nupdates are already Off: switching to another mode and back to Off\ncancels the retry; display only) and `install_refused_owners` (that\nanswer was the helper's refusal, by itself or its copy, because it\ncouldn't confirm which account owns some running processes: nothing\nwas installed or changed, Install now tries again, and the Windows\nEvent Log entry from the update helper gives their count; display\nonly) and `rollback_unavailable` (an\nupdate is offered, but a failed one couldn't be rolled back: the\nsigned list has no installer for the running version and the update\nhelper isn't known to keep one; display only) and\n`revoked_key_windows` (Windows' `revoked_key`, with its own steps:\n`running.revoked_key` is true; display only), …"
+            "description": "`revoked_key`, `clock_behind`, `clock_ahead`, `trust_damaged`,\n`pending_unwritable`, `bad_overlay`, `rolled_back`,\n`manifest_lapsed`, `channel_unavailable`, `channel_moved` (the\nchannel was set to Nightly, which this version doesn't offer, so\nLodestar follows Beta; shown while Beta is followed, until the next\nstart), `check_not_saved` (the\nlast check's times couldn't be saved and won't survive a\nrestart), `updater_unreadable` (the saved update state couldn't be\nread, so automatic updates are held; pausing or resuming saves a\nnew state, which rewrites the file and ends the hold) and, on\nWindows, `install_failed` (the update helper's last answer, for a version\nnewer than the running one, wasn't `installed`; display only) and\n`install_blocked` (that answer was a blocked install: Windows\nwouldn't start the service, nothing changed, and the helper tries\nagain at the next boot unless updates are switched off or paused\nfirst; display only) and `install_blocked_off` (the same, while\nupdates are already Off: switching to another mode and back to Off\ncancels the retry; display only) and `install_refused_owners` (that\nanswer was the helper's refusal, by itself or its copy, because it\ncouldn't confirm which account owns some running processes: nothing\nwas installed or changed, Install now tries again, and the Windows\nEvent Log entry from the update helper gives their count; display\nonly) and `rollback_pending` (a rollback that the helper finishes at\nthe next start of Windows; display only) and `install_restart` (the\nupdate is installed, and the old program runs until Windows restarts;\ndisplay only) and `rollback_unavailable` (an\nupdate is offered, but a failed one couldn't be rolled back: the\nsigned list has no installer for the running version and the update\nhelper isn't known to keep one; display only) and\n`revoked_key_windows` (Windows' `revoked_key`, with its own steps:\n`running.revoked_key` is true; display only), …"
           },
           "pending": {
             "oneOf": [

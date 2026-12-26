@@ -28,20 +28,28 @@
 	>();
 	let lazy: Promise<typeof import('./find-keys')> | undefined;
 	function ask() {
-		void lazy?.then((mod) => mod.loadPanel()).then((mod) => (Panel = mod.default));
+		void lazy
+			?.then((mod) => mod.loadPanel())
+			.then(
+				(mod) => (Panel = mod.default),
+				() => {}
+			);
 	}
 	onMount(() => {
 		let off: (() => void) | undefined;
 		let live = true;
-		void (lazy = import('./find-keys')).then((mod) => {
-			if (!live) return;
-			icons = mod.NAV_ICONS;
-			follow = mod.showCurrent;
-			void mod.checkAvailable().then((ids) => {
-				if (live) hidden = ids;
-			});
-			off = mod.registerFindKey(() => input);
-		});
+		void (lazy = import('./find-keys')).then(
+			(mod) => {
+				if (!live) return;
+				icons = mod.NAV_ICONS;
+				follow = mod.showCurrent;
+				void mod.checkAvailable().then((ids) => {
+					if (live) hidden = ids;
+				});
+				off = mod.registerFindKey(() => input);
+			},
+			() => {}
+		);
 		return () => {
 			live = false;
 			off?.();
@@ -49,7 +57,10 @@
 	});
 	afterNavigate(({ type }) => {
 		const y = scrollY;
-		void lazy?.then((mod) => mod.arrive(type === 'enter', y));
+		void lazy?.then(
+			(mod) => mod.arrive(type === 'enter', y),
+			() => {}
+		);
 	});
 	const overview = $derived(page.url.pathname.replace(/\/$/, '') === '/settings');
 	const finding = $derived(Panel !== undefined && query.trim() !== '');

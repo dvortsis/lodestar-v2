@@ -112,6 +112,7 @@ impl OpsApi for FakeOps {
         Box::pin(async move {
             StatsResponse {
                 data_bytes: None,
+                dht_enabled: true,
                 disk_free_bytes: None,
                 fetched_per_hour: None,
                 harvested_per_hour: None,
@@ -189,6 +190,7 @@ impl OpsApi for FakeOps {
 struct FakeSource {
     now: AtomicI64,
     last_flush: Mutex<Option<i64>>,
+    last_idle: Mutex<Option<i64>>,
     recorded: AtomicI64,
     imported: Option<u64>,
     cache: OverviewCache,
@@ -205,6 +207,10 @@ impl InsightsSource for FakeSource {
 
     fn last_flush(&self) -> Option<i64> {
         *self.last_flush.lock().unwrap()
+    }
+
+    fn last_idle(&self) -> Option<i64> {
+        *self.last_idle.lock().unwrap()
     }
 
     fn started_at(&self) -> i64 {
@@ -254,6 +260,7 @@ fn fixture_with(insights: bool) -> Fixture {
     let source = Arc::new(FakeSource {
         now: AtomicI64::new(NOW),
         last_flush: Mutex::new(Some(NOW - 3)),
+        last_idle: Mutex::default(),
         recorded: AtomicI64::new(0),
         imported: Some(40),
         cache: OverviewCache::default(),
@@ -1192,6 +1199,25 @@ async fn stale_health_and_exceptions() {
         NOW - 86_400,
         "no flush since the start"
     );
+    // The writer looked since and had nothing to write: idle, not stalled.
+    // The health news reads the same.
+    let news = || lodestar_api::insights::health_now(&f.state);
+    assert!(news().await.unwrap().writer_stalled);
+    *f.source.last_idle.lock().unwrap() = Some(NOW - 120);
+    let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
+    assert_eq!(v["stale"], Value::Null);
+    let page = json_get(&f, &cookie, "/api/v1/insights/index?range=24h").await;
+    assert_eq!(page["stale"], Value::Null, "{page}");
+    assert!(!news().await.unwrap().writer_stalled);
+    // Its last look is too long ago as well: it hangs, or something waits.
+    *f.source.last_idle.lock().unwrap() = Some(NOW - 121);
+    let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
+    assert_eq!(
+        v["stale"],
+        json!({ "reason": "writer_stalled", "since": NOW - 121 })
+    );
+    // Paused, an idle look counts for nothing: nothing new is counted.
+    *f.source.last_idle.lock().unwrap() = Some(NOW);
     f.ops.paused.store(true, Ordering::Relaxed);
     let v = json_get(&f, &cookie, "/api/v1/insights/overview?range=24h").await;
     assert_eq!(v["stale"]["reason"], "paused");

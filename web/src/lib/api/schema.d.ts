@@ -2672,10 +2672,12 @@ export interface paths {
         put?: never;
         /**
          * Says that somebody opened a torrent
-         * @description The detail drawer and the torrent's page send it once when they open. If
-         *     it's an import that isn't verified yet, Lodestar asks the network for its
-         *     metadata next. Loading the details doesn't say so: the app also does that
-         *     for a result the pointer rests on.
+         * @description The detail drawer and the torrent's page send it once when they open.
+         *     Lodestar then asks others about that torrent, as your settings allow: the
+         *     trackers for its peer counts, the sources you turned on that look a
+         *     torrent up, and the network for the metadata of an import that isn't
+         *     verified yet. Loading the details asks nobody: the app also does that for
+         *     a result the pointer rests on.
          */
         post: operations["openTorrent"];
         delete?: never;
@@ -4963,15 +4965,23 @@ export interface components {
         Connection: {
             /**
              * Format: int64
-             * @description How many are enabled (sources, lists, integrations); null for the
-             *     DHT, and for what this build doesn't have yet.
+             * @description The companions you added yourself, beside the `count` Lodestar
+             *     installed. Null for every other kind.
+             */
+            added: number | null;
+            /**
+             * Format: int64
+             * @description How many: trackers asked, sources running that connect out, lists
+             *     enabled, integrations and channels set up, companions installed,
+             *     workers joined. Null for the DHT and updates, and where it couldn't
+             *     be read.
              */
             count: number | null;
             /**
              * @description Something Lodestar connects to (§10.10.13 "No telemetry, ever").
              * @enum {string}
              */
-            kind: "dht" | "sources" | "blocklist_subscriptions" | "integrations" | "updates" | "companions" | "workers";
+            kind: "dht" | "trackers" | "sources" | "blocklist_subscriptions" | "integrations" | "updates" | "companions" | "workers";
             /**
              * Format: int64
              * @description Unix seconds of the last contact, where it's recorded (a list's
@@ -4981,10 +4991,10 @@ export interface components {
             /** @description The Settings screen that changes it (`/settings/<screen>`). */
             settings: string;
             /**
-             * @description Null for what this build doesn't have yet (updates until the
-             *     update engine, companions and workers until v0.6).
+             * @description Null where it couldn't be read, and for updates where Lodestar
+             *     can't check for them.
              */
-            state: null | ("on" | "paused" | "off");
+            state: null | ("on" | "paused" | "waiting" | "off");
         };
         /** @description Each stage ÷ the one before, 0–1; null when the one before is 0. */
         Conversion: {
@@ -7254,6 +7264,12 @@ export interface components {
          *     The confirmation echoes `version` and `sha256` exactly.
          */
         InstallOffer: {
+            /**
+             * @description The disk is read-only for Lodestar, as its Linux service is set up:
+             *     it can save downloads only in a folder the system opened to it. A
+             *     folder that passes the install's own check is still taken.
+             */
+            disk_read_only: boolean;
             id: string;
             /** @description The SPDX licence id. */
             licence: string;
@@ -11313,6 +11329,7 @@ export interface components {
          *     (`docs/metrics.md` §7.6).
          * @example {
          *       "data_bytes": 9126805504,
+         *       "dht_enabled": true,
          *       "disk_free_bytes": null,
          *       "fetched_per_hour": 1260,
          *       "harvested_per_hour": 184320,
@@ -11332,6 +11349,11 @@ export interface components {
              * @description Bytes the data directory holds (database, index, state).
              */
             data_bytes: number | null;
+            /**
+             * @description The DHT is on in the settings this process started with. Still true
+             *     while the crawler is paused, waits for the VPN or finds no nodes.
+             */
+            dht_enabled: boolean;
             /**
              * Format: int64
              * @description Bytes free on the data directory's volume; null where it can't be
@@ -11646,6 +11668,7 @@ export interface components {
          *       "channel": "stable",
          *       "connections": [
          *         {
+         *           "added": null,
          *           "count": null,
          *           "kind": "dht",
          *           "last_checked_at": null,
@@ -12248,7 +12271,12 @@ export interface components {
             bytes_done: number | null;
             /** Format: int64 */
             bytes_total: number | null;
-            /** @description A stable error code with `failed`. */
+            /**
+             * @description A stable error code with `failed`. Two codes aren't failures:
+             *     Windows' next start finishes what `install_restart` and
+             *     `rollback_pending` name. With `rolled_back` from
+             *     Windows' update helper, why: `manual` (asked for) or `selftest`.
+             */
             error: string | null;
             state: components["schemas"]["UpdatesState"];
             /** @description The release it concerns, when there is one. */
@@ -12287,7 +12315,10 @@ export interface components {
              *     couldn't confirm which account owns some running processes: nothing
              *     was installed or changed, Install now tries again, and the Windows
              *     Event Log entry from the update helper gives their count; display
-             *     only) and `rollback_unavailable` (an
+             *     only) and `rollback_pending` (a rollback that the helper finishes at
+             *     the next start of Windows; display only) and `install_restart` (the
+             *     update is installed, and the old program runs until Windows restarts;
+             *     display only) and `rollback_unavailable` (an
              *     update is offered, but a failed one couldn't be rolled back: the
              *     signed list has no installer for the running version and the update
              *     helper isn't known to keep one; display only) and
@@ -14224,7 +14255,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here, or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`. */
+            /** @description `confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here (`start_noexec`: programs can't run from the companions folder; `start_noexec_unknown`: that couldn't be read), or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`. */
             409: {
                 headers: {
                     [name: string]: unknown;

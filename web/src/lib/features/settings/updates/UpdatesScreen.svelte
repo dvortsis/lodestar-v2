@@ -17,6 +17,7 @@
 	import { formatCount } from '$lib/format';
 	import { ask } from '../form/dialogs';
 	import { ApiError } from '$lib/api/client';
+	import { missed } from '$lib/ui/part/part';
 	import {
 		LEVELS,
 		PAUSE_DAYS,
@@ -41,12 +42,19 @@
 	const noEngine = $derived(store.unavailable || !!status?.unavailable);
 	const noAuto = $derived(noEngine ? (status?.unavailable ?? 'unavailable') : cannotAuto(status));
 	const release = $derived(status ? newest(status) : undefined);
+	// Installed, and Windows' restart finishes it. The notice can outlive that (an old answer), the
+	// server's reason can't.
+	const waiting = $derived(
+		status?.notices.includes('install_restart') &&
+			release?.blocked_by.some((b) => b.reason === 'helper_busy')
+	);
 	const canInstall = $derived(
 		!!release &&
 			!store.step &&
 			!status?.installing &&
 			status?.unavailable === null &&
-			!!status?.capability.can_install
+			!!status?.capability.can_install &&
+			!waiting
 	);
 	const rolledBack = $derived(status?.history.findLast((h) => h.result === 'rolled_back'));
 	/** A time as the server gave it, in words that carry their own date. */
@@ -142,6 +150,14 @@
 			m.settings_updates_notice_manifest_lapsed,
 			m.settings_updates_notice_manifest_lapsed_body
 		],
+		install_restart: [
+			m.settings_updates_notice_install_restart,
+			m.settings_updates_notice_install_restart_body
+		],
+		rollback_pending: [
+			m.settings_updates_notice_rollback_pending,
+			m.settings_updates_notice_rollback_pending_body
+		],
 		install_failed: [
 			m.settings_updates_notice_install_failed,
 			m.settings_updates_notice_install_failed_body
@@ -225,6 +241,7 @@
 		snapshot_missing: m.settings_updates_rollback_reason_snapshot_missing,
 		not_built_yet: m.settings_updates_rollback_reason_not_built_yet,
 		io: m.settings_updates_rollback_reason_io,
+		rollback_halted: m.settings_updates_rollback_reason_halted,
 		helper_unavailable: m.settings_updates_rollback_reason_helper_unavailable,
 		helper_unanswered: m.settings_updates_rollback_reason_helper_unanswered
 	};
@@ -317,11 +334,12 @@
 			const name = to === 'image' ? m.settings_updates_rollback_dialog_image() : to;
 			// The dialog's own chunk loads here too, so leaving the screen meanwhile is seen before
 			// it opens.
-			const [{ confirmWithPassword, dismissPasswordDialogs }] = await Promise.all([
+			const mods = await Promise.all([
 				import('../security/confirm'),
 				import('../security/PasswordDialog.svelte')
-			]);
-			if (store.signal.aborted) return;
+			]).catch(missed);
+			if (!mods || store.signal.aborted) return;
+			const [{ confirmWithPassword, dismissPasswordDialogs }] = mods;
 			for (;;) {
 				const lost = status?.rollback.lost_torrents;
 				// The container image's own version does the restore, an update installed over it or not;
@@ -543,6 +561,8 @@
 					<p class="text-muted-text" data-testid="updates-when">
 						{#if release.installs_at}
 							{m.settings_updates_installs_at({ when: when(release.installs_at) })}
+						{:else if waiting}
+							{m.settings_updates_notice_install_restart_body()}
 						{:else}
 							{m.settings_updates_waits()}
 						{/if}
@@ -591,9 +611,10 @@
 						data-testid="updates-check">{m.settings_updates_check_now()}</Button
 					>
 					<!-- Install now: hidden whenever the capability says no (trust damaged included), while
-					     an install is under way, or when the engine is unavailable. -->
+					     an install is under way or waits for Windows to restart, or when the engine is
+					     unavailable. -->
 					{#if release && !store.step && status.unavailable === null}
-						{#if status.capability.can_install && !status.installing}
+						{#if canInstall}
 							<Button
 								variant="primary"
 								onclick={() => install(release)}

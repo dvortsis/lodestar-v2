@@ -1373,6 +1373,8 @@ impl Pipeline {
         pool_config.paused |= setup_hold::held(config.setup_done.as_ref());
         // X-vpn-bind: so is a pool whose interface is down at start.
         pool_config.paused |= config.vpn.as_ref().is_some_and(|g| !g.state().is_up());
+        // The scrape scheduler starts as the pool does.
+        let paused = pool_config.paused;
         if pool_config.hint_first {
             pool_config.hint_sources = hint_sources;
         }
@@ -1604,7 +1606,7 @@ impl Pipeline {
                     out: swarm_tx,
                     rollups: rollups.clone(),
                     shutdown,
-                    setup_done: config.setup_done.clone(),
+                    paused,
                 });
                 (Some(handle), Some((stop, task)))
             }

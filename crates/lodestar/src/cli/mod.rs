@@ -532,15 +532,15 @@ pub(crate) fn check_fixture(
 pub(crate) fn report(e: &LoadError) -> ExitCode {
     match e {
         LoadError::Config(e) => {
-            eprintln!("config: {e}");
+            util::say(format_args!("config: {e}"));
             ExitCode::FAILURE
         }
         LoadError::Folder(e @ Failure::Refused(_)) => {
-            eprintln!("lodestar: {e}");
+            util::say(format_args!("lodestar: {e}"));
             ExitCode::from(3)
         }
         LoadError::Folder(e @ Failure::Failed(_)) => {
-            eprintln!("lodestar: {e}");
+            util::say(format_args!("lodestar: {e}"));
             ExitCode::FAILURE
         }
     }
@@ -584,7 +584,7 @@ pub(crate) fn report_load(
                 LoadError::Config(e) => e.to_string(),
                 LoadError::Folder(e) => e.to_string(),
             };
-            eprintln!("lodestar: {why}\n({text})");
+            util::say(format_args!("lodestar: {why}\n({text})"));
             return ExitCode::FAILURE;
         }
     }
@@ -876,7 +876,7 @@ pub fn run(command: Command, config_path: Option<&Path>, dropped: &privdrop::Rep
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(e @ Failure::Refused(_)) => {
-            eprintln!("lodestar {name}: {e}");
+            util::say(format_args!("lodestar {name}: {e}"));
             ExitCode::from(3)
         }
         Err(e @ Failure::Failed(_)) => {
@@ -886,10 +886,10 @@ pub fn run(command: Command, config_path: Option<&Path>, dropped: &privdrop::Rep
                 && let Some(why) =
                     crate::data_dir::owner::closed(&config.data_dir, crate::data_dir::Role::Worker)
             {
-                eprintln!("lodestar {name}: {why}\n({e})");
+                util::say(format_args!("lodestar {name}: {why}\n({e})"));
                 return ExitCode::FAILURE;
             }
-            eprintln!("lodestar {name}: {e}");
+            util::say(format_args!("lodestar {name}: {e}"));
             ExitCode::FAILURE
         }
     }

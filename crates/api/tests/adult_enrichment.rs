@@ -98,6 +98,7 @@ impl OpsApi for FakeOps {
         Box::pin(async {
             StatsResponse {
                 data_bytes: None,
+                dht_enabled: true,
                 disk_free_bytes: None,
                 fetched_per_hour: None,
                 harvested_per_hour: None,
@@ -680,6 +681,15 @@ async fn detail(f: &Fixture, cookie: &str, i: usize, from: IpAddr) -> Reply {
     send(f, req(Method::GET, &uri, &[("cookie", cookie)], None), from).await
 }
 
+/// Opens item `i`, as the drawer says it, from `from`: the same answer
+/// whatever becomes of it.
+async fn open(f: &Fixture, cookie: &str, i: usize, from: IpAddr) {
+    let uri = format!("/api/v1/torrents/{}/opened", f.hashes[i]);
+    let cookie = [("cookie", cookie)];
+    let r = send(f, req(Method::POST, &uri, &cookie, Some(json!({}))), from).await;
+    assert_eq!((r.status, &*r.text), (StatusCode::NO_CONTENT, ""), "{i}");
+}
+
 /// The detail of item `i`, which must be a 200.
 async fn ok(f: &Fixture, cookie: &str, i: usize, from: IpAddr) -> Value {
     let r = detail(f, cookie, i, from).await;
@@ -863,13 +873,19 @@ async fn interest_is_offered_only_with_show_adult_content_on() {
     let cookie = session(&f).await;
     // Off: nothing, whatever is opened.
     for i in 0..NAMES.len() {
-        let _ = detail(&f, &cookie, i, ip(6)).await;
+        open(&f, &cookie, i, ip(6)).await;
     }
     assert!(f.opened.take().is_empty());
 
     f.show.send(true).unwrap();
+    // Loading the details asks nobody (X-open-means-open): the app does
+    // that for each row the pointer rests on.
     for i in 0..NAMES.len() {
         let _ = detail(&f, &cookie, i, ip(6)).await;
+    }
+    assert!(f.opened.take().is_empty());
+    for i in 0..NAMES.len() {
+        open(&f, &cookie, i, ip(6)).await;
     }
     // Only items the gate could pass: adult or from an always-adult
     // source, and not hidden, held, private, BEP 27 private or a partial
@@ -918,32 +934,30 @@ async fn one_client_is_limited_and_refusals_change_nothing() {
     let cookie = session(&f).await;
     f.show.send(true).unwrap();
     let per = DrawerInterest::PER_CLIENT;
-    let mut bodies = Vec::new();
+    // Taken and refused answers are the same (`open`).
     for _ in 0..per.burst + 5 {
-        bodies.push(detail(&f, &cookie, item::UNMATCHED, ip(8)).await.text);
+        open(&f, &cookie, item::UNMATCHED, ip(8)).await;
     }
     assert_eq!(f.opened.take().len(), per.burst as usize);
-    // Taken and refused answers are the same bytes.
-    assert!(bodies.windows(2).all(|w| w[0] == w[1]));
 
     // One back per `every`, not before.
     f.clock.advance(per.every - Duration::from_secs(1));
-    let _ = detail(&f, &cookie, item::UNMATCHED, ip(8)).await;
+    open(&f, &cookie, item::UNMATCHED, ip(8)).await;
     assert!(f.opened.take().is_empty());
     f.clock.advance(Duration::from_secs(1));
     for _ in 0..3 {
-        let _ = detail(&f, &cookie, item::UNMATCHED, ip(8)).await;
+        open(&f, &cookie, item::UNMATCHED, ip(8)).await;
     }
     assert_eq!(f.opened.take().len(), 1);
 
     // Another client isn't held back by this one.
-    let _ = detail(&f, &cookie, item::UNMATCHED, ip(9)).await;
+    open(&f, &cookie, item::UNMATCHED, ip(9)).await;
     assert_eq!(f.opened.take().len(), 1);
 
     // Addresses in one IPv6 /64 count as one client.
     let v6 = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, n]);
     for n in 0..per.burst as u16 + 4 {
-        let _ = detail(&f, &cookie, item::UNMATCHED, v6(n)).await;
+        open(&f, &cookie, item::UNMATCHED, v6(n)).await;
     }
     assert_eq!(f.opened.take().len(), per.burst as usize);
 }
@@ -958,17 +972,17 @@ async fn every_client_together_is_limited() {
     let clients = overall.burst.div_ceil(per.burst) as u8 + 2;
     for c in 0..clients {
         for _ in 0..per.burst {
-            let _ = detail(&f, &cookie, item::UNMATCHED, ip(100 + c)).await;
+            open(&f, &cookie, item::UNMATCHED, ip(100 + c)).await;
         }
     }
     assert_eq!(f.opened.take().len(), overall.burst as usize);
 
     // A fresh client still waits for the overall bucket.
-    let _ = detail(&f, &cookie, item::UNMATCHED, ip(200)).await;
+    open(&f, &cookie, item::UNMATCHED, ip(200)).await;
     assert!(f.opened.take().is_empty());
     f.clock.advance(overall.every);
     for c in 0..3 {
-        let _ = detail(&f, &cookie, item::UNMATCHED, ip(210 + c)).await;
+        open(&f, &cookie, item::UNMATCHED, ip(210 + c)).await;
     }
     assert_eq!(f.opened.take().len(), 1);
 }

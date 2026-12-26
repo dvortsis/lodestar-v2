@@ -50,5 +50,14 @@ journalctl -u lodestar | grep "setup token"
   unit without `AF_NETLINK` shows the VPN interface as missing: install this
   one, then run `sudo systemctl daemon-reload` and
   `sudo systemctl restart lodestar`. `test_unit.py` pins the list.
+- **Where programs may run:** newer systemd versions don't let a service run
+  programs from its data folder. The unit allows that for companions
+  (`/var/lib/lodestar/companions`) and Lodestar's own updates
+  (`/var/lib/lodestar/bin`) only (`NoExecPaths=`, `ExecPaths=`). With an older
+  unit on such a system, Lodestar refuses to install a companion or an
+  update: install this one, then run `sudo systemctl daemon-reload` and
+  `sudo systemctl restart lodestar`. systemd before 248 doesn't know the two
+  settings: it logs a warning and ignores them. `test_unit.py` pins the lines, and
+  `starts.sh` tries them on the systemd it runs on.
 - **Check the unit:** `systemd-analyze verify lodestar.service` (the binary
   path must exist for the check to pass).

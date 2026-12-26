@@ -17,7 +17,7 @@ vi.mock('$app/navigation', () => ({
 vi.mock('./Reveal.svelte', () => {
 	throw new Error('chunk failed');
 });
-vi.mock('../form/dialogs', () => ({ ask: () => Promise.reject(new Error('chunk failed')) }));
+vi.mock('../form/dialogs', () => ({ askOrFail: () => Promise.reject(new Error('chunk failed')) }));
 vi.setConfig({ testTimeout: 30_000 });
 const until = (check: () => void) => waitFor(check, { timeout: 10_000 });
 

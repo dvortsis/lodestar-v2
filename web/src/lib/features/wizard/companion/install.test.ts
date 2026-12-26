@@ -2,6 +2,7 @@
 // on a delay.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configure, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { clearIndexCache } from '../../settings/form/schema';
 import { writeProgress } from '../steps';
 import { wizardServer } from '../testing/server';
@@ -23,6 +24,7 @@ const OFFER = {
 	licence: 'GPL-2.0-or-later',
 	size_bytes: 41_943_040,
 	sha256: 'ab'.repeat(32),
+	disk_read_only: false,
 	replaces: null,
 	sandbox: { level: 'full', reason: 'landlock' }
 };
@@ -180,6 +182,34 @@ describe('Install qBittorrent for me', () => {
 		});
 	});
 
+	it('says ahead of the folder that the disk is read-only, and still installs', async () => {
+		offerReply = () => ok({ ...OFFER, disk_read_only: true });
+		await open();
+		await fireEvent.click(await askButton());
+		await screen.findByText(/Lodestar's Linux service can't save downloads outside its own folder/);
+		await fireEvent.input(screen.getByLabelText('Downloads folder'), {
+			target: { value: '/srv/opened' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Confirm and install' }));
+		await screen.findByText('qBittorrent is installed');
+		expect(installs()).toHaveLength(1);
+	});
+
+	it.each([
+		{ disk_read_only: false, replaces: null },
+		{ disk_read_only: true, replaces: '5.0.3' }
+	])('says nothing of the disk otherwise: %o', async (over) => {
+		offerReply = () => ok({ ...OFFER, ...over });
+		await open();
+		await fireEvent.click(await askButton());
+		await screen.findByLabelText('Downloads folder');
+		// The notice loads on its own: not said is told only once it could have been.
+		await import('../../settings/companions/service');
+		await vi.dynamicImportSettled();
+		await tick();
+		expect(screen.queryByText(/Lodestar's Linux service/)).toBeNull();
+	});
+
 	it('a downloads refusal shows its sentence on the field and lets the user fix it and retry', async () => {
 		post = (body) =>
 			(body as { downloads?: string }).downloads === '/srv/ok'
@@ -190,7 +220,7 @@ describe('Install qBittorrent for me', () => {
 		const field = await screen.findByLabelText('Downloads folder');
 		await fireEvent.input(field, { target: { value: '/nope' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Confirm and install' }));
-		const words = await screen.findByText(/That folder doesn't exist/);
+		const words = await screen.findByText(/Lodestar can't see that folder/);
 		expect(screen.getByLabelText('Downloads folder').getAttribute('aria-invalid')).toBe('true');
 		expect(screen.getByLabelText('Downloads folder').getAttribute('aria-describedby')).toContain(
 			words.closest('[id]')!.id
@@ -397,6 +427,18 @@ describe('during and after the install', () => {
 		await fireEvent.click(await askButton());
 		await fireEvent.click(await screen.findByRole('button', { name: 'Confirm and install' }));
 		await screen.findByText(/It started but didn't answer/);
+		expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+	});
+
+	it.each([
+		['start_noexec', /Programs can't run from the folder/],
+		['start_noexec_unknown', /couldn't check whether programs can run/]
+	])('says %s in words, and offers to try again', async (code, words) => {
+		post = () => refuse(409, code);
+		await open();
+		await fireEvent.click(await askButton());
+		await fireEvent.click(await screen.findByRole('button', { name: 'Confirm and install' }));
+		await screen.findByText(words);
 		expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
 	});
 

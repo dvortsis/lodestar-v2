@@ -94,6 +94,8 @@ const QUEUE: usize = 64;
 pub struct Insights {
     /// The writer's last commit, unix seconds (0: none yet).
     last_commit: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// The writer's last look with nothing to write (0: none yet).
+    last_idle: Box<dyn Fn() -> u64 + Send + Sync>,
     started_at: i64,
     /// Bumped whenever the recorder writes, for the overview cache.
     recorded: AtomicI64,
@@ -127,15 +129,20 @@ impl std::fmt::Debug for Insights {
 impl Insights {
     pub fn new(monitor: Monitor) -> Insights {
         let started_at = monitor.started_at();
-        Insights::with_clock(
+        let idle = monitor.clone();
+        let mut insights = Insights::with_clock(
             Box::new(move || monitor.writer_stats().last_commit.load(Ordering::Relaxed)),
             started_at,
-        )
+        );
+        insights.last_idle =
+            Box::new(move || idle.writer_stats().last_idle.load(Ordering::Relaxed));
+        insights
     }
 
     fn with_clock(last_commit: Box<dyn Fn() -> u64 + Send + Sync>, started_at: i64) -> Insights {
         Insights {
             last_commit,
+            last_idle: Box::new(|| 0),
             started_at,
             recorded: AtomicI64::new(0),
             imported: AtomicI64::new(-1),
@@ -176,6 +183,13 @@ impl Insights {
 impl InsightsSource for Insights {
     fn last_flush(&self) -> Option<i64> {
         match (self.last_commit)() {
+            0 => None,
+            t => Some(t as i64),
+        }
+    }
+
+    fn last_idle(&self) -> Option<i64> {
+        match (self.last_idle)() {
             0 => None,
             t => Some(t as i64),
         }

@@ -2709,6 +2709,14 @@ pub(crate) fn release() {
     crate::core::release();
 }
 
+/// Starts this thread's tokenizers and the core's buffers anew
+/// ([`memory::start_over`]).
+pub(crate) fn start_over() {
+    with_tokenizer(|t| *t = Tokenizer::default());
+    with_splitting(|t| *t = Tokenizer::splitting());
+    crate::core::release();
+}
+
 /// Appends the tokens of `text` to `out`, positions starting at 0.
 /// Without the extra ones ([`Kind`]).
 pub fn tokens(text: &str, out: &mut Vec<Token>) {
@@ -3275,6 +3283,27 @@ pub(crate) mod tests {
             .map(|i| vec![folders[i % 3].clone(), words(30)])
             .collect();
         (name, paths)
+    }
+
+    /// What a panic left half written in this thread's word plans isn't
+    /// read again once the thread starts over.
+    #[test]
+    fn a_thread_starts_over_after_a_panic() {
+        let read = || {
+            let mut out = Vec::new();
+            tokens("Quiet.River.Documentary.2021", &mut out);
+            let mut whole = Vec::new();
+            with_splitting(|t| t.text("Quiet.River.Documentary.2021", &mut whole));
+            (out, whole)
+        };
+        let spoil = |t: &mut Tokenizer| t.plans.iter_mut().for_each(|p| p.tokens.clear());
+        let clean = read();
+        with_tokenizer(spoil);
+        with_splitting(spoil);
+        let spoilt = read();
+        assert!(spoilt.0 != clean.0 && spoilt.1 != clean.1, "plans are kept");
+        crate::memory::start_over();
+        assert_eq!(read(), clean);
     }
 
     /// A read costs the same, and reads the same, on a tokenizer that

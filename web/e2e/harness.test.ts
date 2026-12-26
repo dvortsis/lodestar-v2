@@ -314,3 +314,30 @@ test.describe('axe waits until the page stands still', () => {
 		await expect(animationsEnded(page, 3_000)).rejects.toThrow(/fade on <main/);
 	});
 });
+
+test.describe('route handlers', () => {
+	test('one still at work when the test ends doesn’t fail it', async ({ page }) => {
+		let fetched = () => {};
+		const atWork = new Promise<void>((done) => (fetched = done));
+		await page.route('**/_app/version.json', async (route) => {
+			const response = await route.fetch();
+			const closed = page.waitForEvent('close', { timeout: 0 });
+			fetched();
+			await closed;
+			await response.text();
+		});
+		await page.goto('/search');
+		await page.evaluate(() => void fetch('/_app/version.json').catch(() => {}));
+		await atWork;
+	});
+
+	test('one that throws while the test runs fails it', async ({ page }) => {
+		test.fail();
+		await page.route('**/_app/version.json', () => {
+			throw new Error('thrown by the handler');
+		});
+		await page.goto('/search');
+		// The request is never answered: only the handler's error can end this test before its time.
+		await page.evaluate(() => fetch('/_app/version.json').then(() => {}));
+	});
+});
