@@ -4,6 +4,7 @@
 	// shows what the server last said; it decides nothing about a change.
 	import { onDestroy, onMount, type Component } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { PAGE_H1 } from '$lib/ui/layout/classes';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
@@ -66,9 +67,7 @@
 	onDestroy(model.destroy);
 </script>
 
-<h1 class="text-title font-semibold" tabindex="-1" bind:this={heading}>
-	{m.filters_title()}
-</h1>
+<h1 class={PAGE_H1} tabindex="-1" bind:this={heading}>{m.filters_title()}</h1>
 <p class="text-muted-text">{m.filters_purpose()}</p>
 
 {#if dialogFailed}

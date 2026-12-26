@@ -102,6 +102,7 @@
 	"detail_swarm_tracker_unknown": "无法解析的地址",
 	"detail_swarm_dht": "DHT 估算",
 	"detail_swarm_dht_estimate": "{seeds} 个做种、{peers} 个节点（DHT 估算值）",
+	"detail_swarm_completed_one": "已上报 {count} 次完成下载",
 	"detail_swarm_completed": "已上报 {count} 次完成下载",
 	"detail_swarm_none": "暂无节点群数据。",
 	"detail_setup_client": "设置下载客户端…",

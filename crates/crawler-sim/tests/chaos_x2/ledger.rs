@@ -295,6 +295,9 @@ pub struct CrashView {
     /// The lease each of the other rows names.
     pub named: HashMap<Hash, u64>,
     pub uncounted: Uncounted,
+    /// Of the uncounted rows, those whose find isn't counted either: the
+    /// recount adds both.
+    pub unfound: i64,
 }
 
 /// What a run did whose count isn't on disk.
@@ -319,7 +322,9 @@ pub struct Since {
 
 impl CrashView {
     /// Whether what the crash's own step did since the save explains all of
-    /// it: an older lease missing, or an older count, is a failure.
+    /// it: an older lease missing, or an older count, is a failure. And the
+    /// leases and the counts are of one moment: a find that's uncounted but
+    /// has a row, or the reverse, must have an uncounted end like it.
     pub fn explained_by(&self, since: &Since) -> Result<(), String> {
         let (u, m) = (&self.uncounted, &since.made);
         let counts = [(u.rows, m.rows), (u.losses, m.losses), (u.finds, m.finds)];
@@ -327,6 +332,8 @@ impl CrashView {
             || !self.ended_since.is_subset(&since.lost)
             || !self.unnamed.is_disjoint(&since.kept)
             || !counts.iter().all(|(lost, made)| (0..=*made).contains(lost))
+            || u.finds - self.unsaved.len() as i64
+                != u.losses - self.ended_since.len() as i64 + self.unfound
         {
             return Err(format!(
                 "the crash lost more than its step explains: {self:x?}, of {since:x?}"
@@ -453,13 +460,12 @@ pub fn ended_right(keys: &[(Hash, bool)], stored: &HashSet<Hash>) -> Result<(), 
     }
 }
 
-/// By how much harvested exceeds Σ terminal − late + in flight for good
-/// once a coordinator crashed, exactly: what it hadn't saved. Every gap
-/// this target allows comes from here; a store that loses nothing in a
-/// crash makes it 0.
-pub fn crash_gap(v: &CrashView) -> i64 {
-    let u = &v.uncounted;
-    v.unsaved.len() as i64 - v.ended_since.len() as i64 + u.rows + u.losses - u.finds
+/// §19.8's identity, on its own.
+pub fn adds_up(f: &Funnel) -> Result<(), String> {
+    if f.harvested != f.stored + f.lost - f.late + f.in_flight {
+        return Err(format!("the counts on disk don't add up: {f:?}"));
+    }
+    Ok(())
 }
 
 /// What the store must count, from what the run did.
@@ -468,15 +474,11 @@ pub struct Made {
     pub finds: i64,
     pub rows: i64,
     pub losses: i64,
-    /// The crashes' predicted gap.
-    pub gap: i64,
 }
 
-/// Each find, row and loss counted exactly once, and §19.8's identity but
-/// for the predicted gap.
+/// Each find, row and loss counted exactly once, and §19.8's identity.
 pub fn counted_once(f: &Funnel, m: &Made) -> bool {
-    (f.harvested, f.stored, f.lost) == (m.finds, m.rows, m.losses)
-        && f.harvested == f.stored + f.lost - f.late + f.in_flight + m.gap
+    (f.harvested, f.stored, f.lost) == (m.finds, m.rows, m.losses) && adds_up(f).is_ok()
 }
 
 /// Fencing: every report and record sent under a token that isn't current
@@ -660,13 +662,30 @@ mod tests {
             ended_since: other.clone(),
             unnamed: HashSet::from([[4; 20]]),
             named: HashMap::new(),
-            uncounted: counts(1, 0, 1),
+            uncounted: counts(1, 1, 1),
+            unfound: 0,
         };
         assert!(v.explained_by(&since).is_ok());
         let with = |uncounted| CrashView {
             uncounted,
             ..v.clone()
         };
+        assert!(
+            with(counts(1, 0, 1)).explained_by(&since).is_err(),
+            "a lease back whose loss is counted"
+        );
+        assert!(
+            with(counts(1, 1, 0)).explained_by(&since).is_err(),
+            "a lease gone whose find is counted"
+        );
+        let unfound = CrashView {
+            unfound: 1,
+            ..with(counts(1, 0, 1))
+        };
+        assert!(
+            unfound.explained_by(&since).is_ok(),
+            "stored, and neither counted"
+        );
         assert!(with(counts(2, 0, 0)).explained_by(&since).is_err());
         assert!(with(counts(0, 2, 0)).explained_by(&since).is_err());
         assert!(with(counts(0, 0, 2)).explained_by(&since).is_err());
@@ -894,37 +913,24 @@ mod tests {
     }
 
     #[test]
-    fn only_exact_counts_with_the_predicted_gap_pass() {
-        let keys = |n: std::ops::Range<u8>| n.map(|i| [i; 20]).collect();
-        let v = CrashView {
-            unsaved: keys(0..2),
-            ended_since: keys(2..3),
-            unnamed: keys(3..9),
-            named: HashMap::from([([9; 20], 1)]),
-            uncounted: Uncounted {
-                rows: 2,
-                losses: 1,
-                finds: 1,
-            },
-        };
-        assert_eq!(crash_gap(&v), 3);
-        assert_eq!(crash_gap(&CrashView::default()), 0);
+    fn only_exact_counts_that_add_up_pass() {
         let f = Funnel {
             harvested: 10,
             stored: 5,
             lost: 2,
             late: 1,
-            in_flight: 1,
+            in_flight: 4,
         };
         let m = Made {
             finds: 10,
             rows: 5,
             losses: 2,
-            gap: 3,
         };
         assert!(counted_once(&f, &m));
-        assert!(!counted_once(&f, &Made { gap: 0, ..m }));
-        assert!(!counted_once(&f, &Made { gap: 2, ..m }));
+        // Any gap at all, either way.
+        for in_flight in [3, 5] {
+            assert!(!counted_once(&Funnel { in_flight, ..f }, &m));
+        }
         // A row counted twice, a find counted twice, and both, which the
         // identity alone would miss.
         let (stored, harvested) = (f.stored + 1, f.harvested + 1);

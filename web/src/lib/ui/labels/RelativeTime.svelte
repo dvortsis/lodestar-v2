@@ -30,6 +30,5 @@
 
 <!-- title is the sighted tooltip; the sr-only absolute time is the accessible text (not hover-only). -->
 <time datetime={iso} title={iso ? absolute : undefined} class="tabular-nums {className}">
-	{relative}
-	{#if iso}<span class="sr-only">({absolute})</span>{/if}
+	{relative}{#if iso}<span class="sr-only">{` (${absolute})`}</span>{/if}
 </time>

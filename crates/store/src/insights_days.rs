@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::insights::{CohortCount, Counter, RollupBy, SEARCHABLE_CHUNK, SearchableCodes};
-use crate::insights::{UNCLASSIFIED, log_bucket};
+use crate::insights::{HARVESTED_STAGE, UNCLASSIFIED, log_bucket};
 use crate::sources::SourceId;
 use crate::{Result, Store};
 
@@ -588,6 +588,9 @@ impl Repaired {
 ///   recount, and final cohorts never change, so no total is ever
 ///   lowered (a cell inside a replaced hour follows the current
 ///   classification).
+/// - **A torrent whose find a crash lost with its end** gets both: where
+///   the saved queue is kept with the counts ([`crate::queue_log`]), each
+///   Stored added is a Harvested added, so the funnel still adds up.
 /// - Reads `torrents` in id chunks of 20,000, each in its own read
 ///   transaction, then writes in one `BEGIN IMMEDIATE` transaction.
 pub fn repair_rollups(conn: &Connection, opts: RepairOptions) -> Result<Repaired> {
@@ -649,6 +652,11 @@ fn watermarks(conn: &Connection) -> Result<Vec<(i64, i64)>> {
 fn repair(conn: &Connection, opts: RepairOptions) -> Result<Repaired> {
     let codes = opts.codes;
     let mut out = Repaired::default();
+    // Saved keys whose end a crash left uncounted, before the recount finds
+    // their torrents.
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let kept = crate::queue_log::settle(&tx, codes.stored_stage)?.is_some();
+    tx.commit()?;
     // Everything the scan needs, in one snapshot.
     let (wm, start_id, max_id) = {
         let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
@@ -766,8 +774,16 @@ fn repair(conn: &Connection, opts: RepairOptions) -> Result<Repaired> {
             *by.entry((grain(c), src)).or_default() += n;
         }
         for ((g, src), n) in by {
-            if n > cohort_cell(&tx, g, src, st_code)? {
+            let was = cohort_cell(&tx, g, src, st_code)?;
+            if n > was {
                 set_cohort_cell(&tx, g, src, st_code, n)?;
+                // With the queue kept with the counts, a stored key whose
+                // find was counted had a row, and is counted by now: the
+                // finds of these were lost too, with the last flush's.
+                if kept && st_code == codes.stored_stage {
+                    let found = cohort_cell(&tx, g, src, HARVESTED_STAGE)? + (n - was);
+                    set_cohort_cell(&tx, g, src, HARVESTED_STAGE, found)?;
+                }
                 *counter += 1;
                 if st_code == stage {
                     raised_searchable.insert(g);

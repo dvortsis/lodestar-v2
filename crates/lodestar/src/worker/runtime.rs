@@ -5114,9 +5114,14 @@ pub(crate) mod tests {
 
     /// A sealed record for `n`, as the judge would make it.
     pub(crate) fn sealed(n: usize) -> SealedRecord {
+        sealed_named(n, &format!("record {n}"))
+    }
+
+    /// [`sealed`], of a torrent named `name`.
+    fn sealed_named(n: usize, name: &str) -> SealedRecord {
         use lodestar_pipeline::wire::ResultRecord;
         use lodestar_pipeline::wire::filter_snapshot::WireKey;
-        let raw = info(&format!("record {n}"));
+        let raw = info(name);
         let parsed = lodestar_metainfo::Info::parse(&raw).unwrap();
         let torrent = Preparer::from_dict(None, 3, false)
             .prepare(&parsed, Some(&raw))
@@ -5408,6 +5413,59 @@ pub(crate) mod tests {
         };
         assert_eq!(p.batch, first.batch);
         drop((old, new, out));
+    }
+
+    /// A flush takes everything queued, however many batches that is: with
+    /// no session, all of it is in the spool when the flush answers. On one
+    /// thread, so nothing runs between queueing the records and asking for
+    /// the flush, nor between its answer and the check. The session task
+    /// may take a batch by itself before it sees the flush, so more than
+    /// four are queued, several times over.
+    #[tokio::test]
+    async fn a_flush_offline_spools_every_batch_queued() {
+        use crate::worker::spool::SpoolConfig;
+        use lodestar_pipeline::spool::Caps;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::start(Config {
+            spool: Some(SpoolConfig {
+                dir: dir.path().to_path_buf(),
+                caps: Caps::default(),
+                sealer: Arc::new(lodestar_integrations::SecretStore::from_key(&[4; 32])),
+            }),
+            ..config(Arc::new(MapFetch::default()))
+        });
+        let sp = rt.spool().expect("a spool");
+        let out = rt.test_outbound();
+        let mut records = Vec::new();
+        let mut bytes = 0;
+        while bytes <= 4 * MAX_OPAQUE {
+            // Long names: the queue is full at 4,096 records too.
+            let n = records.len();
+            let r = sealed_named(n, &format!("record {n} {}", "long ".repeat(400)));
+            bytes += r.weigh();
+            records.push(r);
+        }
+        assert!(records.len() < 4096, "all wait at once");
+        let c = rt.counts();
+        for round in 1..=5 {
+            // Without tokio's budget, which would let others run.
+            tokio::task::unconstrained(async {
+                for r in &records {
+                    out.send(r.clone()).await.unwrap();
+                }
+            })
+            .await;
+            rt.flush(Instant::now()).await;
+            // No wait: each is counted once its batch is on disk.
+            assert_eq!(
+                c.sent.load(Ordering::Relaxed),
+                round * records.len() as u64,
+                "round {round}"
+            );
+        }
+        let batches = sp.stats().unwrap().appended.load(Ordering::Relaxed);
+        assert!(batches > 4 * 5, "{batches} batches");
+        rt.shutdown().await;
     }
 
     /// A session over a link of `capacity` frames: at 1, a coordinator

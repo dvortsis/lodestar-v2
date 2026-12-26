@@ -776,7 +776,7 @@ describe('announcements', () => {
 		handler = () => response({ newest: newest({ hits: [hit(1)], total: 1284 }) });
 		await view.rerender({ search: new URLSearchParams('type=movie') });
 		await waitFor(() =>
-			expect(screen.getByTestId('discover-announce').textContent).toBe('1,284 torrents in Movie')
+			expect(screen.getByTestId('discover-announce').textContent).toBe('Torrents in Movie: 1,284')
 		);
 	});
 });

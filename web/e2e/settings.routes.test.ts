@@ -435,7 +435,9 @@ test('resync refreshes restart requirements and locks while preserving unrelated
 		body: request.url().endsWith('/crawler') ? crawler : settingsValues('transport')
 	}));
 	await page.goto('/settings/crawler#crawler.timeout_secs');
-	await expect(page.getByTestId('settings-restart-count')).toContainText('1');
+	await expect(page.getByTestId('settings-restart-count')).toHaveText(
+		'1 change applies after a restart'
+	);
 	await page.getByRole('textbox', { name: 'Fetch timeout', exact: true }).fill('30');
 	await expect
 		.poll(async () => (await events.requests()).length, { timeout: 10_000 })

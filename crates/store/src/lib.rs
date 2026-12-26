@@ -42,6 +42,7 @@ pub mod pair_key;
 #[cfg(test)]
 mod pair_tests;
 mod pairs;
+mod queue_log;
 pub mod reindex_prune;
 mod reporting;
 mod rules;
@@ -90,8 +91,8 @@ pub use floor::{FloorSource, LISTS_GEN_KEY, PendingFloor, Settled};
 pub use history::{History, trend};
 pub use hot::{Col, HotColumns, NEVER, SwarmHot};
 pub use insights::{
-    CohortCount, Counter, Event, RollupBy, Searchable, SearchableCodes, UNCLASSIFIED, log_bucket,
-    log_bucket_bounds,
+    CohortCount, Counter, Event, FUNNEL_EVENTS, HARVESTED_STAGE, RollupBy, Searchable,
+    SearchableCodes, UNCLASSIFIED, log_bucket, log_bucket_bounds,
 };
 pub use insights_days::{
     Aggregation, CompactOptions, Compacted, InsightsState, RepairCodes, RepairOptions, Repaired,
@@ -102,6 +103,7 @@ pub use pack_scan::{
     PACK_SCAN_COVERED_KEY, PACK_SCAN_DUE_KEY, PACK_SCAN_GEN_KEY, PACK_SCAN_RULES_KEY,
     PACK_SCAN_TARGET_KEY, PACK_SCAN_THROUGH_KEY, PACK_SCAN_TOP_KEY, PackScan,
 };
+pub use queue_log::{EPOCH_FLOOR_SETTING, QUEUE_COUNTED_SETTING};
 pub use reporting::{QueryCount, QueryLogEntry, QueryLogging, Resolved};
 pub use rules::{
     ClassCorrection, ClockDates, ClockDue, DatesDone, ExceptionRow, FILTER_CLOCK_DATES_KEY,
@@ -116,8 +118,8 @@ pub use saved::{
 pub use schema::{PACKS_DEFAULTS_KEY, PACKS_FRESH_KEY, SNAPSHOT_MARGIN, latest_schema_version};
 pub use settings::RawSetting;
 pub use sources::{
-    MAX_SOURCES, QueueHolder, QueuedKey, SourceId, SourceRow, SourceSetting, SourceState,
-    SourceWrites,
+    MAX_SOURCES, QueueDelta, QueueHolder, QueuedKey, SourceId, SourceRow, SourceSetting,
+    SourceState, SourceWrites,
 };
 pub use subscriptions::{ListCounts, NewSubscription, Refresh, Subscription};
 pub use swarm::{
@@ -727,6 +729,9 @@ pub struct WriteBatch<'a> {
     pub touches: &'a [Touch],
     pub counters: &'a [Counter],
     pub cohorts: &'a [CohortCount],
+    /// The saved fetch queue's rows whose keys `cohorts` counts as found or
+    /// ended: written with them, so a crash leaves both at one moment.
+    pub queue: QueueDelta<'a>,
     pub events: &'a [Event],
     /// Torrents a filter rule acted on (§20.3), recorded with the batch.
     pub filtered: &'a [Filtered<'a>],
@@ -1170,6 +1175,7 @@ impl Store {
             .map(|u| swarm::apply(&tx, u))
             .collect::<Result<_>>()?;
         insights::write(&tx, batch.counters, batch.cohorts, batch.events)?;
+        queue_log::append(&tx, &batch.queue)?;
         // Nothing stays stored under a hash this batch holds back.
         let deleted = write_holds(&tx, batch.filtered, batch.hold_sigs)?;
         let stale_class = match batch.class_gen {
@@ -1187,6 +1193,9 @@ impl Store {
         };
         blob_check::advance(&tx, max_before)?;
         tx.commit()?;
+        if !batch.queue.is_empty() {
+            queue_log::fold_large(&mut self.conn);
+        }
         if !deleted.is_empty() {
             self.scrub_wal();
         }

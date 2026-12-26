@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Component } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 
 	// The overview loads as its own chunk, so this route's entry stays small: the app chunk lists a
 	// route's static dependencies for preload, and /search shares that chunk.
@@ -13,6 +14,8 @@
 			() => (failed = true)
 		);
 	});
+
+	pageTitle(() => m.insights_overview_title());
 </script>
 
 {#if Overview}

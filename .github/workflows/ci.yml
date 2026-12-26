@@ -79,6 +79,11 @@ jobs:
       # The update test's rows and libraries are whole and committed
       # (X-upgrade-smoke-main), before the packages that need them are built.
       - run: python3 -I packaging/smoke/test_released.py
+      # The check before a tag knows every step of release.yml's first job, and
+      # the version command every file that carries the version (X-release-ready).
+      - run: python3 -I .github/scripts/test_release_ready.py
+      - run: python3 -I .github/scripts/test_set_version.py
+      - run: python3 -I .github/scripts/test_release_verify.py
       # The Linux unit's address families, as the owner set them (§2.113,
       # X-systemd-netlink); stdlib and instant, so it catches any slice's edit.
       - name: systemd unit families
@@ -349,6 +354,9 @@ jobs:
       # Workspace builds unify the dev-only `testing` feature (CR-SIM's
       # simulator seams) into dht and sources; lint their production build.
       - run: cargo clippy -p lodestar-dht -p lodestar-sources --lib -- -D warnings
+      # The DHT's memory measurement needs a feature of its own, so the
+      # workspace lint never builds it (the weekly bench run runs it).
+      - run: cargo clippy -p lodestar-dht --features testing-maps --test memory -- -D warnings
       # The files rustc read for the workspace's crates, checked against what
       # the check above scanned.
       - name: unsafe-code check (built sources)

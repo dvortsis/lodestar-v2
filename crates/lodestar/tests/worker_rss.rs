@@ -25,6 +25,10 @@
 //! ≤ 256 MB, read as 256,000,000 bytes (the architecture says MB; the
 //! decimal reading is the stricter one).
 //!
+//! **A clean stop isn't measured here.** The DHT node writes its tables down
+//! then and adds up to 81 MB, which leaves a stop within the line
+//! (`docs/decisions/2026-12-25-X-sampler-table-compact.md`).
+//!
 //! Linux only (`/proc/<pid>/status`), and a measurement: ignored in the
 //! workspace run. Run it in release:
 //!

@@ -29,6 +29,16 @@ describe('StatusPill', () => {
 		expect(screen.getByTestId('status-pill-count').textContent).toBe('· 2.5K searchable');
 	});
 
+	it('draws Ready with a mark of its own, not the one for paused', () => {
+		const icon = (kind: 'idle' | 'paused') => {
+			const { container, unmount } = pill({ kind, ...none });
+			const drawn = container.querySelector('svg')!.innerHTML;
+			unmount();
+			return drawn;
+		};
+		expect(icon('idle')).not.toBe(icon('paused'));
+	});
+
 	it('says VPN down as protection, with the count and an announced explanation', () => {
 		pill({ kind: 'vpn_down', ...none, searchable: 2500 });
 		expect(screen.getByTestId('status-pill').dataset.state).toBe('vpn_down');

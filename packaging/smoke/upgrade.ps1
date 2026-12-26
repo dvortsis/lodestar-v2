@@ -57,6 +57,9 @@ function Test-Library([string]$what, [string[]]$flow) {
 # In @(…) where it's called: PowerShell hands on a list of one as the one.
 function Get-Saved { @(Get-ChildItem -LiteralPath $dataDir -Filter 'lodestar.pre-v*.db' | ForEach-Object { $_.Name }) }
 
+function Get-Indexes { (Get-ChildItem -LiteralPath (Join-Path $dataDir 'index') -Directory | ForEach-Object { $_.Name } | Sort-Object) -join ' ' }
+
+$did = @()
 foreach ($r in $released) {
   $v = $r.version
   Assert ($null -eq (Get-Service Lodestar -ErrorAction SilentlyContinue)) 'Lodestar is already installed on this PC'
@@ -101,6 +104,7 @@ foreach ($r in $released) {
   Test-Library "v$v" @('--set', '5')
   Assert (@(Get-Saved).Count -eq 0) "the $($r.library) library already holds a saved copy"
 
+  $index = Get-Indexes
   Write-Host "--- this release, installed over v$v"
   Install $Msi "$v-update"
   Assert ((Get-FileHash $exe).Hash -eq $newExe) "lodestar.exe isn't this build's after the update"
@@ -109,6 +113,8 @@ foreach ($r in $released) {
   $setting = '5'
 
   $saved = @(Get-Saved)
+  # What this update did, for claims.py.
+  $did += "$v $(if ($saved.Count) { 'yes' } else { 'no' }) $(if ((Get-Indexes) -eq $index) { 'no' } else { 'yes' })"
   if ($saved.Count -eq 0) {
     Write-Host "--- the library's format is still v$v's: no way back is needed"
     $setting = '6'
@@ -131,3 +137,9 @@ foreach ($r in $released) {
   Assert ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) "uninstall failed (msiexec exit $($p.ExitCode))"
   Write-Host "update from v$v ok"
 }
+Write-Host 'from, changed the format, rebuilt the index:'
+$did | Write-Host
+$file = Join-Path $logs 'update-did.txt'
+Set-Content -Path $file -Value $did -Encoding ascii
+& $py.Source -I (Join-Path $PSScriptRoot 'claims.py') $file @(if ($Tag) { $Tag })
+Assert ($LASTEXITCODE -eq 0) "the release's metadata doesn't say what the update does"

@@ -74,7 +74,7 @@
 <svelte:window {onkeydown} />
 
 <header class="border-b border-base-300 bg-base-100">
-	<div class="flex min-h-14 items-center gap-2 px-4">
+	<div class="mx-auto flex min-h-14 max-w-shell items-center gap-2 px-4">
 		<div class="x-large:hidden">
 			<button
 				type="button"
