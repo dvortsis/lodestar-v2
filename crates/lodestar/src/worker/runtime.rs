@@ -5432,6 +5432,8 @@ pub(crate) mod tests {
                 caps: Caps::default(),
                 sealer: Arc::new(lodestar_integrations::SecretStore::from_key(&[4; 32])),
             }),
+            // Its default is short, for tests that let it pass.
+            drain_deadline: Duration::from_secs(30),
             ..config(Arc::new(MapFetch::default()))
         });
         let sp = rt.spool().expect("a spool");
