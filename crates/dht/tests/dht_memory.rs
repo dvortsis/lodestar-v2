@@ -13,15 +13,16 @@
 //! binary's allocator and a worker's purge delay.
 //!
 //! Linux only (`/proc/self/status`), and a measurement of minutes: ignored
-//! unless asked for. CI runs only [`the_table_fills`]. One family a run, each in its own process, as the
-//! highest resident size is the process's:
+//! unless asked for. CI runs only [`the_table_fills`]. One node a run, each
+//! in its own process, as the highest resident size is the process's:
 //!
 //! ```text
 //! MIMALLOC_PURGE_DELAY=10 cargo test --release -p lodestar-dht \
 //!   --features testing-maps --test dht_memory -- --ignored --nocapture ipv4
 //! ```
 //!
-//! and the same with `ipv6`.
+//! and the same with `ipv6`, and with `main_node`: the main process's, on
+//! IPv4, which answers with what it stores.
 #![cfg(target_os = "linux")]
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -36,10 +37,10 @@ use lodestar_network_policy::allows;
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// The most either family's node added to the process while running,
-/// measured 2026-12-25 (IPv6, 133 MB), and a little over.
+/// The most a node may add to the process while running. Measured
+/// 2026-12-25: 49 MB (IPv6).
 /// `lodestar`'s `worker_rss` test counts the same for a worker's DHT.
-const PEAK: u64 = 135_000_000;
+const PEAK: u64 = 55_000_000;
 
 const HOURS: u64 = 7;
 /// One address in this many is a node.
@@ -217,9 +218,16 @@ fn status(key: &str) -> u64 {
     kib * 1024
 }
 
+/// How far a line of `/proc/self/status` is above `before`. The kernel keeps
+/// its high-water mark from rougher counters than the resident size, so the
+/// mark can read a little below a size just taken: that's no growth.
+fn above(key: &str, before: u64) -> u64 {
+    status(key).saturating_sub(before)
+}
+
 /// Runs the node for `time` and gives how many nodes the sampler's table
 /// held at the end, and the most the process grew by meanwhile.
-async fn run(v6: bool, time: Duration) -> (usize, u64) {
+async fn run(v6: bool, worker: bool, time: Duration) -> (usize, u64) {
     let dir = std::env::temp_dir().join(format!("lodestar-dht-memory-{}", std::process::id()));
     let (state, witness) = (dir.join("state"), dir.join("witness"));
     std::fs::create_dir_all(&state).unwrap();
@@ -233,12 +241,13 @@ async fn run(v6: bool, time: Duration) -> (usize, u64) {
         "93.184.216.34:6881"
     };
     let me: SocketAddr = me.parse().unwrap();
-    // A worker's node: it holds every hash, and keeps its state.
+    // A worker's node holds every hash, so it gives none out. Both keep
+    // their state.
     let config = Config {
         bootstrap: routers.iter().map(|n| n.addr.to_string()).collect(),
         state_path: Some(state.join("dht-state.bin")),
         restart: Some(RestartConfig::new(Some(witness))),
-        held: Some(HeldFilter::new(|_| true)),
+        held: worker.then(|| HeldFilter::new(|_| true)),
         sample_start_delay: Some(Duration::ZERO),
         ..Config::default()
     };
@@ -282,25 +291,25 @@ async fn run(v6: bool, time: Duration) -> (usize, u64) {
             let s = node.snapshot().await.expect("the node runs");
             println!(
                 "{hour} h: {:.1} MB resident, {:.1} MB at most, {} nodes cooling",
-                (status("VmRSS:") - before) as f64 / 1e6,
-                (status("VmHWM:") - before) as f64 / 1e6,
+                above("VmRSS:", before) as f64 / 1e6,
+                above("VmHWM:", before) as f64 / 1e6,
                 s.sample_known
             );
         }
     }
     let known = node.snapshot().await.expect("the node runs").sample_known;
-    let peak = status("VmHWM:") - before;
+    let peak = above("VmHWM:", before);
     node.shutdown().await.unwrap();
     println!(
         "a clean stop included: {:.1} MB at most",
-        (status("VmHWM:") - before) as f64 / 1e6
+        above("VmHWM:", before) as f64 / 1e6
     );
     let _ = std::fs::remove_dir_all(&dir);
     (known, peak)
 }
 
-async fn measure(v6: bool) {
-    let (known, peak) = run(v6, Duration::from_secs(HOURS * 3600)).await;
+async fn measure(v6: bool, worker: bool) {
+    let (known, peak) = run(v6, worker, Duration::from_secs(HOURS * 3600)).await;
     assert_eq!(known, 200_000, "the table is full");
     assert!(peak <= PEAK, "{peak} bytes at most while running");
 }
@@ -311,7 +320,7 @@ async fn measure(v6: bool) {
 #[tokio::test(start_paused = true)]
 async fn the_table_fills() {
     for v6 in [false, true] {
-        let (known, _) = run(v6, Duration::from_secs(120)).await;
+        let (known, _) = run(v6, true, Duration::from_secs(120)).await;
         assert!(known > 1_000, "{known} nodes, IPv6: {v6}");
     }
 }
@@ -319,11 +328,17 @@ async fn the_table_fills() {
 #[tokio::test(start_paused = true)]
 #[ignore = "a measurement of minutes, in release"]
 async fn ipv4() {
-    measure(false).await;
+    measure(false, true).await;
 }
 
 #[tokio::test(start_paused = true)]
 #[ignore = "a measurement of minutes, in release"]
 async fn ipv6() {
-    measure(true).await;
+    measure(true, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "a measurement of minutes, in release"]
+async fn main_node() {
+    measure(false, false).await;
 }
