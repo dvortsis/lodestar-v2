@@ -853,6 +853,7 @@ fn detail_of(
 /// metadata next. Loading the details doesn't say so: the app also does that
 /// for a result the pointer rests on.
 #[utoipa::path(
+    operation_id = "openTorrent",
     post,
     path = "/torrents/{hash}/opened",
     tag = "torrents",

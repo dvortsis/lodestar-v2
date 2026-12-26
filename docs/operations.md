@@ -657,7 +657,7 @@ dht = true
 ```
 
 - `enabled = false` turns off all scraping, tracker and DHT. Opening a torrent then asks nobody about it, unless you turned on a source that does, such as the torrent cache. Imports are still verified in the background. If set, the environment variable `LODESTAR_SCRAPE_ENABLED` takes precedence over it.
-- `dht = false` keeps tracker scraping and drops the BEP 33 estimates.
+- `dht = false` keeps tracker scraping and drops the BEP 33 estimates. An imported torrent you open is still asked about on the DHT, as in the background.
 - `trackers` accepts UDP (BEP 15) and HTTP or HTTPS (BEP 48) URLs.
   - Unknown keys in `[scrape]` are startup errors, so typos surface.
   - So is a tracker URL that can't be scraped, such as `wss://` (WebTorrent) or an HTTP URL whose last path segment doesn't start with `announce`.
