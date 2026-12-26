@@ -91,6 +91,7 @@ const NOT_READS: &[&str] = &[
     "/system/address/revert",
     "/system/restart",
     "/torrents/upload",
+    "/torrents/{hash}/opened",
     "/updates/check",
     "/updates/history/clear",
     "/updates/install",
