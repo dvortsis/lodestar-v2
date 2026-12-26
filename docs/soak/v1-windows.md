@@ -1,6 +1,6 @@
 # Windows 1.0 soak: runbook
 
-This is the owner's run for gate **G-v1-windows**. It tests the release candidate (RC) installer on your Windows PC, the way a normal user runs Lodestar: as a Windows service. It takes about **32 hours** (a restarted Lodestar pauses its crawler's sampling for up to 6 hours first), of which you are busy for about 40 minutes.
+This is the owner's run for gate **G-v1-windows**. It tests the release candidate (RC) installer on your Windows PC, the way a normal user runs Lodestar: as a Windows service. It takes about **26 hours**, of which you are busy for about 40 minutes.
 
 **Pass means these four hold** (the report's **Windows 1.0 checks** lists service restart, build binding, upgrade and uninstall; memory has its own section):
 
@@ -62,7 +62,7 @@ New-Item -ItemType Directory C:\LodestarSoak | Out-Null
 
 ## Phase 3: the 24 h soak (about 31 h)
 
-Start the collector. It watches the service and never stops or restarts it. It waits for the crawler's start-up pause to end, then a 30-minute warm-up, then records 24 hours.
+Start the collector. It watches the service and never stops or restarts it. It waits until the crawler samples, which is at once since CR-0w, then a 30-minute warm-up, then records 24 hours.
 
 ```powershell
 pwsh -File "$Tools\cr0-soak.ps1" -Exe 'C:\Program Files\Lodestar\lodestar.exe' -Root $Run `

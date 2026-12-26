@@ -43,7 +43,7 @@ describe('JobsScreen', () => {
 		await wait(() =>
 			expect(screen.getByTestId('job-3-progress').textContent).toContain('50 of 100')
 		);
-		expect(screen.getByTestId('job-3-progress').textContent).toContain('50%');
+		expect(screen.getByTestId('job-3-progress').textContent).toContain('50 of 100 (50%)');
 		expect(screen.getByTestId('job-3-rate').textContent).toBe('13 items/s');
 		expect(screen.getByTestId('job-3-eta').textContent).toBe('1.5 min');
 		expect(screen.getByRole('progressbar', { name: 'Export #3 progress' })).toBeTruthy();
@@ -137,7 +137,7 @@ describe('JobsScreen', () => {
 		await wait(() =>
 			expect(screen.getByTestId('job-3-progress').textContent).toContain('of ≈1,000')
 		);
-		expect(screen.getByTestId('job-3-progress').textContent).toContain('(≈99%)');
+		expect(screen.getByTestId('job-3-progress').textContent).toContain(' of ≈1,000 (≈99%)');
 	});
 
 	it('shows a full bar, not an animation, for a finished job with no total', async () => {

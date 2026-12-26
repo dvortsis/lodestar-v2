@@ -433,7 +433,7 @@ const settingsUpdatesModules = [/features\/settings\/updates\/(icon|about)\.ts$/
 const settingsCompanionsModules = [/features\/settings\/companions\/icon\.ts$/];
 // Companions' dialogs and panels load on the first press that needs them; gated on their own below.
 const settingsCompanionsParts = [
-	/features\/settings\/companions\/(InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held|Login|LoginAsk|Failure)\.svelte$/
+	/features\/settings\/companions\/(Added|InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held|Login|LoginAsk|Failure)\.svelte$/
 ];
 // The route editor (X-cmp-egress-ui) is one of those parts with its own entry (runner, §2.26): its
 // refusal and restart sentences would crowd the other parts' budget.
@@ -1568,7 +1568,9 @@ if (flowsCarried.length)
 export default [
 	// X-zero-rescue (runner §2.26): 45,000 → 45,056 B, measured 45,002 B (+2 B), rounded up to 64 B: the bar reports the caret to the error line while its suggestions are open.
 	// X-search-style-retry (runner, 2026-12-24): 45,120 → 44,800 B, measured 44,780 B: Vite 8.4.5's bundler.
-	entry('Search route JS (initial)', search.js, '44800 B'),
+	// X-search-route-room (runner, 2026-12-25): 44,800 → 43,117 B, measured 42,867 B. The 250 B over the measure are on
+	// purpose, here and in "Total first load": room for the fixes 1.0 still needs. Don't lower it to the measured size.
+	entry('Search route JS (initial)', search.js, '43117 B'),
 	// LEGAL-1 (runner §2.26): +64 B for the Legal Notice's box and its token (measured 19.67 KB on
 	// the tree with main merged, residue 16 B, rounded up to 64 B). Still under the §10.1 20 KB.
 	// X-results-drawer-adaptive (runner §2.26): +2 B for --results-min-width-drawer (19,722 B).
@@ -1601,10 +1603,11 @@ export default [
 	// size, rounded up to 64 B, so that what is saved isn't lost unseen. X-va-theme-gates (runner,
 	// 2026-12-25): measured 81,744 B with the disabled controls' rules and a visible field border.
 	// X-va-page-frame (runner grant, 2026-12-25): 81,792 → 81,857 B, measured 81,845 B: the centred frame, and a title per page.
+	// X-search-route-room (runner, 2026-12-25): 81,857 → 80,179 B, measured 79,929 B, with 250 B of room on purpose.
 	entry(
 		'Total first load',
 		['build/index.html', ...search.js, ...search.css, ...firstPaintFonts],
-		'81857 B'
+		'80179 B'
 	),
 	// Latin subset of Atkinson Hyperlegible Next, fetched at first layout; a preload costs LCP (§10.1).
 	entry('Fonts on first paint', firstPaintFonts, '35 KB'),
@@ -1824,7 +1827,9 @@ export default [
 	// the route editor 6 → 6.15 KB, measured 6.11 kB.
 	// X-va-dialogs (runner grant, 2026-12-23): 35.5 KB → 35,732 B, measured 35,732 B: the shared modal's
 	// backdrop, stacked footer, layers and keyboard scrolling.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '35732 B'),
+	// X-cmp-add-watch (runner §2.26, 2026-12-25): 35,732 → 37,710 B, measured 37,698 B: the row of an app you
+	// added: its address, what the checks see there and Remove address with its question, in en and zh.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '37710 B'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
@@ -1986,7 +1991,8 @@ export default [
 								// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 								// 35,040 → 35,180 B, measured 35,159 B.
 								// X-va-settings-b (runner §2.26, 2026-12-25): 35,180 → 35,217 B, measured 35,205 B.
-								'35041 B'
+								// X-cmp-add-watch (runner §2.26, 2026-12-25): 35,041 → 35,118 B, measured 35,106 B: loading an added app's part.
+								'35118 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
@@ -2131,7 +2137,9 @@ export default [
 	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
 	// X-va-settings-b (runner §2.26, 2026-12-25): 9,931 → 9,984 B, measured 9,972 B: a scroll in the
 	// frame in which something loads is the person's too; one that a shorter page makes isn't.
-	entry('Settings find (on demand)', settingsFindLazy, '9984 B'),
+	// X-about-support (runner §2.26, 2026-12-25): 9,984 → 10,227 B, measured 10,224 B: About's Version, Support this project and
+	// Build details, with more search words for its other parts (en, zh).
+	entry('Settings find (on demand)', settingsFindLazy, '10227 B'),
 	// X-va-page-frame-a: with the full-page state screen it shows.
 	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '3466 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
@@ -2435,7 +2443,8 @@ export default [
 	// as Settings companions parts.
 	// X-search-style-retry (runner §2.26): 29,003 → 29,027 B, as measured (+24 B): Vite 8.4.5's chunks.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 29,027 → 29,048 B, measured 29,040 B (+13 B): the words the drawer and the page share.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29048 B'),
+	// X-va-page-frame-b (runner's under-40 B rule, 2026-12-25): 29,048 → 29,064 B, measured 29,056 B (+16 B): the box around what follows the summary.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29064 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)

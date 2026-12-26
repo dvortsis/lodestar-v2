@@ -1,11 +1,12 @@
 // @vitest-environment node
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
 	BARREL,
 	findStrays,
+	kitSvelteNames,
 	modulesIn,
 	preloadedJs,
 	routeNodes,
@@ -71,6 +72,56 @@ describe('svelteBarrel', () => {
 	it('ignores modules that do not import the barrel', async () => {
 		expect(await transform("import { x } from './internal/client/other.js';")).toBeNull();
 		expect(await transform('const a = 1;')).toBeNull();
+	});
+});
+
+describe('kitSvelteNames', () => {
+	const file = '/x/node_modules/@sveltejs/kit/src/runtime/client/client.js';
+	const run = (code: string, id = file) => {
+		const plugin = kitSvelteNames();
+		const ctx = {
+			error: (message: string) => {
+				throw new Error(message);
+			}
+		};
+		const out = (
+			plugin.transform as (this: unknown, c: string, i: string) => { code: string } | null
+		).call(ctx, code, id);
+		return { out, end: () => (plugin.generateBundle as (this: unknown) => void).call(ctx) };
+	};
+	const head = "import * as svelte from 'svelte';\n";
+
+	it('takes the names from the namespace one by one', () => {
+		const { out, end } = run(`${head}const { onMount, tick: t } = svelte;\nsvelte.settled?.();`);
+		expect(out?.code).toBe(
+			`${head}const onMount = svelte.onMount, t = svelte.tick;\nsvelte.settled?.();`
+		);
+		expect(end).not.toThrow();
+	});
+
+	it("rewrites the installed SvelteKit's client", async () => {
+		const real = join(
+			import.meta.dirname,
+			'../node_modules/@sveltejs/kit/src/runtime/client/client.js'
+		);
+		const { out } = run(readFileSync(real, 'utf8'), real);
+		expect(out?.code).toContain('onMount = svelte.onMount');
+	});
+
+	it.each([
+		['the import is gone', "import { tick } from 'svelte';\ntick();"],
+		['nothing is taken apart', `${head}svelte.tick();`],
+		['the namespace is a value elsewhere', `${head}const { tick } = svelte;\nuse(svelte);`],
+		['a rest takes everything', `${head}const { tick, ...rest } = svelte;`],
+		['a default', `${head}const { tick = 1 } = svelte;`]
+	])('stops the build when %s', (_, code) => {
+		expect(() => run(code)).toThrow(/as expected/);
+	});
+
+	it("stops the build when kit's client isn't in it", () => {
+		const { out, end } = run(head, '/x/other.js');
+		expect(out).toBeNull();
+		expect(end).toThrow(/isn't in the build/);
 	});
 });
 
