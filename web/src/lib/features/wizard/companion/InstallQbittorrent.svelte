@@ -58,6 +58,8 @@
 		start_ended: () => m.wizard_cmp_err_other(),
 		start_not_made: () => m.wizard_cmp_err_other(),
 		start_port_taken: () => m.wizard_cmp_err_other(),
+		start_noexec: () => m.wizard_cmp_err_other(),
+		start_noexec_unknown: () => m.wizard_cmp_err_other(),
 		other: () => m.wizard_cmp_err_other()
 	};
 	// Only a refusal that a fresh offer could change is worth retrying.
