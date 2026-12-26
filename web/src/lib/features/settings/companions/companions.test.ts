@@ -521,6 +521,19 @@ describe('a start that failed', () => {
 		expect(text()).not.toContain('refused its own settings');
 	});
 	it.each([
+		['start_noexec', "Programs can't run from the folder"],
+		['start_noexec_unknown', "couldn't check whether programs can run"]
+	])('an install refused with %s says so', async (code, words) => {
+		companions[0] = row({ installed: null, health: null, available: '5.1.0' });
+		answers['POST /companions/qbittorrent/install'] = () => fail(409, code);
+		await open();
+		const mine = document.querySelector<HTMLElement>('[data-companion="qbittorrent"]')!;
+		await fireEvent.click(within(mine).getByRole('button', { name: 'Set up' }));
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.click(within(dialog).getByRole('button', { name: /^(Install|Update)$/ }));
+		await until(() => expect(dialog.textContent).toContain(words));
+	});
+	it.each([
 		// Undone, and its row says why: once is enough.
 		['the same reason', 'start_ended', 'start_ended', null],
 		// The reason on the row is an earlier try's.
