@@ -728,6 +728,7 @@ placement:
   - X-flake-insights-table-toggle
   - X-flake-axe-fade
   - X-flake-drawer-slide
+  - X-flake-dht-memory
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-ci-e2e-shards

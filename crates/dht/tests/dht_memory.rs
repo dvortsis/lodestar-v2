@@ -217,6 +217,13 @@ fn status(key: &str) -> u64 {
     kib * 1024
 }
 
+/// How far a line of `/proc/self/status` is above `before`. The kernel keeps
+/// its high-water mark from rougher counters than the resident size, so the
+/// mark can read a little below a size just taken: that's no growth.
+fn above(key: &str, before: u64) -> u64 {
+    status(key).saturating_sub(before)
+}
+
 /// Runs the node for `time` and gives how many nodes the sampler's table
 /// held at the end, and the most the process grew by meanwhile.
 async fn run(v6: bool, time: Duration) -> (usize, u64) {
@@ -282,18 +289,18 @@ async fn run(v6: bool, time: Duration) -> (usize, u64) {
             let s = node.snapshot().await.expect("the node runs");
             println!(
                 "{hour} h: {:.1} MB resident, {:.1} MB at most, {} nodes cooling",
-                (status("VmRSS:") - before) as f64 / 1e6,
-                (status("VmHWM:") - before) as f64 / 1e6,
+                above("VmRSS:", before) as f64 / 1e6,
+                above("VmHWM:", before) as f64 / 1e6,
                 s.sample_known
             );
         }
     }
     let known = node.snapshot().await.expect("the node runs").sample_known;
-    let peak = status("VmHWM:") - before;
+    let peak = above("VmHWM:", before);
     node.shutdown().await.unwrap();
     println!(
         "a clean stop included: {:.1} MB at most",
-        (status("VmHWM:") - before) as f64 / 1e6
+        above("VmHWM:", before) as f64 / 1e6
     );
     let _ = std::fs::remove_dir_all(&dir);
     (known, peak)
