@@ -919,7 +919,19 @@
 										versions={hit.others && results.grouped.collapsed ? others : undefined}
 									>
 										{#snippet actions(h)}
-											{#if Actions}<Actions hit={h} {density} testid="result-{h.hash}" />{/if}
+											{#if Actions}
+												<Actions hit={h} testid="result-{h.hash}" />
+											{:else}
+												<!-- Their room, from the row's first frame, so nothing beside them moves when they
+												     come: RowActions.svelte's own boxes, for every width, text size and pointer. -->
+												<span class="rr-action target invisible"
+													><span class="rr-icon"></span><span class="rr-action-label"
+														>{m.search_results_copy()}</span
+													></span
+												>
+												<span class="rr-action target invisible"><span class="rr-icon"></span></span
+												>
+											{/if}
 										{/snippet}
 									</ResultRow>
 								</div>

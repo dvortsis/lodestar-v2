@@ -718,6 +718,7 @@ placement:
   - X-dr-small-a
   - X-dr-small-b
   - X-guide-shots-refresh
+  - X-row-actions-room
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job

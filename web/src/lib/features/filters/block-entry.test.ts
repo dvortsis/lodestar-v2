@@ -46,7 +46,6 @@ const entries = {
 		mount: (name: string) =>
 			render(RowActions, {
 				hit: hit(1, { hash: HASH, hash_v2: V2, name, title: 'Parsed Title', files: 3 }),
-				density: 'comfortable',
 				testid: 'r'
 			}),
 		press: async () => {

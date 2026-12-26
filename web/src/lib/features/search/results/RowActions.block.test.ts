@@ -62,7 +62,6 @@ async function blockRow(
 	results.note = '';
 	render(RowActions, {
 		hit: hit(blocked),
-		density: 'comfortable',
 		testid: 'r'
 	});
 	(await screen.findByTestId('r-more')).click();
