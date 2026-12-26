@@ -785,6 +785,13 @@ describe('the web login', () => {
 		await until(() => expect(text()).toContain("Prowlarr didn't confirm the new login"));
 		expect(text()).not.toContain('make a new one');
 	});
+	it("says whom to sign in as where it's always asked, as in qBittorrent", async () => {
+		companions[0] = row({ installed: '5.0.0', login: null, sign_in_as: 'lodestar' });
+		await open();
+		await until(() => expect(text()).toContain("Sign in to qBittorrent's web page as lodestar."));
+		expect(text()).toContain('The password is under Passwords and keys.');
+		expect(screen.queryByRole('button', { name: 'Login setting' })).toBeNull();
+	});
 	it('shows nothing without one', async () => {
 		companions[0] = row({ installed: '5.0.0', login: null });
 		await open();

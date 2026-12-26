@@ -14760,6 +14760,7 @@
           "runs",
           "sandbox",
           "sandbox_confirmed",
+          "sign_in_as",
           "held",
           "templates"
         ],
@@ -14935,6 +14936,13 @@
               }
             ],
             "description": "The sandbox level its install was confirmed at, or the lower one\nyou last accepted (X-companion-sandbox-start). Null when Lodestar\ndidn't install it, before its first start records one, or when\nthat record can't be read."
+          },
+          "sign_in_as": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user name of the web login Lodestar made for it, to open its web\npage with; its password is the credential `webui_password`. Null\nwhere Lodestar made none."
           },
           "templates": {
             "type": "array",

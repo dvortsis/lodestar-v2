@@ -1874,7 +1874,9 @@ export default [
 	// grant, 2026-12-25). + the reason for a refused downloads folder (X-cmp-home-guard, runner
 	// grant, 2026-12-25): 3,537 → 3,729 B, measured 3,729 B.
 	// X-cmp-first-start (runner grant, 2026-12-25): 3,729 → 4,005 B, measured 3,993 B: the row loads it too.
-	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '4005 B'),
+	// X-cmp-temp-folder (runner §2.26: measured + 12 B): 4,005 → 4,026 B, measured 4,014 B: whom to sign in to
+	// qBittorrent as.
+	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '4026 B'),
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
 	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
 	// 7,715 B with `main`'s newer Vite.
@@ -2047,7 +2049,8 @@ export default [
 								// the reason for an install that was undone.
 								// X-va-large-text (runner §2.26, 2026-12-26): 35,364 → 35,511 B, measured 35,499 B on the merged tree.
 								// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 35,511 → 35,755 B, measured 35,743 B (+244 B): what to do when a part can't load.
-								'35755 B'
+								// X-cmp-temp-folder (runner §2.26: measured + 12 B): 35,755 → 35,768 B, measured 35,756 B: the same.
+								'35768 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.

@@ -4474,6 +4474,12 @@ export interface components {
              *     that record can't be read.
              */
             sandbox_confirmed: null | ("full" | "partial" | "none");
+            /**
+             * @description The user name of the web login Lodestar made for it, to open its web
+             *     page with; its password is the credential `webui_password`. Null
+             *     where Lodestar made none.
+             */
+            sign_in_as: string | null;
             /** @description The templates it offers. */
             templates: ("compose" | "unraid")[];
         };
