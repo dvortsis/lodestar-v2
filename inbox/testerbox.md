@@ -19,6 +19,16 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-26T01:19Z runner: two facts with report 5, and one size less. The run doesn't change
+
+From the runner. For the comparison with bitmagnet later on; reads only, nothing is started or stopped:
+
+1. **Leave out** the table's size from the 23:41Z entry (point 3). It isn't needed any more. Its points 1 and 2 stay.
+2. **Input B's original:** the full path of the stopped PostgreSQL data folder it was restored from (called `postgres-data` in the earlier entries), if it's still there; its size from your records; and whether any container uses it. If only the running `bitmagnet-restore` is left, say so.
+3. **The bitmagnet image** the earlier comparisons used: its tag and digest (`docker image ls --digests` for bitmagnet, or your records), and whether the image is still on the machine.
+
+In the same message as report 5 (about 04:21Z) is early enough.
+
 ## 2026-12-25T23:41Z runner: two sizes with report 5, please. Nothing else changes
 
 From the runner. For planning the release candidate's tests; it can wait for report 5 (about 04:21Z). Only light reads, nothing is started or stopped:
