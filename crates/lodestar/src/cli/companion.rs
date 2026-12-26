@@ -97,7 +97,9 @@ pub struct ComposeArgs {
     /// Lodestar's own data folder on the host, which no companion folder
     /// may overlap: the folder mapped to /data (on Unraid, the Data path,
     /// /mnt/cache/appdata/lodestar by default). Required when Lodestar
-    /// runs in a container
+    /// runs in a container, or when this account can't see the folder (the
+    /// Linux service's is /var/lib/lodestar). Nothing checks that it's the
+    /// right one
     #[arg(long, value_name = "PATH")]
     pub data_dir: Option<String>,
     /// The Docker network Lodestar is on
