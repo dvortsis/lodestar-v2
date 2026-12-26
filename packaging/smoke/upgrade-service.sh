@@ -66,7 +66,10 @@ mkdir "$work/bin" "$work/backup"
 # The guide's commands say sudo. A root shell needs none, and may have none.
 [ "$(id -u)" != 0 ] || { printf '#!/bin/sh\nexec "$@"\n' >"$work/bin/sudo"; chmod +x "$work/bin/sudo"; }
 
-install_from() { # TARBALL: the guide's §4.5, steps 2 and 3
+# systemd refuses a sixth start within 10 seconds. A fast runner gets there; nobody typing the
+# guide's steps does. So its count starts afresh before each start this test makes.
+uncounted() { as_root systemctl reset-failed lodestar 2>/dev/null || true; }  # nothing to forget before the first
+install_from() { # TARBALL WHAT: the guide's §4.5, steps 2 and 3
   local at
   at=$(mktemp -d -p "$work")
   tar -xzf "$1" -C "$at"
@@ -74,7 +77,8 @@ install_from() { # TARBALL: the guide's §4.5, steps 2 and 3
   as_root install -m 0755 lodestar /usr/local/bin/lodestar
   as_root install -m 0644 lodestar.service /etc/systemd/system/lodestar.service
   as_root systemctl daemon-reload
-  as_root systemctl enable --now lodestar 2>&1
+  uncounted
+  as_root systemctl enable --now lodestar 2>&1 || die "$2 didn't start when it was installed"
   program=$(sha256sum <lodestar)
   packaged=$PWD/lodestar.service
   cd "$root"
@@ -114,7 +118,7 @@ as_root cp -r "$root/crates/lodestar/tests/fixtures/$library/data/." "$data/"
 if here "$data/seal.key.fixture"; then as_root mv "$data/seal.key.fixture" "$data/seal.key"; fi
 as_root gunzip "$data/lodestar.db.gz"
 printf '[dht]\nenabled = false\n\n[scrape]\nenabled = false\n' | as_root tee "$data/config.toml" >/dev/null
-install_from "$old"
+install_from "$old" "v$version"
 serves "v$version" --set 5
 
 setting=5
@@ -125,8 +129,9 @@ for round in 1 2; do
   case $said in "Copy finished: $work/backup/lodestar-"*) ;; *) die "the guide's copy didn't finish" ;; esac
   [ "$(as_root find "$work/backup" -mindepth 1 -maxdepth 1 | wc -l)" = "$round" ] || die "the guide's copies aren't side by side"
   stopped
-  install_from "$new"
-  as_root systemctl restart lodestar
+  install_from "$new" "this release (round $round)"
+  uncounted
+  as_root systemctl restart lodestar || die "this release (round $round) didn't start again after the update"
   serves "this release" --expect "$setting" --set $((setting + 1))
   if [ "$round" = 1 ]; then
     echo "--- a copy that isn't there changes nothing"
@@ -138,7 +143,7 @@ for round in 1 2; do
   paste back "$copy"
   case $said in "Your copy is back. The newer library is in $data-newer-"*) ;; *) die "the guide's way back didn't finish" ;; esac
   stopped
-  install_from "$old"
+  install_from "$old" "v$version after going back (round $round)"
   # Another setting for the next round, so its copy can't be taken for this one.
   serves "v$version after going back" --expect "$setting" --set $((setting + 2))
   setting=$((setting + 2))

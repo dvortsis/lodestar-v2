@@ -246,7 +246,7 @@ class Forms(unittest.TestCase):
             self.assertIn(f"  as_root {command}", test)
         guide = self.text("docs/user/03-keep-lodestar-safe.md")
         self.assertIn("then run `sudo systemctl restart lodestar`", guide)
-        self.assertIn('install_from "$new"\n  as_root systemctl restart lodestar\n', test)
+        self.assertRegex(test, r'  install_from "\$new" .*\n  uncounted\n  as_root systemctl restart lodestar \|\| die ')
         self.assertIn("**Windows portable ZIP:** replace everything in its folder except `data`, then start it.", guide)
 
     def test_the_guides_copy_and_way_back(self):
