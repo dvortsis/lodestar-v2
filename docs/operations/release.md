@@ -34,6 +34,7 @@ An agent session does steps 1 to 3. The owner does step 4, only after the check 
 2. **On the release line,** `python3 .github/scripts/set_version.py X.Y.Z --release` sets the version and pins the Unraid templates. It also lists each place in the README and the guide that names the last release, to go through by hand.
    - **`migrates` and `reindex` in `docs/releases/vX.Y.Z.update.json`** say what the update to this release does: it changes the library's format, it rebuilds the search index. The update tests print what they saw, and compare it once the file is there.
    - If the file says `false` and a later pull request adds a migration or a new index, that pull request goes red. Change the file in it.
+   - **`level` is `fix` only when both are `false`:** someone on "Fixes only" was promised no data migrations. Otherwise it's `feature` (or `major`, for manual steps), with `security: true` if it also fixes a security problem. The check below refuses anything else.
 3. **The last pull request before the tag is against the release line itself.** It isn't merged. Wait until its checks are green, then ask whether its newest commit is ready. This changes nothing and makes no tag:
 
    ```bash

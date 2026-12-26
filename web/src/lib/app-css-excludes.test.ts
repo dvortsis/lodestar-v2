@@ -116,6 +116,19 @@ export function uses(text: string, names: string[]): string[] {
 	return found;
 }
 
+describe('where app.css looks for classes', () => {
+	it('is src alone, without its tests and docs', () => {
+		const css = readFileSync(join(SRC, 'app.css'), 'utf8');
+		expect(css).toContain("@import 'tailwindcss' source('.');");
+		expect([...css.matchAll(/^@source (.+);$/gm)].map((m) => m[1])).toEqual([
+			'not "./**/*.md"',
+			'not "./dev-routes"',
+			'"./routes/dev"',
+			'not "./**/*.test.ts"'
+		]);
+	});
+});
+
 describe('app.css daisyUI excludes', () => {
 	it('lists components this test knows the classes of', () => {
 		for (const name of excluded()) expect(CLASSES, name).toHaveProperty(name);

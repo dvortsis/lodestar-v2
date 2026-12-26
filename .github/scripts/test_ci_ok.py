@@ -624,7 +624,8 @@ class E2eShardsTest(unittest.TestCase):
             self.assertEqual(self.play(n, len(parts)), (0, [f"|playwright test --shard={n}/{len(parts)}"]))
         # A second key would raise the total, and leave out the parts nobody runs.
         matrix = re.search(r"^      matrix:\n((?:        .*\n)+)", self.BODY, re.M).group(1)
-        self.assertEqual(re.findall(r"^        (\w[\w-]*):", matrix, re.M), ["shard"])
+        keys = [line for line in matrix.splitlines() if re.match(r" {8}[^ #]", line)]
+        self.assertEqual([k.split(":")[0].strip() for k in keys], ["shard"])
 
     def test_a_failed_part_fails_its_job(self):
         self.assertNotEqual(self.play(1, 3, ends=1)[0], 0)

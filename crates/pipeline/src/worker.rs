@@ -84,7 +84,7 @@ pub struct WorkerLeases {
 /// faster. A writer lagging longer still lets the holder's own lease come
 /// back as new, and end as lost (X-wk-out-set-polish's decisions; the
 /// follow-up X-wk-fetched-lease closes that at the coordinator).
-pub(crate) const FINISHED_GRACE: Duration = Duration::from_secs(180);
+pub const FINISHED_GRACE: Duration = Duration::from_secs(180);
 
 /// Out entries kept at most: the worker pool's key cap (plan Q5), about
 /// 10 MB at about 190 B an entry.
@@ -413,6 +413,17 @@ impl WorkerLeases {
             .iter()
             .map(|(k, t)| (*k, *t))
             .chain(l.out.iter().map(|(k, o)| (*k, o.token)))
+            .collect()
+    }
+
+    /// The leases in [`tokens`](Self::tokens) the worker is done with: their
+    /// results were committed, released or lost.
+    pub fn finished_tokens(&self) -> std::collections::HashSet<Token> {
+        let l = self.lock();
+        l.out
+            .values()
+            .filter(|o| o.finished)
+            .map(|o| o.token)
             .collect()
     }
 
@@ -1044,6 +1055,9 @@ mod tests {
             ]
         );
         assert_eq!(l.len(), 2, "the count is still keys held only");
+        // Done with: the committed one and the lost one, not the one still
+        // out or the keys held.
+        assert_eq!(l.finished_tokens(), [Token(9), Token(10)].into());
     }
 
     /// A replayed result's lease (no out entry: it was spooled before a

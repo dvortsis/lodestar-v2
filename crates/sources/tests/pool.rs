@@ -3803,15 +3803,25 @@ fn is_wanted_key(k: &InfoHash) -> bool {
 
 #[test]
 fn the_floor_and_ceiling_are_whole_slots() {
-    let at = |n| PoolConfig {
-        max_lookups: n,
-        ..PoolConfig::default()
+    let share = |max_lookups, finder_capacity| {
+        let cfg = PoolConfig {
+            max_lookups,
+            finder_capacity,
+            ..PoolConfig::default()
+        };
+        (wanted_floor(&cfg), wanted_ceiling(&cfg))
     };
-    assert_eq!((wanted_floor(&at(256)), wanted_ceiling(&at(256))), (32, 64));
-    assert_eq!((wanted_floor(&at(16)), wanted_ceiling(&at(16))), (2, 4));
+    // Of what the finder runs at once: its 32 slots as shipped, 80 at
+    // Balanced with `dht.preset_slots`.
+    assert_eq!(share(256, 32), (4, 8));
+    assert_eq!(share(256, 80), (10, 20));
+    // Or of the pool's own limit, when that's the smaller.
+    assert_eq!(share(256, 1_000), (32, 64));
+    assert_eq!(share(16, 32), (2, 4));
     // A low preset still makes progress.
-    assert_eq!((wanted_floor(&at(4)), wanted_ceiling(&at(4))), (1, 1));
-    assert_eq!((wanted_floor(&at(1)), wanted_ceiling(&at(1))), (1, 1));
+    assert_eq!(share(4, 32), (1, 1));
+    assert_eq!(share(1, 32), (1, 1));
+    assert_eq!(share(256, 1), (1, 1));
 }
 
 #[tokio::test(start_paused = true)]

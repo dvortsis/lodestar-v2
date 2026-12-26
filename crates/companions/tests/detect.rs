@@ -1298,6 +1298,8 @@ mod bound {
             state,
             restarts: 0,
             last_exit: None,
+            ended: None,
+            not_started: None,
             run,
             up,
             pid: None,

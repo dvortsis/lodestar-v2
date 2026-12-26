@@ -153,6 +153,44 @@ test.describe('Settings → Companions', () => {
 		expect(installs[0]).toEqual({ version: '5.0.1', sha256: SHA });
 	});
 
+	// X-cmp-first-start: an install whose first start failed is undone; the dialog, then the row, say
+	// how far it got, and its log can still be read.
+	test('a first start that failed says why, and its log stays', async ({ page, go, mock }) => {
+		const on = mock.on.bind(mock) as (id: string, f: unknown) => unknown;
+		const fresh: Companion = {
+			...rows[0]!,
+			installed: null,
+			health: null,
+			sandbox_confirmed: null
+		};
+		const failure = { code: 'start_ended', file: null, setting: null };
+		on('listCompanions', { companions: [fresh, rows[1]] });
+		on('getCompanionInstallOffer', { ...offer, replaces: null });
+		on('installCompanion', () => ({
+			status: 409,
+			body: { error: { code: 'start_ended', message: 'raw text' } }
+		}));
+		on('getCompanion', { ...fresh, failure });
+		on('getCompanionLogs', { lines: ['no such library'] });
+		await go('/settings/companions');
+		const row = page.locator('[data-companion="qbittorrent"]');
+		await expect(row.getByRole('button', { name: 'Set up' })).toBeVisible();
+		await expect(row.getByRole('button', { name: 'Logs' })).toHaveCount(0);
+		await row.getByRole('button', { name: 'Set up' }).click();
+		await dialogSettled(page);
+		const dialog = page.getByRole('dialog');
+		await dialog.getByLabel('Downloads folder').fill('/srv/downloads');
+		await dialog.getByRole('button', { name: 'Install' }).click();
+		await expect(dialog).toContainText('It started, then stopped by itself.');
+		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await expect(dialog).toHaveCount(0);
+		await expect(row).toContainText("qBittorrent didn't start");
+		await row.getByRole('button', { name: 'Logs' }).click();
+		await expect(row).toContainText('no such library');
+		await expect(page.getByText('raw text')).toHaveCount(0);
+		await expectNoA11yViolations(page);
+	});
+
 	// X-checksum-wrap: the checksum wraps 32+32 or not at all, and copies as the 64 characters. Each
 	// character's line comes from a one-character Range's box, so the check reads real line boxes.
 	for (const [width, height] of [

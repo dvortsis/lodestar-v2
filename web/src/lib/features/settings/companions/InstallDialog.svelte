@@ -10,7 +10,14 @@
 	import Dialog from '$lib/ui/overlays/Dialog.svelte';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import { ApiError } from '$lib/api/client';
-	import { bytesText, failureWords, wordsFor, type Companion, type InstallOffer } from './logic';
+	import {
+		bytesText,
+		failureWords,
+		isStart,
+		wordsFor,
+		type Companion,
+		type InstallOffer
+	} from './logic';
 
 	interface Props {
 		offer: InstallOffer;
@@ -165,7 +172,13 @@
 				{/snippet}
 			</Field>
 		{/if}
-		{#if errorWords && !downloadsError}<Banner kind="error">{errorWords}</Banner>{/if}
+		{#if isStart(errorCode)}
+			{#await import('./start') then { startWords }}
+				<Banner kind="error">{startWords(errorCode)}</Banner>
+			{:catch}
+				<Banner kind="error">{errorWords}</Banner>
+			{/await}
+		{:else if errorWords && !downloadsError}<Banner kind="error">{errorWords}</Banner>{/if}
 	</div>
 	{#snippet footer()}
 		<Button data-install-cancel onclick={() => (open = false)}

@@ -48,6 +48,8 @@ export function pinBars(panel: HTMLElement) {
 	const frame = panel.closest<HTMLElement>('[data-page-frame]')?.style;
 	const bar = document.querySelector('[data-search-bar]');
 	const results = panel.parentElement!;
+	/** Around the results and the filters, whose button is above the rows on a narrow window. */
+	const page = results.parentElement!;
 	const height = (el: Element | null) =>
 		el && getComputedStyle(el).position === 'sticky' ? (el as HTMLElement).offsetHeight : 0;
 	let above = 0;
@@ -61,7 +63,11 @@ export function pinBars(panel: HTMLElement) {
 	const clear = (was?: number) => {
 		const el = document.activeElement!;
 		// Not what is pinned itself. The toolbar is on wide windows, and under the query bar on others.
-		if (!results.contains(el) || height(el.closest('.tb, .lv-banner, .bb, .sticky'))) return;
+		if (
+			!el.closest('#results, #search-rail') ||
+			height(el.closest('.tb, .lv-banner, .bb, .sticky, #search-rail'))
+		)
+			return;
 		const { top, bottom } = el.getBoundingClientRect();
 		if (bottom <= (was ?? 0) || top >= innerHeight) return;
 		if (was !== undefined && bottom - top > innerHeight - above - below) return;
@@ -96,13 +102,13 @@ export function pinBars(panel: HTMLElement) {
 	const observer = new ResizeObserver(measure);
 	for (const el of [results, bar]) if (el) observer.observe(el);
 	addEventListener('resize', measure); // a short window pins nothing
-	results.addEventListener('focusin', focused);
+	page.addEventListener('focusin', focused);
 	return {
 		clear,
 		stop() {
 			observer.disconnect();
 			removeEventListener('resize', measure);
-			results.removeEventListener('focusin', focused);
+			page.removeEventListener('focusin', focused);
 		}
 	};
 }

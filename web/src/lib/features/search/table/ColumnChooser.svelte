@@ -27,7 +27,10 @@
 	function escape(e: KeyboardEvent) {
 		const at = document.activeElement;
 		if (e.key !== 'Escape' || e.defaultPrevented) return;
-		if (at === document.body || root?.contains(at)) onclose();
+		// Focus is nowhere: on <body>, or in Safari, which doesn't focus a button that is pressed, on what
+		// holds it (<main>, the table's box).
+		const nowhere = !(at instanceof HTMLElement) || at.tabIndex < 0;
+		if (nowhere || root?.contains(at)) onclose();
 	}
 	/** Moving re-keys the list and drops focus: put it back on the same button (or its twin at an end). */
 	function move(id: ColumnId, by: -1 | 1) {

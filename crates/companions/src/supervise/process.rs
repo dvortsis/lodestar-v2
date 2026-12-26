@@ -124,6 +124,9 @@ pub enum SpawnError {
     Lingering,
 }
 
+/// [`SpawnError::code`] for a port another program holds.
+pub const PORT_IN_USE: &str = "port_in_use";
+
 impl SpawnError {
     pub fn code(&self) -> &'static str {
         match self {
@@ -133,6 +136,7 @@ impl SpawnError {
             SpawnError::BadEnvName => "bad_env_name",
             SpawnError::ReservedId => "reserved_id",
             SpawnError::WorkDir => "work_dir",
+            SpawnError::Start(std::io::ErrorKind::AddrInUse) => PORT_IN_USE,
             SpawnError::Start(_) => "start_failed",
             SpawnError::Hook(code) => code,
             SpawnError::Record(e) => e.code(),
@@ -361,9 +365,9 @@ pub fn spawn(spec: &SpawnSpec, hook: &dyn AfterSpawn) -> Result<Started, SpawnEr
     if let Err(e) = pidfile::record(&spec.data_dir, &spec.id, pid) {
         // Unsupported platforms have no identity: nothing to record, and
         // nothing would ever be killed from a record. One that already
-        // exited has none either, and can't be orphaned: its status is
-        // kept for the caller's `wait`.
-        let exited = matches!(child.try_wait(), Ok(Some(_)));
+        // exited, or is about to, has none either, and can't be orphaned:
+        // its status is kept for the caller's `wait`.
+        let exited = e == PidfileError::NoIdentity && ended_soon(&mut child);
         let unsupported = !cfg!(any(target_os = "linux", windows));
         if !(e == PidfileError::NoIdentity && (exited || unsupported)) {
             kill_group(pid);
@@ -372,6 +376,24 @@ pub fn spawn(spec: &SpawnSpec, hook: &dyn AfterSpawn) -> Result<Started, SpawnEr
         }
     }
     Ok(Started { child, pid, leader })
+}
+
+/// How long a process whose identity is gone may take to finish exiting.
+const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether the child has exited, given [`EXIT_WAIT`] to: its executable is
+/// let go of a moment before it can be waited for. Blocks.
+fn ended_soon(child: &mut tokio::process::Child) -> bool {
+    let until = std::time::Instant::now() + EXIT_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if cfg!(target_os = "linux") && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            _ => return false,
+        }
+    }
 }
 
 #[cfg(test)]

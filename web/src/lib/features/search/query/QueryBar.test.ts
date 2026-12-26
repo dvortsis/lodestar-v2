@@ -208,15 +208,15 @@ describe('the query bar', () => {
 		expect(message().textContent?.trim()).toBe('');
 	});
 
-	it('reserves the message line from first paint and keeps it one element', async () => {
+	it('has one message element from first paint, empty until there is an error', async () => {
 		const { editor } = setup();
 		const before = message();
 		expect(before.className).toContain('text-small');
-		expect(before.textContent).toBe(' '); // holds the line before anything loads
+		expect(before.textContent?.trim()).toBe(''); // its row is the buttons', which are always there
 		expect(before.getAttribute('role')).toBe('status'); // a polite live region (WCAG 4.1.3)
 		await engage(editor);
 		expect(message().className).toContain('text-small');
-		expect(message().textContent).toBe('\u00a0'); // still one empty line once loaded
+		expect(message().textContent?.trim()).toBe('');
 		await typeText(editor, '(');
 		await fireEvent.keyDown(editor, { key: 'Enter' });
 		await waitFor(() => expect(message().textContent).toContain("missing ')'"));

@@ -46,7 +46,7 @@ Answers to the questions at the end of each chapter, in the same order.
 1. Not much. Workers on one router share its public address and connection table, so they add processing power but not reach. A worker on a different network, such as another internet connection or VPN exit, helps more.
 2. Open to the internet, the port lets anyone try to join your cluster. Use a private overlay such as Tailscale or WireGuard, or your home network.
 3. The right to join as one named worker. It works once, lasts 15 minutes and is shown once.
-4. For **Offline**, check that the worker is running and can reach the cluster port. For **Clock off**, turn on automatic time (NTP) on the worker.
+4. For **Offline**, check that the worker is running and can reach the cluster port. It crawls nothing meanwhile. For **Clock off**, turn on automatic time (NTP) on the worker.
 5. They go to your other workers. No: a revoked worker leaves the list. To delete what it stored, use **Purge data from this worker**, which revokes it too.
 
 <!-- nav:start -->

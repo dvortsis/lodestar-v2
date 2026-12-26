@@ -7,16 +7,6 @@ import { expect, test } from './support/test';
 
 const PATH = '/dev/ui/overlays';
 
-// axe reads colours mid-fade otherwise: wait for the entry animations to finish.
-const settled = (page: Page) =>
-	page.evaluate(() =>
-		Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined)))
-	);
-const axe = async (page: Page) => {
-	await settled(page);
-	await expectNoA11yViolations(page);
-};
-
 for (const [themeId, colorMode] of [
 	['riverstone-light', 'light'],
 	['riverstone-dark', 'dark']
@@ -26,31 +16,31 @@ for (const [themeId, colorMode] of [
 
 		test('axe: page, menu, dialog, sheet, drawer', async ({ page, go, kbd }) => {
 			await go(PATH);
-			await axe(page);
+			await expectNoA11yViolations(page);
 
 			await kbd.tabTo(page.getByRole('button', { name: 'Actions' }));
 			await kbd.press('Enter');
 			await expect(page.getByRole('menu', { name: 'Torrent actions' })).toBeVisible();
-			await axe(page);
+			await expectNoA11yViolations(page);
 			await kbd.press('Escape');
 
 			await kbd.tabTo(page.getByRole('button', { name: 'Open dialog' }));
 			await kbd.press('Enter');
 			await expect(page.getByRole('dialog', { name: 'Remove torrent' })).toBeVisible();
-			await axe(page);
+			await expectNoA11yViolations(page);
 			await kbd.press('Escape');
 
 			await kbd.tabTo(page.getByRole('button', { name: 'Open sheet' }));
 			await kbd.press('Enter');
 			await expect(page.getByRole('dialog', { name: 'Filters' })).toBeVisible();
-			await axe(page);
+			await expectNoA11yViolations(page);
 			await kbd.press('Escape');
 			await expect(page.getByRole('dialog')).toHaveCount(0);
 
 			await kbd.tabTo(page.getByRole('button', { name: 'Ubuntu 24.04 desktop' }));
 			await kbd.press('Enter');
 			await expect(page.getByRole('heading', { name: 'Ubuntu 24.04 desktop' })).toBeFocused();
-			await axe(page);
+			await expectNoA11yViolations(page);
 		});
 	});
 }

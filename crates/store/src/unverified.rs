@@ -474,23 +474,46 @@ enum Fate {
 
 /// `rollup_hour.metric` codes whose dim is a source, as the pipeline
 /// persists them (`lodestar_pipeline::metric`, append only): keys
-/// harvested, rediscovered and dropped, and torrents newly stored (dim =
-/// first source, at the hour of `metadata_at`).
+/// harvested, rediscovered and dropped, torrents newly stored (dim =
+/// first source, at the hour of `metadata_at`), and late results, which the
+/// funnel's identity takes off the source's losses.
 const HARVESTED_METRIC: u32 = 1;
 const REDISCOVERED_METRIC: u32 = 2;
 const DROPPED_METRIC: u32 = 3;
 const STORED_METRIC: u32 = 4;
-pub(crate) const BY_SOURCE: [u32; 4] = [
+const LATE_RESULTS_METRIC: u32 = 16;
+pub(crate) const BY_SOURCE: [u32; 5] = [
     HARVESTED_METRIC,
     REDISCOVERED_METRIC,
     DROPPED_METRIC,
     STORED_METRIC,
+    LATE_RESULTS_METRIC,
 ];
 /// A source's rows of metric `?1`, by `?2` its id.
 const ROLLUPS_OF: [&str; 2] = [
     "rollup_hour WHERE metric = ?1 AND dim = ?2",
     "rollup_day WHERE metric = ?1 AND dim = ?2",
 ];
+
+/// Deletes a purged source's counts: its funnel, each (cohort, source) group
+/// whole, so every other source's cohorts keep theirs, and its rollups.
+/// Returns how many rows of each went.
+pub(crate) fn drop_counts(tx: &Connection, source: SourceId) -> Result<(usize, usize)> {
+    let (mut cohorts, mut rollups) = (0, 0);
+    for table in COHORTS_OF {
+        cohorts += tx
+            .prepare_cached(&format!("DELETE FROM {table}"))?
+            .execute([source.get()])?;
+    }
+    for table in ROLLUPS_OF {
+        for metric in BY_SOURCE {
+            rollups += tx
+                .prepare_cached(&format!("DELETE FROM {table}"))?
+                .execute(params![metric, source.get()])?;
+        }
+    }
+    Ok((cohorts, rollups))
+}
 
 /// Moves one newly-stored count at `hour` from first source `from` to
 /// `to`: in its hourly row, or its day's row once the hour is compacted.
@@ -2135,23 +2158,9 @@ impl Store {
                 step.queue_deleted = tx
                     .prepare_cached(concat!("DELETE FROM ", queue_of!()))?
                     .execute([source.get()])?;
-                // Its funnel, each (cohort, source) group whole, so every
-                // other source's cohorts keep their counts.
-                for table in COHORTS_OF {
-                    step.cohorts_deleted += tx
-                        .prepare_cached(&format!("DELETE FROM {table}"))?
-                        .execute([source.get()])?;
-                }
-                // Its rollups by source: what it harvested, rediscovered
-                // and dropped, and the newly-stored counts the Torrents
-                // stage didn't move (torrents gone with it).
-                for table in ROLLUPS_OF {
-                    for metric in BY_SOURCE {
-                        step.rollups_deleted += tx
-                            .prepare_cached(&format!("DELETE FROM {table}"))?
-                            .execute(params![metric, source.get()])?;
-                    }
-                }
+                // Its funnel and its rollups, with the newly-stored counts
+                // the Torrents stage didn't move (torrents gone with it).
+                (step.cohorts_deleted, step.rollups_deleted) = drop_counts(&tx, source)?;
             }
         }
         step.next = if from.stage == Stage::State {

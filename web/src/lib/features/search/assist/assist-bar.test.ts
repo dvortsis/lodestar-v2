@@ -106,6 +106,13 @@ function server() {
 	);
 }
 
+/** A press as a browser makes it: the button takes focus (a slow load opens nothing without it). */
+function press(name: string) {
+	const button = screen.getByRole('button', { name });
+	button.focus();
+	return fireEvent.click(button);
+}
+
 beforeEach(() => {
 	visit('/search');
 	server();
@@ -124,7 +131,10 @@ async function setup(q?: string) {
 	const editor = screen.getByRole('combobox', { name: 'Search torrents' });
 	await fireEvent.focusIn(editor);
 	editor.focus();
-	await waitFor(() => expect(screen.getByRole('button', { name: 'Builder' })).toBeTruthy(), LAZY);
+	await waitFor(
+		() => expect(document.querySelector('#search-query-message[data-live]')).not.toBeNull(),
+		LAZY
+	);
 	return { state, editor };
 }
 async function type(editor: HTMLElement, text: string) {
@@ -165,7 +175,7 @@ describe('natural phrasing', () => {
 	it('previews the chips and changes nothing until Apply', async () => {
 		const { state, editor } = await setup();
 		await type(editor, '4k movies');
-		await fireEvent.click(screen.getByRole('button', { name: 'Natural phrasing' }));
+		await press('Natural phrasing');
 		const panel = await screen.findByRole('region', { name: 'Natural phrasing preview' }, LAZY);
 		expect(await within(panel).findByText('res:2160p', {}, LAZY)).toBeTruthy();
 		expect(within(panel).getByText('Kept as words: movies')).toBeTruthy();
@@ -182,7 +192,7 @@ describe('natural phrasing', () => {
 	it('Dismiss and Esc leave the text alone and return focus to the bar', async () => {
 		const { editor } = await setup();
 		await type(editor, '4k movies');
-		await fireEvent.click(screen.getByRole('button', { name: 'Natural phrasing' }));
+		await press('Natural phrasing');
 		const panel = await screen.findByRole('region', { name: 'Natural phrasing preview' }, LAZY);
 		await fireEvent.click(await within(panel).findByRole('button', { name: 'Dismiss' }, LAZY));
 		expect(screen.queryByRole('region', { name: 'Natural phrasing preview' })).toBeNull();
@@ -193,7 +203,7 @@ describe('natural phrasing', () => {
 	it('Esc closes the preview too', async () => {
 		const { editor } = await setup();
 		await type(editor, '4k movies');
-		await fireEvent.click(screen.getByRole('button', { name: 'Natural phrasing' }));
+		await press('Natural phrasing');
 		const panel = await screen.findByRole('region', { name: 'Natural phrasing preview' }, LAZY);
 		await fireEvent.keyDown(panel, { key: 'Escape' });
 		expect(screen.queryByRole('region', { name: 'Natural phrasing preview' })).toBeNull();
@@ -203,7 +213,7 @@ describe('natural phrasing', () => {
 	it('closes when the text changes, so Apply never overwrites newer typing', async () => {
 		const { editor } = await setup();
 		await type(editor, '4k movies');
-		await fireEvent.click(screen.getByRole('button', { name: 'Natural phrasing' }));
+		await press('Natural phrasing');
 		await screen.findByRole('region', { name: 'Natural phrasing preview' }, LAZY);
 		await type(editor, '4k movies now');
 		await waitFor(() =>
@@ -215,7 +225,7 @@ describe('natural phrasing', () => {
 	it('says so when nothing became a filter', async () => {
 		const { editor } = await setup();
 		await type(editor, 'just words');
-		await fireEvent.click(screen.getByRole('button', { name: 'Natural phrasing' }));
+		await press('Natural phrasing');
 		expect(await screen.findByText(/Nothing in this text became a filter/, {}, LAZY)).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
 	});
@@ -228,7 +238,7 @@ describe('the Builder', () => {
 			() => expect(state.ast).toEqual({ op: 'and', of: [word('bunny'), res('720p')] }),
 			LAZY
 		);
-		await fireEvent.click(screen.getByRole('button', { name: 'Builder' }));
+		await press('Builder');
 		const panel = await screen.findByRole('region', { name: 'Query builder' }, LAZY);
 		const row = await within(panel).findByRole('group', { name: 'Resolution: 720p' }, LAZY);
 		const value = within(row).getByLabelText('Value') as HTMLInputElement;
@@ -242,7 +252,7 @@ describe('the Builder', () => {
 
 	it('typing in the bar updates the rows, and a new row appends a clause', async () => {
 		const { editor } = await setup();
-		await fireEvent.click(screen.getByRole('button', { name: 'Builder' }));
+		await press('Builder');
 		const panel = await screen.findByRole('region', { name: 'Query builder' }, LAZY);
 		await within(panel).findByRole('group', { name: 'New filter' }, LAZY);
 		await type(editor, 'res:720p');
@@ -255,7 +265,7 @@ describe('the Builder', () => {
 
 	it('refuses a value that reads as several clauses', async () => {
 		const { editor } = await setup('res:720p');
-		await fireEvent.click(screen.getByRole('button', { name: 'Builder' }));
+		await press('Builder');
 		const panel = await screen.findByRole('region', { name: 'Query builder' }, LAZY);
 		const draft = await within(panel).findByRole('group', { name: 'New filter' }, LAZY);
 		await fireEvent.input(within(draft).getByLabelText('Value'), { target: { value: 'a b' } });
@@ -266,7 +276,7 @@ describe('the Builder', () => {
 
 	it('asks for a value, and removes a row', async () => {
 		await setup('res:720p');
-		await fireEvent.click(screen.getByRole('button', { name: 'Builder' }));
+		await press('Builder');
 		const panel = await screen.findByRole('region', { name: 'Query builder' }, LAZY);
 		const draft = await within(panel).findByRole('group', { name: 'New filter' }, LAZY);
 		await fireEvent.click(within(draft).getByRole('button', { name: 'Add filter' }));

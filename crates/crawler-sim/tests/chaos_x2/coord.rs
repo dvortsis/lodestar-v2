@@ -47,17 +47,23 @@ impl Running {
         let Running { rt, coord, swarm } = self;
         let gone = Gone::of(&coord);
         rt.spawn(coord.stop()).await.expect("a clean stop");
-        end(rt, &swarm, gone).await
+        end(rt, &swarm, gone, None).await
     }
 
     /// The crash. Returns once nothing of the old coordinator is left that
     /// could still write to its store.
     pub async fn crash(self) -> Result<(), String> {
+        self.crash_holding(None).await
+    }
+
+    /// The crash, while `lock` keeps the store from being written: nothing
+    /// the coordinator had yet to write gets in on its way out.
+    pub async fn crash_holding(self, lock: Option<Store>) -> Result<(), String> {
         let Running { rt, coord, swarm } = self;
         let gone = Gone::of(&coord);
         // Its handles only: the tasks behind them end with the runtime.
         drop(coord);
-        end(rt, &swarm, gone).await
+        end(rt, &swarm, gone, lock).await
     }
 }
 
@@ -78,12 +84,13 @@ impl Gone {
     }
 }
 
-async fn end(rt: Runtime, swarm: &Swarm, gone: Gone) -> Result<(), String> {
+async fn end(rt: Runtime, swarm: &Swarm, gone: Gone, lock: Option<Store>) -> Result<(), String> {
     // Drops every task at its next await and waits for the blocking work
     // under way (up to the deadline; what's checked below is that it ended).
     tokio::task::spawn_blocking(move || rt.shutdown_timeout(DEADLINE))
         .await
         .expect("the runtime's end");
+    drop(lock);
     *swarm.authority.lock().unwrap_or_else(|e| e.into_inner()) = None;
     wait_until("the old coordinator to be gone", DEADLINE, || {
         let left = (

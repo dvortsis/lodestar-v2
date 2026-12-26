@@ -122,6 +122,8 @@ const HELPER_BUSY: &str = "helper_busy";
 /// minutes, so past this it isn't coming (its task didn't run, or it
 /// ended without an answer) and the guard lifts.
 const HANDED_FOR: i64 = 30 * 60;
+/// The helper never answered within [`HANDED_FOR`].
+const HELPER_UNANSWERED: &str = "helper_unanswered";
 /// How long an unanswered request in `updates\` counts as one the helper
 /// will still act on (its boot run, say). An older one is stale (a helper
 /// that ended without answering) and no longer blocks automatic installs.
@@ -1182,13 +1184,21 @@ impl Notifier {
             return false;
         }
         if (self.inner.clock)().saturating_sub(*at) > HANDED_FOR {
-            log_event!(UPDATE_INSTALL_FAILED, error = "helper_unanswered");
+            log_event!(UPDATE_INSTALL_FAILED, error = HELPER_UNANSWERED);
             *handed = None;
             drop(handed);
             // Roll back is asked for now or not at all: one the helper
-            // never took isn't left for a later boot.
+            // never took isn't left for a later boot. The screen, left at
+            // `restarting`, says so, as for a refusal. This service still
+            // runs, and the helper stops it before it touches the program or
+            // the library.
             if rollback {
                 self.remove_rollback_request();
+                self.publish(
+                    UpdatesState::Failed,
+                    Some(self.inner.ctx.running.to_string()),
+                    Some(HELPER_UNANSWERED.into()),
+                );
             }
             return false;
         }
@@ -5397,6 +5407,8 @@ mod tests {
         e.now
             .store(WINDOW + HANDED_FOR + 1, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(n.due_install(), Some(v("0.5.4")), "the helper isn't coming");
+        // Only a Roll back that nobody answers is published.
+        assert!(!failed_with(&e, "0.5.4", HELPER_UNANSWERED));
         e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
         *lock(&n.inner.handed) = Some((id.clone(), WINDOW));
         answered_to(&e, &id, "install_failed", "0.5.4", NOW);
@@ -6263,6 +6275,15 @@ mod tests {
         e.now.fetch_add(HANDED_FOR + 1, SeqCst);
         assert_eq!(e.status()["rollback"]["available"], true);
         assert!(!request.exists(), "taken back");
+        // And the screen, left at `restarting`, says so, once: with the
+        // running version, as a refusal has.
+        e.status();
+        assert_eq!(
+            failed(&e)[1..],
+            [(Some("0.5.3".into()), Some(HELPER_UNANSWERED.into()))]
+        );
+        let after = lock(&e.events).last().map(|ev| ev.state);
+        assert_eq!(after, Some(UpdatesState::Failed));
     }
 
     /// Review B1: an answered request stays in `updates\` until the next

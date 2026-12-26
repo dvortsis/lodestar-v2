@@ -13,6 +13,12 @@ search[data-search-bar] {
 	}
 }
 
+/* Where the buttons leave an error too little room (a phone, large text), it takes the line under
+   them. By the text's size, not the window's. */
+#search-query-message.text-error {
+	flex-basis: min(100%, 24em);
+}
+
 /* Token classes (§10.4: weight + mono + colour; the gap filled by typography-ui). */
 .qt-field {
 	@apply font-mono font-semibold;

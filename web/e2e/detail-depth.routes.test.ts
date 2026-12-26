@@ -74,15 +74,6 @@ test('the actions menu opens from the keyboard and holds Block this…', async (
 	await kbd.press('Enter');
 	const item = page.getByRole('menuitem', { name: 'Block this…' });
 	await expect(item).toBeFocused();
-	// Finite animations only: the menu's fade would otherwise be measured mid-transition.
-	await page.evaluate(() =>
-		Promise.all(
-			document
-				.getAnimations()
-				.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-				.map((a) => a.finished.catch(() => undefined))
-		)
-	);
 	await expectNoA11yViolations(page);
 	await kbd.press('Escape');
 	await expect(item).toHaveCount(0);

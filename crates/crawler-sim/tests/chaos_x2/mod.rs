@@ -31,7 +31,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -89,9 +89,12 @@ pub struct Folder(pub PathBuf);
 
 impl Folder {
     pub fn new(name: &str) -> Folder {
+        // Tests of one process run side by side, on the same seeds.
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        let n = MADE.fetch_add(1, Ordering::Relaxed);
         let ms = SystemClock.now_ms();
         let p = std::env::temp_dir().join(format!(
-            "lodestar-chaos-x2-{}-{name}-{ms}",
+            "lodestar-chaos-x2-{}-{name}-{ms}-{n}",
             std::process::id()
         ));
         std::fs::create_dir_all(&p).expect("a scratch folder");
@@ -165,6 +168,8 @@ pub struct Report {
     /// Leases left with a worker that's done with them: their results were
     /// accepted, and lost with a crash.
     pub stranded: usize,
+    /// Second lists sent: one per session whose first named accepted leases.
+    pub relisted: usize,
     /// Leases ended, by why.
     pub ends: HashMap<&'static str, u64>,
     pub elapsed: Duration,
@@ -1270,6 +1275,23 @@ impl Driver {
         self.connect(w).await
     }
 
+    /// The worker's second list, if one is due.
+    async fn relist(&mut self, w: usize) -> Result<(), String> {
+        let before = self.told_before(w);
+        let worker = &mut self.workers[w].w;
+        let Some(listed) = worker.relist().await else {
+            return Ok(());
+        };
+        let worker = worker.id;
+        let listed = listed.iter().map(|l| (l.key, l.token)).collect();
+        self.report.relisted += 1;
+        self.observe(&Cause::Connect {
+            worker,
+            listed: &listed,
+        })?;
+        self.told(w, &before, &listed)
+    }
+
     async fn end_session(&mut self, w: usize) -> Result<(), String> {
         self.workers[w].w.relay.sever();
         let state = self.workers[w].w.state.clone();
@@ -1338,10 +1360,12 @@ impl Driver {
             self.regrants().await?;
             // A result the coordinator accepted and lost in a crash leaves
             // its lease with a worker that's done with it: past the grace,
-            // its next session no longer lists it.
+            // its second list leaves it out, on the same session.
             for w in 0..self.workers.len() {
-                self.sever(w).await?;
+                self.relist(w).await?;
             }
+            let left = self.unheld(&HashSet::new()).await?;
+            assert_eq!(left, 0, "none is allowed");
         }
         Err("still in flight after 8 rounds of work and expiry".into())
     }
@@ -1363,18 +1387,26 @@ impl Driver {
     /// worker that's done with them. A re-grant reaches the worker's own
     /// queue a moment after its session has it, so this waits for it.
     async fn stranded(&mut self) -> Result<(), String> {
+        let lost = self.lost_accepted.clone();
+        self.report.stranded += self.unheld(&lost).await?;
+        Ok(())
+    }
+
+    /// Waits until every lease has reached its holder, but for those in
+    /// `lost`, and returns how many of these haven't.
+    async fn unheld(&mut self, lost: &HashSet<(Hash, u64)>) -> Result<usize, String> {
         let left = wait_until("every lease to reach its holder", DEADLINE, || {
             let mut held = HashSet::new();
             for w in &self.workers {
                 let s = w.w.state();
                 held.extend(s.held.iter().map(|(&k, &t)| (w.w.id, k, t)));
             }
-            let left = ledger::stranded(&self.table(), &held, &self.lost_accepted);
+            let left = ledger::stranded(&self.table(), &held, lost);
             (left.is_ok(), left)
         })
         .await?;
-        self.report.stranded += left.unwrap_or_default();
-        self.observe(&Cause::Nothing).map(drop)
+        self.observe(&Cause::Nothing)?;
+        Ok(left.unwrap_or_default())
     }
 
     /// Waits for the commits under way: leases whose results this run of
@@ -1456,7 +1488,9 @@ impl Driver {
     }
 
     async fn run_plan(&mut self) -> Result<(), String> {
-        self.join().await.map_err(|e| format!("joining: {e}"))?;
+        if self.workers.is_empty() {
+            self.join().await.map_err(|e| format!("joining: {e}"))?;
+        }
         for (i, step) in self.plan.steps.clone().iter().enumerate() {
             self.trace.push(format!("{i}: {step:?}"));
             let at = |e| format!("step {i} {step:?}: {e}");
@@ -1527,6 +1561,34 @@ impl Driver {
         self.report.elapsed = started.elapsed();
         Ok(self.report.clone())
     }
+}
+
+/// A crash with every result accepted and none written: the workers are
+/// done with the leases, and the coordinator has them back. Returns how many
+/// there were, and the report of a drain that must end every one.
+pub async fn accepted_and_lost(seed: u64) -> Result<(usize, Report), String> {
+    let mut plan = Plan::new(seed, Shape::SMOKE);
+    (plan.steps, plan.other_minor) = (Vec::new(), None);
+    let mut d = Driver::start(plan).await?;
+    d.join().await?;
+    let keys: Vec<usize> = (0..d.keys.len())
+        .filter(|&k| d.keys[k].fate == Fate::Fetches)
+        .collect();
+    d.find(0, &keys, &[]).await?;
+    d.wait_counted().await?;
+    d.save_queue().await;
+    let lock = Store::open(d.db(), StoreConfig::default()).expect("the store");
+    (lock.connection().execute_batch("BEGIN IMMEDIATE")).expect("the write lock");
+    d.fetch(0).await?;
+    d.send(0).await?;
+    let run = d.run.take().expect("a running coordinator");
+    run.crash_holding(Some(lock)).await?;
+    if !d.stored().is_empty() {
+        return Err("a result was written before the crash".into());
+    }
+    d.lost_accepted = (d.workers[0].w.state().accepted_leases.iter().copied()).collect();
+    d.start_again(&HashSet::new(), &HashSet::new()).await?;
+    Ok((keys.len(), d.finish().await?))
 }
 
 /// Runs one seed: prints its plan (cargo shows it on failure), runs it.

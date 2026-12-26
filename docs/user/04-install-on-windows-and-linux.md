@@ -298,7 +298,7 @@ To move a data folder you already use:
    - Windows service: run `Stop-Service Lodestar` in an elevated PowerShell.
    - Portable ZIP: press **Ctrl+C** in its console.
    - Linux service: run `sudo systemctl stop lodestar`.
-2. Copy the whole data folder, or for the portable ZIP the whole extracted folder, to a local disk. Compare the size of the copy with the original.
+2. Copy the whole data folder, or for the portable ZIP the whole extracted folder, to a new folder on a local disk. Compare the size of the copy with the original.
    On Unraid, Docker and Linux, use `cp -a` so the owner stays the same ([section 2.3](02-install-lodestar-on-unraid-and-docker.md#23-check-the-user-the-container-runs-as)).
 3. Point Lodestar at the new place. On Unraid, change the template's **Data** host path. On Docker, change the volume or bind mount. For the portable ZIP, start it from the new folder.
 4. Start Lodestar and check that the warning is gone and your library is there. Keep the old folder until you're sure.

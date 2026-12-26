@@ -1809,3 +1809,85 @@ fn band_age_screen() {
         }
     }
 }
+
+/// X-verify-feed-share: a crawl that never catches up, on the calibrated
+/// live lookup, with 80,000 keys waiting from the start, beside a library
+/// the verify feeder works through (or none, `wanted` 0).
+fn imports(switches: Switches, wanted: usize) -> Scenario {
+    let mut s = Scenario {
+        switches,
+        ..scenario::live_lookup()
+    };
+    s.minutes = 20;
+    s.imports = Some(scenario::Imports {
+        backlog: 80_000,
+        wanted,
+    });
+    s
+}
+
+/// X-verify-feed-share: beside a crawl that never catches up, imports hold
+/// about an eighth of the slots the DHT has, not of the pool's own limit,
+/// and the crawl keeps the rest: with the switches off (32 slots) and on
+/// (80). One seed here; the screen below runs them all.
+#[test]
+fn imports_hold_an_eighth_of_a_saturated_crawl() {
+    let arms = [Switches::default(), latency_switches()].map(|switches| Scenario {
+        minutes: 8,
+        ..imports(switches, 20_000)
+    });
+    for (r, slots) in simulate_all(&arms).iter().zip([32.0, 80.0]) {
+        let r = r.share;
+        println!("{slots} slots: {r:?}");
+        assert!(r.slots > 0.9 * slots, "the crawl is saturated: {r:?}");
+        let share = r.wanted_slots / slots;
+        assert!((0.09..=0.13).contains(&share), "{share}: {r:?}");
+        let ended = r.wanted_lookups / (r.wanted_lookups + r.crawl_lookups);
+        assert!((0.08..=0.17).contains(&ended), "{ended}: {r:?}");
+        assert!(r.wanted_stored > 0.0, "{r:?}");
+    }
+}
+
+/// The crawl with and without a library, the switches off and on, over
+/// every [`SCREEN_SEEDS`] seed: who gets the lookups, and what each side
+/// stores. For the decisions file.
+/// `cargo test -p lodestar-crawler-sim --test sim verify_feed_share_screen -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement: minutes of wall time"]
+fn verify_feed_share_screen() {
+    println!(
+        "switches | library | seed | crawl lookups/min | wanted lookups/min | new/min | verified/min | slots | wanted slots | s a lookup"
+    );
+    for (name, switches) in [("off", Switches::default()), ("on", latency_switches())] {
+        for wanted in [0, 200_000] {
+            let mut sum = [0.0; 7];
+            let arms: Vec<Scenario> = SCREEN_SEEDS
+                .map(|seed| Scenario {
+                    seed,
+                    ..imports(switches, wanted)
+                })
+                .collect();
+            for (seed, r) in SCREEN_SEEDS.zip(simulate_all(&arms)) {
+                let r = r.share;
+                let row = [
+                    r.crawl_lookups,
+                    r.wanted_lookups,
+                    r.crawl_stored,
+                    r.wanted_stored,
+                    r.slots,
+                    r.wanted_slots,
+                    r.residence,
+                ];
+                println!("{name} | {wanted} | {seed} | {}", figures(&row));
+                sum.iter_mut().zip(row).for_each(|(s, x)| *s += x);
+            }
+            let mean = sum.map(|s| s / SCREEN_SEEDS.count() as f64);
+            println!("{name} | {wanted} | mean | {}", figures(&mean));
+        }
+    }
+}
+
+fn figures(row: &[f64]) -> String {
+    let row: Vec<String> = row.iter().map(|x| format!("{x:.1}")).collect();
+    row.join(" | ")
+}

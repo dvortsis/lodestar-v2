@@ -27,6 +27,21 @@ pub struct Scenario {
     /// network of tens of thousands of nodes fills it as CR-0's millions
     /// filled the production 200,000. `None` keeps the production bound.
     pub sampler_capacity: Option<usize>,
+    /// X-verify-feed-share: imports whose metadata is wanted, beside a
+    /// crawl with a backlog. `None` in the baselines.
+    pub imports: Option<Imports>,
+}
+
+/// A server with an imported library: the verify feeder keeps its window
+/// of wanted keys in the pool, as `crates/pipeline/src/verify_feed.rs` does.
+#[derive(Debug, Clone, Copy)]
+pub struct Imports {
+    /// Crawl keys already waiting when the run starts.
+    pub backlog: usize,
+    /// Imports to verify, none of which the crawl samples; 0 is a crawl
+    /// without a library, to compare with. Both kinds have swarms as often
+    /// as the catalogue's hashes.
+    pub wanted: usize,
 }
 
 /// CR-SIM-restart: leg 1 starts fresh with `dht.safe_restart` on, samples
@@ -174,12 +189,10 @@ impl Switches {
         dht.preset_slots = self.preset_slots;
         dht.sampler_cooldown_split = self.sampler_cooldown_split;
         dht.sample_backoff_escalate = self.sample_backoff_escalate;
-        if self.coordinated_admission {
-            // As the pipeline wires it (`crates/pipeline/src/lib.rs`): one
-            // permit per DHT slot (32, or the preset's with CR-1c).
-            pool.coordinated_admission = true;
-            pool.finder_capacity = dht.peer_slots();
-        }
+        // As the server wires it (`crates/lodestar/src/config.rs`): the DHT's
+        // slots, 32 or the preset's with CR-1c, each a permit with CR-ADM.
+        pool.coordinated_admission |= self.coordinated_admission;
+        pool.finder_capacity = dht.peer_slots();
         dht.responder_hints = self.responder_hints;
         if self.hint_first {
             // As the pipeline wires it: the glue's one source is the DHT's.
@@ -276,6 +289,7 @@ pub fn base(name: &'static str) -> Scenario {
         restart: None,
         ledger: false,
         sampler_capacity: None,
+        imports: None,
     }
 }
 

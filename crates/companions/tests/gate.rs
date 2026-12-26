@@ -528,6 +528,8 @@ impl Run for Recorder {
             state: State::Running,
             restarts: 0,
             last_exit: None,
+            ended: None,
+            not_started: None,
             run: 0,
             up: true,
             pid: None,
@@ -593,6 +595,9 @@ impl Run for Recorder {
     }
     fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
         *self.listener.lock().unwrap()
+    }
+    fn outcome(&self, _: &CompanionId) -> Option<lodestar_companions::manager::Outcome> {
+        None
     }
 }
 
@@ -954,6 +959,18 @@ async fn run_installed(
     (sup, sb, gated)
 }
 
+/// This binary, copied to `to`. On Linux another process writes it: a child
+/// another test starts meanwhile inherits this one's open files until its own
+/// `exec`, and Linux refuses to run a file somebody has open for writing.
+fn copy_program(to: &Path) {
+    if cfg!(target_os = "linux") {
+        let done = std::process::Command::new("cp").arg(me()).arg(to).status();
+        assert!(done.is_ok_and(|s| s.success()), "cp to {}", to.display());
+    } else {
+        std::fs::copy(me(), to).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
 /// A second companion (qBittorrent's slot) on the direct route, from its
 /// own install folder, answering on `port`: the control the kill-switch
 /// test waits on.
@@ -961,7 +978,7 @@ fn control(data: &Path, sb: &Sandbox, sup: &mut Supervisor, port: u16) -> egress
     let install = data.join("companions").join("qbittorrent").join("1.0.0");
     std::fs::create_dir_all(&install).unwrap_or_else(|e| panic!("{e}"));
     let exe = install.join(me().file_name().unwrap_or_default());
-    std::fs::copy(me(), &exe).unwrap_or_else(|e| panic!("{e}"));
+    copy_program(&exe);
     let env = [
         ("FAKE_MODE", OsString::from("serve")),
         ("FAKE_PORT", port.to_string().into()),

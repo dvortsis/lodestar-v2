@@ -9,7 +9,7 @@
 //     npx playwright test axe.fixture --project=fixture
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { WCAG_22_AA } from './a11y';
+import { animationsEnded, WCAG_22_AA } from './a11y';
 import { fixtureSignIn } from './support/fixture-session';
 
 const url = process.env.E2E_FIXTURE_URL;
@@ -36,6 +36,7 @@ async function settled(scope: Locator, ready: Locator, where: string) {
 
 /** Fails on serious or critical violations; lesser ones are attached to the report. */
 async function expectNoSeriousViolations(page: Page, where: string) {
+	await animationsEnded(page);
 	const { violations } = await new AxeBuilder({ page: page as unknown as AxePage })
 		.withTags(WCAG_22_AA)
 		.analyze();

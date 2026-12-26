@@ -247,8 +247,9 @@
 						<div class="flex flex-wrap justify-between gap-2 text-small">
 							<span>{m.jobs_field_progress()}</span>
 							<span data-testid="job-{j.id}-progress">
-								{progressText(j)}{#if share !== null}
-									({j.total_approx ? '≈' : ''}{percent(share)}){/if}
+								{progressText(
+									j
+								)}{#if share !== null}{` (${j.total_approx ? '≈' : ''}${percent(share)})`}{/if}
 							</span>
 						</div>
 						<progress

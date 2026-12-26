@@ -85,6 +85,22 @@ export function isStarting(e: unknown): boolean {
 export const needsFreshOffer = (e: unknown): boolean =>
 	e instanceof ApiError && e.code === 'unsandboxed_unconfirmed';
 
+/**
+ * Whether a start that never got well is why (the row's `failure`, or an install's refusal). Its
+ * words load with what shows them (`start.ts`).
+ */
+export const isStart = (code: string): boolean => code.startsWith('start_');
+
+/** What became of an install whose dialog was closed meanwhile: how far a start got included. */
+export async function installWords(e: unknown): Promise<string> {
+	if (e instanceof ApiError && isStart(e.code)) {
+		const { code } = e;
+		const words = await import('./start').catch(() => null);
+		if (words) return words.startWords(code);
+	}
+	return failureWords(e);
+}
+
 /** A plain sentence for a failed request. Never the error's own text. */
 export function failureWords(e: unknown): string {
 	return wordsFor(e instanceof ApiError ? e.code : null);

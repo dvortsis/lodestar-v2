@@ -212,7 +212,7 @@ fn a_streak_moved_to_the_filter_counts_as_spilled() {
     struck_at(&mut s, wide(1), 1, t0);
     // A newcomer needs the one place: the streak moves out.
     sample(&mut s, wide(2), 2, t0);
-    assert!(!s.states.contains_key(&wide(1)));
+    assert!(!s.states.contains(&wide(1)));
     assert_eq!(
         events(&s),
         only(&[(StreakEvent::Started, 1), (StreakEvent::Spilled, 1)])
@@ -221,7 +221,7 @@ fn a_streak_moved_to_the_filter_counts_as_spilled() {
     // A plain cooldown that moves isn't a streak.
     assert!(s.complete(wide(2), 2, Duration::from_secs(300), t0));
     sample(&mut s, wide(3), 3, t0);
-    assert!(!s.states.contains_key(&wide(2)));
+    assert!(!s.states.contains(&wide(2)));
     assert_eq!(s.streak_events()[StreakEvent::Spilled as usize], 1);
 }
 

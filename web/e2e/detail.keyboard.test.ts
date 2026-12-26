@@ -76,13 +76,5 @@ test('the drawer is axe-clean once loaded', async ({ page, go, kbd }) => {
 	await kbd.tabTo(page.getByTestId('open-a'));
 	await kbd.press('Enter');
 	await expect(page.getByTestId('detail-size')).toBeVisible();
-	await page.evaluate(() =>
-		Promise.all(
-			document
-				.getAnimations()
-				.filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-				.map((a) => a.finished.catch(() => undefined))
-		)
-	);
 	await expectNoA11yViolations(page);
 });

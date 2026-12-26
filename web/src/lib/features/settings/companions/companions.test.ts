@@ -441,6 +441,70 @@ describe('a start that failed', () => {
 		await until(() => expect(text()).toContain('Run as administrator'));
 		expect(text()).toContain(file);
 	});
+	it('says how far a first start got, and shows the log of an install that was undone', async () => {
+		companions[0] = row({ installed: null, health: null, available: '5.1.0' });
+		answers['POST /companions/qbittorrent/install'] = () => {
+			const why = { code: 'start_ended', file: null, setting: null };
+			companions[0] = row({ installed: null, health: null, available: '5.1.0', failure: why });
+			return fail(409, 'start_ended');
+		};
+		answers['GET /companions/qbittorrent/logs'] = () => reply(200, { lines: ['no such library'] });
+		await open();
+		const mine = () =>
+			within(document.querySelector<HTMLElement>('[data-companion="qbittorrent"]')!);
+		expect(mine().queryByRole('button', { name: 'Logs' })).toBeNull();
+		await fireEvent.click(mine().getByRole('button', { name: 'Set up' }));
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.click(within(dialog).getByRole('button', { name: /^(Install|Update)$/ }));
+		await until(() => expect(dialog.textContent).toContain('then stopped by itself'));
+		await fireEvent.keyDown(dialog, { key: 'Escape' });
+		await until(() => expect(screen.queryByRole('dialog')).toBeNull());
+		await until(() => expect(text()).toContain("qBittorrent didn't start"));
+		await fireEvent.click(mine().getByRole('button', { name: 'Logs' }));
+		await until(() => expect(text()).toContain('no such library'));
+	});
+	it.each([
+		['start_no_answer', "started but didn't answer"],
+		['start_ended', 'then stopped by itself'],
+		['start_not_made', "Lodestar couldn't start it"],
+		['start_port_taken', 'Another program uses its port']
+	])('says what %s means', async (code, words) => {
+		companions[1] = failed({ code, file: null, setting: null });
+		await open();
+		await until(() => expect(text()).toContain(words));
+		expect(text()).not.toContain('refused its own settings');
+	});
+	it.each([
+		// Undone, and its row says why: once is enough.
+		['the same reason', 'start_ended', 'start_ended', null],
+		// The reason on the row is an earlier try's.
+		['an earlier reason', 'start_ended', 'busy', /Something else is changing/],
+		// The earlier version runs again, so its row says nothing.
+		['a rolled-back update', null, 'start_no_answer', /started but didn't answer/]
+	])('a dialog closed meanwhile, with %s on the row', async (_, onRow, code, said) => {
+		const failure = onRow && { code: onRow, file: null, setting: null };
+		companions[0] = row({ installed: '5.0.0', available: '5.0.1', failure });
+		let release = () => {};
+		const gate = new Promise<void>((r) => (release = r));
+		answers['POST /companions/qbittorrent/install'] = (() =>
+			gate.then(() => fail(409, code))) as never;
+		await open();
+		await fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+		const dialog = await screen.findByRole('dialog', {}, { timeout: 10_000 });
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Update' }));
+		await until(() => expect(posts()).toHaveLength(1));
+		await fireEvent.keyDown(dialog, { key: 'Escape' });
+		await until(() => expect(screen.queryByRole('dialog')).toBeNull());
+		release();
+		const mine = document.querySelector<HTMLElement>('[data-companion="qbittorrent"]')!;
+		if (said) await within(mine).findByText(said, {}, { timeout: 10_000 });
+		// The button stops loading once the answer is dealt with.
+		await until(() =>
+			expect(within(mine).getByRole('button', { name: 'Update' })).toHaveProperty('disabled', false)
+		);
+		const times = (text() ?? '').split('then stopped by itself').length - 1;
+		expect(times).toBe(onRow ? 1 : 0);
+	});
 	it('says to make a new key when there is none', async () => {
 		companions[1] = failed({ code: 'api_key_missing', file: null, setting: null });
 		await open();

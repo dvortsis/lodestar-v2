@@ -92,11 +92,26 @@ pub struct State {
     pub connects: u64,
     /// Each lease listed on a reconnect, with that session's number.
     pub listed: std::collections::HashMap<([u8; 20], u64), u64>,
+    /// The accepted leases this session's first list named, and when it
+    /// went out (base time): the second list leaves them out.
+    pub finished_listed: (std::collections::HashSet<([u8; 20], u64)>, i64),
     /// Held leases dropped because an `Ended` named them.
     pub leases_ended: u64,
     /// Listed leases the coordinator only counted as ended, naming none: a
     /// worker below minor 4 isn't told which.
     pub unnamed: u64,
+}
+
+impl State {
+    /// Keys held, results waiting for an answer, and accepted ones kept for
+    /// the grace.
+    fn holding(&self) -> Vec<HeldLease> {
+        (self.held.iter().map(|(&k, &t)| (k, t)))
+            .chain(self.outbox.values().flat_map(|p| p.leases.iter().copied()))
+            .chain(self.finished.iter().map(|&(k, t, _)| (k, t)))
+            .map(|(key, token)| HeldLease { key, token })
+            .collect()
+    }
 }
 
 fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -284,13 +299,8 @@ impl Worker {
             let now = self.clock.now_ms();
             s.finished
                 .retain(|&(_, _, at)| now - at < FINISHED_GRACE_MS);
-            s.held
-                .iter()
-                .map(|(&k, &t)| (k, t))
-                .chain(s.outbox.values().flat_map(|p| p.leases.iter().copied()))
-                .chain(s.finished.iter().map(|&(k, t, _)| (k, t)))
-                .map(|(key, token)| HeldLease { key, token })
-                .collect::<Vec<_>>()
+            s.finished_listed = (s.finished.iter().map(|&(k, t, _)| (k, t)).collect(), now);
+            s.holding()
         };
         let number = {
             let mut s = self.state();
@@ -318,6 +328,26 @@ impl Worker {
         self.live = Some(live);
         self.flush().await;
         Ok(())
+    }
+
+    /// The session's second list, as the worker runtime sends it: once the
+    /// grace is over, if the first named accepted leases, and without them.
+    /// Returns what it listed.
+    pub async fn relist(&mut self) -> Option<Vec<HeldLease>> {
+        let live = self.live.as_ref()?;
+        let listed = {
+            let mut s = self.state();
+            let (named, at) = &s.finished_listed;
+            if named.is_empty() || self.clock.now_ms() - at < FINISHED_GRACE_MS {
+                return None;
+            }
+            let named = std::mem::take(&mut s.finished_listed.0);
+            s.finished.retain(|&(k, t, _)| !named.contains(&(k, t)));
+            s.holding()
+        };
+        let sent = listed.clone();
+        live.ask(|tx| Ask::Holding(sent, tx)).await?;
+        Some(listed)
     }
 
     /// Sends what the outbox holds: reports, then batches not on the wire.

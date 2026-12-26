@@ -599,6 +599,43 @@ fn the_preview_counts_what_the_purge_does() {
     assert_eq!(store.purge_preview(nyaa).unwrap(), PurgePreview::default());
 }
 
+/// Its late results are among the counts the preview names and the purge
+/// deletes, by hour and by day. Another source's stay.
+#[test]
+fn late_results_are_previewed_and_deleted() {
+    let Scene {
+        mut store,
+        dht,
+        nyaa,
+        ..
+    } = scene();
+    let without = store.purge_preview(nyaa).unwrap().rollups_deleted;
+    for (table, at) in [("rollup_hour", "hour"), ("rollup_day", "day")] {
+        for source in [dht, nyaa] {
+            exec(
+                &store,
+                &format!(
+                    "INSERT INTO {table} ({at}, metric, dim, key, value) VALUES (3, 16, ?1, 0, 2)"
+                ),
+                [source.get()],
+            );
+        }
+    }
+    let preview = store.purge_preview(nyaa).unwrap();
+    assert_eq!(preview.rollups_deleted, without + 2);
+    assert_eq!(preview, as_preview(&purge_all(&mut store, nyaa, 2)));
+    for table in ["rollup_hour", "rollup_day"] {
+        let of = |s: SourceId| {
+            let sql = format!(
+                "SELECT count(*) FROM {table} WHERE metric = 16 AND dim = {}",
+                s.get()
+            );
+            count(&store, &sql)
+        };
+        assert_eq!((of(dht), of(nyaa)), (1, 0), "{table}");
+    }
+}
+
 #[test]
 fn a_row_back_to_fetching_takes_its_fetched_info_in_place() {
     let Scene {

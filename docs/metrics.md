@@ -1121,7 +1121,7 @@ The start no longer counts the store. The fill thread counts it in a read snapsh
 
 ## Verify feeder (X-import-verify-refetch, 2026-12-18)
 
-Imports whose metadata isn't verified, and partial file lists, get their info dicts fetched, so a verified dict upgrades them. The verify feeder queues them two ways: rows the crawler sees again first, then a walk over every row by id, resting 30 days after each pass. Each key gets one peer lookup, and wanted keys share the lookup slots: an eighth always (at least one), up to a quarter while no crawl key waits. `docs/decisions/2026-12-18-X-import-verify-refetch.md`. With no enabled peer finder the feeder doesn't run, and every series reads 0.
+Imports whose metadata isn't verified, and partial file lists, get their info dicts fetched, so a verified dict upgrades them. The verify feeder queues them two ways: rows the crawler sees again first, then a walk over every row by id, resting 30 days after each pass. The walk keeps one in four of those in flight whenever it has rows left. Each key gets one peer lookup, and wanted keys share the lookups that can run at once, which are the DHT's lookup slots (`dht_lookup_slots_capacity`: 32, or the intensity preset's count with `dht.preset_slots` on): an eighth always (at least one), up to a quarter while no crawl key waits. `docs/decisions/2026-12-18-X-import-verify-refetch.md`, `docs/decisions/2026-12-25-X-verify-feed-share.md`. With no enabled peer finder the feeder doesn't run, and every series reads 0.
 
 | Series | Type | Meaning |
 |---|---|---|
@@ -1131,7 +1131,7 @@ Imports whose metadata isn't verified, and partial file lists, get their info di
 | `verify_feed_in_flight` | gauge | Imports queued and not yet fetched or lost: at most twice the wanted keys' lookup ceiling. |
 | `verify_feed_cursor` | gauge | The last torrent id the walk has read this pass; 0 when a new pass starts. With `verify_feed_max_id`, the pass's progress. |
 | `verify_feed_max_id` | gauge | The highest torrent id when the walk last read. |
-| `fetch_wanted_lookups` | gauge | Peer lookups in flight for wanted keys: never above the ceiling (a quarter of the lookup slots). While wanted keys wait, the floor (an eighth) is reached as slots free up; a crawl that held every slot first keeps it until those lookups end. |
+| `fetch_wanted_lookups` | gauge | Peer lookups in flight for wanted keys: never above the ceiling (a quarter of the DHT's lookup slots, `dht_lookup_slots_capacity`). While wanted keys wait, the floor (an eighth) is reached as slots free up; a crawl that held every slot first keeps it until those lookups end. With `dht.coordinated_admission` off it also counts a lookup for the moment before a full DHT refuses it. |
 | `fetch_wanted_lost_total` | counter | Wanted keys the fetch pool gave up on: their one lookup found no peers, or none served the dict. `verify_feed_lost_total{reason="no_metadata"}` counts these from the store's side once each lease ends, along with any other fetch that ended without upgrading its row. |
 
 ## Reindex log (X-index-watermark-guard, 2026-12-18)

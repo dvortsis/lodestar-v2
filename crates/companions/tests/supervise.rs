@@ -20,6 +20,7 @@ use lodestar_companions::adapter::{
     AdapterError, BoxFuture, GuardedHttp, Health, HealthStatus, ProbeRequest, ProbeResponse, Target,
 };
 use lodestar_companions::inputs::PortNumber;
+use lodestar_companions::manager::Outcome;
 use lodestar_companions::supervise::{
     Attention, Companion, EnvName, LogRing, NoHook, Probe, SpawnSpec, State, Status, Stop,
     Supervisor, Timings, pidfile, process,
@@ -352,6 +353,7 @@ async fn crashes_back_off_then_need_attention_until_restarted() {
     assert_eq!(s.state, State::NeedsAttention(Attention::CrashLoop));
     assert_eq!(s.restarts, 5);
     assert_eq!(s.last_exit, Some(3));
+    assert_eq!(Outcome::of(&s), Outcome::Ended(3));
     // It stays there: nothing restarts it.
     assert!(
         tokio::time::timeout(Duration::from_millis(300), rx.changed())
@@ -369,6 +371,31 @@ async fn crashes_back_off_then_need_attention_until_restarted() {
     .await;
     assert_eq!(s.state, State::NeedsAttention(Attention::CrashLoop));
     sup.shutdown().await;
+}
+
+/// A program that ends the moment it starts was started: whenever its end is
+/// seen, its exit code is kept.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_ends_at_once_was_started() {
+    // Side by side, so its end is met at every moment of a start.
+    let mut all = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        let data = data_dir();
+        let spec = companion(data.path(), "prowlarr", "crash", &[]).spawn;
+        all.spawn_blocking(move || {
+            let _data = data;
+            for round in 0..300 {
+                let started = process::spawn(&spec, &NoHook);
+                let mut started = started.unwrap_or_else(|e| panic!("round {round}: {e}"));
+                let exit = tokio::runtime::Handle::current().block_on(started.child.wait());
+                assert_eq!(exit.unwrap().code(), Some(3), "round {round}");
+            }
+        });
+    }
+    while let Some(done) = all.join_next().await {
+        done.unwrap();
+    }
 }
 
 /// What has to be done before a start is done before each one, a restart
@@ -396,6 +423,7 @@ async fn nothing_starts_until_its_preparation_worked() {
     })
     .await;
     assert_eq!((s.restarts, s.last_exit), (5, None), "it never ran");
+    assert_eq!(Outcome::of(&s), Outcome::NotStarted("start_failed"));
     assert_eq!(asked.load(Ordering::SeqCst), 5);
 
     ready.store(1, Ordering::SeqCst);
@@ -406,7 +434,7 @@ async fn nothing_starts_until_its_preparation_worked() {
         s.restarts == 10 && matches!(s.state, State::NeedsAttention(_))
     })
     .await;
-    assert_eq!(s.last_exit, Some(3), "it ran");
+    assert_eq!((s.last_exit, s.not_started), (Some(3), None), "it ran");
     assert_eq!(asked.load(Ordering::SeqCst), 10, "once before each run");
     sup.shutdown().await;
 }
@@ -640,6 +668,10 @@ async fn three_failed_health_checks_restart_it() {
     .await;
     let s = wait_status(&mut rx, "a health restart", |s| s.restarts >= 1).await;
     assert!(s.last_exit.is_some(), "it was stopped and reaped");
+    // It didn't end by itself, in this run or while the next one is up.
+    assert_eq!(Outcome::of(&s), Outcome::Silent);
+    let s = wait_status(&mut rx, "running again", |s| s.up && s.run >= 2).await;
+    assert_eq!(Outcome::of(&s), Outcome::Silent);
     assert!(health.calls.load(Ordering::SeqCst) >= 3);
     sup.shutdown().await;
 }
@@ -1358,6 +1390,13 @@ async fn a_port_already_in_use_is_never_started_on() {
     .await;
     assert_eq!(s.state, State::NeedsAttention(Attention::PortInUse));
     assert_eq!(Attention::PortInUse.code(), "port_in_use");
+    assert_eq!(Outcome::of(&s).code(), "start_port_taken");
+    // One that ended by itself first is told as that.
+    let ended = Status {
+        ended: Some(3),
+        ..s
+    };
+    assert_eq!(Outcome::of(&ended), Outcome::Ended(3));
     assert_eq!((s.run, s.pid), (0, None), "it was started");
     assert!(
         ring.lines().is_empty(),

@@ -270,8 +270,9 @@ impl Case {
         let out = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture", "--test-threads=1"])
             .env(CASE, self.to_string())
-            // As a worker runs (`lodestar`'s `thp.rs`).
+            // As a worker runs (`lodestar`'s `thp.rs` and `cli::worker`).
             .env("MIMALLOC_ALLOW_THP", "0")
+            .env("MIMALLOC_PURGE_DELAY", "10")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);

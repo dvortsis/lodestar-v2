@@ -23,7 +23,7 @@
 import { readFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { WCAG_22_AA } from '../a11y';
+import { animationsEnded, WCAG_22_AA } from '../a11y';
 import { fixtureSignIn } from '../support/fixture-session';
 
 const url = process.env.E2E_FIXTURE_URL;
@@ -63,6 +63,7 @@ async function loaded(page: Page, ready: Locator, where: string) {
 }
 
 async function noSeriousViolations(page: Page, where: string) {
+	await animationsEnded(page);
 	const { violations } = await new AxeBuilder({ page: page as unknown as AxePage })
 		.withTags(WCAG_22_AA)
 		.analyze();

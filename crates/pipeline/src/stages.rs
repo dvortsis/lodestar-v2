@@ -44,15 +44,15 @@ use crate::source_adult::AdultSources;
 use crate::worker::{PrepareStage, WorkerFunnel, collect};
 use crate::writer::WriterStats;
 
-pub use crate::worker::{Insert, OversizeCounts, Results, WorkerLeases};
+pub use crate::worker::{FINISHED_GRACE, Insert, OversizeCounts, Results, WorkerLeases};
 
 /// Keys per claim batch on the wire (§19.2: "≤ 512 or every 250 ms").
 pub const CLAIM_BATCH: usize = MAX_CLAIM_BATCH;
 /// The longest a claim waits for its batch to fill (§19.2).
 pub const CLAIM_WAIT: Duration = Duration::from_millis(250);
-/// Default cap on bytes queued for the coordinator on a remote worker
-/// (plan §4.3 WK-7).
-pub const OUTBOUND_BYTES: usize = 8 << 20;
+/// Default cap on bytes queued for the coordinator, or sent and not
+/// accepted yet, on a remote worker: at least four full batches.
+pub const OUTBOUND_BYTES: usize = 4 << 20;
 /// Default cap on fetched info dicts waiting to be prepared or being
 /// prepared, on a remote worker. Their prepared rows (up to about 3× a
 /// dict: each file becomes a `FileInfo`) count in plan Q5's "prepare ≤ 40".

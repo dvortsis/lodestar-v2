@@ -2,11 +2,15 @@
 // missing-API slots.
 import { render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { m } from '$lib/paraglide/messages.js';
+import { applyLocale } from '$lib/i18n/locale.svelte';
 import AboutScreen from './AboutScreen.svelte';
+import { info } from './testing/system';
 import {
 	diagnosticsText,
 	isStale,
 	links,
+	ownBuild,
 	problemUrl,
 	repoBase,
 	showUiBuild,
@@ -14,51 +18,6 @@ import {
 	versionText,
 	type System
 } from './logic';
-
-const info = (over: Partial<System> = {}): System =>
-	({
-		address_change: null,
-		build: {
-			commit: '0123456789abcdef0123456789abcdef01234567',
-			date: 1_700_000_000,
-			rustc: 'rustc 1.90.0',
-			target: 'x86_64-unknown-linux-musl',
-			ui_build_id: 'ui-1'
-		},
-		channel: 'stable',
-		connections: [],
-		data: {
-			cold_bytes: null,
-			database_bytes: 1024,
-			dir: '/home/someone/lodestar',
-			filesystem_warning: null,
-			free_bytes: null,
-			index_bytes: null,
-			logs_bytes: null
-		},
-		data_formats: { index: 'v3-t2', rebuild: null, store_schema: 12 },
-		deployment: { image_digest: null, image_tag: '0.5.2', kind: 'docker' },
-		diagnostics: {
-			changed: [{ name: 'network.proxy_url', source: 'env' }],
-			logging: 'normal',
-			recent_errors: 0
-		},
-		fixture: false,
-		host: {
-			arch: 'x86_64',
-			cpus: 4,
-			memory_bytes: 2 ** 31,
-			os: 'linux',
-			time_zone: 'Europe/Berlin'
-		},
-		repository: 'https://github.com/example/lodestar',
-		restart: {} as System['restart'],
-		restart_required: [],
-		started_at: 1_700_000_000,
-		uptime_s: 90,
-		version: '0.5.2',
-		...over
-	}) as System;
 
 describe('stale-tab check', () => {
 	it('is stale only when both builds are known and differ', () => {
@@ -106,6 +65,30 @@ describe('text and links', () => {
 		expect(links(info({ channel: 'nightly' }))?.source).toContain('/tree/0123456789abcdef');
 		expect(links(info({ repository: '' }))).toBeNull();
 	});
+	it('thanks for support without promising anything for it', () => {
+		// The approved words. Support is voluntary: no features, downloads or priority in return.
+		expect(m.settings_about_support({}, { locale: 'en' })).toBe(
+			"Lodestar is free. If it's useful to you, you can buy its maker a coffee."
+		);
+		expect(m.settings_about_support({}, { locale: 'zh' })).toBe(
+			'Lodestar 是免费的。如果它对你有用，可以请作者喝杯咖啡。'
+		);
+	});
+	it("asks for support only in the project's own build", () => {
+		const own = 'https://github.com/dvortsis/lodestar-v2';
+		for (const url of [own, `${own}.git`, `${own}/`, own.replace('dvortsis', 'Dvortsis')])
+			expect(ownBuild(url), url).toBe(true);
+		for (const url of [
+			'https://github.com/example/lodestar-v2',
+			`${own}-fork`,
+			`${own}/tree/main`,
+			own.replace('https', 'http'),
+			'',
+			null,
+			undefined
+		])
+			expect(ownBuild(url), String(url)).toBe(false);
+	});
 	it('prefills the issue only while the URL is short enough', () => {
 		const base = 'https://github.com/a/b';
 		expect(problemUrl(base, 'short')).toBe(`${base}/issues/new?body=short`);
@@ -118,7 +101,10 @@ describe('the screen', () => {
 	const json = (body: unknown, status = 200) =>
 		new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 	beforeEach(() => vi.stubGlobal('fetch', vi.fn()));
-	afterEach(() => vi.unstubAllGlobals());
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		applyLocale('en');
+	});
 
 	it('offers a reload when the server runs another UI build', async () => {
 		vi.mocked(fetch).mockImplementation(async (input) =>
@@ -144,6 +130,32 @@ describe('the screen', () => {
 		expect(await screen.findByRole('heading', { name: 'Lodestar 0.5.2' })).toBeTruthy();
 		expect(await screen.findByText("Couldn't read the update state.")).toBeTruthy();
 	});
+	it.each([
+		['en', 'Workers', /^Workers: On · 2 enabled · last contact 1 hour ago · \S.*\d/],
+		['zh', '工作节点', /^工作节点: 开 · 已启用 2 项 · 上次连接 1小时前 · \S.*\d/]
+	] as const)(
+		'reads each connection as one line, with its spaces (%s)',
+		async (lang, name, line) => {
+			applyLocale(lang);
+			const connections = [
+				{
+					kind: 'workers',
+					state: 'on',
+					count: 2,
+					last_checked_at: Date.now() / 1000 - 3600,
+					settings: 'workers'
+				}
+			] as System['connections'];
+			vi.mocked(fetch).mockImplementation(async (input) =>
+				String(input).includes('/system') ? json(info({ connections })) : json({}, 500)
+			);
+			render(AboutScreen);
+			const link = await screen.findByRole('link', { name });
+			const item = link.closest('li')!.cloneNode(true) as HTMLElement;
+			for (const el of item.querySelectorAll('.sr-only')) el.remove();
+			expect(item.textContent!.trim().replace(/\s+/g, ' ')).toMatch(line);
+		}
+	);
 	it('prints the tagline once (the lockup), marks external links with an icon and shows dates as text', async () => {
 		vi.mocked(fetch).mockImplementation(async (input) =>
 			String(input).includes('/system')
@@ -161,7 +173,7 @@ describe('the screen', () => {
 		for (const a of external) expect(a.querySelector('svg')).toBeTruthy();
 		// Started (and the update and connection checks) show the date as text, not only in a tooltip.
 		const started = screen.getByText('Started').nextElementSibling!;
-		expect(started.querySelector('span[aria-hidden="true"]')?.textContent).toMatch(/·.*\d/);
+		expect(started.querySelector('span[aria-hidden="true"]')?.textContent).toMatch(/^ · .*\d/);
 		// The build date is visible text in the row, not only a tooltip.
 		expect(screen.getByText('Build date').nextElementSibling?.textContent).toMatch(/\d/);
 	});

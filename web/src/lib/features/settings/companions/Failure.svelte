@@ -1,8 +1,8 @@
 <script lang="ts">
-	// Why the last start of a companion Lodestar installed failed, and what you can do about it.
+	// Why the last start of a companion failed, that of an install that was undone included, and what you can do about it.
 	import { m } from '$lib/paraglide/messages.js';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
-	import type { Companion } from './logic';
+	import { failureWords, isStart, type Companion } from './logic';
 
 	interface Props {
 		name: string;
@@ -20,7 +20,13 @@
 </script>
 
 <Banner kind="error" title={m.settings_companions_failed({ name })}>
-	{#if failure.code === 'login_not_asked'}
+	{#if isStart(failure.code)}
+		{#await import('./start') then { startWords }}
+			<p>{startWords(failure.code)}</p>
+		{:catch}
+			<p>{failureWords(null)}</p>
+		{/await}
+	{:else if failure.code === 'login_not_asked'}
 		<p>{m.settings_companions_failed_login({ name })}</p>
 	{:else if failure.code === 'login_not_saved'}
 		<p>{m.settings_companions_failed_saving({ name })}</p>

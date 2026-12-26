@@ -13,6 +13,9 @@ repository.workspace = true
 # (crates/crawler-sim): an in-memory socket, a seeded RNG, ordered
 # maps and fixed seen-filter keys. No production build enables it.
 testing = []
+# `testing` with production's hash maps in place of its ordered ones, for
+# measuring memory (tests/dht_memory.rs). Never with the simulator.
+testing-maps = ["testing"]
 
 [dependencies]
 lodestar-network-policy.workspace = true
@@ -27,8 +30,13 @@ socket2 = "0.6.5"
 tokio = { version = "1.54.1", features = ["net", "time", "rt", "macros", "sync"] }
 
 [dev-dependencies]
+mimalloc = { version = "0.1", default-features = false }
 proptest = "1.11.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "sync", "test-util", "io-util"] }
+
+[[test]]
+name = "dht_memory"
+required-features = ["testing-maps"]
 
 [lints]
 workspace = true

@@ -34,7 +34,7 @@ fn line(seed: u64, r: &Report) -> String {
     let u = &r.uncounted;
     format!(
         "seed {seed:#x}: CRASHES {} UNSAVED {} ENDED_SINCE {} MOVED {} MOVES_SKIPPED {} UNCOUNTED_ROWS {} \
-         UNCOUNTED_LOSSES {} UNCOUNTED_FINDS {} UNFOUND {} STRANDED {} REPLAYED {} SEGMENTS {} SKIPPED {} \
+         UNCOUNTED_LOSSES {} UNCOUNTED_FINDS {} UNFOUND {} STRANDED {} RELISTED {} REPLAYED {} SEGMENTS {} SKIPPED {} \
          AT_END {} STALE {} STALE_AT_END {} STALE_SKIPPED {} \
          MINOR {:?} OVERLAP_RESULTS {} OVERLAP_LOSSES {} UNNAMED {} \
          refused {:?} kills {:?} ends {:?} in {:?}",
@@ -48,6 +48,7 @@ fn line(seed: u64, r: &Report) -> String {
         u.finds,
         r.unfound,
         r.stranded,
+        r.relisted,
         r.replayed,
         r.segments_replayed,
         r.segments_skipped,
@@ -121,6 +122,20 @@ async fn smoke_seeds_stay_exactly_once_through_crashes_and_replays() {
         took < SMOKE_BUDGET,
         "the smoke seeds took {took:?}, over {SMOKE_BUDGET:?}"
     );
+}
+
+/// Results the coordinator accepted and lost in a crash leave their leases
+/// with a worker that's done with them. Each goes back once the worker's
+/// second list is due, with no new session, and its key is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leases_a_crash_left_with_a_worker_done_with_them_go_back() {
+    let (keys, r) =
+        (chaos_x2::accepted_and_lost(SMOKE_SEEDS[0]).await).unwrap_or_else(|e| panic!("{e}"));
+    assert!(keys > 0);
+    assert_eq!(r.stranded, keys, "each was with a worker done with it");
+    assert_eq!(r.relisted, 1);
+    assert_eq!(r.ends.get("returned"), Some(&(keys as u64)), "{:?}", r.ends);
+    assert_eq!(r.ends.get("stored"), Some(&(keys as u64)), "{:?}", r.ends);
 }
 
 #[test]

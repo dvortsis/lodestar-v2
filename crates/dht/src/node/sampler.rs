@@ -1,6 +1,7 @@
 //! Bounded BEP 51 admission. Capacity belongs to a request before it is sent.
-//! An indexed expiry set has exactly one record per cooldown: no stale heap
-//! records, compaction pauses, or per-packet scans of the address map.
+//! Each cooldown has one place in one order of ends: no stale records,
+//! compaction pauses, or per-packet scans of the address map. The records
+//! and counts sit in packed tables of a fixed size ([`table`]).
 //!
 //! With `dht.sampler_cooldown_split` on (X-sampler-cooldown-split), a full
 //! table no longer stops admission: the cooldown that ends soonest moves to
@@ -16,21 +17,32 @@
 //! apart from the frontier and goes first (X-escalate-full-table): its
 //! sample replaces its own record, so a full table doesn't hold it up.
 
-use std::collections::{BTreeSet, VecDeque};
-use std::net::{IpAddr, SocketAddr};
+use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::time::Instant;
 
 use super::CoolingReason;
-use super::limits::{Network, allocation, network};
-use super::transport::{Map, Set};
+use super::limits::{allocation, network};
+use table::{BlockKey, Counts, IpKey, Key, Order, Table, block_key, ip_key};
 
 use crate::compact::NodeInfo;
+
+mod table;
 
 const MAX_FRONTIER: usize = 20_000;
 const MAX_KNOWN: usize = crate::restart::MAX_ENTRIES;
 const RECLAIM_PER_TICK: usize = 1024;
+/// The heap a sampler takes with the split and escalation off, all of it
+/// with the first nodes, and never more: its records and their order, the
+/// counts per IP and per block, and the frontier with its index.
+const BYTES: usize = Table::bytes(MAX_KNOWN)
+    + Counts::<IpKey>::bytes(MAX_KNOWN + MAX_FRONTIER)
+    + 2 * Counts::<BlockKey>::bytes(MAX_KNOWN + MAX_FRONTIER)
+    + Counts::<Key>::bytes(MAX_FRONTIER)
+    + MAX_FRONTIER * size_of::<NodeInfo>();
+const _: () = assert!(BYTES <= 32 << 20);
 /// Cooldowns tried, soonest first, when one must leave a full table for the
 /// spill filter.
 const SPILL_TRIES: usize = 16;
@@ -135,7 +147,7 @@ enum State {
     InFlight { token: u64, streak: Option<Instant> },
     /// `struck`: a first failure's short cooldown (escalation on); when it
     /// ends the record becomes [`State::Struck`] instead of leaving. It's in
-    /// `short` and `struck`, not `expiry`.
+    /// [`Order::Short`] and [`Order::Streaks`], not in [`Order::Ends`].
     Cooling {
         until: Instant,
         token: u64,
@@ -155,8 +167,7 @@ enum State {
 
 #[derive(Debug)]
 pub(crate) struct Sampler {
-    states: Map<SocketAddr, State>,
-    expiry: BTreeSet<(Instant, u64, SocketAddr)>,
+    states: Table,
     frontier: VecDeque<NodeInfo>,
     /// Candidates that hold a table record, escalation on only
     /// (X-escalate-full-table): a streak whose short cooldown ended, or a
@@ -166,13 +177,13 @@ pub(crate) struct Sampler {
     /// frontier's own bound. Always empty with the switch off.
     held: VecDeque<NodeInfo>,
     /// Every queued address, in `frontier` or `held`.
-    queued: Set<SocketAddr>,
+    queued: Counts<Key>,
     /// How many addresses each IP and each block holds, queued or in
     /// `states` (an address in both counts once).
-    per_ip: Map<IpAddr, u32>,
-    per_network: Map<Network, u32>,
+    per_ip: Counts<IpKey>,
+    per_network: Counts<BlockKey>,
     /// IPv6 /48s ([`allocation`]).
-    per_allocation: Map<Network, u32>,
+    per_allocation: Counts<BlockKey>,
     capacity: usize,
     next_proof: u64,
     /// Restored records still cooling, and the running totals of
@@ -184,12 +195,6 @@ pub(crate) struct Sampler {
     split: bool,
     /// `dht.sample_backoff_escalate`.
     escalate: bool,
-    /// Streaks (escalation on only): `short` holds each first failure's
-    /// short cooldown by its end; `struck` holds every streak, cooling or
-    /// [`State::Struck`], by its `forget`. A plain cooldown is in `expiry`
-    /// alone.
-    short: BTreeSet<(Instant, u64, SocketAddr)>,
-    struck: BTreeSet<(Instant, u64, SocketAddr)>,
     /// Cooldowns moved out of a full table: made at the first move, so
     /// `None` until then and always with the switch off.
     spill: Option<spill::Spill>,
@@ -213,24 +218,27 @@ impl Default for Sampler {
 impl Sampler {
     /// `split` is `dht.sampler_cooldown_split`; off is today's sampler.
     pub fn new(split: bool) -> Self {
+        Self::sized(split, initial_capacity())
+    }
+
+    fn sized(split: bool, capacity: usize) -> Self {
+        // Every address counted holds a record or waits on the frontier.
+        let tracked = capacity + MAX_FRONTIER;
         Self {
-            states: Map::default(),
-            expiry: BTreeSet::new(),
+            states: Table::new(capacity),
             frontier: VecDeque::new(),
             held: VecDeque::new(),
-            queued: Set::default(),
-            per_ip: Map::default(),
-            per_network: Map::default(),
-            per_allocation: Map::default(),
-            capacity: initial_capacity(),
+            queued: Counts::new(MAX_FRONTIER),
+            per_ip: Counts::new(tracked),
+            per_network: Counts::new(tracked),
+            per_allocation: Counts::new(tracked),
+            capacity,
             next_proof: 0,
             restored_live: 0,
             restored_refused: 0,
             restored_honoured: 0,
             split,
             escalate: false,
-            short: BTreeSet::new(),
-            struck: BTreeSet::new(),
             spill: None,
             full: Duration::ZERO,
             full_checked: None,
@@ -240,26 +248,33 @@ impl Sampler {
     }
 
     /// `escalate` is `dht.sample_backoff_escalate`; off is today's
-    /// sampler, which never makes a [`State::Struck`] record.
+    /// sampler, which never makes a [`State::Struck`] record. Set before
+    /// the first node is offered: the counts are made anew.
     pub fn with_escalation(self, escalate: bool) -> Self {
-        Self { escalate, ..self }
+        debug_assert!(self.known() == 0 && self.frontier_len() == 0);
+        // The held queue counts too: a held address's record may leave
+        // while it waits.
+        let queues = MAX_FRONTIER * if escalate { 2 } else { 1 };
+        let tracked = self.capacity + queues;
+        Self {
+            escalate,
+            queued: Counts::new(queues),
+            per_ip: Counts::new(tracked),
+            per_network: Counts::new(tracked),
+            per_allocation: Counts::new(tracked),
+            ..self
+        }
     }
 
     #[cfg(test)]
     pub fn with_capacity(capacity: usize) -> Self {
-        Self {
-            capacity,
-            ..Self::default()
-        }
+        Self::sized(false, capacity)
     }
 
     /// The split sampler with a small table, for tests.
     #[cfg(test)]
     pub fn split_with_capacity(capacity: usize) -> Self {
-        Self {
-            capacity,
-            ..Self::new(true)
-        }
+        Self::sized(true, capacity)
     }
 
     /// The sampler with its spill filter made now, under `keys`, so a test
@@ -277,7 +292,7 @@ impl Sampler {
     fn table_eligible(&self, addr: &SocketAddr, now: Instant) -> bool {
         match self.states.get(addr) {
             None => true,
-            Some(State::Cooling { until, .. }) => *until <= now,
+            Some(State::Cooling { until, .. }) => until <= now,
             Some(State::Struck { .. }) => true,
             Some(State::InFlight { .. }) => false,
         }
@@ -308,13 +323,8 @@ impl Sampler {
             }
             // The soonest of each index, merged by the end each would be
             // moved with.
-            let mut tries: Vec<(Instant, u64, SocketAddr)> = self
-                .expiry
-                .iter()
-                .take(SPILL_TRIES)
-                .chain(self.struck.iter().take(SPILL_TRIES))
-                .copied()
-                .collect();
+            let mut tries = self.states.soonest(Order::Ends, SPILL_TRIES);
+            tries.extend(self.states.soonest(Order::Streaks, SPILL_TRIES));
             tries.sort_unstable();
             // The filter's clock starts at its first move.
             let spill = self.spill.get_or_insert_with(|| spill::Spill::new(now));
@@ -327,60 +337,24 @@ impl Sampler {
             }
             // The soonest that fits: a refusal (both its groups full) is
             // rare, so a few tries find room if there is any.
-            let Some(&(end, token, addr)) = tries
+            let Some(&(_, token, addr)) = tries
                 .iter()
                 .take(SPILL_TRIES)
                 .find(|(end, _, addr)| spill.insert(addr, *end, now))
             else {
                 return false;
             };
-            if self.struck.remove(&(end, token, addr)) {
-                if let Some(State::Cooling { until, .. }) = self.states.get(&addr) {
-                    self.short.remove(&(*until, token, addr));
-                }
-                self.take(&addr);
-                self.recount(&addr, true);
+            let streak = self.take(&addr).and_then(Self::streak_of).is_some();
+            self.recount(&addr, true);
+            if streak {
                 self.count_streak(StreakEvent::Spilled);
-                continue;
-            }
-            self.expiry.remove(&(end, token, addr));
-            if matches!(self.states.get(&addr), Some(State::Cooling { token: t, .. }) if *t == token)
-            {
-                self.take(&addr);
-                self.recount(&addr, true);
+            } else {
                 // A restored record that moves is honoured: the filter
                 // keeps it to its end at least (monitoring, P5).
                 self.retire(token);
             }
         }
         true
-    }
-
-    /// Removes a record's index entries (not the record): `expiry` for a
-    /// plain cooldown, `short` and `struck` for a streak. Returns whether
-    /// it was a streak.
-    fn unindex(&mut self, addr: SocketAddr, state: State) -> bool {
-        match state {
-            State::Cooling {
-                until,
-                token,
-                struck: true,
-                ..
-            } => {
-                self.short.remove(&(until, token, addr));
-                self.struck.remove(&(forget_of(until), token, addr));
-                true
-            }
-            State::Cooling { until, token, .. } => {
-                self.expiry.remove(&(until, token, addr));
-                false
-            }
-            State::Struck { forget, token } => {
-                self.struck.remove(&(forget, token, addr));
-                true
-            }
-            State::InFlight { streak, .. } => streak.is_some(),
-        }
     }
 
     /// A record's streak end (`forget`), if it has one.
@@ -397,8 +371,12 @@ impl Sampler {
         }
     }
 
+    fn is_queued(&self, addr: &SocketAddr) -> bool {
+        self.queued.get(&addr.into()) > 0
+    }
+
     fn tracked(&self, addr: &SocketAddr) -> bool {
-        self.queued.contains(addr) || self.states.contains_key(addr)
+        self.is_queued(addr) || self.states.contains(addr)
     }
 
     /// Whether a new address fits its IP's and its block's shares.
@@ -419,10 +397,10 @@ impl Sampler {
             .spill
             .as_ref()
             .map_or((0, 0, 0), |s| s.shares(addr, now));
-        count(&self.per_ip, ip) + si < MAX_PER_IP
-            && count(&self.per_network, network(ip)) + sn < net_cap
+        self.per_ip.get(&ip_key(ip)) + si < MAX_PER_IP
+            && self.per_network.get(&block_key(network(ip))) + sn < net_cap
             && allocation(ip)
-                .is_none_or(|a| count(&self.per_allocation, a) + sa < MAX_PER_V6_ALLOCATION)
+                .is_none_or(|a| self.per_allocation.get(&block_key(a)) + sa < MAX_PER_V6_ALLOCATION)
     }
 
     /// Updates the shares after `addr` was (`was`) or wasn't tracked
@@ -433,19 +411,19 @@ impl Sampler {
             return;
         }
         let ip = addr.ip().to_canonical();
-        let net = network(ip);
-        let alloc = allocation(ip);
+        let net = block_key(network(ip));
+        let alloc = allocation(ip).map(block_key);
         if now {
-            *self.per_ip.entry(ip).or_default() += 1;
-            *self.per_network.entry(net).or_default() += 1;
+            self.per_ip.add(ip_key(ip));
+            self.per_network.add(net);
             if let Some(a) = alloc {
-                *self.per_allocation.entry(a).or_default() += 1;
+                self.per_allocation.add(a);
             }
         } else {
-            decrement(&mut self.per_ip, ip);
-            decrement(&mut self.per_network, net);
+            self.per_ip.sub(&ip_key(ip));
+            self.per_network.sub(&net);
             if let Some(a) = alloc {
-                decrement(&mut self.per_allocation, a);
+                self.per_allocation.sub(&a);
             }
         }
     }
@@ -459,7 +437,7 @@ impl Sampler {
     pub fn offer(&mut self, mut node: NodeInfo, now: Instant) -> bool {
         node.addr = lodestar_network_policy::normalize(node.addr);
         if matches!(self.states.get(&node.addr), Some(State::Cooling { until, token, .. })
-            if *until > now && token & (PROOF_TOKEN | RESTORED) == PROOF_TOKEN | RESTORED)
+            if until > now && token & (PROOF_TOKEN | RESTORED) == PROOF_TOKEN | RESTORED)
         {
             self.restored_refused += 1;
         }
@@ -467,25 +445,32 @@ impl Sampler {
         // X-escalate-full-table: with escalation on, a node that holds a
         // record waits apart, so neither a full frontier nor a full table
         // holds it up. It's already tracked, so its shares don't change.
-        if self.escalate && self.states.contains_key(&node.addr) {
+        if self.escalate && self.states.contains(&node.addr) {
             if self.held.len() < MAX_FRONTIER
-                && !self.queued.contains(&node.addr)
+                && !self.is_queued(&node.addr)
                 && self.table_eligible(&node.addr, now)
                 && !self.spilled(&node.addr, now)
             {
-                self.queued.insert(node.addr);
+                self.queued.add((&node.addr).into());
+                if self.held.capacity() < MAX_FRONTIER {
+                    self.held.reserve_exact(MAX_FRONTIER - self.held.len());
+                }
                 self.held.push_back(node);
                 return true;
             }
             return false;
         }
         if self.frontier.len() < MAX_FRONTIER
-            && !self.queued.contains(&node.addr)
+            && !self.is_queued(&node.addr)
             && self.table_eligible(&node.addr, now)
             && (was || self.has_room(&node.addr, now))
             && !self.spilled(&node.addr, now)
         {
-            self.queued.insert(node.addr);
+            self.queued.add((&node.addr).into());
+            if self.frontier.capacity() < MAX_FRONTIER {
+                self.frontier
+                    .reserve_exact(MAX_FRONTIER - self.frontier.len());
+            }
             self.frontier.push_back(node);
             self.recount(&node.addr, was);
             return true;
@@ -507,7 +492,7 @@ impl Sampler {
             return None;
         }
         while let Some(n) = self.frontier.pop_front() {
-            self.queued.remove(&n.addr);
+            self.queued.sub(&(&n.addr).into());
             self.recount(&n.addr, true);
             if self.eligible(&n.addr, now) {
                 return Some(n);
@@ -523,8 +508,8 @@ impl Sampler {
     /// not be sampled is dropped, as the frontier drops one.
     fn next_held(&mut self, now: Instant) -> Option<NodeInfo> {
         while let Some(n) = self.held.pop_front() {
-            self.queued.remove(&n.addr);
-            if self.states.contains_key(&n.addr) {
+            self.queued.sub(&(&n.addr).into());
+            if self.states.contains(&n.addr) {
                 // Still tracked by its record: its shares don't change.
                 if self.eligible(&n.addr, now) {
                     return Some(n);
@@ -545,14 +530,10 @@ impl Sampler {
         // The streak carries into the sample, so its failure escalates.
         let streak = match self.take(&addr) {
             Some(state @ State::Cooling { token, .. }) => {
-                self.unindex(addr, state);
                 self.retire(token);
                 Self::streak_of(state)
             }
-            Some(state) => {
-                self.unindex(addr, state);
-                Self::streak_of(state)
-            }
+            Some(state) => Self::streak_of(state),
             None => None,
         }
         // A streak that has ended but wasn't pruned yet (an abort can bring
@@ -583,7 +564,7 @@ impl Sampler {
     /// off, except that a streak it carried stays (it's no restriction),
     /// so a failed send can't reset one.
     pub fn abort(&mut self, addr: SocketAddr, token: u64) -> bool {
-        let Some(State::InFlight { token: t, streak }) = self.states.get(&addr).copied() else {
+        let Some(State::InFlight { token: t, streak }) = self.states.get(&addr) else {
             return false;
         };
         if t != token {
@@ -591,7 +572,6 @@ impl Sampler {
         }
         if let Some(forget) = streak {
             self.put(addr, State::Struck { forget, token });
-            self.struck.insert((forget, token, addr));
         } else {
             self.take(&addr);
             self.recount(&addr, true);
@@ -649,7 +629,7 @@ impl Sampler {
         // proof's bit (the actor never hands out one at or past it), which
         // is how a snapshot tells a sample's cooldown from a seal.
         debug_assert!(token & PROOF_TOKEN == 0, "a wire token below PROOF_TOKEN");
-        let Some(State::InFlight { token: t, streak }) = self.states.get(&addr).copied() else {
+        let Some(State::InFlight { token: t, streak }) = self.states.get(&addr) else {
             return false;
         };
         if t != token {
@@ -705,7 +685,7 @@ impl Sampler {
         now: Instant,
     ) -> bool {
         debug_assert!(token & PROOF_TOKEN == 0, "a wire token below PROOF_TOKEN");
-        let Some(State::InFlight { token: t, streak }) = self.states.get(&addr).copied() else {
+        let Some(State::InFlight { token: t, streak }) = self.states.get(&addr) else {
             return false;
         };
         if t != token {
@@ -754,12 +734,6 @@ impl Sampler {
                 reason,
             },
         );
-        if struck {
-            self.short.insert((until, token, addr));
-            self.struck.insert((forget_of(until), token, addr));
-        } else {
-            self.expiry.insert((until, token, addr));
-        }
     }
 
     /// Sets `addr`'s record, keeping [`Sampler::cooling_by`] exact.
@@ -767,7 +741,7 @@ impl Sampler {
         if let State::Cooling { reason, .. } = state {
             self.cooling_by[reason as usize] += 1;
         }
-        let old = self.states.insert(addr, state);
+        let old = self.states.put(addr, state);
         if let Some(old) = old {
             self.uncount(old);
         }
@@ -776,7 +750,7 @@ impl Sampler {
 
     /// Removes `addr`'s record, keeping [`Sampler::cooling_by`] exact.
     fn take(&mut self, addr: &SocketAddr) -> Option<State> {
-        let old = self.states.remove(addr);
+        let old = self.states.take(addr);
         if let Some(old) = old {
             self.uncount(old);
         }
@@ -802,58 +776,34 @@ impl Sampler {
             }
         }
         for _ in 0..RECLAIM_PER_TICK {
-            let Some(&(until, token, addr)) = self.expiry.first() else {
+            let Some((until, token, addr)) = self.states.first(Order::Ends) else {
                 break;
             };
             if until > now {
                 break;
             }
-            self.expiry.pop_first();
-            if matches!(self.states.get(&addr), Some(State::Cooling { token: t, .. }) if *t == token)
-            {
-                self.take(&addr);
-                self.recount(&addr, true);
-                self.retire(token);
-            }
+            self.take(&addr);
+            self.recount(&addr, true);
+            self.retire(token);
         }
         // A first failure's short cooldown ended: the node may be sampled,
         // and the streak stays until its `forget`.
         for _ in 0..RECLAIM_PER_TICK {
-            let Some(&(until, token, addr)) = self.short.first() else {
+            let Some((until, token, addr)) = self.states.first(Order::Short) else {
                 break;
             };
             if until > now {
                 break;
             }
-            self.short.pop_first();
-            if matches!(self.states.get(&addr), Some(State::Cooling { token: t, struck: true, .. }) if *t == token)
-            {
-                let forget = forget_of(until);
-                self.put(addr, State::Struck { forget, token });
-            }
+            let forget = forget_of(until);
+            self.put(addr, State::Struck { forget, token });
         }
         for _ in 0..RECLAIM_PER_TICK {
-            let Some(&(forget, token, addr)) = self.struck.first() else {
+            let Some((forget, _, addr)) = self.states.first(Order::Streaks) else {
                 break;
             };
             if forget > now {
                 break;
-            }
-            self.struck.pop_first();
-            match self.states.get(&addr).copied() {
-                Some(State::Struck { token: t, .. }) if t == token => {}
-                // Its short cooldown ends before its `forget`, so this
-                // needs `short` to lag by nearly the full backoff; if it
-                // ever did, the record still leaves with both entries.
-                Some(State::Cooling {
-                    until,
-                    token: t,
-                    struck: true,
-                    ..
-                }) if t == token => {
-                    self.short.remove(&(until, token, addr));
-                }
-                _ => continue,
             }
             self.take(&addr);
             self.recount(&addr, true);
@@ -880,7 +830,7 @@ impl Sampler {
     /// Sampling is gated until seeding is done, so nothing is in flight.
     pub fn restore(&mut self, addr: SocketAddr, until: Instant) {
         let addr = lodestar_network_policy::normalize(addr);
-        match self.states.get(&addr).copied() {
+        match self.states.get(&addr) {
             // Can't happen (sampling waits for seeding), but if it did, the
             // restored restriction wins: the in-flight sample's completion
             // then fails its token check and can't shorten it.
@@ -892,13 +842,10 @@ impl Sampler {
             }
             // Can't happen either (nothing was sampled yet); the
             // restriction replaces the streak.
-            Some(state @ State::Struck { .. }) => {
-                self.unindex(addr, state);
-                self.count_streak(StreakEvent::Dropped);
-            }
+            Some(State::Struck { .. }) => self.count_streak(StreakEvent::Dropped),
             Some(State::Cooling { until: u, .. }) if u >= until => return,
             Some(state @ State::Cooling { token, .. }) => {
-                if self.unindex(addr, state) {
+                if Self::streak_of(state).is_some() {
                     self.count_streak(StreakEvent::Dropped);
                 }
                 if token & (PROOF_TOKEN | RESTORED) == PROOF_TOKEN | RESTORED {
@@ -923,7 +870,7 @@ impl Sampler {
             .states
             .iter()
             .filter_map(|(a, s)| match s {
-                State::InFlight { streak, .. } => Some((*a, streak.is_some())),
+                State::InFlight { streak, .. } => Some((a, streak.is_some())),
                 _ => None,
             })
             .collect();
@@ -949,13 +896,13 @@ impl Sampler {
     pub fn restrictions(&self, now: Instant) -> impl Iterator<Item = (SocketAddr, Instant)> + '_ {
         let bound = now + MAX_INTERVAL;
         self.states.iter().filter_map(move |(addr, s)| match s {
-            State::Cooling { until, token, .. } if *until > now => {
+            State::Cooling { until, token, .. } if until > now => {
                 let until = if token & PROOF_TOKEN == 0 {
-                    (*until).min(bound)
+                    until.min(bound)
                 } else {
-                    *until
+                    until
                 };
-                Some((*addr, until))
+                Some((addr, until))
             }
             _ => None,
         })
@@ -1012,7 +959,7 @@ impl Sampler {
         self.states.len()
     }
     pub fn cooling(&self) -> usize {
-        self.expiry.len() + self.short.len()
+        self.states.count(Order::Ends) + self.states.count(Order::Short)
     }
     pub fn inflight(&self) -> usize {
         self.known() - self.cooling() - self.struck()
@@ -1029,9 +976,9 @@ impl Sampler {
     #[cfg(test)]
     pub fn recount_cooling(&self) -> [usize; CoolingReason::ALL.len()] {
         let mut by = [0; CoolingReason::ALL.len()];
-        for s in self.states.values() {
+        for (_, s) in self.states.iter() {
             if let State::Cooling { reason, .. } = s {
-                by[*reason as usize] += 1;
+                by[reason as usize] += 1;
             }
         }
         by
@@ -1048,15 +995,19 @@ impl Sampler {
     #[cfg(test)]
     pub fn live_streaks(&self) -> usize {
         self.states
-            .values()
-            .filter(|s| Self::streak_of(**s).is_some())
+            .iter()
+            .filter(|(_, s)| Self::streak_of(*s).is_some())
             .count()
     }
     /// Remembered streaks whose short cooldown ended (escalation on only).
     pub fn struck(&self) -> usize {
         // Every short cooldown is also a streak (`cool`, `prune`).
-        debug_assert!(self.short.len() <= self.struck.len());
-        self.struck.len().saturating_sub(self.short.len())
+        let (short, streaks) = (
+            self.states.count(Order::Short),
+            self.states.count(Order::Streaks),
+        );
+        debug_assert!(short <= streaks);
+        streaks.saturating_sub(short)
     }
     /// Whether the sampler can't admit anyone: the table is full and,
     /// with the split on, no cooldown can move to the filter. With the
@@ -1074,7 +1025,7 @@ impl Sampler {
         self.held.is_empty()
             && self.known() >= self.capacity
             && !(self.split
-                && !(self.expiry.is_empty() && self.struck.is_empty())
+                && self.states.count(Order::Ends) + self.states.count(Order::Streaks) > 0
                 && self.spill.as_ref().is_none_or(spill::Spill::has_room))
     }
 
@@ -1100,6 +1051,29 @@ impl Sampler {
     /// [`prune`]: Self::prune
     pub fn spill_used(&self) -> usize {
         self.spill.as_ref().map_or(0, spill::Spill::live_count)
+    }
+
+    /// The most buckets a search looks at: for a record, and for a count.
+    #[cfg(test)]
+    fn longest_searches(&self) -> (usize, usize) {
+        let counts = self
+            .per_ip
+            .longest_search()
+            .max(self.per_network.longest_search())
+            .max(self.per_allocation.longest_search())
+            .max(self.queued.longest_search());
+        (self.states.longest_search(), counts)
+    }
+
+    /// The heap its tables and queues hold, the spill filter's apart.
+    #[cfg(test)]
+    pub fn heap_bytes(&self) -> usize {
+        self.states.heap_bytes()
+            + self.per_ip.heap_bytes()
+            + self.per_network.heap_bytes()
+            + self.per_allocation.heap_bytes()
+            + self.queued.heap_bytes()
+            + (self.frontier.capacity() + self.held.capacity()) * size_of::<NodeInfo>()
     }
 
     /// Spill slots in use and the filter's heap bytes (0, 0 with the
@@ -1153,24 +1127,6 @@ impl Drop for TestCapacity {
 /// full backoff, when the switch-off cooldown would have ended.
 fn forget_of(until: Instant) -> Instant {
     until - FIRST_FAILURE_BACKOFF + MAX_INTERVAL
-}
-
-/// A share's count; zero when the key holds nothing.
-fn count<K: Ord + std::hash::Hash>(map: &Map<K, u32>, key: K) -> u32 {
-    map.get(&key).copied().unwrap_or(0)
-}
-
-/// Lowers a share's count, dropping the key at zero so the maps hold only
-/// live IPs and blocks.
-fn decrement<K: Ord + std::hash::Hash>(map: &mut Map<K, u32>, key: K) {
-    let Some(n) = map.get_mut(&key) else {
-        debug_assert!(false, "a share released that was never counted");
-        return;
-    };
-    *n -= 1;
-    if *n == 0 {
-        map.remove(&key);
-    }
 }
 
 /// X-sampler-cooldown-split's cooldown memory: a fixed table of 32-bit
@@ -1894,18 +1850,25 @@ pub(crate) mod spill {
 }
 
 #[cfg(test)]
+mod compare_tests;
+#[cfg(test)]
 mod escalate_tests;
 #[cfg(test)]
 mod horizon_tests;
 #[cfg(test)]
+mod reference;
+#[cfg(test)]
 mod split_tests;
 #[cfg(test)]
 mod streak_tests;
+#[cfg(test)]
+mod table_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::compact::NodeId;
+    use std::collections::{HashMap, HashSet};
 
     fn n(i: u32) -> NodeInfo {
         NodeInfo {
@@ -2089,19 +2052,24 @@ mod tests {
         let _ = s.complete_scaled(n(1).addr, PROOF_TOKEN | 1, MAX_INTERVAL, 1, now);
     }
 
-    type Counts = (Map<IpAddr, u32>, Map<Network, u32>, Map<Network, u32>);
+    type Shares = (
+        HashMap<IpKey, u32>,
+        HashMap<BlockKey, u32>,
+        HashMap<BlockKey, u32>,
+    );
 
     /// The shares, recomputed from scratch.
-    fn recounted(s: &Sampler) -> Counts {
-        let mut tracked: Set<SocketAddr> = s.queued.clone();
-        tracked.extend(s.states.keys().copied());
-        let (mut ips, mut nets, mut allocs) = (Map::default(), Map::default(), Map::default());
+    fn recounted(s: &Sampler) -> Shares {
+        let mut tracked: HashSet<SocketAddr> =
+            s.frontier.iter().chain(&s.held).map(|n| n.addr).collect();
+        tracked.extend(s.states.iter().map(|(a, _)| a));
+        let (mut ips, mut nets, mut allocs) = Shares::default();
         for a in tracked {
             let ip = a.ip().to_canonical();
-            *ips.entry(ip).or_default() += 1;
-            *nets.entry(network(ip)).or_default() += 1;
+            *ips.entry(ip_key(ip)).or_default() += 1;
+            *nets.entry(block_key(network(ip))).or_default() += 1;
             if let Some(al) = allocation(ip) {
-                *allocs.entry(al).or_default() += 1;
+                *allocs.entry(block_key(al)).or_default() += 1;
             }
         }
         (ips, nets, allocs)
@@ -2137,7 +2105,7 @@ mod tests {
     #[test]
     fn one_ip_holds_at_most_its_share() {
         for ip in ["10.0.0.1", "2001:db8::1"] {
-            let ip: IpAddr = ip.parse().unwrap();
+            let ip: std::net::IpAddr = ip.parse().unwrap();
             let mut s = Sampler::default();
             let held = push(
                 &mut s,
@@ -2303,10 +2271,14 @@ mod tests {
                     _ => {}
                 }
                 // Every queued address is in the frontier or held, once.
-                let queued: Set<SocketAddr> =
-                    s.frontier.iter().chain(&s.held).map(|n| n.addr).collect();
+                let queued: HashMap<Key, u32> = s
+                    .frontier
+                    .iter()
+                    .chain(&s.held)
+                    .map(|n| ((&n.addr).into(), 1))
+                    .collect();
                 prop_assert_eq!(queued.len(), s.frontier.len() + s.held.len());
-                prop_assert_eq!(&queued, &s.queued);
+                prop_assert_eq!(queued, s.queued.iter().collect());
                 if !escalate {
                     prop_assert!(s.held.is_empty());
                 }
@@ -2314,12 +2286,12 @@ mod tests {
                     prop_assert!(s.known() <= capacity);
                 }
                 let (ips, nets, allocs) = recounted(&s);
-                prop_assert_eq!(&s.per_ip, &ips);
-                prop_assert_eq!(&s.per_network, &nets);
-                prop_assert_eq!(&s.per_allocation, &allocs);
+                prop_assert_eq!(s.per_ip.iter().collect::<HashMap<_, _>>(), ips.clone());
+                prop_assert_eq!(s.per_network.iter().collect::<HashMap<_, _>>(), nets.clone());
+                prop_assert_eq!(s.per_allocation.iter().collect::<HashMap<_, _>>(), allocs.clone());
                 if !restored {
                     prop_assert!(ips.values().all(|n| *n <= MAX_PER_IP));
-                    let cap = |k: &Network| if k.0 == 4 { MAX_PER_V4_NETWORK } else { MAX_PER_V6_NETWORK };
+                    let cap = |k: &BlockKey| if k[0] == 4 { MAX_PER_V4_NETWORK } else { MAX_PER_V6_NETWORK };
                     prop_assert!(nets.iter().all(|(k, n)| *n <= cap(k)));
                     prop_assert!(allocs.values().all(|n| *n <= MAX_PER_V6_ALLOCATION));
                 }

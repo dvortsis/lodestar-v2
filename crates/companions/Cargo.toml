@@ -51,6 +51,10 @@ rustix = { version = "=1.1.6", features = ["fs", "process"] }
 # The Q3 (b) sandbox (CMP-4b, plan Q13): safe Landlock bindings.
 landlock = "=0.4.7"
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A test's stand-in for systemd's `RestrictSUIDSGID=` (`tests/limits.rs`).
+seccompiler = "=0.5.0"
+
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 # This machine's own addresses (`loopback::host_addresses`), as
 # lodestar-network-policy reads them; already in the lock file.

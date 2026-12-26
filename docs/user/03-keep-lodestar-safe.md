@@ -676,13 +676,20 @@ This update is one-way: v0.5.1 can't open your library afterwards. It also rebui
      $env:LODESTAR_DATA_DIR = 'C:\ProgramData\Lodestar'
      ```
 
-   - **Windows portable ZIP:** stop Lodestar with **Ctrl+C**. Copy the whole `data` folder to another disk.
-   - **Linux service:** stop Lodestar and copy its folder. Replace `/mnt/backup` with a private folder on another disk:
+   - **Windows portable ZIP:** stop Lodestar with **Ctrl+C**. On another disk, make a new folder with today's date in its name, such as `Lodestar 2026-12-26`. Copy the whole `data` folder into it. Never copy over an older copy: the two would mix.
+   - **Linux service:** in a terminal, paste this whole block. Replace `/mnt/backup` with a private folder that exists on another disk:
 
      ```bash
-     sudo systemctl stop lodestar
-     sudo cp -a /var/lib/private/lodestar /mnt/backup/lodestar-v0.5.1
+     COPY="/mnt/backup/lodestar-$(date +%Y%m%d-%H%M%S)" &&
+     sudo systemctl stop lodestar &&
+     sudo cp -aT /var/lib/private/lodestar "$COPY.part" &&
+     sudo mv -T "$COPY.part" "$COPY" &&
+     echo "Copy finished: $COPY"
      ```
+
+     **Result:** The last line says `Copy finished:` and the copy's folder. Write that name down: it's your way back. Each copy gets a folder of its own, named after the date and time.
+
+     Without that line, the copy isn't complete. Read the message above it, fix what it names and paste the block again. You can delete a folder whose name ends in `.part`.
 
 2. Check the free space where Lodestar keeps its data. Allow twice the figure for your library, and at least 2 GB.
    - Without room for a copy of your database, v0.6.1 doesn't start. It changes nothing, and the log says how much it needs.
@@ -1110,16 +1117,37 @@ The update from v0.5.1 saved a copy in the data folder before it changed your li
 
 Use the copy you made before the update. What you deleted or blocked since then comes back, so block it again.
 
-1. Stop Lodestar.
-2. Replace the data folder with your copy. On the portable ZIP, that's the `data` folder. On Linux, with your own folder in place of `/mnt/backup`:
+1. Put your copy back.
+   - **Windows portable ZIP:** stop Lodestar with **Ctrl+C**. Rename the `data` folder beside `lodestar.exe`, for example to `data newer 2026-12-26`. Then copy the `data` folder from your copy to its place. Never copy it over the old one: the two would mix.
+   - **Linux service:** in a terminal, list your copies, with your own folder in place of `/mnt/backup`:
 
-    ```bash
-    sudo mv /var/lib/private/lodestar /var/lib/private/lodestar-v0.6.1
-    sudo cp -a /mnt/backup/lodestar-v0.5.1 /var/lib/private/lodestar
-    ```
+     ```bash
+     sudo ls -1 /mnt/backup
+     ```
 
-3. **Do you use VPN interface?** v0.5.1 doesn't have that setting. Before you start v0.5.1, turn on the kill switch in your VPN app.
-4. Install the [v0.5.1 download](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1) the way you installed v0.6.1, and start it.
+     Choose the last one from before the update. Its name holds the date and time, such as `lodestar-20261226-031500`. One that ends in `.part` isn't complete. A copy made with an older version of this guide can have another name, such as `lodestar-v0.5.1`.
+
+     In the same terminal, paste this whole block, with your copy's folder in the first line:
+
+     ```bash
+     COPY="/mnt/backup/<your-copy>"
+     NOW="$(date +%Y%m%d-%H%M%S)"
+     if [ "${COPY%.part}" = "$COPY" ] && sudo test -f "$COPY/lodestar.db"; then
+       sudo systemctl stop lodestar &&
+       sudo cp -aT "$COPY" "/var/lib/private/lodestar-back-$NOW" &&
+       sudo mv -T /var/lib/private/lodestar "/var/lib/private/lodestar-newer-$NOW" &&
+       sudo mv -T "/var/lib/private/lodestar-back-$NOW" /var/lib/private/lodestar &&
+       echo "Your copy is back. The newer library is in /var/lib/private/lodestar-newer-$NOW"
+     else
+       echo "No complete copy of Lodestar in $COPY. Nothing was changed."
+     fi
+     ```
+
+     **Result:** The last line says `Your copy is back.` The newer library stays beside it until you delete it.
+
+     Without that line, your library is still the newer one. Fix what the message names, such as a full disk, and paste the block again. You can delete a folder whose name starts with `lodestar-back-`.
+2. **Do you use VPN interface?** v0.5.1 doesn't have that setting. Before you start v0.5.1, turn on the kill switch in your VPN app.
+3. Install the [v0.5.1 download](https://github.com/dvortsis/lodestar-v2/releases/tag/v0.5.1) the way you installed v0.6.1, and start it.
    **Result:** Lodestar runs v0.5.1 with your library from before the update.
 
 #### If you update to v0.6.1 again later

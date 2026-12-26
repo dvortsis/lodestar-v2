@@ -505,7 +505,7 @@ class Signatures(Case):
 
     def test_a_key_with_an_expired_unused_subkey_still_verifies(self):
         fpr = self.gpg.new_key("old", "--faked-system-time", "20200101T000000")
-        self.gpg.run("--faked-system-time", "20200101T000000", "--quick-add-key", fpr, "ed25519", "sign", "2021-01-01")
+        self.gpg.run("--faked-system-time", "20200102T000000", "--quick-add-key", fpr, "ed25519", "sign", "2021-01-01")
         self.gpg.export(fpr)
         shutil.copy(self.gpg.keys / f"{fpr}.asc", self.keys / f"{fpr}.asc")
         sig = self.gpg.run("--armor", "--local-user", fpr + "!", "--detach-sign", data=BODY)

@@ -664,7 +664,7 @@ impl Proof {
             let snapshot = restart::capture_now(
                 clock.as_ref(),
                 run,
-                sampler.restrictions(now).collect::<Vec<_>>(),
+                sampler.restrictions(now),
                 None,
                 |mono| sampler.spill_export(mono, horizon),
                 self.horizon_s,

@@ -60,7 +60,7 @@ The service that turns names such as `example.com` into addresses. Whoever runs 
 
 ## Drain
 
-A worker action. The worker finishes the work it holds, then stops. Resume undoes it.
+A worker action. The worker hands its work back and stops, and stops again each time it starts, until you select Resume or the main Lodestar restarts.
 
 ## Dynamic port range
 
@@ -160,7 +160,7 @@ The Windows feature that shows "Windows protected your PC" for apps it doesn't r
 
 ## Spool
 
-A worker's on-disk queue. While the worker can't reach the main Lodestar, it keeps crawling into the spool and sends it when it reconnects.
+A worker's on-disk queue. When the worker can't reach the main Lodestar, it stops crawling. It keeps here what it had already fetched, up to 1 GB and for up to a day, and sends it when it reconnects.
 
 ## SQLite
 

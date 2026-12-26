@@ -443,6 +443,9 @@ const settingsCompanionsRoute = [/features\/settings\/companions\/Route\.svelte$
 const settingsCompanionsLogin = [/features\/settings\/companions\/(Login|Failure)\.svelte$/];
 // And whom that login is asked of (X-sec-S6-05-b), which opens from its row.
 const settingsCompanionsAsk = [/features\/settings\/companions\/LoginAsk\.svelte$/];
+// How far a start got, in words (X-cmp-first-start): it loads once a start has failed, for the row, the
+// install dialog, Sources' setup and the wizard, so each of those stops at it. Its own entry below.
+const companionsStart = [/features\/settings\/companions\/start\.ts$/];
 // Outputs (OUT-2): the icon and purpose line load after the first view, like Companions'; its
 // 18+ dialog and Security's key flows (through `key-flows.ts`) load on the first press that needs them.
 const settingsOutputsModules = [/features\/settings\/outputs\/icon\.ts$/];
@@ -506,6 +509,7 @@ const settingsFirstView = [
 	...settingsUpdatesParts,
 	...settingsCompanionsModules,
 	...settingsCompanionsParts,
+	...companionsStart,
 	...settingsOutputsModules,
 	...settingsOutputsParts,
 	...settingsWorkersModules,
@@ -591,7 +595,8 @@ const eventNamesLimits = {
 	workers: '7488 B',
 	api: '650 B',
 	// X-cmp-home-guard (runner grant, 2026-12-25): 1,160 → 1,164 B, measured 1,164 B: a failed start too.
-	companions: '1164 B',
+	// X-cmp-first-start (runner grant, 2026-12-25): 1,164 → 1,254 B, measured 1,242 B: a start that failed.
+	companions: '1254 B',
 	// runner §2.26, X-tls-root-load-event: measured 1220 B with the two root-load events, + 300 B.
 	integrations: '1520 B',
 	// runner §2.26, X-healthz-count-async: measured 3432 B with the torrents-counted event and the
@@ -774,6 +779,7 @@ const settingsHandBuilt = bodyKeys.map((key) => ({
 					...settingsUpdatesParts,
 					...settingsCompanionsModules,
 					...settingsCompanionsParts,
+					...companionsStart,
 					...settingsOutputsModules,
 					...settingsOutputsParts,
 					...settingsWorkersModules,
@@ -960,12 +966,12 @@ const settingsWorkersModulesLazy = requireMeasuredJs(
 const companionsFirstView =
 	settingsHandBuilt.find(({ name }) => name === 'CompanionsScreen')?.files ?? [];
 // Both stop at Security's password dialog (the route editor's save), measured in Security's parts.
-const companionsPartsOf = (keep) => [
+const companionsPartsOf = (keep, stop = companionsStart) => [
 	...new Set(
 		Object.keys(manifest)
 			.filter(keep)
 			.flatMap((key) =>
-				ownChunk(key, [...settingsOnDemand, ...settingsEdit, ...settingsSecurity], false, [
+				ownChunk(key, [...settingsOnDemand, ...settingsEdit, ...settingsSecurity, ...stop], false, [
 					...settingsShellView,
 					...companionsFirstView
 				])
@@ -981,6 +987,10 @@ const settingsCompanionsPartsLazy = requireMeasuredJs(
 			!settingsCompanionsLogin.some((re) => re.test(key)) &&
 			!settingsCompanionsAsk.some((re) => re.test(key))
 	)
+);
+const companionsStartLazy = requireMeasuredJs(
+	'Companions start failure (on demand)',
+	companionsPartsOf((key) => companionsStart.some((re) => re.test(key)), [])
 );
 const settingsCompanionsAskLazy = requireMeasuredJs(
 	'Settings companions login setting (on demand)',
@@ -1119,7 +1129,7 @@ const sourcesConfigLazy = (() => {
 const sourcesCompanionLazy = filtersLazy({
 	name: 'Sources companion chip and setup (on demand)',
 	keys: sourcesCompanion,
-	stop: [...sourcesLater, ...sourcesConfig]
+	stop: [...sourcesLater, ...sourcesConfig, ...companionsStart]
 });
 const filtersPackImpactLazy = filtersLazy({
 	name: 'Filters pack impact (on demand)',
@@ -1433,7 +1443,13 @@ const wizardLazy = requireMeasuredJs('Wizard steps (on demand)', [
 			.flatMap((key) =>
 				ownChunk(
 					key,
-					[...settingsOnDemand, ...settingsEdit, ...settingsMessages, ...listenerStep],
+					[
+						...settingsOnDemand,
+						...settingsEdit,
+						...settingsMessages,
+						...listenerStep,
+						...companionsStart
+					],
 					false,
 					wizardFirst
 				)
@@ -1568,7 +1584,11 @@ if (flowsCarried.length)
 export default [
 	// X-zero-rescue (runner §2.26): 45,000 → 45,056 B, measured 45,002 B (+2 B), rounded up to 64 B: the bar reports the caret to the error line while its suggestions are open.
 	// X-search-style-retry (runner, 2026-12-24): 45,120 → 44,800 B, measured 44,780 B: Vite 8.4.5's bundler.
-	entry('Search route JS (initial)', search.js, '44800 B'),
+	// X-search-route-room (runner, 2026-12-25): 44,800 → 43,117 B, measured 42,867 B. The 250 B over the measure are on
+	// purpose, here and in "Total first load": room for the fixes 1.0 still needs. Don't lower it to the measured size.
+	// X-va-search-bar-open (runner grant, 2026-12-25): 43,117 → 43,649 B, measured 43,399 B, the same room again: Builder and
+	// Natural phrasing are in the first paint, and the bar says when a part can't load.
+	entry('Search route JS (initial)', search.js, '43649 B'),
 	// LEGAL-1 (runner §2.26): +64 B for the Legal Notice's box and its token (measured 19.67 KB on
 	// the tree with main merged, residue 16 B, rounded up to 64 B). Still under the §10.1 20 KB.
 	// X-results-drawer-adaptive (runner §2.26): +2 B for --results-min-width-drawer (19,722 B).
@@ -1601,10 +1621,12 @@ export default [
 	// size, rounded up to 64 B, so that what is saved isn't lost unseen. X-va-theme-gates (runner,
 	// 2026-12-25): measured 81,744 B with the disabled controls' rules and a visible field border.
 	// X-va-page-frame (runner grant, 2026-12-25): 81,792 → 81,857 B, measured 81,845 B: the centred frame, and a title per page.
+	// X-search-route-room (runner, 2026-12-25): 81,857 → 80,179 B, measured 79,929 B, with 250 B of room on purpose.
+	// X-va-search-bar-open (runner grant, 2026-12-25): 80,179 → 80,729 B, measured 80,479 B, the same room again.
 	entry(
 		'Total first load',
 		['build/index.html', ...search.js, ...search.css, ...firstPaintFonts],
-		'81857 B'
+		'80729 B'
 	),
 	// Latin subset of Atkinson Hyperlegible Next, fetched at first layout; a preload costs LCP (§10.1).
 	entry('Fonts on first paint', firstPaintFonts, '35 KB'),
@@ -1675,7 +1697,9 @@ export default [
 		// tint, and hover actions clear of its facts.
 		// X-va-table-end (runner's under-100 B rule, 2026-12-24): 37,059 → 37,143 B, measured 37,143 B (+84 B): the shared
 		// row's rule in forced colours, and a title a feature can set out its own way.
-		'37143 B'
+		// X-discover-restart-note (runner grant, 2026-12-26): 37,143 → 37,367 B, measured 37,355 B (+226 B): a list that starts over brings
+		// the reader and the focus to its line, and the line goes with the next page.
+		'37367 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -1826,7 +1850,9 @@ export default [
 	// backdrop, stacked footer, layers and keyboard scrolling.
 	// X-cmp-add-watch (runner §2.26, 2026-12-25): 35,732 → 37,710 B, measured 37,698 B: the row of an app you
 	// added: its address, what the checks see there and Remove address with its question, in en and zh.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '37710 B'),
+	// X-cmp-first-start (runner §2.26, 2026-12-26): 37,710 → 37,958 B, measured 37,946 B: the install dialog
+	// loads why a start failed.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '37958 B'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
@@ -1834,11 +1860,15 @@ export default [
 	// fuller warning (X-cmp-pins); 3,537 B with what to do about one that couldn't be saved (runner
 	// grant, 2026-12-25). + the reason for a refused downloads folder (X-cmp-home-guard, runner
 	// grant, 2026-12-25): 3,537 → 3,729 B, measured 3,729 B.
-	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '3729 B'),
+	// X-cmp-first-start (runner grant, 2026-12-25): 3,729 → 4,005 B, measured 3,993 B: the row loads it too.
+	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '4005 B'),
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
 	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
 	// 7,715 B with `main`'s newer Vite.
 	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7715 B'),
+	// How far a start got (X-cmp-first-start): the four sentences in en and zh,
+	// measured 760 B.
+	entry('Companions start failure (on demand)', companionsStartLazy, '772 B'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
@@ -1989,7 +2019,9 @@ export default [
 								// 35,040 → 35,180 B, measured 35,159 B.
 								// X-va-settings-b (runner §2.26, 2026-12-25): 35,180 → 35,217 B, measured 35,205 B.
 								// X-cmp-add-watch (runner §2.26, 2026-12-25): 35,041 → 35,118 B, measured 35,106 B: loading an added app's part.
-								'35118 B'
+								// X-cmp-first-start (runner §2.26, 2026-12-26): 35,118 → 35,364 B, measured 35,352 B: Logs and
+								// the reason for an install that was undone.
+								'35364 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
@@ -2036,7 +2068,9 @@ export default [
 															? // Room for X-sec-SD-06 beside X-sec-SD-01-b and X-sec-SD-23 (runner §2.26, 2026-12-23):
 																// 45 KB → 45,248 B, measured 45,176 B with all three.
 																// X-va-settings-b (runner §2.26, 2026-12-25): 45,248 → 45,283 B, measured 45,271 B.
-																'45105 B'
+																// X-update-failure-words (runner §2.26, 2026-12-26): 45,105 → 45,582 B, measured 45,570 B (main 45,082 B): why a
+																// rollback didn't happen, in words (en, zh).
+																'45582 B'
 															: '45 KB'
 		)
 	),
@@ -2085,7 +2119,9 @@ export default [
 	// + the restart's sandbox acceptance (X-companion-sandbox-start): 31.18 → 31.48 KB, measured 31.23 kB.
 	// X-va-dialogs (runner grant, 2026-12-23): 31.48 KB → 31,543 B, measured 31,543 B: the same modal
 	// changes as Settings companions parts.
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31543 B'),
+	// X-cmp-first-start (runner grant, 2026-12-25): 31,543 → 31,972 B, measured 31,960 B: the same dialog, and
+	// why a start failed once it's closed.
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '31972 B'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.
@@ -2134,7 +2170,9 @@ export default [
 	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
 	// X-va-settings-b (runner §2.26, 2026-12-25): 9,931 → 9,984 B, measured 9,972 B: a scroll in the
 	// frame in which something loads is the person's too; one that a shorter page makes isn't.
-	entry('Settings find (on demand)', settingsFindLazy, '9984 B'),
+	// X-about-support (runner §2.26, 2026-12-25): 9,984 → 10,227 B, measured 10,224 B: About's Version, Support this project and
+	// Build details, with more search words for its other parts (en, zh).
+	entry('Settings find (on demand)', settingsFindLazy, '10227 B'),
 	// X-va-page-frame-a: with the full-page state screen it shows.
 	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '3466 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
@@ -2605,7 +2643,9 @@ export default [
 	// + the listener steps on the client cards (X-sec-S6-18b, runner §2.26): 62.24 → 63.96 KB,
 	// measured 63.71 kB.
 	// + the listener refusal's longer sentence (X-sec-SD-14): 63.96 → 63.98 KB, measured 63.97 kB.
-	entry('Wizard steps (on demand)', wizardLazy, '63.98 KB'),
+	// X-cmp-first-start (runner grant, 2026-12-25): 63.98 KB → 64,494 B, measured 64,482 B: the qBittorrent
+	// step loads why a start failed, and offers to try again.
+	entry('Wizard steps (on demand)', wizardLazy, '64494 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

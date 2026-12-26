@@ -24,6 +24,7 @@ import update_manifest as um  # noqa: E402
 REPO = "dvortsis/lodestar-v2"
 BASE = f"https://github.com/{REPO}/releases/download/v0.6.0"
 NOW = 1_800_000_000
+RELEASES = Path(um.__file__).resolve().parents[2] / "docs/releases"
 SIG = "untrusted comment: x\nRUQ=\ntrusted comment: y\nAAAA\n"
 
 
@@ -280,14 +281,45 @@ class Builder(unittest.TestCase):
         self.write("v0.6.0.update.json", json.dumps(partial).encode())
         self.assertEqual(self.run_cli("check-metadata", "--dir", self.tmp, "--", "v0.6.0")[0], 1)
 
+    def test_a_release_that_changes_the_data_is_no_fix(self):
+        def check(**change):
+            meta = {**um.CONSERVATIVE, "migrates": False, "reindex": False, "level": "fix", **change}
+            self.write("v0.6.0.update.json", json.dumps(meta).encode())
+            return [self.run_cli("check-metadata", "--dir", self.tmp, "--", tag) for tag in ("v0.6.0", "v0.6.0-rc.1")]
+        for code, out in check() + check(security=True):
+            self.assertEqual(code, 0, out)
+        for change, words in (({"migrates": True}, "changes the data's format is"), ({"reindex": True}, "rebuilds the search index is"),
+                              ({"migrates": True, "reindex": True}, "changes the data's format and rebuilds the search index is")):
+            for security in (False, True):
+                for code, out in check(**change, security=security):
+                    self.assertEqual(code, 1)
+                    self.assertIn(words, out)
+                    self.assertIn("Set `level` to `feature`", out)
+                for level in ("feature", "major"):
+                    self.assertEqual([c for c, _ in check(**change, security=security, level=level)], [0, 0])
+
+    def test_a_published_fix_that_migrates_is_still_carried_on(self):
+        """v0.6.1 was graded before the rule. Clients hold its entry, so nothing may refuse or change it."""
+        meta = um.load_metadata(RELEASES / "v0.6.1.update.json", "0.6.1")
+        self.assertEqual((meta["level"], meta["migrates"]), ("fix", True))
+        self.assertEqual(self.build("--metadata", RELEASES / "v0.6.1.update.json", version="0.6.1")[0], 0)
+        published = self.body()["releases"]
+        prev = self.write("published.json", self.out.read_bytes())
+        code, out = self.build("--previous", prev, version="1.0.0")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.body()["releases"][1:], published)
+
     def test_the_repositorys_metadata_files_are_valid(self):
-        releases = Path(um.__file__).resolve().parents[2] / "docs/releases"
-        files = sorted(releases.glob("*.update.json"))
+        files = sorted(RELEASES.glob("*.update.json"))
         self.assertTrue(files)
         for f in files:
             with self.subTest(file=f.name):
-                code, out = self.run_cli("check-metadata", "--dir", releases, "--", f.name.removesuffix(".update.json"))
-                self.assertEqual(code, 0, out)
+                code, out = self.run_cli("check-metadata", "--dir", RELEASES, "--", f.name.removesuffix(".update.json"))
+                if f.name == "v0.6.1.update.json":  # graded before the rule on fixes, and its only fault
+                    self.assertEqual(code, 1)
+                    self.assertIn("is no `fix`", out)
+                else:
+                    self.assertEqual(code, 0, out)
 
     def test_a_previous_manifest_of_another_channel_is_refused(self):
         prev = self.previous(["0.5.2"], channel="beta")

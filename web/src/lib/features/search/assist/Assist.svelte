@@ -30,12 +30,14 @@
 		/** The existing polite region. */
 		announce: (text: string) => void;
 		hidden?: () => boolean;
+		/** Shows no list: the results couldn't load, and their Retry would lie under it. */
+		quiet?: boolean;
 		/** The bar's text was already searched and not edited since (Enter beat this chunk's load). */
 		submitted?: () => boolean;
 		/** The caret while the suggestions are open, else null: an unfinished token is not an error. */
 		onsuggest?: (caret: number | null) => void;
 	}
-	let { el, text, accept, announce, hidden, submitted, onsuggest }: Props = $props();
+	let { el, text, accept, announce, hidden, quiet, submitted, onsuggest }: Props = $props();
 
 	const uid = $props.id();
 	const LISTBOX = `search-assist-${uid}`;
@@ -54,7 +56,7 @@
 	let typed = false;
 
 	const options = $derived(buildOptions(current, itemsFor === current ? items : [], recent, saved));
-	const shown = $derived(open && options.length > 0);
+	const shown = $derived(open && !quiet && options.length > 0);
 
 	const suggester = createSuggester(
 		(got, forQuery) => {

@@ -354,6 +354,11 @@ jobs:
       # Workspace builds unify the dev-only `testing` feature (CR-SIM's
       # simulator seams) into dht and sources; lint their production build.
       - run: cargo clippy -p lodestar-dht -p lodestar-sources --lib -- -D warnings
+      # The DHT's memory measurement needs a feature of its own, so the
+      # workspace lint and tests never build it. A short run here shows it
+      # still works; the weekly bench run measures.
+      - run: cargo clippy -p lodestar-dht --features testing-maps --test dht_memory -- -D warnings
+      - run: cargo test -p lodestar-dht --features testing-maps --test dht_memory -- --nocapture
       # The files rustc read for the workspace's crates, checked against what
       # the check above scanned.
       - name: unsafe-code check (built sources)

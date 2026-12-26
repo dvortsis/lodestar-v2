@@ -46,6 +46,15 @@ export function repoBase(repository: string | null | undefined): string | null {
 	}
 }
 
+/** This project's own repository, and its Ko-fi page (owner, 2026-12-25). Only a link: nothing is ever
+ * loaded from Ko-fi. */
+const OWN = 'https://github.com/dvortsis/lodestar-v2';
+export const SUPPORT = 'https://ko-fi.com/dvortsis';
+
+/** Whether this is the project's own build. A fork doesn't ask for money in its maker's name. */
+export const ownBuild = (repository: string | null | undefined): boolean =>
+	repoBase(repository)?.toLowerCase() === OWN;
+
 export interface Links {
 	repo: string;
 	commit: string | null;
