@@ -1039,6 +1039,7 @@ placement:
   - X-cmp-first-start
   - X-cmp-first-start-b
   - X-cmp-service-folder
+  - X-cmp-update-folder
   - X-cmp-privilege-refusal-ci
   - X-gluetun-leak
   - X-gluetun-leak-cmp
