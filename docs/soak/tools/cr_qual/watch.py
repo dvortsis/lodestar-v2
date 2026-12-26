@@ -39,6 +39,8 @@ import verdict  # noqa: E402  (the stop codes and the pause rule, one copy)
 collect = verdict.analyze_cr.collect
 
 TICK, CHECK_EVERY = 2, 10
+OVERLAP = 2                     # seconds each look at Docker's events reaches back over the last one
+PROBE_CHECKS = 3                # full checks in the dry run
 PAUSE_RECORDED = 10             # seconds of silence before it's a pause at all
 SENDING = 1000                  # bytes sent in a tick that only a crawl sends
 HUNG_AFTER, HANG_STOP = 120, 180  # no answer for this long is a hang; and then the run ends
@@ -58,6 +60,15 @@ def stamp(seconds):
 
 def iso(t):
     return t.isoformat().replace("+00:00", "Z")
+
+
+def nanos(seconds):
+    return round(seconds * 10 ** 9)
+
+
+def docker_time(seconds):
+    """A time as `docker events` takes it, whole seconds and nanoseconds."""
+    return "%d.%09d" % divmod(nanos(seconds), 10 ** 9)
 
 
 class Stop(Exception):
@@ -105,10 +116,19 @@ class System:
                 "health": parts[4], "pid": parts[5]}
 
     def events(self, ids, since, until):
-        """(container id, action) for each event in the span."""
-        argv = ["events", "--since", str(int(since)), "--until", str(int(until)), "--format", "{{.Actor.ID}} {{.Action}}"]
+        """(container id, action, nanoseconds since 1970) for each event in the span, both ends included."""
+        argv = ["events", "--since", docker_time(since), "--until", docker_time(until),
+                "--format", "{{.Actor.ID}} {{.TimeNano}} {{.Action}}"]
         argv += [x for i in ids for x in ("--filter", "container=" + i)] + [x for e in EVENTS for x in ("--filter", "event=" + e)]
-        return [tuple(l.split(None, 1)) for l in self.docker(argv).splitlines() if len(l.split(None, 1)) == 2]
+        out = []
+        for line in self.docker(argv).splitlines():
+            parts = line.split(None, 2)
+            if not parts:
+                continue
+            if len(parts) != 3 or not parts[1].isdecimal():
+                raise Unreadable  # an event nobody could place is never taken for none
+            out.append((parts[0], parts[2], int(parts[1])))
+        return out
 
     def docker_identity(self):
         try:
@@ -192,6 +212,7 @@ class Watch:
         self.unreadable = 0
         self.hung = False
         self.vpn_ok = self.host_ok = None
+        self.saw = None  # what the last look at a container showed, for the log
 
     def at(self, clock):
         """The time of day of a moment on the monotonic clock."""
@@ -239,12 +260,42 @@ class Watch:
             raise Stop("disk_low")
         self.host_ok = True
 
+    def look(self):
+        """Docker's events since the watch began that no whole check has judged yet. Each look reaches
+        back over the last: Docker may still have been writing one down. What a check that broke off
+        had fetched comes again in the next."""
+        self.looked = self.sys.now()
+        since = min(self.checked, self.looked) - OVERLAP  # Docker refuses a span that ends before it starts
+        self.fetched = self.sys.events([self.gluetun["id"], self.lodestar["id"]], since, self.looked)
+        self.events = [e for e in self.fetched if e[2] >= nanos(self.began) and e not in self.judged]
+
+    def acts(self, box):
+        return {action.split(":")[0] for i, action, _ in self.events if i == box["id"]}
+
+    def note(self, before, box, skip=()):
+        """For the log, in fixed words only: no id, address or path."""
+        changed = [k for k in FIXED if box[k] != before[k]]
+        if before is self.gluetun and box["health"] != "healthy":
+            changed.append("health")
+        self.saw = changed, [(a if a in EVENTS else "other", round((at - nanos(self.began)) / 10 ** 6))
+                             for i, action, at in self.events for a in [action.split(":")[0]] if i == before["id"] and a not in skip]
+
+    def told(self, stop):
+        """What made it stop at a container: the fields that differ, and the events that count,
+        each with its milliseconds since the watch began. None for any other stop."""
+        if stop not in ("lodestar_restarted", "lodestar_exited", "gluetun_restarted", "gluetun_unhealthy"):
+            return None
+        if self.saw is None:
+            return f"saw {stop}: the collector's end"
+        fields, events = self.saw
+        return (f"saw {stop}: changed {' '.join(fields) or 'none'}; "
+                f"events {' '.join(f'{a}+{ms}ms' for a, ms in events) or 'none'}")
+
     def check_gluetun(self, now):
         gluetun = self.sys.container("gluetun")
-        until = self.sys.now()
-        self.events = self.sys.events([self.gluetun["id"], self.lodestar["id"]], self.checked, until)
-        self.checked = until
-        own = {e.split(":")[0] for i, e in self.events if i == self.gluetun["id"]}
+        self.look()
+        self.note(self.gluetun, gluetun)
+        own = self.acts(self.gluetun)
         if any(gluetun[k] != self.gluetun[k] for k in FIXED) or own - {"health_status"}:
             raise Stop("gluetun_restarted")
         if gluetun["health"] != "healthy" or own:
@@ -253,11 +304,13 @@ class Watch:
     def check_lodestar(self, now):
         self.vpn_ok = True
         lodestar = self.sys.container("lodestar")
-        acts = {e.split(":")[0] for i, e in self.events if i == self.lodestar["id"]} - {"health_status"}
+        self.note(self.lodestar, lodestar, skip={"health_status"})
+        acts = self.acts(self.lodestar) - {"health_status"}
         if not lodestar["running"]:
             raise Stop("lodestar_exited")
         if any(lodestar[k] != self.lodestar[k] for k in FIXED) or acts:
             raise Stop("lodestar_restarted")
+        self.judged, self.checked = set(self.fetched), self.looked
 
     # -- the collector
     def check_samples(self, now):
@@ -291,6 +344,7 @@ class Watch:
     def collector_end(self):
         """The stop code for a collector that ended; None for a finished window, and for an end
         that is Lodestar's own failure with no code here (the collector's reason names it)."""
+        self.saw = None
         reason = str((self.sys.result() or {}).get("reason") or "")
         if not reason:
             return "collector_lost"
@@ -306,10 +360,15 @@ class Watch:
     def start(self):
         now = self.sys.clock()
         self.docker = self.sys.docker_identity()
+        # Before the containers are read: what happens to one from here on is seen in one or the
+        # other. Their own start is older, and is no act.
+        self.began = self.checked = self.sys.now()
+        self.judged, self.events = set(), []
         self.gluetun, self.lodestar = self.sys.container("gluetun"), self.sys.container("lodestar")
-        self.checked, self.last_row = self.sys.now(), now
+        self.last_row = now
         if self.docker is None:
             raise Stop("watch_error")
+        self.note(self.gluetun, self.gluetun)
         if not self.gluetun["running"] or self.gluetun["health"] != "healthy":
             raise Stop("gluetun_unhealthy")
         self.check_tunnel()
@@ -389,9 +448,54 @@ def settings(preset):
     return lines + ([] if preset == "balanced" else [f"LODESTAR_INTENSITY={preset}"])
 
 
+class OneBox:
+    """For the dry run: the real machine, with its one container in the place of both. The tunnel
+    is made up, as there's none before the VPN login."""
+
+    def __init__(self, system, container):
+        self.sys, self.name = system, container
+        for reader in ("now", "clock", "sleep", "docker_identity", "free"):
+            setattr(self, reader, getattr(system, reader))
+
+    def container(self, name):
+        box = self.sys.container(self.name)
+        return {**box, "id": "vpn " + box["id"], "health": "healthy"} if name == "gluetun" else box
+
+    def events(self, ids, since, until):
+        seen = self.sys.events(ids[1:], since, until)  # ids[1] is the container's own
+        return seen + [("vpn " + i, action, at) for i, action, at in seen if not action.startswith("health_status")]
+
+    def tunnel(self, _pid):
+        return 0, 0
+
+    def rows(self):
+        return []
+
+
+def probe_watch(system, container):
+    """The run's own checks, begun now: why they stopped or couldn't read, or None."""
+    watch = Watch(OneBox(system, container), "probe")
+    try:
+        watch.start()
+        for _ in range(PROBE_CHECKS):
+            system.sleep(TICK)
+            watch.tick(True)
+            if watch.unreadable:
+                return "unreadable"
+    except Stop as stop:
+        if watch.told(str(stop)):
+            print(watch.told(str(stop)))
+        return str(stop)
+    except Exception:  # noqa: BLE001: whatever went wrong, the watch wouldn't work here
+        return "error"
+    return None
+
+
 def probe(system, container, since):
-    """The dry run's check of every reader on the real machine: the failed ones by name."""
-    failed = []
+    """The dry run's check on the real machine, straight after the container's start: the watch's
+    own checks, then every reader. The failed ones by name."""
+    stopped = probe_watch(system, container)
+    failed = ["checks_" + stopped] if stopped else []
 
     def ok(name, read):
         try:
@@ -403,7 +507,16 @@ def probe(system, container, since):
     seen = {}
     ok("docker_identity", system.docker_identity)
     ok("container", lambda: seen.update(system.container(container)) or seen["running"] and int(seen["pid"]) > 0)
-    ok("events", lambda: (seen["id"], "start") in system.events([seen["id"]], since, system.now() + 1))
+
+    def own_start():
+        """Seen by the reader, up to its own nanosecond, and not from the next one on."""
+        def starts(a, b):
+            return [t for _, action, t in system.events([seen["id"]], a, b) if action == "start"]
+        now = system.now()
+        at, = starts(since, now)
+        # A float holds a time of day to about a quarter of a microsecond.
+        return starts(at / 10 ** 9 - 1e-6, now) == [at] and starts(at / 10 ** 9 + 1e-6, now) == []
+    ok("events", own_start)
     ok("network", lambda: system.tunnel(seen["pid"]) is None)  # read, and rightly without a wg0
     ok("free", lambda: system.free() > 0)
     return failed
@@ -441,6 +554,8 @@ def main(argv=None):
         signal.signal(number, on_signal)
     stop = watch.loop()
     write_whole(args.out / "watch.json", watch.record(stop))
+    if watch.told(stop):
+        print(watch.told(stop))
     print("ok watch" if stop is None else f"fail watch {stop}")
     return 0 if stop is None else 1
 

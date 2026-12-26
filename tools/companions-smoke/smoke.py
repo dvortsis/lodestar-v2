@@ -733,13 +733,22 @@ def stages(report: Report, steps) -> None:
 
 
 def whole(report: Report, steps, last) -> None:
-    """The stages, then `last`. Nothing gets out as a traceback, not even of
-    an interrupt: it would name a check in the public log."""
-    try:
-        stages(report, steps)
-        last()
-    except BaseException as e:
-        report.check("the smoke ran to its end", False, f"{type(e).__name__}: {e}")
+    """The stages, then `last`, however far they got. Nothing gets out as a
+    traceback, not even of an interrupt: it would name a check in the public
+    log."""
+    for name, step in (("the smoke", lambda: stages(report, steps)), ("its last step", last)):
+        try:
+            step()
+        except BaseException as e:
+            report.check(f"{name} ran to its end", False, f"{type(e).__name__}: {e}")
+        # A cancelled job sends a second signal soon after the first.
+        deaf()
+
+
+def deaf() -> None:
+    """From here on no signal stops it."""
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, signal.SIG_IGN)
 
 
 def silent() -> None:
@@ -752,8 +761,7 @@ def silent() -> None:
 
 def finish(report: Report) -> int:
     """The end, which a second signal doesn't stop."""
-    for s in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(s, signal.SIG_IGN)
+    deaf()
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     return report.finish(CERTIFICATE, Path(summary) if summary else None)
 

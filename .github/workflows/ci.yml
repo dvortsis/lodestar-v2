@@ -47,6 +47,7 @@ jobs:
   changes:
     name: changes
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       rust: ${{ steps.c.outputs.rust }}
       rust_docs: ${{ steps.c.outputs.rust_docs }}
@@ -66,7 +67,18 @@ jobs:
       advisories: ${{ steps.c.outputs.advisories }}
       windows_smoke: ${{ steps.c.outputs.windows_smoke }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A checkout can stall: normally it takes under 35 s, so it gets 2 minutes and one second try
+      # (X-ci-steady). The first's failure doesn't fail the job; the second's does.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+      - name: Checkout, second try
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           fetch-depth: 0
       # The merge-guard hook runs before every Bash call in every session; a

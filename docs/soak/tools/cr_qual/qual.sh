@@ -181,6 +181,8 @@ if [[ $mode == check ]]; then
   docker network create --internal "$name" >/dev/null &&
     docker run -d --name "$name" --pull never --network "$name" "${envs[@]}" -e LODESTAR_SCRAPE_ENABLED=false \
       -v "$scratch/data:/data" -v "$scratch/witness:/var/lib/lodestar-witness" "$IMAGE_ID" >/dev/null || die check_started
+  # At once: the run's watch can begin in the second in which Lodestar started, too.
+  "${PY[@]}" "$HERE/watch.py" probe "$name" --data "$scratch/data" --since "$before" || die check_watch
   url=http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name"):8090
   until healthz "$url"; do
     running "$name" && ((SECONDS - began < START_LIMIT)) || die check_healthy
@@ -188,7 +190,6 @@ if [[ $mode == check ]]; then
   done
   echo "ok check_healthy"
   first_setup "$name" "$url" "$scratch/secrets/password" || exit 1
-  "${PY[@]}" "$HERE/watch.py" probe "$name" --data "$scratch/data" --since "$before" || die check_watch
   collect_args "$scratch/run" "$url" "$scratch/secrets/password" "$scratch/secrets/salt"
   timeout 900 "${PY[@]}" "${COLLECT[@]}" --container "$name" --rehearsal --warmup-minutes 1 --baseline-hours 1 \
     --hour-seconds 120 >"$scratch/collector.log" 2>&1 || die check_collector

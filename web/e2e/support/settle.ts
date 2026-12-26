@@ -10,7 +10,8 @@ const placeholders = (page: Page) => page.locator('[aria-busy="true"], [data-tes
 
 /**
  * Waits for the route's heading, then its own `ready` condition, then for every loading
- * placeholder to go, each with a deadline of at least 10 s.
+ * placeholder to go, each with a deadline of at least 10 s. Fails when the page is the screen that
+ * says it isn't there or can't load: a check of an address that doesn't exist checks nothing.
  */
 export async function settle(page: Page, route: Pick<RouteCase, 'heading' | 'ready'>) {
 	if (route.heading)
@@ -19,4 +20,13 @@ export async function settle(page: Page, route: Pick<RouteCase, 'heading' | 'rea
 		});
 	await route.ready?.(page);
 	await expect(placeholders(page)).toHaveCount(0, { timeout: 10_000 });
+	// That screen loads late, so first wait until the page says anything at all: the app's page, not
+	// the static one shown before it starts (src/app.html).
+	await expect(page.locator('main:not(#boot-main)').first()).toContainText(/\S/, {
+		timeout: 10_000
+	});
+	expect(
+		await page.getByTestId('state-screen').count(),
+		`${new URL(page.url()).pathname} is a page that isn’t there, or couldn’t load`
+	).toBe(0);
 }

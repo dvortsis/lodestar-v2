@@ -694,6 +694,7 @@ placement:
   - X-insights-speed
   - X-flake-insights-print
   - X-flake-route-teardown
+  - X-ci-steady
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
@@ -855,6 +856,7 @@ placement:
   - CR-5
   - X-recovery-sheet-2
   - X-cr-qual-sheet
+  - X-cr-qual-watch-start
   - G-cr-qual
   - CR-COMB
   - G-v06-crawler
@@ -1040,6 +1042,7 @@ placement:
   - X-cmp-handover-followups
   - X-cmp-egress-api
   - X-cmp-real-smoke
+  - X-cmp-real-smoke-b
   - X-cmp-real-smoke-win
   - X-cmp-first-start
   - X-cmp-first-start-b

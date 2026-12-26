@@ -208,7 +208,8 @@ class Reports(unittest.TestCase):
         r = lib.Report(lambda _: None)
         def interrupted():
             raise KeyboardInterrupt
-        smoke.whole(r, [("one", interrupted)], lambda: None)
+        with mock.patch.object(smoke, "deaf"):  # the tests still hear one
+            smoke.whole(r, [("one", interrupted)], lambda: None)
         self.assertEqual((r.failed(), len(r.public())), (1, 1))
 
     def test_what_cant_be_encrypted_isnt_printed(self):
