@@ -91,7 +91,7 @@
 	"filters_flows_tier_group": "This uploader or group",
 	"filters_flows_tier_phrase": "A phrase from the name",
 	"filters_flows_reason_no_payload_signature": "Not offered here: this page doesn't have the torrent's payload signature.",
-	"filters_flows_reason_no_group": "Not offered here. To block a release group, add a rule in Settings → Filters Settings → Filters  Safety with group: and its name.",
+	"filters_flows_reason_no_group": "Not offered here. To block a release group, add a rule in Settings → Filters & Safety with group: and its name.",
 	"filters_flows_phrase_pick": "Words from the name",
 	"filters_flows_phrase_help": "Pick consecutive words. The rule matches names that contain them in this order.",
 	"filters_flows_phrase_invalid": "Pick at least one word, 200 bytes at most.",
