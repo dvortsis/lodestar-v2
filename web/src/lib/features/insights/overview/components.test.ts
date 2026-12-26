@@ -21,7 +21,7 @@ import {
 	portsException
 } from './fixtures';
 import ImportMarkers from './ImportMarkers.svelte';
-import { healthWords } from './health';
+import { healthNow, healthWords } from './health';
 import { importText } from './imports';
 import Movement from './Movement.svelte';
 import PrintReport from '../print/PrintReport.svelte';
@@ -157,6 +157,23 @@ describe('every number is a response field through a formatter', () => {
 		unmount();
 		render(PrintReport, { rangeText: 'the last 7 days', compare: false, tz: 'UTC', health });
 		expect(text('insights-print-health')).toBe('Health: Degraded · The search index is behind.');
+	});
+
+	it("lets the crawler's own answer decide whether it's paused", () => {
+		const running = { state: 'running', reason: null } as const;
+		const paused = { state: 'paused', reason: 'paused' } as const;
+		const behind = { state: 'degraded', reason: 'index_lag' } as const;
+		const on = { paused: false, state: 'running' } as const;
+		const off = { paused: true, state: 'paused' } as const;
+		const held = { paused: false, state: 'vpn_down' } as const;
+		for (const h of [running, behind]) {
+			expect(healthNow(h, off).state).toBe('paused');
+			expect(healthNow(h, held).state).toBe('paused');
+			expect(healthNow(h, on)).toBe(h);
+			expect(healthNow(h, undefined)).toBe(h);
+		}
+		expect(healthNow(paused, on)).toEqual(running);
+		expect(healthNow(paused, held)).toBe(paused);
 	});
 
 	it('gives a reason only where it adds to the state', () => {

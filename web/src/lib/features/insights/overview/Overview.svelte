@@ -17,7 +17,7 @@
 	import DetailLinks from './DetailLinks.svelte';
 	import Exceptions from './Exceptions.svelte';
 	import Hatch from './Hatch.svelte';
-	import { healthSentence } from './health';
+	import { healthNow, healthSentence } from './health';
 	import { resolve } from '$app/paths';
 	import type { Loaded } from '$lib/features/shell/privacy/door';
 	import type { Route } from './href';
@@ -165,6 +165,7 @@
 				(statusRef.current?.pill.kind === 'stalled' &&
 					statusRef.current.pill.reason === 'no_progress'))
 	);
+	const now = $derived(overview && healthNow(overview.kpi.health, insights.crawler));
 	const vpnDown = $derived(insights.crawler?.state === 'vpn_down');
 	const staleText: Record<string, () => string> = {
 		paused: () => (vpnDown ? m.insights_overview_stale_vpn() : m.insights_overview_stale_paused()),
@@ -212,7 +213,7 @@
 					{rangeText}
 					compare={query.compare}
 					tz={displayTimeZone()}
-					health={overview.kpi.health}
+					health={now ?? overview.kpi.health}
 				/>
 			{/if}
 
@@ -222,7 +223,7 @@
 				tz={displayTimeZone()}
 				updatedAt={overview?.updated_at}
 				crawler={insights.crawler}
-				health={firstHour ? undefined : overview?.kpi.health}
+				health={firstHour ? undefined : now}
 				busy={insights.busy}
 				crawlerError={insights.crawlerError}
 				{fieldError}

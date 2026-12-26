@@ -168,3 +168,48 @@ for (const language of ['en', 'zh'])
 			expect(at.height, 'on one line').toBeLessThanOrEqual(pause.height);
 			expect(Math.abs(at.y + at.height / 2 - pause.y - pause.height / 2)).toBeLessThanOrEqual(1);
 		});
+
+test('Health and the button agree as soon as either says paused', async ({ page, mock, go }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	let paused = false;
+	let release!: () => void;
+	let late: Promise<void> | undefined;
+	// The overview's answer is held back after each press, and still says what was so before it.
+	const hold = () => (late = new Promise<void>((r) => (release = r)));
+	mock.on('getCrawler', () => ({
+		status: 200,
+		body: crawlerFixture({ paused, state: paused ? 'paused' : 'running' })
+	}));
+	mock.on('getInsightsOverview', async () => {
+		const health = paused
+			? { state: 'paused' as const, reason: 'paused' }
+			: { state: 'running' as const, reason: null };
+		await late;
+		return { status: 200, body: overviewFixture({ kpi: { ...plain.kpi, health } }) };
+	});
+	for (const [id, now] of [
+		['pauseCrawler', true],
+		['resumeCrawler', false]
+	] as const)
+		mock.on(id, () => {
+			paused = now;
+			return {
+				status: 200,
+				body: crawlerFixture({ paused, state: paused ? 'paused' : 'running' })
+			};
+		});
+	await go('/insights');
+	const state = page.getByTestId('insights-health-state');
+	await expect(state).toHaveText('Running');
+	hold();
+	await page.getByTestId('insights-pause').click();
+	await expect(page.getByTestId('insights-resume')).toBeVisible();
+	expect(await state.textContent()).toBe('Paused');
+	release();
+	await expect(page.getByTestId('insights-resume')).toBeEnabled();
+	hold();
+	await page.getByTestId('insights-resume').click();
+	await expect(page.getByTestId('insights-pause')).toBeVisible();
+	expect(await state.textContent()).toBe('Running');
+	release();
+});

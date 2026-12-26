@@ -4,6 +4,7 @@
 import { formatCount } from '$lib/format';
 import { m } from '$lib/paraglide/messages.js';
 import type { Overview, Startup } from './model';
+import type { CrawlerStatus } from './state.svelte';
 
 export type HealthKind =
 	| 'loading'
@@ -108,6 +109,20 @@ const REASONS: Record<string, () => string> = {
 	writer_stalled: m.insights_overview_health_reason_writer_stalled,
 	index_lag: m.insights_overview_health_reason_index_lag
 };
+
+/**
+ * The state beside Pause. The button follows `GET /crawler` and Health the overview, two answers that
+ * can come one after the other, so the crawler's decides whether it's paused (the VPN's hold counts).
+ */
+export function healthNow(
+	health: Overview['kpi']['health'],
+	crawler: Pick<CrawlerStatus, 'paused' | 'state'> | undefined
+): Overview['kpi']['health'] {
+	if (!crawler) return health;
+	const held = crawler.paused || crawler.state === 'vpn_down';
+	if (held === (health.state === 'paused')) return health;
+	return { state: held ? 'paused' : 'running', reason: null };
+}
 
 /** The process's state and its reason, in words (§10.9.2): beside Pause, and on the printed page. */
 export const healthWords = ({ state, reason }: Overview['kpi']['health']) => ({

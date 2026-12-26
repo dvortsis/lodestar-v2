@@ -21,3 +21,5 @@ The visual audit's VO-09 (2026-12-22): ten tiles stood before the first chart. *
 - **"Paused" has no reason after it.** It was "The crawler is paused.", which says nothing more; with the VPN down, the line below gives the real one.
 - **The change of a share is in points, without "%"** ("−3.2 points"; Chinese "−3.2 百分点"): "−3.2% points" could be read as a relative change. The digest, which said "−3.2%", says "−3.2 points" too.
 - **A change in Chinese has the same digit grouping** as the number beside it ("+1,234").
+- **"Insights overview" goes from 52,080 to 52,238 B** (the runner, 2026-12-26): measured 52,138 B plus the usual 100 B.
+- **The crawler's own answer decides between Running and Paused** beside the button (the runner). The button follows `GET /crawler` and Health the overview; after a press they come one after the other, and "Resume crawler" could stand beside "Running". Degraded and its reason stay the overview's.
