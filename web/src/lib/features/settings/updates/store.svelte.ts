@@ -3,16 +3,7 @@
 // "installed" or "up to date" without a response that does.
 import { api, ApiError } from '$lib/api/client';
 import { events } from '$lib/state/events.svelte';
-import {
-	isLevel,
-	isMode,
-	isStep,
-	STEPS,
-	type Level,
-	type Mode,
-	type Status,
-	type Step
-} from './logic';
+import { isLevel, isMode, isStep, type Level, type Mode, type Status, type Step } from './logic';
 
 export interface Settings {
 	mode: Mode;
@@ -64,8 +55,8 @@ const passwordRefusal = (e: unknown): e is ApiError =>
 	e instanceof ApiError &&
 	(e.status === 401 || e.code === 'confirm_required' || e.code === 'rate_limited');
 
-/** The events that end a banner about a rollback. */
-const ENDS: string[] = [...STEPS, 'done', 'rolled_back'];
+/** Ends that aren't: Windows' next start goes on with them, and a notice says so. */
+const WAITING = ['install_restart', 'rollback_pending', 'install_blocked'];
 /** Why an install of the version that runs is refused: on Linux, a queue can still hold one. */
 const INSTALL_CODES = ['not_candidate', 'unknown_version', 'version_skipped'];
 
@@ -83,7 +74,7 @@ export class UpdatesStore {
 	/** A server-worded reason for the last refusal, when it gave one. */
 	reason = $state('');
 	/** The version the last `failed` event names. */
-	private failed: string | null = null;
+	private failed?: string;
 	/** `GET /updates` said this process serves no update engine. */
 	unavailable = $state(false);
 	/** The version the live install step concerns. */
@@ -93,8 +84,10 @@ export class UpdatesStore {
 	readonly signal = this.ctl.signal;
 	private off: (() => void) | undefined;
 	private live = true;
-	/** A response only replaces the status when no newer one has been taken since it was asked. */
-	private seq = 0;
+	/** Each request's number, and the newest one whose answer was taken: an older answer that comes
+	 * later is dropped. */
+	private asked = 0;
+	private taken = 0;
 
 	start() {
 		this.live = true;
@@ -105,14 +98,17 @@ export class UpdatesStore {
 				this.step = isStep(e.state) ? e.state : null;
 				this.stepVersion = this.step ? e.version : null;
 				this.progress = { done: e.bytes_done, total: e.bytes_total };
-				// A new try, or an update or a rollback that worked, ends "The rollback didn't happen".
-				if (this.error === 'rollback_refused' && ENDS.includes(e.state)) this.error = null;
-				if (e.state === 'failed') {
+				// A new try, or an update or a rollback that worked, ends what the last failure said.
+				if (this.missed() && (this.step || ['done', 'rolled_back'].includes(e.state)))
+					this.error = null;
+				// A failed check names no version, and the status says why it failed.
+				if (e.state === 'failed' && e.version) {
 					// An install that was accepted and then failed: its stable code, never a URL. Or a
 					// rollback on Windows that didn't happen.
 					this.reason = e.error ?? '';
 					this.failed = e.version;
-					this.error = this.verdict();
+					// What waits for Windows to restart has its own notice, which stays.
+					this.error = WAITING.includes(this.reason) ? null : this.verdict();
 				}
 				if (!isStep(e.state)) void this.refresh();
 			},
@@ -140,29 +136,34 @@ export class UpdatesStore {
 
 	/** Takes `GET /updates`; on failure the last status stays. */
 	async refresh() {
-		const ticket = this.seq;
+		const ticket = ++this.asked;
 		try {
 			const s = await api.get('/updates');
-			if (ticket === this.seq) {
-				this.take(s);
+			if (ticket > this.taken) {
+				this.take(s, ticket);
 				this.unavailable = false;
 			}
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'updates_unavailable') this.unavailable = true;
-			else this.fail('load', e);
+			// What didn't happen says more than a refresh that failed after it.
+			// A newer answer came: this one doesn't matter.
+			else if (ticket > this.taken && !this.missed()) this.fail('load', e);
 		}
 	}
 
-	private take(s: Status) {
-		this.seq++;
+	/** An answer to a change is newer than anything asked before it came. */
+	private take(s: Status, ticket = ++this.asked) {
+		this.taken = ticket;
 		if (!this.live) return;
-		const first = !this.status;
+		const before = this.status?.running.version;
 		this.status = s;
-		// A failure that came before the first status is judged with it. A refused rollback names the
-		// version that ran then: another one runs now, so something did happen since.
-		if (first && this.error === 'install_failed') this.error = this.verdict();
-		if (this.error === 'rollback_refused' && s.running.version !== this.failed) this.error = null;
+		// A failure that came before the first status is judged with it. Another version runs now:
+		// an update or a rollback worked since.
+		if (this.missed() && before !== s.running.version) this.error = before ? null : this.verdict();
 	}
+
+	/** Whether the banner is about an install or a rollback that didn't happen. */
+	private missed = () => this.error === 'install_failed' || this.error === 'rollback_refused';
 
 	/** A rollback that didn't happen names the version that runs; an install, a newer one. Judged once:
 	 * that version can change under a banner that stays. */
