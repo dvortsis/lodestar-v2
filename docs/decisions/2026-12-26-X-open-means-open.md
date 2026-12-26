@@ -10,11 +10,13 @@ Resting the pointer or the focus on a search result loads its details ahead of a
   - resting on a result (`ResultsPanel.svelte`, by pointer and by focus);
   - copying or opening a magnet from a row or a menu (`detail/magnet.ts`) or in Compare (`Compare.svelte`), which needs only what's stored.
   - Nothing else in the app loads a torrent's details.
+- **A link from another site to `/t/{hash}` is an opening** when a signed-in person follows it, as it already was for the scrape.
 - **Unchanged:** the first ten hits of a search are still asked about; an API key's read never counted; what's asked later while a drawer is open.
 - **Words:** the setting says only what it turns off, and the two sources' texts don't say when they ask, so no text was wrong. The guide and `docs/operations.md` now say when Lodestar asks.
 
 ## Tests
 
 - The API: loading the details is no interest and offers nothing to the adult enrichment; opening one is, once, under the same limits (`api.rs`, `adult_enrichment.rs`); a key's read and a key's opening count for nothing (`keys.rs`).
+- Also from #1796's review: an opened torrent hidden as Adult asks nobody (`adult_visibility.rs`), and the running feeder remembers an opened import, so opening it again starts no second lookup (`verify_feed.rs`).
 - The server hands an opened torrent on: to the scrape and the torrent cache whatever the feeder does, and to the feeder only while scraping (`services.rs`).
 - The app: twenty rows rested on send nothing, the one opened says so once, at once (`model.svelte.test.ts`).
