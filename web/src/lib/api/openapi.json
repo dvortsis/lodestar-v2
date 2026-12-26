@@ -1881,146 +1881,6 @@
         ]
       }
     },
-    "/companions/{id}/login": {
-      "put": {
-        "tags": [
-          "companions"
-        ],
-        "summary": "Sets whom its web login is asked of. Lodestar restarts the companion when\nthe setting needs it, and answers once it runs again. Asking fewer people\n(`not_local`) needs the admin `password` (`428 confirm_required`); going\nback to `always` doesn't.\n`200` once saved: `applied` says whether the companion does so now; when\nit doesn't, it does from its next start.",
-        "operationId": "setCompanionLogin",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "The catalogue id.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CompanionLoginRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CompanionLoginChanged"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`bad_password`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`cross_origin`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`unknown_companion`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "`takes_no_login`, `not_installed`, `busy`, `not_wired`, `sandbox_level_dropped`: nothing was saved. `login_restart_failed`: it didn't start with `not_local`, so `always` was saved. `login_not_saved`: `always` couldn't be saved, so it's stopped.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "`unsupported_media_type`: not JSON.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "`bad_body`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "428": {
-            "description": "`confirm_required`: no password.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`rate_limited`: too many password attempts.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "`companions_unavailable`: companions are off in this process.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ]
-      }
-    },
     "/companions/{id}/login/lodestar": {
       "post": {
         "tags": [
@@ -15275,26 +15135,12 @@
       },
       "CompanionLogin": {
         "type": "object",
-        "description": "The web login of a companion Lodestar installed and looks after\n(Prowlarr).",
+        "description": "The web login of a companion Lodestar installed and looks after\n(Prowlarr). Everyone is asked for it.",
         "required": [
-          "ask",
           "changed",
           "user"
         ],
         "properties": {
-          "ask": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "Whom a companion's web login is asked of.",
-                "enum": [
-                  "always",
-                  "not_local"
-                ]
-              }
-            ],
-            "description": "Whom it's asked of, as you chose: `always` unless you changed it."
-          },
           "changed": {
             "oneOf": [
               {
@@ -15310,7 +15156,7 @@
                 ]
               }
             ],
-            "description": "The setting Lodestar replaced so that everyone is asked, until\nyou've shown the password or, for a login of your own, for 30 days;\nnull when it replaced none, or when `ask` isn't `always`."
+            "description": "The setting Lodestar replaced so that everyone is asked, until\nyou've shown the password or, for a login of your own, for 30 days;\nnull when it replaced none."
           },
           "user": {
             "type": [
@@ -15320,56 +15166,6 @@
             "description": "The user name of the login Lodestar made; its password is the\ncredential `webui_password`. Null when you made the login yourself."
           }
         }
-      },
-      "CompanionLoginChanged": {
-        "type": "object",
-        "description": "The choice was saved.",
-        "required": [
-          "applied",
-          "ask",
-          "id"
-        ],
-        "properties": {
-          "applied": {
-            "type": "boolean",
-            "description": "The companion does so now. False: it isn't running or didn't confirm\nit, and it does from its next start."
-          },
-          "ask": {
-            "type": "string",
-            "description": "Whom a companion's web login is asked of.",
-            "enum": [
-              "always",
-              "not_local"
-            ]
-          },
-          "id": {
-            "type": "string"
-          }
-        }
-      },
-      "CompanionLoginRequest": {
-        "type": "object",
-        "description": "`PUT /companions/{id}/login`: whom to ask for its web login. `password`,\nthe admin password entered again, is needed for `not_local`.",
-        "required": [
-          "ask"
-        ],
-        "properties": {
-          "ask": {
-            "type": "string",
-            "description": "Whom a companion's web login is asked of.",
-            "enum": [
-              "always",
-              "not_local"
-            ]
-          },
-          "password": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false
       },
       "CompanionLogs": {
         "type": "object",

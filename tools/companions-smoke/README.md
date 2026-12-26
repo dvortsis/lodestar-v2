@@ -12,7 +12,7 @@ X-cmp-real-smoke's test of the real, pinned companions under `packaging/systemd/
 
 ## The stages
 1. **Set up:** Lodestar runs under the shipped unit. A drop-in sets its address and turns the DHT and updates off; it changes no hardening.
-2. **Prowlarr:** install, health, its login and its listening address, under both choices of **Ask for a login**, each right after the change and after restarts of Prowlarr and Lodestar.
+2. **Prowlarr:** install, health, its listening address and its login, which it always asks for: at first, after a restart, and after a start of Lodestar with what an earlier build saved of another choice.
 3. **qBittorrent:** the shipped unit lets it write to no downloads folder, so the install is refused, as the guide says. With one folder opened (`ReadWritePaths=`), it's installed, looked at, restarted and removed.
 4. **A qBittorrent of your own:** the program from stage 3, under another account, goes through the guided steps. Its port was Lodestar's own qBittorrent's a moment before, so Lodestar is restarted first, as its dialog says.
 
@@ -36,4 +36,4 @@ While gluetun is stopped its network is all but gone, so the report only says ho
 **One exception, counted in the report:** from gluetun's container being made anew until its rules are in, the kernel may tell the server that nobody listens on the port the tunnel used (ICMP type 3, code 3). The rules can't stop it, because they load with gluetun (`docs/decisions/2026-11-12-X-gluetun-leak.md`). Any other message, and that one at any other time, is a failure.
 
 ## What the log says
-Job logs are public. When every check held, the log lists them, and only counts those about a website's requests, a leak or gluetun's rules. Otherwise it says only that the smoke didn't pass, or that it couldn't run to its end because a download was refused. Before that comes the report, between two marker lines and encrypted to `fuzz/findings.pem`: its first 40 KB, with what failed on top. A shorter one is filled up to that, so its length says nothing. If it can't be encrypted, the log says so and it isn't printed. `fuzz/README.md` says who holds the key and how to open one.
+Job logs are public. When every check held, the log lists them, and only counts those about a leak or gluetun's rules. Otherwise it says only that the smoke didn't pass, or that it couldn't run to its end because a download was refused. Before that comes the report, between two marker lines and encrypted to `fuzz/findings.pem`: its first 40 KB, with what failed on top. A shorter one is filled up to that, so its length says nothing. If it can't be encrypted, the log says so and it isn't printed. `fuzz/README.md` says who holds the key and how to open one.

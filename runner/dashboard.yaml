@@ -1046,6 +1046,7 @@ placement:
   - X-cmp-first-start
   - X-cmp-first-start-b
   - X-cmp-temp-folder
+  - X-prowlarr-login-always
   - X-cmp-service-folder
   - X-cmp-update-folder
   - X-cmp-privilege-refusal-ci

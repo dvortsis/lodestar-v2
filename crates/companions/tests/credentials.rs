@@ -13,7 +13,6 @@ use lodestar_companions::credentials::{
     CredentialKey, Field, accept_pasted, generate, is_secret_row, open, replace_temporary_password,
     reseal_rows,
 };
-use lodestar_companions::login_ask::LoginAsk;
 use lodestar_integrations::secret::{Secret, SecretError, SecretStore};
 use proptest::prelude::*;
 use quick_xml::Reader;
@@ -255,7 +254,7 @@ const PROWLARR_EXISTING: &str = "<Config>\n  <BindAddress>*</BindAddress>\n  <Po
 
 #[test]
 fn prowlarr_golden_new_file() {
-    let (out, open) = prowlarr_config(None, &Secret::new(KEY), LoginAsk::Always).unwrap();
+    let (out, open) = prowlarr_config(None, &Secret::new(KEY)).unwrap();
     assert_eq!(
         out.expose(),
         format!(
@@ -267,8 +266,7 @@ fn prowlarr_golden_new_file() {
 
 #[test]
 fn prowlarr_updates_only_its_keys() {
-    let (out, open) =
-        prowlarr_config(Some(PROWLARR_EXISTING), &Secret::new(KEY), LoginAsk::Always).unwrap();
+    let (out, open) = prowlarr_config(Some(PROWLARR_EXISTING), &Secret::new(KEY)).unwrap();
     let rest = LOGIN.split_once("\n").unwrap().1;
     let want = PROWLARR_EXISTING
         .replace("<BindAddress>*", "<BindAddress>127.0.0.1")
@@ -277,8 +275,7 @@ fn prowlarr_updates_only_its_keys() {
         .replace("\n</Config>", &format!("\n{rest}\n</Config>"));
     assert_eq!(out.expose(), want);
     assert_eq!(open, Some(ReplacedLogin::None));
-    let (again, open) =
-        prowlarr_config(Some(out.expose()), &Secret::new(KEY), LoginAsk::Always).unwrap();
+    let (again, open) = prowlarr_config(Some(out.expose()), &Secret::new(KEY)).unwrap();
     assert_eq!(again.expose(), want);
     assert_eq!(open, None);
 }
@@ -287,7 +284,7 @@ fn prowlarr_updates_only_its_keys() {
 fn prowlarr_adds_missing_keys_and_drops_duplicates() {
     let (out, _) = prowlarr_config(
         Some("<?xml version=\"1.0\"?>\n<Config>\n  <Port>9696</Port>\n  <ApiKey/>\n  <ApiKey>old</ApiKey>\n</Config>\n"),
-        &Secret::new(KEY), LoginAsk::Always)
+        &Secret::new(KEY))
     .unwrap();
     assert_eq!(
         out.expose(),
@@ -295,7 +292,7 @@ fn prowlarr_adds_missing_keys_and_drops_duplicates() {
             "<?xml version=\"1.0\"?>\n<Config>\n  <Port>9696</Port>\n  <ApiKey>{KEY}</ApiKey>\n  \n  <BindAddress>127.0.0.1</BindAddress>\n  {LOGIN}\n</Config>\n"
         )
     );
-    let (out, _) = prowlarr_config(Some("<Config/>"), &Secret::new(KEY), LoginAsk::Always).unwrap();
+    let (out, _) = prowlarr_config(Some("<Config/>"), &Secret::new(KEY)).unwrap();
     assert_eq!(
         out.expose(),
         format!(
@@ -304,32 +301,22 @@ fn prowlarr_adds_missing_keys_and_drops_duplicates() {
     );
 }
 
-/// Asking fewer people, the file names the hosts Prowlarr answers for, in
-/// the same write: it reads that list only as it starts.
+/// The hosts an earlier build set go, and a list of yours stays as you wrote
+/// it.
 #[test]
-fn prowlarrs_hosts_go_with_the_login_setting() {
-    let hosts = |file: &str, ask| {
-        let (out, _) = prowlarr_config(Some(file), &Secret::new(KEY), ask).unwrap();
+fn prowlarrs_hosts_are_yours() {
+    let hosts = |file: &str| {
+        let (out, _) = prowlarr_config(Some(file), &Secret::new(KEY)).unwrap();
         let text = out.expose();
         assert_eq!(text.matches("<AllowedHosts>").count(), 1, "{file}");
         let (_, rest) = text.split_once("<AllowedHosts>").unwrap();
         rest.split_once("</AllowedHosts>").unwrap().0.to_owned()
     };
     let with = |v: &str| format!("<Config><AllowedHosts>{v}</AllowedHosts></Config>");
-    let own = "127.0.0.1,localhost";
-    // An address that means "every address" is no host to Prowlarr.
-    let every = [with("0.0.0.0"), with("[::]"), with(" ::;0.0.0.0,")];
-    for none in (["<Config/>".to_owned(), with(""), with(" , ;")].into_iter()).chain(every) {
-        assert_eq!(hosts(&none, LoginAsk::NotLocal), own, "{none}");
-    }
-    assert_eq!(hosts("<Config/>", LoginAsk::Always), "");
-    // Lodestar's own goes with the choice; yours stays, as you wrote it.
-    assert_eq!(hosts(&with(own), LoginAsk::NotLocal), own);
-    assert_eq!(hosts(&with(own), LoginAsk::Always), "");
-    for ask in [LoginAsk::Always, LoginAsk::NotLocal] {
-        for yours in ["My.lan;nas", "0.0.0.0,nas"] {
-            assert_eq!(hosts(&with(yours), ask), yours);
-        }
+    assert_eq!(hosts("<Config/>"), "");
+    assert_eq!(hosts(&with("127.0.0.1,localhost")), "");
+    for yours in ["My.lan;nas", "0.0.0.0,nas"] {
+        assert_eq!(hosts(&with(yours)), yours);
     }
 }
 
@@ -366,24 +353,8 @@ fn prowlarr_always_asks_for_a_login() {
         (m("None") + on, None, true),
     ] {
         let file = format!("<Config>{was}</Config>");
-        let (out, told) =
-            prowlarr_config(Some(&file), &Secret::new(KEY), LoginAsk::Always).unwrap();
+        let (out, told) = prowlarr_config(Some(&file), &Secret::new(KEY)).unwrap();
         assert_eq!(told, open, "{was}");
-        // Chosen for local addresses, that alone isn't a setting replaced.
-        let (local, told) =
-            prowlarr_config(Some(&file), &Secret::new(KEY), LoginAsk::NotLocal).unwrap();
-        assert_eq!(told, open.filter(|o| *o != ReplacedLogin::Local), "{was}");
-        let required = "<AuthenticationRequired>";
-        let to_local = out.expose().replace(
-            &format!("{required}Enabled"),
-            &format!("{required}DisabledForLocalAddresses"),
-        );
-        let hosts = "<AllowedHosts>";
-        let to_local = to_local.replace(
-            &format!("{hosts}<"),
-            &format!("{hosts}127.0.0.1,localhost<"),
-        );
-        assert_eq!(local.expose(), to_local, "nothing else differs");
         let got = xml_descendants(out.expose());
         for (k, v) in [
             (
@@ -419,7 +390,7 @@ fn prowlarr_refuses_malformed_files_and_bad_keys() {
     ] {
         assert!(
             matches!(
-                prowlarr_config(Some(bad), &Secret::new(KEY), LoginAsk::Always),
+                prowlarr_config(Some(bad), &Secret::new(KEY)),
                 Err(ConfigError::Malformed { .. })
             ),
             "{bad:?}"
@@ -431,7 +402,7 @@ fn prowlarr_refuses_malformed_files_and_bad_keys() {
         "</ApiKey><x>0123456789abcdef0123",
     ] {
         assert!(matches!(
-            prowlarr_config(None, &Secret::new(bad), LoginAsk::Always),
+            prowlarr_config(None, &Secret::new(bad)),
             Err(ConfigError::Rejected(_))
         ));
     }
@@ -462,14 +433,7 @@ fn files_are_written_atomically_and_privately() {
     assert!(!text.contains(PASSWORD));
 
     let prowlarr = dir.path().join("config.xml");
-    write_prowlarr(
-        &d,
-        "config.xml",
-        &Secret::new(KEY),
-        LoginAsk::Always,
-        |_| Ok(()),
-    )
-    .unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())).unwrap();
     assert!(std::fs::read_to_string(&prowlarr).unwrap().contains(KEY));
 
     // No temporary file is left behind.
@@ -525,8 +489,7 @@ fn a_bad_existing_file_is_left_alone() {
     let dir = TestDir::new();
     let p = dir.path().join("config.xml");
     let d = opened(&dir);
-    let write =
-        |name: &str| write_prowlarr(&d, name, &Secret::new(KEY), LoginAsk::Always, |_| Ok(()));
+    let write = |name: &str| write_prowlarr(&d, name, &Secret::new(KEY), |_| Ok(()));
     std::fs::write(&p, "<Config><Port>1</Port>").unwrap();
     assert!(matches!(
         write("config.xml"),
@@ -564,13 +527,7 @@ fn a_symlink_is_refused() {
     std::os::unix::fs::symlink(&target, &link).unwrap();
     let d = opened(&dir);
     assert_eq!(
-        write_prowlarr(
-            &d,
-            "config.xml",
-            &Secret::new(KEY),
-            LoginAsk::Always,
-            |_| Ok(())
-        ),
+        write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())),
         Err(ConfigError::NotAFile)
     );
     assert_eq!(
@@ -582,13 +539,7 @@ fn a_symlink_is_refused() {
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&gone, &link).unwrap();
     assert_eq!(
-        write_prowlarr(
-            &d,
-            "config.xml",
-            &Secret::new(KEY),
-            LoginAsk::Always,
-            |_| Ok(())
-        ),
+        write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())),
         Err(ConfigError::NotAFile)
     );
     assert!(!gone.exists());
@@ -637,14 +588,7 @@ fn a_link_at_any_folder_is_refused() {
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     // All missing: made, private, and the write lands at the end.
     let d = ConfigDir::open(root.path(), &below).unwrap();
-    write_prowlarr(
-        &d,
-        "config.xml",
-        &Secret::new(KEY),
-        LoginAsk::Always,
-        |_| Ok(()),
-    )
-    .unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())).unwrap();
     let mut end = root.path().to_path_buf();
     end.extend(below);
     assert!(end.join("config.xml").is_file());
@@ -662,14 +606,7 @@ fn the_data_folder_itself_may_be_a_link() {
     let data = holder.path().join("data");
     std::os::unix::fs::symlink(real.path(), &data).unwrap();
     let d = ConfigDir::open(&data, &["companions", "prowlarr", "home"]).unwrap();
-    write_prowlarr(
-        &d,
-        "config.xml",
-        &Secret::new(KEY),
-        LoginAsk::Always,
-        |_| Ok(()),
-    )
-    .unwrap();
+    write_prowlarr(&d, "config.xml", &Secret::new(KEY), |_| Ok(())).unwrap();
     assert!(
         real.path()
             .join("companions/prowlarr/home/config.xml")
@@ -841,21 +778,13 @@ fn no_plaintext_reaches_logs_or_debug_output() {
         &change.next.secret,
     )
     .unwrap();
-    write_prowlarr(
-        &d,
-        "config.xml",
-        &again.secret,
-        LoginAsk::Always,
-        |_| Ok(()),
-    )
-    .unwrap();
+    write_prowlarr(&d, "config.xml", &again.secret, |_| Ok(())).unwrap();
     let bad_xml = prowlarr_config(
         Some(&format!(
             "<Config><ApiKey>{}</ApiKey>",
             again.secret.expose()
         )),
         &b.secret,
-        LoginAsk::Always,
     );
 
     for s in [
@@ -1077,7 +1006,7 @@ proptest! {
         }
         existing.push_str("\n</Config>");
         let nested_ours = children.iter().any(|(nested, n, _)| *nested && PROWLARR_OURS.contains(&n.as_str()));
-        let out = match prowlarr_config(Some(&existing), &Secret::new(KEY), LoginAsk::Always) {
+        let out = match prowlarr_config(Some(&existing), &Secret::new(KEY)) {
             Ok((out, _)) => out,
             Err(ConfigError::Malformed { .. }) if nested_ours => return Ok(()),
             Err(e) => panic!("{e:?}"),
@@ -1101,14 +1030,14 @@ proptest! {
         "(?s).{0,200}",
         "(<|>|/|=|\"|&|;|!|-|\\?| |\n|Config|ApiKey|BindAddress|Port|amp|x){0,60}",
     ]) {
-        if let Ok((out, _)) = prowlarr_config(Some(&text), &Secret::new(KEY), LoginAsk::Always) {
+        if let Ok((out, _)) = prowlarr_config(Some(&text), &Secret::new(KEY)) {
             assert_prowlarr_keys_once(out.expose());
         }
     }
 
     #[test]
     fn api_keys_are_refused_or_round_trip(s in "(?s).{0,40}") {
-        if let Ok((out, _)) = prowlarr_config(None, &Secret::new(s.clone()), LoginAsk::Always) {
+        if let Ok((out, _)) = prowlarr_config(None, &Secret::new(s.clone())) {
             let got = xml_descendants(out.expose());
             prop_assert!(got.contains(&("ApiKey".to_owned(), s.clone())));
         }

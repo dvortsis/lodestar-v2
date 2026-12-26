@@ -177,7 +177,6 @@ const ROUTES: &[(&str, &str)] = &[
     ("POST", "/companions/{id}/remove"),
     ("POST", "/companions/{id}/restart"),
     ("PUT", "/companions/{id}/egress"),
-    ("PUT", "/companions/{id}/login"),
     ("POST", "/companions/{id}/login/lodestar"),
     ("GET", "/companions/{id}/logs"),
     ("POST", "/companions/{id}/template"),
