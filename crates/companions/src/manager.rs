@@ -373,7 +373,18 @@ pub trait Run: Send + Sync {
     /// known here. No default, so a runner that wraps another can't leave
     /// it out.
     fn outcome(&self, id: &CompanionId) -> Option<Outcome>;
+    /// An update of `id`, stopped now, is being undone: what it printed is
+    /// kept ahead of the earlier version's log. No default either.
+    fn keep_log(&self, id: &CompanionId);
 }
+
+/// Puts back what a caller changed for an install, once that has failed.
+/// Blocking. It may run twice, to the same end.
+pub type Undone = Arc<dyn Fn() + Send + Sync>;
+
+/// Between a failed update's lines and those of the version that runs
+/// again, in a companion's log.
+pub const LOG_WENT_BACK: &str = "--- Lodestar went back to the earlier version here ---";
 
 /// What became of a start that never passed health.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1806,14 +1817,30 @@ impl Manager {
     /// doesn't stop it part-way, and its slot is held until it has finished
     /// (so two writers never share the journal's temporary file).
     pub async fn install(&self, token: &InstallToken) -> Result<Version, ManagerError> {
+        self.install_or(token, None).await
+    }
+
+    /// [`Manager::install`], with what to put back before the earlier
+    /// version starts again after a failed update. A failure that never
+    /// stopped that version, and a first install's, don't run it: the
+    /// caller does, on any error.
+    pub async fn install_or(
+        &self,
+        token: &InstallToken,
+        undone: Option<Undone>,
+    ) -> Result<Version, ManagerError> {
         let me = Manager(self.0.clone());
         let token = token.clone();
-        tokio::spawn(async move { me.install_now(&token).await })
+        tokio::spawn(async move { me.install_now(&token, undone).await })
             .await
             .map_err(|_| failed("install")("panicked"))?
     }
 
-    async fn install_now(&self, token: &InstallToken) -> Result<Version, ManagerError> {
+    async fn install_now(
+        &self,
+        token: &InstallToken,
+        undone: Option<Undone>,
+    ) -> Result<Version, ManagerError> {
         let m = &self.0;
         let (entry, artifact, pin) = m.installable(&token.id)?;
         if token.version.as_str() != pin.version.as_str() || token.sha256 != pin.sha256 {
@@ -1881,7 +1908,7 @@ impl Manager {
                         reason = code
                     );
                 }
-                self.undo(entry, rec, handed).await;
+                self.undo(entry, rec, handed, undone).await;
                 Err(e)
             }
         }
@@ -2107,7 +2134,8 @@ impl Manager {
     /// `handed`: this install's hand-over saved, so a first install undone
     /// takes its entry out again; one that never got that far leaves the
     /// settings as they are (an entry there isn't this install's).
-    async fn undo(&self, entry: &'static Entry, rec: Record, handed: bool) {
+    /// `undone` runs ahead of that start ([`Manager::install_or`]).
+    async fn undo(&self, entry: &'static Entry, rec: Record, handed: bool, undone: Option<Undone>) {
         let m = &self.0;
         let id = &entry.id;
         // Before `staged` the running version was never stopped.
@@ -2125,6 +2153,11 @@ impl Manager {
             Ok(Some(_)) if !touched => {}
             Ok(Some(prev)) => {
                 lodestar_log::log_event!(ROLLED_BACK, companion = m.label(id));
+                m.p.run.keep_log(id);
+                if let Some(undone) = undone {
+                    // It says so itself if it can't; the start goes on.
+                    let _ = tokio::task::spawn_blocking(move || undone()).await;
+                }
                 let restarted = self.start_installed(entry, &prev).await;
                 self.started(entry, &prev, &restarted).await;
             }
@@ -4011,6 +4044,11 @@ struct Running {
     status: Option<watch::Receiver<Status>>,
     /// Its output, kept after it stops until it's started again.
     logs: Option<LogRing>,
+    /// The output of an update that was undone, ahead of the version that
+    /// runs again ([`Run::keep_log`]).
+    undone: Option<LogRing>,
+    /// Its output is kept past the next start.
+    keep: bool,
     /// The route variables it was launched with ([`launch_env`]), read
     /// back by tests ([`Supervised::launched_env`]).
     #[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
@@ -4064,10 +4102,16 @@ impl Supervised {
     /// credentials before each line went in). `None`: it was never started
     /// in this run of Lodestar.
     pub fn logs(&self, id: &CompanionId) -> Option<Vec<String>> {
-        self.running()
+        let (undone, logs) = self
+            .running()
             .get(id)
-            .and_then(|r| r.logs.as_ref())
-            .map(LogRing::lines)
+            .map(|r| (r.undone.clone(), r.logs.clone()))?;
+        let mut lines = undone.map_or_else(Vec::new, |u| u.lines());
+        if !lines.is_empty() {
+            lines.push(LOG_WENT_BACK.to_owned());
+        }
+        lines.extend(logs?.lines());
+        Some(lines)
     }
 
     /// The route variables it was last launched with: none on a direct
@@ -4202,11 +4246,18 @@ impl Run for Supervised {
             if let (Some((b, p)), Some(s)) = (bound, &status) {
                 b.attach(p, s.clone());
             }
+            let undone = self
+                .running()
+                .get_mut(&l.id)
+                .filter(|r| r.keep)
+                .and_then(|r| r.logs.take());
             let running = Running {
                 gate: Some(gated),
                 route: Some(state),
                 status,
                 logs: sup.logs(&l.id),
+                undone,
+                keep: false,
                 env,
                 port,
             };
@@ -4311,6 +4362,12 @@ impl Run for Supervised {
     fn refusal(&self, id: &CompanionId) -> Option<&'static str> {
         let port = self.running().get(id).and_then(|r| r.port)?;
         self.bindings.as_ref()?.refusal(port)
+    }
+
+    fn keep_log(&self, id: &CompanionId) {
+        if let Some(r) = self.running().get_mut(id) {
+            r.keep = true;
+        }
     }
 
     /// Nothing of one held for its route, or about to be: it wasn't to
