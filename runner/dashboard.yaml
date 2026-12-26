@@ -709,6 +709,7 @@ placement:
   - X-vs-bitmagnet-inputs
   - X-update-notice-guide
   - X-update-failure-words
+  - X-pill-focus
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
@@ -1140,6 +1141,7 @@ placement:
   - X-va-page-frame-a
   - X-search-route-room
   - X-va-page-frame-b
+  - X-va-large-text
   - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
