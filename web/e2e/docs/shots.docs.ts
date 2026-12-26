@@ -6,7 +6,11 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import type { components } from '../../src/lib/api/schema';
-import { discoverResponse, showAdultSettings } from '../../src/lib/features/discover/testing';
+import {
+	discoverResponse,
+	newest as newestSection,
+	showAdultSettings
+} from '../../src/lib/features/discover/testing';
 import {
 	NOW as OVERVIEW_NOW,
 	crawlerFixture,
@@ -17,7 +21,8 @@ import {
 	SettingsBackend,
 	type MockLike
 } from '../../src/lib/features/settings/form/testing/e2e-backend';
-import { list as workerList, worker } from '../../src/lib/features/workers/fixtures';
+import { joinCommands, list as workerList, worker } from '../../src/lib/features/workers/fixtures';
+import { detail, siblings } from '../detail.fixtures';
 import { body, expect, hits, server } from '../search-results.fixtures';
 import { crawlerEvent, engage, liveEvents } from '../support/events-server';
 import { NOTICE_VERSION } from '../support/notice';
@@ -51,8 +56,8 @@ const facets = (): Facets => ({
 	canonical: '',
 	facets: {
 		type: term([
-			['movie', 812],
-			['tv', 301]
+			['movie', 412],
+			['tv', 228]
 		]),
 		res: term(
 			[
@@ -63,10 +68,10 @@ const facets = (): Facets => ({
 			'1080p'
 		),
 		ext: term([
-			['mkv', 700],
-			['mp4', 220]
+			['mkv', 498],
+			['mp4', 142]
 		]),
-		lang: term([['en', 900]])
+		lang: term([['en', 590]])
 	},
 	histograms: {
 		size: {
@@ -74,10 +79,10 @@ const facets = (): Facets => ({
 			missing: 0,
 			unit: 'bytes',
 			bins: [
-				{ lo: 0, hi: GiB, count: 300, backfill: false },
-				{ lo: GiB, hi: 4 * GiB, count: 700, backfill: false },
-				{ lo: 4 * GiB, hi: 16 * GiB, count: 120, backfill: false },
-				{ lo: 16 * GiB, hi: null, count: 84, backfill: false }
+				{ lo: 0, hi: GiB, count: 160, backfill: false },
+				{ lo: GiB, hi: 4 * GiB, count: 330, backfill: false },
+				{ lo: 4 * GiB, hi: 16 * GiB, count: 104, backfill: false },
+				{ lo: 16 * GiB, hi: null, count: 46, backfill: false }
 			]
 		},
 		discovered: {
@@ -85,10 +90,10 @@ const facets = (): Facets => ({
 			missing: 0,
 			unit: 'week',
 			bins: [
-				{ lo: NOW - 28 * DAY, hi: NOW - 21 * DAY, count: 500, backfill: true },
-				{ lo: NOW - 21 * DAY, hi: NOW - 14 * DAY, count: 400, backfill: false },
-				{ lo: NOW - 14 * DAY, hi: NOW - 7 * DAY, count: 200, backfill: false },
-				{ lo: NOW - 7 * DAY, hi: NOW, count: 184, backfill: false }
+				{ lo: NOW - 28 * DAY, hi: NOW - 21 * DAY, count: 250, backfill: true },
+				{ lo: NOW - 21 * DAY, hi: NOW - 14 * DAY, count: 200, backfill: false },
+				{ lo: NOW - 14 * DAY, hi: NOW - 7 * DAY, count: 100, backfill: false },
+				{ lo: NOW - 7 * DAY, hi: NOW, count: 90, backfill: false }
 			]
 		}
 	},
@@ -102,10 +107,130 @@ const facets = (): Facets => ({
 	unavailable: ['seeders', 'trackers']
 });
 
+/** Made-up torrents for Search and its drawer: what they hold varies as real ones do. */
+const TITLES = [
+	['Lantern Keeper S01', 'Lantern.Keeper.S01.1080p.WEB-DL.x265', 'tv', 9, 142, 14.2, 2],
+	['The Paper Lantern', 'The.Paper.Lantern.2023.1080p.BluRay.x264', 'movie', 3, 88, 8.7, 3],
+	['Lantern Bay S02E04', 'Lantern.Bay.S02E04.1080p.WEB.h264', 'tv', 1, 61, 1.9, 5],
+	['Harbour Lantern', 'Harbour.Lantern.2019.1080p.WEB-DL', 'movie', 4, 54, 5.3, 8],
+	['Lantern Street S03', 'Lantern.Street.S03.COMPLETE.1080p', 'tv', 11, 47, 18.6, 13],
+	['A Lantern in the Fog', 'A.Lantern.in.the.Fog.2021.1080p.x265', 'movie', 2, 33, 3.1, 21],
+	['The Lantern Makers', 'The.Lantern.Makers.2024.1080p.WEB', 'movie', 3, 29, 4.4, 24],
+	['Lantern Keeper S02E01', 'Lantern.Keeper.S02E01.1080p.WEB-DL', 'tv', 2, 26, 2.2, 27],
+	['Midnight Lantern', 'Midnight.Lantern.2018.1080p.BluRay', 'movie', 5, 18, 9.6, 30],
+	['Lantern Hill', 'Lantern.Hill.2020.1080p.WEB.x264', 'movie', 3, 12, 6.8, 34],
+	['The Glass Lantern', 'The.Glass.Lantern.2017.1080p.WEB-DL', 'movie', 2, 11, 3.7, 41],
+	['Lantern Bay S01', 'Lantern.Bay.S01.1080p.BluRay.x265', 'tv', 10, 9, 21.4, 45],
+	['Two Lanterns', 'Two.Lanterns.2022.1080p.WEB.h264', 'movie', 3, 8, 5.9, 52],
+	['Lantern Street S02E07', 'Lantern.Street.S02E07.1080p.WEB', 'tv', 1, 6, 1.6, 58],
+	['The Lantern Road', 'The.Lantern.Road.2016.1080p.BluRay', 'movie', 4, 5, 8.1, 63]
+] as const;
+const SHARES = [96, 99, 100, 94, 97, 99, 92, 100, 95, 98, 99, 97, 96, 100, 93];
+
+const library = (n: number, from = 0) =>
+	hits(n, from).map((h, i) => {
+		const [title, name, type, files, seeders, gib, days] = TITLES[(from + i) % TITLES.length]!;
+		const [size, video] = [Math.round(gib * GiB), SHARES[(from + i) % SHARES.length]!];
+		const at = NOW - days * DAY;
+		return {
+			...h,
+			title,
+			name,
+			content_type: type,
+			files,
+			seeders,
+			size,
+			flags: [],
+			discovered_at: at,
+			metadata_at: at + 60,
+			last_seen_at: NOW - DAY,
+			last_scrape_at: NOW - 3600,
+			composition: [
+				{ group: 'video', files: files > 8 ? files - 1 : 1, pct_bytes: video },
+				...(video < 100
+					? [{ group: 'audio', files: files > 8 ? 1 : files - 1, pct_bytes: 100 - video }]
+					: [])
+			].map((c) => ({
+				...c,
+				bytes: Math.round((size * c.pct_bytes) / 100),
+				pct_files: Math.round((100 * c.files) / files)
+			}))
+		} as typeof h;
+	});
+
 function serveSearch(mock: Parameters<typeof server>[0]) {
-	server(mock, () => body(hits(8), { total: 640 }));
+	server(mock, () => body(library(50), { total: 640, next_cursor: 'next' }));
 	mock.on('facetsPost', () => facets());
+	const [first] = library(1);
+	const folder = 'Lantern.Keeper.S01.1080p.WEB-DL.x265';
+	const files = [
+		...Array.from({ length: 8 }, (_, i) => ({
+			path: `${folder}/Lantern.Keeper.S01E0${i + 1}.mkv`,
+			size: Math.round((first!.size * 0.96) / 8),
+			attrs: []
+		})),
+		{ path: `${folder}/Extras/Soundtrack.flac`, size: Math.round(first!.size * 0.04), attrs: [] }
+	];
+	// What Lodestar read from the name, which gives no year.
+	const related = siblings(first!.hash);
+	mock.on('getTorrentSiblings', {
+		...related,
+		identity: { ...related.identity, title_words: ['lantern', 'keeper'], years: [] }
+	});
+	mock.on('getTorrent', {
+		...detail(),
+		...Object.fromEntries(
+			(
+				[
+					'hash',
+					'name',
+					'files',
+					'size',
+					'seeders',
+					'flags',
+					'composition',
+					'discovered_at',
+					'metadata_at'
+				] as const
+			).map((k) => [k, first![k]])
+		),
+		last_seen_at: first!.last_seen_at,
+		last_scrape_at: first!.last_scrape_at,
+		magnet: `magnet:?xt=urn:btih:${first!.hash}`,
+		file_list: files,
+		file_list_total: files.length
+	});
 }
+
+/** The top bar with its live status, as it looks a moment after the page is used. `searchable` agrees
+ *  with what the page itself says. */
+async function live(
+	page: Page,
+	open: () => Promise<void>,
+	searchable = 1_234_567,
+	run = () => page.clock.runFor(31_000)
+) {
+	await liveEvents(page, crawlerEvent({ at: NOW, searchable }));
+	await open();
+	await engage(page);
+	// The clock is frozen: let the top bar's own timers run so its status shows.
+	await run();
+	await expect(page.getByTestId('status-pill-count')).toBeVisible({ timeout: 15_000 });
+}
+/** What Search's own line says is searchable (the fixtures' index state). */
+const GROWING = 84_210;
+
+/** Search with its status. The line above the rows is in before the clock moves: the rows wait for it
+ *  only a second, and then go on without it. */
+const openSearch = (page: Page, go: (path: string) => Promise<void>) =>
+	live(
+		page,
+		async () => {
+			await go('/search?q=lantern+res%3A1080p');
+			await expect(page.getByText(/Index still growing/)).toBeVisible({ timeout: 15_000 });
+		},
+		GROWING
+	);
 
 const ready = async (page: Page) => {
 	await page.evaluate(() => document.fonts.ready);
@@ -123,27 +248,31 @@ for (const mode of ['light', 'dark'] as const) {
 			// The filter rail is as tall as the window: tall enough here to show it whole.
 			await page.setViewportSize({ width: 1366, height: 1200 });
 			serveSearch(mock);
-			await go('/search?q=lantern+res%3A1080p');
+			await openSearch(page, go);
 			await expect(page.getByTestId('facet-rail')).toBeVisible();
 			await expect(page.getByTestId('facet-size-histogram')).toBeVisible();
 			await ready(page);
-			await capture(page, `search-${mode}`);
+			await capture(page, `search-${mode}`, undefined, { fullPage: false });
 		});
 
 		test(`detail-${mode}`, async ({ page, go, mock }) => {
 			await page.setViewportSize({ width: 1366, height: 1200 });
 			serveSearch(mock);
-			await go('/search?q=lantern+res%3A1080p');
+			await openSearch(page, go);
 			await page.getByTestId('result-' + 'a'.repeat(39) + '1').click();
 			await expect(page.getByTestId('drawer')).toBeVisible();
 			await ready(page);
-			await capture(page, `detail-${mode}`);
+			await capture(page, `detail-${mode}`, undefined, { fullPage: false });
 		});
 
 		test(`discover-${mode}`, async ({ page, go, mock }) => {
-			mock.on('getDiscover', discoverResponse());
+			const newest = library(12);
+			mock.on(
+				'getDiscover',
+				discoverResponse({ newest: newestSection({ hits: newest, total: newest.length }) })
+			);
 			mock.on('getSettings', showAdultSettings(false));
-			await go('/discover');
+			await live(page, () => go('/discover'), GROWING);
 			await expect(page.getByRole('heading', { name: 'Discover' })).toBeVisible();
 			await ready(page);
 			await capture(page, `discover-${mode}`);
@@ -201,7 +330,7 @@ for (const mode of ['light', 'dark'] as const) {
 						kind: 'api_key',
 						scopes: ['torznab'],
 						status: 'active',
-						prefix: 'ls_k7Qd',
+						prefix: 'lsk_k7Qd2mXb',
 						created_at: NOW - 3 * DAY,
 						last_used_at: NOW - 600,
 						expires_at: null,
@@ -211,7 +340,9 @@ for (const mode of ['light', 'dark'] as const) {
 				]
 			});
 			on('listJobs', { jobs: [] });
-			await go('/settings/outputs');
+			// Tall enough for the whole list of screens beside it.
+			await page.setViewportSize({ width: 1366, height: 1640 });
+			await live(page, () => go('/settings/outputs'));
 			await expect(page.getByTestId('outputs-key')).toContainText('Prowlarr');
 			await expect(page.getByTestId('outputs-adult')).toBeVisible();
 			await ready(page);
@@ -297,14 +428,14 @@ test.describe('vpn', () => {
 			return { status: 200, body: { section, revision: 3, fields, restart_required: [] } };
 		});
 		mock.on('previewSettings', { sections: {} });
-		await go('/settings/crawler');
+		await live(page, () => go('/settings/crawler'));
 		await expect(page.getByRole('heading', { name: 'VPN', exact: true })).toBeVisible();
 		const input = page.getByRole('textbox', { name: 'VPN interface', exact: true });
 		await input.fill('wg0');
 		await expect(page.getByText(/they take your computer's usual route/)).toBeVisible();
 		// A window tall enough for the whole section, so the Crawler heading shows and the save
 		// bar sits below the field rather than over it.
-		await page.setViewportSize({ width: 1366, height: 1250 });
+		await page.setViewportSize({ width: 1366, height: 1640 });
 		const region = page.getByRole('region', { name: 'VPN', exact: true });
 		await ready(page);
 		await capture(page, 'settings-vpn-interface', region, { fullPage: false });
@@ -347,29 +478,61 @@ test.describe('workers', () => {
 	test.beforeEach(async ({ page, mock }) => {
 		mkdirSync(join(OUT, 'workers'), { recursive: true });
 		await freeze(page);
+		// The list of screens beside it ends between two entries.
+		await page.setViewportSize({ width: 1366, height: 836 });
 		new SettingsBackend().attach(mock as unknown as MockLike);
 		const on = mock.on.bind(mock) as (id: string, f: unknown) => unknown;
-		on('listWorkers', () => ({
-			status: 200,
-			body: workerList([
-				worker(1, {
-					name: 'garage',
-					last_seen_at: NOW - 3,
-					external_ips: ['198.51.100.24'],
-					clock_skewed: true,
-					clock_offset_ms: 95_000
-				}),
-				worker(2, { name: 'office', last_seen_at: NOW - 2, external_ips: ['203.0.113.7'] }),
-				worker(3, {
-					name: 'cabin',
-					status: 'offline',
-					last_seen_at: NOW - 2 * 3600,
-					external_ips: ['192.0.2.55'],
-					spool_bytes: 41_000_000
-				})
-			])
-		}));
-		// The commands copy the strings in crates/api/src/workers.rs (`join_commands`); keep them in step.
+		// The counts grow with the page's clock: from two reads the page works out numbers per minute.
+		const done = (perMinute: number, at: number) => {
+			const minutes = (at - NOW * 1000) / 60_000;
+			return {
+				claimed: 1.6 * perMinute * minutes,
+				fetched: 1.2 * perMinute * minutes,
+				processed: perMinute * minutes
+			};
+		};
+		on('listWorkers', async () => {
+			const at = await page.evaluate(() => Date.now());
+			return {
+				status: 200,
+				body: workerList([
+					worker(1, {
+						...done(25, at),
+						rss_mb: 140,
+						name: 'garage',
+						last_seen_at: NOW - 3,
+						external_ips: ['198.51.100.24'],
+						clock_skewed: true,
+						clock_offset_ms: 95_000
+					}),
+					worker(2, {
+						...done(45, at),
+						name: 'office',
+						last_seen_at: NOW - 2,
+						external_ips: ['203.0.113.7']
+					}),
+					worker(3, {
+						name: 'cabin',
+						status: 'offline',
+						last_seen_at: NOW - 2 * 3600,
+						external_ips: ['192.0.2.55'],
+						spool_bytes: 41_000_000
+					})
+				])
+			};
+		});
+		// The status adds the workers up, as the server does.
+		on('insightsFleetSummary', {
+			fleet: {
+				workers: 3,
+				online: 2,
+				draining: 0,
+				paused: 0,
+				offline: 1,
+				quarantined: 0,
+				stored_per_hour: 4200
+			}
+		});
 		on('createWorkerToken', () => ({
 			status: 201,
 			body: {
@@ -377,25 +540,36 @@ test.describe('workers', () => {
 				name: 'cabin-2',
 				expires_at: NOW + 900,
 				token: 'lsj1-EXAMPLE-not-a-real-token',
-				commands: {
-					cli: "printf '%s\\n' 'lsj1-EXAMPLE-not-a-real-token' | lodestar worker --join 'https://192.168.1.10:8091' --token-file -",
-					cli_read:
-						"( read -rs -p 'Join token: ' LODESTAR_JOIN_TOKEN && echo && printf '%s\\n' \"$LODESTAR_JOIN_TOKEN\" | lodestar worker --join 'https://192.168.1.10:8091' --token-file - )",
-					compose: 'services:\n  lodestar-cabin-2:\n    command: worker',
-					docker_run:
-						"docker run -d --name lodestar-cabin-2 --restart unless-stopped -p 6882:6881/udp -e LODESTAR_JOIN='https://192.168.1.10:8091' -e LODESTAR_TOKEN='lsj1-EXAMPLE-not-a-real-token' -v lodestar-cabin-2:/data ghcr.io/dvortsis/lodestar-v2:latest worker",
-					unraid:
-						'In the Lodestar Worker template, set Join address to https://192.168.1.10:8091 and Join token to the token above. After it joins, clear the Join token field.',
-					windows:
-						'In the Lodestar installer, choose "Join an existing Lodestar", then enter https://192.168.1.10:8091 and paste the token above.'
-				}
+				commands: joinCommands(
+					'https://192.168.1.10:8091',
+					'lsj1-EXAMPLE-not-a-real-token',
+					'cabin-2'
+				)
 			}
 		}));
 	});
 
+	/** The page asks every 5 s: each answer is in before the clock moves on, so the numbers per minute
+	 *  come out the same every time. */
+	const open = (page: Page, go: (path: string) => Promise<void>) =>
+		live(
+			page,
+			async () => {
+				await go('/settings/workers');
+				await expect(page.getByRole('button', { name: 'cabin', exact: true })).toBeVisible();
+			},
+			undefined,
+			async () => {
+				for (let i = 0; i < 7; i++) {
+					const answer = page.waitForResponse(/\/api\/v1\/workers$/);
+					await page.clock.runFor(5_000);
+					await (await answer).finished();
+				}
+			}
+		);
+
 	test('workers-list', async ({ page, go }) => {
-		await go('/settings/workers');
-		await expect(page.getByRole('button', { name: 'cabin', exact: true })).toBeVisible();
+		await open(page, go);
 		await ready(page);
 		await capture(page, 'workers/workers-list', page.getByTestId('workers-table'), {
 			fullPage: false
@@ -403,7 +577,9 @@ test.describe('workers', () => {
 	});
 
 	test('workers-drawer', async ({ page, go }) => {
-		await go('/settings/workers');
+		// Tall enough for the whole drawer.
+		await page.setViewportSize({ width: 1366, height: 1400 });
+		await open(page, go);
 		await page.getByRole('button', { name: 'garage', exact: true }).click();
 		const drawer = page.getByRole('dialog', { name: 'garage' });
 		await expect(drawer.getByTestId('worker-drawer')).toBeVisible();
@@ -414,7 +590,9 @@ test.describe('workers', () => {
 	});
 
 	test('workers-add', async ({ page, go }) => {
-		await go('/settings/workers');
+		// Tall enough for the whole dialog.
+		await page.setViewportSize({ width: 1366, height: 926 });
+		await open(page, go);
 		await page.getByTestId('workers-add').click();
 		const dialog = page.getByRole('dialog', { name: 'Add a worker' });
 		await dialog.getByLabel('Worker name').fill('cabin-2');
@@ -470,11 +648,8 @@ test.describe('notifications', () => {
 
 	test('settings-notifications', async ({ page, go, mock }) => {
 		backend().attach(mock as unknown as MockLike);
-		await liveEvents(page, crawlerEvent());
-		await go('/settings/notifications');
-		await engage(page);
-		// The clock is frozen: let the top bar's own timers run so its status shows.
-		await page.clock.runFor(31_000);
+		await page.setViewportSize({ width: 1366, height: 1640 });
+		await live(page, () => go('/settings/notifications'));
 		await expect(page.getByRole('heading', { name: 'Where events go', exact: true })).toBeVisible();
 		await ready(page);
 		const routes = page.getByRole('region', { name: 'Where events go', exact: true });
@@ -520,15 +695,54 @@ test.describe('notifications', () => {
 				'Open Insights: /insights?range=7d&compare=1'
 			].join('\n')
 		});
-		await liveEvents(page, crawlerEvent());
-		await go('/settings/insights');
-		await engage(page);
-		await page.clock.runFor(31_000);
+		await live(page, () => go('/settings/insights'));
 		await page.getByRole('button', { name: 'Preview digest' }).click();
 		await expect(page.getByTestId('digest-preview-text')).toBeVisible();
 		await page.setViewportSize({ width: 1366, height: 1800 });
 		const region = page.getByRole('region', { name: 'Digest', exact: true });
 		await ready(page);
 		await capture(page, 'settings-insights-digest', region, { fullPage: false });
+	});
+});
+
+// Section 8.7: the row of a companion the reader runs and added by its address.
+test.describe('companions', () => {
+	test.use({ themeId: 'riverstone-light', colorMode: 'light' });
+
+	test('companions-added', async ({ page, go, mock }) => {
+		mkdirSync(join(OUT, 'companions'), { recursive: true });
+		await freeze(page);
+		new SettingsBackend().attach(mock as unknown as MockLike);
+		const own = {
+			added: { address: 'http://192.168.1.20:8080', confirmed: false, seen: 'answers' },
+			available: null,
+			credentials: [],
+			egress: null,
+			failure: null,
+			health: null,
+			id: 'qbittorrent',
+			installed: null,
+			interface: null,
+			licence: 'GPL-2.0-or-later',
+			login: null,
+			sign_in_as: null,
+			name: 'qBittorrent',
+			opt_in: false,
+			refusal: 'native_in_container',
+			runs: 'yours',
+			sandbox: null,
+			sandbox_confirmed: null,
+			held: null,
+			templates: ['compose', 'unraid']
+		};
+		const on = mock.on.bind(mock) as (id: string, f: unknown) => unknown;
+		on('listCompanions', { companions: [own] });
+		on('getCompanion', own);
+		await page.setViewportSize({ width: 1366, height: 836 });
+		await live(page, () => go('/settings/companions'));
+		const row = page.locator('[data-companion="qbittorrent"]');
+		await expect(row.getByText(/answers as qBittorrent would/)).toBeVisible();
+		await ready(page);
+		await capture(page, 'companions/companions-added', row, { fullPage: false });
 	});
 });

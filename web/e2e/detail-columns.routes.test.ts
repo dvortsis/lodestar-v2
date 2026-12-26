@@ -161,6 +161,10 @@ test('the drawer stays one column', async ({ page, go, mock }) => {
 	await page.getByTestId('open-a').click();
 	const drawer = page.getByTestId('drawer');
 	await expect(drawer.getByTestId('detail-size')).toBeVisible();
+	// The files and what the name says load as parts of their own: each is in before it's measured.
+	await expect(drawer.locator('[data-section="parsed"] dl')).toBeVisible();
+	await expect(drawer.getByLabel('Filter files')).toBeVisible();
+	await expect(drawer.getByTestId('detail-file-tree').getByRole('checkbox').first()).toBeVisible();
 	// Read together: the drawer slides in.
 	const gap = await drawer.evaluate((d) => {
 		const of = (name: string) =>

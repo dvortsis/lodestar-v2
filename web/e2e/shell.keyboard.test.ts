@@ -77,6 +77,8 @@ test('Enter on a destination navigates, marks it current and moves focus to main
 }) => {
 	mock.on('listSavedSearches', []);
 	await go('/search');
+	// Before the app has started, the link loads the page anew, and the browser decides the focus.
+	await ready(page);
 	await kbd.tabTo(page.getByRole('link', { name: 'Alerts' }));
 	await kbd.press('Enter');
 	await expect(page).toHaveURL(/\/alerts/);

@@ -39,6 +39,11 @@ test.describe('a Settings draft across sign-in', () => {
 		);
 	};
 
+	/** The shell's part that sends an ended session to sign-in loads by itself, and forgets a refusal it
+	 *  hasn't answered once another request works, as the mock's others do. The status pill loads last. */
+	const shellReady = (page: import('@playwright/test').Page) =>
+		expect(page.getByTestId('status-pill')).toBeVisible(WAIT);
+
 	test('says the session ended, keeps the change and restores it after sign-in', async ({
 		page,
 		go
@@ -46,6 +51,7 @@ test.describe('a Settings draft across sign-in', () => {
 		await go(PAGE);
 		await ready(page);
 		await page.getByRole('radio', { name: 'aggressive' }).check();
+		await shellReady(page);
 		const bar = page.getByTestId('save-bar');
 		await expect(bar).toContainText('1 unsaved change', WAIT);
 		await expect(bar, 'its words stand clear of its edge').toHaveCSS('padding-left', '12px');
@@ -96,6 +102,7 @@ test.describe('a Settings draft across sign-in', () => {
 		await go(PAGE);
 		await ready(page);
 		await page.getByRole('radio', { name: 'low' }).check();
+		await shellReady(page);
 		const bar = page.getByTestId('save-bar');
 		await expect(bar).toContainText('1 unsaved change', WAIT);
 

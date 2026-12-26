@@ -43,7 +43,7 @@ Lodestar keeps only a hash of each key, so it shows a key once, when you create 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/outputs-dark.png">
   <img src="images/outputs-light.png" alt="Settings, Outputs screen with the Torznab address, a key named Prowlarr, and the New Torznab key form"></picture>
-*Figure 7.1: Settings → Outputs, with the Torznab section outlined. The address in this picture is a test server's; yours shows the address you opened Lodestar at.*
+*Figure 7.1: Settings → Outputs, with the Torznab section outlined. The address in this picture is an example; yours shows the address you opened Lodestar at.*
 
 To create a key for Prowlarr:
 

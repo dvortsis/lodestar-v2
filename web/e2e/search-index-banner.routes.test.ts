@@ -1,7 +1,7 @@
 // The "still growing" banner never moves painted rows (X-index-banner-late; §10.4 States): with
 // /search/state answered only after the rows are on screen, at 390 and 1440 px on a normal and a 4x
 // slower CPU. Name ends in `routes.test.ts` so the `core` project runs it.
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { body, expect, hits, indexState, row, server } from './search-results.fixtures';
 import { test } from './support/test';
 
@@ -84,7 +84,23 @@ const rowsUnlessNothing = (mock: Parameters<typeof server>[0]) =>
 		JSON.stringify(sent.ast).includes('nothing') ? body([]) : body(hits(3), { total: 3 })
 	);
 
+/** The app's own files still on their way, by page. */
+const loading = new WeakMap<Page, Set<Request>>();
+/** Every part the page has asked for is in: one that comes later could move something, or miss the
+ *  rows it belongs to. */
+async function partsIn(page: Page) {
+	await expect
+		.poll(async () => (await frames(page), loading.get(page)!.size), { timeout: 30_000 })
+		.toBe(0);
+	await frames(page);
+}
+
 async function setUp(page: Page, width: number, cpu: number) {
+	const open = new Set<Request>();
+	loading.set(page, open);
+	page.on('request', (r) => r.url().includes('/_app/immutable/') && open.add(r));
+	page.on('requestfinished', (r) => open.delete(r));
+	page.on('requestfailed', (r) => open.delete(r));
 	await page.setViewportSize({ width, height: 900 });
 	if (cpu > 1) {
 		const cdp = await page.context().newCDPSession(page);
@@ -112,6 +128,7 @@ for (const cpu of [1, 4]) {
 			await expect(line).toContainText('80,000');
 			const before = (await row(page, 1).boundingBox())!.y;
 			const tall = (await page.locator('.rp-growing').boundingBox())!.height;
+			await partsIn(page);
 			await resetShift(page);
 			release();
 			// The answer has landed (the browser keeps it); over painted rows the line keeps its text.
@@ -151,6 +168,7 @@ for (const cpu of [1, 4]) {
 			await go('/search?q=lantern');
 			await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
 			const before = (await row(page, 1).boundingBox())!.y;
+			await partsIn(page);
 			await resetShift(page);
 			release();
 			// The answer has landed (the browser keeps it), but the rows are on screen: no banner yet.
@@ -193,6 +211,7 @@ for (const [name, answer] of [
 		await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByTestId('results-cold-start')).toContainText('80,000');
 		const before = (await row(page, 1).boundingBox())!.y;
+		await partsIn(page);
 		await resetShift(page);
 		const answered = page.waitForResponse((r) => r.url().includes('/search/state'));
 		release();
@@ -222,6 +241,7 @@ test('a longer live line waits over the rows at 360 px', async ({ page, go, mock
 	await expect(line).toContainText('9,800');
 	const before = (await row(page, 1).boundingBox())!.y;
 	const tall = (await page.locator('.rp-growing').boundingBox())!.height;
+	await partsIn(page);
 	await resetShift(page);
 	release();
 	await expect
@@ -265,6 +285,7 @@ test('a shorter live line never shrinks a two-line banner over the rows (320 px,
 	const tall = (await page.locator('.rp-growing').boundingBox())!.height;
 	// The remembered line wraps: two line boxes.
 	expect(await line.evaluate((el) => el.getClientRects().length)).toBe(2);
+	await partsIn(page);
 	await resetShift(page);
 	release();
 	await expect
@@ -327,6 +348,7 @@ for (const width of [390, 1440]) {
 		await go('/search?q=lantern');
 		await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
 		const before = (await row(page, 1).boundingBox())!.y;
+		await partsIn(page);
 		await resetShift(page);
 		release();
 		// The answer has landed (the browser keeps it), but the rows are on screen: no line yet.
@@ -536,7 +558,7 @@ test("a new query's rows show without a line whose code isn't there yet", async 
 	// Once it has, the line comes with the next query's rows, not above these.
 	deliver();
 	await page.evaluate((url) => import(url), asked);
-	await frames(page);
+	await partsIn(page);
 	await expect(page.getByTestId('results-recheck')).toHaveCount(0);
 	await query(page, 'cobalt');
 	await expect(row(page, 21)).toBeVisible({ timeout: 30_000 });
@@ -567,6 +589,7 @@ test('a late "still growing" waits through more rows and a reload of the query, 
 	await expect(row(page, 1)).toBeVisible({ timeout: 30_000 });
 	release();
 	await expect.poll(() => kept(page), { timeout: 30_000 }).not.toBeNull();
+	await partsIn(page);
 	await watchFrames(page);
 	// More rows, then an expired list that starts again from the top: the same query.
 	await expect(async () => {

@@ -566,6 +566,10 @@ Use this for a qBittorrent you started yourself (section 8.3, 8.4 or the Windows
    If nothing was found, or the companion is on another computer, choose it under **Companion** instead, type its **Address**, such as `http://192.168.1.20:8080`, and select **Add**. Lodestar adds it only if something there answers as that program would.
    **Result:** The companion's row shows its **Address**, and below it what Lodestar sees there.
 
+<img src="images/companions/companions-added.png" alt="Settings, Companions: the qBittorrent row, outlined, shows Not installed by Lodestar, the address http://192.168.1.20:8080, the line Something there answers as qBittorrent would, and the button Remove address. The form for another address is below it.">
+
+*Figure 8.2: The row of a qBittorrent you run yourself, once its address is added. The address is an example.*
+
 | The row says | What to do |
 |---|---|
 | **Not checked yet.** | Wait a few seconds. |

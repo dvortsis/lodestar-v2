@@ -136,7 +136,7 @@ To stop all of this, go to **Settings → Trackers**, turn off **Ask trackers fo
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/detail-dark.png">
-  <img src="images/detail-light.png" alt="Lodestar torrent detail drawer open beside the search results list"></picture>
+  <img src="images/detail-light.png" alt="Search with the details of the first result, Lantern Keeper S01, open beside the list: its size, files and seeders, then what it contains"></picture>
 *Figure 5.2: The torrent detail drawer showing summary fields, magnet actions and the contents tree.*
 
 - **Copy magnet** copies the magnet link, to paste into a download client.
