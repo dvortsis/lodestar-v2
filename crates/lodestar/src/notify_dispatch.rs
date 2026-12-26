@@ -278,13 +278,18 @@ impl UpdateNote {
         }
     }
 
-    fn key(&self) -> String {
-        format!("update:{}:{}", self.kind(), self.version)
+    /// Which one it is of its kind. Once for an install of a version, however
+    /// often it's tried. A Roll back is asked for each time, and its publisher
+    /// tells each end once.
+    fn once(&self, now: i64) -> String {
+        match self.rollback {
+            Some(_) => format!("{}:{now}", self.version),
+            None => self.version.clone(),
+        }
     }
 
-    /// What it's told once for, by version: a rollback's ends each have
-    /// their own, so an install of that version that failed before doesn't
-    /// silence them.
+    /// What it's told once for: a rollback's ends each have their own, so an
+    /// install of that version that failed before doesn't silence them.
     fn kind(&self) -> &'static str {
         self.rollback
             .map_or(self.what.as_str(), RollbackNote::as_str)
@@ -1177,8 +1182,9 @@ impl Dispatcher {
             let n = self.notifications.borrow();
             routed(&n.route_updates, &n)
         };
-        let key = note.key();
-        let (kind, version) = (note.kind(), note.version.clone());
+        let once = note.once(crate::unix_now());
+        let kind = note.kind();
+        let key = format!("update:{kind}:{once}");
         let Ok(bytes) = serde_json::to_vec(&Payload::Update(note)) else {
             return;
         };
@@ -1187,7 +1193,7 @@ impl Dispatcher {
             .map(|&c| (key.clone(), code(c), bytes.clone()))
             .collect();
         self.blocking(move |store| {
-            let _ = store.notify_claim_update(kind, &version, &claims, crate::unix_now());
+            let _ = store.notify_claim_update(kind, &once, &claims, crate::unix_now());
         })
         .await;
     }
@@ -4114,6 +4120,18 @@ mod tests {
         );
     }
 
+    /// A second Roll back that didn't happen is told too, on the same version;
+    /// a second try to install a version isn't.
+    #[test]
+    fn each_rollback_is_told_and_each_version_once() {
+        let running = env!("LODESTAR_BUILD_VERSION");
+        let note = |version: &str| {
+            UpdateNote::of(&ended(UpdatesState::Failed, version, Some("io"))).unwrap()
+        };
+        assert_ne!(note(running).once(NOW), note(running).once(NOW + 60));
+        assert_eq!(note("9.9.9").once(NOW), note("9.9.9").once(NOW + 60));
+    }
+
     /// An install stays one: a newer version's, the running version's from a
     /// queue on Linux, and a rollback after a failed health check.
     #[test]
@@ -4152,7 +4170,6 @@ mod tests {
         );
         for e in [
             ended(UpdatesState::Failed, running, Some("not_candidate")),
-            ended(UpdatesState::Failed, running, Some("busy")),
             ended(UpdatesState::Failed, running, Some("busy")),
             ended(UpdatesState::Failed, running, Some("rollback_pending")),
             ended(UpdatesState::RolledBack, "9.9.9", Some("manual")),

@@ -2047,9 +2047,9 @@ export default [
 																// X-va-settings-b (runner §2.26, 2026-12-25): 45,248 → 45,283 B, measured 45,271 B.
 																// X-update-failure-words (runner §2.26, 2026-12-26): 45,105 → 45,493 B, measured 45,481 B (main 45,082 B): why a
 																// rollback didn't happen, in words (en, zh).
-																// X-update-outcomes (runner §2.26, 2026-12-26): 45,493 → 45,653 B, measured 45,641 B: a rollback that waits for
+																// X-update-outcomes (runner §2.26, 2026-12-26): 45,493 → 45,738 B, measured 45,726 B: a rollback that waits for
 																// Windows has a notice, one that stopped has words, and the newer of two answers wins.
-																'45653 B'
+																'45738 B'
 															: '45 KB'
 		)
 	),

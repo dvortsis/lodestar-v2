@@ -129,31 +129,36 @@ const TOLD: &str = "told.json";
 /// How old an answer may be to be told at a start, in seconds.
 const TOLD_WITHIN: u64 = 24 * 60 * 60;
 const ROLLBACK_PENDING: &str = "rollback_pending";
-/// The helper's codes for an install or a Roll back it didn't do, as the log
-/// names them ([`Notifier::missed`]).
+const ROLLBACK_HALTED: &str = "rollback_halted";
+/// The helper's codes for an install or a Roll back it didn't do
+/// (`Refusal::code`, `ManualRefusal::code`). Any other, `msiexec`'s exit
+/// number say, is logged and published as the answer's outcome
+/// ([`Notifier::tell`]): the service can write the answer's file, so nothing
+/// of its text goes on.
 const KNOWN_CODES: &[&str] = &[
-    HELPER_UNANSWERED,
-    ROLLBACK_PENDING,
-    "rollback_halted",
-    "refused",
     "busy",
     "io",
     "no_previous_version",
     "snapshot_missing",
     "request_version",
     "request_stale",
-    "install_failed",
-    "install_blocked",
-    "installer_busy",
-    "install_interrupted",
-    "copy_refused",
     "not_newer",
     "no_artifact",
     "artifact_mismatch",
     "authenticode",
-    "no_way_back",
+    super::msi::NO_WAY_BACK,
+    "trust_damaged",
+    "bin_busy",
+    "bin_missing",
+    "service_running",
+    "service_processes",
+    "helper_copy_failed",
+    "msiexec_not_started",
     OWNERS_UNCONFIRMED,
 ];
+/// In the recovery text of a rollback that halted before its first step
+/// (`rollback::recovery`): only that kind is told as one that didn't happen.
+pub(super) const NOTHING_CHANGED: &str = "Nothing was changed";
 
 /// Which answer was told ([`TOLD`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1242,7 +1247,7 @@ impl Notifier {
             if rollback {
                 self.remove_rollback_request();
             }
-            self.missed(rollback, version, HELPER_UNANSWERED.into());
+            self.missed(rollback, &version, HELPER_UNANSWERED);
             return false;
         }
         true
@@ -1260,19 +1265,32 @@ impl Notifier {
                 answer.outcome.as_str(),
                 ROLLBACK_PENDING | "rollback_halted"
             );
-        let code = match answer.outcome.as_str() {
-            ROLLBACK_PENDING | "rollback_halted" => answer.outcome.clone(),
-            "refused"
-            | "install_failed"
-            | "install_blocked"
-            | "installer_busy"
-            | "copy_refused"
-            | "install_interrupted" => answer
-                .code
-                .clone()
-                .unwrap_or_else(|| answer.outcome.clone()),
+        let outcome = match answer.outcome.as_str() {
+            ROLLBACK_PENDING => ROLLBACK_PENDING,
+            // One that halted later is recovered by hand, with the service
+            // stopped until then: found after that, it's no news, and
+            // something was changed.
+            ROLLBACK_HALTED
+                if answer
+                    .detail
+                    .as_deref()
+                    .is_some_and(|d| d.contains(NOTHING_CHANGED)) =>
+            {
+                ROLLBACK_HALTED
+            }
+            "refused" => "refused",
+            "install_failed" => "install_failed",
+            INSTALL_BLOCKED => INSTALL_BLOCKED,
+            "installer_busy" => "installer_busy",
+            "copy_refused" => "copy_refused",
+            "install_interrupted" => "install_interrupted",
             _ => return,
         };
+        let code = answer
+            .code
+            .as_deref()
+            .and_then(|c| KNOWN_CODES.iter().copied().find(|k| *k == c))
+            .unwrap_or(outcome);
         let Some(version) = crate::update::layout::parse_version(&answer.version) else {
             return;
         };
@@ -1307,24 +1325,52 @@ impl Notifier {
                 let _ = self.write(Some(&bin), TOLD, &this);
             }
         }
-        self.missed(rollback, version, code);
+        self.missed(rollback, &version, code);
     }
 
     /// Logs and publishes an install or a Roll back that didn't happen.
-    fn missed(&self, rollback: bool, version: Version, code: String) {
-        // The answer's file is the service's own to write: the log takes only
-        // codes this build knows.
-        let known = KNOWN_CODES
-            .iter()
-            .find(|k| **k == code)
-            .copied()
-            .unwrap_or("refused");
+    fn missed(&self, rollback: bool, version: &Version, code: &'static str) {
         if rollback {
-            log_event!(UPDATE_ROLLBACK_FAILED, error = known);
+            log_event!(UPDATE_ROLLBACK_FAILED, error = code);
         } else {
-            log_event!(UPDATE_INSTALL_FAILED, error = known);
+            log_event!(UPDATE_INSTALL_FAILED, error = code);
         }
-        self.publish(UpdatesState::Failed, Some(version.to_string()), Some(code));
+        self.publish(
+            UpdatesState::Failed,
+            Some(version.to_string()),
+            Some(code.into()),
+        );
+    }
+
+    /// At start: a Roll back that an earlier run of this service asked for
+    /// and the helper hasn't answered is waited for again, from when it was
+    /// asked, so that one it never answers is still told. (An install's
+    /// request may be done at any later start of Windows: it isn't.)
+    fn resume_rollback(&self) {
+        let data = &self.inner.ctx.data_dir;
+        let running = &self.inner.ctx.running;
+        let Some(request) = pending_request(data).filter(|r| {
+            r.action == super::msi::Action::Rollback && r.version == running.to_string()
+        }) else {
+            return;
+        };
+        let id = request.answer_id();
+        if super::msi::answer(data).is_some_and(|a| a.id == id) {
+            return;
+        }
+        let asked = data.join(super::msi::UPDATES).join(super::msi::REQUEST);
+        let at = std::fs::symlink_metadata(asked)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_secs()).ok())
+            .unwrap_or_else(|| (self.inner.clock)());
+        *lock(&self.inner.handed) = Some(Handed {
+            id,
+            version: running.clone(),
+            at,
+        });
+        self.await_answer();
     }
 
     /// Takes back a `rollback` request waiting in `updates\`, and nothing
@@ -1453,6 +1499,7 @@ impl Notifier {
             );
         }
         self.look();
+        self.resume_rollback();
     }
 
     /// The update helper's last answer into the history, once
@@ -1489,10 +1536,10 @@ impl Notifier {
         // Still in `result.json` too: tried once, not twice.
         let current = super::msi::answer(&ctx.data_dir).filter(|a| kept.as_ref() != Some(a));
         let now = u64::try_from((self.inner.clock)()).unwrap_or(0);
-        // Older first: when both fail, the newer one is what's kept.
         if let Some(a) = &current {
             self.tell(a);
         }
+        // Older first: when both fail, the newer one is what's kept.
         for answer in kept.into_iter().chain(current) {
             #[cfg(test)]
             self.inner
@@ -2682,8 +2729,12 @@ impl Notifier {
     /// ([`Self::handed_unanswered`]), not at the next status. A run that goes
     /// ahead stops this service, and the task with it.
     fn await_answer(&self) {
+        // Without a runtime (a test's), the next status asks.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
         let n = self.clone();
-        tokio::spawn(async move {
+        runtime.spawn(async move {
             let mut every = tokio::time::interval(ANSWER_EVERY);
             loop {
                 every.tick().await;
@@ -3874,12 +3925,33 @@ mod tests {
         answered_to(e, &"ab".repeat(16), outcome, version, at);
     }
 
-    /// The same, to request `id`.
+    /// The same, to request `id`. With `msiexec`'s exit number where the
+    /// helper gives one, and the recovery text of a halt before step 1.
     fn answered_to(e: &Env, id: &str, outcome: &str, version: &str, at: i64) {
+        let code = match outcome {
+            "install_failed" => Some("1603"),
+            INSTALL_BLOCKED => Some("1920"),
+            "installer_busy" => Some("1618"),
+            _ => None,
+        };
+        let detail = (outcome == ROLLBACK_HALTED)
+            .then(|| format!("It couldn't start: x. {NOTHING_CHANGED}: 0.5.3 keeps running."));
+        answered_as(e, id, outcome, version, at, code, detail.as_deref());
+    }
+
+    fn answered_as(
+        e: &Env,
+        id: &str,
+        outcome: &str,
+        version: &str,
+        at: i64,
+        code: Option<&str>,
+        detail: Option<&str>,
+    ) {
         let updates = e.dir.path().join(super::super::msi::UPDATES);
         std::fs::create_dir_all(&updates).unwrap();
         let a = json!({"format": 1, "id": id, "version": version,
-            "outcome": outcome, "at": at});
+            "outcome": outcome, "at": at, "code": code, "detail": detail});
         std::fs::write(updates.join(super::super::msi::RESULT), a.to_string()).unwrap();
     }
 
@@ -4014,6 +4086,74 @@ mod tests {
             [(Some("0.5.3".into()), Some("rollback_halted".into()))]
         );
         assert!(!s["notices"].to_string().contains(ROLLBACK_PENDING), "{s}");
+    }
+
+    /// What's published: a code this build knows, otherwise the outcome,
+    /// never the file's own text. A rollback that halted after its first step
+    /// isn't told as one that changed nothing.
+    #[tokio::test]
+    async fn an_answers_own_text_goes_nowhere() {
+        for (outcome, code, said) in [
+            ("refused", Some("no_artifact"), "no_artifact"),
+            (
+                "refused",
+                Some(super::super::msi::NO_WAY_BACK),
+                "rollback_unavailable",
+            ),
+            ("refused", Some("C:\\Users\\someone"), "refused"),
+            ("install_failed", Some("1603"), "install_failed"),
+            ("copy_refused", Some(OWNERS_UNCONFIRMED), OWNERS_UNCONFIRMED),
+        ] {
+            let e = Env::new(Mode::Notify, InstallKind::Msi);
+            answered_as(&e, &"ab".repeat(16), outcome, "0.5.4", NOW, code, None);
+            looked(&e);
+            assert_eq!(
+                failures(&e),
+                [(Some("0.5.4".into()), Some(said.into()))],
+                "{outcome} {code:?}"
+            );
+        }
+        let e = Env::new(Mode::Notify, InstallKind::Msi);
+        let id = format!("manual-{}", "ab".repeat(16));
+        let detail = Some("It stopped after step 3 of 5: x.");
+        answered_as(&e, &id, ROLLBACK_HALTED, "0.5.3", NOW, None, detail);
+        looked(&e);
+        assert!(failures(&e).is_empty());
+    }
+
+    /// The service restarts while a Roll back waits for the helper, which
+    /// never answers: the new run tells it, 30 minutes after it was asked, and
+    /// takes the request back.
+    #[tokio::test]
+    async fn a_rollback_nobody_answers_is_told_after_a_restart_too() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut e = Env::installing();
+        plan(&e, "0.5.2", "0.5.3", None);
+        UpdatesApi::rollback(e.n()).await.unwrap();
+        let request = e
+            .dir
+            .path()
+            .join(super::super::msi::UPDATES)
+            .join(super::super::msi::REQUEST);
+        std::fs::File::options()
+            .write(true)
+            .open(&request)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(NOW).unwrap()))
+            .unwrap();
+        restart(&mut e);
+        e.now.store(NOW + HANDED_FOR, SeqCst);
+        e.n().announce_start();
+        assert!(e.n().handed_unanswered());
+        assert!(failures(&e).is_empty());
+        e.now.store(NOW + HANDED_FOR + 1, SeqCst);
+        until("the end of the wait", || !e.n().handed_unanswered()).await;
+        until("told", || !failures(&e).is_empty()).await;
+        assert_eq!(
+            failures(&e),
+            [(Some("0.5.3".into()), Some(HELPER_UNANSWERED.into()))]
+        );
+        assert!(!request.exists(), "taken back");
     }
 
     /// Install now, refused by the helper while the service runs: the screen,

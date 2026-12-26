@@ -939,7 +939,7 @@ describe('the Updates screen', () => {
 			['a_newer_code', "a reason this version of Lodestar doesn't describe", '未说明的原因'],
 			['request_stale', "a reason this version of Lodestar doesn't describe", '未说明的原因'],
 			['helper_unanswered', 'never answered', '没有回应'],
-			['rollback_halted', 'Event Viewer says why', '事件查看器']
+			['rollback_halted', 'The reason is in updates\\result.json', 'updates\\result.json']
 		])(
 			'an accepted rollback that ends as %s says it did not happen, and why',
 			async (code, en, zh) => {
@@ -985,6 +985,21 @@ describe('the Updates screen', () => {
 			expect(notice.textContent).toBe('Restart Windows, and it finishes by itself.');
 			expect(screen.queryByTestId('updates-progress')).toBeNull();
 			expect(screen.queryByTestId('updates-error')).toBeNull();
+		});
+
+		it('an install Windows wouldn’t start has its notice alone; one nobody answers says so', async () => {
+			offer();
+			render(UpdatesScreen);
+			await screen.findByTestId('updates-rollback');
+			step('installing');
+			await until(() => expect(screen.getByTestId('updates-progress')).toBeTruthy());
+			status.notices = ['install_blocked'];
+			failed('install_blocked', '0.6.0');
+			await screen.findByTestId('updates-notice-install_blocked');
+			expect(screen.queryByTestId('updates-progress')).toBeNull();
+			expect(screen.queryByTestId('updates-error')).toBeNull();
+			failed('helper_unanswered', '0.6.0');
+			await until(() => expect(words()).toContain('may still install the update'));
 		});
 
 		it('a new try ends what the last one said', async () => {

@@ -12221,8 +12221,8 @@ export interface components {
             /** Format: int64 */
             bytes_total: number | null;
             /**
-             * @description A stable error code with `failed`. With `rolled_back` on Windows, why:
-             *     `manual` (asked for) or `selftest`.
+             * @description A stable error code with `failed`. With `rolled_back` from
+             *     Windows' update helper, why: `manual` (asked for) or `selftest`.
              */
             error: string | null;
             state: components["schemas"]["UpdatesState"];

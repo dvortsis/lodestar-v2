@@ -55,6 +55,8 @@ const passwordRefusal = (e: unknown): e is ApiError =>
 	e instanceof ApiError &&
 	(e.status === 401 || e.code === 'confirm_required' || e.code === 'rate_limited');
 
+/** Ends that aren't: Windows' next start goes on with them, and a notice says so. */
+const WAITING = ['rollback_pending', 'install_blocked'];
 /** Why an install of the version that runs is refused: on Linux, a queue can still hold one. */
 const INSTALL_CODES = ['not_candidate', 'unknown_version', 'version_skipped'];
 
@@ -97,8 +99,8 @@ export class UpdatesStore {
 				// A new try ends what the last one said.
 				if (this.step && (this.error === 'install_failed' || this.error === 'rollback_refused'))
 					this.error = null;
-				// A rollback that waits for Windows to restart has its own notice, which stays.
-				if (e.state === 'failed' && e.error !== 'rollback_pending') {
+				// What waits for Windows to restart has its own notice, which stays.
+				if (e.state === 'failed' && !WAITING.includes(e.error ?? '')) {
 					this.reason = e.error ?? '';
 					// An install that was accepted and then failed: its stable code, never a URL. Or a
 					// rollback on Windows that didn't happen: it names the version that runs. Decided now,
