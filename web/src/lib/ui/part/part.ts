@@ -13,8 +13,15 @@ interface Words {
 export let hand: (words: Words) => void;
 const words = new Promise<Words>((resolve) => (hand = resolve));
 
+let gap: Component | undefined;
+/**
+ * Whether `part`'s answer is the part and not the line. Ask before loading again: newer browsers
+ * fetch a failed part anew, so the next time it's wanted it may come.
+ */
+export const loaded = (c: unknown): boolean => !!c && c !== gap;
+
 /** The line itself, for a place that keeps something of its own (a heading) around it. */
-export const missing = () => words.then((w) => w.Missing);
+export const missing = () => words.then((w) => (gap = w.Missing));
 
 /** The component `load` brings, or the line that says it couldn't load, to render in its place. */
 export const part = <T>(load: Promise<{ default: T }>): Promise<T> =>

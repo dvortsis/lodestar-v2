@@ -17,7 +17,7 @@
 
 	const bare = $derived(isBareRoute(page.url.pathname));
 	let Chrome = $state<typeof import('./Chrome.svelte').default>();
-	let later: Promise<typeof import('./later')> | undefined;
+	let later: Promise<typeof import('./later.svelte')> | undefined;
 	const connection = $derived(bare ? 'ok' : (statusRef.current?.connection ?? 'ok'));
 	const unreachable = $derived(connection === 'unreachable');
 
@@ -102,7 +102,7 @@
 		// hook owns W5's single `onLoginRequired` slot.
 		let gone = false;
 		let uninstall: (() => void) | undefined;
-		void (later = import('./later')).then(
+		void (later = import('./later.svelte')).then(
 			(mod) => {
 				if (!gone) uninstall = mod.installAuthHandlers();
 			},
@@ -113,12 +113,6 @@
 			uninstall?.();
 		};
 	});
-
-	/** A tap on the static bar's menu button. */
-	const onMenu = (e?: Event) =>
-		e?.type !== 'keydown' &&
-		e?.target instanceof Element &&
-		!!e.target.closest('#boot-header .x-large\\:hidden');
 
 	// The chrome (full top bar, palette, toaster, stream) waits for the first interaction, or
 	// CHROME_AFTER_MS, so the bare page's load never fetches it (§10.1: the 102,400-byte budget;
@@ -135,7 +129,10 @@
 			if (e?.type === 'focusin' && e.target === document.body) return;
 			stop();
 			// A tap on the static menu button (inert until now) opens the real one once it exists.
-			const menu = onMenu(e);
+			const menu =
+				e?.type !== 'keydown' &&
+				e?.target instanceof Element &&
+				!!e.target.closest('#boot-header .x-large\\:hidden');
 			void import('./Chrome.svelte').then(
 				async (mod) => {
 					want = focusKey(document.activeElement) ?? want;
@@ -145,19 +142,12 @@
 					const button = document.getElementById('menu-button');
 					if (menu && button?.getAttribute('aria-expanded') === 'false') button.click();
 				},
-				// The static bar stays, with its links. On a phone they're behind the menu, so a press
-				// on that reloads the page (only a press, so it can't loop); offline, a line says so.
-				() => {
-					const again = () =>
-						navigator.onLine
-							? location.reload()
-							: void later?.then(
-									(mod) => slot && mod.headerFailed(slot),
-									() => {}
-								);
-					addEventListener('click', (e) => onMenu(e) && again());
-					if (menu) again();
-				}
+				// The static bar stays, with its links; later.svelte.ts does the rest.
+				() =>
+					void later?.then(
+						(mod) => mod.headerFailed(menu),
+						() => {}
+					)
 			);
 		};
 		const timer = setTimeout(go, CHROME_AFTER_MS);

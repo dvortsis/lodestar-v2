@@ -15,12 +15,19 @@ Most of the app loads on demand. When a part couldn't load (a dropped connection
 
 ## The menu on a phone
 
-- **If the full header can't load, a press on the menu reloads the page.** Only a press does that, so it can't loop. If the browser says it is offline, the line shows under the header instead.
-- **Without a press nothing is said:** the page works, and from 1024 px the header's links do too.
+- **If the full header can't load, the line shows under the static one,** below 1024 px, where its links are behind a menu that is only a picture. Nobody has to press anything, so the keyboard and screen readers get it too. From 1024 px the links are there, and nothing is said.
+- **A press on that menu also reloads the page, if the server answers.** Only a press does that, so it can't loop. With the server down the page stays, with what it shows: the browser's own "offline" sign can't tell.
+- **Without the header or the toasts no message can show,** so a press that fails shows the line at the top of the screen instead.
+
+## When a part can load after all
+
+Newer browsers (Chromium 158) fetch a failed part again; older ones keep the failure until a reload. The line doesn't count as the part, so the part is asked for again the next time it's wanted: Table, List and Table brings the table back.
 
 ## Tests
 
-`web/e2e/parts-missing.routes.test.ts` has a row per place and fails that one part: no uncaught error, the line or message shows, a new search still works. The step that approves a listener has a unit test.
+`web/e2e/parts-missing.routes.test.ts` has a row per place and fails that one part: no uncaught error, the line or message shows, a new search still works. The step that approves a listener has a unit test, and so have Adult details and Identified as.
+
+Insights' guard against a line where a page has no figures per worker is only by reading: the page starts afresh for each stage, so no test could make it fail.
 
 ## Left for X-part-missing-b
 

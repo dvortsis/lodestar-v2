@@ -256,6 +256,9 @@ test.describe('search', () => {
 			async (page) => {
 				await page.getByRole('combobox', { name: 'Search torrents' }).click();
 				await expect(page.locator('[data-live]')).toHaveText(TEXT);
+				// Without a filter there is no chip to miss.
+				await page.getByRole('combobox', { name: 'Search torrents' }).fill('lantern');
+				await expect(page.locator('[data-live]')).toHaveText('');
 			}
 		],
 		[
@@ -324,6 +327,28 @@ test.describe('search', () => {
 				await goesOn(page, rows);
 			});
 		});
+
+	test('the table comes back where the browser fetches a failed part again', async ({
+		page,
+		browser
+	}) => {
+		const gate = await chunk(page, 'src/lib/features/search/table/ResultsTable.svelte');
+		gate.mode = 'fail';
+		await page.goto('/search?q=lantern&view=table');
+		await expect(line(page)).toBeVisible();
+		await gate.release();
+		const view = page.getByTestId('view-select');
+		await view.selectOption('list');
+		await expect(row(page, 1)).toBeVisible();
+		await expect(line(page)).toHaveCount(0);
+		await view.selectOption('table');
+		// The browser decides, not Lodestar: Chromium keeps a failed module until a reload in older
+		// versions (CI's 141) and fetches it again in newer ones (seen in 158). Both answers are right,
+		// so keep both branches when CI's browser is updated: 141's just stops being used.
+		if (Number(browser.version().split('.')[0]) >= 158)
+			await expect(page.getByTestId('results-table')).toBeVisible();
+		else await expect(line(page)).toBeVisible();
+	});
 
 	test('the sheet of filters on a phone: the press says so', async ({ page, go }) => {
 		await page.setViewportSize({ width: 390, height: 844 });
@@ -401,6 +426,10 @@ test.describe('a restart', () => {
 				await page.getByRole('button', { name: button }).click();
 				await expect(toast(page)).toBeVisible();
 				await expect(count(page)).toBeVisible();
+				await expect(page.getByRole('button', { name: 'Review' })).toHaveAttribute(
+					'aria-expanded',
+					'false'
+				);
 			});
 		});
 

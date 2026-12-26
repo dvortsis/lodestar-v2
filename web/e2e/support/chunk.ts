@@ -19,7 +19,7 @@ export function chunkFile(module: string): string {
 /** `module`: a path from web/. */
 export async function chunk(page: Page, module: string) {
 	const file = chunkFile(module);
-	const held: (() => void)[] = [];
+	const held: ((pass: boolean) => void)[] = [];
 	const gate = {
 		mode: 'pass' as 'pass' | 'hold' | 'fail',
 		/** How often it was asked for while held or failed. */
@@ -30,16 +30,21 @@ export async function chunk(page: Page, module: string) {
 			const waiting = held.splice(0);
 			if (!waiting.length) return;
 			const loaded = page.waitForEvent('requestfinished', (r) => r.url().endsWith(file));
-			waiting.forEach((go) => go());
+			waiting.forEach((go) => go(true));
 			await loaded;
+		},
+		/** Fails what was held, and what is asked for from now on. */
+		refuse: () => {
+			gate.mode = 'fail';
+			held.splice(0).forEach((go) => go(false));
 		}
 	};
 	await page.route(`**/${file}`, async (route) => {
 		if (gate.mode === 'pass') return route.fallback();
 		gate.asked++;
 		if (gate.mode === 'fail') return route.abort();
-		await new Promise<void>((go) => held.push(go));
-		return route.fallback();
+		const pass = await new Promise<boolean>((go) => held.push(go));
+		return pass ? route.fallback() : route.abort();
 	});
 	return gate;
 }

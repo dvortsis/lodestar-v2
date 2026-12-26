@@ -20,7 +20,7 @@
 	import { createPageScroll, onScreen, pads } from '$lib/ui/lists/page-scroll.svelte';
 	import VirtualList from '$lib/ui/lists/VirtualList.svelte';
 	import { setCommandTarget } from '$lib/features/detail/target';
-	import { missed, missing, part } from '$lib/ui/part/part';
+	import { loaded, missed, missing, part } from '$lib/ui/part/part';
 	import {
 		chipClauses,
 		rootWithout,
@@ -81,7 +81,7 @@
 	});
 	let Table = $state<typeof import('../table/ResultsTable.svelte').default>();
 	$effect(() => {
-		if (tableView && !Table)
+		if (tableView && !loaded(Table))
 			void part(import('../table/ResultsTable.svelte')).then((c) => (Table = c));
 	});
 	let Bar = $state<typeof import('../bulk/BulkBar.svelte').default>();

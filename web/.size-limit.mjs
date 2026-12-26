@@ -1800,8 +1800,8 @@ export default [
 	// measured 18,661 B.
 	// X-va-dialogs (runner grant, 2026-12-24): 18,670 → 18,672 B, measured 18,672 B: the shared modal's changes.
 	// + what to do when a mail test is refused, in both languages (X-sec-SD-26, runner grant,
-	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 19,181 → 19,318 B, measured 19,306 B (+139 B): what to do when a part can't load.
 	// 2026-12-24): 18,672 → 19,181 B, measured 19,181 B.
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 19,181 → 19,318 B, measured 19,306 B (+139 B): what to do when a part can't load.
 	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19318 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
@@ -2302,9 +2302,9 @@ export default [
 	// foot both views share, Table's in its box, and hover actions down to the title's end at large text.
 	// X-search-recheck-line (runner grant, 2026-12-24): 48,347 (main, with Vite 8.4.5) → 48,476 B, measured 48,476 B (+129 B): the line that says
 	// stored torrents are being checked again changes only with a new query's rows or without rows, and is read again with each search.
-	// X-part-missing (2026-12-26, measured + 12 B): 48,488 → 48,714 B, measured 48,702 B (+221 B): what to do when a part can't load.
-	// 127 B of it is one small chunk that several views share, counted in each; the runner asked for under 200 B.
 	// X-va-page-frame-a (runner, 2026-12-25): 48,476 → 48,488 B, measured 48,485 B (+9 B): chunk names.
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 48,488 → 48,714 B, measured 48,702 B (+221 B): what to do when a part can't load.
+	// 127 B of it is one small chunk that several views share, counted in each.
 	entry('Search results (lazy)', resultsFirst, '48714 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
@@ -2479,9 +2479,9 @@ export default [
 	// as Settings companions parts.
 	// X-search-style-retry (runner §2.26): 29,003 → 29,027 B, as measured (+24 B): Vite 8.4.5's chunks.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 29,027 → 29,048 B, measured 29,040 B (+13 B): the words the drawer and the page share.
-	// X-part-missing (2026-12-26, measured + 12 B): 29,064 → 29,321 B, measured 29,309 B (+268 B): what to do when a part can't load.
-	// 127 B of it is one small chunk that several views share, counted in each; the runner asked for under 200 B.
 	// X-va-page-frame-b (runner's under-40 B rule, 2026-12-25): 29,048 → 29,064 B, measured 29,056 B (+16 B): the box around what follows the summary.
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 29,064 → 29,321 B, measured 29,309 B (+268 B): what to do when a part can't load.
+	// 127 B of it is one small chunk that several views share, counted in each.
 	entry('Detail drawer (own JS + CSS)', drawerView, '29321 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
@@ -2505,8 +2505,8 @@ export default [
 	// X-detail-attributes-ui (runner §2.26): 15.71 KB → 15,744 B, measured 15,718 B (+13 B, the message barrel); rounded up to 64 B.
 	// X-row-rail (runner §2.26, 2026-11-28): 15,744 → 15,808 B, measured 15,748 B (+4 B), rounded up to 64 B.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 16,192 → 16,344 B, measured 16,336 B (+144 B): the page of a torrent that isn't there loads
-	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 16,344 → 16,461 B, measured 16,449 B (+154 B): what to do when a part can't load.
 	// on demand, in the page's place.
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 16,344 → 16,461 B, measured 16,449 B (+154 B): what to do when a part can't load.
 	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16461 B'),
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 51,493 → 51,526 B, measured 51,514 B (+68 B): what to do when a part can't load.
 	entry(

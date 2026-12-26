@@ -14,7 +14,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { search, type Ast } from '$lib/state/search.svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
-	import { missed, part } from '$lib/ui/part/part';
+	import { loaded, missed, part } from '$lib/ui/part/part';
 	import { chipClauses } from '../query/clauses';
 	import { ensureSearchPath } from '../query/path';
 	import { results } from '../results/results.svelte';
@@ -63,7 +63,7 @@
 	let Rail = $state<typeof import('./FacetRail.svelte').default>();
 	let Sheet = $state<typeof import('$lib/ui/overlays/Sheet.svelte').default>();
 	$effect(() => {
-		if (wanted && !Rail) void part(import('./FacetRail.svelte')).then((c) => (Rail = c));
+		if (wanted && !loaded(Rail)) void part(import('./FacetRail.svelte')).then((c) => (Rail = c));
 	});
 
 	// "Show more" per facet (up to 100 values), kept across queries.

@@ -8,7 +8,7 @@
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import { showBidi } from '$lib/util/bidi';
-	import { missing, part } from '$lib/ui/part/part';
+	import { loaded, missing, part } from '$lib/ui/part/part';
 	import { whenVisible } from './visible';
 	import Provenance from './provenance/Provenance.svelte';
 	import RelatedMount from './related/RelatedMount.svelte';
@@ -81,12 +81,12 @@
 	// ErrorState on an error; the adult-enrichment section only when the API sent it (admin, Show
 	// adult content on), so for everyone else its chunk never loads.
 	$effect(() => {
-		if (error && !ErrorState)
+		if (error && !loaded(ErrorState))
 			void part(import('./ErrorState.svelte')).then((c) => (ErrorState = c));
 		if (detail?.adult_enrichment)
 			void part(import('./adult/AdultEnrichment.svelte')).then((c) => (Adult = c));
 		// Likewise "Identified as": the API omits the field when it has nothing to show.
-		if (detail?.identified_as && !Identified)
+		if (detail?.identified_as && !loaded(Identified))
 			void part(import('./identified/Identified.svelte')).then((c) => (Identified = c));
 	});
 </script>

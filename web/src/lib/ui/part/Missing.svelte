@@ -1,6 +1,8 @@
 <script module lang="ts">
 	// How many of these are on the page: when several parts fail together, one is announced.
 	let shown = 0;
+	/** Whether a line that comes now is the only one, so the one to announce. */
+	export const first = () => shown++ === 0;
 </script>
 
 <script lang="ts">
@@ -8,7 +10,7 @@
 	// the search bar's words.
 	import { m } from '$lib/paraglide/messages.js';
 
-	const role = shown++ ? undefined : 'alert';
+	const role = first() ? 'alert' : undefined;
 	$effect(() => () => void shown--);
 
 	// In place of a list, it has no row to go to.

@@ -5,7 +5,7 @@
 	import { tick, type Component } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
-	import { part } from '$lib/ui/part/part';
+	import { loaded, part } from '$lib/ui/part/part';
 	import { approvals, portOf, type NamedListener } from './listeners.svelte';
 	import type { TestResult } from './TestButton.svelte';
 
@@ -35,7 +35,7 @@
 		problem = '';
 		// One a save took back goes from the screen.
 		void approvals.refresh();
-		if (named && !Approval)
+		if (named && !loaded(Approval))
 			void part(import('./ListenerApproval.svelte')).then((c) => (Approval = c));
 		if (r?.error?.code === 'listener_unverified') return m.settings_screen_listener_unverified();
 	}
