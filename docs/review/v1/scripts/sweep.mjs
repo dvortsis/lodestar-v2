@@ -65,6 +65,12 @@ for (const { width, mode: kind, locale } of CELLS) {
 		const cell = `${name}@${width}-${tag}${locale ? `-${locale}` : ''}`;
 		if (existsSync(`${OUT}/${cell}.json`) && !process.env.FORCE) continue;
 		await visit(await ctxFor(opts), cell, path);
+		// A theme's context is used once. Left open, they reach the server's limit of connections.
+		if (kind === 'theme')
+			for (const k of Object.keys(ctxs)) {
+				await ctxs[k].close();
+				delete ctxs[k];
+		}
 	}
 	for (const c of Object.values(ctxs)) await c.close();
 }
