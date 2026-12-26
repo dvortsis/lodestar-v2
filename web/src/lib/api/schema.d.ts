@@ -7264,6 +7264,12 @@ export interface components {
          *     The confirmation echoes `version` and `sha256` exactly.
          */
         InstallOffer: {
+            /**
+             * @description The disk is read-only for Lodestar, as its Linux service is set up:
+             *     it can save downloads only in a folder the system opened to it. A
+             *     folder that passes the install's own check is still taken.
+             */
+            disk_read_only: boolean;
             id: string;
             /** @description The SPDX licence id. */
             licence: string;
@@ -14235,7 +14241,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here, or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`. */
+            /** @description `confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here (`start_noexec`: programs can't run from the companions folder; `start_noexec_unknown`: that couldn't be read), or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`. */
             409: {
                 headers: {
                     [name: string]: unknown;

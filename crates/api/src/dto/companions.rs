@@ -414,6 +414,10 @@ pub struct CompanionList {
 /// The confirmation echoes `version` and `sha256` exactly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct InstallOffer {
+    /// The disk is read-only for Lodestar, as its Linux service is set up:
+    /// it can save downloads only in a folder the system opened to it. A
+    /// folder that passes the install's own check is still taken.
+    pub disk_read_only: bool,
     pub id: String,
     /// The SPDX licence id.
     pub licence: String,

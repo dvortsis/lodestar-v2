@@ -1035,6 +1035,8 @@ placement:
   - X-cmp-egress-api
   - X-cmp-real-smoke
   - X-cmp-first-start
+  - X-cmp-first-start-b
+  - X-cmp-service-folder
   - X-cmp-privilege-refusal-ci
   - X-gluetun-leak
   - X-gluetun-leak-cmp

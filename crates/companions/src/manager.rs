@@ -52,7 +52,7 @@ use crate::configure::{self, InstallReceipt};
 use crate::credentials::{self, CredentialKey, Field, SealedRow};
 use crate::fetch::{self, FetchError, Guarded, Verified};
 use crate::inputs::{CompanionId, Version};
-use crate::layout::{Install, LayoutError};
+use crate::layout::{self, Install, LayoutError};
 use crate::log_events::{
     INSTALL_FAILED, INSTALLED, RECOVERED, REMOVED, ROLLED_BACK, SANDBOX_DROPPED, START_FAILED,
 };
@@ -149,6 +149,11 @@ pub enum Refusal {
     /// you accept the lower level ([`Manager::accept_sandbox`];
     /// X-companion-sandbox-start).
     SandboxDropped,
+    /// Programs can't run from `<data>/companions` ([`layout::noexec`]):
+    /// told before anything is downloaded.
+    Noexec,
+    /// Whether they can couldn't be read.
+    NoexecUnknown,
 }
 
 impl Refusal {
@@ -169,6 +174,8 @@ impl Refusal {
             Refusal::FolderInUse => "folder_in_use",
             Refusal::Unsandboxed => "unsandboxed_unconfirmed",
             Refusal::SandboxDropped => "sandbox_level_dropped",
+            Refusal::Noexec => "start_noexec",
+            Refusal::NoexecUnknown => "start_noexec_unknown",
         }
     }
 }
@@ -622,6 +629,8 @@ struct Inner {
     /// (their marker, [`Inner::marker`]): released once the settings can
     /// be reached ([`Manager::release_pending`]).
     pending: Mutex<Vec<CompanionId>>,
+    /// [`layout::noexec`]; another answer only in tests.
+    noexec: Mutex<fn(&Path) -> Option<bool>>,
     #[cfg(any(test, feature = "testing"))]
     fault: Mutex<Option<Fault>>,
 }
@@ -1706,6 +1715,7 @@ impl Manager {
             deadline: Mutex::new(LIVE_DEADLINE),
             login_every: Mutex::new(LOGIN_EVERY),
             pending: Mutex::new(Vec::new()),
+            noexec: Mutex::new(layout::noexec),
             #[cfg(any(test, feature = "testing"))]
             fault: Mutex::new(None),
         })))
@@ -1739,6 +1749,12 @@ impl Manager {
     #[cfg(any(test, feature = "testing"))]
     pub fn set_sandbox(&self, s: Sandboxed) {
         *self.0.sandbox.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    }
+
+    /// Sets what it's told about the folder's mount.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_noexec(&self, f: fn(&Path) -> Option<bool>) {
+        *self.0.noexec.lock().unwrap_or_else(|e| e.into_inner()) = f;
     }
 
     /// The sandbox level the companions it starts get on this computer.
@@ -1825,6 +1841,22 @@ impl Manager {
         let id = &entry.id;
         m.p.run.ready().map_err(failed("start"))?;
         let _slot = m.claim_soon(id).await?;
+        // A program that can't run here isn't worth its download. Every
+        // companion's folder is made in this one, on its mount.
+        self.off(|m| {
+            let noexec = *m.noexec.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = m.p.data.join("companions");
+            // Made again if it's gone, as the download would: a folder that
+            // isn't there tells nothing.
+            let _ = std::fs::create_dir(&dir);
+            match noexec(&dir) {
+                Some(false) => Ok(()),
+                Some(true) => Err(Refusal::Noexec.into()),
+                // Not known isn't "not noexec".
+                None => Err(Refusal::NoexecUnknown.into()),
+            }
+        })
+        .await?;
         // Before anything is downloaded: a hand-over that can't happen
         // (no settings to go to, or an entry that isn't Lodestar's)
         // refuses now, rather than after the whole install.
@@ -4404,9 +4436,6 @@ mod tests {
         }
     }
 
-    /// CMP-02 (review B1): the configuration carries the downloads folder
-    /// as qBittorrent's save path, and its route; a companion with none
-    /// keeps its own setting.
     /// Windows' crash codes are above `i32::MAX`.
     #[test]
     fn an_exit_code_keeps_its_bits() {
@@ -4415,6 +4444,9 @@ mod tests {
         assert_eq!((exit_bits(0), exit_bits(134)), (0, 134));
     }
 
+    /// CMP-02 (review B1): the configuration carries the downloads folder
+    /// as qBittorrent's save path, and its route; a companion with none
+    /// keeps its own setting.
     #[test]
     fn the_configuration_sets_the_downloads_folder_as_the_save_path() {
         let qbt = CompanionId::parse("qbittorrent").unwrap();

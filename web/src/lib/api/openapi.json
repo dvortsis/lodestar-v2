@@ -1831,7 +1831,7 @@
             }
           },
           "409": {
-            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here, or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`.",
+            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here (`start_noexec`: programs can't run from the companions folder; `start_noexec_unknown`: that couldn't be read), or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20356,6 +20356,7 @@
         "type": "object",
         "description": "What an install or update would fetch, shown before you confirm it.\nThe confirmation echoes `version` and `sha256` exactly.",
         "required": [
+          "disk_read_only",
           "id",
           "licence",
           "name",
@@ -20366,6 +20367,10 @@
           "version"
         ],
         "properties": {
+          "disk_read_only": {
+            "type": "boolean",
+            "description": "The disk is read-only for Lodestar, as its Linux service is set up:\nit can save downloads only in a folder the system opened to it. A\nfolder that passes the install's own check is still taken."
+          },
           "id": {
             "type": "string"
           },
