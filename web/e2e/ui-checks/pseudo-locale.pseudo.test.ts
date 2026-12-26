@@ -15,11 +15,19 @@ import type { Page } from '@playwright/test';
 import { plainEnglish } from '../../scripts/pseudo-locale.mjs';
 import { overviewFixture } from '../../src/lib/features/insights/overview/fixtures';
 import { freezeClock } from '../snapshot';
-import { ROUTES } from '../support/routes';
+import { ROUTES, type RouteCase } from '../support/routes';
 import { settle } from '../support/settle';
 import { expect as baseExpect, test } from '../support/test';
 
 const expect = baseExpect.configure({ timeout: 10_000 });
+
+// Insights' other stage pages share a component with the one in ROUTES, but not their numbers, notes
+// and tables. Only here: in ROUTES they would add to every project. Their data is the mock's default
+// (support/test.ts).
+const STAGES: RouteCase[] = ['fetch', 'understand', 'index', 'serve'].map((stage) => ({
+	name: `insights-stage-${stage}`,
+	path: `/insights/${stage}`
+}));
 
 const WIDTHS = [
 	{ name: 'phone', width: 390, height: 800 },
@@ -165,7 +173,7 @@ for (const size of WIDTHS) {
 	test.describe(`pseudo-locale, ${size.name}`, () => {
 		test.use({ viewport: { width: size.width, height: size.height } });
 
-		for (const route of ROUTES) {
+		for (const route of [...ROUTES, ...STAGES]) {
 			test(`${route.name}: fits, is not clipped, has no hard-coded English`, async ({
 				page,
 				go,

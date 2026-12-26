@@ -88,6 +88,10 @@ const inMessage = (re) => new RegExp(`(?<=${OPEN}[^${CLOSE}]*)(?:${re.source})`,
 const INTL_TIMES =
 	/\b(in\s+)?\d[\d.,]*\s*(seconds?|minutes?|hours?|days?|weeks?|months?|years?)(\s+ago)?\b|\b(yesterday|tomorrow|today|now)\b|\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b|\b\d\s?[AP]M\b|\bUTC\b/gi;
 
+/** Any of Insights' stage pages (`insights-stage`, `insights-stage-fetch`, …). */
+/** @param {Ctx} ctx */
+const isStage = (ctx) => /^insights-stage(-|$)/.test(ctx.route ?? '');
+
 /**
  * Rules for text that is right as it is. `when(ctx)` limits a rule to where it is true; `ctx` is
  * `{ route, tag, testid, time }`: the route's name, the element's tag and `data-testid`, and
@@ -159,12 +163,12 @@ export const ALLOWED = [
 	{
 		why: 'Intl joins the list of numbers a stage page lacks ("⟦…⟧, ⟦…⟧, and ⟦…⟧"): only between two messages',
 		pattern: new RegExp(`(?<=${CLOSE}),? and (?=${OPEN})`, 'g'),
-		when: (ctx) => ctx.route === 'insights-stage' && ctx.testid === 'insights-stage-more-na'
+		when: (ctx) => isStage(ctx) && ctx.testid === 'insights-stage-more-na'
 	},
 	{
 		why: 'fixture: the source "Nyaa" in a stage page\'s table, named as its plugin reports itself',
 		pattern: /^Nyaa$/,
-		when: (ctx) => ctx.route === 'insights-stage' && ctx.tag === 'td'
+		when: (ctx) => isStage(ctx) && ctx.tag === 'td'
 	}
 ];
 
