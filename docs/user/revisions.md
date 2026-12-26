@@ -2,7 +2,8 @@
 
 | Version | Date | Change |
 |---|---|---|
-| 4.16 | 2026-12-26T23:30:00Z | Newer than v0.6.1: a new Lodestar asks **Do you use a VPN?** right after the admin password, and crawls only once you answer. Sections 2.4, 2.5 (new Figures 2.5 and 2.6), 3.3 and 6.1, and the start of chapter 5. |
+| 4.17 | 2026-12-26T23:30:00Z | Newer than v0.6.1: a new Lodestar asks **Do you use a VPN?** right after the admin password, and crawls only once you answer. Sections 2.4, 2.5 (new Figures 2.5 and 2.6), 3.3 and 6.1, and the start of chapter 5. |
+| 4.16 | 2026-12-26T22:30:00Z | Section 5.1: how Lodestar checks imported torrents, and what it can't know about private ones. |
 | 4.15 | 2026-12-26T17:00:00Z | Section 8.6: Prowlarr, when Lodestar runs it, always asks for a login. |
 | 4.14 | 2026-12-26T10:45:00Z | Section 5.3: what **Pause crawler** stops and what goes on. Newer than v0.6.1, trackers aren't asked while the crawler is paused. The torrent cache, when it's on, still asks its websites, and workers have their own **Pause**. |
 | 4.13 | 2026-12-26T10:20:00Z | Section 8.3: the steps for a Lodestar that doesn't run in a container, such as the Linux service. Sections 8.5 and 8.8: which downloads folders the Linux service refuses, and what to do; the service file it needs. Section 3.5: updating the Linux service replaces its service file. |

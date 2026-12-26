@@ -2,7 +2,7 @@
 
 After setup, Lodestar opens to **Search**. The [DHT](glossary.md#dht) crawler collects [metadata](glossary.md#metadata) in the background.
 
-Newer than v0.6.1, crawling starts only once you answer **Do you use a VPN?** Until then the status pill at the top says **Waiting for you**. Select it to answer.
+Newer than v0.6.1, crawling starts only once you answer **Do you use a VPN?** Until then, the status pill at the top says **Waiting for you**: select it to answer.
 
 > [!NOTE]
 > **What you will learn**
@@ -65,7 +65,7 @@ Where a result shows its seeders, **—** means that Lodestar hasn't asked yet. 
 
 `verified:imported` finds torrents that came from another [indexer](glossary.md#indexer)'s database, such as a Magnetico or [bitmagnet](glossary.md#bitmagnet) import. Lodestar shows them by default, but hasn't checked their file lists against the torrent's hash, so `verified:yes` leaves them out.
 
-Lodestar checks them over time. One you open is checked next, then those it also sees on the network. The rest follow slowly: beside a busy crawl, about three weeks for each million torrents at **Balanced**, and sometimes much longer.
+Lodestar checks them over time, by looking them up on the public BitTorrent network. A torrent marked private is never looked up; for one whose source doesn't say, Lodestar can't know. One you open is checked next, then those it also sees on the network. The rest follow slowly: beside a busy crawl, about three weeks for each million torrents at **Balanced**, and sometimes much longer.
 
 ### Use the keyboard
 <!-- index: keyboard shortcuts; command palette -->

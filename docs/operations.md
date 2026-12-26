@@ -430,6 +430,14 @@ lodestar import inspect --source bitmagnet --host <host> --password-file <file>
 ```
 It prints what the source is, how many torrents it holds, and how much space the import needs. If the data folder doesn't have room, it says so and the import is refused. Free space is checked on every platform, and again between batches: if the disk fills during an import, the job is blocked for space. Free some space, then `resume` carries on from the last saved batch.
 
+**Leave out private torrents that aren't marked.** To check an imported torrent, Lodestar later looks it up on the public BitTorrent network. A torrent marked private is never looked up; for one whose source doesn't say, Lodestar can't know. Private trackers usually forbid public lookups, and may close your account for them.
+- **Magnetico** doesn't record which torrents are private, so that isn't known for any of them.
+- **Bitmagnet** marks some torrents private. One without the mark can still be private.
+- **If the database holds torrents from a private tracker that aren't marked,** remove them from a copy of the database and import the copy. If you can't tell which ones they are, don't import that database.
+- **If you already imported them,** don't start Lodestar yet: nothing is looked up until it runs. Take the import back first (below).
+
+`inspect` and `start` say this too, before anything is written.
+
 **Try a pilot, then import the rest.** `--limit` pauses after about that many torrents:
 ```bash
 lodestar import start --source magnetico --path /import/database.sqlite3 --limit 10000
@@ -443,7 +451,7 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 - **Ctrl-C pauses the job at the last saved batch.** A second Ctrl-C quits at once. Either way, `resume` carries on from the last saved batch, with the same source flags. Nothing is imported twice.
 - **`resume` checks the source is the same database** the job started on. If it changed, the job is blocked and says why. Start a new job for the new database.
 - **Start Lodestar again afterwards.** It indexes the imported torrents. Search shows them as imported, not verified, until Lodestar has fetched each one's info dict from other BitTorrent users and checked it against the torrent's hash.
-- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background. It gives the work an eighth of its peer lookups, and up to a quarter while nothing new is waiting, so finding new torrents keeps most of its capacity. An imported torrent you open goes next, then the ones the crawler sees again, with one place in four kept for the rest. Those follow in order, slowly: beside a busy crawl about three weeks for each million at the Balanced intensity, sometimes much longer. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. Lodestar never looks up a torrent that's private or that only a private source reported. To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
+- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background. It gives the work an eighth of its peer lookups, and up to a quarter while nothing new is waiting, so finding new torrents keeps most of its capacity. An imported torrent you open goes next, then the ones the crawler sees again, with one place in four kept for the rest. Those follow in order, slowly: beside a busy crawl about three weeks for each million at the Balanced intensity, sometimes much longer. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. A torrent marked private is never looked up, nor is one that only a private source reported; for one whose source doesn't say, Lodestar can't know (see **Leave out private torrents that aren't marked**, above). To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
 - **Every imported torrent goes through your content filters,** as found torrents do. A torrent the filters removed earlier is never brought back.
 - Add `--json` to `inspect`, `start`, `resume`, `status` and `remove` for output a script can read.
 
