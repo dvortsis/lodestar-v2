@@ -98,10 +98,29 @@
 		propose(id, got.key);
 	}
 
+	/** A press anywhere but on the pressed Change button ends it. The button's `blur` says so too, but
+	 * not in Safari, which never focused it. A finger may be about to scroll: a tap counts once it's
+	 * done. The refusal goes with the click, not before: its line would move what is being pressed. Only
+	 * the main button clicks, so with another one it goes at once. */
+	function onpress(event: PointerEvent) {
+		if ((event.type === 'pointerup') !== (event.pointerType === 'touch')) return;
+		const own = `[data-testid="shortcut-change-${capturing}"]`;
+		if (event.target instanceof Element && event.target.closest(own)) return;
+		capturing = undefined;
+		if (event.button) refusal = undefined;
+		else window.addEventListener('click', () => (refusal = undefined), { once: true });
+	}
+
 	$effect(() => {
 		if (!capturing) return;
 		window.addEventListener('keydown', onkey, true);
-		return () => window.removeEventListener('keydown', onkey, true);
+		window.addEventListener('pointerdown', onpress, true);
+		window.addEventListener('pointerup', onpress, true);
+		return () => {
+			window.removeEventListener('keydown', onkey, true);
+			window.removeEventListener('pointerdown', onpress, true);
+			window.removeEventListener('pointerup', onpress, true);
+		};
 	});
 
 	function begin(id: ActionId) {
@@ -112,6 +131,7 @@
 	}
 
 	function reset(id: ActionId) {
+		capturing = undefined; // a screen reader's press is a click alone: no pointer, no blur
 		pending = undefined;
 		refusal = undefined;
 		propose(id, defaultKey(id));

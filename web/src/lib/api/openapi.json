@@ -1831,7 +1831,7 @@
             }
           },
           "409": {
-            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, or why it can't be installed here.",
+            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here, or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9610,6 +9610,70 @@
         ]
       }
     },
+    "/torrents/{hash}/opened": {
+      "post": {
+        "tags": [
+          "torrents"
+        ],
+        "summary": "Says that somebody opened a torrent",
+        "description": "The detail drawer and the torrent's page send it once when they open. If\nit's an import that isn't verified yet, Lodestar asks the network for its\nmetadata next. Loading the details doesn't say so: the app also does that\nfor a result the pointer rests on.",
+        "operationId": "openTorrent",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "description": "A 40-character hex info hash.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Always, whatever the torrent: one that's unknown, hidden or withheld answers the same and is left alone. It promises nothing."
+          },
+          "400": {
+            "description": "`bad_hash`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`login_required`: a session, never an API key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/torrents/{hash}/siblings": {
       "get": {
         "tags": [
@@ -15030,7 +15094,7 @@
       },
       "CompanionFailure": {
         "type": "object",
-        "description": "Why the last start of a companion Lodestar installed failed, where\nthere's something you can do about it. It's stopped.",
+        "description": "Why the last start of a companion Lodestar installed failed, where\nthere's something you can do about it. It's stopped. One whose first\nstart failed (`start_…`) isn't installed: the install was undone.",
         "required": [
           "code",
           "file",
@@ -15039,7 +15103,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`login_not_saved` (Lodestar couldn't save something about its\nlogin, as on a full disk),\n`not_confirmed` (Lodestar couldn't check or set its settings in\ntime, or something else answered on its port),\n`downloads_home` (its downloads folder is a home folder, holds one or\nis hidden in one),\n`api_key_missing` (Lodestar has no key for it: make a new one) or\n`settings_damaged` (its settings file can't be read)."
+            "description": "`host_settings_refused` (it refused its own settings),\n`login_not_asked` (its web page opened without a login),\n`login_not_saved` (Lodestar couldn't save something about its\nlogin, as on a full disk),\n`not_confirmed` (Lodestar couldn't check or set its settings in\ntime, or something else answered on its port),\n`downloads_home` (its downloads folder is a home folder, holds one or\nis hidden in one),\n`api_key_missing` (Lodestar has no key for it: make a new one),\n`settings_damaged` (its settings file can't be read),\n`start_not_made` (no process could be started for it),\n`start_port_taken` (another program holds its port),\n`start_ended` (it started and ended by itself) or\n`start_no_answer` (it started and didn't answer on its port)."
           },
           "file": {
             "type": [

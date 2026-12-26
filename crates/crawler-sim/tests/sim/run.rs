@@ -14,8 +14,9 @@ use lodestar_dht::node::{
     Config, Harvest, LedgerEnd, LookupEnd, Node, NodeHandle, QueryPurpose, SessionAdmit,
     SessionEnd, Source, StatsSnapshot,
 };
+use lodestar_metainfo::InfoHash;
 use lodestar_peer_wire::FailureKind;
-use lodestar_sources::pool::spawn;
+use lodestar_sources::pool::{WANTED, WANTED_COHORT, spawn, wanted_ceiling};
 use lodestar_sources::{
     Discovery, FetchedKey, Found, FunnelCounts, LookupSession, Loss, PeerRequest, PoolConfig,
     PoolHandle, PoolIo, PoolStats, SessionAdmission, Shutdown, Stage, Terminal,
@@ -56,6 +57,9 @@ pub struct Report {
     /// Per minute: samples sent, and the frontier's and cooldowns' means
     /// (X-sampler-frontier-starve). Not in the report text.
     pub sampling: Vec<SamplingMinute>,
+    /// How the lookups were shared after warmup (X-verify-feed-share). Not
+    /// in the report text.
+    pub share: Share,
     /// Every `sample_infohashes` the node sent, both legs' in a restart
     /// (CR-SAMPLE-BACKOFF-ESCALATE). Not in the report text.
     pub asks: Vec<crate::net::SampleAsk>,
@@ -108,6 +112,42 @@ pub fn quantile(waits: &[i64], q: f64) -> Option<i64> {
     v.sort_unstable();
     let rank = ((v.len() as f64) * q).ceil() as usize;
     v.get(rank.max(1) - 1).copied()
+}
+
+/// The crawl's and the imports' lookups after warmup, a minute.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Share {
+    /// Lookups that ended: the crawl's, and the wanted keys' (one each).
+    pub crawl_lookups: f64,
+    pub wanted_lookups: f64,
+    /// Torrents stored: new ones, and imports verified.
+    pub crawl_stored: f64,
+    pub wanted_stored: f64,
+    /// Mean slots in use, and those of wanted keys.
+    pub slots: f64,
+    pub wanted_slots: f64,
+    /// Seconds a lookup held its slot.
+    pub residence: f64,
+}
+
+impl Share {
+    fn of(minutes: &[Minute]) -> Share {
+        let steady = minutes.get(WARMUP_MINUTES..).unwrap_or_default();
+        let n = steady.len().max(1) as f64;
+        let mean = |f: fn(&Minute) -> u64| steady.iter().map(f).sum::<u64>() as f64 / n;
+        let ended = mean(|m| m.ended);
+        let wanted_lookups = mean(|m| m.wanted_ended);
+        let wanted_stored = mean(|m| m.wanted_stored);
+        Share {
+            crawl_lookups: ended - wanted_lookups,
+            wanted_lookups,
+            crawl_stored: mean(|m| m.stored) - wanted_stored,
+            wanted_stored,
+            slots: mean(|m| m.dht_active.sum) / 60.0,
+            wanted_slots: mean(|m| m.wanted_lookups.sum) / 60.0,
+            residence: mean(|m| m.residence_millis) / 1000.0 / ended.max(1.0),
+        }
+    }
 }
 
 /// One minute of the sampler, from [`Minute`].
@@ -229,6 +269,11 @@ pub struct Minute {
     pub samples_sent: u64,
     pub sample_frontier: Gauge,
     pub sample_cooling: Gauge,
+    /// X-verify-feed-share: wanted keys that ended, those of them stored,
+    /// and the pool's gauge of their lookups. Printed by its screen only.
+    pub wanted_ended: u64,
+    pub wanted_stored: u64,
+    pub wanted_lookups: Gauge,
 }
 
 /// Cumulative counters the per-minute rows are deltas of.
@@ -248,6 +293,8 @@ pub struct Totals {
     residence_millis: u64,
     ended_by: [u64; LedgerEnd::ALL.len()],
     deadlines: u64,
+    wanted_ended: u64,
+    wanted_stored: u64,
 }
 
 /// `crates/pipeline/src/dht.rs`'s strategy codes.
@@ -361,11 +408,16 @@ async fn writer(
     mut out: mpsc::Receiver<FetchedKey>,
     log: Arc<Mutex<Log>>,
     stored: Arc<AtomicU64>,
+    wanted: Arc<AtomicU64>,
     latency: Arc<Mutex<Vec<(i64, i64)>>>,
     start: Instant,
 ) {
     while let Some(f) = out.recv().await {
         stored.fetch_add(1, Ordering::Relaxed);
+        if (f.strategy, f.cohort) == (WANTED, WANTED_COHORT) {
+            wanted.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
         let now = T0 + Instant::now().duration_since(start).as_secs() as i64;
         latency
             .lock()
@@ -374,6 +426,40 @@ async fn writer(
         log.lock()
             .expect("log lock")
             .event(format_args!("stored {}", hex(&f.key)));
+    }
+}
+
+/// The verify feeder, as `crates/pipeline/src/verify_feed.rs`: every two
+/// seconds it fills its window with the next wanted keys.
+async fn feed(
+    keys: Vec<InfoHash>,
+    window: u64,
+    pool: PoolHandle,
+    stored: Arc<AtomicU64>,
+    to_pool: mpsc::WeakSender<Discovery>,
+) {
+    let source = SourceId::new(1).expect("valid source id");
+    for (sent, key) in (0u64..).zip(keys) {
+        loop {
+            let lost = pool.stats().wanted_lost.load(Ordering::Relaxed);
+            let ended = lost + stored.load(Ordering::Relaxed);
+            if sent - ended < window {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let d = Discovery {
+            source,
+            reply: false,
+            found: Found::key(key, WANTED),
+            at: WANTED_COHORT * 3600,
+        };
+        let Some(to_pool) = to_pool.upgrade() else {
+            return;
+        };
+        if to_pool.send(d).await.is_err() {
+            return;
+        }
     }
 }
 
@@ -392,6 +478,10 @@ pub struct Leg {
     pub funnel: Arc<FunnelCounts>,
     pub fetcher: Arc<SimFetcher>,
     pub stored: Arc<AtomicU64>,
+    /// Of those, the verify feeder's.
+    pub wanted_stored: Arc<AtomicU64>,
+    /// The pool's discoveries, for the verify feeder.
+    pub discoveries: mpsc::WeakSender<Discovery>,
     /// See [`Report::latency`].
     pub latency: Arc<Mutex<Vec<(i64, i64)>>>,
     /// See [`Report::backlog`] and [`Report::backlog_noticed`].
@@ -465,6 +555,7 @@ impl Leg {
             HashMap::new(),
             restore,
         );
+        let discoveries = disc_tx.downgrade();
         let glue_task = tokio::spawn(glue(
             node.handle(),
             finder_rx,
@@ -475,11 +566,13 @@ impl Leg {
             stop_rx,
         ));
         let stored = Arc::new(AtomicU64::new(0));
+        let wanted_stored = Arc::new(AtomicU64::new(0));
         let latency = Arc::new(Mutex::new(Vec::new()));
         let writer_task = tokio::spawn(writer(
             out_rx,
             log.clone(),
             stored.clone(),
+            wanted_stored.clone(),
             latency.clone(),
             start,
         ));
@@ -496,6 +589,8 @@ impl Leg {
             funnel,
             fetcher,
             stored,
+            wanted_stored,
+            discoveries,
             latency,
             backlog: Mutex::new((Vec::new(), Vec::new())),
             start,
@@ -519,6 +614,9 @@ impl Leg {
             residence_millis: d.ledger.residence_millis.iter().sum(),
             ended_by: d.ledger.ended,
             deadlines: d.lookup_deadlines,
+            wanted_ended: p.wanted_lost.load(Ordering::Relaxed)
+                + self.wanted_stored.load(Ordering::Relaxed),
+            wanted_stored: self.wanted_stored.load(Ordering::Relaxed),
         }
     }
 
@@ -538,6 +636,7 @@ impl Leg {
             minute.outstanding.add(d.outstanding);
             minute.pool_lookups.add(p.lookups.load(Ordering::Relaxed));
             minute.pool_active.add(p.active.load(Ordering::Relaxed));
+            (minute.wanted_lookups).add(p.wanted_lookups.load(Ordering::Relaxed));
             minute.sample_frontier.add(d.sample_frontier);
             minute.sample_cooling.add(d.sample_cooling);
             self.sample_backlog(p);
@@ -560,6 +659,8 @@ impl Leg {
                 minute.ended_by = std::array::from_fn(|i| t.ended_by[i] - last.ended_by[i]);
                 minute.ended = minute.ended_by.iter().sum();
                 minute.deadlines = t.deadlines - last.deadlines;
+                minute.wanted_ended = t.wanted_ended - last.wanted_ended;
+                minute.wanted_stored = t.wanted_stored - last.wanted_stored;
                 last = t;
                 out.push(std::mem::take(&mut minute));
             }
@@ -636,7 +737,13 @@ pub async fn run(s: &Scenario) -> Report {
     let mut seeds = Rng::new(s.seed);
     let (net_seed, node_seed, fetch_seed) = (seeds.next_u64(), seeds.next_u64(), seeds.next_u64());
     let me = SocketAddr::from(ME);
-    let (net, bootstrap) = Net::build(&s.net, &s.swarm, net_seed, me, start);
+    let (mut net, bootstrap) = Net::build(&s.net, &s.swarm, net_seed, me, start);
+    let (mut waiting, mut wanted) = (Vec::new(), Vec::new());
+    if let Some(i) = s.imports {
+        let seed = |of: u64| hash(&[net_seed, of]);
+        waiting = net.add_hashes(&s.swarm, i.backlog, seed(1));
+        wanted = net.add_hashes(&s.swarm, i.wanted, seed(2));
+    }
     let live = net.live_hashes();
     let (held, distinct) = net.sample_overlap();
 
@@ -662,6 +769,17 @@ pub async fn run(s: &Scenario) -> Report {
         return crate::restart::run(s, r, dht, pool_cfg, net, seeds, log, start, text).await;
     }
 
+    let window = 2 * wanted_ceiling(&pool_cfg) as u64;
+    let restore = waiting.into_iter().map(|info_hash| QueuedKey {
+        info_hash,
+        source: SourceId::new(1).expect("valid source id"),
+        cohort: T0 / 3600,
+        strategy: strategy(Source::Sample),
+        priority: 0,
+        attempts: 0,
+        private_source: false,
+        held: None,
+    });
     let leg = Leg::start(
         dht,
         pool_cfg,
@@ -670,8 +788,17 @@ pub async fn run(s: &Scenario) -> Report {
         seeds,
         &log,
         start,
-        Vec::new(),
+        restore.collect(),
     );
+    if !wanted.is_empty() {
+        tokio::spawn(feed(
+            wanted,
+            window,
+            leg.pool.clone(),
+            leg.wanted_stored.clone(),
+            leg.discoveries.clone(),
+        ));
+    }
     let minutes = leg.minutes(start, s.minutes).await;
 
     // Measure at the boundary, then stop everything.
@@ -749,6 +876,7 @@ pub fn finish(
                 cooling: m.sample_cooling.mean(),
             })
             .collect(),
+        share: Share::of(minutes),
         asks: Vec::new(),
         lookup_ms: Vec::new(),
         latency: Vec::new(),

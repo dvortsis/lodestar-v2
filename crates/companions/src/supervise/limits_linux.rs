@@ -26,7 +26,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,7 @@ use landlock::{
     ABI, Access, AccessFs, BitFlags, LandlockStatus, PathBeneath, RestrictionStatus, Ruleset,
     RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
 };
-use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit};
 
@@ -270,6 +270,56 @@ fn restrict(rules: Vec<PathBeneath<OwnedFd>>) -> Result<RestrictionStatus, landl
         .restrict_self()
 }
 
+/// Opens `path` (`O_PATH`), absolute and with no `..`, with no symbolic link
+/// anywhere on the way, its last part included: a link is `ELOOP`. `folder`:
+/// anything but a folder is `ENOTDIR`.
+///
+/// One part at a time, each from the folder just opened, which no rename can
+/// change. `openat2` with `RESOLVE_NO_SYMLINKS` does the same in one call,
+/// but not where it's needed: systemd answers it with `ENOSYS` in a service
+/// with `RestrictSUIDSGID=`, which `DynamicUser=` turns on, as in Lodestar's
+/// own unit. So this is the only way, everywhere.
+pub fn open_no_links(path: &Path, folder: bool) -> Result<OwnedFd, Errno> {
+    // `components` drops what a path ends in that asks for a folder.
+    let ends = path.as_os_str().as_encoded_bytes();
+    let folder = folder || ends.ends_with(b"/") || ends.ends_with(b"/.");
+    let mut parts = path.components();
+    if parts.next() != Some(Component::RootDir) {
+        return Err(Errno::INVAL);
+    }
+    let base = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let dir = base | OFlags::DIRECTORY;
+    let mut at = rustix::fs::open("/", dir, Mode::empty())?;
+    let mut parts = parts.peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(Errno::INVAL);
+        };
+        let flags = match parts.peek().is_some() || folder {
+            true => dir,
+            false => base,
+        };
+        let next = rustix::fs::openat(&at, name, flags, Mode::empty());
+        // `O_DIRECTORY` says the same of a link as of a file: only the error
+        // is told apart by this second look, never what's opened.
+        let link = || {
+            let st = rustix::fs::statat(&at, name, AtFlags::SYMLINK_NOFOLLOW);
+            st.is_ok_and(|st| FileType::from_raw_mode(st.st_mode).is_symlink())
+        };
+        let next = match next {
+            Err(Errno::NOTDIR) if link() => return Err(Errno::LOOP),
+            other => other?,
+        };
+        // Without `O_DIRECTORY`, a link itself is what these flags open.
+        let st = rustix::fs::fstat(&next)?;
+        if FileType::from_raw_mode(st.st_mode).is_symlink() {
+            return Err(Errno::LOOP);
+        }
+        at = next;
+    }
+    Ok(at)
+}
+
 /// Opens `p` (`O_PATH`) without following any link on the way, so a
 /// granted folder swapped for a link after [`prepare`] can't widen the
 /// grant. `None` when it doesn't exist and isn't `required`.
@@ -278,8 +328,7 @@ fn beneath(
     access: BitFlags<AccessFs>,
     required: bool,
 ) -> Result<Option<PathBeneath<OwnedFd>>, ()> {
-    let flags = OFlags::PATH | OFlags::CLOEXEC;
-    match rustix::fs::openat2(CWD, p, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS) {
+    match open_no_links(p, false) {
         Ok(fd) => {
             let st = rustix::fs::fstat(&fd).map_err(|_| ())?;
             let access = if FileType::from_raw_mode(st.st_mode).is_dir() {
@@ -610,7 +659,7 @@ impl LaunchError {
     }
 
     /// The code for a launcher's exit code, so a failed start says why.
-    fn from_exit(code: i32) -> &'static str {
+    fn from_exit(code: i32) -> Option<&'static str> {
         [
             LaunchError::Plan,
             LaunchError::Rlimit,
@@ -621,7 +670,7 @@ impl LaunchError {
         ]
         .into_iter()
         .find(|e| *e as i32 == code)
-        .map_or("launcher_failed", LaunchError::code)
+        .map(LaunchError::code)
     }
 }
 
@@ -700,7 +749,10 @@ fn launch() -> Result<std::convert::Infallible, LaunchError> {
 
 /// Waits until a just-spawned launcher has `exec`d the companion, so
 /// CMP-4a's record names the companion's executable. A child that isn't
-/// a launcher passes at once.
+/// a launcher passes at once, and so does one that has ended with anything
+/// but a launcher's own code: that's the companion, which ran and ended, so
+/// its output and exit code are kept. Nothing runs outside its sandbox that
+/// way: the process is dead, and a live one still has to be seen `exec`d.
 #[derive(Debug, Clone)]
 pub struct ExecHook {
     /// The launcher's executable, canonical.
@@ -753,9 +805,10 @@ fn wait_for_exec(pid: u32, launcher: &Path, wait: Duration) -> Result<(), &'stat
         // exited stays as it is until its parent collects it.
         let was = std::mem::replace(&mut gone, exited(&stat));
         if gone && was {
-            return Err(exit_reason(&stat));
+            return exit_reason(&stat).map_or(Ok(()), Err);
         }
-        if Instant::now() >= until {
+        // One seen gone gets its second look, whatever the time.
+        if !gone && Instant::now() >= until {
             return Err("launcher_timeout");
         }
         // Blocking is fine: CMP-4a runs spawns on the blocking pool.
@@ -787,8 +840,9 @@ fn exited(stat: &str) -> bool {
 }
 
 /// Why an exited launcher stopped: `exit_code` (field 52 of
-/// `/proc/<pid>/stat`, a wait status) mapped to its code.
-fn exit_reason(stat: &str) -> &'static str {
+/// `/proc/<pid>/stat`, a wait status) mapped to its code. `None`: it isn't
+/// one of a launcher's, so it's the companion's.
+fn exit_reason(stat: &str) -> Option<&'static str> {
     let status = stat
         .rsplit_once(") ")
         .and_then(|(_, rest)| rest.split_whitespace().nth(52 - 3))
@@ -796,7 +850,9 @@ fn exit_reason(stat: &str) -> &'static str {
     match status {
         // Exited normally: the code is the second byte.
         Some(w) if w & 0x7f == 0 => LaunchError::from_exit((w >> 8) & 0xff),
-        _ => "launcher_failed",
+        // A signal ended it.
+        Some(_) => None,
+        None => Some("launcher_failed"),
     }
 }
 
@@ -880,6 +936,70 @@ mod tests {
         assert_eq!(u(b"\\078"), b"\\078");
     }
 
+    /// No link is followed or opened, wherever it is on the way; what's
+    /// missing is told apart, and so is a file where a folder has to be.
+    #[test]
+    fn a_path_is_opened_with_no_link_on_the_way() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let inner = dir.join("a/b");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("file"), "x").unwrap();
+        symlink(dir.join("a"), dir.join("first")).unwrap();
+        symlink(&inner, dir.join("a/middle")).unwrap();
+        symlink("b", dir.join("a/near")).unwrap();
+        symlink("file", inner.join("last")).unwrap();
+        symlink("nowhere", inner.join("dangling")).unwrap();
+        let same = |p: &Path, folder| {
+            let st = rustix::fs::fstat(open_no_links(p, folder).unwrap()).unwrap();
+            let want = rustix::fs::stat(p).unwrap();
+            assert_eq!((st.st_dev, st.st_ino), (want.st_dev, want.st_ino));
+            // Nothing Lodestar starts gets it.
+            let fd = open_no_links(p, folder).unwrap();
+            let flags = rustix::io::fcntl_getfd(&fd).unwrap();
+            assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
+        };
+        same(&inner, true);
+        same(&inner, false);
+        same(&inner.join("file"), false);
+        same(Path::new("/"), true);
+        for link in [
+            "first/b/file",
+            "first/b",
+            "a/middle/file",
+            "a/near/file",
+            "a/middle",
+            "a/b/last",
+            "a/b/dangling",
+        ] {
+            for folder in [false, true] {
+                let got = open_no_links(&dir.join(link), folder);
+                assert_eq!(got.err(), Some(Errno::LOOP), "{link} {folder}");
+            }
+        }
+        let err = |p: &Path, folder| open_no_links(p, folder).err();
+        assert_eq!(err(&inner.join("file"), true), Some(Errno::NOTDIR));
+        assert_eq!(err(&inner.join("file/x"), false), Some(Errno::NOTDIR));
+        assert_eq!(err(&inner.join("file/"), false), Some(Errno::NOTDIR));
+        assert_eq!(err(&inner.join("file/."), false), Some(Errno::NOTDIR));
+        assert_eq!(err(&dir.join("none/x"), false), Some(Errno::NOENT));
+        assert_eq!(err(&dir.join("a/../a"), false), Some(Errno::INVAL));
+        assert_eq!(err(Path::new("a/b"), false), Some(Errno::INVAL));
+
+        // A grant: a missing folder is skipped only where it may be, and a
+        // link never is.
+        let read: BitFlags<AccessFs> = AccessFs::ReadFile.into();
+        let grant = |p: &str, required| beneath(&dir.join(p), read, required).map(|r| r.is_some());
+        assert_eq!(grant("a/b", true), Ok(true));
+        assert_eq!(grant("none", false), Ok(false));
+        assert_eq!(grant("none", true), Err(()));
+        for required in [false, true] {
+            assert_eq!(grant("first/b", required), Err(()));
+            assert_eq!(grant("a/b/last", required), Err(()));
+        }
+    }
+
     fn sample() -> Plan {
         Plan {
             open_files: 4096,
@@ -953,11 +1073,12 @@ mod tests {
             let w = w.to_string();
             format!("7 (a) b) {} {w}", f.join(" "))
         };
-        assert_eq!(exit_reason(&stat(124 << 8)), "launcher_below_level");
-        assert_eq!(exit_reason(&stat(126 << 8)), "launcher_bad_target");
-        assert_eq!(exit_reason(&stat(3 << 8)), "launcher_failed");
-        assert_eq!(exit_reason(&stat(9)), "launcher_failed"); // killed
-        assert_eq!(exit_reason("garbage"), "launcher_failed");
+        assert_eq!(exit_reason(&stat(124 << 8)), Some("launcher_below_level"));
+        assert_eq!(exit_reason(&stat(126 << 8)), Some("launcher_bad_target"));
+        // The companion's own.
+        assert_eq!(exit_reason(&stat(3 << 8)), None);
+        assert_eq!(exit_reason(&stat(9)), None); // killed
+        assert_eq!(exit_reason("garbage"), Some("launcher_failed"));
     }
 
     #[test]
@@ -1227,6 +1348,22 @@ mod tests {
             wait_for_exec(u32::MAX - 1, other, Duration::from_secs(10)),
             Err("launcher_failed")
         );
+        // Ended already: its own reason, also with no time left to wait.
+        for (code, want) in [(123, Err("launcher_landlock")), (0, Ok(())), (3, Ok(()))] {
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("exit {code}")])
+                .spawn()
+                .unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            let stat = format!("/proc/{}/stat", child.id());
+            while !exited(&std::fs::read_to_string(&stat).unwrap()) {
+                assert!(Instant::now() < until, "it never ended");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let got = wait_for_exec(child.id(), other, Duration::ZERO);
+            assert_eq!(got, want, "{code}");
+            child.wait().unwrap();
+        }
         // Still the launcher: waits, then gives up.
         let mine = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
         assert_eq!(

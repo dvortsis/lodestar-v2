@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -185,9 +187,9 @@ class Script(unittest.TestCase):
 
     def test_the_original_is_only_read(self):
         uses = [l.strip() for l in SCRIPT.splitlines() if "$ORIGINAL" in l]
-        self.assertEqual(len(uses), 8)
+        self.assertEqual(len(uses), 10)
         for line in uses:
-            self.assertRegex(line, r"^(\[\[ |C=\$\(realpath|listing\(\) \{ \(cd \"\$ORIGINAL\" && find |links=\$\(find |size=\$\(used_kib|cp -a -- |! holds |want=\$\(list )")
+            self.assertRegex(line, r"^(\[\[ |C=\$\(realpath|listing\(\) \{ \(cd \"\$\(dirname -- \"\$ORIGINAL\"\)\" && find |if \[\[ -f |\"\$\{CLIENT\[@\]\}\" unpack --zip |links=\$\(find |size=\$\(used_kib|cp -a -- |! holds |want=\$\(list )")
 
     def test_the_two_hashes_cover_what_lodestar_imports(self):
         for column in ("name", "size", "private", "files_status", "files_count", "created_at", "path", "piece_length", "pieces"):
@@ -203,6 +205,8 @@ class Script(unittest.TestCase):
 def stub(folder, **bodies):
     folder.mkdir(exist_ok=True)
     for name, body in bodies.items():
+        if name == "docker":  # what pg_controldata says of a server that was stopped
+            body = f'[[ "$*" != *pg_controldata* ]] || {{ echo "Database cluster state:               shut down"; exit; }}\n{body}'
         (folder / name.replace("_", "-")).write_text(f"#!/bin/bash\n{body}\n")
         (folder / name.replace("_", "-")).chmod(0o755)
 
@@ -229,9 +233,16 @@ class Guards(unittest.TestCase):
     def config(self, original):
         (self.work / "config").write_text(f"ORIGINAL={original} LI=a BI=b COMMIT=c\n")
 
+    def lines(self, name):
+        return self.run_it(name).stdout
+
+    def run_it(self, name):
+        return subprocess.run(["bash", str(HERE / "compare.sh"), name, str(self.work)], capture_output=True, text=True, timeout=60,
+                              env={"PATH": f"{self.tools}:/usr/bin:/bin:/usr/sbin:/sbin",
+                                   **({"CMP_DROP": os.environ["CMP_DROP"]} if "CMP_DROP" in os.environ else {})})
+
     def step(self, name):
-        done = subprocess.run(["bash", str(HERE / "compare.sh"), name, str(self.work)], capture_output=True, text=True, timeout=60,
-                              env={"PATH": f"{self.tools}:/usr/bin:/bin:/usr/sbin:/sbin"})
+        done = self.run_it(name)
         last = done.stdout.splitlines()[-1]
         self.assertEqual(done.returncode, 0 if last.startswith("ok ") else 1, done.stdout)
         return last
@@ -339,6 +350,33 @@ class Guards(unittest.TestCase):
             (self.work / "private/before").write_text("475\n")
             self.assertEqual(self.step("compact"), want, answer)
 
+    def test_other_counts_than_expected_are_a_stop(self):
+        rows = "torrents 12 1\\nfiles 34 2\\npieces 12 3\\n"
+        for expect, want in (("12 34", "ok serve"), ("12 35", "fail counts"), ("", "fail counts")):
+            self.clear()
+            self.after("copy")
+            (self.work / "postgres").mkdir()
+            self.config(self.original)
+            with open(self.work / "config", "a") as f:
+                f.write(f"EXPECT='{expect}'\n")
+            stub(self.tools, docker=f"""case "$*" in *hashtextextended*) printf '{rows}';; *-f\\ -*) grep -q bitmagnet_server && echo "bitmagnet_server is ready" || echo "bitmagnet_reader is ready";; esac""")
+            self.assertEqual(self.step("serve"), want)
+
+    def test_a_container_that_starts_between_two_turns_is_noticed(self):
+        self.after("sizes")
+        stub(self.tools, sync=f"touch {self.d}/turned", docker=f'''case "$*" in "ps --format"*) [[ ! -e {self.d}/turned ]] || echo other;; *State.Pid*) echo $$;; esac''',
+             python3='exit 0', cut="echo /")
+        with mock.patch.dict(os.environ, CMP_DROP="/dev/null"):
+            said = self.lines("turns")
+        self.assertRegex(said, r"\Aok turn1 .*\nfail others_run\n\Z")
+
+    def test_bitmagnets_pages_are_marked_after_the_compaction(self):
+        self.after("bitmagnet")
+        stub(self.tools, docker=f'[[ "$*" != *VACUUM* ]] || echo "${{@: -1}}" >>{self.d}/vacuums; echo 1')
+        (self.work / "private/before").write_text("1\n")
+        self.assertEqual(self.step("compact"), "ok compact")
+        self.assertEqual((self.d / "vacuums").read_text(), "VACUUM (FULL)\nVACUUM (ANALYZE)\n")
+
     def test_changed_tables_stop_the_compaction(self):
         self.after("bitmagnet")
         stub(self.tools, docker="echo 1")
@@ -362,6 +400,91 @@ class Guards(unittest.TestCase):
         self.after("sizes")
         (self.work / "results/turn1-lodestar.json").touch()
         self.assertEqual(self.step("turns"), "fail turns_fresh")
+
+    def zipped(self, *more, top="data/", leave_out=()):
+        """The original as a zip, with `more` (name or ZipInfo, bytes) in it."""
+        path = self.d / "input.zip"
+        with warnings.catch_warnings(), zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            warnings.simplefilter("ignore")  # a name twice is one of the cases
+            for p in sorted(self.original.rglob("*")):
+                if p.is_file() and str(p.relative_to(self.original)) not in leave_out:
+                    z.write(p, top + str(p.relative_to(self.original)))
+            z.writestr(top + "global/pg_control", b"c")
+            for name, text in more:
+                z.writestr(name, text)
+        self.config(path)
+        return path
+
+    def test_a_zip_is_unpacked_and_stays_as_it_was(self):
+        for top in ("", "data/", "some/where/postgres-data/"):
+            with self.subTest(top=top):
+                path = self.zipped(("readme.txt", b"beside it"), (top + "postmaster.pid", b"1"), (top + "base/5/PG_VERSION", b"16"), top=top)
+                before = (path.read_bytes(), path.stat().st_mtime_ns)
+                self.assertEqual(self.step("copy"), "ok copy")
+                self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+                copy = self.work / "postgres"
+                self.assertEqual((copy / "base/1").read_text(), "x" * 300_000)
+                self.assertFalse((copy / "postmaster.pid").exists())
+                self.assertTrue((copy / "pg_notify").is_dir() and (copy / "pg_wal/archive_status").is_dir())
+                if top:
+                    self.assertFalse((copy / "readme.txt").exists())
+                path.touch()
+                self.assertEqual(self.step("clean-all"), "fail original_same")
+                self.clear()
+
+    def test_a_zip_that_isnt_one_data_folder_is_refused(self):
+        link = zipfile.ZipInfo("data/pg_wal")
+        link.create_system, link.external_attr = 3, 0o120777 << 16
+        cases = {"a link": [(link, b"/elsewhere")], "a way out": [("../out", b"x")], "from the root": [("/etc/x", b"x")],
+                 "a backslash": [("data\\x", b"x")], "a name twice": [("data/base/1", b"x")], "a name spelled twice": [("data/./base//1", b"x")],
+                 "two folders": [("b/PG_VERSION", b"16"), ("b/global/pg_control", b"x")]}
+        for why, more in cases.items():
+            with self.subTest(why):
+                self.zipped(*more)
+                self.assertEqual(self.step("copy"), "fail original_size")
+                self.assertFalse((self.work / "postgres").exists())
+        self.zipped(leave_out=("PG_VERSION",))
+        self.assertEqual(self.step("copy"), "fail original_size")
+        self.zipped(("data/PG_VERSION", b"15"), leave_out=("PG_VERSION",))
+        self.assertEqual(self.step("copy"), "fail original_size")
+
+    def test_a_broken_zip_is_noticed(self):
+        path = self.zipped(("data/base/2", b"y"))
+        with zipfile.ZipFile(path) as z:
+            at = z.getinfo("data/base/2").header_offset
+        text = bytearray(path.read_bytes())
+        text[text.index(b"data/base/2", at) + len("data/base/2")] ^= 0x10
+        path.write_bytes(text)
+        self.assertEqual(self.step("copy"), "fail unpacked")
+
+    def test_whether_the_server_was_shut_down_is_told(self):
+        for state, want in (("shut down", "1"), ("in production", "0")):
+            stub(self.tools, docker="exit 0")
+            (self.tools / "docker").write_text((self.tools / "docker").read_text().replace("shut down", state))
+            said = self.lines("copy")
+            self.assertIn(f"count shut_down_cleanly {want}\n", said)
+            self.assertTrue(said.endswith("ok copy\n" if want == "1" else "fail shut_down\n"), said)
+            self.clear()
+            with open(self.work / "config", "a") as f:
+                f.write("UNCLEAN_OK=1\n")
+            self.assertEqual(self.step("copy"), "ok copy")
+            self.config(self.original)
+            self.clear()
+
+    def test_nothing_runs_beside_a_measurement(self):
+        self.after("queries", "sizes")
+        for step, passes in (("lodestar", "fail folder_empty"), ("turns", "fail cache_dropped")):
+            for names, beside, want in (("bitmagnet-restore", "", "fail others_run"), ("cmp-postgres", "", passes),
+                                        ("vpn", "", "fail others_run"), ("vpn", "vpn", passes), ("vp", "vpn", "fail others_run")):
+                with self.subTest(step=step, names=names, beside=beside):
+                    self.config(self.original)
+                    with open(self.work / "config", "a") as f:
+                        f.write(f"BESIDE='{beside}'\n")
+                    (self.work / "lodestar").mkdir(exist_ok=True)
+                    (self.work / "lodestar/x").touch()
+                    stub(self.tools, docker=f'case "$*" in "ps --format"*) echo {names};; "image inspect"*) echo c;; *State.Running*) echo false;; esac')
+                    with mock.patch.dict(os.environ, CMP_DROP="/nowhere/drop"):
+                        self.assertEqual(self.step(step), want)
 
     def test_the_last_step_looks_at_the_original_again(self):
         self.assertEqual(self.step("copy"), "ok copy")

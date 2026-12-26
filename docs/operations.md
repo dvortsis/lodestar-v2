@@ -427,7 +427,7 @@ lodestar import resume 1 --source magnetico --path /import/database.sqlite3
 - **Ctrl-C pauses the job at the last saved batch.** A second Ctrl-C quits at once. Either way, `resume` carries on from the last saved batch, with the same source flags. Nothing is imported twice.
 - **`resume` checks the source is the same database** the job started on. If it changed, the job is blocked and says why. Start a new job for the new database.
 - **Start Lodestar again afterwards.** It indexes the imported torrents. Search shows them as imported, not verified, until Lodestar has fetched each one's info dict from other BitTorrent users and checked it against the torrent's hash.
-- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background, a few each second, and gives the work at most a quarter of its peer lookups, and a quarter only while nothing new is waiting, so finding new torrents keeps most of its capacity. Torrents the crawler sees again go first. The rest follow in order; a large import takes weeks or months to get through once. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. Lodestar never looks up a torrent that's private or that only a private source reported. To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
+- **Verifying takes time, and needs nothing from you.** Lodestar fetches the info dicts in the background. It gives the work an eighth of its peer lookups, and up to a quarter while nothing new is waiting, so finding new torrents keeps most of its capacity. An imported torrent you open goes next, then the ones the crawler sees again, with one place in four kept for the rest. Those follow in order, slowly: beside a busy crawl about three weeks for each million at the Balanced intensity, sometimes much longer. A torrent no one shares any more can't be verified: it stays imported, and Lodestar tries again about a month after each full pass. Lodestar never looks up a torrent that's private or that only a private source reported. To follow the progress, see `verify_feed_cursor` and `verify_feed_upgraded_total` in [docs/metrics.md](metrics.md#verify-feeder-x-import-verify-refetch-2026-12-18).
 - **Every imported torrent goes through your content filters,** as found torrents do. A torrent the filters removed earlier is never brought back.
 - Add `--json` to `inspect`, `start`, `resume`, `status` and `remove` for output a script can read.
 
@@ -655,8 +655,8 @@ dht = true
 # http_interval_secs = 6
 ```
 
-- `enabled = false` turns off all scraping, tracker and DHT. If set, the environment variable `LODESTAR_SCRAPE_ENABLED` takes precedence over it.
-- `dht = false` keeps tracker scraping and drops the BEP 33 estimates.
+- `enabled = false` turns off all scraping, tracker and DHT. Opening a torrent then asks nobody about it, unless you turned on a source that does, such as the torrent cache. Imports are still verified in the background. If set, the environment variable `LODESTAR_SCRAPE_ENABLED` takes precedence over it.
+- `dht = false` keeps tracker scraping and drops the BEP 33 estimates. An imported torrent you open is still asked about on the DHT, as in the background.
 - `trackers` accepts UDP (BEP 15) and HTTP or HTTPS (BEP 48) URLs.
   - Unknown keys in `[scrape]` are startup errors, so typos surface.
   - So is a tracker URL that can't be scraped, such as `wss://` (WebTorrent) or an HTTP URL whose last path segment doesn't start with `announce`.
@@ -669,7 +669,7 @@ dht = true
 Every torrent that can be scraped is in one of a few lanes. The scheduler serves them in turn (deficit round robin), so a flood in one lane can't starve the others.
 
 - **New torrents** are scraped once, soon after they're stored.
-- **Viewed and top-of-search torrents** are scraped promptly. A torrent you open is refreshed if its data is older than 30 minutes.
+- **Viewed and top-of-search torrents** are scraped promptly. A torrent you open is refreshed if its data is older than 30 minutes. If you imported it from another indexer and Lodestar hasn't verified it yet, opening it also asks the network for its metadata, at most once a day.
 - **Rediscovered torrents** get priority. When a known hash shows up in the DHT again, that's a free liveness signal (architecture §5), so its scrape moves up, unless it was scraped in the last 6 hours. Popular torrents are rediscovered constantly.
 - **Alive swarms** (some seeder or leecher) are rescraped every 6 hours. While the counts stay steady, the gap doubles, up to 3 days. It resets to 6 hours when a count moves by a fifth, or by 2 peers or more.
 - **Dead swarms** (nothing reported) are rescraped every 2 days, doubling to 30 days.

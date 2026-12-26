@@ -569,7 +569,7 @@ The portable ZIP has no **Roll back** yet. To go back to an older version on pur
 
 An administrator can ask for the same rollback from a command prompt opened with **Run as administrator**: `"C:\Program Files\Lodestar\lodestar.exe" rollback --update`. It says what it would do and asks before it goes ahead.
 
-**If the update helper won't roll back,** **Settings → Updates** says only that it failed. The helper writes a **Warning**, event ID 901, to the Application log, with a short code. Its source is **Lodestar update helper**. The full reason is in `updates\result.json` in Lodestar's data folder. Nothing was changed, and the service keeps running.
+**If the update helper won't roll back,** **Settings → Updates** says that the rollback didn't happen, and why. The helper also writes a **Warning**, event ID 901, to the Application log, with a short code. Its source is **Lodestar update helper**. The full reason is in `updates\result.json` in Lodestar's data folder. Nothing was changed, and the service keeps running.
 
 **If an update goes ahead without a way back,** the **Lodestar update helper** writes a **Warning**, event ID 901. Only **Install now** goes ahead like that. An automatic install with no way back installs nothing. It goes to the Application log. Its source is **Lodestar update helper**. The text says why no installer for your version could be kept.
 

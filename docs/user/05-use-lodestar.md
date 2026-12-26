@@ -63,7 +63,7 @@ Where a result shows its seeders, **—** means that Lodestar hasn't asked yet. 
 
 `verified:imported` finds torrents that came from another [indexer](glossary.md#indexer)'s database, such as a Magnetico or [bitmagnet](glossary.md#bitmagnet) import. Lodestar shows them by default, but hasn't checked their file lists against the torrent's hash, so `verified:yes` leaves them out.
 
-Lodestar checks them over time: first the torrents it also sees on the network and those you open. The rest follow slowly, about 22 days per million torrents at **Balanced** beside a busy crawl, and sometimes much longer.
+Lodestar checks them over time. One you open is checked next, then those it also sees on the network. The rest follow slowly: beside a busy crawl, about three weeks for each million torrents at **Balanced**, and sometimes much longer.
 
 ### Use the keyboard
 <!-- index: keyboard shortcuts; command palette -->
@@ -127,6 +127,8 @@ Until that finishes, a pattern search checks every name, so it's slower. It may 
 <!-- index: detail drawer; magnet link; file tree -->
 
 Select a result to open its detail drawer without leaving your search. On a phone, the drawer fills the screen. It shows the size and dates, seeders and leechers, what kinds of files are inside, the folder tree and related torrents. Open **Technical details** for the info hash and the piece size.
+
+When you open a torrent, Lodestar may ask public trackers, the servers that count who shares it, for its current seeders. Opening an imported torrent also asks the network for its file list, if Lodestar hasn't checked that list yet. To stop both, go to **Settings → Trackers**, turn off **Ask trackers for peer counts** and restart Lodestar. It still checks imported torrents in the background, a few at a time.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/detail-dark.png">

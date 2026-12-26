@@ -328,6 +328,10 @@ Each candidate (CR-ADM, CR-1a-H, CR-1a-S, CR-1c, CR-1b, CR-4) ships its runtime 
 
 Screening here is a filter, not the acceptance test. The live A/B runs in the master plan ("Crawler program") still decide.
 
+## A server with a library (X-verify-feed-share)
+
+`Scenario::imports` adds crawl keys that already wait when the run starts, and a stand-in for the verify feeder: it keeps its window of wanted keys in the pool, topped up every two seconds, as `crates/pipeline/src/verify_feed.rs` does. `Report::share` says who got the lookups and what each side stored. `verify_feed_share_screen` runs the calibrated scenario with and without a library, the switches off and on, over the screening seeds. Runs without `imports` are unchanged.
+
 ## What it doesn't model
 
 - **The pipeline around them:**
