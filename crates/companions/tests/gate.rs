@@ -528,6 +528,8 @@ impl Run for Recorder {
             state: State::Running,
             restarts: 0,
             last_exit: None,
+            ended: None,
+            not_started: None,
             run: 0,
             up: true,
             pid: None,
@@ -593,6 +595,9 @@ impl Run for Recorder {
     }
     fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
         *self.listener.lock().unwrap()
+    }
+    fn outcome(&self, _: &CompanionId) -> Option<lodestar_companions::manager::Outcome> {
+        None
     }
 }
 

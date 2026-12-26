@@ -53,6 +53,11 @@
 		busy: () => m.wizard_cmp_err_busy(),
 		companions_unavailable: () => m.wizard_cmp_err_off(),
 		no_launch_profile: () => m.wizard_cmp_err_profile(),
+		// Worded by `start.ts`, which loads once one of these comes; this if it can't.
+		start_no_answer: () => m.wizard_cmp_err_other(),
+		start_ended: () => m.wizard_cmp_err_other(),
+		start_not_made: () => m.wizard_cmp_err_other(),
+		start_port_taken: () => m.wizard_cmp_err_other(),
 		other: () => m.wizard_cmp_err_other()
 	};
 	// Only a refusal that a fresh offer could change is worth retrying.
@@ -60,7 +65,8 @@
 		install.failure === 'busy' ||
 			install.failure === 'confirmation_mismatch' ||
 			install.failure === 'unsandboxed_unconfirmed' ||
-			install.failure === 'other'
+			install.failure === 'other' ||
+			install.failure?.startsWith('start_')
 	);
 	const offer = $derived(install.offer);
 	// The sandbox it would run in here (owner cq3): anything but full warns; none needs the
@@ -205,7 +211,18 @@
 			</div>
 		{:else if install.phase === 'failed' && install.failure}
 			<div tabindex="-1" data-cmp-focus>
-				<Banner kind="error" title={m.wizard_cmp_failed()}>{reasons[install.failure]()}</Banner>
+				<Banner kind="error" title={m.wizard_cmp_failed()}>
+					{#if install.failure.startsWith('start_')}
+						{@const code = install.failure}
+						{#await import('../../settings/companions/start') then { startWords }}
+							{startWords(code)}
+						{:catch}
+							{reasons[code]()}
+						{/await}
+					{:else}
+						{reasons[install.failure]()}
+					{/if}
+				</Banner>
 			</div>
 			{#if retryable}
 				<div>

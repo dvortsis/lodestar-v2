@@ -177,6 +177,12 @@ pub struct Status {
     pub restarts: u32,
     /// How its last run ended: its exit code, or 128 + the signal.
     pub last_exit: Option<i32>,
+    /// The same, if its last run ended by itself. `None` if it was stopped,
+    /// also after its health checks failed.
+    pub ended: Option<i32>,
+    /// Why its last start wasn't made: the [`SpawnError`] code. Cleared
+    /// once a process starts.
+    pub not_started: Option<&'static str>,
     /// Which run of it this is: one more at each start of the process, so
     /// a restart is told apart from the run before (`bind`). Its own
     /// health checks moving it between running and unhealthy don't change
@@ -405,6 +411,8 @@ impl Supervisor {
             state: if held { State::Held } else { State::Starting },
             restarts: 0,
             last_exit: None,
+            ended: None,
+            not_started: None,
             run: 0,
             up: false,
             pid: None,
@@ -635,6 +643,7 @@ async fn supervise(
             .await
             .unwrap_or(Err(SpawnError::Start(std::io::ErrorKind::Other)))
         };
+        status.send_modify(|s| s.not_started = spawned.as_ref().err().map(SpawnError::code));
         let ended = match spawned {
             Ok(started) => {
                 let (ended, left) =
@@ -812,11 +821,11 @@ async fn run(
     collect.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut failures = 0u32;
     let mut check: Option<Check<'_>> = None;
-    let (ended, exit) = loop {
+    let (ended, exit, by_itself) = loop {
         tokio::select! {
             r = child.wait() => {
                 down();
-                break (Ended::Crashed { ran: began.elapsed() }, r.ok().map(exit_code));
+                break (Ended::Crashed { ran: began.elapsed() }, r.ok().map(exit_code), true);
             }
             _ = collect.tick(), if contain::is_on() => {
                 drop(tokio::task::spawn_blocking(contain::reap_exited));
@@ -847,7 +856,7 @@ async fn run(
                 if failures >= t.health_failures {
                     down();
                     let exit = stop_child(&mut child, c.stop.as_deref(), t.stop_deadline).await;
-                    break (Ended::Crashed { ran: began.elapsed() }, exit);
+                    break (Ended::Crashed { ran: began.elapsed() }, exit, false);
                 }
             }
             cmd = control.recv() => {
@@ -860,14 +869,17 @@ async fn run(
                 };
                 down();
                 let exit = stop_child(&mut child, c.stop.as_deref(), t.stop_deadline).await;
-                break (ended, exit);
+                break (ended, exit, false);
             }
         }
     };
     drop(check);
     // At once, right after the leader's wait: what it started goes with it.
     group.kill();
-    status.send_modify(|s| s.last_exit = exit);
+    status.send_modify(|s| {
+        s.last_exit = exit;
+        s.ended = exit.filter(|_| by_itself);
+    });
     // Reaped: its pid isn't ours any more. One that didn't die within the
     // kill wait keeps its record, so the init's hook and the next start
     // find it too, and stays registered, so no sweep reaps it.

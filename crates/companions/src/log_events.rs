@@ -63,6 +63,18 @@ lodestar_log::catalogue! {
         message: "Installing a companion failed",
         fields: { companion: Label, version: Label, step: Label, reason: Label },
     }
+    /// A companion was started and never passed its health check. `reason`:
+    /// it didn't answer (`start_no_answer`), it ended by itself
+    /// (`start_ended`, with `exit`: its code, or 128 + the signal; 0
+    /// otherwise), or the supervisor's code for a start that wasn't made.
+    /// What it printed isn't logged: a program's words can hold anything.
+    START_FAILED {
+        id: "companions.start_failed",
+        component: Companions,
+        level: Warn,
+        message: "A companion didn't start",
+        fields: { companion: Label, reason: Label, exit: Label },
+    }
     /// A failed update was rolled back: the previous version runs again
     /// (CMP-5).
     ROLLED_BACK {

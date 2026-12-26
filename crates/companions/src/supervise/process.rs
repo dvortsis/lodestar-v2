@@ -124,6 +124,9 @@ pub enum SpawnError {
     Lingering,
 }
 
+/// [`SpawnError::code`] for a port another program holds.
+pub const PORT_IN_USE: &str = "port_in_use";
+
 impl SpawnError {
     pub fn code(&self) -> &'static str {
         match self {
@@ -133,6 +136,7 @@ impl SpawnError {
             SpawnError::BadEnvName => "bad_env_name",
             SpawnError::ReservedId => "reserved_id",
             SpawnError::WorkDir => "work_dir",
+            SpawnError::Start(std::io::ErrorKind::AddrInUse) => PORT_IN_USE,
             SpawnError::Start(_) => "start_failed",
             SpawnError::Hook(code) => code,
             SpawnError::Record(e) => e.code(),
