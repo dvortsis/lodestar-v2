@@ -713,6 +713,7 @@ placement:
   - X-update-failure-words
   - X-update-outcomes
   - X-pill-focus
+  - X-idle-not-stalled
   - X-dr-small-a
   - X-requeue-size-v10
   - X-release-publish-needs
@@ -1040,6 +1041,7 @@ placement:
   - X-cmp-first-start
   - X-cmp-first-start-b
   - X-cmp-service-folder
+  - X-cmp-update-folder
   - X-cmp-privilege-refusal-ci
   - X-gluetun-leak
   - X-gluetun-leak-cmp
@@ -1332,6 +1334,7 @@ placement:
   - X-verify-feed-share
   - X-verify-opened-first
   - X-open-means-open
+  - X-pause-trackers
   - X-sig-change-aside
   - X-healthz-cold-start
   - X-healthz-count-async

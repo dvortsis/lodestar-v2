@@ -426,6 +426,7 @@ async fn pause_resume_and_intensity_through_the_api() {
     assert_eq!(f.events(event::PAUSE).len(), 1);
     let (_, stats) = f.send(req("GET", "/api/v1/stats", c, None)).await;
     assert_eq!(stats["paused"], json!(true));
+    assert_eq!(stats["dht_enabled"], json!(true), "paused, but not off");
 
     // Resume.
     let (status, resumed) = f
@@ -2331,5 +2332,25 @@ async fn the_sources_listing_serves_each_manifests_always_adult() {
         assert_eq!(status, 200, "{id}: {one}");
         assert_eq!(one["always_adult"], json!(want), "{id} on its own");
     }
+    f.pipeline.shutdown().await.unwrap();
+}
+
+/// A pipeline with nothing to do, and no DHT: it commits nothing, yet the
+/// writer's idle look reaches Insights, and `/stats` says the DHT is off.
+#[tokio::test]
+async fn an_idle_pipeline_without_the_dht_says_so() {
+    let f = gated_fixture(tempfile::tempdir().unwrap(), Vec::new()).await;
+    let monitor = f.pipeline.monitor();
+    let insights = crate::insights::Insights::new(monitor.clone());
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while lodestar_api::insights::InsightsSource::last_idle(&insights).is_none() {
+        assert!(std::time::Instant::now() < deadline, "no idle look");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        monitor.writer_stats().last_commit.load(Ordering::Relaxed),
+        0
+    );
+    assert!(!lodestar_api::ops::OpsApi::stats(&*f.ops).await.dht_enabled);
     f.pipeline.shutdown().await.unwrap();
 }
