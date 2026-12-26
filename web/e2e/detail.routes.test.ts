@@ -51,7 +51,6 @@ for (const [themeId, colorMode] of [
 				const gutter = page.viewportSize()!.width >= 640 ? 24 : 16;
 				const want = Math.min(page.viewportSize()!.width - 2 * gutter, 1536);
 				expect(Math.abs(box!.width - want)).toBeLessThanOrEqual(1);
-				await animationsEnded(page);
 				await expectNoA11yViolations(page);
 			});
 		}
@@ -104,7 +103,6 @@ test('the loading state is axe-clean, and so is the page once it loads', async (
 	release();
 	await expect(page.getByRole('heading', { level: 1, name: 'Show' })).toBeVisible();
 	await expect(loading).toHaveCount(0);
-	await animationsEnded(page);
 	await expectNoA11yViolations(page);
 });
 
@@ -355,7 +353,6 @@ test.describe('the drawer on /dev/detail', () => {
 		await expect(page.getByTestId('open-a')).toBeVisible();
 		const opener = await page.getByTestId('open-a').boundingBox();
 		expect(opener!.x + opener!.width).toBeLessThan(drawer!.x);
-		await animationsEnded(page);
 		await expectNoA11yViolations(page);
 	});
 
@@ -374,7 +371,6 @@ test.describe('the drawer on /dev/detail', () => {
 		await open(page);
 		const drawer = await page.getByTestId('drawer').boundingBox();
 		expect(Math.round(drawer!.width)).toBe(390);
-		await animationsEnded(page);
 		await expectNoA11yViolations(page);
 		await page.getByRole('button', { name: 'Back to results' }).click();
 		await expect(page.getByTestId('drawer')).toHaveCount(0);
