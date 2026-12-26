@@ -95,7 +95,7 @@ fn hold<'a>(
 
 fn quarantine(s: &mut Store, hash: [u8; 20], sig: Option<u64>) {
     let hashes = [hash];
-    let sigs: Vec<([u8; 20], u64)> = sig.map(|v| (hash, v)).into_iter().collect();
+    let sigs: Vec<_> = sig.map(|v| (hash, v.into())).into_iter().collect();
     s.write(&WriteBatch {
         filtered: &[hold(&hashes, "CS-2a", 1_000, false)],
         hold_sigs: &sigs,
@@ -248,7 +248,7 @@ fn the_purge_leaves_no_signature() {
         let hashes = [h];
         s.write(&WriteBatch {
             filtered: &[hold(&hashes, "CS-5a", 100, is_adult)],
-            hold_sigs: &[(h, 99)],
+            hold_sigs: &[(h, 99.into())],
             ..WriteBatch::default()
         })
         .unwrap();

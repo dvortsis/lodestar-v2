@@ -50,11 +50,12 @@ use crate::ApiState;
 use crate::auth::{self, auth_error};
 use crate::dto::auth::OkResponse;
 use crate::dto::filters::{
-    AllowEntry, ApplyResponse, ClassRule, ClassRuleAdded, ClassRuleRemoved, Classes, CoreRuleState,
-    CorrectResponse, Decision, DecisionCount, Detection, DetectionExample, ExceptionEntry,
-    FixtureCounts, Fixtures, JobPhase, JobProgress, JobStarted, JobState, JobStatus, OverrideEntry,
-    Overview, PackOverrideState, PackRuleState, PackState, PendingFloorEntry, QuarantineEntry,
-    Queue, QueueQuery, RuleEntry, Strictness, TestResponse, TestResult, TombstoneEntry, Tombstones,
+    AllowEntry, ApplyResponse, BlocksSizes, ClassRule, ClassRuleAdded, ClassRuleRemoved, Classes,
+    Confirmed, ConfirmedEntry, ConfirmedSizes, CoreRuleState, CorrectResponse, Decision,
+    DecisionCount, Detection, DetectionExample, ExceptionEntry, FixtureCounts, Fixtures, JobPhase,
+    JobProgress, JobStarted, JobState, JobStatus, OverrideEntry, Overview, PackOverrideState,
+    PackRuleState, PackState, PendingFloorEntry, QuarantineEntry, Queue, QueueQuery, RuleEntry,
+    SameSizes, SameSizesQuery, Strictness, TestResponse, TestResult, TombstoneEntry, Tombstones,
     TombstonesQuery,
 };
 pub use crate::dto::filters::{
@@ -77,6 +78,8 @@ pub use standin::{Rejudged, stand_in_notice};
     overview,
     queue,
     tombstones,
+    confirmed,
+    same_sizes,
     fixtures,
     test,
     strictness,
@@ -142,6 +145,8 @@ const PENDING_HASHES: usize = 1_000;
 /// Floor entries one removal settles at most, and a request may name: a
 /// larger pending list is removed in batches, each confirmed.
 const MAX_FLOOR_BATCH: usize = 10_000;
+/// Torrents of a report whose file sizes its preview reads, at most.
+const REPORT_SIZES: usize = 16;
 
 /// The filters routes (§20.7): all behind a session.
 pub fn routes() -> Router<ApiState> {
@@ -150,6 +155,8 @@ pub fn routes() -> Router<ApiState> {
             .route("/filters", get(overview))
             .route("/filters/queue", get(queue))
             .route("/filters/tombstones", get(tombstones))
+            .route("/filters/confirmed", get(confirmed))
+            .route("/filters/same-sizes", get(same_sizes))
             .route("/filters/fixtures", get(fixtures))
             .route("/filters/test", post(test))
             .route("/filters/strictness", post(strictness))
@@ -1395,8 +1402,10 @@ fn warning(change: &Change, p: &Preview, neutral: Option<&Preview>, adult_hold: 
              for example to one media type."
         ),
         Change::RemoveCs1 { .. } => format!(
-            "You confirmed these torrents as abuse material. Removing them lets them, and exact \
-             reposts of their files, be fetched and indexed again. {n}"
+            "You marked this as abuse material. Taking it back lets it be fetched again, and with \
+             it what only its file sizes blocked. Every rule then checks them afresh. Other holds \
+             stay, but the review queue's own hold on it isn't restored. Deleted torrents, their names and files don't come back by themselves: \
+             only if they're found again. {n}"
         ),
         Change::FalsePositive { .. } => format!(
             "This releases one torrent from the rule that held it, and from that rule only. \
@@ -1839,12 +1848,20 @@ impl FiltersApi {
                 a.preview.per_day = bound.per_day;
             }
             Change::RemoveCs1 { hashes } => {
+                if hashes.len() > MAX_FLOOR_BATCH {
+                    return Err(bad(
+                        "too_many_hashes",
+                        format!("Take back at most {MAX_FLOOR_BATCH} torrents at a time."),
+                    )
+                    .field("hashes"));
+                }
                 let hs: Vec<[u8; 20]> =
                     hashes.iter().map(|h| hex20(h)).collect::<ApiResult<_>>()?;
                 a.weakening = true;
                 // Confirmed abuse material leaves the floor.
                 a.loosens_child_safety = !hs.is_empty();
-                a.preview.tombstones = self.store().tombstones_among(&hs).map_err(internal)?;
+                let n = self.store().take_back_releases(&hs).map_err(internal)?;
+                a.preview.tombstones = usize::try_from(n).unwrap_or(usize::MAX);
             }
             Change::FalsePositive { hash } => {
                 let h = hex20(hash)?;
@@ -1974,9 +1991,13 @@ impl FiltersApi {
             }
             Change::RemoveOverride { .. }
             | Change::RemoveException { .. }
-            | Change::RemoveAllow { .. }
-            | Change::ReportAbuse { .. }
-            | Change::Confirm { .. } => {}
+            | Change::RemoveAllow { .. } => {}
+            // What it blocks besides these torrents. One read each, so a
+            // long report says it only for the first ones.
+            Change::Confirm { hash } => a.blocks_sizes = self.blocks_sizes([hash])?,
+            Change::ReportAbuse { hashes } => {
+                a.blocks_sizes = self.blocks_sizes(hashes.iter().take(REPORT_SIZES))?;
+            }
         }
         a.confirm |= a.weakening;
         a.loosens_child_safety |= a.preview.removed_from_floor > 0;
@@ -2795,18 +2816,32 @@ impl FiltersApi {
             Change::RemoveCs1 { hashes } => {
                 let hs: Vec<[u8; 20]> =
                     hashes.iter().map(|h| hex20(h)).collect::<ApiResult<_>>()?;
-                // The signatures no remaining entry gives go with them.
-                let (n, sigs) = store.remove_cs(&hs).map_err(internal)?;
+                // The signatures no remaining entry gives go with them, and
+                // of the holds on their hashes only the entries' own.
+                let back = store.take_back_cs(&hs).map_err(internal)?;
                 self.engine.update(|c| {
-                    for h in &hs {
+                    for h in &back.own {
                         c.cs.remove_hash(h);
                     }
-                    for s in &sigs {
+                    for h in &back.kept {
+                        c.cs.add_hash(*h, Origin::Imported);
+                    }
+                    for s in &back.sigs {
                         c.cs.remove_sig(*s);
                     }
                 });
-                self.release_many(store, &hs)?;
-                out.removed = Some(n);
+                // Then what only those signatures dropped: the engine no
+                // longer drops it. What a failure leaves is released at
+                // the next start.
+                // Intake still refuses the hashes given where a hold that's
+                // gone was in the queue: `unhold` asks the store of each.
+                let mut freed = back.freed;
+                freed.extend_from_slice(&hs);
+                let released = store
+                    .release_unfounded(!back.sigs.is_empty(), |hs| freed.extend_from_slice(hs));
+                self.unhold(store, &freed)?;
+                out.released = Some(released.map_err(internal)?);
+                out.removed = Some(back.entries);
             }
             Change::FalsePositive { hash } => {
                 let h = hex20(hash)?;
@@ -3383,6 +3418,94 @@ impl FiltersApi {
                     hash: hex(&t.hash),
                     pack_review: review.contains(&(t.rule.clone(), t.hash)),
                     rule: t.rule.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    /// What marking the first of `hashes` that has one as abuse material
+    /// would block by its file sizes; `None` when each blocks only itself.
+    fn blocks_sizes<'a>(
+        &self,
+        hashes: impl IntoIterator<Item = &'a String>,
+    ) -> ApiResult<Option<BlocksSizes>> {
+        for h in hashes {
+            let found = self.store().payload_for(&hex20(h)?).map_err(internal)?;
+            if let Some(p) = found {
+                return Ok(Some(BlocksSizes {
+                    bytes: p.bytes,
+                    files: p.files,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// How many stored torrents have the file sizes marking `hash` as
+    /// abuse material would block, from the search index: `None` when it
+    /// blocks no others, or the index can't say.
+    pub fn same_sizes(&self, hash: &str, now: i64) -> ApiResult<SameSizes> {
+        let found = self.store().payload_for(&hex20(hash)?).map_err(internal)?;
+        Ok(SameSizes {
+            stored: found.and_then(|p| self.stored_with(p.sig, now)),
+        })
+    }
+
+    fn stored_with(&self, sig: u64, now: i64) -> Option<usize> {
+        let index = self.index.as_ref()?.index();
+        // As `sig_aside`: a field some documents lack can't say.
+        if ["payload_sig", "payload_sig_flags"]
+            .iter()
+            .any(|f| index.availability(f) != lodestar_search::Availability::Ready)
+            || index.resyncing()
+        {
+            return None;
+        }
+        let node = Node::Sig {
+            sig: lodestar_search::query::sig_hex(sig),
+        };
+        let compiled = index.query_cancelled(&node, now, 0, &self.shutdown).ok()?;
+        let (hits, _) = index
+            .matching_ids(&compiled, lodestar_store::MAX_ASIDE)
+            .ok()?;
+        Some(hits.len())
+    }
+
+    /// The torrents you confirmed or reported (§20.5.2), newest first,
+    /// never with names (none is kept).
+    pub fn confirmed(&self, page: &QueueQuery) -> ApiResult<Confirmed> {
+        let limit = page.limit.unwrap_or(QUEUE_PAGE);
+        if !(1..=QUEUE_PAGE).contains(&limit) {
+            return Err(bad("bad_limit", "limit must be 1–1000.").field("limit"));
+        }
+        let before = page.cursor.as_deref().map(queue_cursor).transpose()?;
+        let mut e = self
+            .store()
+            .own_cs_entries(before, limit + 1)
+            .map_err(internal)?;
+        let more = e.len() > limit;
+        e.truncate(limit);
+        Ok(Confirmed {
+            next_cursor: e
+                .last()
+                .filter(|_| more)
+                .map(|l| format!("{}.{}", l.added_at, hex(&l.hashes[0]))),
+            entries: e
+                .iter()
+                .map(|e| ConfirmedEntry {
+                    added_at: e.added_at,
+                    by_sizes: e
+                        .payloads
+                        .iter()
+                        .map(|p| ConfirmedSizes {
+                            bytes: p.payload.bytes,
+                            dropped: p.dropped,
+                            files: p.payload.files,
+                            shared: p.shared,
+                        })
+                        .collect(),
+                    hashes: e.hashes.iter().map(|h| hex(h)).collect(),
+                    reported: e.reported,
                 })
                 .collect(),
         })
@@ -5443,6 +5566,54 @@ pub(crate) async fn tombstones(
         .map_err(internal)?
 }
 
+/// The torrents you confirmed or reported as abuse material, by hash,
+/// newest first, never with names; with what each also blocks by its file
+/// sizes. `remove_cs1` with an entry's `hashes` takes it back.
+#[utoipa::path(
+    operation_id = "getFilterConfirmed",
+    get,
+    path = "/filters/confirmed",
+    tag = "filters",
+    params(QueueQuery),
+    responses(
+        (status = 200, body = Confirmed),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`repeated_parameter` (a parameter sent more than once), `bad_parameter` (`limit` isn't a whole number), `bad_limit` (`limit` outside 1–1000) or `bad_cursor` (not one of this list's). Each names the parameter at fault in `field` where there is one."),
+    )
+)]
+pub(crate) async fn confirmed(
+    State(s): State<ApiState>,
+    Query(page): Query<QueueQuery>,
+) -> ApiResult<Json<Confirmed>> {
+    let f = filters(&s)?;
+    tokio::task::spawn_blocking(move || f.confirmed(&page).map(Json))
+        .await
+        .map_err(internal)?
+}
+
+/// How many stored torrents have the same file sizes as `hash`, which
+/// confirming or reporting it would remove. Read beside the preview, which
+/// doesn't wait for it.
+#[utoipa::path(
+    operation_id = "getFilterSameSizes",
+    get,
+    path = "/filters/same-sizes",
+    tag = "filters",
+    params(SameSizesQuery),
+    responses(
+        (status = 200, body = SameSizes),
+        (status = 400, body = crate::dto::error::ErrorEnvelope, description = "`bad_hash`, or `repeated_parameter`."),
+    )
+)]
+pub(crate) async fn same_sizes(
+    State(s): State<ApiState>,
+    Query(q): Query<SameSizesQuery>,
+) -> ApiResult<Json<SameSizes>> {
+    let f = filters(&s)?;
+    tokio::task::spawn_blocking(move || f.same_sizes(&q.hash, crate::unix_now()).map(Json))
+        .await
+        .map_err(internal)?
+}
+
 /// The core rules' hashed examples, run against the rules as they are,
 /// and the pack corpora with counts and disagreements per rule.
 #[utoipa::path(
@@ -6205,7 +6376,7 @@ mod tests {
                         expires_at: 100_000,
                         adult_hold: false,
                     }],
-                    hold_sigs: &[(held, sig)],
+                    hold_sigs: &[(held, sig.into())],
                     ..lodestar_store::WriteBatch::default()
                 })
                 .unwrap();

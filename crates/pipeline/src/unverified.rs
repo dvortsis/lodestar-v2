@@ -406,7 +406,7 @@ pub struct Hold {
     /// ([`crate::writer`]'s retry of a failed commit): a specific payload
     /// this node verified, judged on its own name and files. `None` for
     /// every hold claims earn.
-    pub sig: Option<u64>,
+    pub sig: Option<lodestar_store::hold_sig::Payload>,
 }
 
 // No name, sealed or not: it may be one a rule holds.

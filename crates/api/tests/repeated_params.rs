@@ -40,6 +40,7 @@ const ROUTES: &[(&str, &str, &str, &str, &str)] = &[
     ("GET", "/export", "format", "json", ""),
     ("GET", "/filters/queue", "limit", "5", ""),
     ("GET", "/filters/tombstones", "limit", "5", ""),
+    ("GET", "/filters/confirmed", "limit", "5", ""),
     ("GET", "/discover", "type", "movie", ""),
     ("GET", "/settings/export", "preferences", "true", ""),
     ("GET", "/suggest", "q", "mov", ""),

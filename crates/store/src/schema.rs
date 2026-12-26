@@ -39,6 +39,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (26, V26),
     (27, V27),
     (28, V28),
+    (29, V29),
 ];
 
 /// X-cluster-reconcile-keys (`docs/decisions/2026-12-19-X-cluster-reconcile-keys.md`):
@@ -119,6 +120,37 @@ CREATE TRIGGER claim_sig_removed AFTER DELETE ON torrent_claims BEGIN
     DELETE FROM claim_sigs WHERE sig = claim_sig(old.data)
         AND torrent_id = old.torrent_id AND source_id = old.source_id;
 END;
+";
+
+/// X-filter17-fix (`docs/decisions/2026-12-26-X-filter17-fix.md`): what
+/// taking a confirmation back needs (§20.5.2, [`crate::size_drops`]).
+///
+/// - `cs_sig_drops` links a hash CS-8a dropped to each payload signature
+///   that matched it. A drop written before this has none, so it stays
+///   until it's released by its hash, or no signature is left.
+/// - `files` and `bytes` are how many content files a signature's payload
+///   has and their size together: on a hold beside its `sig`, and on the
+///   floor's signature. NULL for those kept before this.
+/// - `imported` on `cs_hashes` marks your own entry that an import gives
+///   too: taking yours back leaves the import's.
+/// - `cs_hashes_own` lists your own entries by time, without the imported
+///   ones.
+///
+/// Additive only: an older build refuses the newer store, and a rollback
+/// to a copy from before V29 only forgets the causes and the sizes.
+const V29: &str = "
+CREATE TABLE cs_sig_drops (
+    hash BLOB NOT NULL CHECK (length(hash) = 20),
+    sig  INTEGER NOT NULL,
+    PRIMARY KEY (hash, sig)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX cs_sig_drops_sig ON cs_sig_drops (sig);
+ALTER TABLE quarantine ADD COLUMN files INTEGER;
+ALTER TABLE quarantine ADD COLUMN bytes INTEGER;
+ALTER TABLE cs_sigs ADD COLUMN files INTEGER;
+ALTER TABLE cs_sigs ADD COLUMN bytes INTEGER;
+ALTER TABLE cs_hashes ADD COLUMN imported INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX cs_hashes_own ON cs_hashes (added_at, hash) WHERE origin < 2;
 ";
 
 /// X-pair-keys (`docs/decisions/2026-12-19-X-pair-keys.md`): the hybrid
@@ -2320,12 +2352,12 @@ mod tests {
 
     /// Older builds opening this build's store refuse it as newer and
     /// change nothing: no migration, no snapshot, the file as it was. The
-    /// v0.5.1 code path (migrations through V12) and V13–V27 builds all
-    /// refuse a V28 store, and so do their read-only connections.
+    /// v0.5.1 code path (migrations through V12) and V13–V28 builds all
+    /// refuse a V29 store, and so do their read-only connections.
     #[test]
     fn older_builds_refuse_a_newer_store_untouched() {
         let latest = latest_schema_version();
-        assert_eq!(latest, 28);
+        assert_eq!(latest, 29);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lodestar.db");
         drop(crate::Store::open(&path, crate::StoreConfig::default()).unwrap());
@@ -2630,6 +2662,50 @@ mod tests {
         assert_eq!(count(&conn), 1);
         conn.execute_batch("DELETE FROM torrents").unwrap();
         assert_eq!(count(&conn), 0);
+    }
+
+    /// V29 on a V28 store with a hold, a floor signature and a drop by
+    /// sizes: all three stay, with no sizes and no cause.
+    #[test]
+    fn v29_adds_causes_and_sizes_to_what_is_there() {
+        const V: usize = 29;
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure(&conn, 0).unwrap();
+        crate::claim_sigs::register(&conn).unwrap();
+        migrate_with(&mut conn, None, &MIGRATIONS[..V - 1]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (zeroblob(20), 0, 7);
+             INSERT INTO cs_sigs (sig, added_at) VALUES (5, 7);
+             INSERT INTO tombstones (hash, rule, at) VALUES (randomblob(20), 'CS-8a', 7);
+             INSERT INTO quarantine (hash, rule, at, expires_at, sig)
+                 VALUES (randomblob(20), 'CS-3', 7, 9, 6);",
+        )
+        .unwrap();
+        migrate_with(&mut conn, None, &MIGRATIONS[..V]).unwrap();
+        assert_eq!(version(&conn), V as i64);
+        let one = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(one("SELECT count(*) FROM cs_hashes"), 1);
+        assert_eq!(one("SELECT count(*) FROM tombstones"), 1);
+        assert_eq!(one("SELECT count(*) FROM cs_sig_drops"), 0);
+        for table in ["cs_sigs", "quarantine"] {
+            assert_eq!(
+                one(&format!(
+                    "SELECT count(*) FROM {table}
+                     WHERE sig IS NOT NULL AND files IS NULL AND bytes IS NULL"
+                )),
+                1,
+                "{table}"
+            );
+        }
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT hash FROM cs_hashes WHERE origin < 2
+                 ORDER BY added_at DESC, hash LIMIT 1",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("cs_hashes_own"), "{plan}");
     }
 
     /// V21 on a V20 store with items from two sources on two networks,

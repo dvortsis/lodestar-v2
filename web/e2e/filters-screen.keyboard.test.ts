@@ -143,3 +143,68 @@ test('release a held torrent from the keyboard: the dialog asks first', async ({
 	await expect(page.getByRole('dialog')).toHaveCount(0);
 	expect(mock.calls('applyFilterChange')).toHaveLength(0);
 });
+
+test('confirm says what else it refuses, before anything is sent', async ({
+	page,
+	go,
+	mock,
+	kbd
+}) => {
+	serve(mock);
+	mock.on('getFilterPreviewJob', {
+		state: 'done',
+		progress: { phase: 'done', done: 1, total: 1 },
+		assessment: {
+			...weakening,
+			weakening: false,
+			confirm: false,
+			warning: null,
+			blocks_sizes: { files: 3, bytes: 9_000_000 }
+		}
+	});
+	mock.on('getFilterSameSizes', { stored: 4 });
+	await go('/settings/filters');
+	await kbd.tabTo(page.getByTestId(`queue-confirm-${H}`), 60);
+	await kbd.press('Enter');
+	await expect(page.getByTestId('effect-warning')).toContainText('exactly these sizes');
+	await expect(page.getByTestId('same-sizes-stored')).toHaveText('4');
+	await expectNoA11yViolations(page);
+	await kbd.press('Escape');
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	expect(mock.calls('applyFilterChange')).toHaveLength(0);
+});
+
+test('take back a mark from the keyboard: the list, then the password', async ({
+	page,
+	go,
+	mock,
+	kbd
+}) => {
+	serve(mock);
+	mock.on('getFilterConfirmed', {
+		entries: [
+			{
+				hashes: [H, HA],
+				reported: false,
+				added_at: 1_766_700_000,
+				by_sizes: [{ files: 3, bytes: 9_000_000, dropped: 2, shared: true }]
+			}
+		],
+		next_cursor: null
+	});
+	await go('/settings/filters');
+	await kbd.tabTo(page.getByTestId('filters-mine-show'), 40);
+	await kbd.press('Enter');
+	const back = page.getByTestId(`mine-take-back-${H}`);
+	await expect(back).toBeVisible();
+	await expect(page.getByTestId('filters-mine')).toContainText('Refused so far: 2');
+	await expectNoA11yViolations(page);
+	await kbd.tabTo(back, 60);
+	await kbd.press('Enter');
+	await expect(page.getByLabel('Password')).toBeFocused();
+	await expectNoA11yViolations(page);
+	await kbd.press('Escape');
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await expect(back).toBeFocused();
+	expect(mock.calls('applyFilterChange')).toHaveLength(0);
+});

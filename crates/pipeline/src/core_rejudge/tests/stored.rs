@@ -1354,6 +1354,18 @@ fn a_change_to_the_core_judges_a_judged_store_again() {
     assert!(!stored(&store, specific));
     assert!(stored(&store, vague) && stored(&store, plain));
     assert_eq!(pass(&mut store), None);
+    // The drop records the signature it stands for: with it gone from the
+    // floor, nothing holds the torrent any more.
+    assert_eq!(store.release_unfounded(false, |_| {}).unwrap(), 0);
+    let causes: Vec<i64> = store
+        .connection()
+        .prepare("SELECT sig FROM cs_sig_drops")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(causes, [sigs[0].sig as i64]);
 
     // Switched off and on again: due again, and nothing more to hold.
     store.set_core_switch("CS-8a", false).unwrap();

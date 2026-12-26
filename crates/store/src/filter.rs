@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use lodestar_metainfo::InfoHash;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::hold_sig::Payload;
 use crate::{Error, Result, Store};
 
 /// How a filtered torrent is held back.
@@ -510,8 +511,10 @@ fn max_id(tx: &Transaction<'_>) -> Result<i64> {
 fn add_cs(c: &Connection, hashes: &[[u8; 20]], origin: u8, at: i64) -> Result<()> {
     let mut stmt = c.prepare_cached(
         "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT (hash) DO UPDATE SET origin = excluded.origin
-         WHERE cs_hashes.origin = 2",
+         ON CONFLICT (hash) DO UPDATE SET
+             imported = imported OR cs_hashes.origin = 2 OR excluded.origin = 2,
+             origin = CASE cs_hashes.origin WHEN 2 THEN excluded.origin
+                      ELSE cs_hashes.origin END",
     )?;
     for h in hashes {
         stmt.execute(params![&h[..], origin, at])?;
@@ -989,6 +992,18 @@ pub(crate) fn hold_rank_sql(col: &str) -> String {
     )
 }
 
+/// Whether tombstone rule `new` gives way to `old`, in SQL: an adult hold's
+/// row stays over a drop by a payload signature. Both refuse the hash, and
+/// taking the confirmation behind the signature back lifts only the
+/// drop ([`crate::size_drops`]).
+pub(crate) fn adult_stays_sql(old: &str, new: &str) -> String {
+    format!(
+        "({new} = '{}' AND substr({old}, -{}) = '{ADULT_HOLD}')",
+        crate::size_drops::RULE,
+        ADULT_HOLD.len(),
+    )
+}
+
 /// The hashes one rule holds: quarantined, then tombstoned.
 pub type RuleHolds = (Vec<[u8; 20]>, Vec<[u8; 20]>);
 
@@ -1053,13 +1068,18 @@ pub(crate) fn write(tx: &Transaction<'_>, filtered: &[Filtered<'_>]) -> Result<(
     write_with_sigs(tx, filtered, &[])
 }
 
+/// A count or a size as a column holds it.
+fn column(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
 /// [`write`], with the payload signature of torrents it quarantines, by
 /// any of their swarm hashes ([`crate::hold_sig`]). A new hold without one
 /// leaves the row's as it is.
 pub(crate) fn write_with_sigs(
     tx: &Transaction<'_>,
     filtered: &[Filtered<'_>],
-    sigs: &[([u8; 20], u64)],
+    sigs: &[([u8; 20], Payload)],
 ) -> Result<()> {
     if filtered.is_empty() {
         return Ok(());
@@ -1077,18 +1097,24 @@ pub(crate) fn write_with_sigs(
         "INSERT OR REPLACE INTO tombstones (hash, rule, at)
          SELECT ?1, coalesce((
              SELECT rule FROM tombstones
-             WHERE hash = ?1 AND {} > {} AND NOT {}
+             WHERE hash = ?1 AND ({} > {} OR {}) AND NOT {}
          ), ?2), ?3",
         hold_rank_sql("rule"),
         hold_rank_sql("?2"),
+        adult_stays_sql("rule", "?2"),
         worker_floor_sql("rule"),
     ))?;
     // A later quarantine replaces an earlier one that holds no more firmly
     // ([`hold_rank`]).
     let mut quarantine = tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO quarantine (hash, rule, sealed, at, expires_at, sig)
+        "INSERT OR REPLACE INTO quarantine
+             (hash, rule, sealed, at, expires_at, sig, files, bytes)
          SELECT ?1, ?2, ?3, ?4, ?5,
-                coalesce(?6, (SELECT sig FROM quarantine WHERE hash = ?1))
+                coalesce(?6, (SELECT sig FROM quarantine WHERE hash = ?1)),
+                CASE WHEN ?6 IS NULL
+                    THEN (SELECT files FROM quarantine WHERE hash = ?1) ELSE ?7 END,
+                CASE WHEN ?6 IS NULL
+                    THEN (SELECT bytes FROM quarantine WHERE hash = ?1) ELSE ?8 END
          WHERE NOT EXISTS (
              SELECT 1 FROM quarantine WHERE hash = ?1 AND {} > {}
          )",
@@ -1104,14 +1130,28 @@ pub(crate) fn write_with_sigs(
         let sig = sigs
             .iter()
             .find(|(h, _)| f.hashes.contains(h))
-            .map(|&(_, s)| s as i64);
+            .map(|&(_, p)| p);
+        // A drop by file sizes records which it was, so that taking the
+        // confirmation behind it back can release it.
+        if f.held == Some(Held::Tombstone) && f.rule == crate::size_drops::RULE {
+            crate::size_drops::note(tx, f.hashes, f.evidence)?;
+        }
         for h in f.hashes {
             match f.held {
                 Some(Held::Tombstone) => {
                     tomb.execute(params![&h[..], rule, f.at])?;
                 }
                 Some(Held::Quarantine) => {
-                    quarantine.execute(params![&h[..], rule, f.sealed, f.at, f.expires_at, sig])?;
+                    quarantine.execute(params![
+                        &h[..],
+                        rule,
+                        f.sealed,
+                        f.at,
+                        f.expires_at,
+                        sig.map(|p| p.sig as i64),
+                        sig.and_then(|p| p.files).map(column),
+                        sig.and_then(|p| p.bytes).map(column),
+                    ])?;
                 }
                 None => {}
             }
@@ -1167,25 +1207,29 @@ pub struct Floored {
 /// partners, by the hash given: a stored torrent's, read from its file
 /// list, and a quarantine hold's. Read before anything under them is
 /// deleted.
-fn floor_sigs(
+pub(crate) fn floor_sigs(
     tx: &Transaction<'_>,
     codec: &crate::compress::BlobCodec,
     hashes: &[[u8; 20]],
-) -> Result<Vec<([u8; 20], u64)>> {
+) -> Result<Vec<([u8; 20], Payload)>> {
     let mut seen: HashSet<([u8; 20], u64)> = HashSet::new();
-    let mut out: Vec<([u8; 20], u64)> = Vec::new();
-    let mut read: HashMap<i64, Option<u64>> = HashMap::new();
-    let mut held = tx.prepare_cached("SELECT sig FROM quarantine WHERE hash = ?1")?;
+    let mut out: Vec<([u8; 20], Payload)> = Vec::new();
+    let mut read: HashMap<i64, Option<Payload>> = HashMap::new();
+    let mut held = tx.prepare_cached("SELECT sig, files, bytes FROM quarantine WHERE hash = ?1")?;
     for &given in hashes {
-        let mut sigs: Vec<u64> = Vec::new();
+        let mut sigs: Vec<Payload> = Vec::new();
         let mut ids: Vec<i64> = Vec::new();
         for h in &crate::pairs::with_partners(tx, &[given])? {
             ids.extend(crate::all_by_hash(tx, h)?);
-            if let Some(Some(s)) = held
-                .query_row([&h[..]], |r| r.get::<_, Option<i64>>(0))
+            if let Some(Some(p)) = held
+                .query_row([&h[..]], |r| {
+                    let n = |i| r.get::<_, Option<i64>>(i).map(|n| n.map(|n| n as u64));
+                    let (sig, files, bytes) = (n(0)?, n(1)?, n(2)?);
+                    Ok::<_, rusqlite::Error>(sig.map(|sig| Payload { sig, files, bytes }))
+                })
                 .optional()?
             {
-                sigs.push(s as u64);
+                sigs.push(p);
             }
         }
         for id in ids {
@@ -1202,7 +1246,7 @@ fn floor_sigs(
             sigs.extend(sig);
         }
         for s in sigs {
-            if seen.insert((given, s)) {
+            if seen.insert((given, s.sig)) {
                 out.push((given, s));
             }
         }
@@ -1243,7 +1287,7 @@ pub struct SigAside {
 /// needs it.
 fn link_sigs(
     tx: &Transaction<'_>,
-    linked: &[([u8; 20], u64)],
+    linked: &[([u8; 20], Payload)],
     at: i64,
 ) -> Result<(Vec<u64>, Vec<u64>)> {
     let mut added: Vec<u64> = Vec::new();
@@ -1254,24 +1298,74 @@ fn link_sigs(
             "SELECT EXISTS (SELECT 1 FROM cs_sigs WHERE sig = ?1)
                 AND NOT EXISTS (SELECT 1 FROM cs_sig_hashes WHERE sig = ?1)",
         )?;
-        let mut add =
-            tx.prepare_cached("INSERT OR IGNORE INTO cs_sigs (sig, added_at) VALUES (?1, ?2)")?;
+        let mut add = tx.prepare_cached(
+            "INSERT OR IGNORE INTO cs_sigs (sig, added_at, files, bytes) VALUES (?1, ?2, ?3, ?4)",
+        )?;
         let mut link =
             tx.prepare_cached("INSERT OR IGNORE INTO cs_sig_hashes (hash, sig) VALUES (?1, ?2)")?;
-        for &(h, sig) in linked {
+        for &(h, Payload { sig, files, bytes }) in linked {
             if seen.insert(sig) {
                 sigs.push(sig);
             }
             if unowned.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
                 continue;
             }
-            if add.execute(params![sig as i64, at])? > 0 {
+            if add.execute(params![
+                sig as i64,
+                at,
+                files.map(column),
+                bytes.map(column)
+            ])? > 0
+            {
                 added.push(sig);
             }
             link.execute(params![&h[..], sig as i64])?;
         }
     }
     Ok((sigs, added))
+}
+
+/// [`Store::remove_cs`], in `tx`.
+pub(crate) fn remove_entries(
+    tx: &Transaction<'_>,
+    hashes: &[[u8; 20]],
+) -> Result<(usize, Vec<u64>)> {
+    let mut n = 0;
+    let mut given: Vec<u64> = Vec::new();
+    {
+        let mut linked = tx.prepare_cached("SELECT sig FROM cs_sig_hashes WHERE hash = ?1")?;
+        let mut entry = tx.prepare_cached("DELETE FROM cs_hashes WHERE hash = ?1")?;
+        let mut unlink = tx.prepare_cached("DELETE FROM cs_sig_hashes WHERE hash = ?1")?;
+        for h in hashes {
+            for sig in linked.query_map([&h[..]], |r| r.get::<_, i64>(0))? {
+                let sig = sig? as u64;
+                if !given.contains(&sig) {
+                    given.push(sig);
+                }
+            }
+            n += entry.execute([&h[..]])?;
+            unlink.execute([&h[..]])?;
+        }
+    }
+    let mut removed = Vec::new();
+    {
+        let mut still = tx.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM cs_sig_hashes l JOIN cs_hashes c ON c.hash = l.hash
+                            WHERE l.sig = ?1)",
+        )?;
+        let mut unlink = tx.prepare_cached("DELETE FROM cs_sig_hashes WHERE sig = ?1")?;
+        let mut del_sig = tx.prepare_cached("DELETE FROM cs_sigs WHERE sig = ?1")?;
+        for sig in given {
+            if still.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
+                continue;
+            }
+            unlink.execute([sig as i64])?;
+            if del_sig.execute([sig as i64])? > 0 {
+                removed.push(sig);
+            }
+        }
+    }
+    Ok((n, removed))
 }
 
 /// Whether a `reindex_log` entry after `seq` may be gone (the log is
@@ -1350,7 +1444,7 @@ pub(crate) fn refiled_sig(
     tx: &Transaction<'_>,
     codec: &crate::compress::BlobCodec,
     r: &Refiled<'_>,
-    sigs: &mut Vec<([u8; 20], u64)>,
+    sigs: &mut Vec<([u8; 20], Payload)>,
 ) -> Result<()> {
     if r.filtered.held != Some(Held::Quarantine) {
         return Ok(());
@@ -1528,43 +1622,9 @@ impl Store {
     /// stored with no entry is left as it is.
     pub fn remove_cs(&mut self, hashes: &[[u8; 20]]) -> Result<(usize, Vec<u64>)> {
         let tx = crate::begin_write(&mut self.conn)?;
-        let mut n = 0;
-        let mut given: Vec<u64> = Vec::new();
-        {
-            let mut linked = tx.prepare_cached("SELECT sig FROM cs_sig_hashes WHERE hash = ?1")?;
-            let mut entry = tx.prepare_cached("DELETE FROM cs_hashes WHERE hash = ?1")?;
-            let mut unlink = tx.prepare_cached("DELETE FROM cs_sig_hashes WHERE hash = ?1")?;
-            for h in hashes {
-                for sig in linked.query_map([&h[..]], |r| r.get::<_, i64>(0))? {
-                    let sig = sig? as u64;
-                    if !given.contains(&sig) {
-                        given.push(sig);
-                    }
-                }
-                n += entry.execute([&h[..]])?;
-                unlink.execute([&h[..]])?;
-            }
-        }
-        let mut removed = Vec::new();
-        {
-            let mut still = tx.prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM cs_sig_hashes l JOIN cs_hashes c ON c.hash = l.hash
-                                WHERE l.sig = ?1)",
-            )?;
-            let mut unlink = tx.prepare_cached("DELETE FROM cs_sig_hashes WHERE sig = ?1")?;
-            let mut del_sig = tx.prepare_cached("DELETE FROM cs_sigs WHERE sig = ?1")?;
-            for sig in given {
-                if still.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
-                    continue;
-                }
-                unlink.execute([sig as i64])?;
-                if del_sig.execute([sig as i64])? > 0 {
-                    removed.push(sig);
-                }
-            }
-        }
+        let removed = remove_entries(&tx, hashes)?;
         tx.commit()?;
-        Ok((n, removed))
+        Ok(removed)
     }
 
     /// Holds every `reindex_log` entry left against the prune until the
@@ -1613,7 +1673,7 @@ impl Store {
         let linked = floor_sigs(&tx, &self.codec, hashes)?;
         let mut held = tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM cs_sigs WHERE sig = ?1)")?;
         let mut out: Vec<u64> = Vec::new();
-        for (_, sig) in linked {
+        for (_, Payload { sig, .. }) in linked {
             if !out.contains(&sig) && !held.query_row([sig as i64], |r| r.get::<_, bool>(0))? {
                 out.push(sig);
             }
@@ -1995,16 +2055,18 @@ impl Store {
             // The adult mark is the one hold filtering can't rebuild (the
             // correction went with the torrent), so it replaces another
             // rule's tombstone, a worker's floor report included (that
-            // lasts only its hold time); a local floor row stays.
+            // lasts only its hold time); a local floor row stays, except a
+            // drop by a payload signature ([`adult_stays_sql`]).
             tx.execute(
                 &format!(
                     "INSERT INTO tombstones (hash, rule, at)
                      SELECT hash, rule, at FROM quarantine
                      WHERE expires_at <= ?1 AND substr(rule, -length(?2)) = ?2 AND NOT {}
                      ON CONFLICT (hash) DO UPDATE SET rule = excluded.rule, at = excluded.at
-                     WHERE NOT {}",
+                     WHERE NOT {} OR {}",
                     kept_hold_sql("rule"),
-                    local_floor_sql("tombstones.rule")
+                    local_floor_sql("tombstones.rule"),
+                    adult_stays_sql("excluded.rule", "tombstones.rule")
                 ),
                 params![now, adult],
             )?;

@@ -125,6 +125,11 @@ fn listed_by_other_files(c: &Connection, path: &str) -> Result<Set> {
     Ok(out)
 }
 
+/// The hashes any config file lists.
+pub(crate) fn listed_by_files(c: &Connection) -> Result<Set> {
+    listed_by_other_files(c, "")
+}
+
 fn pending_key(source: &FloorSource) -> String {
     format!("{PENDING}{}", source.key())
 }
@@ -478,7 +483,8 @@ impl Store {
         {
             let mut add = tx.prepare_cached(
                 "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (hash) DO NOTHING",
+                 ON CONFLICT (hash) DO UPDATE SET imported = 1
+                 WHERE origin != ?2 AND NOT imported",
             )?;
             for h in &listed {
                 add.execute(params![&h[..], IMPORTED, at])?;
@@ -599,7 +605,8 @@ impl Store {
             FloorSource::List(_) if !remove => {
                 let mut add = tx.prepare_cached(
                     "INSERT INTO cs_hashes (hash, origin, added_at) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (hash) DO NOTHING",
+                     ON CONFLICT (hash) DO UPDATE SET imported = 1
+                     WHERE origin != ?2 AND NOT imported",
                 )?;
                 for h in &chosen {
                     add.execute(params![&h[..], IMPORTED, at])?;

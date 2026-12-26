@@ -30,4 +30,5 @@ export const floorRemoval = (source: string, remove: boolean): Change => ({
 	source,
 	remove
 });
+export const removeCs1 = (hashes: string[]): Change => ({ op: 'remove_cs1', hashes });
 export const undoChange = (): Change => ({ op: 'undo' });

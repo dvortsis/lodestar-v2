@@ -20,6 +20,7 @@ use lodestar_filter::{
 };
 use lodestar_metainfo::InfoHash;
 use lodestar_sources::{Discovery, Funnel, FunnelCounts, Loss, Stage};
+use lodestar_store::hold_sig::Payload;
 use lodestar_store::hot::flags as hot_flags;
 use lodestar_store::unverified::{Network, Promoted, RefiledUnverified};
 use lodestar_store::{
@@ -4772,16 +4773,21 @@ fn commit_holds(committing: &[Committing], written: &[usize]) -> Vec<unverified:
 /// The payload signature a quarantine of `r` keeps (CS-8a, §20.5.1): a
 /// specific payload's, from a file list this node verified itself. A
 /// remote worker's result keeps none.
-fn quarantine_sig(held: Held, r: &Results) -> Option<u64> {
-    (held == Held::Quarantine && r.worker == WorkerId::LOCAL)
+fn quarantine_sig(held: Held, r: &Results) -> Option<Payload> {
+    let p = (held == Held::Quarantine && r.worker == WorkerId::LOCAL)
         .then(|| lodestar_filter::payload_sig(&r.files))
         .flatten()
-        .filter(|s| s.specific)
-        .map(|s| s.sig)
+        .filter(|s| s.specific)?;
+    let content = || r.files.iter().filter(|f| !f.padding);
+    Some(Payload {
+        sig: p.sig,
+        files: Some(content().count() as u64),
+        bytes: Some(content().fold(0, |a: u64, f| a.saturating_add(f.size))),
+    })
 }
 
 /// A hold's signature as the store takes it, by its first hash.
-fn hold_sig(h: &unverified::Hold) -> Vec<([u8; 20], u64)> {
+fn hold_sig(h: &unverified::Hold) -> Vec<([u8; 20], Payload)> {
     h.sig
         .zip(h.hashes.first())
         .map(|(s, &first)| (first, s))
@@ -4861,7 +4867,7 @@ fn transaction(
     // A quarantine keeps the payload signature of a specific payload until
     // its name is purged: confirming the hold adds it to the floor
     // (§20.5.2).
-    let hold_sigs: Vec<([u8; 20], u64)> = committing
+    let hold_sigs: Vec<([u8; 20], Payload)> = committing
         .iter()
         .zip(&hashes)
         .filter_map(|(c, hs)| {
@@ -6406,6 +6412,16 @@ mod tests {
                     )
                     .unwrap();
                 assert_eq!(holds, 2, "{way}");
+                // Each records which signature dropped it.
+                let causes: i64 = h
+                    .query_row(
+                        "SELECT count(*) FROM tombstones t JOIN cs_sig_drops d ON d.hash = t.hash
+                         WHERE t.rule = 'CS-8a' AND d.sig = ?1",
+                        [key as i64],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(causes, 2, "{way}");
                 assert_eq!(lib.w.held.pending_len(), 0);
             }
         }
@@ -10953,7 +10969,7 @@ mod tests {
         let key = c.results.key.0;
         let holds = commit_holds(&[c], &[]);
         assert_eq!(holds.len(), 1);
-        assert_eq!(holds[0].sig, Some(want.sig));
+        assert_eq!(holds[0].sig.map(|p| p.sig), Some(want.sig));
         // As the retry writes each hold.
         let h = &holds[0];
         store
