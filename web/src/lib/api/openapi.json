@@ -14760,6 +14760,7 @@
           "runs",
           "sandbox",
           "sandbox_confirmed",
+          "sign_in_as",
           "held",
           "templates"
         ],
@@ -14935,6 +14936,13 @@
               }
             ],
             "description": "The sandbox level its install was confirmed at, or the lower one\nyou last accepted (X-companion-sandbox-start). Null when Lodestar\ndidn't install it, before its first start records one, or when\nthat record can't be read."
+          },
+          "sign_in_as": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user name of the web login Lodestar made for it, to open its web\npage with; its password is the credential `webui_password`. Null\nwhere Lodestar made none."
           },
           "templates": {
             "type": "array",
@@ -20344,6 +20352,7 @@
         "type": "object",
         "description": "What an install or update would fetch, shown before you confirm it.\nThe confirmation echoes `version` and `sha256` exactly.",
         "required": [
+          "disk_read_only",
           "id",
           "licence",
           "name",
@@ -20354,6 +20363,10 @@
           "version"
         ],
         "properties": {
+          "disk_read_only": {
+            "type": "boolean",
+            "description": "The disk is read-only for Lodestar, as its Linux service is set up:\nit can save downloads only in a folder the system opened to it. A\nfolder that passes the install's own check is still taken."
+          },
           "id": {
             "type": "string"
           },
@@ -29470,7 +29483,7 @@
               "string",
               "null"
             ],
-            "description": "A stable error code with `failed`."
+            "description": "A stable error code with `failed`. Two codes aren't failures:\nWindows' next start finishes what `install_restart` and\n`rollback_pending` name. With `rolled_back` from\nWindows' update helper, why: `manual` (asked for) or `selftest`."
           },
           "state": {
             "$ref": "#/components/schemas/UpdatesState"
@@ -29550,7 +29563,7 @@
             "items": {
               "type": "string"
             },
-            "description": "`revoked_key`, `clock_behind`, `clock_ahead`, `trust_damaged`,\n`pending_unwritable`, `bad_overlay`, `rolled_back`,\n`manifest_lapsed`, `channel_unavailable`, `channel_moved` (the\nchannel was set to Nightly, which this version doesn't offer, so\nLodestar follows Beta; shown while Beta is followed, until the next\nstart), `check_not_saved` (the\nlast check's times couldn't be saved and won't survive a\nrestart), `updater_unreadable` (the saved update state couldn't be\nread, so automatic updates are held; pausing or resuming saves a\nnew state, which rewrites the file and ends the hold) and, on\nWindows, `install_failed` (the update helper's last answer, for a version\nnewer than the running one, wasn't `installed`; display only) and\n`install_blocked` (that answer was a blocked install: Windows\nwouldn't start the service, nothing changed, and the helper tries\nagain at the next boot unless updates are switched off or paused\nfirst; display only) and `install_blocked_off` (the same, while\nupdates are already Off: switching to another mode and back to Off\ncancels the retry; display only) and `install_refused_owners` (that\nanswer was the helper's refusal, by itself or its copy, because it\ncouldn't confirm which account owns some running processes: nothing\nwas installed or changed, Install now tries again, and the Windows\nEvent Log entry from the update helper gives their count; display\nonly) and `rollback_unavailable` (an\nupdate is offered, but a failed one couldn't be rolled back: the\nsigned list has no installer for the running version and the update\nhelper isn't known to keep one; display only) and\n`revoked_key_windows` (Windows' `revoked_key`, with its own steps:\n`running.revoked_key` is true; display only), …"
+            "description": "`revoked_key`, `clock_behind`, `clock_ahead`, `trust_damaged`,\n`pending_unwritable`, `bad_overlay`, `rolled_back`,\n`manifest_lapsed`, `channel_unavailable`, `channel_moved` (the\nchannel was set to Nightly, which this version doesn't offer, so\nLodestar follows Beta; shown while Beta is followed, until the next\nstart), `check_not_saved` (the\nlast check's times couldn't be saved and won't survive a\nrestart), `updater_unreadable` (the saved update state couldn't be\nread, so automatic updates are held; pausing or resuming saves a\nnew state, which rewrites the file and ends the hold) and, on\nWindows, `install_failed` (the update helper's last answer, for a version\nnewer than the running one, wasn't `installed`; display only) and\n`install_blocked` (that answer was a blocked install: Windows\nwouldn't start the service, nothing changed, and the helper tries\nagain at the next boot unless updates are switched off or paused\nfirst; display only) and `install_blocked_off` (the same, while\nupdates are already Off: switching to another mode and back to Off\ncancels the retry; display only) and `install_refused_owners` (that\nanswer was the helper's refusal, by itself or its copy, because it\ncouldn't confirm which account owns some running processes: nothing\nwas installed or changed, Install now tries again, and the Windows\nEvent Log entry from the update helper gives their count; display\nonly) and `rollback_pending` (a rollback that the helper finishes at\nthe next start of Windows; display only) and `install_restart` (the\nupdate is installed, and the old program runs until Windows restarts;\ndisplay only) and `rollback_unavailable` (an\nupdate is offered, but a failed one couldn't be rolled back: the\nsigned list has no installer for the running version and the update\nhelper isn't known to keep one; display only) and\n`revoked_key_windows` (Windows' `revoked_key`, with its own steps:\n`running.revoked_key` is true; display only), …"
           },
           "pending": {
             "oneOf": [

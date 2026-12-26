@@ -23,7 +23,7 @@ use lodestar_companions::inputs::PortNumber;
 use lodestar_companions::layout::Install;
 use lodestar_companions::manager::{
     ApiConfigure, DOWNLOADS_HOME, Downloader, Fault, Health, Host, InstallToken, Launch, Manager,
-    ManagerError, Outcome, Parts, Refusal, RowError, Rows, Run, SandboxStatus,
+    ManagerError, Outcome, Parts, Refusal, RowError, Rows, Run, SandboxStatus, Undone,
 };
 use lodestar_companions::sandbox_record;
 use lodestar_companions::state::{self, Step};
@@ -222,6 +222,8 @@ struct FakeRun {
     opened: tokio::sync::Notify,
     /// What a start that fails its health is said to have come to.
     outcome: Mutex<Option<Outcome>>,
+    /// Times the log of an undone update was kept.
+    kept: AtomicUsize,
 }
 
 impl FakeRun {
@@ -346,6 +348,9 @@ impl Run for FakeRun {
     }
     fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
         *self.outcome.lock().unwrap()
+    }
+    fn keep_log(&self, _: &CompanionId) {
+        self.kept.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -1382,6 +1387,59 @@ async fn a_downloads_folder_refused_at_the_start_is_the_installs_answer() {
     assert_eq!(*w.run.started.lock().unwrap(), ["5.0.2", "5.0.2"]);
 }
 
+/// What a caller changed for an update is put back before the earlier
+/// version starts again, wherever the update failed. A failure that never
+/// stopped that version, and a first install's, leave it to the caller.
+#[tokio::test]
+async fn an_undone_update_starts_the_earlier_version_with_what_it_had() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let ran = w.run.clone();
+    let undone: Undone = Arc::new(move || ran.started.lock().unwrap().push("put back".into()));
+    let fresh = w.manager(catalogue("5.0.2"), LINUX);
+    w.run.sick.store(true, Ordering::SeqCst);
+    let first = fresh
+        .install_or(&token("5.0.2"), Some(undone.clone()))
+        .await;
+    first.unwrap_err();
+    w.run.sick.store(false, Ordering::SeqCst);
+    fresh.install(&token("5.0.2")).await.unwrap();
+    drop(fresh);
+    assert_eq!(*w.run.started.lock().unwrap(), ["5.0.2", "5.0.2"]);
+
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    let refused = || *w.run.refuse.lock().unwrap() = Some("start_refused");
+    let sick = || w.run.sick.store(true, Ordering::SeqCst);
+    let unset = || w.api.fail.store(true, Ordering::SeqCst);
+    let fails: [(&str, &dyn Fn()); 3] = [
+        ("start", &refused),
+        ("health", &sick),
+        ("configure", &unset),
+    ];
+    for (step, fail) in fails {
+        w.run.started.lock().unwrap().clear();
+        let kept = w.run.kept.load(Ordering::SeqCst);
+        fail();
+        let e = m.install_or(&token("5.0.3"), Some(undone.clone())).await;
+        assert!(
+            matches!(e, Err(ManagerError::Step { step: s, .. }) if s == step),
+            "{e:?}"
+        );
+        *w.run.refuse.lock().unwrap() = None;
+        w.run.sick.store(false, Ordering::SeqCst);
+        w.api.fail.store(false, Ordering::SeqCst);
+        let started = w.run.started.lock().unwrap().clone();
+        let want: &[&str] = match step {
+            // The fake refuses the earlier version too.
+            "start" => &["put back"],
+            _ => &["5.0.3", "put back", "5.0.2"],
+        };
+        assert_eq!(started, want, "{step}");
+        assert_eq!(w.run.kept.load(Ordering::SeqCst), kept + 1, "{step}");
+        assert_eq!(w.on_disk(), Some(("5.0.2".into(), None)));
+    }
+}
+
 #[tokio::test]
 async fn a_crash_at_any_update_step_leaves_the_old_version() {
     let _g = SERIAL.lock().await;
@@ -1947,6 +2005,7 @@ impl Run for NotWired {
     fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
         None
     }
+    fn keep_log(&self, _: &CompanionId) {}
 }
 
 /// [`Net`], counting what's asked for.

@@ -47,7 +47,7 @@ use lodestar_companions::loopback::Approved;
 use lodestar_companions::manager::{
     Api, ApiConfigure, DOWNLOADS_HOME, Downloader, Health, Host, InstallToken, Launch, Manager,
     ManagerError, Outcome, Parts, Prelaunch, Refusal, Routes, RowError, Rows, Run, STORE_FAILED,
-    Snapshot, Supervised, field_of, fields_of, monitored,
+    Snapshot, Supervised, Undone, field_of, fields_of, monitored,
 };
 use lodestar_companions::supervise::bind::Bindings;
 use lodestar_companions::supervise::egress::Follows;
@@ -241,6 +241,7 @@ impl Run for Unwired {
     fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
         None
     }
+    fn keep_log(&self, _: &CompanionId) {}
 }
 
 impl ApiConfigure for Unwired {
@@ -653,6 +654,7 @@ async fn start_with(
         changing: Arc::default(),
         routing: Arc::default(),
         watched: Arc::default(),
+        mounted: mounted_read_only,
         #[cfg(test)]
         park: None,
     });
@@ -897,6 +899,11 @@ impl Run for Wiring {
     }
     fn outcome(&self, id: &CompanionId) -> Option<Outcome> {
         self.supervised.get().and_then(|s| s.outcome(id))
+    }
+    fn keep_log(&self, id: &CompanionId) {
+        if let Some(s) = self.supervised.get() {
+            s.keep_log(id);
+        }
     }
 }
 
@@ -1478,6 +1485,9 @@ pub struct Service {
     routing: Arc<tokio::sync::Mutex<()>>,
     /// What the watch last saw of the companions you added, once it runs.
     watched: Arc<OnceLock<tokio::sync::watch::Receiver<lodestar_companions::watch::Watched>>>,
+    /// Whether the file system at a path is mounted read-only
+    /// ([`mounted_read_only`]); another answer only in tests.
+    mounted: fn(&Path) -> Option<bool>,
     /// A test's pause inside a native install, once it holds the lock:
     /// says so on the first, waits for the second.
     #[cfg(test)]
@@ -1494,32 +1504,20 @@ impl std::fmt::Debug for Service {
 const LOGIN_NOTICE_SECS: i64 = 30 * 86_400;
 
 /// Saves `previous` as `id`'s downloads folder again after its install
-/// failed with `e`. An update that was refused at its start tried the
-/// earlier version with the new folder too, so that one is started again
-/// with its own.
-async fn put_back(
-    manager: &Manager,
-    store: Arc<Mutex<Store>>,
-    id: CompanionId,
-    previous: Option<String>,
-    e: &ManagerError,
-) {
-    let again = previous.is_some() && matches!(e, ManagerError::Step { step: "start", .. });
-    let of = id.clone();
-    let saved =
-        tokio::task::spawn_blocking(move || save_downloads(&store, &of, previous.as_deref()));
-    if saved.await.map_or(true, |r| r.is_err()) {
-        lodestar_log::log_event!(
-            INSTALL_FAILED,
-            companion = configure::qbittorrent::ID,
-            version = "",
-            step = "downloads_restore",
-            reason = "store"
-        );
-    } else if again {
-        // If it doesn't start, its row says so.
-        let _ = manager.start(&id).await;
-    }
+/// failed, for the manager to run ahead of the earlier version's start
+/// ([`Manager::install_or`]).
+fn put_back(store: Arc<Mutex<Store>>, id: CompanionId, previous: Option<String>) -> Undone {
+    Arc::new(move || {
+        if save_downloads(&store, &id, previous.as_deref()).is_err() {
+            lodestar_log::log_event!(
+                INSTALL_FAILED,
+                companion = configure::qbittorrent::ID,
+                version = "",
+                step = "downloads_restore",
+                reason = "store"
+            );
+        }
+    })
 }
 
 /// The manager's answer as the API's stable code.
@@ -1704,6 +1702,7 @@ impl Service {
             changing: self.changing.clone(),
             routing: self.routing.clone(),
             watched: self.watched.clone(),
+            mounted: self.mounted,
             #[cfg(test)]
             park: self.park.clone(),
         }
@@ -1811,6 +1810,13 @@ impl Service {
         } else {
             None
         };
+        let login = if ours { self.login(&e.id)? } else { None };
+        // qBittorrent's is there from its first start, made with its config.
+        let sign_in_as = if ours && e.id.as_str() == configure::qbittorrent::ID {
+            Some(lodestar_companions::config_files::DEFAULT_USERNAME.to_owned())
+        } else {
+            login.as_ref().and_then(|l| l.user.clone())
+        };
         Ok(Companion {
             added,
             available,
@@ -1831,7 +1837,8 @@ impl Service {
             installed: installed.map(|v| v.as_str().to_owned()),
             interface,
             licence: e.licence.spdx.clone(),
-            login: if ours { self.login(&e.id)? } else { None },
+            login,
+            sign_in_as,
             name: e.name.clone(),
             opt_in: e.opt_in,
             refusal,
@@ -2505,6 +2512,30 @@ pub(crate) fn downloads_rule(
     Ok(Some(real.to_owned()))
 }
 
+/// Whether the disk is read-only for this process, as the packaged Linux
+/// service's is (`ProtectSystem=strict`): the root and `/var` both. The root
+/// alone isn't enough, because some systems always mount theirs that way and
+/// keep what can be written under `/var`. Decided by what this process sees,
+/// not by who started it. A mount that can't be read counts as writable:
+/// this only says more ahead of the folder's own check. Blocking.
+fn disk_read_only(mounted: impl Fn(&Path) -> Option<bool>) -> bool {
+    ["/", "/var"]
+        .iter()
+        .all(|p| mounted(Path::new(p)) == Some(true))
+}
+
+/// Whether the file system at `path` is read-only as it's mounted here.
+#[cfg(target_os = "linux")]
+fn mounted_read_only(path: &Path) -> Option<bool> {
+    let flags = rustix::fs::statvfs(path).ok()?.f_flag;
+    Some(flags.contains(rustix::fs::StatVfsMountFlags::RDONLY))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mounted_read_only(_: &Path) -> Option<bool> {
+    None
+}
+
 /// Whether this process can create a file in `dir`: one it creates and
 /// deletes at once. Blocking.
 fn writable(dir: &Path) -> bool {
@@ -2605,10 +2636,14 @@ impl CompanionsApi for Service {
     ) -> lodestar_api::ops::BoxFuture<'_, Result<InstallOffer, CompanionsError>> {
         Box::pin(async move {
             let e = self.entry(&id)?;
-            let o = self
-                .off(move |s| s.manager.offer(&e.id).map_err(refused))
+            let (o, disk_read_only) = self
+                .off(move |s| {
+                    let o = s.manager.offer(&e.id).map_err(refused)?;
+                    Ok((o, disk_read_only(s.mounted)))
+                })
                 .await?;
             Ok(InstallOffer {
+                disk_read_only,
                 id: o.id.as_str().to_owned(),
                 licence: o.licence,
                 name: o.name,
@@ -2682,15 +2717,18 @@ impl CompanionsApi for Service {
                     p.0.notify_one();
                     p.1.notified().await;
                 }
-                let installed = manager.install(&token).await;
                 // A failed install puts the earlier folder back while it
                 // still holds this companion's lock, so another install
                 // can't save its own in between (second read, I1), and
-                // even when the request was dropped.
-                if let Err(e) = &installed
-                    && let Some(previous) = before
+                // even when the request was dropped. An update has it back
+                // before the earlier version starts again; any other failure,
+                // here.
+                let undone = before.map(|previous| put_back(store, id, previous));
+                let installed = manager.install_or(&token, undone.clone()).await;
+                if installed.is_err()
+                    && let Some(undone) = undone
                 {
-                    put_back(&manager, store, id, previous, e).await;
+                    let _ = tokio::task::spawn_blocking(move || undone()).await;
                 }
                 installed
             })
@@ -2906,7 +2944,12 @@ impl CompanionsApi for Service {
                 let generate = |input: &ServiceInput| -> Result<(Option<String>, Vec<UnraidFile>), TemplateError> {
                     Ok(match kind {
                         TemplateKind::Compose => {
-                            (Some(compose::compose(s.catalogue, &e.id, input)?), Vec::new())
+                            let text = if s.host.in_container {
+                                compose::compose(s.catalogue, &e.id, input)?
+                            } else {
+                                compose::compose_native(s.catalogue, &e.id, input)?
+                            };
+                            (Some(text), Vec::new())
                         }
                         TemplateKind::Unraid => (
                             None,
@@ -3706,6 +3749,30 @@ pub(crate) mod post_rules {
     }
 }
 
+/// The command line's manager over `store` and the compiled-in catalogue,
+/// on Linux x86-64 and outside a container, wherever the test runs.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_manager(dir: &std::path::Path, store: Arc<Mutex<Store>>) -> Manager {
+    let host = Host {
+        platform: Some((
+            lodestar_companions::catalogue::Platform::Linux,
+            lodestar_companions::catalogue::Arch::X86_64,
+        )),
+        in_container: false,
+    };
+    let unwired = Arc::new(Unwired);
+    manager_with(
+        dir.to_path_buf(),
+        store,
+        lodestar_companions::builtin().unwrap(),
+        host,
+        unwired.clone(),
+        unwired,
+    )
+    .unwrap()
+    .0
+}
+
 /// A [`Service`] over `store` and the compiled-in catalogue, on Linux
 /// x86-64, with nothing started: for the guided endpoints' tests.
 #[cfg(test)]
@@ -3744,6 +3811,7 @@ pub(crate) fn test_service(
         changing: Arc::default(),
         routing: Arc::default(),
         watched: Arc::default(),
+        mounted: mounted_read_only,
         park: None,
     })
 }
@@ -4011,6 +4079,7 @@ mod tests {
             changing: Arc::default(),
             routing: Arc::default(),
             watched: Arc::default(),
+            mounted: mounted_read_only,
             park: None,
         }
     }
@@ -4449,6 +4518,26 @@ mod tests {
     /// The row says whom the login is asked of, and nothing of what was
     /// replaced once that isn't everyone. Only a companion with a login of
     /// its own that Lodestar installed takes a choice.
+    #[tokio::test]
+    async fn the_row_names_whom_to_sign_in_as() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
+        let named = async |id: &str| s.get(id.to_owned()).await.unwrap().sign_in_as;
+        assert_eq!(named("qbittorrent").await, None, "not installed");
+        installed(&s, dir.path(), "qbittorrent").await;
+        // The name its config is written with, whose password can be shown.
+        let config = lodestar_companions::config_files::Username::default();
+        assert_eq!(named("qbittorrent").await.as_deref(), Some(config.as_str()));
+        installed(&s, dir.path(), "prowlarr").await;
+        assert_eq!(named("prowlarr").await, None, "not started yet");
+        let pid = CompanionId::parse("prowlarr").unwrap();
+        let login = lodestar_companions::manager::login_key(&pid);
+        s.rows.note(&login, Some("yours")).unwrap();
+        assert_eq!(named("prowlarr").await, None, "yours");
+        s.rows.note(&login, Some("lodestar")).unwrap();
+        assert_eq!(named("prowlarr").await.as_deref(), Some("lodestar"));
+    }
+
     #[tokio::test]
     async fn the_row_says_whom_the_login_is_asked_of() {
         use lodestar_companions::login_ask::LoginAsk as Ask;
@@ -6711,6 +6800,7 @@ mod tests {
         fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
             Some(Outcome::Ended(1))
         }
+        fn keep_log(&self, _: &CompanionId) {}
     }
 
     /// The row of an install that was undone says why, and its log can be
@@ -6753,19 +6843,37 @@ mod tests {
         assert_eq!(s.logs("qbittorrent".into()).await.unwrap().len(), 1);
     }
 
-    /// Starts anything, and notes the downloads folder saved as it does.
-    #[cfg(unix)]
-    struct Folders(Arc<Mutex<Store>>, Mutex<Vec<Option<PathBuf>>>);
+    /// What a failed install puts back: the folder saved before it, or none.
+    #[tokio::test]
+    async fn a_failed_install_puts_its_own_folder_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        for previous in [Some("/srv/own"), None] {
+            save_downloads(&store, &qbt, Some("/srv/new")).unwrap();
+            let undone = put_back(store.clone(), qbt.clone(), previous.map(str::to_owned));
+            for _ in 0..2 {
+                undone();
+                assert_eq!(downloads_row(&store, &qbt), previous.map(PathBuf::from));
+            }
+        }
+    }
 
-    #[cfg(unix)]
-    impl Run for Folders {
+    /// Starts anything, and notes the folder its sandbox would be given.
+    #[cfg(target_os = "linux")]
+    struct Granted(CompanionRoutes, Mutex<Vec<Option<PathBuf>>>);
+
+    #[cfg(target_os = "linux")]
+    impl Run for Granted {
         fn start(&self, l: Launch) -> BoxFuture<'_, Result<(), &'static str>> {
-            let saved = downloads_row(&self.0, &l.id);
-            self.1.lock().unwrap().push(saved);
-            Box::pin(async { Ok(()) })
+            Box::pin(async move {
+                let pre = self.0.route(&l.id).await.ok_or("no_route")?;
+                self.1.lock().unwrap().push(pre.downloads);
+                Ok(())
+            })
         }
         fn healthy<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
-            Box::pin(async { true })
+            Box::pin(async { false })
         }
         fn stop<'a>(&'a self, _: &'a CompanionId) -> BoxFuture<'a, ()> {
             Box::pin(async {})
@@ -6774,7 +6882,7 @@ mod tests {
             None
         }
         fn recheck<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
-            Box::pin(async { true })
+            Box::pin(async { false })
         }
         fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
             None
@@ -6782,24 +6890,49 @@ mod tests {
         fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
             None
         }
+        fn keep_log(&self, _: &CompanionId) {}
     }
 
-    /// After an update refused at its start, the earlier version is started
-    /// with its own downloads folder again. After any other failure, and a
-    /// first install's, the folder is only put back.
-    #[cfg(unix)]
+    /// Lodestar crashed in the middle of an update that changed the
+    /// downloads folder: the earlier version starts with the one folder
+    /// that's saved, the new one, and saves there too.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn an_update_refused_at_its_start_goes_back_to_its_own_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
-        installed(&s, dir.path(), "qbittorrent").await;
+    async fn after_a_crash_in_an_update_the_earlier_version_has_one_folder() {
+        use lodestar_companions::state::{Op, OpKind, Record, Step, save};
+        let (_t, dir) = plain_tmp();
+        let [(_a, own), (_b, new)] = [plain_tmp(), plain_tmp()];
+        let s = service(&dir, pinned(), NATIVE, Arc::new(Unwired));
+        installed(&s, &dir, "qbittorrent").await;
         stored(&s, "qbittorrent", Field::WebUiPassword);
         let qbt = CompanionId::parse("qbittorrent").unwrap();
+        // The folder it had, then what an update saves ahead of its install.
+        s.save_downloads(&qbt, own.to_str()).unwrap();
+        s.save_downloads(&qbt, new.to_str()).unwrap();
         let store = s.rows.0.clone();
         drop(s);
-        let run = Arc::new(Folders(store.clone(), Mutex::default()));
+        let home = dir.join("companions/qbittorrent");
+        let [old, next] = ["5.1.2", "9.9.9"].map(|v| Version::parse(v).unwrap());
+        for v in [&old, &next] {
+            std::fs::create_dir_all(home.join(v.as_str())).unwrap();
+        }
+        let op = Op {
+            kind: OpKind::Update,
+            version: Some(next),
+            step: Step::Committed,
+        };
+        let crashed = Record {
+            installed: Some(old),
+            op: Some(op),
+        };
+        save(&home, &crashed).unwrap();
+
+        let run = Arc::new(Granted(
+            CompanionRoutes::new(store.clone()),
+            Mutex::default(),
+        ));
         let (m, _) = manager_with(
-            dir.path().to_path_buf(),
+            dir.clone(),
             store.clone(),
             pinned(),
             NATIVE,
@@ -6807,23 +6940,12 @@ mod tests {
             Arc::new(Unwired),
         )
         .unwrap();
-        for (step, previous, starts) in [
-            ("start", Some("/srv/own"), true),
-            ("start", None, false),
-            ("health", Some("/srv/own"), false),
-        ] {
-            save_downloads(&store, &qbt, Some("/srv/new")).unwrap();
-            let previous = previous.map(str::to_owned);
-            let e = ManagerError::Step {
-                step,
-                code: DOWNLOADS_HOME,
-            };
-            put_back(&m, store.clone(), qbt.clone(), previous.clone(), &e).await;
-            let previous = previous.map(PathBuf::from);
-            assert_eq!(downloads_row(&store, &qbt), previous);
-            let with = std::mem::take(&mut *run.1.lock().unwrap());
-            assert_eq!(with, Vec::from_iter(starts.then_some(previous)), "{step}");
-        }
+        m.recover().await;
+        // Its health is refused here: only what it's started with counts.
+        m.start(&qbt).await.unwrap_err();
+        assert_eq!(*run.1.lock().unwrap(), [Some(new.clone())]);
+        let configured = configured_downloads(&store, &qbt).unwrap();
+        assert_eq!(configured.save_path().as_str(), new.to_str().unwrap());
     }
 
     /// CMP-02: the saved folder reaches each start (its grant) and each
@@ -7751,5 +7873,96 @@ mod tests {
         assert!(post_rules::write(g.as_fd()).is_err());
         assert!(file.is_dir());
         assert_eq!(std::fs::read_dir(root.join("gluetun")).unwrap().count(), 1);
+    }
+
+    /// The packaged service sees `/` and `/var` read-only. A root that is
+    /// always so, with a `/var` to write to, isn't that, and what can't be read
+    /// is never taken for it.
+    #[test]
+    fn only_a_disk_that_is_read_only_throughout_counts() {
+        let disk = |root: Option<bool>, var: Option<bool>| {
+            disk_read_only(move |p| if p == Path::new("/") { root } else { var })
+        };
+        assert!(disk(Some(true), Some(true)));
+        for (root, var) in [
+            (Some(true), Some(false)),
+            (Some(false), Some(true)),
+            (Some(false), Some(false)),
+            (Some(true), None),
+            (None, None),
+        ] {
+            assert!(!disk(root, var), "{root:?} {var:?}");
+        }
+    }
+
+    /// What this computer says of its mounts is what the kernel's own table
+    /// says, for each one that's read-only and each one that isn't.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_mount_is_read_as_the_kernel_lists_it() {
+        let table = std::fs::read_to_string("/proc/self/mounts").unwrap();
+        let mounts: Vec<(&str, bool)> = table
+            .lines()
+            .map(|l| {
+                let f: Vec<&str> = l.split(' ').collect();
+                (f[1], f[3].split(',').any(|o| o == "ro"))
+            })
+            .collect();
+        let mut checked = 0;
+        for (i, (point, read_only)) in mounts.iter().enumerate() {
+            // Not one that a later mount hides, or whose name is escaped.
+            let hidden = mounts[i + 1..]
+                .iter()
+                .any(|(later, _)| Path::new(point).starts_with(later));
+            if hidden || point.contains('\\') {
+                continue;
+            }
+            if let Some(got) = mounted_read_only(Path::new(point)) {
+                assert_eq!(got, *read_only, "{point}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "{table}");
+        assert_eq!(mounted_read_only(Path::new("/proc/no-such-folder")), None);
+    }
+
+    /// The offer carries what the disk is, asked of this computer unless a
+    /// test says otherwise.
+    #[tokio::test]
+    async fn an_offer_says_whether_the_disk_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
+        let here = disk_read_only(mounted_read_only);
+        let got = s.offer("qbittorrent".into()).await.unwrap();
+        assert_eq!(got.disk_read_only, here);
+        for is in [true, false] {
+            let s = Service {
+                mounted: if is { |_| Some(true) } else { |_| Some(false) },
+                ..s.clone_parts()
+            };
+            let got = s.offer("qbittorrent".into()).await.unwrap();
+            assert_eq!(got.disk_read_only, is);
+        }
+    }
+
+    /// A template says how a Lodestar on this computer reaches the
+    /// companion; one in a container is on its network already.
+    #[tokio::test]
+    async fn a_template_fits_where_lodestar_runs() {
+        for in_container in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host {
+                in_container,
+                ..NATIVE
+            };
+            let s = service(dir.path(), pinned(), host, Arc::new(Unwired));
+            let r = serde_json::from_value(serde_json::json!({
+                "kind": "compose", "data_dir": "/srv/lodestar",
+                "config_dir": "/srv/qbittorrent", "downloads": "/srv/downloads"
+            }));
+            let t = s.template("qbittorrent".into(), r.unwrap()).await.unwrap();
+            let text = t.compose.unwrap();
+            assert_eq!(text.contains("network create"), !in_container, "{text}");
+        }
     }
 }

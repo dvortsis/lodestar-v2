@@ -43,6 +43,7 @@ test.describe('Companions', () => {
 		interface: 'follows',
 		licence: 'GPL-2.0-or-later',
 		login: { ask: 'always', changed: null, user: 'lodestar' },
+		sign_in_as: 'lodestar',
 		name: 'qBittorrent',
 		opt_in: false,
 		refusal: null,

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use lodestar_companions::catalogue::{Catalogue, NotAvailable, PortName};
 use lodestar_companions::compose::{
     Bind, DataFolder, DataFolders, GluetunPaths, MountRole, Paths, Publish, Route, ServiceInput,
-    TemplateError, compose,
+    TemplateError, compose, compose_native,
 };
 use lodestar_companions::inputs::{
     CompanionId, ContainerName, HostPath, InputError, NetworkName, Pgid, PortNumber, Puid,
@@ -953,6 +953,70 @@ fn a_routed_companion_restarts_with_gluetun() {
             "{companion}: {yaml}"
         );
     }
+}
+
+/// Where Lodestar runs on the computer itself, the text at the top says how
+/// it reaches the companion, and the lines it gives fit where it says. The
+/// document is the same, with no port published for you.
+#[test]
+fn a_native_lodestar_is_told_how_to_reach_it() {
+    let cat = golden_catalogue();
+    let own = |y: &str| -> String {
+        let l = y.lines().filter(|l| !l.trim_start().starts_with('#'));
+        l.map(|l| format!("{l}\n")).collect()
+    };
+    for (companion, port) in [("qbittorrent", 8080), ("prowlarr", 9696)] {
+        for route in [
+            Route::Direct,
+            Route::Gluetun,
+            Route::ExistingGluetun(name("vpn")),
+        ] {
+            let mut inp = input(companion, route.clone());
+            inp.publish = Vec::new();
+            let plain = compose(&cat, &id(companion), &inp).unwrap();
+            let native = compose_native(&cat, &id(companion), &inp).unwrap();
+            assert_eq!(own(&plain), own(&native), "only words are added");
+            assert!(!plain.contains("docker network create"), "{plain}");
+            assert!(!native.contains("The network Lodestar is on"), "{native}");
+            assert!(
+                native.contains("docker network create lodestar"),
+                "{native}"
+            );
+            let address = format!("this address: http://127.0.0.1:{port}\n");
+            assert!(native.contains(&address), "{native}");
+            let line = format!("127.0.0.1:{port}:{port}");
+            let service = match &route {
+                Route::Direct => companion,
+                Route::Gluetun => "gluetun",
+                Route::ExistingGluetun(_) => {
+                    let yours = format!("{line} on your\n#    gluetun container, vpn.");
+                    assert!(native.contains(&yours), "{native}");
+                    continue;
+                }
+            };
+            assert!(
+                native.contains(&format!("right under \"{service}\":\n")),
+                "{native}"
+            );
+            // The lines, moved under the service: its first two entries.
+            let lines: Vec<&str> = native
+                .lines()
+                .skip_while(|l| !l.contains("right under"))
+                .skip(1)
+                .take(2)
+                .map(|l| l.strip_prefix("# ").unwrap())
+                .collect();
+            assert_eq!(
+                lines,
+                ["    \"ports\":", &format!("      - \"{line}\"")],
+                "{native}"
+            );
+            assert!(own(&native).contains(&format!("\n  \"{service}\":\n    \"image\"")));
+        }
+    }
+    let inp = input("gluetun", Route::Direct);
+    let native = compose_native(&cat, &id("gluetun"), &inp).unwrap();
+    assert!(!native.contains("127.0.0.1:8000:8000"), "{native}");
 }
 
 #[test]

@@ -104,6 +104,7 @@ const COMPANION = {
 	interface: 'follows',
 	licence: 'GPL-2.0-or-later',
 	login: null,
+	sign_in_as: null,
 	name: 'qBittorrent',
 	opt_in: false,
 	refusal: null,

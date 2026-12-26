@@ -693,6 +693,7 @@ placement:
   - X-index-bytes-1m
   - X-insights-speed
   - X-flake-insights-print
+  - X-flake-route-teardown
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
@@ -710,6 +711,7 @@ placement:
   - X-vs-bitmagnet-inputs
   - X-update-notice-guide
   - X-update-failure-words
+  - X-update-outcomes
   - X-pill-focus
   - X-requeue-size-v10
   - X-release-publish-needs
@@ -1037,6 +1039,9 @@ placement:
   - X-cmp-real-smoke-win
   - X-cmp-first-start
   - X-cmp-first-start-b
+  - X-cmp-temp-folder
+  - X-cmp-service-folder
+  - X-cmp-update-folder
   - X-cmp-privilege-refusal-ci
   - X-gluetun-leak
   - X-gluetun-leak-cmp
@@ -1205,6 +1210,7 @@ placement:
   - X-upd-notice-owners-guide
   - X-guide-polish
   - X-guide-backup-twice
+  - X-guide-linux-service
   - X-stream-client-key
   - X-sec-S5-03-10
   - X-sec-S5-02-04
