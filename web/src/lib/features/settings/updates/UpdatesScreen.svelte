@@ -41,18 +41,19 @@
 	const noEngine = $derived(store.unavailable || !!status?.unavailable);
 	const noAuto = $derived(noEngine ? (status?.unavailable ?? 'unavailable') : cannotAuto(status));
 	const release = $derived(status ? newest(status) : undefined);
+	// Installed, and Windows' restart finishes it. The notice can outlive that (an old answer), the
+	// server's reason can't.
+	const waiting = $derived(
+		status?.notices.includes('install_restart') &&
+			release?.blocked_by.some((b) => b.reason === 'helper_busy')
+	);
 	const canInstall = $derived(
 		!!release &&
 			!store.step &&
 			!status?.installing &&
 			status?.unavailable === null &&
 			!!status?.capability.can_install &&
-			// Installed, and Windows' restart finishes it. The notice can outlive that (another version
-			// installed by hand), the server's reason can't.
-			!(
-				status.notices.includes('install_restart') &&
-				release.blocked_by.some((b) => b.reason === 'helper_busy')
-			)
+			!waiting
 	);
 	const rolledBack = $derived(status?.history.findLast((h) => h.result === 'rolled_back'));
 	/** A time as the server gave it, in words that carry their own date. */
@@ -558,6 +559,8 @@
 					<p class="text-muted-text" data-testid="updates-when">
 						{#if release.installs_at}
 							{m.settings_updates_installs_at({ when: when(release.installs_at) })}
+						{:else if waiting}
+							{m.settings_updates_notice_install_restart_body()}
 						{:else}
 							{m.settings_updates_waits()}
 						{/if}

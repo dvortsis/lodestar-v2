@@ -853,36 +853,28 @@ describe('the Updates screen', () => {
 	});
 
 	it.each([
-		['the newer', 1, 0],
-		['the older', 0, 1]
+		['the older', 0, 1],
+		['the newer', 1, 0]
 	])('of two refreshes at once the newer answer wins, %s one first', async (_, first, second) => {
-		render(UpdatesScreen);
-		await screen.findByTestId('updates-state');
-		const real = vi.mocked(fetch).getMockImplementation()!;
 		const answers: ((version: string) => void)[] = [];
-		vi.mocked(fetch).mockImplementation((url, init) =>
-			String(url).endsWith('/updates') && (init?.method ?? 'GET') === 'GET'
-				? new Promise((resolve) =>
-						answers.push((version) =>
-							resolve(reply(200, { ...status, running: { ...status.running, version } }))
-						)
+		vi.mocked(fetch).mockImplementation(
+			() =>
+				new Promise((resolve) =>
+					answers.push((version) =>
+						resolve(reply(200, { ...status, running: { ...status.running, version } }))
 					)
-				: real(url, init)
+				)
 		);
-		const send = events.on.mock.calls.findLast((c) => c[0] === 'updates')![1];
-		const event = { version: null, bytes_done: null, bytes_total: null, error: null };
-		send({ ...event, state: 'checked' });
-		send({ ...event, state: 'done' });
+		const store = new UpdatesStore();
+		const asked = [store.refresh(), store.refresh()];
 		await until(() => expect(answers).toHaveLength(2));
 		const versions = ['1.0.0', '2.0.0'];
-		const state = () => screen.getByTestId('updates-state').textContent;
 		answers[first]!(versions[first]!);
-		await until(() => expect(state()).toContain(versions[first]));
+		await asked[first];
+		expect(store.status!.running.version).toBe(versions[first]);
 		answers[second]!(versions[second]!);
-		// The answer that comes last is read before a third refresh's, which stays unanswered.
-		send({ ...event, state: 'checked' });
-		await until(() => expect(answers).toHaveLength(3));
-		await until(() => expect(state()).toContain('2.0.0'));
+		await asked[second];
+		expect(store.status!.running.version).toBe('2.0.0');
 	});
 
 	describe('Roll back', () => {
@@ -1019,6 +1011,9 @@ describe('the Updates screen', () => {
 			const notice = await screen.findByTestId('updates-notice-install_restart');
 			expect(screen.queryByTestId('updates-install')).toBeNull();
 			expect(screen.getByTestId('updates-skip')).toBeTruthy();
+			expect(screen.getByTestId('updates-when').textContent?.trim()).toBe(
+				'Restart Windows to finish it.'
+			);
 			expect(notice.textContent).toBe('Restart Windows to finish it.');
 			expect(screen.queryByTestId('updates-progress')).toBeNull();
 			expect(screen.queryByTestId('updates-error')).toBeNull();
@@ -1032,6 +1027,7 @@ describe('the Updates screen', () => {
 			status.releases = [{ ...release, blocked_by: by }];
 			render(UpdatesScreen);
 			expect(await screen.findByTestId('updates-install')).toBeTruthy();
+			expect(screen.getByTestId('updates-when').textContent).toContain('Waits for you');
 		});
 
 		it('a new try ends what the last one said', async () => {

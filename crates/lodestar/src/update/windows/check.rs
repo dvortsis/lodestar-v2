@@ -168,6 +168,14 @@ pub(super) const NOTHING_CHANGED: &str = "Nothing was changed";
 struct Told {
     id: String,
     outcome: String,
+    /// The version that ran then: another one runs since when it differs.
+    running: String,
+}
+
+impl Told {
+    fn is(&self, answer: &super::msi::Answer) -> bool {
+        self.id == answer.id && self.outcome == answer.outcome
+    }
 }
 
 /// A request this process handed to the helper.
@@ -1247,8 +1255,14 @@ impl Notifier {
             // this request alone until then. Told under that run's id
             // already, so published here, to end the step.
             if let Some((rollback, version, code)) = self.waits_for_windows(&a) {
+                let id = id.clone();
                 *handed = None;
                 drop(handed);
+                // Not left for the helper's next run, which could act on it
+                // outside the window, or for this service to wait on.
+                if pending_request(&self.inner.ctx.data_dir).is_some_and(|r| r.answer_id() == id) {
+                    self.remove_request();
+                }
                 self.missed(rollback, &version, code);
                 return false;
             }
@@ -1273,13 +1287,21 @@ impl Notifier {
 
     /// What Windows' next start finishes, when `answer` says so: whether it's
     /// a rollback, the version and the code. Until then the helper only
-    /// repeats that answer, whatever it's asked.
+    /// repeats that answer, whatever it's asked. Not once another version
+    /// runs than when it was told: one was installed by hand since.
     fn waits_for_windows(
         &self,
         answer: &super::msi::Answer,
     ) -> Option<(bool, Version, &'static str)> {
         let version = crate::update::layout::parse_version(&answer.version)?;
         let running = &self.inner.ctx.running;
+        let told = self
+            .bin()
+            .and_then(|b| b.read::<Told>(TOLD).ok().flatten())
+            .filter(|t| t.is(answer));
+        if told.is_some_and(|t| t.running != running.to_string()) {
+            return None;
+        }
         match answer.outcome.as_str() {
             "installed" if answer.restart && version > *running => {
                 Some((false, version, INSTALL_RESTART))
@@ -1363,18 +1385,23 @@ impl Notifier {
         let this = Told {
             id: answer.id.clone(),
             outcome: answer.outcome.clone(),
+            running: running.to_string(),
         };
         let bin = self.bin();
         {
             let mut told = lock(&self.inner.told);
-            if told.as_ref() == Some(&this) {
+            if told.as_ref().is_some_and(|t| t.is(answer)) {
                 return;
             }
             // In this process whatever the file does; without the file it may
             // be told again after a restart.
             *told = Some(this.clone());
             if let Some(bin) = &bin
-                && bin.read::<Told>(TOLD).ok().flatten().as_ref() == Some(&this)
+                && bin
+                    .read::<Told>(TOLD)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|t| t.is(answer))
             {
                 return;
             }
@@ -1416,13 +1443,15 @@ impl Notifier {
         if super::msi::answer(data).is_some_and(|a| a.id == id) {
             return;
         }
+        let now = (self.inner.clock)();
         let asked = data.join(super::msi::UPDATES).join(super::msi::REQUEST);
         let at = std::fs::symlink_metadata(asked)
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|d| i64::try_from(d.as_secs()).ok())
-            .unwrap_or_else(|| (self.inner.clock)());
+            // Not later than now (a clock set back since): the wait ends.
+            .map_or(now, |at| at.min(now));
         *lock(&self.inner.handed) = Some(Handed {
             id,
             version: running.clone(),
@@ -2048,20 +2077,13 @@ impl Notifier {
                 && a.outcome != "rolled_back"
                 && crate::update::layout::parse_version(&a.version).is_some_and(|v| v > ctx.running)
         });
-        // A rollback that Windows finishes at its next start: until then the
-        // service may be disabled, so the reader has to know.
-        if super::msi::answer(&ctx.data_dir)
-            .is_some_and(|a| a.outcome == ROLLBACK_PENDING && a.version == ctx.running.to_string())
+        // What Windows finishes at its next start: an update that's installed
+        // while the old program still runs, or a rollback (until then the
+        // service may be disabled, so the reader has to know).
+        if let Some((_, _, code)) =
+            super::msi::answer(&ctx.data_dir).and_then(|a| self.waits_for_windows(&a))
         {
-            notices.push(ROLLBACK_PENDING.into());
-        }
-        // Installed, and the old program runs until Windows restarts.
-        if super::msi::answer(&ctx.data_dir).is_some_and(|a| {
-            a.outcome == "installed"
-                && a.restart
-                && crate::update::layout::parse_version(&a.version).is_some_and(|v| v > ctx.running)
-        }) {
-            notices.push(INSTALL_RESTART.into());
+            notices.push(code.into());
         }
         if let Some(a) = missed {
             // "Tries again" is true only while the request the helper will
@@ -4268,12 +4290,172 @@ mod tests {
                 .contains(&(UpdatesState::Installing, Some("0.5.4".into())))
         })
         .await;
+        assert!(pending_request(e.dir.path()).is_some());
         waits_for_a_restart(&updates, later);
         until("its end", || failures(&e).len() == 2).await;
+        assert!(
+            pending_request(e.dir.path()).is_none(),
+            "not left for the helper's next run"
+        );
         assert_eq!(failures(&e), [told.clone(), told]);
         e.now.store(later + HANDED_FOR + 1, SeqCst);
         looked(&e);
         assert_eq!(failures(&e).len(), 2, "not told as unanswered");
+    }
+
+    /// What waits for Windows, and what doesn't: finished, a version that
+    /// runs or is older, a rollback of another version; and nothing once
+    /// another version runs than when it was told (installed by hand).
+    #[tokio::test]
+    async fn only_what_windows_still_finishes_waits_for_it() {
+        let e = Env::new(Mode::Notify, InstallKind::Msi);
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        std::fs::create_dir_all(&updates).unwrap();
+        let write = |outcome: &str, version: &str, restart: bool, at: i64| {
+            let a = json!({"format": 1, "id": "ab".repeat(16), "version": version,
+                "outcome": outcome, "at": at, "restart": restart});
+            std::fs::write(updates.join(super::super::msi::RESULT), a.to_string()).unwrap();
+        };
+        let day = i64::try_from(REQUEST_FRESH.as_secs()).unwrap();
+        for (outcome, version, restart, at, waits) in [
+            ("installed", "0.5.4", true, NOW, true),
+            ("installed", "0.5.4", false, NOW, false),
+            ("installed", "0.5.3", true, NOW, false),
+            ("installed", "0.5.2", true, NOW, false),
+            ("install_failed", "0.5.4", true, NOW, false),
+            (ROLLBACK_PENDING, "0.5.3", false, NOW, true),
+            (ROLLBACK_PENDING, "0.5.4", false, NOW, false),
+            (ROLLBACK_PENDING, "0.5.2", false, NOW, false),
+            // A day at most, also when the clock was set back since.
+            ("installed", "0.5.4", true, NOW - day, true),
+            ("installed", "0.5.4", true, NOW - day - 1, false),
+            ("installed", "0.5.4", true, NOW + day, true),
+            ("installed", "0.5.4", true, NOW + day + 1, false),
+        ] {
+            write(outcome, version, restart, at);
+            assert_eq!(
+                e.n().awaits_windows(),
+                waits,
+                "{outcome} {version} {restart} {}",
+                at - NOW
+            );
+        }
+        write("installed", "0.5.4", true, NOW);
+        let noticed = || e.status()["notices"].to_string().contains(INSTALL_RESTART);
+        for (running, waits) in [("0.5.3", true), ("0.5.2", false)] {
+            let told = Told {
+                id: "ab".repeat(16),
+                outcome: "installed".into(),
+                running: running.into(),
+            };
+            let bin = e.n().bin().unwrap();
+            e.n().write(Some(&bin), TOLD, &told).unwrap();
+            assert_eq!(e.n().awaits_windows(), waits, "told while {running} ran");
+            assert_eq!(noticed(), waits, "told while {running} ran");
+        }
+    }
+
+    /// Only the request that got the old answer goes: one written since
+    /// stays.
+    #[tokio::test]
+    async fn a_request_written_since_isnt_taken_back() {
+        let e = Env::installing();
+        handed_over(&e).await;
+        until("handed", || lock(&e.n().inner.handed).is_some()).await;
+        let path = request(&e);
+        let mut r: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        r["id"] = json!("cd".repeat(16));
+        std::fs::write(&path, r.to_string()).unwrap();
+        let now = e.now.load(std::sync::atomic::Ordering::SeqCst);
+        waits_for_a_restart(path.parent().unwrap(), now);
+        until("its end", || !e.n().handed_unanswered()).await;
+        assert_eq!(pending_request(e.dir.path()).unwrap().id, "cd".repeat(16));
+    }
+
+    /// The helper's task doesn't start: no step is published, and what the
+    /// helper says later is still told.
+    #[tokio::test]
+    async fn a_failed_start_publishes_no_step() {
+        let e = offered_a_fix().await;
+        plan(&e, "0.5.2", "0.5.3", None);
+        e.start_fails
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        UpdatesApi::rollback(e.n()).await.unwrap_err();
+        assert!(failures(&e).is_empty(), "the answer to the request says it");
+        e.n()
+            .install_request("0.5.4".into(), InstallWhen::Now, false)
+            .await
+            .unwrap();
+        until("the end", || failed_with(&e, "0.5.4", "helper_unavailable")).await;
+        for step in [UpdatesState::Restarting, UpdatesState::Installing] {
+            assert!(!e.states().iter().any(|(s, _)| *s == step), "{step:?}");
+        }
+        assert!(lock(&e.n().inner.handed).is_none());
+        answered(&e, "refused", "0.5.4", NOW);
+        looked(&e);
+        assert!(failed_with(&e, "0.5.4", "refused"));
+    }
+
+    /// Each kind has its own log event, and what waits for Windows none.
+    #[tokio::test]
+    async fn the_log_tells_an_install_from_a_rollback() {
+        crate::test_log::install();
+        let e = Env::new(Mode::Notify, InstallKind::Msi);
+        for (rollback, code) in [
+            (true, "log_test_rollback"),
+            (false, "log_test_install"),
+            (true, ROLLBACK_PENDING),
+            (false, INSTALL_RESTART),
+        ] {
+            e.n().missed(rollback, &v("0.5.4"), code);
+        }
+        assert_eq!(failures(&e).len(), 4, "all are published");
+        let log = crate::test_log::text();
+        let events = |code: &str| {
+            log.lines()
+                .filter(|l| l.contains(code))
+                .map(|l| {
+                    (
+                        l.contains("update.rollback_failed"),
+                        l.contains("update.install_failed"),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(events("log_test_rollback"), [(true, false)]);
+        assert_eq!(events("log_test_install"), [(false, true)]);
+        // Of any test in this process.
+        for code in [ROLLBACK_PENDING, INSTALL_RESTART] {
+            assert!(events(code).iter().all(|e| *e == (false, false)), "{code}");
+        }
+    }
+
+    /// After a restart of the service, a Roll back that was answered isn't
+    /// waited for, and one whose file says it was asked in the future (the
+    /// clock was set back) is waited for from now.
+    #[tokio::test]
+    async fn a_rollback_is_waited_for_again_only_while_it_can_be() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut e = Env::installing();
+        plan(&e, "0.5.2", "0.5.3", None);
+        UpdatesApi::rollback(e.n()).await.unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(request(&e))
+            .unwrap()
+            .set_modified(
+                std::time::UNIX_EPOCH + Duration::from_secs(u64::try_from(NOW).unwrap() + 900_000),
+            )
+            .unwrap();
+        restart(&mut e);
+        e.now.store(NOW, SeqCst);
+        e.n().resume_rollback();
+        assert_eq!(lock(&e.n().inner.handed).as_ref().unwrap().at, NOW);
+        let id = pending_request(e.dir.path()).unwrap().answer_id();
+        restart(&mut e);
+        answered_to(&e, &id, "refused", "0.5.3", NOW);
+        e.n().resume_rollback();
+        assert!(lock(&e.n().inner.handed).is_none());
     }
 
     /// The helper answers before its start returns, and another page's

@@ -465,7 +465,7 @@ The previous installer is kept in `C:\Program Files\Lodestar\updates`, a folder 
 
 **Install now** works only with the default data folder, `C:\ProgramData\Lodestar`. With any other data folder, download the new installer and run it.
 
-Sometimes Windows needs a restart to put the new files in place. Nothing asks you: the page stays on the old version. Restart Windows when it suits you, and the helper finishes the update at the next start.
+Sometimes Windows needs a restart to put the new files in place. The page then says **The update is installed**, and a notification says so too, if you have them on for updates. The old version runs until you restart Windows. Do that when it suits you, and the helper finishes the update at the next start. Up to v0.6.1 nothing tells you: the page stays on the old version.
 
 ![The Updates screen with the status card showing 0.5.3 available and an Install now button](images/windows-update-status-illustration.svg)
 *Figure 4.3: The Updates status card. Illustration, not a live screenshot.*
@@ -552,7 +552,9 @@ The portable ZIP has no **Roll back** yet. To go back to an older version on pur
 
 An administrator can ask for the same rollback from a command prompt opened with **Run as administrator**: `"C:\Program Files\Lodestar\lodestar.exe" rollback --update`. It says what it would do and asks before it goes ahead.
 
-**If the update helper won't roll back,** **Settings → Updates** says why. The helper also writes a **Warning**, event ID 901, to the Application log, with a short code. Its source is **Lodestar update helper**. The full reason is in `updates\result.json` in Lodestar's data folder. Nothing was changed, and the service keeps running. If the helper never answers, there's no warning to find. **(Newer than v0.6.1)** Keep the page open: after 30 minutes it says that the rollback didn't happen, and what to do. A notification says so too, if you've set one up.
+**If the update helper won't roll back,** **Settings → Updates** says why. The helper also writes a **Warning**, event ID 901, to the Application log, with a short code. Its source is **Lodestar update helper**. The full reason is in `updates\result.json` in Lodestar's data folder. Nothing was changed, and the service keeps running.
+
+If the helper never answers, there's no warning to find. **(Newer than v0.6.1)** Keep the page open: after 30 minutes it says that the rollback didn't happen, and what to do. A notification says so too, if you've set one up.
 
 **If an update goes ahead without a way back,** the **Lodestar update helper** writes a **Warning**, event ID 901. Only **Install now** goes ahead like that. An automatic install with no way back installs nothing. It goes to the Application log. Its source is **Lodestar update helper**. The text says why no installer for your version could be kept.
 
@@ -593,7 +595,7 @@ What to expect:
 
 | Problem | What to do |
 |---|---|
-| **Install now** is missing or does nothing | The button shows only while a newer release is offered, it hasn't been skipped, and this install can update itself. If the last check is out of date, it refuses. Select **Check now**. For a service, the data folder must be `C:\ProgramData\Lodestar`. The portable folder must hold `lodestar.exe` with `data` beside it. The reason shows beside **Install automatically** under **How to update**. |
+| **Install now** is missing or does nothing | The button shows only while a newer release is offered, it hasn't been skipped, and this install can update itself. It's also hidden while the page says **The update is installed**: restart Windows first. If the last check is out of date, it refuses. Select **Check now**. For a service, the data folder must be `C:\ProgramData\Lodestar`. The portable folder must hold `lodestar.exe` with `data` beside it. The reason shows beside **Install automatically** under **How to update**. |
 | The page says "Lodestar didn't install the update" | The update helper couldn't confirm which account owns some running programs, so it installed nothing. Select **Install now** to try again. If it keeps happening, follow [the steps for this notice](#if-the-page-says-lodestar-didnt-install-the-update). |
 | The page says "Installed under a replaced signing key" ("a revoked signing key" in v0.6.1) | The project has replaced the key that signed the version you run. Install the newest version: follow [the steps for this notice](#if-the-page-says-installed-under-a-replaced-signing-key). |
 | The page says the update is waiting | Windows wouldn't start the service at the end of the install, so nothing changed. Lodestar tries again at the next Windows start unless you switch updates **Off** or pause them first. |
