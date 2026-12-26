@@ -419,6 +419,40 @@ struct Opened {
     counted: bool,
 }
 
+/// What an import does about private torrents, said before anything is
+/// written: one marked private is never looked up, and the source can't
+/// vouch for the rest, which are looked up in public to verify them.
+fn private_notice(source: SourceKind, rows: Option<u64>) -> String {
+    match source {
+        // Its schema has no such column.
+        SourceKind::Magnetico => format!(
+            "Private torrents: Magnetico doesn't record which torrents are private, so that \
+             isn't known for any in this database ({}). Lodestar looks up the ones it imports \
+             on the public BitTorrent network, to check them. If the database holds torrents \
+             from a private tracker, leave them out first.",
+            rows.map_or("number unknown".into(), format_count)
+        ),
+        // How many aren't marked would take a full read of the table.
+        SourceKind::Bitmagnet => "Private torrents: Lodestar never looks up a torrent that \
+             Bitmagnet marks private. It looks up the others it imports on the public BitTorrent \
+             network, to check them, and one that isn't marked can still be private. If the \
+             database holds torrents from a private tracker that aren't marked private, leave \
+             them out first."
+            .into(),
+    }
+}
+
+/// [`private_notice`] for `start`: how to stop in time, too. An import
+/// has no network but the source's own, so nothing is looked up until the
+/// server runs.
+const BEFORE_LOOKUPS: &str = "Nothing is looked up until Lodestar itself runs again. To stop, \
+     press Ctrl-C, then take back what was imported with `lodestar import cancel` and \
+     `lodestar import remove`.";
+
+/// [`private_notice`] for `resume`, which follows a `start` that said it.
+const PRIVATE_REMINDER: &str = "Reminder: once Lodestar runs again, it looks up the imported \
+     torrents on the public BitTorrent network, except those marked private.";
+
 /// The login saved for the Bitmagnet importer's proxy, read through the
 /// sources' sealed-credential path ([`SourceCredentials::socks5_existing`]):
 /// the store's sealed rows, opened with the key file in the data folder,
@@ -740,9 +774,10 @@ async fn inspect(config: &Config, args: &SourceArgs, json: bool) -> Outcome {
                 ("files_status", c.files_status),
                 ("files_count", c.files_count),
                 ("pieces", c.pieces != bitmagnet::Pieces::None),
+                ("private_marks", true),
             ]
         }
-        Adapter::Magnetico(_) => vec![("files", true)],
+        Adapter::Magnetico(_) => vec![("files", true), ("private_marks", false)],
     };
     if json {
         let out = json!({
@@ -764,6 +799,7 @@ async fn inspect(config: &Config, args: &SourceArgs, json: bool) -> Outcome {
             "{}",
             serde_json::to_string_pretty(&out).map_err(failed("encoding"))?
         );
+        eprintln!("{}", private_notice(args.source, opened.rows));
     } else {
         println!(
             "Source: {} (adapter version {}), dataset {}…, schema {}…",
@@ -799,6 +835,7 @@ async fn inspect(config: &Config, args: &SourceArgs, json: bool) -> Outcome {
                 s.free.map_or("an unknown amount".into(), format_bytes)
             ),
         }
+        println!("{}", private_notice(args.source, opened.rows));
         if let Some(j) = &existing {
             println!(
                 "Job {} already imports this source ({}). Carry on with `lodestar import \
@@ -845,6 +882,10 @@ async fn start(
         Some(path) => check_legacy_cursor(&store, path, &dataset)?.map(|p| (path, p)),
         None => None,
     };
+    eprintln!(
+        "{}\n{BEFORE_LOOKUPS}",
+        private_notice(args.source, opened.rows)
+    );
     let now = unix_now();
     let job = store
         .create_import_job(&NewImportJob {
@@ -979,6 +1020,7 @@ async fn resume(
             opened.adapter.name()
         )));
     }
+    eprintln!("{PRIVATE_REMINDER}");
     // What's left to read, by the job's own share of the source, and no
     // more than this run's --limit.
     let left = opened.rows.map(|n| n.saturating_sub(job.counters.read));
