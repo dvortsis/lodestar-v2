@@ -146,7 +146,7 @@ pub fn render(m: &Monitor, dht: Option<&StatsSnapshot>, fetch: &FetchStats) -> S
     o.one(
         "fetch_wanted_lookups",
         "gauge",
-        "Peer lookups in flight for imports that want verified metadata.",
+        "Peer lookups in flight for imports that want verified metadata: their share is an eighth of the DHT's lookup slots beside a busy crawl, and at most a quarter.",
         get(&p.wanted_lookups),
     );
     o.one(

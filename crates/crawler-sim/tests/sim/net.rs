@@ -281,6 +281,27 @@ impl Net {
         (net, bootstrap)
     }
 
+    /// `n` hashes no node samples, with swarms as often as the catalogue's.
+    /// From a generator of their own, so the rest of the network is the
+    /// same with and without them.
+    pub fn add_hashes(&mut self, swarm: &SwarmConfig, n: usize, seed: u64) -> Vec<InfoHash> {
+        let mut rng = Rng::new(seed);
+        let mut taken = HashMap::new();
+        (0..n)
+            .map(|_| {
+                let h = InfoHash(rng.bytes20());
+                if rng.chance(swarm.live_permille) {
+                    let peers = 1 + rng.below(swarm.max_peers.max(1) as u64) as usize;
+                    let peers = (0..peers)
+                        .map(|_| address(&mut rng, &mut taken, 0))
+                        .collect();
+                    self.swarms.insert(h, peers);
+                }
+                h
+            })
+            .collect()
+    }
+
     /// Hashes with a swarm, for the report.
     pub fn live_hashes(&self) -> usize {
         self.swarms.len()
