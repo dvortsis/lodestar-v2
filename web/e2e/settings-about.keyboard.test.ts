@@ -64,7 +64,7 @@ test.describe('keyboard: Settings → About', () => {
 		expect((await page.locator('#about-title').boundingBox())!.height).toBeGreaterThan(20);
 		await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
 		await expect(page.getByRole('link', { name: 'DHT and peers' })).toBeVisible();
-		await expect(page.getByText('Not in this version')).toBeVisible();
+		await expect(page.getByText('Not available here')).toBeVisible();
 		await expect(page.getByText('This page is from an older version')).toHaveCount(0);
 		await expectNoA11yViolations(page);
 	});

@@ -212,6 +212,7 @@ impl Services {
         let health = config
             .health_config()?
             .filter(|_| !crate::fixture::active());
+        let trackers = health.as_ref().map_or(0, |(_, t)| t.len() as u64);
         // Subscribed IP lists (§20.13): one shared set, consulted by the
         // fetch pool, the DHT and the tracker scraper before talking to
         // anyone.
@@ -1014,6 +1015,9 @@ impl Services {
                     .map(|_| "rebuild_running")
             }),
         );
+        let companions_api = companions
+            .as_ref()
+            .map(|c| c.api.clone() as Arc<dyn lodestar_api::companions::CompanionsApi>);
         let system = system::System::start(
             config,
             bound,
@@ -1022,13 +1026,13 @@ impl Services {
             control,
             &events,
             system::Rows {
+                trackers,
                 updates: updates.row.clone(),
                 companions: companions.as_ref().map(|c| c.snapshot.clone()),
+                companions_api: companions_api.clone(),
+                workers: workers.clone(),
             },
         );
-        let companions_api = companions
-            .as_ref()
-            .map(|c| c.api.clone() as Arc<dyn lodestar_api::companions::CompanionsApi>);
         // The start is done: a failure from here on isn't a failure at
         // start (a relaunch's window doesn't wait), and the time to here is
         // what a restart costs. Not at the bind, which now comes first.

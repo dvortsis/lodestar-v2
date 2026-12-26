@@ -97,7 +97,7 @@
 		justify-content: center;
 	}
 	/* A short text link ("Help") starts where the text around it does. */
-	.link.target {
+	.target:is(.link, .underline) {
 		justify-content: flex-start;
 	}
 }

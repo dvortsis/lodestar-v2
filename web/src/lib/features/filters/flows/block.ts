@@ -2,7 +2,7 @@
 // shape a query; the rule it becomes still goes through the preview and the server's answer.
 
 export type BlockTier = 'torrent' | 'payload' | 'group' | 'phrase';
-/** Why a tier can't be offered yet: a stable code the dialog words. */
+/** Why a tier isn't offered: a stable code the dialog words. */
 export type BlockUnavailable = 'bad_hash' | 'no_payload_signature' | 'no_group';
 
 export interface BlockSuggestion {
@@ -56,8 +56,7 @@ export function phraseQuery(words: string[]): string | null {
 /**
  * The tiers, narrowest first: this torrent, its payload signature, its uploader or group, then a
  * phrase from its name (never preselected). Search results and the detail drawer carry no payload
- * signature (`sig:` arrives with M7) and no release group or uploader yet, so tiers 2 and 3 are
- * listed as unavailable.
+ * signature and no release group or uploader, so tiers 2 and 3 say why they aren't offered.
  */
 export function suggestBlocks(t: BlockTarget): BlockSuggestion[] {
 	const torrent = torrentQuery(t);
