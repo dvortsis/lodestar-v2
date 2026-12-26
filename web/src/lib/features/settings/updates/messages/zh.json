@@ -43,6 +43,7 @@
 	"settings_updates_available": "{version} 可用",
 	"settings_updates_installs_at": "将于 {when} 安装",
 	"settings_updates_waits": "等待你操作",
+	"settings_updates_waits_restart": "请先重启 Windows，以完成已安装的更新。",
 	"settings_updates_skip": "跳过此版本",
 	"settings_updates_skip_title": "跳过 {version}？",
 	"settings_updates_skip_body": "该版本永远不会自动安装。更新的版本仍会提供。",

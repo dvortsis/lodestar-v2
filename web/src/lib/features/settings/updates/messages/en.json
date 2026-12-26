@@ -43,6 +43,7 @@
 	"settings_updates_available": "{version} available",
 	"settings_updates_installs_at": "Installs {when}",
 	"settings_updates_waits": "Waits for you",
+	"settings_updates_waits_restart": "Restart Windows first, to finish the update that's already installed.",
 	"settings_updates_skip": "Skip this version",
 	"settings_updates_skip_title": "Skip {version}?",
 	"settings_updates_skip_body": "It will never install automatically. A newer release is still offered.",

@@ -4342,16 +4342,22 @@ mod tests {
         }
         write("installed", "0.5.4", true, NOW);
         let noticed = || e.status()["notices"].to_string().contains(INSTALL_RESTART);
-        for (running, waits) in [("0.5.3", true), ("0.5.2", false)] {
+        for (id, outcome, running, waits) in [
+            ("ab", "installed", "0.5.3", true),
+            ("ab", "installed", "0.5.2", false),
+            // What was told is another answer: it says nothing about this one.
+            ("cd", "installed", "0.5.2", true),
+            ("ab", "install_failed", "0.5.2", true),
+        ] {
             let told = Told {
-                id: "ab".repeat(16),
-                outcome: "installed".into(),
+                id: id.repeat(16),
+                outcome: outcome.into(),
                 running: running.into(),
             };
             let bin = e.n().bin().unwrap();
             e.n().write(Some(&bin), TOLD, &told).unwrap();
-            assert_eq!(e.n().awaits_windows(), waits, "told while {running} ran");
-            assert_eq!(noticed(), waits, "told while {running} ran");
+            assert_eq!(e.n().awaits_windows(), waits, "{told:?}");
+            assert_eq!(noticed(), waits, "{told:?}");
         }
     }
 

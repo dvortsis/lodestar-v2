@@ -214,7 +214,7 @@
 			>
 				{#if n !== null && n > 0}
 					<div
-						class="min-h-px w-full rounded-t-selector"
+						class="min-h-px w-full rounded-t-selector forced-colors:border"
 						style:width={apart ? 'max(50%, calc(100% - var(--spacing) * 2))' : undefined}
 						style:height={lengthPct(n, peak)}
 						style:background-color="var(--data-1)"

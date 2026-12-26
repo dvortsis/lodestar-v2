@@ -60,17 +60,17 @@
 
 <span
 	bind:this={root}
-	class="inline-flex items-center gap-1 rounded-selector border pl-2 text-small {selected
+	class="inline-flex max-w-full items-center gap-1 rounded-selector border pl-2 text-small {selected
 		? 'border-primary bg-selected text-base-content'
 		: 'border-field-border bg-base-100 text-base-content'} {onremove ? '' : 'pr-2'} {className}"
 >
-	<span>{@render children()}</span>
+	<span class="min-w-0 wrap-anywhere">{@render children()}</span>
 	{#if onremove}
 		<button
 			type="button"
 			data-chip-remove
 			aria-label={removeLabel ?? m.common_remove()}
-			class="inline-flex size-6 items-center justify-center rounded-selector hover:bg-hover {FOCUS_RING} {TARGET_MIN}"
+			class="inline-flex size-6 shrink-0 items-center justify-center rounded-selector hover:bg-hover {FOCUS_RING} {TARGET_MIN}"
 			onclick={remove}
 			{onkeydown}
 		>

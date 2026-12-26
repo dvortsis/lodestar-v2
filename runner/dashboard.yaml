@@ -713,6 +713,7 @@ placement:
   - X-update-failure-words
   - X-update-outcomes
   - X-pill-focus
+  - X-dr-small-a
   - X-dr-small-b
   - X-requeue-size-v10
   - X-release-publish-needs
