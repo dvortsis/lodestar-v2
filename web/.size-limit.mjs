@@ -1730,7 +1730,8 @@ export default [
 		// X-va-large-text (2026-12-26): 37,367 → 37,379 B, measured 37,367 B: a list starts over by itself once.
 		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 37,379 → 37,423 B, measured 37,411 B: the shared row's icon buttons and the room kept for them, and the cards.
 		// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 37,423 → 37,447 B, measured 37,435 B: contractions and grouped small numbers.
-		'37540 B'
+		// X-setup-vpn-first (measured + 12 B): 37,540 → 37,644 B, measured 37,632 B: an empty page says that crawling waits for the answer.
+		'37644 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -2233,7 +2234,8 @@ export default [
 			'Restart banner (on demand)',
 			ownChunk(RESTART_BANNER, restartParts, false, settingsSectionView)
 		),
-		'5380 B'
+		// X-setup-vpn-first (measured + 12 B): 5,380 → 5,471 B, measured 5,459 B: chunks moved, the banner is unchanged.
+		'5471 B'
 	),
 	entry(
 		'Restart flow (on demand)',
@@ -2399,7 +2401,8 @@ export default [
 	// "New here? Help explains each screen." link (en, zh).
 	// RX-2 (runner §2.26): 2,849 → 2,906 B measured (+57 B): the results store this chunk carries keeps a
 	// search's `stopped` seconds and marks its count "≈". Limit at measured + 32 B.
-	entry('Search home (lazy)', homeLazy, '3020 B'),
+	// X-setup-vpn-first (measured + 12 B): 3,020 → 3,119 B, measured 3,107 B: it says that crawling waits for the answer.
+	entry('Search home (lazy)', homeLazy, '3119 B'),
 	// X-va-results-list (runner grant, 2026-12-23): 3,400 → 3,830 B, measured 3,830 B (3,215 B on main): `pinBars`, which
 	// measures what is pinned, loads with the keys, after the rows.
 	entry('Search results key commands (on demand)', resultsKeysLazy, '3930 B'),
@@ -2701,7 +2704,8 @@ export default [
 		// X-va-large-text (runner grant, 2026-12-26): 51,844 → 51,895 B, measured 51,883 B (+52 B): the key figures go to one column when one wouldn’t fit in half the width.
 		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 51,895 → 51,948 B, measured 51,936 B: the bars in forced colours.
 		// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 51,948 → 51,994 B, measured 51,982 B: left-aligned links, contractions and grouped small numbers.
-		'52080 B'
+		// X-setup-vpn-first (measured + 12 B): 52,080 → 52,475 B, measured 52,463 B: it says that crawling waits, not "Paused".
+		'52475 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
@@ -2721,7 +2725,8 @@ export default [
 	// X-flake-welcome-cls (runner grant, 2026-12-06): 12.18 KB → 12,246 B, measured 12,246 B (+66 B): the
 	// wizard waits for the font (2 s cap) before it mounts.
 	// X-welcome-network-step: 12,246 -> 12,316 B (+70 B): the shell's slot for what a step puts below its buttons.
-	routeEntry('Welcome route (own JS + CSS)', wizardFirst, '12672 B'),
+	// X-setup-vpn-first (measured + 12 B): 12,672 → 13,242 B, measured 13,230 B: the question before the first crawl, and what the wizard says while it waits.
+	routeEntry('Welcome route (own JS + CSS)', wizardFirst, '13242 B'),
 	// runner §2.26, UP-1: measured 53603 B, the watch labels.
 	// X-session-draft-keep (runner §2.26): 53.7 → 54.4 KB, measured 54.32: the wizard embeds
 	// SettingsForm, so it carries that code too, until X-settings-leave-guard-split.
@@ -2751,8 +2756,10 @@ export default [
 	// two codes for programs that can't run.
 	// X-cmp-service-folder (runner grant, 2026-12-26): 64,726 → 64,901 B, measured 64,889 B: the notice, and its line when it can't load.
 	// X-setup-vpn-first: the question, the restart its answer can need, and why the VPN holds the crawl.
-	entry('First-crawl question (on demand)', vpnQuestionLazy, '9000 B'),
-	entry('Wizard steps (on demand)', wizardLazy, '65000 B'),
+	// Limit: measured 9,904 B + 12 B, of which 4,415 B are the question's own chunk; the rest is shared.
+	entry('First-crawl question (on demand)', vpnQuestionLazy, '9916 B'),
+	// X-setup-vpn-first (measured + 12 B): 65,000 → 65,124 B, measured 65,112 B: the Network step says that its check waits.
+	entry('Wizard steps (on demand)', wizardLazy, '65124 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

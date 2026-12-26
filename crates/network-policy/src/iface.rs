@@ -964,6 +964,45 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
+    fn a_vpns_usual_names_are_told_from_network_cards() {
+        for vpn in [
+            "wg0",
+            "tun0",
+            "tap1",
+            "wg",
+            "NordLynx",
+            "ProtonVPN",
+            "WireGuard Tunnel",
+        ] {
+            assert!(named_like_a_tunnel(vpn), "{vpn}");
+        }
+        for card in [
+            "eth0",
+            "enp3s0",
+            "wlan0",
+            "Wi-Fi",
+            "Ethernet 2",
+            "docker0",
+            "tunnels",
+        ] {
+            assert!(!named_like_a_tunnel(card), "{card}");
+        }
+    }
+
+    #[test]
+    fn the_list_leaves_out_loopback_and_names_each_once() {
+        let found = list();
+        assert!(
+            found
+                .iter()
+                .all(|i| !i.addr.is_loopback() && !i.name.is_empty())
+        );
+        let mut names: Vec<_> = found.iter().map(|i| &i.name).collect();
+        names.dedup();
+        assert_eq!(names.len(), found.len());
+    }
+
+    #[test]
     fn linux_names_follow_the_kernels_rule() {
         // `$(x)` is visible ASCII, so valid; the name never reaches a
         // shell, only a socket option and one sysfs path segment.

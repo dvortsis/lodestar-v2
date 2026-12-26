@@ -12,4 +12,15 @@
 - **The page headings on /welcome take focus without a ring,** as on the other pages.
 - **For the 1.0 release notes:** "A new Lodestar asks whether you use a VPN before it starts crawling. Existing installs keep crawling. If you set Lodestar up with a script, send `POST /api/v1/crawler/start` with `{"vpn": false}` after `POST /api/v1/setup`."
 
-SIZES
+## Sizes
+Each limit is the measured size + 12 B. The first load is 80,779 B of its 80,780 B, unchanged as a limit.
+
+| Entry | Limit before | Measured | Limit now | Why |
+|---|---|---|---|---|
+| Welcome route | 12,672 B | 13,230 B | 13,242 B | asks the server first, and says above each step why nothing crawls |
+| First-crawl question (new) | none | 9,904 B | 9,916 B | its own chunk is 4,415 B; the rest is shared with other pages |
+| Wizard steps | 65,000 B | 65,112 B | 65,124 B | the Network step says that its check waits |
+| Insights overview | 52,080 B | 52,463 B | 52,475 B | "Crawling hasn't started", and "Not started" instead of "Paused" |
+| Discover route | 37,540 B | 37,632 B | 37,644 B | the empty page's words |
+| Search home | 3,020 B | 3,107 B | 3,119 B | the health line's words |
+| Restart banner | 5,380 B | 5,459 B | 5,471 B | its shared code moved between chunks; the banner is unchanged |
