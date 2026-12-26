@@ -694,6 +694,7 @@ placement:
   - X-insights-speed
   - X-flake-insights-print
   - X-flake-route-teardown
+  - X-ci-steady
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label

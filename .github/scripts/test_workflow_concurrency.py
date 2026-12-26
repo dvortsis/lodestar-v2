@@ -55,6 +55,34 @@ def top_level_concurrency(text):
     return None
 
 
+class CheckoutTriesTests(unittest.TestCase):
+    """The `changes` jobs try a stalled checkout once more (X-ci-steady)."""
+
+    TRIES = re.compile(
+        r"      - id: checkout\n"
+        r"        uses: (actions/checkout@[0-9a-f]{40} # v\S+)\n"
+        r"        timeout-minutes: 2\n"
+        r"        continue-on-error: true\n"
+        r"        with:\n          fetch-depth: 0\n"
+        r"      - name: Checkout, second try\n"
+        r"        if: steps\.checkout\.outcome != 'success'\n"
+        r"        uses: \1\n"
+        r"        timeout-minutes: 2\n"
+        r"        with:\n          fetch-depth: 0\n")
+
+    def test_a_failed_checkout_is_tried_once_more_and_fails_the_job_then(self):
+        for name, least in (("ci.yml", 8), ("web.yml", 5), ("e2e.yml", 5)):
+            with self.subTest(name):
+                text = (WORKFLOWS / name).read_text(encoding="utf-8")
+                job = re.search(r"^  changes:\n((?:    .*\n|\s*\n|  #.*\n)+)", text, re.M).group(1)
+                self.assertEqual(job.count("uses: actions/checkout@"), 2)
+                self.assertRegex(job, self.TRIES)
+                # Both tries fit in the job's own limit, with room for its other steps.
+                limit = re.search(r"^    timeout-minutes: (\d+)$", job, re.M)
+                self.assertIsNotNone(limit)
+                self.assertGreaterEqual(int(limit.group(1)), least)
+
+
 class LoadedTests(unittest.TestCase):
     def test_every_test_of_test_ci_ok_runs_here(self):
         # No workflow runs that file itself, so a class left out of the import never runs in CI.
