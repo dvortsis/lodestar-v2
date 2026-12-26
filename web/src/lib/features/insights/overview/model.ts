@@ -14,15 +14,14 @@ export function sortExceptions(list: readonly Exception[]): Exception[] {
 	return [...list].sort((a, b) => rank(a) - rank(b) || a.since - b.since);
 }
 
-/** The level each stage in the strip scrolls to (record: docs/decisions/2026-10-23-S-insights-1.md). */
-export const STRIP_TARGET: Record<Stage, 'movement' | 'funnel' | 'segments' | 'status' | 'serve'> =
-	{
-		discover: 'movement',
-		fetch: 'funnel',
-		understand: 'segments',
-		index: 'status',
-		serve: 'serve'
-	};
+/** The level each stage's tile scrolls to: the one that shows its numbers again, in full. */
+export const TILE_TARGET: Record<Stage, 'movement' | 'funnel' | 'segments' | 'serve'> = {
+	discover: 'funnel',
+	fetch: 'funnel',
+	understand: 'segments',
+	index: 'movement',
+	serve: 'serve'
+};
 
 export type Startup = 'no' | 'check' | 'yes';
 

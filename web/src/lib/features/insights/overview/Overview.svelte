@@ -21,20 +21,26 @@
 	import { resolve } from '$app/paths';
 	import type { Loaded } from '$lib/features/shell/privacy/door';
 	import type { Route } from './href';
-	import KpiRow from './KpiRow.svelte';
 	import Lazy from './Lazy.svelte';
 	import { csvHref } from './links';
-	import { isFirstHour } from './model';
+	import { isFirstHour, type Overview } from './model';
 	import { needsCanonical, parseQuery, searchFor, type InsightsQuery } from './query';
 	import Skeleton from './Skeleton.svelte';
-	import StageStrip from './StageStrip.svelte';
+	import StatusRow from './StatusRow.svelte';
 	import { createInsights } from './state.svelte';
 	import './insights.css';
 	import './overview.css';
 
 	const insights = createInsights();
 	// The print layout loads after mount, so its markup and CSS are not in the route's first load.
-	let Print = $state.raw<Component<{ rangeText: string; compare: boolean; tz: string }>>();
+	let Print = $state.raw<
+		Component<{
+			rangeText: string;
+			compare: boolean;
+			tz: string;
+			health: Overview['kpi']['health'];
+		}>
+	>();
 	$effect(() => {
 		void import('../print/PrintReport.svelte').then(
 			(mod) => (Print = mod.default),
@@ -202,7 +208,12 @@
 				>
 			</header>
 			{#if Print && overview}
-				<Print {rangeText} compare={query.compare} tz={displayTimeZone()} />
+				<Print
+					{rangeText}
+					compare={query.compare}
+					tz={displayTimeZone()}
+					health={overview.kpi.health}
+				/>
 			{/if}
 
 			<ContextBar
@@ -211,6 +222,7 @@
 				tz={displayTimeZone()}
 				updatedAt={overview?.updated_at}
 				crawler={insights.crawler}
+				health={firstHour ? undefined : overview?.kpi.health}
 				busy={insights.busy}
 				crawlerError={insights.crawlerError}
 				{fieldError}
@@ -268,7 +280,17 @@
 
 				<!-- Its links jump to sections the first hour doesn't render, so it waits for them. -->
 				{#if !firstHour}
-					<StageStrip stages={overview.stages} onjump={jump} />
+					<section
+						id="insights-status"
+						class="ins-section"
+						aria-labelledby="insights-status-heading"
+					>
+						<h2 id="insights-status-heading" class="sr-only">
+							{m.insights_overview_status_title()}
+						</h2>
+						<StatusRow {overview} onjump={jump} />
+						<p class="ins-summary">{m.insights_overview_status_time()}</p>
+					</section>
 				{/if}
 
 				{#if overview.stale}
@@ -295,18 +317,6 @@
 				<!-- Empty charts say nothing in the first hour; the pipeline above shows the progress. The charts
 				     return as soon as something is searchable or needs attention (`isFirstHour`). -->
 				{#if !firstHour}
-					<section
-						id="insights-status"
-						class="ins-section"
-						aria-labelledby="insights-status-heading"
-					>
-						<h2 id="insights-status-heading" class="ins-heading" tabindex="-1">
-							{m.insights_overview_status_title()}
-						</h2>
-						<p class="ins-sub">{m.insights_overview_status_time()}</p>
-						<KpiRow kpi={overview.kpi} annotations={overview.annotations} />
-					</section>
-
 					<!-- §10.9.6. The DOM is the wide order (trend, needs attention, funnel), so focus follows
 				     what a keyboard user on a wide screen sees (WCAG 2.4.3). On a narrow screen CSS order
 				     puts needs attention and the funnel before the trend, as the plan shows. -->

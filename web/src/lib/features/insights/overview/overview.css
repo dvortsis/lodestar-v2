@@ -1,7 +1,7 @@
 /* Overview-only styles (X-insights-story). Kept out of insights.css, which the stage pages share
    and whose size entry has no room. Same rules: tokens only, spacing from the §10.2 ramp. */
 
-/* Stage strip: a nav of five links. */
+/* The status row: a nav of five links, the stages in order. */
 .ins-strip {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -31,9 +31,21 @@
 	line-height: var(--text-small--line-height);
 	color: var(--color-muted-text);
 }
+.ins-stage-more {
+	font-size: var(--text-small);
+	line-height: var(--text-small--line-height);
+	font-variant-numeric: tabular-nums;
+}
+.ins-stage-more b {
+	font-weight: var(--font-weight-semibold);
+}
+/* The first of a stage's other figures stands off from its own. */
+.ins-stage > [data-testid$='-base'] + * {
+	margin-top: calc(var(--spacing) * 2);
+}
 .ins-stage-value {
-	font-size: var(--text-title);
-	line-height: var(--text-title--line-height);
+	font-size: var(--text-display);
+	line-height: var(--text-display--line-height);
 	font-weight: var(--font-weight-semibold);
 	font-variant-numeric: tabular-nums;
 }

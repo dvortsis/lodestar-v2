@@ -103,3 +103,19 @@ export function healthSentence(input: HealthInput): { kind: HealthKind; text: st
 		}
 	}
 }
+
+const REASONS: Record<string, () => string> = {
+	paused: () => m.insights_overview_health_reason_paused(),
+	writer_stalled: () => m.insights_overview_health_reason_writer_stalled(),
+	index_lag: () => m.insights_overview_health_reason_index_lag()
+};
+
+/** The process's state and its reason, in words (§10.9.2): beside Pause, and on the printed page. */
+export const healthWords = ({ state, reason }: Overview['kpi']['health']) => ({
+	state: {
+		running: m.insights_overview_health_running,
+		paused: m.insights_overview_health_paused,
+		degraded: m.insights_overview_health_degraded
+	}[state](),
+	reason: reason ? (REASONS[reason]?.() ?? reason) : undefined
+});
