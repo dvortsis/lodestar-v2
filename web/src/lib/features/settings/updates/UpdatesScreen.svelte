@@ -563,6 +563,9 @@
 							{m.settings_updates_installs_at({ when: when(release.installs_at) })}
 						{:else if waiting}
 							{m.settings_updates_notice_install_restart_body()}
+						{:else if !status.capability.can_install}
+							<!-- No Install now below: what to do instead, for this kind of installation. -->
+							{cause(noAuto ?? '')}
 						{:else}
 							{m.settings_updates_waits()}
 						{/if}

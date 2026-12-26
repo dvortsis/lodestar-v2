@@ -9,3 +9,4 @@ The other half of the 1.0 design review's small findings: Settings, Insights, He
 - **One Chinese name per thing** (runner; `docs/ui-glossary.md` §2 has the names). Crawler, Peer, Companion, Alert, Blocklist, Compare and Serve each had two or three.
 - **Numbers under 10,000 are grouped in Chinese** ("1,988"), as the locale formats them and as the full counts beside them already were.
 - **"couldn't", not "could not"**, everywhere in the interface, with the other contractions.
+- **A new version that this installation can't install itself says what to do** (runner), where it said "Waits for you" with no button: update it with the package manager, change the setting that stands in the way, or update it the way it was installed. They are the words that already stood under Install automatically.
