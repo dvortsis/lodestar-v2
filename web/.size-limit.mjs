@@ -2124,8 +2124,8 @@ export default [
 																// X-update-outcomes (runner §2.26, 2026-12-26): 46,035 → 46,400 B, measured 46,388 B on the merged tree: what waits for a restart of
 																// Windows has a notice, a rollback that stopped has words, and the newer of two answers wins.
 																// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 46,400 → 46,437 B, measured 46,425 B: which update waits for Windows.
-																// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 46,437 → 46,472 B, measured 46,460 B: what to do when an install can’t update itself.
-																'46472 B'
+																// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 46,437 → 46,500 B, measured 46,488 B: what to do when an install can’t update itself.
+																'46500 B'
 															: '45 KB'
 		)
 	),
@@ -2157,8 +2157,8 @@ export default [
 	// X-sources-restructure: 41.3 KB; this walk includes the screen's own chunk, so it grows with the
 	// first view above (the dialogs are unchanged). Limit = measured + ~1.2%.
 	// X-crfix-sources-b (runner §2.26): 41.8 → 43.18 KB, measured 42.75 kB: the same messages, in the shared chunk.
-	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 43,180 → 43,216 B, measured 43,204 B: as Sources config dialog.
-	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43216 B'),
+	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 43,180 → 43,229 B, measured 43,217 B: as Sources config dialog.
+	entry('Sources dialogs (on demand)', sourcesDialogsLazy, '43229 B'),
 	// X-sec-SD-12 (runner §2.26): 6 → 6.2 KB, measured 6.17 kB: what a changed address does to the
 	// saved credentials and the source, before and after the save.
 	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 6,200 → 6,573 B, measured 6,561 B: 38 texts that were in English on the Chinese page.
@@ -2234,7 +2234,8 @@ export default [
 	// X-about-support (runner §2.26, 2026-12-25): 9,984 → 10,227 B, measured 10,224 B: About's Version, Support this project and
 	// Build details, with more search words for its other parts (en, zh).
 	// X-va-large-text (runner grant, 2026-12-26): 10,227 → 10,510 B, measured 10,498 B (+285 B): the menu's group headings hide no item by half.
-	entry('Settings find (on demand)', settingsFindLazy, '10510 B'),
+	// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 10,510 → 10,534 B, measured 10,522 B: "adult" finds Outputs.
+	entry('Settings find (on demand)', settingsFindLazy, '10534 B'),
 	// X-va-page-frame-a: with the full-page state screen it shows.
 	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '3466 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
