@@ -15,6 +15,7 @@
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import { formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
+	import { missed } from '$lib/ui/part/part';
 	import { confirmAbuse, falsePositive, release } from './ops';
 	import type { Model, Queue } from './model.svelte';
 	import type { Ask } from './types';
@@ -73,7 +74,9 @@
 		queue ? [...queue.quarantine, ...more].filter((r) => model.adult || !r.adult_hold) : []
 	);
 	async function reveal(hash: string) {
-		Reveal ??= (await (await import('../flows-door')).load()).RevealNameDialog;
+		const flows = await import('../flows-door').then((door) => door.load()).catch(missed);
+		if (!flows) return;
+		Reveal = flows.RevealNameDialog;
 		revealHash = hash;
 		revealOpen = true;
 	}

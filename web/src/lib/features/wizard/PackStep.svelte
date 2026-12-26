@@ -15,6 +15,7 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Checkbox from '$lib/ui/fields/Checkbox.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
+	import { missed } from '$lib/ui/part/part';
 	import type { ChangeFlow } from '../filters/flows/flow.svelte';
 	import type ChangeDialog from '../filters/flows/ChangeDialog.svelte';
 	import { applyPacks } from './packs.svelte';
@@ -112,7 +113,8 @@
 		if (!turnOn.length && !turnOffIds.length) return true;
 		// The change flow loads through the flows' door (X-flows-door-2) on the first Continue, with
 		// the Filters screen's dialogs: one root keeps the flows in one on-demand chunk.
-		const flows = await (await import('../filters/flows-door')).load();
+		const flows = await import('../filters/flows-door').then((door) => door.load()).catch(missed);
+		if (!flows) return false; // nothing was changed: stay, and Continue tries again
 		if (turnOn.length) {
 			const result = await applyPacks(turnOn, flows, stop.signal);
 			if (result.failed) {

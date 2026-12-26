@@ -1135,6 +1135,7 @@ placement:
   - X-va-search-bar-open
   - X-safari-press
   - X-part-missing
+  - X-part-missing-b
   - X-va-settings
   - X-va-settings-b
   - X-about-support
