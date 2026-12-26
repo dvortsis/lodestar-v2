@@ -693,9 +693,9 @@ def cluster_in(z):
     files, seen = {}, set()
     for i in z.infolist():
         path = PurePosixPath(i.filename)
-        if path.is_absolute() or ".." in path.parts or "\\" in i.filename or i.filename in seen:
+        if path.is_absolute() or ".." in path.parts or "\\" in i.filename or path in seen:
             raise SystemExit("STOP: the zip has a name that isn't a plain path, or the same one twice")
-        seen.add(i.filename)
+        seen.add(path)
         kind = stat.S_IFMT(i.external_attr >> 16)
         if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
             raise SystemExit("STOP: the zip holds a link or a special file")

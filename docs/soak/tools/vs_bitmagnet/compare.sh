@@ -10,7 +10,8 @@
 #
 # FOLDER/config holds ORIGINAL (a zip of bitmagnet's PostgreSQL data folder, or the folder itself with
 # its server stopped; only read), LI and BI (both images, by digest or id), COMMIT (the commit LI was
-# built from) and, if need be, BESIDE (containers that may run beside the measurements). A listing of ORIGINAL
+# built from), EXPECT (how many torrents and files the data holds) and, if need be, BESIDE (containers
+# that may run beside the measurements) and UNCLEAN_OK=1 (the data is from a server that wasn't shut down). A listing of ORIGINAL
 # from before the copy is compared after it, after `known` and before `clean-all`.
 #
 # Each step checks that the one before it ended well, and leaves FOLDER/done/STEP. Everything it
@@ -143,6 +144,7 @@ copy)
   state=$(docker run --rm --network none -u postgres -v "$C/postgres:/d:ro" "$PG" pg_controldata /d | sed -n 's/^Database cluster state: *//p')
   [[ -n $state ]] || die copy_readable
   count shut_down_cleanly "$([[ $state == "shut down" ]] && echo 1 || echo 0)"
+  [[ $state == "shut down" || ${UNCLEAN_OK:-} == 1 ]] || die shut_down
   original_same
   finish
   ;;
@@ -165,6 +167,7 @@ serve)
   psql -c 'ANALYZE' >/dev/null || die analyzed
   fingerprint >"$C/private/before" || die fingerprint
   awk '{print "count " $1 " " $2}' "$C/private/before" | tee "$C/results/source.txt"
+  [[ $(awk '$1 != "pieces" {printf "%s%s", s, $2; s = " "}' "$C/private/before") == "${EXPECT:-}" ]] || die counts
   finish
   ;;
 bitmagnet)
@@ -190,7 +193,8 @@ compact)
   pg_up
   # VACUUM FULL writes each table anew beside the old one, so the largest sets the room it needs.
   room "$(psql -c "SELECT 1 + max(pg_total_relation_size(oid)) / 1073741824 FROM pg_class WHERE relkind = 'r'")"
-  psql -c 'VACUUM (FULL, ANALYZE)' >/dev/null && psql -c 'CHECKPOINT' >/dev/null || die compacted
+  # A plain one after it: only that marks the pages as seen by all, which bitmagnet's index reads need.
+  psql -c 'VACUUM (FULL)' >/dev/null && psql -c 'VACUUM (ANALYZE)' >/dev/null && psql -c 'CHECKPOINT' >/dev/null || die compacted
   fingerprint >"$C/private/after" && cmp -s "$C/private/before" "$C/private/after" || die unchanged
   ok unchanged
   finish
@@ -274,9 +278,9 @@ turns)
   needs sizes
   # A turn is never repeated alone: whatever one of an earlier try left ends the step.
   ! compgen -G "$C/results/turn*" >/dev/null || die turns_fresh
-  alone
   for turn in 1:lodestar 2:bitmagnet 3:bitmagnet 4:lodestar; do
     n=${turn%%:*} system=${turn#*:}
+    alone
     stop_all
     sync
     echo 3 >"${CMP_DROP:-/proc/sys/vm/drop_caches}" || die cache_dropped

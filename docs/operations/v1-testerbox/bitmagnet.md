@@ -60,7 +60,10 @@ docker stop -t 120 bitmagnet-restore bitmagnet-restore-a                        
 docker ps --format '{{.Names}}'                                                   # nothing, or only the VPN's container
 install -d -m 0700 -o root -g root "$C"
 declare -p C SRC TOOLS | sed 's/^declare -- //' > "$C/names"
-BESIDE=<the VPN container's name, if it was listed; else nothing>
+```
+
+```sh
+BESIDE=<the VPN container's name, if the last line listed it; else nothing>
 git clone --quiet https://github.com/dvortsis/lodestar-v2.git "$SRC" && git -C "$SRC" checkout --quiet --detach "$TOOLS"
 test "$(git -C "$SRC" rev-parse HEAD)" = "$TOOLS" && echo "at the commit"          # at the commit
 find "$SRC" \( ! -user root -o -perm /022 \) ! -type l | wc -l                     # 0
@@ -73,7 +76,7 @@ docker pull --quiet "$BI"; docker pull --quiet postgres:16-alpine
 git -C "$SRC" archive "$COMMIT" | docker build --quiet -f packaging/docker/Dockerfile --build-arg REVISION="$COMMIT" -t lodestar-cmp:rehearsal -
 LI=$(docker image inspect -f '{{.Id}}' lodestar-cmp:rehearsal)
 docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$LI" | grep -x "$COMMIT"   # the commit
-printf '%s=%q\n' ORIGINAL "$ORIGINAL" LI "$LI" BI "$BI" COMMIT "$COMMIT" BESIDE "$BESIDE" > "$C/config"
+printf '%s=%q\n' ORIGINAL "$ORIGINAL" LI "$LI" BI "$BI" COMMIT "$COMMIT" BESIDE "$BESIDE" EXPECT "12403806 28617823" > "$C/config"
 ```
 
 - **The two restore containers stay stopped, also after the comparison,** with their folders kept: this sheet never starts them again. The runs that follow need the memory. The 50M import, which can still come in 1.0.x, reads both; its own steps start them. They go only on the runner's word.
@@ -138,11 +141,11 @@ sh "$C/step.sh" copy serve bitmagnet compact
 | Step | What it does | What to look at |
 |---|---|---|
 | `copy` | unpacks the zip into a new folder and checks every file's length and checksum. Refuses a zip that holds anything but one plain PostgreSQL 16 data folder, and a `$C` with anything of an earlier try | `count original_gib`, about 36; `ok original_same`; `count shut_down_cleanly 1` |
-| `serve` | starts PostgreSQL on the copy and makes two logins: one that only reads the three tables Lodestar imports, one that owns the tables, for bitmagnet. Counts and hashes the three tables | `count torrents 12403806`, `count files 28617823` |
+| `serve` | starts PostgreSQL on the copy and makes two logins: one that only reads the three tables Lodestar imports, one that owns the tables, for bitmagnet. Counts and hashes the three tables | `count torrents 12403806`, `count files 28617823`; any other number is a stop (`fail counts`) |
 | `bitmagnet` | first start, its own migrations if it has any (up to 4 h), one search | its version, `v0.10.1`; `schema_before` and `schema_after` |
-| `compact` | `VACUUM (FULL, ANALYZE)`, then hashes the three tables again | `ok unchanged` |
+| `compact` | `VACUUM (FULL)`, then a plain `VACUUM (ANALYZE)`, without which bitmagnet's index reads would be slower than they need be; then hashes the three tables again | `ok unchanged` |
 
-**`count shut_down_cleanly 0`** isn't a stop: PostgreSQL then replays its log. But the zip may have been made while the server ran. Go on only if `serve` gives the two counts above, and report it.
+**`fail shut_down`** means that the zip was made while its server ran, or after a crash. PostgreSQL can often repair that by itself. Tell the runner; with the runner's word, `clean-all`, add the line `UNCLEAN_OK=1` to `$C/config` and start again. The two counts in `serve` then show whether the data is whole.
 
 `fail unchanged` means that bitmagnet changed what Lodestar will import. Stop: the two systems wouldn't hold the same torrents.
 
@@ -224,7 +227,13 @@ docker ps --format '{{.Names}}' | grep '^cmp-' || echo "nothing runs"           
 sh "$C/step.sh" clean-all          # then: ok clean-all
 ```
 
-It first checks the original once more, and removes nothing if that has changed (`fail original_same`): tell the runner, because the copy may be needed. Then it removes both systems, the copy, the query lists and the passwords. If it was cut short, run it again. `$C/results*`, the logs, `$SRC` and the images stay until a later entry drops them. The original and `bitmagnet-restore` are as they were.
+It first checks the original once more, and removes nothing if that has changed (`fail original_same`): tell the runner, because the copy may be needed. Then it removes both systems, the copy, the query lists and the passwords. If it was cut short, run it again. `$C/results*`, the logs, `$SRC` and the images stay until a later entry drops them. The original is as it was.
+
+**`bitmagnet-restore` and `bitmagnet-restore-a` stay stopped,** with their containers and folders kept, also when the comparison was given up. They go only on the runner's word. When the 50M import needs them:
+
+```sh
+docker start bitmagnet-restore bitmagnet-restore-a
+```
 
 ## How the runner reads it
 

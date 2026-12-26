@@ -350,6 +350,33 @@ class Guards(unittest.TestCase):
             (self.work / "private/before").write_text("475\n")
             self.assertEqual(self.step("compact"), want, answer)
 
+    def test_other_counts_than_expected_are_a_stop(self):
+        rows = "torrents 12 1\\nfiles 34 2\\npieces 12 3\\n"
+        for expect, want in (("12 34", "ok serve"), ("12 35", "fail counts"), ("", "fail counts")):
+            self.clear()
+            self.after("copy")
+            (self.work / "postgres").mkdir()
+            self.config(self.original)
+            with open(self.work / "config", "a") as f:
+                f.write(f"EXPECT='{expect}'\n")
+            stub(self.tools, docker=f"""case "$*" in *hashtextextended*) printf '{rows}';; *-f\\ -*) grep -q bitmagnet_server && echo "bitmagnet_server is ready" || echo "bitmagnet_reader is ready";; esac""")
+            self.assertEqual(self.step("serve"), want)
+
+    def test_a_container_that_starts_between_two_turns_is_noticed(self):
+        self.after("sizes")
+        stub(self.tools, sync=f"touch {self.d}/turned", docker=f'''case "$*" in "ps --format"*) [[ ! -e {self.d}/turned ]] || echo other;; *State.Pid*) echo $$;; esac''',
+             python3='exit 0', cut="echo /")
+        with mock.patch.dict(os.environ, CMP_DROP="/dev/null"):
+            said = self.lines("turns")
+        self.assertRegex(said, r"\Aok turn1 .*\nfail others_run\n\Z")
+
+    def test_bitmagnets_pages_are_marked_after_the_compaction(self):
+        self.after("bitmagnet")
+        stub(self.tools, docker=f'[[ "$*" != *VACUUM* ]] || echo "${{@: -1}}" >>{self.d}/vacuums; echo 1')
+        (self.work / "private/before").write_text("1\n")
+        self.assertEqual(self.step("compact"), "ok compact")
+        self.assertEqual((self.d / "vacuums").read_text(), "VACUUM (FULL)\nVACUUM (ANALYZE)\n")
+
     def test_changed_tables_stop_the_compaction(self):
         self.after("bitmagnet")
         stub(self.tools, docker="echo 1")
@@ -409,7 +436,7 @@ class Guards(unittest.TestCase):
         link = zipfile.ZipInfo("data/pg_wal")
         link.create_system, link.external_attr = 3, 0o120777 << 16
         cases = {"a link": [(link, b"/elsewhere")], "a way out": [("../out", b"x")], "from the root": [("/etc/x", b"x")],
-                 "a backslash": [("data\\x", b"x")], "a name twice": [("data/base/1", b"x")],
+                 "a backslash": [("data\\x", b"x")], "a name twice": [("data/base/1", b"x")], "a name spelled twice": [("data/./base//1", b"x")],
                  "two folders": [("b/PG_VERSION", b"16"), ("b/global/pg_control", b"x")]}
         for why, more in cases.items():
             with self.subTest(why):
@@ -434,7 +461,14 @@ class Guards(unittest.TestCase):
         for state, want in (("shut down", "1"), ("in production", "0")):
             stub(self.tools, docker="exit 0")
             (self.tools / "docker").write_text((self.tools / "docker").read_text().replace("shut down", state))
-            self.assertIn(f"count shut_down_cleanly {want}\n", self.lines("copy"))
+            said = self.lines("copy")
+            self.assertIn(f"count shut_down_cleanly {want}\n", said)
+            self.assertTrue(said.endswith("ok copy\n" if want == "1" else "fail shut_down\n"), said)
+            self.clear()
+            with open(self.work / "config", "a") as f:
+                f.write("UNCLEAN_OK=1\n")
+            self.assertEqual(self.step("copy"), "ok copy")
+            self.config(self.original)
             self.clear()
 
     def test_nothing_runs_beside_a_measurement(self):
