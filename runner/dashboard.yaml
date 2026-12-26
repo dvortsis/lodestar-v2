@@ -725,6 +725,7 @@ placement:
   - X-flake-torrent-cache-promoted
   - X-flake-peer-check-port
   - X-flake-insights-table-toggle
+  - X-flake-axe-fade
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-ci-e2e-shards

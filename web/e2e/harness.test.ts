@@ -1,4 +1,5 @@
 // Self-tests of the harness: the OpenAPI mock, the theme rotation, and the keyboard-only guard.
+import { animationsEnded, expectNoA11yViolations } from './a11y';
 import { loadOperations, OpenApiMock, type OperationId, type Spec } from './mock/openapi-mock';
 import { fullPageAt, snapshotName } from './support/policy';
 import { rotationSeed, sampleThemes, OTHER_THEMES, ALL_THEMES } from './support/themes';
@@ -266,5 +267,34 @@ test.describe('keyboard-only guard', () => {
 		await page.locator('#a').click(); // locator clicks go through the real mouse path
 		expect((await kbd.pointerEvents()).length).toBeGreaterThan(0);
 		await page.evaluate(() => (window.__pointerUsed = [])); // consumed: teardown must pass
+	});
+});
+
+test.describe('axe waits until the page stands still', () => {
+	const show = (page: import('@playwright/test').Page, text: string, animation: string) =>
+		page.setContent(`<!doctype html><html lang="en"><title>Fade</title><style>
+			@keyframes fade { from { opacity: 0 } }
+			@keyframes turn { to { transform: rotate(1turn) } }
+			main { background: #fff; color: ${text}; animation: ${animation} }
+			</style><main><h1>Title</h1><p>Text</p></main></html>`);
+
+	test('text that is still fading in is read once it is there', async ({ page }) => {
+		await show(page, '#000', 'fade 3s linear');
+		await expectNoA11yViolations(page);
+	});
+
+	test('a real fault is still found after the fade', async ({ page }) => {
+		await show(page, '#ccc', 'fade 1s linear');
+		await expect(expectNoA11yViolations(page)).rejects.toThrow(/color-contrast/);
+	});
+
+	test("what never ends isn't waited for", async ({ page }) => {
+		await show(page, '#000', 'turn 1s linear infinite');
+		await animationsEnded(page);
+	});
+
+	test("an animation that doesn't end in time is named", async ({ page }) => {
+		await show(page, '#000', 'fade 600s linear');
+		await expect(animationsEnded(page, 3_000)).rejects.toThrow(/fade on <main/);
 	});
 });
