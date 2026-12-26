@@ -715,6 +715,7 @@ placement:
   - X-pill-focus
   - X-idle-not-stalled
   - X-dr-small-a
+  - X-dr-small-b
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job

@@ -32,7 +32,9 @@ const PLACE: readonly (readonly [RegExp, string])[] = [
 	[/^watch/, 'import']
 ];
 /** The settings no Settings screen offers: Search's own page has the grouping, nothing the others. */
-const NO_CONTROL = /(stremio|torznab)_adult$|group_v|^logging\.(event_|temporary)/;
+const NO_CONTROL = /group_v|^logging\.(event_|temporary)/;
+/** Settings the server keeps but that do nothing here yet: no row, as nobody can act on one. */
+export const UNUSED = /^(content\.stremio_adult|logging\.event_log_errors)$/;
 
 /** The screen that has a setting (or a section): `PLACE`, else `screenOf` its section. */
 export const placeOf = (
@@ -60,7 +62,7 @@ export function changedFromDefault(
 		const clients = section.fields.clients?.value as { id: string; name: string }[] | undefined;
 		for (const [name, v] of Object.entries(section.fields)) {
 			const spec = specOf(`${section.section}.${name}` as FieldKey);
-			if (!spec || v.source === 'default' || v.is_default) continue;
+			if (!spec || UNUSED.test(spec.key) || v.source === 'default' || v.is_default) continue;
 			const screen = placeOf(spec.key, screenOf);
 			const id = screen ?? section.section;
 			let group = groups.get(id);

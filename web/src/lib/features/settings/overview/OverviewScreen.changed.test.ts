@@ -56,7 +56,7 @@ it('names each row in words, and links it only where a Settings screen sets it',
 	});
 	expect(shown.sort()).toEqual(
 		[
-			['Adult torrents in Torznab On', null],
+			['Adult torrents in Torznab On', '/settings/outputs#content.torznab_adult'],
 			['Default client Living room', '/settings/integrations#integrations.default_client'],
 			['Density Compact', '/settings/appearance#preferences.density'],
 			['Download clients 1', '/settings/integrations#integrations.clients'],

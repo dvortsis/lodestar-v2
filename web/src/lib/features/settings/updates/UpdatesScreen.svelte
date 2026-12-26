@@ -564,6 +564,9 @@
 						{:else if waiting}
 							<!-- The version that waits for Windows may be an older one than this. -->
 							{m.settings_updates_waits_restart()}
+						{:else if !status.capability.can_install}
+							<!-- No Install now below: what to do instead, for this kind of installation. -->
+							{cause(noAuto ?? '')}
 						{:else}
 							{m.settings_updates_waits()}
 						{/if}

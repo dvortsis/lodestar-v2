@@ -48,6 +48,7 @@ test.describe('a Settings draft across sign-in', () => {
 		await page.getByRole('radio', { name: 'aggressive' }).check();
 		const bar = page.getByTestId('save-bar');
 		await expect(bar).toContainText('1 unsaved change', WAIT);
+		await expect(bar, 'its words stand clear of its edge').toHaveCSS('padding-left', '12px');
 
 		// The session ends: the save is refused with a 401.
 		session = false;

@@ -141,7 +141,12 @@
 
 		{#if workers.length === 0}
 			{#if allowed}
-				<EmptyState title={m.workers_empty_title()} text={m.workers_empty()} headingLevel={2}>
+				<EmptyState
+					class="x-large:px-0"
+					title={m.workers_empty_title()}
+					text={m.workers_empty()}
+					headingLevel={2}
+				>
 					{#snippet action()}
 						<Button onclick={() => (adding = true)}>{m.workers_add()}</Button>
 					{/snippet}
@@ -174,7 +179,9 @@
 									>
 								</th>
 								<td class="py-2 pe-3 font-mono text-caption break-all">
-									{w.external_ips.length > 0 ? w.external_ips.join(', ') : DASH}
+									{#if w.external_ips.length > 0}{w.external_ips.join(', ')}{:else}<span
+											class="font-sans text-small">{DASH}</span
+										>{/if}
 								</td>
 								<td class="py-2 pe-3 text-end tabular-nums" data-testid="worker-rate">{rate(w)}</td>
 								<td class="py-2 pe-3 text-end tabular-nums" data-testid="worker-spool"

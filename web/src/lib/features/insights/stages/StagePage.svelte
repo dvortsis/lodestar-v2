@@ -702,6 +702,7 @@
 								columns={t.columns}
 								rows={t.rows}
 								visible
+								untitled
 								testid="insights-table-{t.id}"
 							/>
 						{/if}

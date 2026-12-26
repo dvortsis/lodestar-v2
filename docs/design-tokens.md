@@ -54,7 +54,7 @@ utilities (`bg-primary`, `text-base-content`, `border-base-300`). Mapping from
 | `--color-base-300` | Divider: decorative separation only; never the only cue; no contrast minimum. **= `divider`** (§10.18, brand `border`) | `#DCE4E1` | `#354851` |
 | `--color-base-content` | Text on base-100/200 (≥ 4.5:1 on both; High Contrast ≥ 7:1) | `#243C44` | `#E5EEED` |
 | `--color-primary` | **= `primary-ink`**: links, primary buttons, focus ring (≥ 4.5:1 on bg and surface) | `#4A7789` | `#85AFC0` |
-| `--color-primary-content` | Text on `primary`: the higher-contrast of surface/background | `#FFFFFF` | `#141F25` |
+| `--color-primary-content` | Text on `primary`, and selected text (`::selection`, on a `primary` fill): the higher-contrast of surface/background (≥ 4.5:1 in every theme) | `#FFFFFF` | `#141F25` |
 | `--color-secondary` | Not a Lodestar role. Emitted equal to `--color-primary` so daisyUI classes stay valid; **`*-secondary` classes are banned by lint** | = primary | = primary |
 | `--color-secondary-content` | As above | = primary-content | = primary-content |
 | `--color-accent` | **Accent fill**: selected chips, tints. Never text or a boundary in light mode (2.65–2.89:1) | `#829F8A` | `#A0C3A7` |

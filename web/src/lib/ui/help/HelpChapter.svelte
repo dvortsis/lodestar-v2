@@ -57,8 +57,10 @@
 			<ul class="flex list-disc flex-col gap-2 ps-4" data-testid="help-items">
 				{#each chapter.items as item, i (i)}
 					<li>
-						{item()}
-						{#if TermHelp && chapter.terms?.[i]}<TermHelp term={chapter.terms[i]} />{/if}
+						<!-- A no-break space: the button never starts a line of its own. -->
+						{item()}{#if TermHelp && chapter.terms?.[i]}&nbsp;<TermHelp
+								term={chapter.terms[i]}
+							/>{/if}
 					</li>
 				{/each}
 			</ul>

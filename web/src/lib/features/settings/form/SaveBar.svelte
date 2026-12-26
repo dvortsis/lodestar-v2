@@ -49,7 +49,7 @@
 </script>
 
 <div
-	class="ls-bar sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-base-300 bg-base-100 py-2"
+	class="ls-bar sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-base-300 bg-base-100 px-3 py-2"
 	data-testid="save-bar"
 	bind:this={el}
 >

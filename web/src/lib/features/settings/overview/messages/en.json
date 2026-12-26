@@ -42,7 +42,6 @@
 	"settings_overview_workers_reason_server": "the workers' server couldn't start. The logs say why",
 	"settings_overview_name_show_adult": "Show adult content",
 	"settings_overview_name_torznab_adult": "Adult torrents in Torznab",
-	"settings_overview_name_stremio_adult": "Adult torrents in Stremio",
 	"settings_overview_name_export_adult": "Adult torrents in exports",
 	"settings_overview_name_update_mode": "How to update | off=Off | notify=Check and notify | auto=Install automatically | image=Container image updates",
 	"settings_overview_name_update_level": "Which releases | fixes=Fixes only (recommended) | features=Fixes and features | all=All releases",

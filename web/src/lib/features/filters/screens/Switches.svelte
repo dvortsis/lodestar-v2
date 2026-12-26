@@ -23,7 +23,7 @@
 <section class="flex flex-col gap-3" aria-labelledby="filters-core-h">
 	<h2 id="filters-core-h" class="text-body-lg font-semibold">{m.filters_core_heading()}</h2>
 	<p class="text-muted-text">{m.filters_core_help()}</p>
-	<ul class="flex flex-col gap-2" data-testid="filters-core">
+	<ul class="flex flex-col gap-4" data-testid="filters-core">
 		{#each o.core as r (r.id)}
 			{@const name = nameOf(r.id)}
 			<li class="flex flex-wrap items-center gap-3" data-testid="core-{r.id}">

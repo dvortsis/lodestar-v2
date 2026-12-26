@@ -82,7 +82,7 @@
 	"settings_about_conn_dht": "DHT 与对等节点",
 	"settings_about_conn_trackers": "Tracker",
 	"settings_about_conn_sources": "来源与插件",
-	"settings_about_conn_blocklist_subscriptions": "屏蔽列表订阅",
+	"settings_about_conn_blocklist_subscriptions": "黑名单订阅",
 	"settings_about_conn_integrations": "集成与通知",
 	"settings_about_conn_updates": "更新",
 	"settings_about_conn_companions": "配套组件",
