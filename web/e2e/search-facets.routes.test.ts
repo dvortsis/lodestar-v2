@@ -400,3 +400,27 @@ test('x-large: the in-flow rail stays 264 px wide', async ({ page, go, mock }) =
 	await expect(rail(page)).toBeVisible();
 	expect((await widths(page)).rail).toBeLessThanOrEqual(264);
 });
+
+test('forced colours keep the bars of the charts and of the composition', async ({
+	page,
+	mock
+}) => {
+	await page.emulateMedia({ forcedColors: 'active' });
+	await page.setViewportSize({ width: 1366, height: 900 });
+	serve(mock);
+	await page.goto('/search?q=lantern');
+	const bars = page.locator('[data-testid$="-histogram-bin"][data-empty="false"] > div');
+	await expect(bars.first()).toBeVisible();
+	for (const bar of await bars.all()) await expect(bar).toHaveCSS('border-top-width', '1px');
+	const parts = row(page, 1).locator('[data-group]');
+	await expect(parts.first()).toBeVisible();
+	for (const part of await parts.all()) await expect(part).toHaveCSS('border-top-width', '1px');
+	// The details' own bars, and none for a group with nothing in it.
+	await row(page, 1).locator('.rr-title').click();
+	const groups = page.getByTestId('detail-groups').locator('[aria-hidden="true"] > div');
+	await expect(groups.first()).toBeVisible();
+	for (const bar of await groups.all()) {
+		const empty = await bar.evaluate((el) => el.style.width === '0%');
+		await expect(bar).toHaveCSS('border-top-width', empty ? '0px' : '1px');
+	}
+});

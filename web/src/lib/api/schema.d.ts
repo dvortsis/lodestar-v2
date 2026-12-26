@@ -3686,6 +3686,10 @@ export interface components {
             /** @enum {string} */
             op: "sig";
             sig: string;
+        } | {
+            /** @enum {string} */
+            op: "regex";
+            pattern: string;
         };
         /** @enum {string} */
         AstNumField: "size" | "files" | "largest" | "piece" | "year" | "season" | "episode" | "junk" | "seeders" | "leechers" | "trackers" | "dht";

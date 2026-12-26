@@ -75,7 +75,7 @@
 					</div>
 				{:else}
 					<div
-						class="ins-fill"
+						class="ins-fill {item.value ? 'forced-colors:border' : ''}"
 						style:width={lengthPct(item.value, max)}
 						style:background-color={item.color}
 					></div>

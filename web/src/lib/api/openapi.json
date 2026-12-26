@@ -12863,6 +12863,25 @@
                 "type": "string"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "`/…/` or `name:/…/`: names the pattern matches anywhere, ignoring\ncase unless it holds `(?-i)`.",
+            "required": [
+              "pattern",
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "regex"
+                ]
+              },
+              "pattern": {
+                "type": "string"
+              }
+            }
           }
         ],
         "description": "A parsed query (§8), tagged by `op`."

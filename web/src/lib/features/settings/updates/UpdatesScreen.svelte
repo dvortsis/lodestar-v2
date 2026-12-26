@@ -562,7 +562,8 @@
 						{#if release.installs_at}
 							{m.settings_updates_installs_at({ when: when(release.installs_at) })}
 						{:else if waiting}
-							{m.settings_updates_notice_install_restart_body()}
+							<!-- The version that waits for Windows may be an older one than this. -->
+							{m.settings_updates_waits_restart()}
 						{:else}
 							{m.settings_updates_waits()}
 						{/if}

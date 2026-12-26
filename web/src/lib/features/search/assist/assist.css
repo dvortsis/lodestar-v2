@@ -72,6 +72,11 @@
 .assist-grow {
 	@apply min-w-0 flex-1;
 }
+/* The value keeps room to read what is typed: with too little beside the selects (a phone), it takes
+   the next line with the button. */
+.assist-field.assist-grow {
+	flex-basis: calc(var(--spacing) * 40);
+}
 .assist-mono {
 	font-family: var(--font-mono);
 }
