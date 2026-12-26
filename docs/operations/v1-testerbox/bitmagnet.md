@@ -76,7 +76,7 @@ docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revisi
 printf '%s=%q\n' ORIGINAL "$ORIGINAL" LI "$LI" BI "$BI" COMMIT "$COMMIT" BESIDE "$BESIDE" > "$C/config"
 ```
 
-- **The two restore containers stay stopped** until the comparison is over. Nothing on testerbox needs them meanwhile. Whether they go afterwards is the runner's word: the 50M import, which can still come in 1.0.x, reads both.
+- **The two restore containers stay stopped, also after the comparison,** with their folders kept: this sheet never starts them again. The runs that follow need the memory. The 50M import, which can still come in 1.0.x, reads both; its own steps start them. They go only on the runner's word.
 - **The steps that measure refuse to start** beside any other running container (`fail others_run`). The VPN's may stay: it's idle.
 - **bitmagnet v0.10.1 fits the data,** which v0.10.0 wrote. It adds one step of its own to the database at its first start (`schema_before 19`, `schema_after 20`).
 
