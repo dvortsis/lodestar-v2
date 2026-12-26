@@ -2,6 +2,7 @@
 """The client for the side-by-side comparison with bitmagnet, which compare.sh runs
 (docs/operations/v1-testerbox/bitmagnet.md). Standard library only.
 
+  unpack   a zip of a PostgreSQL 16 data folder -> a new folder, every file checked
   queries  names on stdin -> the private query file; prints counts and its SHA-256
   setup    claims a fresh Lodestar: the setup token on stdin, the password from a file
   ready    waits until the system answers searches; prints its counts
@@ -23,13 +24,17 @@ import math
 import os
 import random
 import re
+import shutil
+import stat
 import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path, PurePosixPath
 
 URL = {"lodestar": "http://127.0.0.1:8090", "bitmagnet": "http://127.0.0.1:3333"}
 PAGE = 50          # results per page, both systems
@@ -677,9 +682,64 @@ def cmd_compare(a):
                  row["p95_ms"]["lodestar_worse"], row["p95_ms"]["bitmagnet_better"]))
 
 
+# PostgreSQL needs these, and they're often empty: a zip can lack them.
+PG_FOLDERS = ("pg_commit_ts", "pg_dynshmem", "pg_logical/mappings", "pg_logical/snapshots", "pg_notify", "pg_replslot", "pg_serial",
+              "pg_snapshots", "pg_stat", "pg_stat_tmp", "pg_tblspc", "pg_twophase", "pg_wal/archive_status")
+
+
+def cluster_in(z):
+    """The files of the one PostgreSQL data folder in a zip, by their path in it. Raises SystemExit on anything
+    that wouldn't unpack to exactly that folder."""
+    files, seen = {}, set()
+    for i in z.infolist():
+        path = PurePosixPath(i.filename)
+        if path.is_absolute() or ".." in path.parts or "\\" in i.filename or path in seen:
+            raise SystemExit("STOP: the zip has a name that isn't a plain path, or the same one twice")
+        seen.add(path)
+        kind = stat.S_IFMT(i.external_attr >> 16)
+        if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
+            raise SystemExit("STOP: the zip holds a link or a special file")
+        if i.flag_bits & 1:
+            raise SystemExit("STOP: the zip is encrypted")
+        if not i.is_dir():
+            files[path] = i
+    tops = [p.parent for p in files if p.name == "PG_VERSION" and p.parent / "global/pg_control" in files]
+    if len(tops) != 1:
+        raise SystemExit(f"STOP: the zip holds {len(tops)} PostgreSQL data folders, not 1")
+    top = tops[0]
+    return {str(p.relative_to(top)): i for p, i in files.items() if p.is_relative_to(top)}
+
+
+def cmd_unpack(a):
+    with zipfile.ZipFile(a.zip) as z:
+        files = cluster_in(z)
+        if z.read(files["PG_VERSION"]).strip() != b"16":
+            raise SystemExit("STOP: not PostgreSQL 16")
+        if not a.out:
+            print(sum(i.file_size for i in files.values()) // 1024 + 1)
+            return
+        out = Path(a.out)
+        if any(out.iterdir()):
+            raise SystemExit("STOP: the folder isn't empty")
+        # A lock file that a server left. The copy has no server, and PostgreSQL then replays its log.
+        lock = files.pop("postmaster.pid", None)
+        for name, i in files.items():
+            to = out / name
+            to.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(i) as src, open(to, "xb") as dst:  # reading to the end checks the length and the CRC
+                shutil.copyfileobj(src, dst, 1 << 20)
+        for name in PG_FOLDERS:
+            (out / name).mkdir(parents=True, exist_ok=True)
+    print(f"count unpacked_files {len(files)}")
+    print(f"count left_a_lock {int(lock is not None)}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("unpack")
+    p.add_argument("--zip", required=True)
+    p.add_argument("--out", help="an empty folder; without it, prints the size in KiB")
     p = sub.add_parser("queries")
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--out", required=True)
@@ -712,7 +772,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd in ("measure", "known") and a.system == "lodestar" and not a.password_file:
         ap.error("lodestar needs --password-file")
-    {"queries": cmd_queries, "setup": cmd_setup, "ready": cmd_ready, "probe": cmd_probe,
+    {"unpack": cmd_unpack, "queries": cmd_queries, "setup": cmd_setup, "ready": cmd_ready, "probe": cmd_probe,
      "measure": cmd_measure, "compare": cmd_compare, "pick": cmd_pick, "known": cmd_known}[a.cmd](a)
 
 

@@ -9,7 +9,9 @@ rem waits for Enter here instead of closing it unread.
 set "LODESTAR_PORTABLE_WINDOW=1"
 rem Open the web page once the server has had a moment to start. It answers on
 rem this PC only (127.0.0.1) unless Settings > Network sets another address.
-start "" cmd /c "timeout /t 3 /nobreak >nul & start http://127.0.0.1:8090/"
+rem /d: a browser this starts would otherwise keep this folder in use, and
+rem Windows would refuse to delete it while the browser runs.
+start "" /d "%SystemRoot%" cmd /c "timeout /t 3 /nobreak >nul & start http://127.0.0.1:8090/"
 rem An update interrupted between its two renames leaves no lodestar.exe here and
 rem the previous version in data\bin: put it back. Never over an existing one.
 if not exist "%~dp0lodestar.exe" if exist "%~dp0data\bin\previous.exe" move "%~dp0data\bin\previous.exe" "%~dp0lodestar.exe" >nul && echo Lodestar put the previous version back after an interrupted update.

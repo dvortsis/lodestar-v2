@@ -691,6 +691,7 @@ placement:
   - X-cleanup-fits-quota
   - X-release-dead-code
   - X-index-bytes-1m
+  - X-insights-speed
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
@@ -699,11 +700,13 @@ placement:
   - X-workers-say-so
   - X-rollback-guide
   - X-upgrade-smoke-main
+  - X-upgrade-smoke-forms
   - X-release-ready
   - X-release-verify
   - X-release-sheet
   - X-release-level
   - X-vs-bitmagnet-testerbox
+  - X-vs-bitmagnet-inputs
   - X-update-notice-guide
   - X-update-failure-words
   - X-requeue-size-v10
