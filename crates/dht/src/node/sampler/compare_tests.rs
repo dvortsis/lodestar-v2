@@ -1,17 +1,29 @@
 //! The packed sampler against the one it replaced ([`Reference`]): the same
 //! operations give the same answers, in the same order, at every step.
 
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV6};
 
 use proptest::prelude::*;
 
 use super::reference::Sampler as Reference;
+use super::table::{BlockKey, IpKey};
 use super::*;
 use crate::compact::NodeId;
+
+/// The counts per IP, per block and per IPv6 /48.
+pub(super) type Shares = (
+    BTreeMap<IpKey, u32>,
+    BTreeMap<BlockKey, u32>,
+    BTreeMap<BlockKey, u32>,
+);
 
 #[derive(Debug, Clone)]
 enum Op {
     Offer(SocketAddr),
+    /// Offers many addresses of one place ([`crowd`]) and samples every
+    /// other one, so that the shares fill.
+    Crowd(u8, u8, u8),
     /// Takes the next candidate and samples it.
     Sample,
     /// Samples an address nobody offered.
@@ -23,7 +35,7 @@ enum Op {
     /// A late answer under another token, which changes nothing.
     Stale(u8),
     Restore(SocketAddr, u32),
-    Advance(u32),
+    Advance(Duration),
     Seal(u32),
 }
 
@@ -46,9 +58,25 @@ fn addr() -> impl Strategy<Value = SocketAddr> {
     ]
 }
 
+/// The `i`th address of a crowded place: a /24, one IP of it, an IPv6 /48,
+/// or one /64 of it. Each has more addresses than its share.
+fn crowd(place: u8, i: u8) -> SocketAddr {
+    let v6 = |net: u8, host: u8, port: u16| {
+        let ip = Ipv6Addr::new(0x2a01, 0, 7, net.into(), 0, 0, 0, host.into());
+        (ip, port).into()
+    };
+    match place {
+        0 => ([93, 184, 7, i % 14], 1 + u16::from(i / 14)).into(),
+        1 => ([93, 184, 7, 1], 1 + u16::from(i)).into(),
+        2 => v6(i % 7, i / 7 % 5, 1 + u16::from(i / 35)),
+        _ => v6(1, i % 5, 1 + u16::from(i / 5)),
+    }
+}
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         8 => addr().prop_map(Op::Offer),
+        2 => (0..4u8, 0..70u8, 1..80u8).prop_map(|(p, from, n)| Op::Crowd(p, from, n)),
         8 => Just(Op::Sample),
         2 => addr().prop_map(Op::Reserve),
         6 => (any::<u8>(), 0..30_000u32, 0..10u8).prop_map(|(i, s, k)| Op::Complete(i, s, k)),
@@ -57,7 +85,9 @@ fn op() -> impl Strategy<Value = Op> {
         2 => any::<u8>().prop_map(Op::Abort),
         1 => any::<u8>().prop_map(Op::Stale),
         1 => (addr(), 1..30_000u32).prop_map(|(a, s)| Op::Restore(a, s)),
-        5 => prop_oneof![1..5u32, 100..400u32, 5_000..30_000u32].prop_map(Op::Advance),
+        // Ends are kept to the nanosecond.
+        5 => (prop_oneof![1..5u64, 100..400u64, 5_000..30_000u64], 0..1_000_000_000u32)
+            .prop_map(|(s, ns)| Op::Advance(Duration::new(s, ns))),
         1 => (1..30_000u32).prop_map(Op::Seal),
     ]
 }
@@ -92,12 +122,73 @@ impl Both {
         both!(self, spill_counts());
         both!(self, spill_used());
         both!(self, full_time(now, true));
+        let shares: Shares = (
+            self.new.per_ip.iter().collect(),
+            self.new.per_network.iter().collect(),
+            self.new.per_allocation.iter().collect(),
+        );
+        prop_assert_eq!(shares, self.old.shares());
         let mut new: Vec<_> = self.new.restrictions(now).collect();
         let mut old: Vec<_> = self.old.restrictions(now).collect();
         new.sort_unstable();
         old.sort_unstable();
         prop_assert_eq!(new, old);
         Ok(())
+    }
+
+    /// [`Op::Crowd`]. The samples in flight go to `flying`.
+    fn crowd(
+        &mut self,
+        addrs: impl Iterator<Item = SocketAddr>,
+        token: &mut u64,
+        flying: &mut Vec<(SocketAddr, u64)>,
+        now: Instant,
+    ) -> Result<(), TestCaseError> {
+        for (n, addr) in addrs.enumerate() {
+            let id = NodeId([addr.port() as u8; 20]);
+            both!(self, offer(NodeInfo { id, addr }, now));
+            if n % 2 == 0
+                && let Some(n) = both!(self, next(now))
+            {
+                *token += 1;
+                if both!(self, reserve(n.addr, *token, now)) {
+                    flying.push((n.addr, *token));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The crowded places do fill their shares, so the comparison sees every
+/// limit reached.
+#[test]
+fn a_crowd_fills_every_share() {
+    for (place, ip, block, allocation) in [
+        (0, 5, MAX_PER_V4_NETWORK, 0),
+        (1, MAX_PER_IP, MAX_PER_IP, 0),
+        (2, 2, 10, MAX_PER_V6_ALLOCATION),
+        (3, 4, MAX_PER_V6_NETWORK, MAX_PER_V6_NETWORK),
+    ] {
+        let mut b = Both {
+            new: Sampler::with_capacity(400),
+            old: Reference::with_capacity(400),
+        };
+        let now = Instant::now();
+        let all = (0..150).map(|i| crowd(place, i));
+        b.crowd(all, &mut 0, &mut Vec::new(), now).unwrap();
+        b.same(now).unwrap();
+        let (ips, blocks, allocations) = b.old.shares();
+        let most = |m: Vec<u32>| m.into_iter().max().unwrap_or(0);
+        assert_eq!(
+            (
+                most(ips.into_values().collect()),
+                most(blocks.into_values().collect()),
+                most(allocations.into_values().collect())
+            ),
+            (ip, block, allocation),
+            "place {place}"
+        );
     }
 }
 
@@ -106,7 +197,7 @@ proptest! {
     #[test]
     fn packed_and_plain_agree(
         ops in proptest::collection::vec(op(), 1..200),
-        capacity in 1..24usize,
+        capacity in prop_oneof![2 => 1..24usize, 1 => 100..400usize],
         split in any::<bool>(),
         escalate in any::<bool>(),
     ) {
@@ -135,6 +226,10 @@ proptest! {
                 Op::Offer(addr) => {
                     let id = NodeId([addr.port() as u8; 20]);
                     both!(b, offer(NodeInfo { id, addr }, now));
+                }
+                Op::Crowd(place, from, n) => {
+                    let addrs = (from..from + n).map(|i| crowd(place, i));
+                    b.crowd(addrs, &mut token, &mut flying, now)?;
                 }
                 Op::Sample => {
                     if let Some(n) = both!(b, next(now)) {
@@ -180,8 +275,8 @@ proptest! {
                     let until = now + Duration::from_secs(u64::from(secs));
                     both!(b, restore(a, until));
                 }
-                Op::Advance(secs) => {
-                    now += Duration::from_secs(u64::from(secs));
+                Op::Advance(by) => {
+                    now += by;
                     both!(b, prune(now));
                 }
                 Op::Seal(secs) => {

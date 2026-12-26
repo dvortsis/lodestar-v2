@@ -312,6 +312,18 @@ impl Sampler {
                 .is_none_or(|a| count(&self.per_allocation, a) + sa < MAX_PER_V6_ALLOCATION)
     }
 
+    /// The counts per IP, per block and per IPv6 /48, as the packed tables
+    /// key them.
+    pub(super) fn shares(&self) -> super::compare_tests::Shares {
+        use super::table::{block_key, ip_key};
+        let blocks = |m: &Map<Network, u32>| m.iter().map(|(&k, &n)| (block_key(k), n)).collect();
+        (
+            self.per_ip.iter().map(|(&k, &n)| (ip_key(k), n)).collect(),
+            blocks(&self.per_network),
+            blocks(&self.per_allocation),
+        )
+    }
+
     /// Updates the shares after `addr` was (`was`) or wasn't tracked
     /// before a change.
     fn recount(&mut self, addr: &SocketAddr, was: bool) {
