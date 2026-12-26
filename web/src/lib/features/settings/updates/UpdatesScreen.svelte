@@ -343,9 +343,10 @@
 			for (;;) {
 				const lost = status?.rollback.lost_torrents;
 				// The container image's own version does the restore, an update installed over it or not;
-				// from 0.6.1 on it keeps the settings the dialog names. Null: it's the running version.
+				// 0.6.1 keeps some settings, 1.0 every choice. Null: it's the running version.
 				const image = status?.running.image_version ?? '';
 				const all = /^0\.([0-5]\.|6\.0(\D|$))/.test(image);
+				const some = image.startsWith('0.');
 				// 0.6.0 is the first release that can limit the crawl to a VPN interface.
 				const noInterface = /^0\.[0-5]\./.test(to === 'image' ? image : to);
 				// While the password is on its way, and once an answer closes the dialog, the status
@@ -373,12 +374,16 @@
 						restores === true
 							? all
 								? m.settings_updates_rollback_body_restores_all({ version: name })
-								: m.settings_updates_rollback_body_restores({ version: name })
+								: some
+									? m.settings_updates_rollback_body_restores({ version: name })
+									: m.settings_updates_rollback_body_library({ version: name })
 							: restores === false
 								? m.settings_updates_rollback_body_keeps({ version: name })
 								: all
 									? m.settings_updates_rollback_body_unknown_all({ version: name })
-									: m.settings_updates_rollback_body_unknown({ version: name }),
+									: some
+										? m.settings_updates_rollback_body_unknown({ version: name })
+										: m.settings_updates_rollback_body_unknown_library({ version: name }),
 						...(status?.rollback.revoked_key
 							? [m.settings_updates_rollback_revoked_key({ version: name })]
 							: []),

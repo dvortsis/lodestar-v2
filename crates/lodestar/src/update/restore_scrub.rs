@@ -15,7 +15,6 @@
 //! deletion, hold and purge the store it replaces recorded. A scrub that
 //! fails refuses the snapshot: the caller keeps the live store.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -24,26 +23,32 @@ use lodestar_store::open::{Access, open_file};
 use lodestar_store::rusqlite::{Connection, OptionalExtension};
 use lodestar_store::snapshots;
 
-use super::log_events::ROLLBACK_CREDENTIALS_REMOVED;
+use super::log_events::ROLLBACK_CHOICE_UNREADABLE;
 use crate::cli::util;
 
 /// What a restore does to the settings ([`snapshots::purge_for_restore`]),
 /// as every command that asks before one says it.
-pub const SETTINGS: &str = "Most settings go back to what they were then. The VPN interface, each \
-     source's and companion's own network setting and the webhook tokens stay as they are now.";
+pub const SETTINGS: &str = "Alerts, collections and API keys added since then are lost too. \
+     Your settings, sources, connected apps, companions, workers and filter rules stay as they are \
+     now.";
 /// What to do before going back to a version without the VPN interface
 /// setting.
 pub const KILL_SWITCH: &str = "If you use a VPN, turn on its kill switch first.";
 
-/// What going back to `version` means for the VPN interface, to follow
-/// other text: empty for 0.6.0, the first release with the setting, and
-/// later, and for `image` (this build, which has it).
+/// What a version before 0.6.0 does with the settings added since.
+pub const NEWER_SETTINGS: &str =
+    "doesn't know some newer settings; they apply again when you update.";
+
+/// What going back to `version` means for the VPN interface and the other
+/// settings it lacks, to follow other text: empty for 0.6.0, the first
+/// release with the interface, and later, and for `image` (this build,
+/// which has it).
 pub fn no_interface(version: &str) -> String {
     match super::layout::parse_version(version) {
         Some(v) if (v.major, v.minor) < (0, 6) => {
             format!(
                 " Version {v} can't limit crawling to a VPN interface: it uses any route. \
-                 {KILL_SWITCH}"
+                 {KILL_SWITCH} It also {NEWER_SETTINGS}"
             )
         }
         _ => String::new(),
@@ -85,19 +90,18 @@ pub fn scrub(live_db: &Path, snapshot: &Path, now: i64) -> Result<(), String> {
     })
 }
 
-/// Logs each of `plugins` ([`snapshots::losing_credentials`]), by the
-/// name this build knows it under.
-pub fn log_lost_credentials(plugins: &BTreeSet<String>) {
-    for plugin in plugins {
-        let known = lodestar_sources_plugins::catalogue::manifests().find(|m| m.id == plugin);
-        let plugin = known.map_or("unknown", |m| m.id);
-        lodestar_log::log_event!(ROLLBACK_CREDENTIALS_REMOVED, plugin = plugin);
+/// Logs each kind of choice in the store being replaced that the restored
+/// one doesn't have, as it couldn't be read. Best effort: the restore is
+/// done.
+pub fn log_unreadable_choices(live: &Connection) {
+    for setting in snapshots::unreadable_choices(live).unwrap_or_default() {
+        lodestar_log::log_event!(ROLLBACK_CHOICE_UNREADABLE, setting = setting);
     }
 }
 
 fn scrub_inner(live_db: &Path, snapshot: &Path, now: i64) -> Result<(), String> {
     let live = util::open_read_only(live_db).map_err(|e| e.to_string())?;
-    let lost = {
+    {
         let copy = open_file(snapshot, Access::ReadWrite, Duration::ZERO)
             .map_err(|e| format!("opening {}: {e}", snapshot.display()))?;
         let holds = |c: &Connection| has_table(c, "cs_hashes");
@@ -109,14 +113,11 @@ fn scrub_inner(live_db: &Path, snapshot: &Path, now: i64) -> Result<(), String> 
         }
         lodestar_pipeline::invalidate_hot(&copy)
             .map_err(|e| format!("marking the hot-column snapshot stale: {e}"))?;
-        let lost = snapshots::losing_credentials(&copy, &live)
-            .map_err(|e| format!("reading the settings of {}: {e}", snapshot.display()))?;
         copy.close()
             .map_err(|(_, e)| format!("closing {}: {e}", snapshot.display()))?;
-        lost
-    };
+    }
     match snapshots::purge_for_restore(&live, snapshot, now) {
-        Ok(Some(_)) => log_lost_credentials(&lost),
+        Ok(Some(_)) => log_unreadable_choices(&live),
         Ok(None) => {
             return Err(format!(
                 "this version can't remove deleted torrents from {}",
@@ -218,6 +219,56 @@ pub(crate) mod fixture {
             [],
         )
         .unwrap();
+    }
+
+    /// Saves a source that signs in with an account at `db`: `on`, with
+    /// its key, or off, with its key removed. Its consent stays.
+    pub fn save_account_source(db: &Path, on: bool) {
+        let mut store = Store::open(db, lodestar_store::StoreConfig::default()).unwrap();
+        let id = store.register_source("prowlarr", "1", 1).unwrap();
+        if on {
+            store
+                .set_settings_text(&[
+                    ("sources.consent.prowlarr", "consent"),
+                    ("sources.secret.prowlarr/api_key", "key"),
+                ])
+                .unwrap();
+        } else {
+            store
+                .update_settings_text(
+                    &[("sources.consent.prowlarr", "consent")],
+                    &["sources.secret.prowlarr/api_key"],
+                )
+                .unwrap();
+        }
+        store
+            .connection()
+            .execute(
+                "UPDATE sources SET state = ?2 WHERE id = ?1",
+                params![id.get(), if on { 0 } else { 2 }],
+            )
+            .unwrap();
+    }
+
+    /// The source is on with its key, or off without one, and still is
+    /// once a start has registered it.
+    pub fn assert_account_source(db: &Path, on: bool) {
+        let mut store = Store::open(db, lodestar_store::StoreConfig::default()).unwrap();
+        let state = if on {
+            lodestar_store::SourceState::Enabled
+        } else {
+            lodestar_store::SourceState::Disabled
+        };
+        store.register_source("prowlarr", "2", 2).unwrap();
+        let rows = store.sources().unwrap();
+        let row = rows.iter().find(|r| r.plugin == "prowlarr").unwrap();
+        assert_eq!(row.state, state);
+        let text = |key| store.setting_text(key).unwrap();
+        assert_eq!(
+            text("sources.secret.prowlarr/api_key").as_deref(),
+            on.then_some("key")
+        );
+        assert_eq!(text("sources.consent.prowlarr").as_deref(), Some("consent"));
     }
 
     /// The live store's deletions and holds.
@@ -499,6 +550,90 @@ mod tests {
         }
     }
 
+    /// Settings no version reads, a row of every kind, don't stop the
+    /// restore an update that failed runs, nor the start after it.
+    #[test]
+    fn settings_that_cant_be_read_stop_neither_the_restore_nor_the_start() {
+        use lodestar_pipeline::control::saved_settings;
+        use std::sync::{Arc, Mutex};
+
+        let s = setup();
+        let keys = [
+            "settings.content.show_adult",
+            "settings.logging.data",
+            "settings.network.http_bind",
+            "settings.network#revision",
+            "webhooks.sonarr.token_sha256",
+            "integrations.listener.8080",
+            "sources.consent.nyaa",
+            "sources.egress.nyaa",
+            "sources.schedule.nyaa",
+            "workers.prefs.1",
+            "companions.prowlarr.target",
+        ];
+        for db in [&s.live, &s.snap] {
+            let mut store = Store::open(db, StoreConfig::default()).unwrap();
+            let rows = keys.map(|k| (k, &[0xff, 0x00][..]));
+            store.update_settings_raw(&rows, &[]).unwrap();
+        }
+        scrub(&s.live, &s.snap, NOW).unwrap();
+        let store = Store::open(&s.snap, StoreConfig::default()).unwrap();
+        for key in keys {
+            let want = (key == "sources.egress.nyaa").then(String::new);
+            assert_eq!(store.setting_text(key).unwrap(), want, "{key}");
+        }
+        assert!(
+            saved_settings(&store, "nyaa", false)
+                .unwrap()
+                .egress
+                .is_err()
+        );
+        let config = crate::config::Config {
+            data_dir: s.live.parent().unwrap().to_path_buf(),
+            ..crate::config::Config::default()
+        };
+        crate::settings::Registry::load(&config, Arc::new(Mutex::new(store))).unwrap();
+    }
+
+    /// A worker quarantined or purged since the snapshot is refused in the
+    /// restored store, and one released since isn't.
+    #[test]
+    fn a_workers_standing_stays_as_it_is_now() {
+        use crate::cluster::quarantine::{Reason, Standing};
+        use lodestar_cluster::WorkerId;
+        use lodestar_pipeline::remote::Standing as _;
+
+        let s = setup();
+        let open = |db: &Path| Store::open(db, StoreConfig::default()).unwrap();
+        let seeded = |store: &Store| {
+            let standing = Standing::default();
+            standing.seed_from(store).unwrap();
+            standing
+        };
+        let mut snap = open(&s.snap);
+        let standing = seeded(&snap);
+        standing
+            .quarantine(&mut snap, WorkerId(3), Reason::Admin, NOW)
+            .unwrap();
+        drop(snap);
+        let mut live = open(&s.live);
+        // The ids up to 3 are issued.
+        live.set_settings_text(&[("cluster.next_worker", "4")])
+            .unwrap();
+        let standing = seeded(&live);
+        standing
+            .quarantine(&mut live, WorkerId(1), Reason::ReverifyFailed, NOW)
+            .unwrap();
+        standing.purge(&mut live, WorkerId(2), NOW).unwrap();
+        drop(live);
+        scrub(&s.live, &s.snap, NOW).unwrap();
+        let standing = seeded(&open(&s.snap));
+        assert!(standing.get(WorkerId(1)).quarantined());
+        assert_eq!(standing.last_purge(WorkerId(2)), Some(NOW));
+        assert!(standing.refuses_late(WorkerId(2)));
+        assert!(!standing.get(WorkerId(3)).refused());
+    }
+
     /// A live store that can't be read refuses the restore, says which
     /// file, and leaves both as they were.
     #[test]
@@ -520,7 +655,8 @@ mod tests {
         for version in ["0.5.0", "0.5.1", "0.5.2-rc.1"] {
             let want = format!(
                 " Version {version} can't limit crawling to a VPN interface: it uses any route. \
-                 If you use a VPN, turn on its kill switch first."
+                 If you use a VPN, turn on its kill switch first. It also doesn't know some newer \
+                 settings; they apply again when you update."
             );
             assert_eq!(no_interface(version), want);
         }

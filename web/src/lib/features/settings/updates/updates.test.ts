@@ -1215,7 +1215,7 @@ describe('the Updates screen', () => {
 				'Roll back to 0.5.0'
 			);
 			expect(screen.getByTestId('password-dialog-body-1').textContent).toBe(
-				"Version 0.5.0 can't limit crawling to a VPN interface: it uses any route. If you use a VPN, turn on its kill switch first."
+				"Version 0.5.0 can't limit crawling to a VPN interface: it uses any route. If you use a VPN, turn on its kill switch first. It also doesn't know some newer settings; they apply again when you update."
 			);
 			expect(mutations()).toEqual([]);
 			await fireEvent.input(input, { target: { value: PW } });
@@ -1247,7 +1247,7 @@ describe('the Updates screen', () => {
 			['image', null],
 			[
 				'0.5.1',
-				"Version 0.5.1 can't limit crawling to a VPN interface: it uses any route. If you use a VPN, turn on its kill switch first."
+				"Version 0.5.1 can't limit crawling to a VPN interface: it uses any route. If you use a VPN, turn on its kill switch first. It also doesn't know some newer settings; they apply again when you update."
 			]
 		])('to %s, the dialog says what stays and what that version lacks', async (to, lacks) => {
 			offer();
@@ -1257,7 +1257,7 @@ describe('the Updates screen', () => {
 			await fireEvent.click(await screen.findByTestId('updates-rollback'));
 			const first = await screen.findByTestId('password-dialog-body-0');
 			expect(first.textContent).toContain(
-				"Your VPN interface, each source's and companion's own network setting and your webhook tokens stay as they are now"
+				'Your settings, sources, connected apps, companions, workers and filter rules stay as they are now.'
 			);
 			const body = screen.getAllByTestId(/^password-dialog-body-/).map((p) => p.textContent);
 			expect(body.slice(1)).toEqual([
@@ -1269,7 +1269,7 @@ describe('the Updates screen', () => {
 			expect(mutations()).toEqual([]);
 		});
 
-		// The container image's version does the restore; from 0.6.1 on it keeps the settings.
+		// The container image's version does the restore: 0.6.1 keeps some settings, 1.0 every choice.
 		it.each<[image: string | null, to: string, restores: boolean | undefined, says: string[]]>([
 			['0.6.0', '0.6.1', true, ['all', 'check']],
 			['0.6.0', '0.6.1', undefined, ['all', 'check']],
@@ -1281,8 +1281,11 @@ describe('the Updates screen', () => {
 			['0.6.1', 'image', undefined, ['most']],
 			['0.6.10', '0.6.11', true, ['most']],
 			['0.10.0', '0.10.1', true, ['most']],
-			[null, '0.6.1', true, ['most']],
-			[null, '0.6.1', undefined, ['most']]
+			['1.0.0', '1.0.1', true, ['library']],
+			['1.0.0', 'image', undefined, ['library']],
+			[null, '0.6.1', true, ['library']],
+			[null, '0.6.1', undefined, ['library']],
+			[null, '0.5.1', true, ['library', 'lacks']]
 		])('image %s, back to %s, restoring %s: it says %j', async (image, to, restores, says) => {
 			offer();
 			status.running = { ...status.running, image_version: image };
@@ -1302,8 +1305,9 @@ describe('the Updates screen', () => {
 			const texts = {
 				all: 'settings and data changed since then are lost',
 				most: 'most settings go back to what they were',
+				library: 'alerts, collections and API keys added since then are lost. Your settings,',
 				check: 'Check VPN interface in Settings afterwards.',
-				lacks: `Version ${image} can't limit crawling to a VPN interface`
+				lacks: `Version ${to === 'image' ? image : to} can't limit crawling to a VPN interface`
 			};
 			const said = Object.entries(texts).filter(([, text]) => body.includes(text));
 			expect(said.map(([name]) => name)).toEqual(says);
@@ -1516,9 +1520,9 @@ describe('the Updates screen', () => {
 				return pw.last!.body.join(' ');
 			};
 
-			it('true: data returns to before the update, changes are lost', async () => {
+			it('true: the library returns to before the update, what was added is lost', async () => {
 				const body = await ask1(true);
-				expect(body).toContain('goes back to its state from before the update');
+				expect(body).toContain('library goes back to what it was before the update');
 				expect(body).toContain('3 torrents');
 			});
 
@@ -1533,14 +1537,14 @@ describe('the Updates screen', () => {
 				for (const v of [undefined, null]) {
 					const body = await ask1(v);
 					expect(body).toContain('If the last update changed how your data is stored');
-					expect(body).not.toContain('torrents');
+					expect(body).not.toContain('This removes');
 					expect(body).not.toContain('Your data and settings stay as they are');
 				}
 			});
 
 			it('follows the field while the dialog is open; Cancel then sends nothing', async () => {
 				pw.answer = 'hold';
-				expect(await ask1(true)).toContain('goes back to its state');
+				expect(await ask1(true)).toContain('library goes back to what it was');
 				const before = pw.count;
 				status.rollback = { ...status.rollback, restores_store: false };
 				const handler = events.on.mock.calls.findLast((c) => c[0] === 'updates')![1];

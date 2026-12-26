@@ -63,6 +63,7 @@ A later slice adds:
 2. **One registration line** in `Registry::load`, in display order.
 3. **A subscriber** for each live field, started in `services.rs` with `registry.subscribe::<T>()`.
 4. **A new environment variable** goes in `config::ENV_VARS` too, or its source is reported as the file's.
+5. **A rollback keeps every setting as it is now.** That needs nothing from you, but a new field gets an entry in `crates/store/src/settings_class.rs` with the store schema it comes with. A store from before the field then leaves the copy's value alone. A key outside `settings.` must have an entry there: a debug build refuses to save one that isn't listed.
 
 The tests in `tests.rs` and `screen_tests.rs` walk every registered section, so a new one is covered for its schema, message keys and sources. Add its own validation and live tests beside them, and a golden case in `api_tests.rs` (`LODESTAR_BLESS=1 cargo test -p lodestar settings::api_tests`).
 

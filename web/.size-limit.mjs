@@ -2131,7 +2131,8 @@ export default [
 																// Windows has a notice, a rollback that stopped has words, and the newer of two answers wins.
 																// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 46,400 → 46,437 B, measured 46,425 B: which update waits for Windows.
 																// X-dr-small-b (runner grant, 2026-12-26: measured + 12 B): 46,437 → 46,500 B, measured 46,488 B: what to do when an install can’t update itself.
-																'46590 B'
+																// X-sec-SD-15 (runner grant, 2026-12-26: measured + 100 B): 46,590 → 46,895 B, measured 46,795 B: the Roll back dialog says what stays and what goes back.
+																'46895 B'
 															: '45 KB'
 		)
 	),
