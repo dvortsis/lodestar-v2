@@ -716,6 +716,7 @@ placement:
   - X-idle-not-stalled
   - X-dr-small-a
   - X-dr-small-b
+  - X-guide-shots-refresh
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job

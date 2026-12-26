@@ -21,10 +21,10 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 4.6 | Insights exception for a data folder on a FUSE or network filesystem | Fixture capture | Pending; needs a `data_filesystem` fixture in `web/e2e/docs/shots.docs.ts` |
 | 4.7 | Insights exception with the `netsh` command | Fixture capture | Pending; needs an `ephemeral_ports` fixture in `web/e2e/docs/shots.docs.ts` |
 | 4.8 | Updates status card with a version available and Install now (newer than v0.5.1) | Fixture capture | Pending; needs a Windows updates fixture in `web/e2e/docs/shots.docs.ts`; until then `windows-update-status-illustration.svg` (source: `web/src/lib/features/settings/updates/messages/en.json`) |
-| 5.1 | Search with facets and composition bars | Existing mock fixtures | Present; pending v0.5.1 verification (`search-light.png`, `search-dark.png`) |
-| 5.2 | Torrent detail drawer | Existing mock fixtures | Present; pending v0.5.1 verification (`detail-light.png`, `detail-dark.png`) |
-| 5.3 | Discover and Insights | Existing mock fixtures | Present; pending v0.5.1 verification (`discover-{light,dark}.png`, `insights-{light,dark}.png`) |
-| 5.3 | Status pill in normal and stalled states | Release UI | Pending release capture |
+| 5.1 | Search with facets, composition bars and the status pill | Mock fixtures | Present (`search-light.png`, `search-dark.png`, from `npm run docs:shots`). The torrents are made up |
+| 5.2 | Torrent detail drawer for the first result | Mock fixtures | Present (`detail-light.png`, `detail-dark.png`, from `npm run docs:shots`). The torrents are made up |
+| 5.3 | Discover and Insights | Mock fixtures | Present (`discover-{light,dark}.png`, `insights-{light,dark}.png`, from `npm run docs:shots`) |
+| 5.3 | Status pill in the stalled state | Release UI | Pending release capture; the normal state is in Figures 5.1 to 5.3 |
 | 7.2 | Settings → Outputs with the Torznab address and a key named Prowlarr | Mock fixtures | Present (`outputs-light.png`, `outputs-dark.png`, from `npm run docs:shots`); newer than v0.5.1. The address shows the test server's origin |
 | 7.3 | Prowlarr's Generic Torznab form with URL, API Path `/api` and API Key | Owner | Pending capture from Prowlarr, with the key hidden and the version in the caption |
 | 7.8 | bitmagnet export section of Settings → Outputs | Mock fixtures | Present (`outputs-export-light.png`, `outputs-export-dark.png`); newer than v0.5.1 |
@@ -32,6 +32,7 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 8.5 | Settings → Companions with qBittorrent, its health and the Install dialog (newer than v0.5.1) | Fixture capture | Pending; `companions.routes.test.ts` has no docs shots yet, so add a test to `web/e2e/docs/shots.docs.ts`; until then `images/companions/companions-screen-illustration.svg` (labels from `web/src/lib/features/settings/companions/messages/en.json`) |
 | 8.5 | The Install dialog's **Sandbox** line, with the warning and the checkbox at **Off** (newer than v0.5.1) | Fixture capture | Pending; needs a test in `web/e2e/docs/shots.docs.ts` |
 | 8.5 | A companion row held with **Not started: its sandbox level dropped**, its two levels and **Start at this level** (newer than v0.5.1) | Fixture capture | Pending; needs a test in `web/e2e/docs/shots.docs.ts` and a fixture row with `held` |
+| 8.7 | The row of a qBittorrent the reader runs, with its address | Mock fixtures | Present (`companions/companions-added.png`, from `npm run docs:shots`); newer than v0.5.1. It leaves the login setting out |
 | 8.4 | Unraid `flash` share showing `config/plugins/dockerMan/templates-user` | Owner | Pending host capture |
 | 8.5 | qBittorrent Tools → Options → Web UI with IP address `127.0.0.1` (Windows) | Owner | Pending capture from qBittorrent, with the version in the caption |
 | 9.4 | Add a worker dialog with Docker selected and an example token | Fixture capture | Present (`workers/workers-add.png`, from `npm run docs:shots`); newer than v0.5.1. The token is an example, not a real one |
@@ -39,6 +40,6 @@ The setup illustration uses labels from `web/src/lib/features/auth/messages/en.j
 | 9.6 | The Windows installer's mode page and Join an existing Lodestar page | Owner | Pending host capture, with the token field empty and the Windows version in the caption |
 | 9.7 | Settings → Workers with three example workers | Fixture capture | Present (`workers/workers-list.png`, from `npm run docs:shots`); newer than v0.5.1 |
 | 9.7 | A worker's details with its actions and budget | Fixture capture | Present (`workers/workers-drawer.png`, from `npm run docs:shots`); newer than v0.5.1 |
-| 9.7 | Status pill with the fleet ("· 3 workers · 4.2k/h") and Insights By worker with Marginal gain | Fixture capture | Pending; needs a fleet and a per-worker stage fixture in `web/e2e/docs/shots.docs.ts` |
+| 9.7 | Insights By worker with Marginal gain | Fixture capture | Pending; needs a per-worker stage fixture in `web/e2e/docs/shots.docs.ts`. The status pill with the fleet is in `workers/workers-list.png` |
 
 `sources-{light,dark}.png` remain development assets. The guide does not use them.
