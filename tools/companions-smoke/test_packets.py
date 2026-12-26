@@ -33,9 +33,9 @@ def ports(to: int) -> bytes:
     return struct.pack("!HHHH", 40000, to, 8, 0)
 
 
-def wireguard(source: int = 40000, first: bytes = b"\x04\0\0\0") -> bytes:
+def wireguard(source: int = 40000, first: bytes = b"\x04\0\0\0", to: int = PORT, more: int = 28) -> bytes:
     """A UDP packet to the server's port, a WireGuard one unless told."""
-    return struct.pack("!HHHH", source, PORT, 40, 0) + first + bytes(28)
+    return struct.pack("!HHHH", source, to, 12 + more, 0) + first + bytes(more)
 
 
 def unreachable(about: int = 40000, to: str = SERVER, code: int = 3, source: int = PORT, sender: str = SERVER) -> bytes:
@@ -69,7 +69,9 @@ class Kinds(unittest.TestCase):
         cases = {
             "UDP to 198.18.0.2 port 51820": v4(17, SERVER, wireguard(first=b"\x05\0\0\0")),
             "UDP to 198.18.0.2 port 53": v4(17, SERVER, ports(53)),
-            "UDP to 198.18.0.3 port 51820": v4(17, "198.18.0.3", ports(PORT)),
+            # WireGuard's own words, to somewhere else.
+            "UDP to 198.18.0.3 port 51820": v4(17, "198.18.0.3", wireguard()),
+            "UDP to 198.18.0.2 port 51821": v4(17, SERVER, wireguard(to=51821)),
             "TCP to 198.18.0.2 port 51820": v4(6, SERVER, ports(PORT)),
             "TCP to 1.1.1.1 port 443": v4(6, "1.1.1.1", ports(443)),
             "an ICMP message to the VPN server": v4(1, SERVER, b"\x03\x03\0\0"),
@@ -87,6 +89,12 @@ class Kinds(unittest.TestCase):
         # Neighbour discovery that names a far address and could be routed.
         for hops in (64, 255):
             self.assertNotIn(self.kind(v6(58, "2606:4700:4700::1111", bytes([135, 0, 0, 0]), hops=hops)), packets.OK)
+        # A ping of a neighbour isn't discovery, and the next network is no
+        # neighbour.
+        for f in (v6(58, "fd5a:51:820::1", bytes([128, 0, 0, 0])), v6(58, "fe80::1", bytes([1, 0, 0, 0])),
+                  v6(58, "fd5a:51:820:1::1", bytes([135, 0, 0, 0]))):
+            self.assertNotIn(self.kind(f), packets.OK)
+        self.assertEqual(self.kind(v4(17, SERVER, wireguard(more=27))), "UDP to 198.18.0.2 port 51820")
         for first in (b"\x04\0\0\x01", b"\0\0\0\0"):
             self.assertNotIn(self.kind(v4(17, SERVER, wireguard(first=first))), packets.OK)
 
@@ -107,6 +115,10 @@ class Captures(unittest.TestCase):
         whole = pcap(theirs, v4(17, SERVER, wireguard()), v4(6, "1.1.1.1", ports(443)))
         got = packets.sent(whole, BRIDGE, SERVER, PORT, [("all", 0)])
         self.assertEqual(got, {"all": {packets.TUNNEL: 1, "TCP to 1.1.1.1 port 443": 1}})
+
+    def test_a_frame_too_short_to_read_counts(self):
+        for short in (b"", b"\xff" * 13):
+            self.assertEqual(packets.sent(pcap(short), BRIDGE, SERVER, PORT, [("all", 0)]), {"all": {"unreadable": 1}})
 
     def test_each_packet_counts_in_its_phase(self):
         tunnel, leak = v4(17, SERVER, wireguard()), v4(6, "1.1.1.1", ports(443))
