@@ -726,6 +726,7 @@ fn wait_for_exec(pid: u32, launcher: &Path, wait: Duration) -> Result<(), &'stat
     let marker = format!("{PLAN_ENV}=");
     let until = Instant::now() + wait;
     let mut pause = Duration::from_micros(100);
+    let mut gone = false;
     loop {
         // Exec'd: it's no longer the launcher's executable, and its
         // environment (readable, so not mid-exec) has no plan. Both,
@@ -747,8 +748,11 @@ fn wait_for_exec(pid: u32, launcher: &Path, wait: Duration) -> Result<(), &'stat
             return Ok(());
         }
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        let state = stat.rsplit_once(") ").and_then(|(_, s)| s.chars().next());
-        if matches!(state, None | Some('Z' | 'X')) {
+        // Two looks in a row: as an `exec` in another thread ends, one look
+        // can still meet the first thread, dead and alone. A launcher that
+        // exited stays as it is until its parent collects it.
+        let was = std::mem::replace(&mut gone, exited(&stat));
+        if gone && was {
             return Err(exit_reason(&stat));
         }
         if Instant::now() >= until {
@@ -757,6 +761,28 @@ fn wait_for_exec(pid: u32, launcher: &Path, wait: Duration) -> Result<(), &'stat
         // Blocking is fine: CMP-4a runs spawns on the blocking pool.
         std::thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(20));
+    }
+}
+
+/// Whether the process whose `/proc/<pid>/stat` this is has exited, or
+/// couldn't be read. A zombie with another thread left hasn't: while a
+/// thread other than the first `exec`s, the first one shows as a zombie
+/// until the new program takes its place. (Lodestar's launcher has one
+/// thread. A test's has two.) One that's really exiting is down to one
+/// thread at a later look.
+fn exited(stat: &str) -> bool {
+    let Some((_, rest)) = stat.rsplit_once(") ") else {
+        return true;
+    };
+    let mut fields = rest.split_whitespace();
+    match fields.next() {
+        // `num_threads` is field 20; the state is field 3.
+        Some("Z") => fields
+            .nth(20 - 4)
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_none_or(|n| n <= 1),
+        Some("X") | None => true,
+        Some(_) => false,
     }
 }
 
@@ -806,6 +832,36 @@ mod tests {
         ) {
             let _ = mounts(&table).count();
             let _ = fs_view(&table, Path::new(OsStr::from_bytes(&path)));
+        }
+    }
+
+    /// Each `/proc/<pid>/stat` as Linux writes it, the launcher's name
+    /// with a `)` in it included.
+    #[test]
+    fn a_zombie_with_threads_left_is_mid_exec_not_exited() {
+        let stat = |state: &str, threads: &str| {
+            format!(
+                "16605 (a) Z (b) {state} 16462 16605 21984 0 -1 4227084 95 0 0 0 0 0 0 0 20 0 \
+                 {threads} 0 5012 0 0 18446744073709551615 0 0 0 0 0 0 0 0 1088 0 0 0 17 1 0 0 0 0 \
+                 0 0 0 0 0 0 0 0 0\n"
+            )
+        };
+        assert!(!exited(&stat("Z", "2")));
+        assert!(exited(&stat("Z", "1")));
+        assert!(exited(&stat("Z", "0")));
+        assert!(exited(&stat("X", "1")));
+        for running in ["R", "S", "D", "T", "t"] {
+            assert!(!exited(&stat(running, "1")), "{running}");
+        }
+        // Nothing to read: gone.
+        for cut in [
+            "",
+            "16605 (a",
+            "16605 (a) ",
+            "16605 (a) Z",
+            "16605 (a) Z 1 2",
+        ] {
+            assert!(exited(cut), "{cut:?}");
         }
     }
 
