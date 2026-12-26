@@ -229,7 +229,7 @@ No `rounded-full` on containers or primary buttons. Tailwind's default
 | `--size-selector` | 0.25rem | daisyUI selector base unit (checkbox, radio, toggle). |
 | `--control-height` | 40px | Default control height, for non-daisyUI controls (Bits UI triggers, segmented control). |
 | `--control-height-dense` | 32px | Dense toolbar/facet control height. |
-| `--query-bar-height` | 48px | The query bar (§10.4). |
+| `--query-bar-height` | 48px | The query bar's height at the usual text size (§10.4), for what makes room for it. The bar itself is a line of its text and its padding high, so it grows with larger text (X-search-box-large-text). |
 | `--target-min` | 44px | Minimum hit target under `@media (pointer: coarse)`: every target grows to ≥ 44 × 44. |
 | `--icon-size-row` | 16px | Icons in rows. |
 | `--icon-size-nav` | 20px | Icons in the toolbar and navigation. |

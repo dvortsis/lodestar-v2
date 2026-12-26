@@ -522,6 +522,31 @@ fn data_alone_is_the_folder_everything_uses() {
     assert!(!log.contains("data_dir_mismatch"), "{log}");
 }
 
+/// With nobody left to read stderr, a worker still ends with its own exit
+/// status, not a panic's (101).
+#[test]
+fn nobody_reading_stderr_changes_no_exit_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("w");
+    for (args, code) in [(&[][..], 1), (&["--rotate-key"], 0), (&["--join", "x"], 1)] {
+        let (reader, stderr) = std::io::pipe().unwrap();
+        drop(reader);
+        let exit = Command::new(env!("CARGO_BIN_EXE_lodestar"))
+            .arg("worker")
+            .args(args)
+            .arg("--data")
+            .arg(&dir)
+            .env_remove("LODESTAR_DATA_DIR")
+            .env_remove("LODESTAR_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(stderr)
+            .status()
+            .unwrap();
+        assert_eq!(exit.code(), Some(code), "{args:?}");
+    }
+}
+
 /// Started as root, `--data` gets the privilege drop's own checks, the same
 /// as `LODESTAR_DATA_DIR`: the filesystem root and a symlink are refused,
 /// and nothing is owned. (Skipped when not root, like `tests/privdrop.rs`.)

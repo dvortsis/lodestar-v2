@@ -7,6 +7,7 @@
 	import './overlays.css';
 
 	interface Props {
+		/** Empty: nothing opens, and the trigger stays the same element when words come or go. */
 		content: string | Snippet;
 		/** Renders the trigger element; spread `props` onto it. */
 		trigger: Snippet<[{ props: Record<string, unknown> }]>;
@@ -24,10 +25,19 @@
 		open = $bindable(false),
 		shared = false
 	}: Props = $props();
+
+	// Bits UI leaves a disabled root open, and it would show by itself once words come back: it's
+	// closed when they go. A pending opening is caught too, as this reads `open`.
+	$effect(() => {
+		if (open && !content) open = false;
+	});
+	// The last words stay while the box fades out.
+	let last = '' as string | Snippet;
+	const shown = $derived(content ? (last = content) : last);
 </script>
 
 {#snippet tip()}
-	<Tooltip.Root bind:open {delayDuration}>
+	<Tooltip.Root bind:open {delayDuration} disabled={!content}>
 		<Tooltip.Trigger>
 			{#snippet child({ props })}
 				{@render trigger({ props })}
@@ -40,7 +50,7 @@
 				role="tooltip"
 				class="ls-pop z-50 max-w-xs rounded-field border border-base-300 bg-base-100 px-2 py-1 text-small text-base-content"
 			>
-				{#if typeof content === 'string'}{content}{:else}{@render content()}{/if}
+				{#if typeof shown === 'string'}{shown}{:else}{@render shown()}{/if}
 			</Tooltip.Content>
 		</Tooltip.Portal>
 	</Tooltip.Root>

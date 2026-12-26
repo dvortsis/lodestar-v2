@@ -641,6 +641,8 @@
 	"settings_logging_ev_pipeline_lease_missing_h": "A torrent's work claim was lost.",
 	"settings_logging_ev_pipeline_prepare_failed_n": "Prepare step failed",
 	"settings_logging_ev_pipeline_prepare_failed_h": "Getting a torrent ready for processing failed.",
+	"settings_logging_ev_pipeline_prepare_crashed_n": "One torrent skipped",
+	"settings_logging_ev_pipeline_prepare_crashed_h": "A worker couldn't process one torrent and went on with the next. There's nothing to do unless this happens often. Then use Copy diagnostics (Settings → About) and report the problem.",
 	"settings_logging_ev_pipeline_checkpoint_failed_n": "Checkpoint failed",
 	"settings_logging_ev_pipeline_checkpoint_failed_h": "Progress couldn't be checkpointed.",
 	"settings_logging_ev_pipeline_snapshot_expired_n": "Old snapshot removed",

@@ -641,6 +641,8 @@
 	"settings_logging_ev_pipeline_lease_missing_h": "某个种子的工作认领已丢失。",
 	"settings_logging_ev_pipeline_prepare_failed_n": "准备步骤失败",
 	"settings_logging_ev_pipeline_prepare_failed_h": "为处理种子做准备时失败。",
+	"settings_logging_ev_pipeline_prepare_crashed_n": "跳过了一个种子",
+	"settings_logging_ev_pipeline_prepare_crashed_h": "工作节点无法处理某个种子，已继续处理下一个。除非经常发生，否则无需操作；如果经常发生，请使用“复制诊断信息”（设置 → 关于）并报告问题。",
 	"settings_logging_ev_pipeline_checkpoint_failed_n": "检查点失败",
 	"settings_logging_ev_pipeline_checkpoint_failed_h": "无法为进度创建检查点。",
 	"settings_logging_ev_pipeline_snapshot_expired_n": "旧快照已清除",

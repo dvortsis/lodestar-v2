@@ -692,6 +692,7 @@ placement:
   - X-release-dead-code
   - X-index-bytes-1m
   - X-insights-speed
+  - X-flake-insights-print
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
@@ -710,6 +711,7 @@ placement:
   - X-update-notice-guide
   - X-update-failure-words
   - X-update-outcomes
+  - X-pill-focus
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
@@ -1141,6 +1143,7 @@ placement:
   - X-search-route-room
   - X-va-page-frame-b
   - X-va-large-text
+  - X-search-box-large-text
   - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
@@ -1321,6 +1324,7 @@ placement:
   - X-import-verify-refetch
   - X-verify-feed-share
   - X-verify-opened-first
+  - X-open-means-open
   - X-sig-change-aside
   - X-healthz-cold-start
   - X-healthz-count-async

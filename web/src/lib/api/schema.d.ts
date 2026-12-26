@@ -2672,10 +2672,12 @@ export interface paths {
         put?: never;
         /**
          * Says that somebody opened a torrent
-         * @description The detail drawer and the torrent's page send it once when they open. If
-         *     it's an import that isn't verified yet, Lodestar asks the network for its
-         *     metadata next. Loading the details doesn't say so: the app also does that
-         *     for a result the pointer rests on.
+         * @description The detail drawer and the torrent's page send it once when they open.
+         *     Lodestar then asks others about that torrent, as your settings allow: the
+         *     trackers for its peer counts, the sources you turned on that look a
+         *     torrent up, and the network for the metadata of an import that isn't
+         *     verified yet. Loading the details asks nobody: the app also does that for
+         *     a result the pointer rests on.
          */
         post: operations["openTorrent"];
         delete?: never;

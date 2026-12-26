@@ -57,6 +57,13 @@ pub fn within<T>(most: usize, judge: impl FnOnce() -> T) -> Judgment<T> {
     }
 }
 
+/// Lets go of everything this thread keeps from one judgment to the next.
+/// For the caller that caught a judgment's panic: what it was writing then
+/// may be half done, and the next one mustn't read it.
+pub fn start_over() {
+    crate::normalize::start_over();
+}
+
 /// Asks for `bytes` more, before they're taken. False once the judgment
 /// has no room for them: the caller takes nothing, and leaves its result
 /// empty, since the judgment ends as [`Judgment::Stopped`].
