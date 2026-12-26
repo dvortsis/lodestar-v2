@@ -36,7 +36,7 @@ export class Discover {
 	/** Paging failed: the rows above stay, Retry asks for the next page again. */
 	moreFailed = $state(false);
 	loadingMore = $state(false);
-	/** A cursor expired mid-scroll: the list started over, and says so once. */
+	/** The rows on screen started over, as a cursor had expired. Comes and goes with the rows. */
 	restarted = $state(false);
 	/** Counts every answered first page: the list's reset key and the live-region trigger. */
 	loads = $state(0);
@@ -48,12 +48,14 @@ export class Discover {
 	/** The tab the held cursor belongs to (a cursor is bound to its tab, B13). */
 	#pageType = $state<string | null>(null);
 
-	/** Never while a first page is loading, or when the held cursor belongs to another tab. */
+	/** Never while a first page is loading, after one failed (its cursor may be the one that expired, and
+	 *  the list would ask on and on), or when the held cursor belongs to another tab. */
 	readonly hasMore = $derived(
 		this.newest !== null &&
 			this.newest.next_cursor !== null &&
 			!this.moreFailed &&
 			!this.loading &&
+			!this.failure &&
 			this.#pageType === this.type
 	);
 
@@ -61,12 +63,14 @@ export class Discover {
 	#pager = latest();
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#answeredOnce = false;
+	/** The next first page is a list starting over. */
+	#over = false;
 	#seq = 0;
 
 	/** Shows `type`: restarts paging, keeps the previous rows up until the answer arrives. */
 	show(type: string | null): void {
 		const changed = type !== this.type || this.loads === 0;
-		if (changed) this.restarted = false;
+		if (changed) this.#over = false;
 		this.type = type;
 		void this.#first(changed);
 	}
@@ -100,7 +104,7 @@ export class Discover {
 			.catch((e: unknown) => {
 				if (isAbort(e) || mine !== this.#seq) return;
 				if (mustRestartPaging(e)) {
-					this.restarted = true;
+					this.#over = true;
 					void this.#first(false);
 					return;
 				}
@@ -145,6 +149,8 @@ export class Discover {
 			this.rising = res.rising;
 			this.resolved = res.recently_resolved;
 			this.failure = null;
+			this.restarted = this.#over;
+			this.#over = false;
 			this.firstData = !this.#answeredOnce;
 			this.switched = this.#answeredOnce && changed;
 			this.#answeredOnce = true;
@@ -165,6 +171,7 @@ export class Discover {
 	}
 
 	#clear(): void {
+		this.restarted = false;
 		this.newest = null;
 		this.hits = [];
 		this.rising = null;

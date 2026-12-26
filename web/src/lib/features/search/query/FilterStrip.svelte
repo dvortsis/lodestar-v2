@@ -76,7 +76,7 @@
 	aria-label={m.search_filters_label()}
 	data-chip-group
 	data-testid="filter-strip"
-	class="flex flex-wrap items-center gap-2"
+	class="flex w-full flex-wrap items-center gap-2"
 >
 	{#each clauses as clause (keyOf(clause))}
 		<Chip
@@ -103,7 +103,7 @@
 	{/if}
 </div>
 {#if failed}
-	<Banner kind="error" title={m.search_filters_change_failed()} class="mt-2">
+	<Banner kind="error" title={m.search_filters_change_failed()} class="mt-2 w-full">
 		{m.search_filters_change_failed_body()}
 		{#snippet action()}
 			<Button dense onclick={() => failed && void run(failed)}>{m.search_query_retry()}</Button>

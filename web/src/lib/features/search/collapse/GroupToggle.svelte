@@ -26,7 +26,7 @@
      the switch moves when the new `on` arrives (a change that never lands leaves it as it was). The
      toolbar shows it twice (among its controls and in More), so it carries no test id. -->
 <label
-	class="inline-flex cursor-pointer items-center gap-2 text-body pointer-coarse:min-h-(--target-min) {className}"
+	class="inline-flex cursor-pointer min-h-(--control-height-dense) items-center gap-2 text-caption pointer-coarse:min-h-(--target-min) {className}"
 >
 	<input
 		type="checkbox"

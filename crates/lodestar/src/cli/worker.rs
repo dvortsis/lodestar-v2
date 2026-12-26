@@ -236,6 +236,85 @@ fn non_blank(v: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
     v.filter(|v| !v.is_empty())
 }
 
+/// How long the allocator keeps freed memory, in milliseconds. mimalloc
+/// reads it once, before `main`, and setting it from Rust would need
+/// `unsafe`, so only a process about to start can be given it.
+#[cfg(unix)]
+const PURGE_DELAY: &str = "MIMALLOC_PURGE_DELAY";
+/// A worker's: the default of a second keeps resident what it freed
+/// meanwhile.
+#[cfg(unix)]
+const PURGE_DELAY_MS: &str = "10";
+
+/// The [`PURGE_DELAY`] to start again with, or `None` where the variable is
+/// set already: by you, or by the start before this one, so it's done once.
+/// mimalloc takes its variables in any case, and this one under its older
+/// name too. Linux only, where it was measured.
+#[cfg(unix)]
+fn purge_delay(set: impl Iterator<Item = std::ffi::OsString>) -> Option<&'static str> {
+    let is_set = |k: std::ffi::OsString| {
+        [PURGE_DELAY, "MIMALLOC_RESET_DELAY"]
+            .iter()
+            .any(|n| k.eq_ignore_ascii_case(n))
+    };
+    (cfg!(target_os = "linux") && !set.into_iter().any(is_set)).then_some(PURGE_DELAY_MS)
+}
+
+/// Starts the same command again in this process (Unix `exec`): without
+/// `LODESTAR_TOKEN`, with the allocator's delay, or both at once. Returns
+/// only if that failed, with SIGPIPE harmless again ([`survive_sigpipe`]).
+/// The worker starts no process of its own on Linux, so nothing inherits
+/// the variable. A `LODESTAR_THP` that `main` has warned about is left out:
+/// it means the same as none, and the new start would warn again.
+#[cfg(unix)]
+fn start_again(drop_token: bool, purge: Option<&str>) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    let exe = match std::env::current_exe() {
+        Ok(exe) => crate::system::restart::program(exe, |p| p.is_file()),
+        Err(e) => return e,
+    };
+    let mut args = std::env::args_os();
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(argv0) = args.next() {
+        cmd.arg0(argv0);
+    }
+    cmd.args(args);
+    if drop_token {
+        cmd.env_remove("LODESTAR_TOKEN").env(TOKEN_IGNORED, "1");
+    }
+    if let Some(ms) = purge {
+        cmd.env(PURGE_DELAY, ms);
+    }
+    let thp = std::env::var(crate::thp::ENV).ok();
+    if crate::thp::mode(thp.as_deref()).1.is_some() {
+        cmd.env_remove(crate::thp::ENV);
+    }
+    let failed = cmd.exec();
+    survive_sigpipe();
+    failed
+}
+
+/// Keeps a write to a closed pipe or connection an error, not the end of
+/// the process. Rust starts a program with SIGPIPE ignored, but
+/// `Command::exec` sets it back to its default first, and leaves it so when
+/// the exec fails. Ignoring it again would need `unsafe`; tokio's handler
+/// does as well, and once made it stays for the life of the process. The
+/// runtime it's made in has no thread of its own.
+#[cfg(unix)]
+fn survive_sigpipe() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let made = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .and_then(|rt| {
+            let _in = rt.enter();
+            signal(SignalKind::pipe()).map(drop)
+        });
+    if let Err(e) = made {
+        eprintln!("lodestar worker: can't handle SIGPIPE ({})", e.kind());
+    }
+}
+
 /// What `main` does for `lodestar worker` before the privilege drop, while
 /// the process is still single-threaded (the folder is `--data`, else
 /// `LODESTAR_DATA_DIR`, else `data`, as for the drop; a `data_dir` in
@@ -248,6 +327,9 @@ fn non_blank(v: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
 ///   its 15 minutes; this keeps it out of `/proc/<pid>/environ`. (Clearing
 ///   the variable in place would need `unsafe`, and the kernel's copy of the
 ///   start-up environment would keep it anyway.)
+/// - on Linux, starts it again once with the allocator told to give freed
+///   memory back sooner ([`PURGE_DELAY`]), unless you set that yourself.
+///   Where that fails, the worker goes on without it.
 ///
 /// Returns the `--data` folder as text, for the drop and the config.
 pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCode> {
@@ -284,33 +366,24 @@ pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCo
             .ok()
             .filter(|v| !v.trim().is_empty());
         // Ignored when a token file wins, or once the folder has joined.
-        if token.is_some() && (args.token_file.is_some() || Layout::new(&folder).is_joined()) {
-            use std::os::unix::process::CommandExt;
-            // On Linux the running image itself: the same file even if the
-            // binary was replaced or removed meanwhile; argv[0] is kept.
-            #[cfg(target_os = "linux")]
-            let exe = Ok::<_, std::io::Error>(PathBuf::from("/proc/self/exe"));
-            #[cfg(not(target_os = "linux"))]
-            let exe = std::env::current_exe();
-            let mut args_os = std::env::args_os();
-            let argv0 = args_os.next();
-            let e = exe.map(|exe| {
-                let mut cmd = std::process::Command::new(exe);
-                if let Some(argv0) = argv0 {
-                    cmd.arg0(argv0);
-                }
-                cmd.args(args_os)
-                    .env_remove("LODESTAR_TOKEN")
-                    .env(TOKEN_IGNORED, "1")
-                    .exec()
-            });
-            let kind = match e {
-                Ok(e) | Err(e) => e.kind(),
-            };
-            return refuse(format!(
-                "couldn't start again without LODESTAR_TOKEN ({kind}); remove it from the \
-                 container's settings"
-            ));
+        let drop_token =
+            token.is_some() && (args.token_file.is_some() || Layout::new(&folder).is_joined());
+        // The commands that do one thing and exit hold no torrents.
+        let runs = !args.join_only && !args.rotate_key;
+        let purge = purge_delay(std::env::vars_os().map(|(k, _)| k)).filter(|_| runs);
+        if drop_token || purge.is_some() {
+            let kind = start_again(drop_token, purge).kind();
+            if drop_token {
+                return refuse(format!(
+                    "couldn't start again without LODESTAR_TOKEN ({kind}); remove it from the \
+                     container's settings"
+                ));
+            }
+            // It only costs memory.
+            eprintln!(
+                "lodestar worker: couldn't start again with {PURGE_DELAY} ({kind}); it goes on, \
+                 and keeps freed memory for longer"
+            );
         }
     }
     Ok(data)
@@ -1373,6 +1446,17 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("lodestar").chain(args.iter().copied()))
+    }
+
+    /// Set once, and never over your own, whatever the variable's case.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_allocators_delay_is_set_once_and_never_over_yours() {
+        let of = |set: &[&str]| purge_delay(set.iter().map(std::ffi::OsString::from));
+        assert_eq!(of(&["PATH", "MIMALLOC_ALLOW_THP"]), Some("10"));
+        for yours in [PURGE_DELAY, "mimalloc_purge_delay", "MIMALLOC_RESET_DELAY"] {
+            assert_eq!(of(&["PATH", yours]), None, "{yours}");
+        }
     }
 
     #[test]
