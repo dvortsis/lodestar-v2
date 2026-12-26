@@ -200,7 +200,7 @@ jobs:
           cargo test --release --locked -p lodestar --test worker_rss -- --ignored --nocapture | tee reports/worker-memory.txt || failed=1
           for family in ipv4 ipv6; do
             echo "DHT, $family" | tee -a reports/worker-memory.txt
-            MIMALLOC_PURGE_DELAY=10 cargo test --release --locked -p lodestar-dht --features testing-maps --test memory -- --ignored --nocapture "$family" | tee -a reports/worker-memory.txt || failed=1
+            MIMALLOC_PURGE_DELAY=10 cargo test --release --locked -p lodestar-dht --features testing-maps --test dht_memory -- --ignored --nocapture "$family" | tee -a reports/worker-memory.txt || failed=1
           done
           exit "$failed"
 
