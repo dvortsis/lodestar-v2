@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { capture, clash, effective, swap, withKey } from './capture';
+import { keys } from '$lib/keys';
+import { registerAlertDetailCommands } from '$lib/features/alerts/commands';
+import { registerDiscoverCommands } from '$lib/features/discover/commands';
+import { registerSearchCommands } from '$lib/features/search/query/commands';
+import { registerResultsCommands } from '$lib/features/search/results/commands';
+import { ACTION_SCOPES, capture, clash, effective, swap, withKey } from './capture';
+import { ACTION_IDS } from './catalog';
 import { keyNameFor } from './keyname';
 
 const press = (key: string, init: Partial<KeyboardEvent> = {}) =>
@@ -73,4 +79,27 @@ describe('key names', () => {
 		expect(keyNameFor('mod+k', false)).toBe('Ctrl+K');
 		expect(keyNameFor('j')).toBe('J');
 	});
+});
+
+it('knows the screens each action’s key works on', () => {
+	const none = () => {};
+	const found: Record<string, string[]> = {};
+	// One screen at a time, as in the app: two of them share command ids.
+	for (const screen of [
+		() => {
+			const offs = [
+				registerSearchCommands(keys, none),
+				registerResultsCommands(keys, { next: none, previous: none, select: none })
+			];
+			return () => offs.forEach((off) => off());
+		},
+		() => registerDiscoverCommands(keys, none),
+		() => registerAlertDetailCommands(none)
+	]) {
+		const off = screen();
+		for (const c of keys.list())
+			if ((ACTION_IDS as readonly string[]).includes(c.id)) (found[c.id] ??= []).push(c.scope);
+		off();
+	}
+	expect(found).toEqual(ACTION_SCOPES);
 });
