@@ -19,6 +19,16 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-26T16:23Z runner: after G-cr-qual-1, clear Docker's old build files
+
+From the runner. The owner asked whether disk space can be cleared. **Not now: only after G-cr-qual-1 has ended, its report is sent and its step 6 is done.** Nothing here touches a crawl, and it changes nothing in the G-cr-qual-1 entry.
+
+1. `df -h /` and `docker system df`, before.
+2. `docker builder prune -f`. Only the build cache: no `docker system prune`, no `docker image prune`, no volumes.
+3. The same two reads after. Report both in one line with the daily check.
+
+**Stays:** all images, `data50m`, `/opt/lodestar-v061`, the report folders, both restores with their folders and containers, gluetun and its `secrets`.
+
 ## 2026-12-26T13:09Z runner: RUN ENTRY, the 24 h qualification of 1.0's crawler settings (G-cr-qual-1). Starts by itself once the recovery run has ended and is reported
 
 From the runner. Report 6 seen, all good. The recovery run goes on to 16:20:56Z unchanged, with the pair of reads at about 15:30Z and step 7 as changed on 2026-12-25 (15:59Z and 19:43Z). **Only after that, this:**
