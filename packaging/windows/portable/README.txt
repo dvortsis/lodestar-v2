@@ -29,12 +29,19 @@ Tick "Private networks" only and clear "Public networks". Lodestar does not
 send data about you anywhere.
 
 The web page answers on this PC only. To open it from another trusted PC on
-your home network, go to Settings > Network, set "Web address" to
-0.0.0.0:8090 (every network this PC is on), save, and start Lodestar again.
-When Windows asks about the firewall, tick "Private networks" only. Within 5
-minutes, open the page and choose "Keep this address", or Lodestar goes back
-to this PC only. Then check Windows Security > Firewall & network protection >
-Allow an app through firewall: lodestar has Private ticked and Public cleared.
+your home network, stop Lodestar and open config.toml in the "data" folder
+with Notepad. If there is none, make it: set "Save as type" to "All files", or
+Notepad saves it as config.toml.txt. Add these two lines, and save:
+
+    [http]
+    bind = "0.0.0.0:8090"
+
+If the file has an [http] line already, add only the second line under it.
+This means every network this PC is on. Next, look in Windows Security >
+Firewall & network protection > Allow an app through firewall: if lodestar is
+in the list, clear Public there. Then start Lodestar again. When Windows asks
+about the firewall, tick "Private networks" only.
+To go back to this PC only, remove the bind line and start Lodestar again.
 Never forward port 8090 on your router.
 
 This build is not code-signed yet, so Windows SmartScreen may say "Windows

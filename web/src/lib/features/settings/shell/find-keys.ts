@@ -32,12 +32,43 @@ export function registerFindKey(box: () => HTMLElement | undefined): () => void 
  * Fits the navigation to the window and brings the current screen's item into view in the list's
  * own box. Only that box scrolls: the page stays where it is, and so does the focus. What is above
  * the navigation (the top bar, a banner) comes off its height, now and when it changes, so its last
- * item is on screen at the top of the page too. Returns the cleanup.
+ * item is on screen at the top of the page too. No item stays half under its group's heading: not at
+ * the end, and not where this scrolls to. Returns the cleanup.
  */
 export function showCurrent(list?: HTMLElement): (() => void) | undefined {
 	const nav = list?.parentElement;
 	const frame = nav?.closest('[data-page-frame]');
 	if (!list || !nav || !frame) return;
+	/** The item half under the heading at the top, and how far the heading's end is into it. */
+	const half = () => {
+		const { top } = list.getBoundingClientRect();
+		const line = [...list.querySelectorAll('h2')]
+			.map((h) => h.getBoundingClientRect())
+			.findLast((h) => h.top <= top + 1)?.bottom;
+		if (line === undefined) return;
+		const item = [...list.querySelectorAll('a')]
+			.map((a) => a.getBoundingClientRect())
+			.find((a) => a.top < line - 1 && a.bottom > line + 1);
+		return item && { shown: item.bottom - line, hidden: line - item.top };
+	};
+	/** A line under a heading while items are beneath it. */
+	const over = () => {
+		for (const h of list.querySelectorAll('h2'))
+			h.toggleAttribute(
+				'data-over',
+				h.nextElementSibling!.getBoundingClientRect().top < h.getBoundingClientRect().bottom - 1
+			);
+	};
+	/** Room at the end, so that the list's end hides an item or shows it, whole. */
+	const end = () => {
+		const at = list.scrollTop;
+		list.style.paddingBottom = '';
+		list.scrollTop = list.scrollHeight;
+		const item = half();
+		if (item) list.style.paddingBottom = `calc(var(--spacing) + ${item.shown}px)`;
+		list.scrollTop = at;
+		over();
+	};
 	let was: number | undefined;
 	const place = () => {
 		const above = Math.round(nav.parentElement!.getBoundingClientRect().top + scrollY);
@@ -48,13 +79,25 @@ export function showCurrent(list?: HTMLElement): (() => void) | undefined {
 		const box = list.getBoundingClientRect();
 		if (item && (item.top < box.top || item.bottom > box.bottom))
 			list.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+		// At the end there is room for this; before it, a little back shows the whole item.
+		if (list.scrollTop + list.clientHeight < list.scrollHeight - 1)
+			list.scrollTop -= half()?.hidden ?? 0;
 	};
+	end();
 	place();
+	list.addEventListener('scroll', over, { passive: true });
 	// A banner makes a short page's frame smaller, and a long page longer.
-	const observer = new ResizeObserver(place);
+	const observer = new ResizeObserver(() => {
+		place();
+		end();
+	});
 	observer.observe(frame);
 	observer.observe(document.body);
-	return () => observer.disconnect();
+	observer.observe(list);
+	return () => {
+		observer.disconnect();
+		list.removeEventListener('scroll', over);
+	};
 }
 
 let arrival: AbortController | undefined;

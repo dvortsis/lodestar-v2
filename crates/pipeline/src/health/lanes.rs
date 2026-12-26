@@ -1,8 +1,8 @@
 //! Which torrents the next scrape round takes (§16 M4 plan): four lanes,
 //! shared by deficit round robin.
 //!
-//! - **Interest:** torrents someone is looking at (a detail view, the top
-//!   of a search). Served first, like the fetch pool's user-interest keys
+//! - **Interest:** torrents someone is looking at (opened, or at the top of
+//!   a search). Served first, like the fetch pool's user-interest keys
 //!   (§18.4), but with at most half of a round while other lanes wait, so
 //!   a busy search page can't stop new torrents getting their one scrape.
 //! - **New:** stored but never scraped ("new torrents once", §15).

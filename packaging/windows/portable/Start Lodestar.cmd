@@ -8,8 +8,10 @@ rem This window can be seen: a copy started by Restart now that fails at start
 rem waits for Enter here instead of closing it unread.
 set "LODESTAR_PORTABLE_WINDOW=1"
 rem Open the web page once the server has had a moment to start. It answers on
-rem this PC only (127.0.0.1) unless Settings > Network sets another address.
-start "" cmd /c "timeout /t 3 /nobreak >nul & start http://127.0.0.1:8090/"
+rem this PC only (127.0.0.1) unless bind in data\config.toml sets another address.
+rem /d: Windows can't delete a folder that a program was started from while the
+rem program runs: the small window that waits, and perhaps the browser.
+start "" /d "%SystemRoot%" cmd /c "timeout /t 3 /nobreak >nul & start http://127.0.0.1:8090/"
 rem An update interrupted between its two renames leaves no lodestar.exe here and
 rem the previous version in data\bin: put it back. Never over an existing one.
 if not exist "%~dp0lodestar.exe" if exist "%~dp0data\bin\previous.exe" move "%~dp0data\bin\previous.exe" "%~dp0lodestar.exe" >nul && echo Lodestar put the previous version back after an interrupted update.

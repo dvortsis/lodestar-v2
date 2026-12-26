@@ -16,8 +16,16 @@ use crate::dto::torrents::{SwarmHistory, SwarmSample, SwarmTracker};
 /// scrape them sooner) and the searches it served (Serve rollups,
 /// §10.9.5). Implemented by the binary; a no-op without one.
 pub trait ApiEvents: Send + Sync + std::fmt::Debug {
-    /// Someone opened this torrent, or saw it at the top of a search.
+    /// Someone saw this torrent at the top of a search, or opened it.
     fn interest(&self, id: i64);
+    /// Someone signed in opened this torrent (`POST
+    /// /torrents/{hash}/opened`): interest, and more where the host has
+    /// more to do for it (X-verify-opened-first). Loading its details is
+    /// neither: the app does that when the pointer rests on a result, too
+    /// (X-open-means-open).
+    fn opened(&self, id: i64) {
+        self.interest(id);
+    }
     /// A search ran: how long it took and how many matched (`None` if it
     /// failed).
     fn searched(&self, took: Duration, total: Option<usize>);

@@ -691,6 +691,8 @@ placement:
   - X-cleanup-fits-quota
   - X-release-dead-code
   - X-index-bytes-1m
+  - X-insights-speed
+  - X-flake-insights-print
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
@@ -699,13 +701,16 @@ placement:
   - X-workers-say-so
   - X-rollback-guide
   - X-upgrade-smoke-main
+  - X-upgrade-smoke-forms
   - X-release-ready
   - X-release-verify
   - X-release-sheet
   - X-release-level
   - X-vs-bitmagnet-testerbox
+  - X-vs-bitmagnet-inputs
   - X-update-notice-guide
   - X-update-failure-words
+  - X-pill-focus
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
@@ -1030,6 +1035,7 @@ placement:
   - X-cmp-egress-api
   - X-cmp-real-smoke
   - X-cmp-first-start
+  - X-cmp-first-start-b
   - X-cmp-privilege-refusal-ci
   - X-gluetun-leak
   - X-gluetun-leak-cmp
@@ -1129,6 +1135,8 @@ placement:
   - X-va-small-marks
   - X-va-search-bar-open
   - X-safari-press
+  - X-part-missing
+  - X-part-missing-b
   - X-va-settings
   - X-va-settings-b
   - X-about-support
@@ -1136,6 +1144,8 @@ placement:
   - X-va-page-frame-a
   - X-search-route-room
   - X-va-page-frame-b
+  - X-va-large-text
+  - X-search-box-large-text
   - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
@@ -1315,6 +1325,8 @@ placement:
   - X-import-hot-stamp
   - X-import-verify-refetch
   - X-verify-feed-share
+  - X-verify-opened-first
+  - X-open-means-open
   - X-sig-change-aside
   - X-healthz-cold-start
   - X-healthz-count-async

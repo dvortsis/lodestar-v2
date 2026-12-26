@@ -5,7 +5,7 @@
 import { onDestroy } from 'svelte';
 import { beforeNavigate, goto } from '$app/navigation';
 import { m } from '$lib/paraglide/messages.js';
-import { ask } from '../form/dialogs';
+import { askOrFail } from '../form/dialogs';
 import { securityLeave } from './leave';
 
 export interface Guarded {
@@ -38,7 +38,7 @@ export function guardLeave(part: Guarded): void {
 		if (decision === 'allow') return;
 		nav.cancel();
 		if (decision === 'browser' || !to) return;
-		void ask({
+		void askOrFail({
 			title: m.settings_security_leave_title(),
 			body: typed.map((p) => m.settings_security_leave_body({ section: p.section() })),
 			actions: [

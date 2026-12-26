@@ -31,6 +31,8 @@ export class DetailModel {
 	private hitSlot = latest();
 	private generation = 0;
 	private off: (() => void) | undefined;
+	/** This opening has shown its torrent. */
+	private shown = false;
 
 	/** (Re)load `hash`. Cheap to call again: the previous request is cancelled. */
 	load(hash: string) {
@@ -41,6 +43,11 @@ export class DetailModel {
 			if (revalidate && current) this.load(current);
 		});
 		this.clear();
+		// Somebody opened it, which loading it doesn't say: hover does that too. A reload is the same
+		// opening, but one that never showed the torrent may not have reached the server, or found it
+		// hidden, so it's said again. Nothing waits for the answer or shows a failure.
+		if (hash !== this.hash) this.shown = false;
+		if (!this.shown) void api.post('/torrents/{hash}/opened', { path: { hash } }).catch(() => {});
 		this.hash = hash;
 		void this.fetchDetail(hash, this.generation, detailGeneration());
 	}
@@ -96,6 +103,7 @@ export class DetailModel {
 			this.hit = hit;
 			this.hitDone = !!hit;
 			this.status = 'ready';
+			this.shown = true;
 			if (!hit) void this.fetchHit(hash, generation, visibility);
 		} catch (e) {
 			if (isAbort(e) || !this.current(generation, visibility)) return;

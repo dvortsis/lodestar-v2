@@ -55,7 +55,7 @@ flowchart LR
     I[Internet] -. blocked .-> C
 ```
 
-*Figure 9.1: Workers reach the main Lodestar's cluster port over a private overlay or your home network. The internet never does.*
+*Diagram: workers reach the main Lodestar's cluster port over a private overlay or your home network. The internet never does.*
 
 In words: each worker opens one connection to the main Lodestar. That connection uses encryption and checks both sides' certificates. Your router forwards nothing to the cluster port.
 
@@ -136,7 +136,7 @@ sudo ufw allow from 192.168.1.0/24 to any port 8091 proto tcp
 
 This assumes `ufw` denies other incoming traffic, which is its default. To undo it, run `sudo ufw delete allow from 192.168.1.0/24 to any port 8091 proto tcp`.
 
-**On Windows,** the installer adds no firewall rule for `8091`, so Windows Firewall blocks it until you add one. In an [elevated PowerShell](glossary.md#elevated-powershell) on the main Lodestar's PC, run this to allow it on private networks only:
+**On Windows,** the installer adds no firewall rule for `8091`, so Windows Firewall blocks it until you add one. Open an [elevated PowerShell](glossary.md#elevated-powershell) on the main Lodestar's PC. To allow it on private networks only, run this in that PowerShell:
 
 ```powershell
 New-NetFirewallRule -DisplayName "Lodestar cluster (8091/tcp)" -Direction Inbound -Protocol TCP -LocalPort 8091 -Profile Private -Action Allow
@@ -159,7 +159,7 @@ First make the token:
 
 <img src="images/workers/workers-add.png" alt="The Add a worker dialog after the token is made. The Docker choice is selected and shows a docker run command, then Join token with an example value and Server address.">
 
-*Figure 9.2: The Add a worker dialog with Docker selected. The token is an example, not a real one.*
+*Figure 9.1: The Add a worker dialog with Docker selected. The token is an example, not a real one.*
 
 > [!IMPORTANT]
 > **Use a version with workers.** Workers come with 1.0. The install steps in chapters 2 and 4 name v0.6.1, which leaves them out.
@@ -330,7 +330,7 @@ Open **Settings → Workers** on the main Lodestar. Each row shows whether a wor
 
 <img src="images/workers/workers-list.png" alt="The Workers screen with three rows: cabin is Offline, garage is Online with Clock off, and office is Online. Each row shows where it crawls from, its spool and its leases.">
 
-*Figure 9.3: Settings → Workers with three example workers.*
+*Figure 9.2: Settings → Workers with three example workers.*
 
 **What each status means.** Every status shows an icon and a word.
 
@@ -349,7 +349,7 @@ Open **Settings → Workers** on the main Lodestar. Each row shows whether a wor
 
 <img src="images/workers/workers-drawer.png" alt="The details of the worker garage: status Online and Clock off, a warning about its clock, its numbers, its action buttons and its budget.">
 
-*Figure 9.4: A worker's details, with its actions and its own budget.*
+*Figure 9.3: A worker's details, with its actions and its own budget.*
 
 **The actions.** Pause stops new work and keeps what the worker holds. [Drain](glossary.md#drain) hands its work back and stops the worker. Resume ends either. A worker that is already draining still stops, so start it again. Quarantine holds a worker you don't trust, and releasing it asks for your password.
 

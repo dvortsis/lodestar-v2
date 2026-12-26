@@ -59,7 +59,7 @@ flowchart LR
     R[Your router] -. never forwards .-> Q
 ```
 
-*Figure 8.1: A companion on the internal network, leaving through gluetun. The router forwards nothing to it.*
+*Diagram: a companion on the internal network, leaving through gluetun. The router forwards nothing to it.*
 
 In words: Lodestar talks to qBittorrent on the internal network. qBittorrent has no network of its own: it uses gluetun's, so everything it sends goes to your VPN provider. Your router never sends traffic from the internet to it.
 
@@ -99,7 +99,9 @@ To print qBittorrent's service:
    ```
 
    **Result:** The command prints a Compose service named `qbittorrent`. It runs the pinned image, on the network you named, with those two folders, `Etc/UTC` as its time zone and no published ports.
-4. Copy each printed service into your Compose file under `services:`. If your file has no top-level `networks:` block yet, copy that too. If you added one above, keep yours and don't paste a second: Compose rejects a file with two. With `--gluetun`, also copy the `configs:` block to the top level.
+4. Copy each printed service into your Compose file under `services:`.
+
+   If your file has no top-level `networks:` block yet, copy that too. If you added one above, keep yours and don't paste a second: Compose rejects a file with two. With `--gluetun`, also copy the `configs:` block to the top level.
 5. Start it with `docker compose up -d`.
    **Result:** The container starts and keeps running. Add it to Lodestar with section 8.7. Only qBittorrent can be added there today.
 
@@ -114,7 +116,7 @@ The command never starts anything. It refuses some input:
 - a hidden folder directly in a home folder, such as `/home/alex/.ssh`, or any `.docker` folder;
 - any value with a `$` in it.
 
-It also refuses a companion whose image isn't pinned in your version, which today is only FlareSolverr. The message says **awaiting_pin**. Nothing is written without a pinned image digest.
+It also refuses a companion whose image isn't pinned in your version, which today is only FlareSolverr. The message says **awaiting_pin**. Nothing is written without a pinned image [digest](glossary.md#digest).
 
 Useful options:
 
@@ -200,7 +202,7 @@ When Lodestar runs directly on Windows or Linux, it can install a companion itse
 
 <img src="images/companions/companions-screen-illustration.svg" alt="Illustration of Settings, Companions: the qBittorrent row shows Running and an installed version, with the buttons Restart, Logs, Remove, Passwords and keys and Run as its own container">
 
-*Figure 8.2: Settings → Companions, one companion's row. An illustration, not a capture: the labels come from the app and the version is an example.*
+*Figure 8.1: Settings → Companions, one companion's row. An illustration, not a capture: the labels come from the app and the version is an example.*
 
 Each install asks you first. Lodestar shows what it will download and does nothing until you confirm.
 
@@ -224,7 +226,7 @@ Where Lodestar runs in a container, it can't install a companion itself. Use sec
 
 The first-run wizard has the same step, under **Download client**. Select **Install qBittorrent for me**, check the details, type the **Downloads folder** and select **Confirm and install**. Select **Not now** to skip it. The wizard offers this only where Lodestar can install it itself, which means native Linux, not Windows, Docker or Unraid.
 
-The terminal commands are below. The terminal can't start companions yet: `install` shows what it would install, and then answers `not_wired`. So install from the app.
+You can also run these commands in a terminal. They can't start companions yet: `install` shows what it would install, and then answers `not_wired`. So install from the app.
 
 ```bash
 lodestar companion list
@@ -278,7 +280,7 @@ flowchart TD
     A --> R
 ```
 
-*Figure 8.3: The check at every start.*
+*Diagram: the check at every start.*
 
 In words: at each start Lodestar compares the two levels. The same level or a higher one starts as usual. A lower one stops it, until you accept the lower level.
 
@@ -316,7 +318,9 @@ A companion installed before this check existed has no saved level. Its first st
 
 ### What Lodestar keeps an eye on
 
-Lodestar checks each companion's health every 30 seconds. After three failed checks it restarts it, waiting 1 second, then 2, doubling up to 5 minutes. After five crashes within 10 minutes it stops restarting it. The row then shows **Not responding**. Select **Restart** to try again. If the row says that qBittorrent's downloads folder is your home folder, remove qBittorrent and install it again with another folder, such as `/srv/downloads`: your downloads stay. **Logs** shows its recent output, with passwords removed.
+Lodestar checks each companion's health every 30 seconds. After three failed checks it restarts it. It waits 1 second first, then 2, doubling up to 5 minutes. After five crashes within 10 minutes it stops restarting it. The row then shows **Not responding**. Select **Restart** to try again. **Logs** shows its recent output, with passwords removed.
+
+If the row says that qBittorrent's downloads folder is your home folder, remove qBittorrent. Then install it again with another folder, such as `/srv/downloads`. Your downloads stay.
 
 ### Install qBittorrent on Windows
 
@@ -420,7 +424,7 @@ Even when qBittorrent follows the interface, some of its traffic doesn't:
 
 If you need all of qBittorrent's traffic inside the VPN, run it in Docker behind gluetun ([section 8.3](#83-add-a-companion-with-docker-compose)). There it has no other route out.
 
-**Certificates on a VPN or proxy route.** Such a route goes through a SOCKS5 proxy, a VPN address or a VPN interface. On such a route, Lodestar checks each server's certificate itself. A certificate is what proves a site is the one you meant to reach.
+**Certificates on a VPN or proxy route.** Such a route goes through a SOCKS5 proxy, a VPN address or a [VPN interface](glossary.md#vpn-interface). On such a route, Lodestar checks each server's certificate itself. A certificate is what proves a site is the one you meant to reach.
 
 - It trusts the certificate authorities (the companies that issue certificates) installed on your computer or in the container.
 - It doesn't check whether a certificate was revoked (cancelled early by its issuer). A direct route uses your operating system's own check, which can.
@@ -469,7 +473,9 @@ To undo step 5, run `certutil -delstore Root "<name>"` with the certificate's na
 - `lodestar`, with the password under **Passwords and keys**; or
 - the login you made in Prowlarr yourself.
 
-If Lodestar had to turn the login on, the row says what changed and why. If you change this setting in Prowlarr, or the password of `lodestar`, it goes back within a few minutes. To use a login of your own, change both its user name and its password in Prowlarr. If you change only the user name, the password stays the one under **Passwords and keys**. Apps that use Prowlarr's API key keep working.
+If Lodestar had to turn the login on, the row says what changed and why. If you change this setting in Prowlarr, or the password of `lodestar`, it goes back within a few minutes.
+
+To use a login of your own, change both its user name and its password in Prowlarr. If you change only the user name, the password stays the one under **Passwords and keys**. Apps that use Prowlarr's API key keep working.
 
 If you've lost the password of your own login, select **Login setting** on the row, then **Use Lodestar's login instead**, and confirm. Your login stops working, and you sign in as `lodestar` from then on.
 
@@ -490,7 +496,7 @@ Saving can take a little longer, because Lodestar restarts Prowlarr when the set
 If someone else may have used Prowlarr while it didn't ask for a login, also make a new API key under **Passwords and keys**.
 
 > [!WARNING]
-> With **Not for local addresses**, anything on this computer can control Prowlarr without a login: every program, every person who uses it, any Docker container on this computer, or a website you open in a browser on this computer.
+> With **Not for local addresses**, anything on this computer can control Prowlarr without a login. That is every program, every person who uses it and any Docker container. It's also any website you open in a browser on it.
 >
 > - **Keep Always if a program on this computer opens Prowlarr to others,** such as a [reverse proxy](glossary.md#tls-reverse-proxy) or a tunnel. Visitors who come through it may get in without a login, from your home network and possibly from the internet.
 > - Lodestar keeps Prowlarr's web page on this computer. It can't tell whether another program passes visitors on.

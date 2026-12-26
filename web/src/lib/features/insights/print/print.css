@@ -38,7 +38,8 @@
 		max-width: none;
 		padding: 0;
 		gap: calc(var(--spacing) * 3);
-		/* Fits the report on one A4 or Letter page at default margins. */
+		/* Fits the report on one A4 or Letter page at a browser's default margins, with room for a few
+		   more lines, also in the fallback font. */
 		zoom: 0.65;
 		padding-bottom: calc(var(--spacing) * 8);
 	}
@@ -64,6 +65,10 @@
 		padding-top: calc(var(--spacing) * 1);
 	}
 
+	/* The funnel's neighbour isn't printed: the funnel takes the whole row. */
+	.ins-pair {
+		display: block;
+	}
 	.ins-section,
 	.ins-card {
 		break-inside: avoid;

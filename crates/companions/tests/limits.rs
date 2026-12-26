@@ -790,9 +790,15 @@ mod linux {
     async fn a_launcher_that_cant_launch_fails_the_start() {
         // A damaged plan, and a target that became a link out of
         // `<data>/companions/`: the launcher exits, the hook sees it and the
-        // start fails, so nothing is recorded.
+        // start fails, so nothing is recorded. So does a program that can't
+        // be run, by its mode or for want of what runs it.
         logged();
-        for case in ["damaged plan", "target outside companions"] {
+        for (case, want) in [
+            ("damaged plan", "launcher_bad_plan"),
+            ("target outside companions", "launcher_bad_target"),
+            ("not executable", "launcher_exec_denied"),
+            ("no loader", "launcher_exec_missing"),
+        ] {
             let s = setup("qbittorrent");
             let sb = sandbox(Limits::default());
             let mut sup = Supervisor::new(s.data.clone(), sb.hook(), fast())
@@ -820,6 +826,12 @@ mod linux {
                         *v = OsString::from("garbage");
                     }
                 }
+            } else if case == "not executable" {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::Permissions::from_mode(0o644);
+                std::fs::set_permissions(&s.exe, mode).unwrap();
+            } else if case == "no loader" {
+                std::fs::write(&s.exe, "#!/nowhere/loader\n").unwrap();
             } else {
                 // After `prepare`, the installed program becomes a link to
                 // a program outside `companions/`.
@@ -838,7 +850,7 @@ mod linux {
             assert!(got.restarts >= 2, "{case}");
             // The log has the launcher's own code, once.
             let code = got.not_started.unwrap();
-            assert!(code.starts_with("launcher_"), "{case}: {code}");
+            assert_eq!(code, want, "{case}");
             let line =
                 format!("companions.start_failed companion=qbittorrent reason={code} exit=0");
             let logged = logged();

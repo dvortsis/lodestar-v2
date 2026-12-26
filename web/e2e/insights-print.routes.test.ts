@@ -1,6 +1,10 @@
 // The Insights print layout (§10.9.6) under print media, and the digest preview on Settings →
 // Insights & digest (§10.9.7) by keyboard alone, with axe.
-import { crawlerFixture, overviewFixture } from '../src/lib/features/insights/overview/fixtures';
+import {
+	crawlerFixture,
+	dataFsException,
+	overviewFixture
+} from '../src/lib/features/insights/overview/fixtures';
 import {
 	SettingsBackend,
 	type MockLike
@@ -53,20 +57,43 @@ test('print media: the chrome is gone and the footer shows the URL and time', as
 	await expect(page.getByTestId('insights-print-footer')).toBeHidden();
 });
 
+// What a browser adds round the sheet unless told otherwise (1 cm); page.pdf() adds nothing.
+const BROWSER = { top: '1cm', bottom: '1cm', left: '1cm', right: '1cm' };
+const pages = (pdf: Buffer) => (pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) ?? []).length;
+
+// Each is a report someone can have. The web font is late or missing on a bad connection, and the
+// face shown instead is wider and taller.
+const usual = overviewFixture();
+const reports = {
+	'as usual': { overview: usual, font: true },
+	'without its web font': { overview: usual, font: false },
+	'one more to attend to, without its web font': {
+		overview: { ...usual, exceptions: [...usual.exceptions, dataFsException('network', 'nfs')] },
+		font: false
+	},
+	'nothing to attend to': { overview: { ...usual, exceptions: [] }, font: true }
+};
 for (const width of [800, 1024, 1920]) {
-	test(`print: one page on A4 and Letter at ${width} px`, async ({ page, mock, go }) => {
-		await page.setViewportSize({ width, height: 900 });
-		mock.on('getInsightsOverview', overviewFixture());
-		mock.on('getCrawler', crawlerFixture());
-		await go('/insights');
-		await expect(page.getByTestId('insights-print-footer')).toBeAttached();
-		await expect(page.getByTestId('insights-line-new')).toBeVisible();
-		for (const format of ['A4', 'Letter'] as const) {
-			const pdf = await page.pdf({ format });
-			const pages = (pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) ?? []).length;
-			expect(pages, format).toBe(1);
-		}
-	});
+	for (const [what, { overview, font }] of Object.entries(reports)) {
+		test(`print: one page on A4 and Letter at ${width} px, ${what}`, async ({ page, mock, go }) => {
+			await page.setViewportSize({ width, height: 900 });
+			mock.on('getInsightsOverview', overview);
+			mock.on('getCrawler', crawlerFixture());
+			if (!font) await page.route('**/*.woff2', (route) => route.abort());
+			await go('/insights');
+			await expect(page.getByTestId('insights-print-footer')).toBeAttached();
+			await expect(page.getByTestId('insights-line-new')).toBeVisible();
+			await page.evaluate(() => document.fonts.ready.then(() => undefined));
+			const face = await page.evaluate(() =>
+				document.fonts.check("16px 'Atkinson Hyperlegible Next'")
+			);
+			expect(face, 'the web font is there').toBe(font);
+			for (const format of ['A4', 'Letter'] as const) {
+				const pdf = await page.pdf({ format, margin: BROWSER });
+				expect(pages(pdf), format).toBe(1);
+			}
+		});
+	}
 }
 
 type Index = components['schemas']['SettingsIndex'];

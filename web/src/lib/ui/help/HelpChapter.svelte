@@ -23,7 +23,10 @@
 	// buttons appear when it has loaded.
 	let TermHelp = $state<(typeof import('./TermHelp.svelte'))['default']>();
 	onMount(() => {
-		void import('./TermHelp.svelte').then((mod) => (TermHelp = mod.default));
+		void import('./TermHelp.svelte').then(
+			(mod) => (TermHelp = mod.default),
+			() => {} // the topic says it all without them
+		);
 		void loadRepository().then(
 			(r) => (repo = r),
 			() => {}
