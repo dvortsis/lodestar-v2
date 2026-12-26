@@ -11,7 +11,7 @@ Newer systemd versions don't let a service run programs from its data folder. Th
 - **An install or update of a companion is refused ahead of the download where programs can't run from the folder,** on every Linux install (`start_noexec`), and also when that can't be read (`start_noexec_unknown`). It's the check in-app updates have, now shared.
 - **In-app updates keep their refusal.** A verified update runs from a sealed copy in memory where the system allows it, so the right for `bin` is the fallback. The refusal's text now names the service file as well as the volume.
 - **A start that isn't made says why in the log:** `launcher_exec_denied`, `launcher_exec_missing` or `launcher_exec_busy`, and `launcher_exec` for any other cause.
-- **The commands to install the service file are in the guide** (M8-DOC-3b-5). The screen names the file and the restart.
+- **The commands to install the service file follow in the guide** (M8-DOC-3b-5). The screen names the file, `systemctl daemon-reload` and the restart: without the reload, a restart keeps the old service file.
 - **An older service file with this version:** Lodestar runs as before. On a systemd that refuses programs in the data folder, companions and in-app updates are refused with the remedy.
 
 ## Tests

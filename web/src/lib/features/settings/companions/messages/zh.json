@@ -207,7 +207,7 @@
 	"settings_companions_code_start_ended": "它启动后自行停止了。日志可能会说明原因：在“设置”中打开“配套组件”，然后选择“日志”。之后再试一次。",
 	"settings_companions_code_start_not_made": "Lodestar 无法启动它。请重试。如果再次发生，请报告此问题，并附上 Lodestar 日志中的相关条目。",
 	"settings_companions_code_start_port_taken": "另一个程序占用了它的端口，因此 Lodestar 无法启动它。请停止该程序，然后重试。",
-	"settings_companions_code_start_noexec": "Lodestar 安装配套组件的文件夹不允许运行程序，因此没有下载任何内容。使用 Linux 服务时，请安装此版本下载包中的 lodestar.service 文件，然后重启 Lodestar。否则，请重新挂载该磁盘，去掉 noexec。然后重试。",
+	"settings_companions_code_start_noexec": "Lodestar 安装配套组件的文件夹不允许运行程序，因此没有下载任何内容。使用 Linux 服务时，请安装此版本下载包中的 lodestar.service 文件，运行 systemctl daemon-reload，然后重启 Lodestar。否则，请重新挂载该磁盘，去掉 noexec。然后重试。",
 	"settings_companions_code_start_noexec_unknown": "Lodestar 无法确认安装配套组件的文件夹是否允许运行程序，因此没有下载任何内容。请重试。如果再次发生，请报告此问题。",
 	"settings_companions_code_timed_out": "耗时过长。请稍后再试。",
 	"settings_companions_detect_found_version": "找到 {id} {version}",
