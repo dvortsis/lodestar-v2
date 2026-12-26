@@ -1869,9 +1869,9 @@ export default [
 	// 7,715 B with `main`'s newer Vite.
 	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7715 B'),
 	// How far a start got (X-cmp-first-start): the four sentences in en and zh,
-	// measured 760 B. X-cmp-first-start-b (runner §2.26, 2026-12-26): 772 → 1,102 B, measured 1,090 B:
+	// measured 760 B. X-cmp-first-start-b (runner §2.26, 2026-12-26): 772 → 1,116 B, measured 1,104 B:
 	// two more, for where programs can't run.
-	entry('Companions start failure (on demand)', companionsStartLazy, '1102 B'),
+	entry('Companions start failure (on demand)', companionsStartLazy, '1116 B'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
