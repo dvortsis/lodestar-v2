@@ -702,6 +702,7 @@ placement:
   - X-release-ready
   - X-release-verify
   - X-release-sheet
+  - X-release-level
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
