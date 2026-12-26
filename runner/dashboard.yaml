@@ -703,6 +703,7 @@ placement:
   - X-release-verify
   - X-release-sheet
   - X-release-level
+  - X-vs-bitmagnet-testerbox
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
@@ -726,6 +727,7 @@ placement:
   - X-flake-peer-check-port
   - X-flake-insights-table-toggle
   - X-flake-axe-fade
+  - X-flake-drawer-slide
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-ci-e2e-shards
@@ -1188,6 +1190,7 @@ placement:
   - X-upd-notice-owners
   - X-upd-notice-owners-guide
   - X-guide-polish
+  - X-guide-backup-twice
   - X-stream-client-key
   - X-sec-S5-03-10
   - X-sec-S5-02-04
