@@ -62,6 +62,7 @@
 	let submittedText: string | null = null;
 	function submit() {
 		suggestCaret = null; // Enter shows an error at once
+		failed = false; // a part that couldn't load has nothing to do with this search
 		submittedText = editor?.text ?? s.text;
 		ensureSearchPath();
 		void s.submit().then(() => {

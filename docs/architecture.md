@@ -1102,7 +1102,7 @@ It needs a signed-in session, like the rest of Settings. Version details aren't 
 - **Advanced** (closed by default): channel (Stable / Beta / Nightly; changing it opens a dialog), wait after a release, install window, allow index rebuilds, and what to be notified about.
 - **Release notes:** each available release with its level badges (Fix, Feature, Major, Security, Manual steps), its date and its notes. "Read on GitHub" opens in a new tab.
 - **History:** the last updates as a table (version, level, date, result: installed / rolled back / skipped, with the reason).
-- **Roll back to 0.5.2** sits in the Danger zone (§10.10.7), with what it restores and how many torrents would be lost.
+- **Roll back to 0.5.2** sits in the Danger zone (§10.10.7), with what it restores and how many torrents would be lost. If it doesn't happen, the screen says so in those words, with the reason and what to do; it never reads as a failed install.
 - **Notices** at the top of the screen, also shown in the Overview's Needs attention:
   - **"Installed under a revoked signing key"**, with Install now;
   - **"Your system clock looks wrong"**, saying in which direction, because update checks depend on it;
