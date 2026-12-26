@@ -213,10 +213,10 @@
 	"settings_updates_error_rollback": "回滚未开始，没有做任何更改。",
 	"settings_updates_error_rollback_unavailable": "现在无法回滚：{reason}",
 	"settings_updates_error_rollback_updates_unavailable": "此安装没有更新引擎，因此无法回滚。",
-	"settings_updates_rollback_reason_busy": "正在检查或安装更新，请在完成后重试。",
-	"settings_updates_rollback_reason_no_previous_version": "没有可回到的上一个版本。",
+	"settings_updates_rollback_reason_busy": "正在检查、安装或进行另一次回滚，请在完成后重试。",
+	"settings_updates_rollback_reason_no_previous_version": "没有保留可回到的早期版本。请继续使用此版本，直到有更新的版本。",
 	"settings_updates_rollback_reason_not_built_yet": "此版本尚未内置回滚功能。",
-	"settings_updates_rollback_reason_snapshot_missing": "更新前的数据快照已不存在。",
+	"settings_updates_rollback_reason_snapshot_missing": "更新前的数据快照已丢失。请继续使用此版本，直到有更新的版本。",
 	"settings_updates_failed_download_mismatch": "下载内容与签名不符，已丢弃。",
 	"settings_updates_failed_download_too_large": "下载内容比预期大，已停止。",
 	"settings_updates_failed_download_io": "无法保存下载内容，请检查可用磁盘空间。",
@@ -240,5 +240,9 @@
 	"settings_updates_failed_bin_unavailable": "Lodestar 无法在此写入更新文件。",
 	"settings_updates_failed_rebuild_running": "正在重建搜索索引，完成后再试。",
 	"settings_updates_failed_trust_damaged": "Lodestar 的更新信任数据已损坏，因此没有安装任何内容。",
-	"settings_updates_failed_not_current": "上次检查已过期。请先检查更新，然后重试。"
+	"settings_updates_failed_not_current": "上次检查已过期。请先检查更新，然后重试。",
+	"settings_updates_rollback_reason_io": "Lodestar 无法读写其更新文件。请检查可用磁盘空间，然后重试。",
+	"settings_updates_rollback_reason_helper_unavailable": "Windows 无法启动任务 Lodestar update helper。请重启 Windows，然后重试。如果无效，请运行安装程序的“修复”。",
+	"settings_updates_rollback_reason_helper_unanswered": "Lodestar update helper 一直没有回应。任务计划程序会显示其上次运行。请重启 Windows，然后重试。如果无效，请运行安装程序的“修复”。",
+	"settings_updates_error_rollback_refused": "回滚没有进行，也没有任何更改。{reason}"
 }
