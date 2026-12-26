@@ -1255,9 +1255,15 @@ class Machine:
             raise watching.Unreadable
         return dict(self.boxes[name])
 
+    def act(self, name, action, after=0.0):
+        """A Docker event now, or `after` seconds from now."""
+        self.happened.append((self.boxes[name]["id"], action, watching.nanos(self.now() + after)))
+
     def events(self, ids, since, until):
-        out, self.happened = self.happened, []
-        return out
+        """As Docker answers (29.10): both ends belong to the span, and it refuses one that ends first."""
+        if not self.docker_ok or watching.nanos(until) < watching.nanos(since):
+            raise watching.Unreadable
+        return [e for e in self.happened if e[0] in ids and watching.nanos(since) <= e[2] <= watching.nanos(until)]
 
     def docker_identity(self):
         return self.daemon
@@ -1309,7 +1315,7 @@ class RealWatchTests(unittest.TestCase):
         def change(m):
             m.boxes[name].update(state)
             if event:
-                m.happened.append((name, event))
+                m.act(name, event)
         return change
 
     def test_a_clean_run_to_the_collectors_end(self):
@@ -1510,14 +1516,17 @@ class RealWatchTests(unittest.TestCase):
         def docker(argv):
             asked.append(argv)
             return {"inspect": "cid|2026-01-01T00:00:00Z|true|0|healthy|42\n",
-                    "events": "cid health_status: unhealthy\ncid die\n"}[argv[0]]
+                    "events": "cid 1000000001 health_status: unhealthy\ncid 1000000002 die\n"}[argv[0]]
         with mock.patch.object(system, "docker", docker):
             self.assertEqual(system.container("gluetun"), {"id": "cid", "started": "2026-01-01T00:00:00Z", "running": True,
                                                            "restarts": "0", "health": "healthy", "pid": "42"})
-            self.assertEqual(system.events(["cid", "b"], 10.9, 20.2), [("cid", "health_status: unhealthy"), ("cid", "die")])
+            self.assertEqual(system.events(["cid", "b"], 10.5, 20.25),
+                             [("cid", "health_status: unhealthy", 1000000001), ("cid", "die", 1000000002)])
+            with mock.patch.object(system, "docker", return_value="cid die\n"), self.assertRaises(watching.Unreadable):
+                system.events(["cid"], 1, 2)
         self.assertEqual(asked[0], ["inspect", "--type", "container", "-f", watching.FORMAT, "gluetun"])
         line = " ".join(asked[1])
-        self.assertTrue(line.startswith("events --since 10 --until 20 --format {{.Actor.ID}} {{.Action}} "), line)
+        self.assertTrue(line.startswith("events --since 10.500000000 --until 20.250000000 --format {{.Actor.ID}} {{.TimeNano}} {{.Action}} "), line)
         for want in ("container=cid", "container=b", *("event=" + e for e in watching.EVENTS)):
             self.assertIn("--filter " + want, line)
         self.assertLessEqual({"health_status", "die", "restart", "start"}, set(watching.EVENTS))
@@ -1543,11 +1552,98 @@ class RealWatchTests(unittest.TestCase):
             self.assertFalse(watching.System("/x", "/x", 1).answers())
 
     def test_the_dry_runs_probe_names_each_reader_that_fails(self):
+        def probed(change=lambda m: None, at=None):
+            machine = Machine(at=at)
+            machine.act("lodestar", "start", -0.4)
+            machine.present, before = False, int(machine.now()) - 1
+            change(machine)
+            return watching.probe(machine, "lodestar", before)
+        self.assertEqual(probed(), [])
+        self.assertEqual(probed(self.set(daemon=None)), ["checks_watch_error", "docker_identity"])
+        self.assertEqual(probed(self.set(space=0)), ["checks_disk_low", "free"])
+        self.assertEqual(probed(self.set(happened=[])), ["events"])
+        self.assertEqual(probed(self.set(docker_ok=False)), ["checks_error", "container", "events", "network"])
+        # What stops the run stops the dry run, at any of its three checks.
+        for second in (2, 4, 6):
+            self.assertEqual(probed(at={second: lambda m: m.act("lodestar", "kill")}), ["checks_gluetun_restarted"], second)
+        self.assertEqual(probed(at={7: lambda m: m.act("lodestar", "kill")}), [])
+
+    def test_the_dry_run_names_a_gap_and_a_docker_that_misplaces_events(self):
+        machine = Machine(at={3: self.set(docker_ok=False)})
+        machine.present = False
+        machine.act("lodestar", "start", -0.4)
+        self.assertEqual(watching.probe(machine, "lodestar", 0)[0], "checks_unreadable")
+        for wrong in (lambda real: lambda ids, a, b: real(ids, 0, b),  # the span's start ignored
+                      lambda real: lambda ids, a, b: [(i, e, t + 10 ** 6) for i, e, t in real(ids, a, b)]):  # late times
+            machine = Machine()
+            machine.present = False
+            machine.act("lodestar", "start", -0.4)
+            with mock.patch.object(machine, "events", wrong(machine.events)):
+                self.assertEqual(watching.probe(machine, "lodestar", 0), ["events"])
+
+    def test_the_dry_run_fails_with_a_watch_that_takes_the_start_for_a_restart(self):
+        """The fault of G-cr-qual-1: events asked for from the start of the second."""
         machine = Machine()
-        machine.happened, machine.present = [("lodestar", "start")], False
-        self.assertEqual(watching.probe(machine, "lodestar", 0), [])
-        machine.daemon, machine.space = None, 0
-        self.assertEqual(watching.probe(machine, "lodestar", 0), ["docker_identity", "events", "free"])
+        machine.present = False
+        machine.t = 0.8
+        machine.act("lodestar", "start", -0.4)
+        exact = machine.events
+        with mock.patch.object(watching, "nanos", lambda t: int(t) * 10 ** 9), \
+                mock.patch.object(machine, "events", lambda ids, a, b: [e for e in exact(ids, 0, 2 ** 40) if a <= e[2] / 1e9 <= b]):
+            self.assertIn("checks_gluetun_restarted", watching.probe(machine, "lodestar", 0))
+
+    def started(self, *acts, at=None, second=0.825):
+        """A run whose containers started within the second in which the watch began."""
+        machine = Machine(end=60, at=at)
+        machine.t = second
+        for name in ("gluetun", "lodestar"):
+            machine.act(name, "start", 0.372 - second)
+        for name, action, after in acts:
+            machine.act(name, action, after)
+        self.machine = machine
+        return watching.Watch(machine, "G-cr-qual-1").loop()
+
+    def test_a_start_in_the_second_the_watch_began_is_no_restart(self):
+        self.assertIsNone(self.started())
+        self.assertGreaterEqual(self.machine.t, 60)
+        self.assertIsNone(self.started(second=0.372001))
+
+    def test_a_real_act_in_that_same_second_still_stops_the_run(self):
+        for name in ("gluetun", "lodestar"):
+            for action in ("restart", "start", "kill", "die", "stop", "oom"):
+                for after in (0, 0.000001, 0.1, 0.17):  # the first check is at 0, the next at 10
+                    with self.subTest(name=name, action=action, after=after):
+                        self.assertEqual(self.started((name, action, after)), name + "_restarted")
+                        self.assertLess(self.machine.t, 12)
+        self.assertEqual(self.started(("gluetun", "health_status: unhealthy", 0.1)), "gluetun_unhealthy")
+
+    def test_nothing_falls_between_two_looks_and_nothing_counts_twice(self):
+        machine = Machine(end=60)
+        looks, watch = [], watching.Watch(machine, "G-cr-qual-1")
+        with mock.patch.object(watch, "check_lodestar", side_effect=watch.check_lodestar) as check:
+            check.side_effect = lambda now, real=type(watch).check_lodestar: (looks.append(list(watch.events)), real(watch, now))
+            machine.at = [(10, lambda m: m.act("lodestar", "health_status: healthy")),  # on the border of two spans
+                          (20, lambda m: m.act("lodestar", "health_status: healthy", -1.5))]  # written down late
+            self.assertIsNone(watch.loop())
+        self.assertEqual([len(x) for x in looks[:4]], [0, 1, 1, 0])
+        self.assertEqual(sum(map(len, looks)), 2)
+
+    def test_an_act_seen_by_a_check_that_broke_off_is_judged_by_the_next(self):
+        """The events were read, then the tunnel wasn't: Lodestar's restart was never looked at."""
+        machine = Machine(end=60, at={9: lambda m: m.act("lodestar", "restart")})
+        real, broken = machine.tunnel, []
+
+        def tunnel(pid):
+            if machine.t == 10 and not broken:
+                broken.append(1)
+                raise watching.Unreadable
+            return real(pid)
+        with mock.patch.object(machine, "tunnel", tunnel):
+            self.assertEqual(watching.Watch(machine, "G-cr-qual-1").loop(), "lodestar_restarted")
+        self.assertEqual((broken, machine.t), ([1], 12))
+
+    def test_a_time_of_day_set_back_is_no_unread_docker(self):
+        self.assertIsNone(self.started(at={11: self.set(corrected=-30)}))
 
     def test_a_failed_reading_is_a_gap_and_a_silent_lodestar_a_hang(self):
         bad = {"metrics_ok": False, "health": 0}

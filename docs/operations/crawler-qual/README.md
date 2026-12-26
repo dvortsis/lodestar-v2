@@ -129,7 +129,7 @@ install -m 0644 "$V/compose.yaml" "$V/block-lib.sh" "$S/"; install -m 0755 "$V/l
 
 ## Step 3: the dry run, and its report
 
-It takes about 10 minutes and needs no VPN. It creates the run's own containers with Compose, without starting them, to show that Compose takes the image by its id. Then it runs the same image with the same settings on a scratch folder, on a Docker network with no way out, and takes the collector and the verdict through a short rehearsal. It removes what it made, except its logs.
+It takes about 10 minutes and needs no VPN. It creates the run's own containers with Compose, without starting them, to show that Compose takes the image by its id. Then it runs the same image with the same settings on a scratch folder, on a Docker network with no way out, runs the watch's own checks on it straight after its start, and takes the collector and the verdict through a short rehearsal. It removes what it made, except its logs.
 
 ```sh
 . /opt/lodestar-qual-report/names && echo loaded                                  # loaded
