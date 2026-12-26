@@ -42,6 +42,7 @@ An agent session does steps 1 to 3. The owner does step 4, only after the check 
 
    It runs what the release's first job runs, on that commit, and names everything that's missing at once. It also asks whether `main` is on a higher version, whether the tag is free, and whether the four checks passed on that commit. The last line is one of these:
    - **READY, once the line is moved:** go on with step 4. "Tag is on main or a release line" then shows `--`, because step 4 does that part.
+   - **READY:** the release line holds the commit already, for example when the final version goes on the candidate's own commit. Go on with step 4; the script then only makes the tag.
    - **NOT READY:** the lines with `NO` say what's missing.
    - **NOT KNOWN:** something isn't settled, such as a clone that is behind or a check that is still running. It isn't a yes. The lines with `??` say what to do.
 

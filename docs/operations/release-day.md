@@ -3,20 +3,23 @@
 One page to follow on the day of a release, and for its rehearsal. What each step rests on, and what to do when a job fails, is in the [release runbook](release.md).
 
 - **Your part:** one script and four approvals.
-- **Time:** about 50 minutes from start to end. You're needed for a few clicks in it.
-- **You can stop at any point before approval 3.** Until then nothing is released. Waiting is safe too, for up to 14 days.
+- **Time:** about 50 minutes to an hour from start to end. You're needed for a few clicks in it.
+- **You can stop at any point before approval 3.** Until then nothing is released. But the tag uses up the version number: **after the script, stopping means that the next try needs a new number.**
+- **You can also wait.** All four approvals have to be given within 14 days of the tag.
 
 ## The values for the day
 
-A session fills these in and sends them to you. Its check (`release_ready.py`) prints them, and must end with **READY, once the line is moved**.
+A session fills these in and sends them to you. Its check (`release_ready.py`) prints them, and must end with **READY** or **READY, once the line is moved**. The *release line* is the branch a version is released from, such as `release/v1.0`.
 
 | Value | For this release | Where it comes from |
 |---|---|---|
 | Version | `v1.0.0` | The runner's plan |
-| Commit | | The last pull request against the release line: its newest commit |
+| Commit | | The newest commit of the last pull request against the release line, or the candidate's own commit if nothing has changed since |
 | The release line's present commit | | GitHub, at the moment of the check |
 
 Don't press the merge button of that last pull request. The script does its part.
+
+**Now read the release text:** [`docs/releases/v1.0.0.md`](https://github.com/dvortsis/lodestar-v2/blob/release/v1.0/docs/releases/v1.0.0.md), or in the last pull request if it changes there. It's what everyone will read. A mistake costs nothing now; after the script it costs the version number.
 
 ## 1. Run the script
 
@@ -24,7 +27,7 @@ Open PowerShell and paste the block the runner sends you. It has the three value
 
 1. It reads GitHub first. If the tag exists already, or something has changed since the check, it stops with one sentence and has changed nothing.
 2. It gets the commit into a new temporary folder and checks its version.
-3. It moves the release line and makes the tag, both or neither.
+3. It moves the release line and makes the tag, both or neither. If the line holds the commit already, it only makes the tag.
 4. It looks again and prints the link to the release run.
 
 **What you should see:** the link. Open it and keep that page open.
@@ -41,17 +44,17 @@ One line that starts with the commit from the table: the tag is made. No line: t
 
 On the run's page: **Review deployments**, tick `release`, **Approve and deploy**. Only one job waits at a time.
 
-| | About | The job that waits | What your approval makes public | Then it runs for |
+| | About | The job that waits | What your approval makes public | Then it runs for about |
 |---|---|---|---|---|
-| 1 | 2 min after the tag | `MSI and portable zip (windows x86_64)` | No release | 18 min |
-| 2 | 22 min | `draft GitHub release` | Nothing | Under 1 min |
-| 3 | 23 min | `publish (amd64 + arm64)` | **The Docker images** | 21 min |
-| 4 | 45 min | `publish release and update manifest` | **The release page, then the update list** | Under 1 min |
+| 1 | 2 min after the tag | `MSI and portable zip (windows x86_64)` | No release | 17 to 26 min |
+| 2 | 20 to 30 min | `draft GitHub release` | Nothing | Under 1 min |
+| 3 | Right after 2 | `publish (amd64 + arm64)` | **The Docker images** | 21 min |
+| 4 | 21 min after 3 | `publish release and update manifest` | **The release page, then the update list** | Under 1 min |
 
 You can go away after approval 1. **Give approvals 3 and 4 in one sitting,** about 25 minutes: between them, Docker users already get the new version while the release page is still missing.
 
 **Before approval 3, read the draft.** It's at the top of the [releases page](https://github.com/dvortsis/lodestar-v2/releases), marked **Draft**. Change nothing in it.
-- The title and the text name this version, and the text says what you want people to read.
+- The title and the text name this version, and the text is the one you read before the script.
 - It has 22 files, not counting GitHub's two "Source code" files.
 
 **Before approval 4,** look at the run's page: `publish (amd64 + arm64)` is green, and no job is red.
@@ -62,7 +65,9 @@ You can go away after approval 1. **Give approvals 3 and 4 in one sitting,** abo
 (Invoke-RestMethod https://api.github.com/repos/dvortsis/lodestar-v2/releases/latest).tag_name
 ```
 
-It should print `v1.0.0`. A session then downloads everything as a user would and compares it (`release_verify.py`). It tells you **ALL FINE**, or what's wrong. That takes a few minutes: right after publishing, GitHub may not show everything yet, so the session looks a second time before it reports a fault.
+It should print `v1.0.0`. If it prints an older version, wait a few minutes and try again.
+
+A session then downloads everything as a user would and compares it (`release_verify.py`). It tells you **ALL FINE**, or what's wrong. That takes a few minutes: right after publishing, GitHub may not show everything yet, so the session looks a second time before it reports a fault.
 
 ## When to stop and write
 
@@ -79,6 +84,11 @@ Don't press **Re-run**, edit the draft or publish it by hand. After approval 3, 
 
 The same script and the same clicks, with `v1.0.0-rc.1` as the version. A release candidate (rc) is the finished version, made public only for testing.
 
+**Three things differ from the page above:**
+- **There's no release text to read** before the script.
+- **The draft's text** is a short standard note that starts with "Draft. Windows files are not code-signed". That's right for a candidate.
+- **Skip part 3.** GitHub goes on showing the last final version as the latest.
+
 | It proves | It can't prove |
 |---|---|
 | The script moves the line and makes the tag | That `:latest` and `:1.0` move: a candidate's images get only their own tag |
@@ -88,18 +98,20 @@ The same script and the same clicks, with `v1.0.0-rc.1` as the version. A releas
 
 **At approval 4, reject it:** **Review deployments**, tick `release`, **Reject**. **The run then ends red. That's expected and isn't a fault:** nothing needs a re-run. The images stay public under `:1.0.0-rc.1` for the tests, and nobody is offered the candidate.
 
+**Leave the draft where it is.** The installer for the Windows test is in it. Older drafts may be listed below it.
+
 The other way offers the candidate to everyone on the Beta channel: publish the draft by hand as a pre-release, then give approval 4. It would also prove the update list. But it changes the library of everyone who installs it, and going back needs the copy saved before the update. The rehearsal doesn't need it.
 
 Don't leave approval 4 waiting. It may hold up the weekly renewal of the update lists.
 
 ## Between the candidate and the release
 
-These tests need the candidate and run on testerbox, one after another. A session starts them and reads the results.
+These tests need the candidate and run on testerbox, the PC that only runs tests, one after another. A session starts them and reads the results.
 
 | Test | Takes about |
 |---|---|
 | The 24-hour Linux test and the crawl, measured again: one run for both, with an hour of warm-up and a leak test before and after | About 26 hours |
-| The comparison with bitmagnet | 1 day |
+| The comparison with bitmagnet, the program Lodestar has to beat | 1 day |
 | The 10M benchmark and the search-quality run | 1 day together (an estimate, to be measured in the rehearsal) |
 | Reserve, for one run that has to be repeated | 1 day |
 
