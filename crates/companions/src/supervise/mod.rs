@@ -659,6 +659,7 @@ async fn supervise(
                 | SpawnError::ReservedId),
             ) => {
                 parked = Some(Attention::Refused(e.code()));
+                given_up(&c.spawn.id, &status);
                 continue;
             }
             Err(_) => Ended::Crashed {
@@ -694,6 +695,7 @@ async fn supervise(
                     } else {
                         Attention::CrashLoop
                     });
+                    given_up(&c.spawn.id, &status);
                     continue;
                 }
                 let delay = backoff(in_a_row, &t);
@@ -904,11 +906,21 @@ async fn run(
 
 /// Logs that `id` didn't stop cleanly: its catalogue id only.
 fn stop_incomplete(id: &CompanionId) {
-    let label = crate::catalogue::builtin()
+    lodestar_log::log_event!(crate::log_events::STOP_INCOMPLETE, companion = label(id));
+}
+
+/// Logs why `id` isn't started again until you say so.
+fn given_up(id: &CompanionId, status: &watch::Sender<Status>) {
+    let why = crate::manager::Outcome::of(&status.borrow());
+    why.log(label(id));
+}
+
+/// `id`'s catalogue id, for a log.
+fn label(id: &CompanionId) -> &'static str {
+    crate::catalogue::builtin()
         .ok()
         .and_then(|c| c.get(id.as_str()))
-        .map_or("unknown", |e| e.id.as_str());
-    lodestar_log::log_event!(crate::log_events::STOP_INCOMPLETE, companion = label);
+        .map_or("unknown", |e| e.id.as_str())
 }
 
 /// The output readers, aborted when dropped, so none outlives its run

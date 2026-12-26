@@ -398,6 +398,23 @@ impl Outcome {
         }
     }
 
+    /// Logs it ([`START_FAILED`]) for `companion`, its catalogue id. What
+    /// the program itself said stays out: that's in its ring.
+    pub(crate) fn log(self, companion: &'static str) {
+        let (reason, exit) = match self {
+            Outcome::NotStarted(code) => (code, 0),
+            // As Windows writes it: a crash there is 0xC….
+            Outcome::Ended(exit) => (self.code(), exit.cast_unsigned().into()),
+            Outcome::Silent => (self.code(), 0),
+        };
+        lodestar_log::log_event!(
+            START_FAILED,
+            companion = companion,
+            reason = reason,
+            exit = lodestar_log::Count(exit)
+        );
+    }
+
     /// Of the supervisor's state. One that's running now but whose last run
     /// ended by itself is one that ends: it's being started again and
     /// again. One its health checks stopped didn't answer.
@@ -2057,19 +2074,13 @@ impl Manager {
             let code = match (m.p.run.refusal(id), m.p.run.outcome(id)) {
                 (Some(code), _) => code,
                 (None, Some(o)) => {
-                    let (reason, exit) = match o {
-                        Outcome::NotStarted(code) => (code, 0),
-                        // As Windows writes it: a crash there is 0xC….
-                        Outcome::Ended(exit) => (o.code(), exit.cast_unsigned().into()),
-                        Outcome::Silent => (o.code(), 0),
-                    };
-                    // Its own words stay out of the log: they're in its ring.
-                    lodestar_log::log_event!(
-                        START_FAILED,
-                        companion = m.label(id),
-                        reason = reason,
-                        exit = lodestar_log::Count(exit)
-                    );
+                    // One the supervisor has given up on, it logged.
+                    let given_up = m.p.run.status(id);
+                    if !given_up
+                        .is_some_and(|s| matches!(s.borrow().state, State::NeedsAttention(_)))
+                    {
+                        o.log(m.label(id));
+                    }
                     o.code()
                 }
                 (None, None) => "unhealthy",

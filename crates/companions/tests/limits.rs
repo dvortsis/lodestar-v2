@@ -118,6 +118,32 @@ fn without_openat2() {
     apply_filter(&program).unwrap();
 }
 
+/// Every event logged in this binary: its id and its fields.
+#[cfg(target_os = "linux")]
+struct Logged(std::sync::Mutex<Vec<String>>);
+
+#[cfg(target_os = "linux")]
+impl lodestar_log::Sink for Logged {
+    fn record(&self, record: &lodestar_log::Record<'_>) {
+        let text = record.text(lodestar_log::Mask::NONE, None);
+        let fields = text.strip_prefix(record.event.message).unwrap_or(&text);
+        let line = format!("{}{fields}", record.event.id);
+        self.0.lock().unwrap().push(line);
+    }
+}
+
+/// What's been logged since the first call, whichever test made it.
+#[cfg(target_os = "linux")]
+fn logged() -> Vec<String> {
+    static SINK: std::sync::OnceLock<Logged> = std::sync::OnceLock::new();
+    let sink = SINK.get_or_init(|| Logged(std::sync::Mutex::new(Vec::new())));
+    let _ = lodestar_log::set_sink(sink);
+    for e in lodestar_companions::log_events::CATALOGUE.events {
+        e.set_on(true);
+    }
+    sink.0.lock().unwrap().clone()
+}
+
 fn id(s: &str) -> CompanionId {
     CompanionId::parse(s).unwrap_or_else(|e| panic!("{e:?}"))
 }
@@ -717,6 +743,7 @@ mod linux {
         // A damaged plan, and a target that became a link out of
         // `<data>/companions/`: the launcher exits, the hook sees it and the
         // start fails, so nothing is recorded.
+        logged();
         for case in ["damaged plan", "target outside companions"] {
             let s = setup("qbittorrent");
             let sb = sandbox(Limits::default());
@@ -761,6 +788,14 @@ mod linux {
             })
             .await;
             assert!(got.restarts >= 2, "{case}");
+            // The log has the launcher's own code, once.
+            let code = got.not_started.unwrap();
+            assert!(code.starts_with("launcher_"), "{case}: {code}");
+            let line =
+                format!("companions.start_failed companion=qbittorrent reason={code} exit=0");
+            let logged = logged();
+            let of = |l: &&String| **l == line;
+            assert_eq!(logged.iter().filter(of).count(), 1, "{case}: {logged:?}");
             assert!(
                 !s.data
                     .join("companions")
