@@ -13,7 +13,7 @@ vi.mock('$app/paths', () => ({
 const get = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/client', async (original) => ({
 	...(await original<typeof import('$lib/api/client')>()),
-	api: { get }
+	api: { get, post: async () => {} }
 }));
 
 const { default: DetailView } = await import('./DetailView.svelte');
