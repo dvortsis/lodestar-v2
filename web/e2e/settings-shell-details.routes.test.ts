@@ -106,3 +106,24 @@ for (const mode of ['light', 'dark'] as const)
 			await expectNoA11yViolations(page); // its contrast too
 		});
 	});
+
+test('a key’s name keeps its words whole on a small phone', async ({ page, go, mock }) => {
+	await page.setViewportSize({ width: 320, height: 900 });
+	mockAllSettings(mock);
+	await go('/settings/security');
+	const key = page.getByTestId('security-key').first();
+	await expect(key.getByRole('button').first()).toBeVisible();
+	const broken = await key.evaluate((e) => {
+		const cut: string[] = [];
+		const walk = document.createTreeWalker(e.querySelector('p')!, NodeFilter.SHOW_TEXT);
+		for (let n = walk.nextNode(); n; n = walk.nextNode())
+			for (const { 0: word, index } of n.nodeValue!.matchAll(/\S+/g)) {
+				const range = document.createRange();
+				range.setStart(n, index);
+				range.setEnd(n, index + word.length);
+				if (range.getClientRects().length > 1) cut.push(word);
+			}
+		return cut;
+	});
+	expect(broken).toEqual([]);
+});
