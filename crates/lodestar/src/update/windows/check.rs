@@ -4242,7 +4242,7 @@ mod tests {
         waits_for_a_restart(&updates, WINDOW);
         looked(&e);
         let told = (Some("0.5.4".to_string()), Some(INSTALL_RESTART.to_string()));
-        assert_eq!(failures(&e), [told.clone()]);
+        assert_eq!(failures(&e), std::slice::from_ref(&told));
         assert_eq!(e.n().due_install(), None);
         assert_eq!(e.status()["rollback"]["reason"], "busy");
         let install = || {

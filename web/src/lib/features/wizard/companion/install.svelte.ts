@@ -32,7 +32,11 @@ export const KNOWN_CODES = [
 	'not_wired',
 	'busy',
 	'companions_unavailable',
-	'no_launch_profile'
+	'no_launch_profile',
+	'start_no_answer',
+	'start_ended',
+	'start_not_made',
+	'start_port_taken'
 ] as const;
 export type KnownCode = (typeof KNOWN_CODES)[number];
 export type Failure = KnownCode | 'other';

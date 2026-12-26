@@ -181,8 +181,9 @@
 			>
 		{/if}
 	</div>
+	<!-- `ms-1`: its text starts where the field's does. -->
 	<button
-		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
+		class="ms-1 btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
 		aria-expanded={panel === 'builder'}
 		onclick={() => openPanel('builder')}>{m.search_assist_builder()}</button
 	>
