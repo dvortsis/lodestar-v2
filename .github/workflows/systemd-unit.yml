@@ -10,7 +10,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
-      - "packaging/systemd/**"
+      - "packaging/systemd/lodestar.service"
+      - "packaging/systemd/starts.sh"
+      - "packaging/systemd/test_unit.py"
       - ".github/workflows/systemd-unit.yml"
   workflow_dispatch:
 

@@ -7,7 +7,7 @@ Newer systemd versions don't let a service run programs from its data folder. Th
 - **systemd before 248** logs that it doesn't know the two settings and starts the service as before.
 - **Not narrower than `companions`.** An app's own data is in there too, but the paths differ for each app, so the unit would need a line for each. The app's sandbox already lets it run programs only from its install folder.
 - **An install or update of a companion is refused ahead of the download where programs can't run from the folder,** on every Linux install (`start_noexec`), and also when that can't be read (`start_noexec_unknown`). It's the check in-app updates have, now shared.
-- **In-app updates keep their refusal.** A verified update normally runs from a sealed copy in memory, but from the folder where the system has none. The refusal's text now names the service file as well as the volume.
+- **In-app updates keep their refusal.** A verified update runs from a sealed copy in memory where the system allows it, so the right for `bin` is the fallback. The refusal's text now names the service file as well as the volume.
 - **A start that isn't made says why in the log:** `launcher_exec_denied`, `launcher_exec_missing` or `launcher_exec_busy`, and `launcher_exec` for any other cause.
 - **An older service file with this version:** Lodestar runs as before. On a systemd that refuses programs in the data folder, companions and in-app updates are refused with the remedy.
 
