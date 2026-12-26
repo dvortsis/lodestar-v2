@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use lodestar_api::companions::CompanionsError;
 use lodestar_api::companions_guided::{CompanionsGuidedApi, GuidedError};
+use lodestar_api::dto::companions::CompanionSeen;
 use lodestar_api::dto::companions_guided::{CompanionListener, CompanionTarget};
 use lodestar_companions::adapter::{
     AdapterError, BoxFuture, GuardedHttp, ProbeRequest, ProbeResponse, Target,
@@ -32,7 +33,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch as channel;
 
-use super::{Added, Guided, PLAN_EVERY, checked_target, texts};
+use super::{Guided, Listed, PLAN_EVERY, checked_target, texts};
 use crate::companions::StoreRows;
 
 const TEMPORARY: &str = "Tq7tempPassDvX3kR";
@@ -283,7 +284,7 @@ struct Fixture {
     service: Arc<crate::companions::Service>,
     store: Arc<Mutex<Store>>,
     sink: Arc<Recorder>,
-    added: channel::Receiver<Vec<Added>>,
+    added: channel::Receiver<Listed>,
     dir: tempfile::TempDir,
 }
 
@@ -300,7 +301,7 @@ fn fixture_sharing(http: Arc<dyn GuardedHttp>, approved: Arc<Approved>) -> Fixtu
     ));
     let service = crate::companions::test_service(dir.path(), store.clone(), false);
     let sink = Arc::new(Recorder::default());
-    let (tx, added) = channel::channel(Vec::new());
+    let (tx, added) = channel::channel(Listed::default());
     let guided = Arc::new(Guided::new(
         service.clone(),
         store.clone(),
@@ -324,7 +325,7 @@ fn fixture_sharing(http: Arc<dyn GuardedHttp>, approved: Arc<Approved>) -> Fixtu
 fn fixture_parked(park: Arc<(tokio::sync::Notify, tokio::sync::Notify)>) -> Fixture {
     let mut f = fixture();
     let parked = crate::companions::parked_service(&f.service, park);
-    let (tx, added) = channel::channel(Vec::new());
+    let (tx, added) = channel::channel(Listed::default());
     f.guided = Arc::new(Guided::new(
         parked.clone(),
         f.store.clone(),
@@ -642,6 +643,7 @@ async fn the_guided_flow_hands_qbittorrent_over() {
     );
     let c = g.confirm(id(), plan).await.unwrap();
     assert_eq!(c.id, "qbittorrent");
+    assert!(c.added.unwrap().confirmed);
     let generated = f.credential().unwrap();
     assert_ne!(generated, TEMPORARY);
     assert_eq!(q.lock().unwrap().password, generated, "qBittorrent took it");
@@ -667,7 +669,7 @@ async fn the_guided_flow_hands_qbittorrent_over() {
             generated.clone()
         )]
     );
-    let watched = f.added.borrow().clone();
+    let watched = f.added.borrow().confirmed.clone();
     assert_eq!(watched.len(), 1);
     assert_eq!(watched[0].0, qbt());
     assert_eq!(
@@ -705,7 +707,7 @@ async fn the_guided_flow_hands_qbittorrent_over() {
         assert_eq!(f.row(k), None, "{k}");
     }
     assert!(texts(&f.store).unwrap().is_empty());
-    assert!(f.added.borrow().is_empty());
+    assert!(f.added.borrow().confirmed.is_empty());
 }
 
 /// X-vpn-companions (runner, 2026-12-04Z): Lodestar never changes the
@@ -794,7 +796,7 @@ async fn a_mismatch_or_failed_replan_keeps_the_temporary_password() {
     assert_eq!(q.lock().unwrap().password, TEMPORARY);
     assert_eq!(f.row(&guided::origin_key(&qbt())), None);
     assert!(f.sink.0.lock().unwrap().is_empty());
-    assert!(f.added.borrow().is_empty());
+    assert!(f.added.borrow().confirmed.is_empty());
 
     // The restored password still works there.
     q.lock().unwrap().banned = false;
@@ -1195,7 +1197,7 @@ async fn a_dropped_confirmation_keeps_the_lock_until_its_save_lands() {
     assert!(landed.is_ok(), "the confirmation never let the lock go");
     assert_eq!(f.row(&origin).as_deref(), Some("confirmed"));
     // And the watch says so, though nobody waited for the answer.
-    assert_eq!(f.added.borrow().len(), 1);
+    assert_eq!(f.added.borrow().confirmed.len(), 1);
     drop(landed);
     // Its entry is there now, so a native install is refused.
     assert_eq!(
@@ -1247,6 +1249,14 @@ async fn a_dropped_step_keeps_the_lock_until_its_writes_land() {
         );
         let target = f.row(&guided::target_key(&qbt()));
         assert_eq!(target.is_some(), step != "forget", "{step}");
+        // The watch has the row's address, though nobody waited for the step.
+        let list = f.added.borrow().unconfirmed.clone();
+        let watched: Vec<_> = list
+            .iter()
+            .map(|(_, t)| StoredTarget::of(t).to_row())
+            .collect();
+        let row: Vec<_> = target.into_iter().collect();
+        assert_eq!(watched, row, "{step}");
     }
 }
 
@@ -1353,7 +1363,7 @@ async fn a_failed_hand_over_is_retried_with_the_generated_password() {
     );
     assert_eq!(f.provenance().as_deref(), Some("generated"));
     assert_eq!(f.row(&guided::origin_key(&qbt())), None);
-    assert!(f.added.borrow().is_empty());
+    assert!(f.added.borrow().confirmed.is_empty());
 
     // Pasting the temporary password again would drop the only copy of the
     // live one: refused.
@@ -1426,7 +1436,7 @@ async fn a_failed_hand_over_is_retried_with_the_generated_password() {
         (handed[0].2.as_str(), handed[0].3.as_str()),
         ("admin", generated.as_str())
     );
-    assert_eq!(f.added.borrow().len(), 1);
+    assert_eq!(f.added.borrow().confirmed.len(), 1);
 }
 
 /// An apply qBittorrent refuses before it takes the new password: the
@@ -2007,7 +2017,7 @@ async fn as_served_a_guided_approval_takes_the_place_of_an_integrations_one() {
     let approved = f.guided.approved.clone();
     r.attach_listeners(approved.clone());
     assert_eq!(r.listener_approvals().len(), 1);
-    let (tx, _added) = channel::channel(Vec::new());
+    let (tx, _added) = channel::channel(Listed::default());
     let http = f.guided.http.clone();
     f.guided = Arc::new(super::guided_for(
         f.service.clone(),
@@ -2044,4 +2054,540 @@ async fn as_served_a_guided_approval_takes_the_place_of_an_integrations_one() {
     .await;
     assert_eq!(fresh.get(port), Some(guided));
     assert!(again.listener_approvals().is_empty());
+}
+
+// ─── An address added and not confirmed is watched (X-cmp-add-watch) ────
+
+/// What a recording server answers with.
+#[derive(Debug, Clone)]
+enum Answers {
+    /// As qBittorrent does without a session.
+    Qbittorrent,
+    /// A redirect of every request to this address.
+    To(SocketAddr),
+}
+
+/// Every request's whole text, as it came.
+type Heard = Arc<Mutex<Vec<String>>>;
+
+/// A server that keeps every request it's sent, whole.
+async fn recording(answers: Answers) -> (SocketAddr, Heard, Arc<Mutex<Answers>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let heard = Heard::default();
+    let how = Arc::new(Mutex::new(answers));
+    let (h, a) = (heard.clone(), how.clone());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (h, a) = (h.clone(), a.clone());
+            tokio::spawn(async move {
+                let mut text = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !text.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => text.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&text).into_owned();
+                let version = text.starts_with("GET /api/v2/app/version ");
+                h.lock().unwrap().push(text);
+                let (status, more, body) = match a.lock().unwrap().clone() {
+                    Answers::Qbittorrent if version => (403, String::new(), "Forbidden"),
+                    Answers::Qbittorrent => (200, String::new(), LOGIN_PAGE),
+                    Answers::To(other) => (
+                        302,
+                        format!("Location: http://{other}/api/v2/app/version\r\n"),
+                        "",
+                    ),
+                };
+                // A cookie the client must never send back.
+                let _ = sock
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status} X\r\nSet-Cookie: SID=planted\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    (addr, heard, how)
+}
+
+/// The guided steps and the watch, wired as serve wires them, checking
+/// every 20 ms over the companions' real client and health adapters.
+struct Watching {
+    f: Fixture,
+    wired: super::Wired,
+    gate: channel::Receiver<lodestar_pipeline::requires::Snapshot>,
+    installed: channel::Sender<super::Snapshot>,
+    integrations: channel::Sender<super::Integrations>,
+}
+
+async fn watching() -> Watching {
+    watching_over(&[]).await
+}
+
+/// [`watching`], started over a store that has `rows` already.
+async fn watching_over(rows: &[(&str, &str)]) -> Watching {
+    let http: Arc<dyn GuardedHttp> = Arc::new(http());
+    let mut f = fixture_with(http.clone());
+    f.store.lock().unwrap().set_settings_text(rows).unwrap();
+    let (installed, inst) = channel::channel(super::Snapshot::default());
+    let (integrations, ints) = channel::channel(super::Integrations::default());
+    let (gate_tx, gate) = channel::channel(lodestar_pipeline::requires::Snapshot::Unknown);
+    let probes = http.clone();
+    let wired = super::start_stored(&f.service, &f.store, |stored| {
+        super::start_with(
+            stored,
+            inst,
+            ints,
+            Arc::new(|| Box::pin(async { Ok(None) })),
+            gate_tx,
+            probes,
+            Arc::new(|id: &CompanionId| lodestar_companions::detect::health(id)),
+            Duration::from_millis(20),
+        )
+    })
+    .await
+    .unwrap();
+    f.guided = Arc::new(Guided::new(
+        f.service.clone(),
+        f.store.clone(),
+        Runtime::Native,
+        http,
+        f.sink.clone(),
+        wired.added.clone(),
+        Arc::new(Approved::new()),
+    ));
+    Watching {
+        f,
+        wired,
+        gate,
+        installed,
+        integrations,
+    }
+}
+
+const DEADLINE: Duration = Duration::from_secs(20);
+
+impl Watching {
+    /// The row's `added`, as the API gives it.
+    async fn added(&self) -> Option<lodestar_api::dto::companions::CompanionAdded> {
+        lodestar_api::companions::CompanionsApi::get(self.f.service.as_ref(), "qbittorrent".into())
+            .await
+            .unwrap()
+            .added
+    }
+
+    /// Waits until the row says `seen`.
+    async fn sees(&self, seen: CompanionSeen) {
+        tokio::time::timeout(DEADLINE, async {
+            while self.added().await.and_then(|a| a.seen) != Some(seen) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the row never said {seen:?}"));
+    }
+}
+
+/// Waits for `n` more requests than `heard` has now.
+async fn more(heard: &Heard, n: usize) {
+    let want = heard.lock().unwrap().len() + n;
+    tokio::time::timeout(DEADLINE, async {
+        while heard.lock().unwrap().len() < want {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the watch stopped asking");
+}
+
+/// Nothing in any request but the question: `GET`, one of the two paths
+/// detection and the health check read, no query, and only the headers
+/// every request has.
+fn assert_only_asks(heard: &Heard) {
+    for r in heard.lock().unwrap().iter() {
+        let (head, body) = r.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.lines();
+        let first = lines.next().unwrap();
+        assert!(
+            ["GET /api/v2/app/version HTTP/1.1", "GET / HTTP/1.1"].contains(&first),
+            "{first}"
+        );
+        assert_eq!(body, "", "{first}");
+        for l in lines {
+            let name = l.split(':').next().unwrap().to_ascii_lowercase();
+            assert!(
+                [
+                    "host",
+                    "user-agent",
+                    "accept",
+                    "accept-encoding",
+                    "connection"
+                ]
+                .contains(&name.as_str()),
+                "{first} sent {name}"
+            );
+        }
+    }
+}
+
+/// Adding an address starts its checks, the row says what they see, and
+/// no check carries a saved password, pasted or generated, or a cookie the
+/// address set. Removing it ends them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_added_address_is_watched_and_is_sent_no_credential() {
+    let w = watching().await;
+    let g = w.f.guided.clone();
+    let (addr, heard, _) = recording(Answers::Qbittorrent).await;
+    assert_eq!(w.added().await, None);
+    g.set_target("qbittorrent".into(), url(addr)).await.unwrap();
+    w.sees(CompanionSeen::Answers).await;
+    let row =
+        lodestar_api::companions::CompanionsApi::get(w.f.service.as_ref(), "qbittorrent".into())
+            .await
+            .unwrap();
+    let added = row.added.unwrap();
+    assert_eq!(added.address, format!("http://{addr}"));
+    assert!(!added.confirmed);
+    assert_eq!((row.health, row.installed), (None, None));
+
+    // A pasted password, then one marked as a confirmation that stopped
+    // part-way leaves it: the checks go on without either.
+    g.paste("qbittorrent".into(), TEMPORARY.into())
+        .await
+        .unwrap();
+    assert_eq!(w.f.credential().as_deref(), Some(TEMPORARY));
+    more(&heard, 5).await;
+    let provenance = guided::provenance_key(&qbt(), Field::WebUiPassword).unwrap();
+    w.f.store
+        .lock()
+        .unwrap()
+        .set_settings_text(&[(&provenance, "generated")])
+        .unwrap();
+    more(&heard, 5).await;
+    // However often it answers, it's never confirmed by that.
+    assert!(!w.added().await.unwrap().confirmed);
+    assert_eq!(w.f.row(&guided::origin_key(&qbt())), None);
+    assert!(w.wired.added.borrow().confirmed.is_empty());
+    assert_only_asks(&heard);
+    assert!(!heard.lock().unwrap().iter().any(|r| r.contains(TEMPORARY)));
+
+    g.forget("qbittorrent".into()).await.unwrap();
+    assert_eq!(w.added().await, None);
+    let mut watched = w.wired.watched.clone();
+    tokio::time::timeout(DEADLINE, watched.wait_for(|w| w.is_empty()))
+        .await
+        .expect("a removed address was still watched")
+        .unwrap();
+}
+
+/// Removing a companion ends its checks, and the gate stops counting it,
+/// also when the companions' rows can't be read back after the removal.
+/// Another one's place in the list stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_companion_leaves_the_list_when_its_rows_cant_be_read_back() {
+    use lodestar_pipeline::requires::Snapshot::Known;
+    for confirmed in [true, false] {
+        let (addr, _, _) = recording(Answers::Qbittorrent).await;
+        let target = guided::target_key(&qbt());
+        let row = format!(r#"{{"kind":"url","url":"http://{addr}"}}"#);
+        let origin = guided::origin_key(&qbt());
+        let mut rows = vec![(target.as_str(), row.as_str())];
+        if confirmed {
+            rows.push((origin.as_str(), "confirmed"));
+        }
+        let mut w = watching_over(&rows).await;
+        w.sees(CompanionSeen::Answers).await;
+        let counted = |g: &lodestar_pipeline::requires::Snapshot| matches!(g, Known(p) if p.companions.contains_key("qbittorrent"));
+        if confirmed {
+            tokio::time::timeout(DEADLINE, w.gate.wait_for(counted))
+                .await
+                .expect("a confirmed companion wasn't counted")
+                .unwrap();
+        }
+        let other = (
+            CompanionId::parse("prowlarr").unwrap(),
+            Target::Loopback(lodestar_companions::inputs::PortNumber::new(9696).unwrap()),
+        );
+        w.wired
+            .added
+            .send_modify(|l| l.confirmed.push(other.clone()));
+        // The removal leaves a row whose key isn't text, so reading the
+        // companions' rows back fails.
+        lodestar_store::rusqlite::Connection::open(w.f.dir.path().join("db"))
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER unreadable AFTER DELETE ON settings WHEN old.key = '{target}'
+                 BEGIN INSERT INTO settings (key, value)
+                 VALUES ('companions.' || CAST(X'FF' AS TEXT), ''); END;"
+            ))
+            .unwrap();
+        w.f.guided.forget("qbittorrent".into()).await.unwrap();
+        assert!(texts(&w.f.store).is_err(), "the rows were read back");
+        let left = w.wired.added.borrow().clone();
+        assert_eq!((left.confirmed, left.unconfirmed), (vec![other], vec![]));
+        let mut watched = w.wired.watched.clone();
+        tokio::time::timeout(
+            DEADLINE,
+            watched.wait_for(|w| w.iter().all(|(id, _)| *id != qbt())),
+        )
+        .await
+        .expect("a removed companion was still watched")
+        .unwrap();
+        tokio::time::timeout(DEADLINE, w.gate.wait_for(|g| !counted(g)))
+            .await
+            .expect("the gate still counted a removed companion")
+            .unwrap();
+    }
+}
+
+/// The gate for sources, the managed download client and "Already added"
+/// know only confirmed companions: one that answers at an address you added
+/// changes none of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_added_address_counts_as_no_companion() {
+    let mut w = watching().await;
+    let g = w.f.guided.clone();
+    let (addr, _, _) = recording(Answers::Qbittorrent).await;
+    g.set_target("qbittorrent".into(), url(addr)).await.unwrap();
+    w.sees(CompanionSeen::Answers).await;
+    w.integrations.send_modify(|i| {
+        i.clients.push(
+            serde_json::from_value(serde_json::json!({
+                "id": super::MANAGED_CLIENT, "name": "qBittorrent", "kind": "qbittorrent",
+                "url": "http://127.0.0.1:8080/"
+            }))
+            .unwrap(),
+        );
+    });
+    // The managed entry isn't taken for the added one's: it counts as a
+    // client of yours, as with nothing added.
+    let known = tokio::time::timeout(
+        DEADLINE,
+        w.gate.wait_for(|g| match g {
+            lodestar_pipeline::requires::Snapshot::Known(p) => p.external_client,
+            lodestar_pipeline::requires::Snapshot::Unknown => false,
+        }),
+    )
+    .await
+    .expect("the gate took the added one for Lodestar's")
+    .unwrap()
+    .clone();
+    let lodestar_pipeline::requires::Snapshot::Known(p) = known else {
+        unreachable!()
+    };
+    assert!(p.companions.is_empty(), "{p:?}");
+    let list = w.wired.added.borrow().clone();
+    assert!(list.confirmed.is_empty());
+    assert_eq!(list.unconfirmed.len(), 1);
+    // Not "already added": another address takes its place, and nothing
+    // seen at the first one shows for it.
+    let (other, _, how) = recording(Answers::Qbittorrent).await;
+    g.set_target("qbittorrent".into(), url(other))
+        .await
+        .unwrap();
+    let now = w.added().await.unwrap();
+    assert_eq!(now.address, format!("http://{other}"));
+    w.sees(CompanionSeen::Answers).await;
+    // It's at the new address that it's watched.
+    *how.lock().unwrap() = Answers::To(addr);
+    w.sees(CompanionSeen::AnswersOtherwise).await;
+}
+
+/// The row shows only what was seen at its own address: a result for
+/// another one, which the watch may still hold right after a change,
+/// reads as not checked.
+#[tokio::test]
+async fn a_result_for_another_address_isnt_shown() {
+    let f = fixture();
+    let at =
+        |url: &str| Target::Entered(lodestar_companions::adapter::EnteredUrl::parse(url).unwrap());
+    let row = StoredTarget::of(&at("http://192.168.1.6:8080")).to_row();
+    f.store
+        .lock()
+        .unwrap()
+        .set_settings_text(&[(&guided::target_key(&qbt()), &row)])
+        .unwrap();
+    use lodestar_companions::watch::Seen;
+    let seen = |url: &str, what| super::Watched::from([(qbt(), (at(url), what))]);
+    let (tx, rx) = channel::channel(seen("http://192.168.1.5:8080", Seen::Healthy));
+    f.service.wire_watch(rx);
+    let shown = async || {
+        let api = f.service.as_ref();
+        lodestar_api::companions::CompanionsApi::get(api, "qbittorrent".into())
+            .await
+            .unwrap()
+            .added
+            .unwrap()
+            .seen
+    };
+    assert_eq!(shown().await, None);
+    for (what, says) in [
+        (Seen::Healthy, CompanionSeen::Answers),
+        (Seen::Unhealthy, CompanionSeen::AnswersOtherwise),
+        (Seen::Missing, CompanionSeen::NoAnswer),
+    ] {
+        tx.send_replace(seen("http://192.168.1.6:8080", what));
+        assert_eq!(shown().await, Some(says), "{what:?}");
+    }
+}
+
+/// Where it runs: an address alone doesn't change where an install Lodestar
+/// offers here would run; where it offers none, it's one you run.
+#[tokio::test]
+async fn an_added_address_says_you_run_it_only_with_no_install_to_offer() {
+    use lodestar_api::companions::CompanionsApi;
+    use lodestar_api::dto::companions::CompanionRuns;
+    let f = fixture();
+    // Its own folder (one process manages a folder's companions), the same rows.
+    let dir = tempfile::tempdir().unwrap();
+    let docker = crate::companions::test_service(dir.path(), f.store.clone(), true);
+    let runs = async |s: &Arc<crate::companions::Service>| {
+        let row = CompanionsApi::get(s.as_ref(), "qbittorrent".into())
+            .await
+            .unwrap();
+        (row.runs, row.available.is_some(), row.added.is_some())
+    };
+    assert_eq!(
+        runs(&f.service).await,
+        (CompanionRuns::Lodestar, true, false)
+    );
+    assert_eq!(
+        runs(&docker).await,
+        (CompanionRuns::OwnContainer, false, false)
+    );
+    let row = r#"{"kind":"url","url":"http://192.168.1.5:8080"}"#;
+    f.store
+        .lock()
+        .unwrap()
+        .set_settings_text(&[(&guided::target_key(&qbt()), row)])
+        .unwrap();
+    assert_eq!(
+        runs(&f.service).await,
+        (CompanionRuns::Lodestar, true, true)
+    );
+    assert_eq!(runs(&docker).await, (CompanionRuns::Yours, false, true));
+}
+
+/// An address added before this start is watched from the start on, until
+/// Lodestar has installed the same companion, and again once that's gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_start_a_stored_address_is_watched_unless_lodestar_runs_its_own() {
+    let (addr, _, _) = recording(Answers::Qbittorrent).await;
+    let row = StoredTarget::Url {
+        url: format!("http://{addr}"),
+    }
+    .to_row();
+    let w = watching_over(&[(&guided::target_key(&qbt()), &row)]).await;
+    w.sees(CompanionSeen::Answers).await;
+    let mut watched = w.wired.watched.clone();
+    for own in [true, false] {
+        w.installed.send_replace(super::Snapshot {
+            companions: own
+                .then(|| lodestar_companions::manager::Present {
+                    id: qbt(),
+                    version: Some(Version::parse("5.1.2").unwrap()),
+                    health: lodestar_companions::manager::Health::Healthy,
+                })
+                .into_iter()
+                .collect(),
+            download_clients: false,
+        });
+        tokio::time::timeout(DEADLINE, watched.wait_for(|w| w.is_empty() == own))
+            .await
+            .unwrap_or_else(|_| panic!("Lodestar's own installed: {own}"))
+            .unwrap();
+    }
+}
+
+/// The row of a companion Lodestar installed shows no address added before.
+#[tokio::test]
+async fn an_installed_companion_shows_no_added_address() {
+    use lodestar_api::companions::CompanionsApi;
+    let f = fixture();
+    let row = r#"{"kind":"url","url":"http://192.168.1.5:8080"}"#;
+    f.store
+        .lock()
+        .unwrap()
+        .set_settings_text(&[(&guided::target_key(&qbt()), row)])
+        .unwrap();
+    let added = async || {
+        let row = CompanionsApi::get(f.service.as_ref(), "qbittorrent".into()).await;
+        row.unwrap().added
+    };
+    assert!(added().await.is_some());
+    let home = f.dir.path().join("companions/qbittorrent");
+    std::fs::create_dir_all(&home).unwrap();
+    let record = lodestar_companions::state::Record {
+        installed: Some(Version::parse("5.1.2").unwrap()),
+        op: None,
+    };
+    lodestar_companions::state::save(&home, &record).unwrap();
+    assert_eq!(added().await, None);
+}
+
+/// A redirect is never followed, however often it's checked: nothing
+/// arrives where it points.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watched_address_cant_send_the_checks_elsewhere() {
+    let w = watching().await;
+    let (other, elsewhere, _) = recording(Answers::Qbittorrent).await;
+    let (addr, heard, how) = recording(Answers::Qbittorrent).await;
+    w.f.guided
+        .set_target("qbittorrent".into(), url(addr))
+        .await
+        .unwrap();
+    w.sees(CompanionSeen::Answers).await;
+    *how.lock().unwrap() = Answers::To(other);
+    more(&heard, 6).await;
+    w.sees(CompanionSeen::AnswersOtherwise).await;
+    assert_only_asks(&heard);
+    assert_eq!(elsewhere.lock().unwrap().len(), 0);
+}
+
+/// An address added before this start is watched again, and one of a
+/// companion Lodestar has installed since isn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_start_an_added_address_is_read_back() {
+    let catalogue = lodestar_companions::builtin().unwrap();
+    let f = fixture();
+    let row = r#"{"kind":"url","url":"http://192.168.1.5:8080"}"#;
+    let save = |key: String, v: &str| {
+        f.store
+            .lock()
+            .unwrap()
+            .set_settings_text(&[(&key, v)])
+            .unwrap();
+    };
+    save(guided::target_key(&qbt()), row);
+    let list = super::listed(&f.store, catalogue, Runtime::Native).unwrap();
+    assert!(list.confirmed.is_empty());
+    assert_eq!(list.unconfirmed.len(), 1);
+    assert_eq!(list.unconfirmed[0].0, qbt());
+    let nothing = super::Snapshot::default();
+    assert_eq!(list.watched(&nothing), list.unconfirmed);
+    let ours = super::Snapshot {
+        companions: vec![lodestar_companions::manager::Present {
+            id: qbt(),
+            version: Some(Version::parse("5.1.2").unwrap()),
+            health: lodestar_companions::manager::Health::Healthy,
+        }],
+        download_clients: false,
+    };
+    assert_eq!(list.watched(&ours), []);
+    // Confirmed: the other list. An origin that doesn't read: neither.
+    save(guided::origin_key(&qbt()), "confirmed");
+    let list = super::listed(&f.store, catalogue, Runtime::Native).unwrap();
+    assert_eq!((list.confirmed.len(), list.unconfirmed.len()), (1, 0));
+    assert_eq!(list.watched(&nothing), list.confirmed);
+    save(guided::origin_key(&qbt()), "other");
+    let list = super::listed(&f.store, catalogue, Runtime::Native).unwrap();
+    assert_eq!(list, Listed::default());
 }
