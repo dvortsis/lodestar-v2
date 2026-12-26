@@ -418,6 +418,12 @@ def check_metadata(a: argparse.Namespace) -> int:
                       str(path))
     if meta["manual_steps"] and meta["level"] != "major":
         raise Refused(f"{path}: a release with manual steps is `major` (architecture §12.2)")
+    # Asked only of the release being made: an entry already published stays as it is.
+    does = [what for key, what in (("migrates", "changes the data's format"), ("reindex", "rebuilds the search index")) if meta[key]]
+    if meta["level"] == "fix" and does:
+        raise Refused(f'{path}: a release that {" and ".join(does)} is no `fix`: "Fixes only" promises no data migrations '
+                      '(architecture §12.2). Set `level` to `feature`. If it also fixes a security problem, keep `security` '
+                      'true: "Always install security fixes" then still installs it')
     print(f"{path}: {json.dumps(meta)}", file=sys.stderr)
     return 0
 

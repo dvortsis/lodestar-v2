@@ -121,8 +121,7 @@
 				<div class="flex flex-col">
 					<dt class="text-muted-text">{m.wizard_cmp_version()}</dt>
 					<dd>
-						{offer.version}{#if offer.replaces}
-							({m.wizard_cmp_replaces({ version: offer.replaces })}){/if}
+						{offer.version}{#if offer.replaces}{` (${m.wizard_cmp_replaces({ version: offer.replaces })})`}{/if}
 					</dd>
 				</div>
 				<div class="flex flex-col">
