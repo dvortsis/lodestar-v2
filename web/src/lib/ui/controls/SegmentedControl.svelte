@@ -73,7 +73,7 @@
 <div
 	role="radiogroup"
 	aria-label={label}
-	class="inline-flex items-center gap-0.5 rounded-field border border-field-border bg-base-100 {dense
+	class="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-field border border-field-border bg-base-100 {dense
 		? 'min-h-(--control-height-dense)'
 		: 'min-h-(--control-height) p-0.5'} {className}"
 >

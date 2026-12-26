@@ -16,6 +16,7 @@
 	// search state and the strip (`Live.svelte`), which then pick up whatever was typed.
 	// No route stylesheet either (the 20 KB CSS budget had 0.18 KB left): first-paint geometry is
 	// built from emitted utilities and token variables; everything else is in Live's stylesheet.
+	// The field is a line and its padding high, so it grows with the text; app.html's is the same.
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
 	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
@@ -149,7 +150,7 @@
 				inputmode="search"
 				data-testid="query-editor"
 				class="block w-full overflow-x-auto rounded-field border border-field-border bg-base-100 px-4 text-body-lg {FOCUS_RING}"
-				style="height:var(--query-bar-height);padding-block:calc(var(--spacing) * 3 - var(--border));white-space:pre;overflow-y:hidden;scrollbar-width:none"
+				style="height:calc(1lh + var(--spacing) * 6);padding-block:calc(var(--spacing) * 3 - var(--border));white-space:pre;overflow-y:hidden;scrollbar-width:none"
 				oninput={() => (text = el.textContent!)}
 				oncompositionstart={() => (composing = true)}
 				oncompositionend={() => (composing = false)}
@@ -181,8 +182,9 @@
 			>
 		{/if}
 	</div>
+	<!-- `ms-1`: its text starts where the field's does. -->
 	<button
-		class="btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
+		class="ms-1 btn btn-ghost btn-sm {FOCUS_RING} {TARGET_MIN}"
 		aria-expanded={panel === 'builder'}
 		onclick={() => openPanel('builder')}>{m.search_assist_builder()}</button
 	>

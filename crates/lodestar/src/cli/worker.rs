@@ -294,6 +294,11 @@ fn start_again(drop_token: bool, purge: Option<&str>) -> std::io::Error {
     failed
 }
 
+/// [`util::say`](super::util::say), as `lodestar worker`.
+fn say(line: std::fmt::Arguments<'_>) {
+    super::util::say(format_args!("lodestar worker: {line}"));
+}
+
 /// Keeps a write to a closed pipe or connection an error, not the end of
 /// the process. Rust starts a program with SIGPIPE ignored, but
 /// `Command::exec` sets it back to its default first, and leaves it so when
@@ -311,7 +316,7 @@ fn survive_sigpipe() {
             signal(SignalKind::pipe()).map(drop)
         });
     if let Err(e) = made {
-        eprintln!("lodestar worker: can't handle SIGPIPE ({})", e.kind());
+        say(format_args!("can't handle SIGPIPE ({})", e.kind()));
     }
 }
 
@@ -334,7 +339,7 @@ fn survive_sigpipe() {
 /// Returns the `--data` folder as text, for the drop and the config.
 pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCode> {
     let refuse = |m: String| {
-        eprintln!("lodestar worker: {m}");
+        say(format_args!("{m}"));
         Err(std::process::ExitCode::from(2))
     };
     let data = match &args.data {
@@ -380,17 +385,17 @@ pub fn prepare(args: &WorkerArgs) -> Result<Option<String>, std::process::ExitCo
                 ));
             }
             // It only costs memory.
-            eprintln!(
-                "lodestar worker: couldn't start again with {PURGE_DELAY} ({kind}); it goes on, \
+            say(format_args!(
+                "couldn't start again with {PURGE_DELAY} ({kind}); it goes on, \
                  and keeps freed memory for longer"
-            );
+            ));
         }
     }
     Ok(data)
 }
 
 pub fn run(config: &Config, args: WorkerArgs) -> Outcome {
-    let report: Report = Arc::new(|line: &str| eprintln!("lodestar worker: {line}"));
+    let report: Report = Arc::new(|line: &str| say(format_args!("{line}")));
     let env = process_env(|k| std::env::var_os(k))?;
     run_with(
         config,
@@ -668,11 +673,15 @@ fn run_with(
     if args.rotate_key {
         return match worker::rotate_key(&layout).map_err(failed("rotating the secrets key"))? {
             true => {
-                eprintln!("The secrets key was rotated and the worker's credentials re-sealed.");
+                super::util::say(format_args!(
+                    "The secrets key was rotated and the worker's credentials re-sealed."
+                ));
                 Ok(())
             }
             false => {
-                eprintln!("The secrets key was rotated. This worker hasn't joined yet.");
+                super::util::say(format_args!(
+                    "The secrets key was rotated. This worker hasn't joined yet."
+                ));
                 Ok(())
             }
         };

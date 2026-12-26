@@ -1706,7 +1706,8 @@ export default [
 		// row's rule in forced colours, and a title a feature can set out its own way.
 		// X-discover-restart-note (runner grant, 2026-12-26): 37,143 → 37,367 B, measured 37,355 B (+226 B): a list that starts over brings
 		// the reader and the focus to its line, and the line goes with the next page.
-		'37367 B'
+		// X-va-large-text (2026-12-26): 37,367 → 37,379 B, measured 37,367 B: a list starts over by itself once.
+		'37379 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -1748,7 +1749,8 @@ export default [
 	// X-va-small-marks (runner grant, 2026-12-25): 37,660 → 38,166 B, measured 38,154 B: the feed's whole address
 	// with Copy.
 	// X-va-page-frame (runner grant, 2026-12-25): 38,166 → 38,284 B, measured 38,272 B: the way back and the one state row.
-	routeEntry('Alert route (own JS + CSS)', alertView, '38284 B'),
+	// X-va-large-text (2026-12-26): 38,284 → 38,308 B, measured 38,296 B: a list starts over once.
+	routeEntry('Alert route (own JS + CSS)', alertView, '38308 B'),
 	routeEntry(
 		'Settings overview (own JS + CSS)',
 		own('/settings', { onDemand: [...settingsFirstView, ...settingsAbout] }),
@@ -1808,7 +1810,8 @@ export default [
 	// X-va-dialogs (runner grant, 2026-12-24): 18,670 → 18,672 B, measured 18,672 B: the shared modal's changes.
 	// + what to do when a mail test is refused, in both languages (X-sec-SD-26, runner grant,
 	// 2026-12-24): 18,672 → 19,181 B, measured 19,181 B.
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19181 B'),
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 19,181 → 19,341 B, measured 19,329 B (+162 B): what to do when a part can't load.
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19341 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(
@@ -1859,9 +1862,10 @@ export default [
 	// added: its address, what the checks see there and Remove address with its question, in en and zh.
 	// X-cmp-first-start (runner §2.26, 2026-12-26): 37,710 → 37,958 B, measured 37,946 B: the install dialog
 	// loads why a start failed.
-	// X-cmp-service-folder (runner grant, 2026-12-25): 37,958 → 38,069 B, measured 38,057 B: the service notice
-	// ahead of the downloads folder, and its refusal's longer sentence.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '38069 B'),
+	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 37,958 → 37,985 B, measured 37,973 B (+38 B): what to do when a part can't load.
+	// X-cmp-service-folder (runner grant, 2026-12-26): 37,985 → 38,139 B, measured 38,127 B: the service notice ahead of
+	// the downloads folder, its line when it can't load, and a refusal's longer sentence.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '38139 B'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
@@ -1874,13 +1878,16 @@ export default [
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
 	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
 	// 7,715 B with `main`'s newer Vite.
-	// X-cmp-service-folder (runner grant, 2026-12-25): 7,715 → 7,738 B, measured 7,726 B: Restart after a save.
-	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7738 B'),
+	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 7,715 → 7,752 B, measured 7,740 B (+38 B): what to do when a part can't load.
+	// X-cmp-service-folder (runner grant, 2026-12-25): 7,752 → 7,767 B, measured 7,755 B: Restart after a save.
+	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7767 B'),
 	// How far a start got (X-cmp-first-start): the four sentences in en and zh,
-	// measured 760 B.
-	entry('Companions start failure (on demand)', companionsStartLazy, '772 B'),
+	// measured 760 B. X-cmp-first-start-b (runner §2.26, 2026-12-26): 772 → 1,142 B, measured 1,130 B:
+	// two more, for where programs can't run.
+	entry('Companions start failure (on demand)', companionsStartLazy, '1142 B'),
 	// What the Linux service can't do yet (X-cmp-service-folder), in en and zh, measured 517 B.
-	entry('Companions service notice (on demand)', companionsServiceLazy, '529 B'),
+	// 529 → 569 B, measured 557 B (runner grant, 2026-12-26): it leaves room for a folder you opened.
+	entry('Companions service notice (on demand)', companionsServiceLazy, '569 B'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
@@ -2001,6 +2008,8 @@ export default [
 			// X-va-page-frame-a (runner §2.26, 2026-12-25), about +65 B on each of the 12 below, limits measured + 12 B: the
 			// route's `error` helper, for an unknown screen. One shared part counted twelve times: a reader loads it once.
 			// X-va-page-frame (2026-12-25): about 243 B smaller each, so the 12 limits are measured + 12 B again.
+			// X-va-large-text (runner grant, 2026-12-26): +159 to 176 B each, limits measured + 12 B: long labels wrap, a locked field
+			// looks locked, and the menu's group headings hide no item by half.
 			name === 'FiltersScreen'
 				? // X-sec-cr-filter-ui (runner §2.26): 31.87 → 32.0 KB, measured 31.98 kB, for the pack
 					// conditions notice's on-demand load at the top of the screen, where a user lands.
@@ -2010,17 +2019,20 @@ export default [
 					// loading the notice about exceptions that don't apply; its text is on demand.
 					// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 32,707 B, measured 32,695 B.
 					// X-va-settings-b (runner §2.26, 2026-12-25): 32,707 → 32,750 B, measured 32,738 B.
-					'32602 B'
+					// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 32,761 → 32,926 B, measured 32,914 B (+162 B): what to do when a part can't load.
+					'32926 B'
 				: name === 'JobsScreen'
 					? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 						// 28,608 → 28,789 B, measured 28,777 B.
 						// X-va-settings-b (runner §2.26, 2026-12-25): 28,789 → 28,826 B, measured 28,814 B.
-						'28648 B'
+						// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 28,808 → 28,823 B, measured 28,811 B (+15 B): what to do when a part can't load.
+						'28823 B'
 					: name === 'BlocklistsScreen'
 						? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 							// 30,720 → 30,864 B, measured 30,852 B.
 							// X-va-settings-b (runner §2.26, 2026-12-25): 30,864 → 30,903 B, measured 30,891 B.
-							'30725 B'
+							// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 30,878 → 30,893 B, measured 30,881 B (+15 B): what to do when a part can't load.
+							'30893 B'
 						: name === 'CompanionsScreen'
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
 								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
@@ -2033,54 +2045,72 @@ export default [
 								// X-cmp-add-watch (runner §2.26, 2026-12-25): 35,041 → 35,118 B, measured 35,106 B: loading an added app's part.
 								// X-cmp-first-start (runner §2.26, 2026-12-26): 35,118 → 35,364 B, measured 35,352 B: Logs and
 								// the reason for an install that was undone.
-								'35364 B'
+								// X-va-large-text (runner §2.26, 2026-12-26): 35,364 → 35,511 B, measured 35,499 B on the merged tree.
+								// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 35,511 → 35,755 B, measured 35,743 B (+244 B): what to do when a part can't load.
+								'35755 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
 									// X-va-settings-b (runner §2.26, 2026-12-25): 36,280 → 36,334 B, measured 36,322 B.
-									'36156 B'
+									// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 36,317 → 36,332 B, measured 36,320 B (+15 B): what to do when a part can't load.
+									'36332 B'
 								: name === 'NotificationsScreen'
 									? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.51 KB → 46,548 B, measured
 										// 46,548 B (+38 B): the form engine's own control for a server-made secret.
 										// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 										// 46,548 → 46,720 B, measured 46,643 B.
-										'46868 B'
+										// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 47,018 → 47,043 B, measured 47,031 B (+25 B): what to do when a part can't load.
+										// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 47,043 → 47,076 B, measured 47,064 B (+33 B): what to do when a part can't load.
+										'47076 B'
 									: name === 'InsightsScreen'
 										? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.24 KB → 46,252 B, measured
 											// 46,252 B (+12 B), the same.
 											// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 											// 46,252 → 46,464 B, measured 46,346 B.
 											// X-va-settings-b (runner §2.26, 2026-12-25): 46,784 → 46,802 B, measured 46,790 B.
-											'46624 B'
+											// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 46,774 → 46,789 B, measured 46,777 B (+15 B): what to do when a part can't load.
+											// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 46,789 → 46,976 B, measured 46,964 B (+187 B): what to do when a part can't load.
+											'46976 B'
 										: name === 'LanguageScreen'
 											? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 												// 45.79 KB → 45,952 B, measured 45,856 B.
 												// X-va-settings-b (runner §2.26, 2026-12-25): 46,272 → 46,289 B, measured 46,277 B.
-												'46111 B'
+												// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 46,277 → 46,303 B, measured 46,291 B (+26 B): what to do when a part can't load.
+												'46303 B'
 											: name === 'LoggingScreen'
 												? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 													// 45.42 KB → 45,568 B, measured 45,480 B.
 													// X-va-settings-b (runner §2.26, 2026-12-25): 45,888 → 45,928 B, measured 45,916 B.
-													'45750 B'
+													// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 45,913 → 46,091 B, measured 46,079 B (+178 B): what to do when a part can't load.
+													'46091 B'
 												: name === 'IntegrationsScreen'
 													? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 45.4 KB → 45,449 B,
 														// measured 45,449 B (+49 B), the same.
 														// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 														// 45,449 → 45,632 B, measured 45,539 B.
 														// X-va-settings-b (runner §2.26, 2026-12-25): 45,952 → 45,973 B, measured 45,961 B.
-														'45795 B'
+														// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 45,945 → 45,971 B, measured 45,959 B (+26 B): what to do when a part can't load.
+														// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 45,971 → 46,004 B, measured 45,992 B (+33 B): what to do when a part can't load.
+														'46004 B'
 													: name === 'UploadScreen'
 														? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 															// 27.84 KB → 28,032 B, measured 27,906 B.
 															// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 															// 28,288 → 28,447 B, measured 28,435 B.
 															// X-va-settings-b (runner §2.26, 2026-12-25): 28,447 → 28,484 B, measured 28,472 B.
-															'28306 B'
+															// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 28,456 → 28,471 B, measured 28,459 B (+15 B): what to do when a part can't load.
+															'28471 B'
 														: name === 'UpdatesScreen'
 															? // Room for X-sec-SD-06 beside X-sec-SD-01-b and X-sec-SD-23 (runner §2.26, 2026-12-23):
 																// 45 KB → 45,248 B, measured 45,176 B with all three.
 																// X-va-settings-b (runner §2.26, 2026-12-25): 45,248 → 45,283 B, measured 45,271 B.
-																'45105 B'
+																// X-update-failure-words (runner §2.26, 2026-12-26): 45,105 → 45,582 B, measured 45,570 B (main 45,082 B): why a
+																// rollback didn't happen, in words (en, zh).
+																// X-va-large-text (runner §2.26, 2026-12-26): 45,582 → 45,741 B, measured 45,729 B on the merged tree.
+																// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 45,741 → 45,966 B, measured 45,954 B (+225 B): what to do when a part can't load.
+																// X-cmp-first-start-b (runner §2.26, 2026-12-26): 45,966 → 46,035 B, measured 46,023 B: the reason for
+																// programs that can't run names the Linux service file (en, zh).
+																'46035 B'
 															: '45 KB'
 		)
 	),
@@ -2105,7 +2135,8 @@ export default [
 	// per-pack condition mark; the pack panels 7.92 → 8.27 KB (measured 8.26 kB) count the same,
 	// since they import the packs list's chunk.
 	// X-va-page-frame (runner grant, 2026-12-25): 1,920 → 1,936 B, measured 1,930 B: the relative time without a space before a full stop.
-	entry('Filters packs list (on demand)', filtersPacksLazy, '1936 B'),
+	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 1,936 → 1,955 B, measured 1,943 B (+13 B): what to do when a part can't load.
+	entry('Filters packs list (on demand)', filtersPacksLazy, '1955 B'),
 	entry('Filters pack panels (on demand)', filtersPackPanelsLazy, '8.27 KB'),
 	entry('Filters pack impact (on demand)', filtersPackImpactLazy, '2.4 KB'),
 	// X-sources-restructure: 41.3 KB; this walk includes the screen's own chunk, so it grows with the
@@ -2121,7 +2152,8 @@ export default [
 	// changes as Settings companions parts.
 	// X-workers-say-so (runner §2.26, 2026-12-25): 45,712 → 45,898 B, measured 45,878 B: what the CPU and
 	// memory limits do, and longer texts for a drained and an offline worker, in en and zh.
-	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45898 B'),
+	// X-va-large-text (runner grant, 2026-12-26): 45,898 → 45,915 B, measured 45,903 B (+14 B): the segmented control's options wrap.
+	entry('Workers drawer and dialogs (on demand)', workersLaterLazy, '45915 B'),
 	// X-cmp-egress-ui (runner, §2.26): 27 → 27.5 KB for the install dialog's "where it runs".
 	// X-crfix-companions part 2 (runner §2.26): 27.5 → 29.25 KB, measured 29.06 kB (+1.65 kB): the
 	// same install dialog's downloads folder (CMP-02).
@@ -2132,7 +2164,8 @@ export default [
 	// X-cmp-first-start (runner grant, 2026-12-25): 31,543 → 31,972 B, measured 31,960 B: the same dialog, and
 	// why a start failed once it's closed.
 	// X-cmp-service-folder (runner grant, 2026-12-25): 31,972 → 32,083 B, measured 32,071 B: the same dialog.
-	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '32083 B'),
+	// 32,083 → 32,265 B, measured 32,253 B: its line when it can't load.
+	entry('Sources companion chip and setup (on demand)', sourcesCompanionLazy, '32265 B'),
 	// S-filters-2c: the flows' one door, `flows-door.ts`: the root's preload list (~0.5 KB), fetched
 	// before the flows on the first change from Filters, a result's menu, the drawer or /t, as Save
 	// search's loader is. Measured 0.53 KB; limit = measured + 10%.
@@ -2183,7 +2216,8 @@ export default [
 	// frame in which something loads is the person's too; one that a shorter page makes isn't.
 	// X-about-support (runner §2.26, 2026-12-25): 9,984 → 10,227 B, measured 10,224 B: About's Version, Support this project and
 	// Build details, with more search words for its other parts (en, zh).
-	entry('Settings find (on demand)', settingsFindLazy, '10227 B'),
+	// X-va-large-text (runner grant, 2026-12-26): 10,227 → 10,510 B, measured 10,498 B (+285 B): the menu's group headings hide no item by half.
+	entry('Settings find (on demand)', settingsFindLazy, '10510 B'),
 	// X-va-page-frame-a: with the full-page state screen it shows.
 	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '3466 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
@@ -2313,7 +2347,9 @@ export default [
 	// X-search-recheck-line (runner grant, 2026-12-24): 48,347 (main, with Vite 8.4.5) → 48,476 B, measured 48,476 B (+129 B): the line that says
 	// stored torrents are being checked again changes only with a new query's rows or without rows, and is read again with each search.
 	// X-va-page-frame-a (runner, 2026-12-25): 48,476 → 48,488 B, measured 48,485 B (+9 B): chunk names.
-	entry('Search results (lazy)', resultsFirst, '48488 B'),
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 48,488 → 48,726 B, measured 48,714 B (+233 B): what to do when a part can't load.
+	// 127 B of it is one small chunk that several views share, counted in each.
+	entry('Search results (lazy)', resultsFirst, '48726 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2488,7 +2524,13 @@ export default [
 	// X-search-style-retry (runner §2.26): 29,003 → 29,027 B, as measured (+24 B): Vite 8.4.5's chunks.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 29,027 → 29,048 B, measured 29,040 B (+13 B): the words the drawer and the page share.
 	// X-va-page-frame-b (runner's under-40 B rule, 2026-12-25): 29,048 → 29,064 B, measured 29,056 B (+16 B): the box around what follows the summary.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29064 B'),
+	// X-verify-opened-first (runner grant, 2026-12-25): 29,064 → 29,082 B, CI measured 29,070 B (+28 B from this change): it
+	// tells the server that a torrent was opened.
+	// X-open-means-open (runner grant, 2026-12-26): 29,082 → 29,102 B, 29,090 B expected in CI (+20 B): an opening that never
+	// showed its torrent is said again on a reload.
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 29,102 → 29,390 B, measured 29,378 B (+288 B): what to do when a part can't load.
+	// 127 B of it is one small chunk that several views share, counted in each.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29390 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
@@ -2512,7 +2554,9 @@ export default [
 	// X-row-rail (runner §2.26, 2026-11-28): 15,744 → 15,808 B, measured 15,748 B (+4 B), rounded up to 64 B.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 16,192 → 16,344 B, measured 16,336 B (+144 B): the page of a torrent that isn't there loads
 	// on demand, in the page's place.
-	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16344 B'),
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 16,344 → 16,520 B, measured 16,508 B (+168 B): what to do when a part can't load.
+	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16520 B'),
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 51,493 → 51,527 B, measured 51,515 B (+69 B): what to do when a part can't load.
 	entry(
 		'Detail sections (on demand)',
 		[
@@ -2531,7 +2575,7 @@ export default [
 		// X-gs-followups: 47.87 → 47.44 KB, measured 47,433 B. Related no longer imports open.ts (the
 		// drawer hands it the open function), and the siblings loader Parsed and Related now share
 		// counts in Related's entry. Earlier, GS-4 (runner §2.26): 47.49 → 47.87 KB for that import.
-		'51493 B' // X-va-dialogs (runner grant, 2026-12-23): 51,370 → 51,493 B, measured 51,493 B: the same modal changes as Settings companions parts. Earlier: X-va-results-list (runner grant, 2026-12-23): 51,137 → 51,370 B, measured 51,370 B (51,117 B on main): the file tree's list takes a page-scroll module (it passes none). Earlier: runner §2.26, X-dra-blockers: measured 51,105 B with the stacked tracker rows and focusable scroller, + 32 B (was 50,720 B). Earlier: X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
+		'51527 B' // X-va-dialogs (runner grant, 2026-12-23): 51,370 → 51,493 B, measured 51,493 B: the same modal changes as Settings companions parts. Earlier: X-va-results-list (runner grant, 2026-12-23): 51,137 → 51,370 B, measured 51,370 B (51,117 B on main): the file tree's list takes a page-scroll module (it passes none). Earlier: runner §2.26, X-dra-blockers: measured 51,105 B with the stacked tracker rows and focusable scroller, + 32 B (was 50,720 B). Earlier: X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
 		// (§2.26): the event client and SSE (visibility-events.ts) moved here from the drawer and /t
 		// first views (-2.2 KB each). Alone they compress worse (+0.25 KB net here), and the magnet
 		// error toasts add ~0.17 KB. Was 34.5 KB.
@@ -2612,7 +2656,8 @@ export default [
 		// the row that stays.
 		// X-va-page-frame-a (runner grant, 2026-12-25): 51,712 → 51,770 B, measured 51,762 B (+50 B): as the index-state banners.
 		// X-va-page-frame (runner grant, 2026-12-25): 51,770 → 51,844 B, measured 51,833 B: the shared header and its title.
-		'51844 B'
+		// X-va-large-text (runner grant, 2026-12-26): 51,844 → 51,895 B, measured 51,883 B (+52 B): the key figures go to one column when one wouldn’t fit in half the width.
+		'51895 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
@@ -2656,8 +2701,12 @@ export default [
 	// + the listener refusal's longer sentence (X-sec-SD-14): 63.96 → 63.98 KB, measured 63.97 kB.
 	// X-cmp-first-start (runner grant, 2026-12-25): 63.98 KB → 64,494 B, measured 64,482 B: the qBittorrent
 	// step loads why a start failed, and offers to try again.
-	// X-cmp-service-folder (runner grant, 2026-12-25): 64,494 → 64,626 B, measured 64,614 B: the same notice.
-	entry('Wizard steps (on demand)', wizardLazy, '64626 B'),
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 64,494 → 64,643 B, measured 64,631 B (+173 B): what to do when a part can't load.
+	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 64,643 → 64,703 B, measured 64,691 B (+60 B): what to do when a part can't load.
+	// X-cmp-first-start-b (runner grant, 2026-12-26: measured + 12 B): 64,703 → 64,726 B, measured 64,714 B: the
+	// two codes for programs that can't run.
+	// X-cmp-service-folder (runner grant, 2026-12-26): 64,726 → 64,901 B, measured 64,889 B: the notice, and its line when it can't load.
+	entry('Wizard steps (on demand)', wizardLazy, '64901 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

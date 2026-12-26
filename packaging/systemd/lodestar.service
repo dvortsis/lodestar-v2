@@ -17,6 +17,22 @@ RestartSec=5
 DynamicUser=yes
 StateDirectory=lodestar lodestar-witness
 StateDirectoryMode=0700
+# Newer systemd versions don't let a service run programs from its state
+# directory. Here they may run from the folders that the two names in
+# ExecPaths= lead to (companions Lodestar installs, and its own
+# signature-checked updates), and from nowhere else in it, on any version
+# that knows these settings: before 248 systemd warns and ignores them.
+#
+# The two folders must exist when the service starts, so they're made first;
+# if that fails, Lodestar still starts, and refuses to install into them.
+# Don't list them in StateDirectory= instead (lodestar/companions): with
+# DynamicUser=, systemd 245 and 249 then don't start the service
+# (238/STATE_DIRECTORY). Keep each `-`: without it the service doesn't start
+# where a folder is missing (226/NAMESPACE), as with a drop-in that changes
+# StateDirectory=. test_unit.py pins these lines, and starts.sh tries them.
+ExecStartPre=-/bin/mkdir -p /var/lib/lodestar/companions /var/lib/lodestar/bin
+NoExecPaths=-/var/lib/lodestar -/var/lib/lodestar-witness
+ExecPaths=-/var/lib/lodestar/companions -/var/lib/lodestar/bin
 Environment=LODESTAR_DATA_DIR=/var/lib/lodestar
 Environment=LODESTAR_DHT_WITNESS_DIR=/var/lib/lodestar-witness
 

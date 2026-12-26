@@ -97,7 +97,9 @@ pub struct ComposeArgs {
     /// Lodestar's own data folder on the host, which no companion folder
     /// may overlap: the folder mapped to /data (on Unraid, the Data path,
     /// /mnt/cache/appdata/lodestar by default). Required when Lodestar
-    /// runs in a container
+    /// runs in a container, or when this account can't see the folder (the
+    /// Linux service's is /var/lib/lodestar). Nothing checks that it's the
+    /// right one
     #[arg(long, value_name = "PATH")]
     pub data_dir: Option<String>,
     /// The Docker network Lodestar is on
@@ -286,13 +288,40 @@ fn install(
     downloads: Option<&str>,
     accept_unsandboxed: bool,
 ) -> Outcome {
-    let (m, rt, store) = open(config, false)?;
+    let opened = open(config, false)?;
+    let typed = Typed {
+        sha256,
+        downloads,
+        accept_unsandboxed,
+    };
+    install_from(&opened, config, id, &typed, &mut std::io::stdout().lock())
+}
+
+/// What an install was given on the command line.
+struct Typed<'a> {
+    sha256: Option<&'a str>,
+    downloads: Option<&'a str>,
+    accept_unsandboxed: bool,
+}
+
+/// [`install`], over what's open, with what it says written to `out`.
+fn install_from(
+    (m, rt, store): &Opened,
+    config: &Config,
+    id: &CompanionId,
+    &Typed {
+        sha256,
+        downloads,
+        accept_unsandboxed,
+    }: &Typed<'_>,
+    out: &mut dyn std::io::Write,
+) -> Outcome {
     let offer = m.offer(id).map_err(refused)?;
     if let Some(said) = service_folder(&offer, cfg!(target_os = "linux")) {
-        println!("{said}\n");
+        writeln!(out, "{said}\n").map_err(failed("writing"))?;
     }
     // Checked before anything is shown or saved (CMP-02).
-    let folder = crate::companions::downloads_rule(&store, &config.data_dir, id, downloads, true)
+    let folder = crate::companions::downloads_rule(store, &config.data_dir, id, downloads, true)
         .map_err(|code| Failure::Refused(downloads_refusal(code)))?;
     let Some(typed) = sha256 else {
         let (shown, again) = match &folder {
@@ -303,7 +332,8 @@ fn install(
             None => (String::new(), String::new()),
         };
         let (sandbox, accept) = sandbox_lines(offer.sandbox);
-        println!(
+        writeln!(
+            out,
             "{} {}{}\n  SHA-256 {}\n  {} bytes, licence {}{shown}{sandbox}\n\nTo install it, run:\n  lodestar companion install {} --sha256 {}{again}{accept}",
             offer.name,
             offer.version,
@@ -316,7 +346,8 @@ fn install(
             offer.licence,
             offer.id,
             offer.sha256.to_hex()
-        );
+        )
+        .map_err(failed("writing"))?;
         return Err(Failure::Refused(
             "not confirmed: nothing was installed".into(),
         ));
@@ -328,21 +359,20 @@ fn install(
     // install fails.
     let before = match &folder {
         Some(f) => Some(
-            crate::companions::save_downloads(&store, id, Some(f))
+            crate::companions::save_downloads(store, id, Some(f))
                 .map_err(|()| Failure::Failed("couldn't save the downloads folder".into()))?,
         ),
         None => None,
     };
     let v = rt.block_on(m.install(&token)).map_err(|e| {
         if let Some(prev) = &before
-            && crate::companions::save_downloads(&store, id, prev.as_deref()).is_err()
+            && crate::companions::save_downloads(store, id, prev.as_deref()).is_err()
         {
             eprintln!("couldn't put the saved downloads folder back");
         }
         refused(e)
     })?;
-    println!("{} {v} is installed.", offer.name);
-    Ok(())
+    writeln!(out, "{} {v} is installed.", offer.name).map_err(failed("writing"))
 }
 
 /// The install token for what `offer` showed and you typed: the SHA-256
@@ -469,9 +499,12 @@ fn service_folder(offer: &Offer, linux: bool) -> Option<&'static str> {
         && offer.replaces.is_none();
     (linux && asked).then_some(
         "This checks the downloads folder as you can see it. Lodestar checks it again when it \
-         runs, and its Linux service can't save downloads outside its own folder yet. If you \
-         use the service, run qBittorrent as a container (lodestar companion compose \
-         qbittorrent), or add your own in Settings, Companions, Companions you already run.",
+         runs, and its Linux service can't save downloads outside its own folder yet, unless you \
+         opened one to it. If you use the service, add your own qBittorrent in Settings, \
+         Companions, Companions you already run, or run it as a container. For that, this shows \
+         what to do, with your own folders in place of these:\n  \
+         lodestar companion compose qbittorrent --config-dir /srv/qbittorrent --downloads \
+         /srv/downloads --data-dir /var/lib/lodestar",
     )
 }
 
@@ -598,7 +631,13 @@ fn compose_text(
         files: Vec::new(),
         gluetun_paths: None,
     };
-    compose::compose(catalogue, &id(&a.id)?, &input).map_err(|e| Failure::Refused(e.to_string()))
+    let id = id(&a.id)?;
+    if in_container {
+        compose::compose(catalogue, &id, &input)
+    } else {
+        compose::compose_native(catalogue, &id, &input)
+    }
+    .map_err(|e| Failure::Refused(e.to_string()))
 }
 
 /// Lodestar's data folders on the host, which no companion folder may
@@ -609,12 +648,22 @@ fn data_folders(
     in_container: bool,
 ) -> Outcome<DataFolders> {
     let mut data = DataFolders::none();
+    let given = a.data_dir.as_deref().filter(|d| !d.is_empty());
     if !in_container && let Some(r) = running {
-        data = data.with(DataFolder::from_running(r).map_err(|e| {
-            Failure::Failed(format!("Lodestar's data folder couldn't be read: {e}"))
-        })?);
+        match DataFolder::from_running(r) {
+            Ok(own) => data = data.with(own),
+            // This account can't see it, as with the Linux service's, or has
+            // none: the one you give stands for it, as in a container.
+            Err(compose::TemplateError::DataFolderUnreadable) if given.is_some() => {}
+            Err(e) => {
+                return Err(Failure::Failed(format!(
+                    "Lodestar's data folder couldn't be read: {e}. Add --data-dir with it (the \
+                     Linux service's is /var/lib/lodestar)"
+                )));
+            }
+        }
     }
-    match a.data_dir.as_deref().filter(|d| !d.is_empty()) {
+    match given {
         Some(d) => Ok(data.with(
             DataFolder::parse(d).map_err(|e| Failure::Refused(format!("--data-dir: it is {e}")))?,
         )),
@@ -863,8 +912,7 @@ mod tests {
             replaces: replaces.map(|v| lodestar_companions::inputs::Version::parse(v).unwrap()),
             ..an_offer(Level::Full, "landlock")
         };
-        let said = service_folder(&offer("qbittorrent", None), true).unwrap();
-        assert!(said.contains("companion compose qbittorrent"), "{said}");
+        assert!(service_folder(&offer("qbittorrent", None), true).is_some());
         for (o, linux) in [
             (offer("qbittorrent", None), false),
             (offer("qbittorrent", Some("5.0.0")), true),
@@ -872,6 +920,91 @@ mod tests {
         ] {
             assert_eq!(service_folder(&o, linux), None);
         }
+    }
+
+    /// The command it gives is one that this program takes: it prints a
+    /// Compose service, with how a Lodestar on this computer reaches it.
+    #[test]
+    fn the_command_it_gives_is_accepted() {
+        use clap::Parser as _;
+        #[derive(clap::Parser)]
+        struct Line {
+            #[command(subcommand)]
+            command: CompanionCommand,
+        }
+        let said = service_folder(&an_offer(Level::Full, "landlock"), true).unwrap();
+        let line = said
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("lodestar "))
+            .unwrap();
+        // `companion` stands for the program's name here.
+        let parsed =
+            Line::try_parse_from(line.split(' ')).unwrap_or_else(|e| panic!("{line}: {e}"));
+        let CompanionCommand::Compose(a) = parsed.command else {
+            panic!("{line}");
+        };
+        // Typed by somebody who can't see the service's data folder.
+        let unseen = std::path::Path::new("/no/such/folder");
+        let text =
+            compose_text(catalogue().unwrap(), &a, Some(unseen), false).unwrap_or_else(|e| {
+                let (Failure::Refused(why) | Failure::Failed(why)) = e;
+                panic!("{why}")
+            });
+        assert!(text.contains("\"source\": \"/srv/downloads\""), "{text}");
+        assert!(text.contains("127.0.0.1:8080:8080"), "{text}");
+        assert!(text.contains("docker network create lodestar"), "{text}");
+        // In a container Lodestar is on that network itself.
+        let there = compose_text(catalogue().unwrap(), &a, None, true);
+        assert!(there.is_ok_and(|t| !t.contains("network create")));
+        // The folder it's given is kept out of, and without it it's refused.
+        let mut inside = a;
+        inside.config_dir = Some("/var/lib/lodestar/companions/x".into());
+        let r = compose_text(catalogue().unwrap(), &inside, Some(unseen), false);
+        assert!(matches!(r, Err(Failure::Refused(_))), "{r:?}");
+        inside.config_dir = Some("/srv/qbittorrent".into());
+        inside.data_dir = None;
+        let r = compose_text(catalogue().unwrap(), &inside, Some(unseen), false);
+        assert!(
+            matches!(&r, Err(Failure::Failed(m)) if m.contains("--data-dir")),
+            "{r:?}"
+        );
+    }
+
+    /// `install` says so ahead of everything else, also ahead of refusing
+    /// the folder it was given.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_install_says_it_first() {
+        let t = tempfile::tempdir().unwrap();
+        let c = config(t.path());
+        let store = Arc::new(Mutex::new(
+            Store::open(c.db_path(), c.store_config()).unwrap(),
+        ));
+        let m = crate::companions::test_manager(t.path(), store.clone());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let opened = (m, rt, store);
+        let said = |id: &str, downloads: Option<&str>| {
+            let mut out = Vec::new();
+            let typed = Typed {
+                sha256: None,
+                downloads,
+                accept_unsandboxed: false,
+            };
+            let id = CompanionId::parse(id).unwrap();
+            let r = install_from(&opened, &c, &id, &typed, &mut out);
+            assert!(
+                matches!(r, Err(Failure::Refused(_))),
+                "nothing is installed"
+            );
+            String::from_utf8(out).unwrap()
+        };
+        let notice = "This checks the downloads folder as you can see it.";
+        assert!(said("qbittorrent", None).starts_with(notice));
+        assert!(said("qbittorrent", Some("/no/such/folder")).starts_with(notice));
+        let prowlarr = said("prowlarr", None);
+        assert!(prowlarr.starts_with("Prowlarr "), "{prowlarr}");
     }
 
     /// The confirmation names the sandbox level, warns wherever it isn't

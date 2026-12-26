@@ -17,6 +17,7 @@
 	import { formatCount } from '$lib/format';
 	import { ask } from '../form/dialogs';
 	import { ApiError } from '$lib/api/client';
+	import { missed } from '$lib/ui/part/part';
 	import {
 		LEVELS,
 		PAUSE_DAYS,
@@ -223,8 +224,15 @@
 		busy: m.settings_updates_rollback_reason_busy,
 		no_previous_version: m.settings_updates_rollback_reason_no_previous_version,
 		snapshot_missing: m.settings_updates_rollback_reason_snapshot_missing,
-		not_built_yet: m.settings_updates_rollback_reason_not_built_yet
+		not_built_yet: m.settings_updates_rollback_reason_not_built_yet,
+		io: m.settings_updates_rollback_reason_io,
+		helper_unavailable: m.settings_updates_rollback_reason_helper_unavailable,
+		helper_unanswered: m.settings_updates_rollback_reason_helper_unanswered
 	};
+	const rollbackWhy = () =>
+		store.reason
+			? (rollbackReasons[store.reason]?.() ?? m.settings_updates_rollback_reason_other())
+			: m.settings_updates_install_reason_unknown();
 	const installReasons: Record<string, () => string> = {
 		busy: m.settings_updates_install_reason_busy,
 		not_candidate: m.settings_updates_install_reason_not_candidate,
@@ -240,17 +248,16 @@
 						: m.settings_updates_install_reason_unknown()
 				})
 			: kind === 'rollback_unavailable'
-				? m.settings_updates_error_rollback_unavailable({
-						reason: store.reason
-							? (rollbackReasons[store.reason]?.() ?? m.settings_updates_rollback_reason_other())
-							: m.settings_updates_install_reason_unknown()
-					})
-				: kind === 'install_failed'
-					? m.settings_updates_error_install_failed({
-							reason:
-								(store.reason && failedWords[store.reason]?.()) || m.settings_updates_failed_other()
-						})
-					: errors[kind]?.();
+				? m.settings_updates_error_rollback_unavailable({ reason: rollbackWhy() })
+				: kind === 'rollback_refused'
+					? m.settings_updates_error_rollback_refused({ reason: rollbackWhy() })
+					: kind === 'install_failed'
+						? m.settings_updates_error_install_failed({
+								reason:
+									(store.reason && failedWords[store.reason]?.()) ||
+									m.settings_updates_failed_other()
+							})
+						: errors[kind]?.();
 
 	/** Install now: a release with manual steps asks first; only a confirm sends `confirm_manual`. */
 	async function install(r: { version: string; manual_steps: boolean }) {
@@ -311,11 +318,12 @@
 			const name = to === 'image' ? m.settings_updates_rollback_dialog_image() : to;
 			// The dialog's own chunk loads here too, so leaving the screen meanwhile is seen before
 			// it opens.
-			const [{ confirmWithPassword, dismissPasswordDialogs }] = await Promise.all([
+			const mods = await Promise.all([
 				import('../security/confirm'),
 				import('../security/PasswordDialog.svelte')
-			]);
-			if (store.signal.aborted) return;
+			]).catch(missed);
+			if (!mods || store.signal.aborted) return;
+			const [{ confirmWithPassword, dismissPasswordDialogs }] = mods;
 			for (;;) {
 				const lost = status?.rollback.lost_torrents;
 				// The container image's own version does the restore, an update installed over it or not;

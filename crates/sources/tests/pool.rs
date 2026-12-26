@@ -430,7 +430,7 @@ async fn finder_channel_failures_do_not_consume_attempts() {
         );
         assert_eq!(handle.stats().lookup_unaccepted.load(Ordering::Relaxed), 1);
         assert_eq!(handle.stats().lookups.load(Ordering::Relaxed), 0);
-        assert_eq!(handle.snapshot().await[0].attempts, 0);
+        assert_eq!(handle.snapshot().await.unwrap()[0].attempts, 0);
         stop.send(true).unwrap();
         assert_eq!(task.await.unwrap()[0].attempts, 0);
     }
@@ -538,7 +538,14 @@ async fn rejected_rediscovery_is_distinct_from_a_retained_entry_retry() {
             })
             .await
             .unwrap();
-            assert!(handle.snapshot().await.iter().all(|row| row.attempts == 0));
+            assert!(
+                handle
+                    .snapshot()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|row| row.attempts == 0)
+            );
         }
         assert_eq!(
             handle.stats().retry_unaccepted.load(Ordering::Relaxed),
@@ -667,7 +674,7 @@ async fn admission_rejection_empty_completion_and_cancellation_are_owned() {
     }
     drained(&handle).await;
     assert_eq!(
-        handle.snapshot().await[0].attempts,
+        handle.snapshot().await.unwrap()[0].attempts,
         0,
         "rejected work is not attempted"
     );
@@ -679,7 +686,7 @@ async fn admission_rejection_empty_completion_and_cancellation_are_owned() {
     done.send(vec![]).unwrap();
     drained(&handle).await;
     assert_eq!(
-        handle.snapshot().await[0].attempts,
+        handle.snapshot().await.unwrap()[0].attempts,
         1,
         "empty accepted result counts once"
     );
@@ -707,6 +714,7 @@ async fn admission_rejection_empty_completion_and_cancellation_are_owned() {
         handle
             .snapshot()
             .await
+            .unwrap()
             .iter()
             .find(|q| q.info_hash == key(56))
             .unwrap()
@@ -763,7 +771,7 @@ async fn multiple_finders_share_one_attempt_and_all_cancel_on_timeout() {
     b.admit.send(Some(rx_b)).unwrap();
     // Persistence snapshots deliberately exclude the in-progress attempt.
     // Its single charge becomes visible once both finder receivers time out.
-    assert_eq!(handle.snapshot().await[0].attempts, 0);
+    assert_eq!(handle.snapshot().await.unwrap()[0].attempts, 0);
     assert_eq!(handle.stats().lookups.load(Ordering::Relaxed), 1);
     tokio::time::timeout(Duration::from_secs(30), async {
         done_a.closed().await;
@@ -772,7 +780,7 @@ async fn multiple_finders_share_one_attempt_and_all_cancel_on_timeout() {
     .await
     .unwrap();
     assert_eq!(handle.stats().lookups.load(Ordering::Relaxed), 0);
-    assert_eq!(handle.snapshot().await[0].attempts, 1);
+    assert_eq!(handle.snapshot().await.unwrap()[0].attempts, 1);
     assert!(done_a.send(vec![peer(1, 1)]).is_err());
     assert!(done_b.send(vec![peer(2, 2)]).is_err());
     stop.send(true).unwrap();
@@ -1749,7 +1757,7 @@ async fn a_peer_that_was_tried_holds_no_place() {
     })
     .await;
     // All four are still in the pool, backing off.
-    assert_eq!(h.handle.snapshot().await.len(), 4);
+    assert_eq!(h.handle.snapshot().await.unwrap().len(), 4);
     assert!(lost(&h).is_empty());
     // Four more keep their peer at the address, and are fetched from it
     // with no lookup.
@@ -2153,7 +2161,7 @@ async fn a_late_result_leaves_a_key_found_again_alone() {
     // key keeps its fetch and its place (the counts are compared with the
     // entries at each snapshot).
     tokio::time::sleep_until(first_started + Duration::from_millis(2_130)).await;
-    let queue = h.handle.snapshot().await;
+    let queue = h.handle.snapshot().await.unwrap();
     assert!(queue.iter().any(|q| q.info_hash == key(500)));
     assert_eq!(h.handle.stats().reserve_timeouts.load(Ordering::Relaxed), 0);
     h.stop().await;
@@ -2603,7 +2611,7 @@ async fn drop_source_drops_its_own_keys_and_keeps_shared_ones() {
     assert_eq!(h.fake.started.lock().unwrap().len(), 1);
 
     assert_eq!(h.handle.drop_source(src(1)).await, 2);
-    let queue = h.handle.snapshot().await;
+    let queue = h.handle.snapshot().await.unwrap();
     assert_eq!(queue.len(), 1);
     assert_eq!(queue[0].info_hash, key(3));
     assert_eq!(queue[0].source, src(2), "the remaining finder takes it");
@@ -2643,7 +2651,7 @@ async fn withdraw_forgets_unfetched_keys_and_lets_a_fetch_finish() {
         .await;
     assert_eq!(withdrawn, [key(2)], "key 2 only");
     assert_eq!(stats.withdrawn.load(Ordering::Relaxed), 1);
-    let queue = h.handle.snapshot().await;
+    let queue = h.handle.snapshot().await.unwrap();
     assert_eq!(
         queue.iter().map(|q| q.info_hash).collect::<Vec<_>>(),
         [key(1)]
@@ -2704,7 +2712,7 @@ async fn withdraw_forgets_a_key_in_every_waiting_state() {
         h.handle.withdraw(vec![key(2), key(8)], none()).await,
         [key(2), key(8)]
     );
-    assert_eq!(h.handle.snapshot().await.len(), 2, "keys 1 and 7");
+    assert_eq!(h.handle.snapshot().await.unwrap().len(), 2, "keys 1 and 7");
     // Key 7's lookup finds nothing: it backs off (no lookup out, still
     // queued).
     sleep(Duration::from_secs(15)).await;
@@ -2716,6 +2724,7 @@ async fn withdraw_forgets_a_key_in_every_waiting_state() {
         h.handle
             .snapshot()
             .await
+            .unwrap()
             .iter()
             .any(|q| q.info_hash == key(7))
     );
@@ -2727,6 +2736,7 @@ async fn withdraw_forgets_a_key_in_every_waiting_state() {
         .handle
         .snapshot()
         .await
+        .unwrap()
         .iter()
         .map(|q| q.info_hash)
         .collect();
@@ -2790,11 +2800,11 @@ async fn drop_source_leaves_a_shared_key_private() {
     h.send(private);
     sleep(Duration::from_millis(10)).await;
     assert!(
-        !h.handle.snapshot().await[0].private_source,
+        !h.handle.snapshot().await.unwrap()[0].private_source,
         "public: one public sighting"
     );
     assert_eq!(h.handle.drop_source(src(1)).await, 0);
-    let queue = h.handle.snapshot().await;
+    let queue = h.handle.snapshot().await.unwrap();
     assert_eq!(queue[0].source, src(2));
     assert!(
         queue[0].private_source,
@@ -2803,7 +2813,7 @@ async fn drop_source_leaves_a_shared_key_private() {
     // A live public sighting makes it public again.
     h.send(found(2, 9, vec![]));
     sleep(Duration::from_millis(10)).await;
-    assert!(!h.handle.snapshot().await[0].private_source);
+    assert!(!h.handle.snapshot().await.unwrap()[0].private_source);
     h.stop().await;
 }
 
@@ -3034,6 +3044,7 @@ async fn shutdown_saves_running_fetches_and_delivers_waiting_results() {
         .handle
         .snapshot()
         .await
+        .unwrap()
         .iter()
         .map(|q| q.info_hash)
         .collect();
@@ -3042,6 +3053,7 @@ async fn shutdown_saves_running_fetches_and_delivers_waiting_results() {
         .handle
         .snapshot()
         .await
+        .unwrap()
         .iter()
         .map(|q| (q.info_hash, q.attempts))
         .collect();
@@ -3803,15 +3815,25 @@ fn is_wanted_key(k: &InfoHash) -> bool {
 
 #[test]
 fn the_floor_and_ceiling_are_whole_slots() {
-    let at = |n| PoolConfig {
-        max_lookups: n,
-        ..PoolConfig::default()
+    let share = |max_lookups, finder_capacity| {
+        let cfg = PoolConfig {
+            max_lookups,
+            finder_capacity,
+            ..PoolConfig::default()
+        };
+        (wanted_floor(&cfg), wanted_ceiling(&cfg))
     };
-    assert_eq!((wanted_floor(&at(256)), wanted_ceiling(&at(256))), (32, 64));
-    assert_eq!((wanted_floor(&at(16)), wanted_ceiling(&at(16))), (2, 4));
+    // Of what the finder runs at once: its 32 slots as shipped, 80 at
+    // Balanced with `dht.preset_slots`.
+    assert_eq!(share(256, 32), (4, 8));
+    assert_eq!(share(256, 80), (10, 20));
+    // Or of the pool's own limit, when that's the smaller.
+    assert_eq!(share(256, 1_000), (32, 64));
+    assert_eq!(share(16, 32), (2, 4));
     // A low preset still makes progress.
-    assert_eq!((wanted_floor(&at(4)), wanted_ceiling(&at(4))), (1, 1));
-    assert_eq!((wanted_floor(&at(1)), wanted_ceiling(&at(1))), (1, 1));
+    assert_eq!(share(4, 32), (1, 1));
+    assert_eq!(share(1, 32), (1, 1));
+    assert_eq!(share(256, 1), (1, 1));
 }
 
 #[tokio::test(start_paused = true)]

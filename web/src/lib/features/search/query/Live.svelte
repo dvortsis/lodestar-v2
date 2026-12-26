@@ -62,6 +62,7 @@
 	let submittedText: string | null = null;
 	function submit() {
 		suggestCaret = null; // Enter shows an error at once
+		failed = false; // a part that couldn't load has nothing to do with this search
 		submittedText = editor?.text ?? s.text;
 		ensureSearchPath();
 		void s.submit().then(() => {
@@ -148,7 +149,7 @@
 	});
 
 	onMount(() => {
-		void import('./bar.css');
+		import('./bar.css').catch(() => {}); // the bar works without it
 		const midComposition = composing();
 		editor = attach(el, {
 			onchange: setText,
@@ -225,9 +226,13 @@
 	const hidden = $derived(s.hidden);
 
 	let Strip = $state<typeof import('./FilterStrip.svelte').default>();
+	let stripFailed = $state(false);
 	$effect(() => {
 		if ((clauses.length || hidden) && !Strip)
-			void import('./FilterStrip.svelte').then((mod) => (Strip = mod.default));
+			void import('./FilterStrip.svelte').then(
+				(mod) => (Strip = mod.default),
+				() => (stripFailed = true)
+			);
 	});
 
 	// Polite announcements ("Removed filter: …"). Cleared first so a repeat is read again.
@@ -329,7 +334,7 @@
 		<IconError class="qt-icon inline size-4" aria-hidden="true" />
 		{m.search_query_error_lead()}
 		{syntax.message}
-	{:else if failed}
+	{:else if failed || (stripFailed && !Strip && (clauses.length || hidden))}
 		{m.search_query_part_failed()}
 	{/if}
 </p>

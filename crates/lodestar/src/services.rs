@@ -875,6 +875,7 @@ impl Services {
                 health: monitor.health().cloned(),
                 rollups: monitor.rollups().clone(),
                 torrent_cache: cache_hints,
+                verify: asked_on_open(monitor.health().is_some(), monitor.verify_opened()),
             })),
             ops: Some(ops),
             user_data: Some(Arc::new(Mutex::new(user_data))),
@@ -1840,6 +1841,15 @@ struct Events {
     rollups: Arc<Rollups>,
     /// The torrent cache's interest hints, while it's enabled (SRC-13b).
     torrent_cache: Option<crate::torrent_cache::InterestHints>,
+    /// The verify feeder, for opened torrents ([`asked_on_open`]).
+    verify: Option<lodestar_pipeline::verify_feed::Opened>,
+}
+
+/// The verify feeder, if opening a torrent may ask for it: only while
+/// opening one is `scraped`: with that switched off, this asks for nothing
+/// either (X-verify-opened-first, runner).
+fn asked_on_open<T: Clone>(scraped: bool, feeder: Option<&T>) -> Option<T> {
+    feeder.filter(|_| scraped).cloned()
 }
 
 impl lodestar_api::ApiEvents for Events {
@@ -1851,6 +1861,13 @@ impl lodestar_api::ApiEvents for Events {
         // read from the store (SRC-13b).
         if let Some(c) = &self.torrent_cache {
             c.hint(id);
+        }
+    }
+
+    fn opened(&self, id: i64) {
+        self.interest(id);
+        if let Some(v) = &self.verify {
+            v.ask(id);
         }
     }
 
@@ -2273,6 +2290,33 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// X-verify-opened-first: an opened torrent goes to the verify feeder,
+    /// and to nobody with scraping off. A hit in a search never does.
+    #[test]
+    fn an_opened_torrent_is_asked_for_only_while_scraping() {
+        use lodestar_api::ApiEvents;
+        for scraped in [true, false] {
+            let (feeder, mut asked) = lodestar_pipeline::verify_feed::opened();
+            let (hints, mut hinted) = crate::torrent_cache::InterestHints::new();
+            let events = Events {
+                health: None,
+                rollups: Arc::default(),
+                torrent_cache: Some(hints),
+                verify: asked_on_open(scraped, Some(&feeder)),
+            };
+            events.interest(6);
+            events.opened(7);
+            assert_eq!(asked.try_recv().ok(), scraped.then_some(7));
+            assert!(asked.try_recv().is_err());
+            // Opening one is interest too, whatever the feeder does.
+            assert_eq!(
+                [hinted.try_recv().ok(), hinted.try_recv().ok()],
+                [Some(6), Some(7)]
+            );
+            assert!(hinted.try_recv().is_err());
+        }
+    }
 
     /// X-diskfull-folder-create: a data folder that can't be created fails
     /// the start with `CreateDataDir`, the OS error kept as its source, so

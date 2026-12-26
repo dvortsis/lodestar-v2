@@ -1,0 +1,39 @@
+name: systemd unit
+
+# Starts packaging/systemd/lodestar.service on the oldest and the newest
+# Ubuntu that GitHub offers, with a small program in Lodestar's place: what
+# one version of systemd takes, another may refuse to start
+# (docs/decisions/2026-12-26-X-cmp-first-start-b.md). It builds nothing, so it
+# takes seconds. The release's own update test runs Lodestar itself as the
+# service. Not part of `ci-ok` unless the runner adds it.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "packaging/systemd/lodestar.service"
+      - "packaging/systemd/starts.sh"
+      - "packaging/systemd/test_unit.py"
+      - ".github/workflows/systemd-unit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  starts:
+    name: the service starts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo packaging/systemd/starts.sh

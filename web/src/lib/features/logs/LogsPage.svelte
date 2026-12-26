@@ -550,11 +550,9 @@
 		}
 	}
 	@media (min-width: 64rem) {
-		.logs-toolbar {
-			flex-wrap: nowrap;
-		}
+		/* The filter gives way first, so the row stays one line until its text is larger. */
 		.logs-toolbar .logs-field:has(:global(.logs-filter)) {
-			flex: 1 1 auto;
+			flex: 1 1 calc(var(--spacing) * 24);
 			max-width: var(--manuscript-width);
 		}
 		.logs-toolbar :global(.logs-filter) {

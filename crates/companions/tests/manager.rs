@@ -769,6 +769,65 @@ async fn an_unsandboxed_install_needs_its_acknowledgement() {
     assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3"]);
 }
 
+/// Where programs can't run from the companions folder, or that can't be
+/// read, nothing is downloaded or changed, for an install and an update.
+#[tokio::test]
+async fn nothing_is_downloaded_where_programs_cant_run() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    let folder = w.data.path().join("companions");
+    for (found, refusal, code) in [
+        (Some(true), Refusal::Noexec, "start_noexec"),
+        (None, Refusal::NoexecUnknown, "start_noexec_unknown"),
+    ] {
+        m.set_noexec(if found.is_some() {
+            |_| Some(true)
+        } else {
+            |_| None
+        });
+        assert_eq!(refusal.code(), code);
+        assert_eq!(m.install(&token("5.0.3")).await, refused(refusal));
+        assert!(!folder.join(".downloads").exists());
+        assert!(!folder.join("qbittorrent").exists());
+        assert!(w.run.started.lock().unwrap().is_empty());
+        assert_eq!(w.api.calls.load(Ordering::SeqCst), 0);
+        assert!(!m.busy(&qbt()));
+    }
+    // It's the companions folder that is asked about.
+    m.set_noexec(|p| Some(!p.ends_with("companions")));
+    m.install(&token("5.0.3")).await.unwrap();
+    drop(m);
+    let m = w.manager(catalogue("5.0.4"), LINUX);
+    m.set_noexec(|_| Some(true));
+    assert_eq!(
+        m.install(&token("5.0.4")).await,
+        refused(Refusal::Noexec),
+        "an update"
+    );
+    assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3"]);
+}
+
+/// The real check is the one in use: it can't read a folder that a broken
+/// link stands for, and it lets an install go on where the folder was
+/// deleted meanwhile, which is made again.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_folders_own_mount_is_what_is_read() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    let folder = w.data.path().join("companions");
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(w.data.path().join("gone"), &folder).unwrap();
+    assert_eq!(
+        m.install(&token("5.0.3")).await,
+        refused(Refusal::NoexecUnknown)
+    );
+    std::fs::remove_file(&folder).unwrap();
+    assert_eq!(m.install(&token("5.0.3")).await.unwrap().as_str(), "5.0.3");
+}
+
 /// A full or partial sandbox needs no acknowledgement.
 #[tokio::test]
 async fn a_sandboxed_install_needs_no_acknowledgement() {

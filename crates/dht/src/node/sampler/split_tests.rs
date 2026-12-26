@@ -349,7 +349,6 @@ fn a_full_filter_leaves_the_table_full() {
             reason: CoolingReason::Interval,
         },
     );
-    s.expiry.insert((now + past, 1, wide(1)));
     assert!(s.offer(node(wide(2)), now));
     assert_eq!(s.next(now), None);
     assert!(!s.reserve(wide(2), 2, now));

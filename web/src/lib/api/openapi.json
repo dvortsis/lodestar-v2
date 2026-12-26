@@ -1831,7 +1831,7 @@
             }
           },
           "409": {
-            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here, or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`.",
+            "description": "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here (`start_noexec`: programs can't run from the companions folder; `start_noexec_unknown`: that couldn't be read), or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9606,6 +9606,70 @@
             "api_key": [
               "search"
             ]
+          }
+        ]
+      }
+    },
+    "/torrents/{hash}/opened": {
+      "post": {
+        "tags": [
+          "torrents"
+        ],
+        "summary": "Says that somebody opened a torrent",
+        "description": "The detail drawer and the torrent's page send it once when they open.\nLodestar then asks others about that torrent, as your settings allow: the\ntrackers for its peer counts, the sources you turned on that look a\ntorrent up, and the network for the metadata of an import that isn't\nverified yet. Loading the details asks nobody: the app also does that for\na result the pointer rests on.",
+        "operationId": "openTorrent",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "description": "A 40-character hex info hash.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Always, whatever the torrent: one that's unknown, hidden or withheld answers the same and is left alone. It promises nothing."
+          },
+          "400": {
+            "description": "`bad_hash`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`login_required`: a session, never an API key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
           }
         ]
       }
