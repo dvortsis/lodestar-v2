@@ -20,6 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claims  # noqa: E402
+import guide  # noqa: E402
 import released  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -247,6 +248,19 @@ class Forms(unittest.TestCase):
         self.assertIn("then run `sudo systemctl restart lodestar`", guide)
         self.assertIn('install_from "$new"\n  as_root systemctl restart lodestar\n', test)
         self.assertIn("**Windows portable ZIP:** replace everything in its folder except `data`, then start it.", guide)
+
+    def test_the_guides_copy_and_way_back(self):
+        """The service test runs these two blocks as they stand on the page."""
+        page = self.text("docs/user/03-keep-lodestar-safe.md")
+        self.assertIn("sudo systemctl stop lodestar", guide.block(page, "copy"))
+        self.assertIn("sudo systemctl stop lodestar", guide.block(page, "back"))
+        self.assertNotEqual(guide.block(page, "copy"), guide.block(page, "back"))
+        for change in (("COPY=", "FOLDER="), ("/mnt/backup/", "/mnt/disk/"), ("Copy finished", "Done")):
+            with self.subTest(change), self.assertRaises(ValueError):
+                guide.block(page.replace(*change), "copy")
+        third = page + "\n```bash\nCOPY=1\n```\n"
+        with self.assertRaises(ValueError):
+            guide.block(third, "back")
 
     def test_the_portable_copy_is_never_killed(self):
         for name in ("upgrade-portable.ps1", "shared.ps1"):

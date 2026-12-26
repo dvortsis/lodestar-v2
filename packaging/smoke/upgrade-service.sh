@@ -16,7 +16,6 @@ set -euo pipefail
 new=$(realpath "${1:?usage: upgrade-service.sh TARBALL [TAG]}")
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 data=/var/lib/private/lodestar
-aside=$data-updated  # where the way back puts the updated folder
 bin=/usr/local/bin/lodestar
 unit=/etc/systemd/system/lodestar.service
 die() { echo "::error::$*" >&2; exit 1; }
@@ -24,11 +23,13 @@ as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
 here() { as_root test -e "$1" || as_root test -L "$1"; }
 
 [ -d /run/systemd/system ] || die "systemd doesn't run this machine"
-for f in "$bin" "$unit" "$data" "$aside-1" "$aside-2" /var/lib/lodestar /var/lib/private/lodestar-witness /var/lib/lodestar-witness; do
+for f in "$bin" "$unit" "$data" /var/lib/lodestar /var/lib/private/lodestar-witness /var/lib/lodestar-witness; do
   ! here "$f" || die "$f is here already: this test needs a machine without Lodestar"
 done
 rows=$(python3 -I "$root/packaging/smoke/released.py" ${2:+"$2"})
 read -r version library _ _ sum _ <<<"$(tail -n 1 <<<"$rows")"   # oldest first
+beside=$(as_root find /var/lib/private -maxdepth 1 -name 'lodestar-*' 2>/dev/null || true)
+[ -z "$beside" ] || die "/var/lib/private holds copies of Lodestar's data already"
 [ -n "$sum" ] || die "released.json has no tarball for v$version"
 
 work=$(mktemp -d)
@@ -43,7 +44,9 @@ cleanup() {
   as_root rm -f "$unit" "$bin"
   as_root systemctl daemon-reload || true
   # None of these was here when it began. The first two are links, unless a unit went wrong.
-  as_root rm -rf /var/lib/lodestar /var/lib/lodestar-witness "$data" "$aside-1" "$aside-2" /var/lib/private/lodestar-witness "$work"
+  as_root rm -rf /var/lib/lodestar /var/lib/lodestar-witness "$data" /var/lib/private/lodestar-witness "$work"
+  # What the guide's way back sets aside.
+  as_root find /var/lib/private -mindepth 1 -maxdepth 1 \( -name 'lodestar-newer-*' -o -name 'lodestar-back-*' \) -exec rm -rf {} +
   exit "$code"
 }
 trap cleanup EXIT
@@ -58,6 +61,10 @@ for try in 1 2 3 4; do
   [ "$try" -lt 4 ] || die "v$version's tarball couldn't be downloaded"
   sleep $((try * 10))
 done
+
+mkdir "$work/bin" "$work/backup"
+# The guide's commands say sudo. A root shell needs none, and may have none.
+[ "$(id -u)" != 0 ] || { printf '#!/bin/sh\nexec "$@"\n' >"$work/bin/sudo"; chmod +x "$work/bin/sudo"; }
 
 install_from() { # TARBALL: the guide's §4.5, steps 2 and 3
   local at
@@ -84,10 +91,20 @@ serves() { # WHAT FLOW-ARGS...: the program just installed runs, and serves the 
   [ "$(ps -o uid= -p "$pid" | tr -d ' ')" != 0 ] || die "$what runs as root"
   [ "$(as_root stat -c %a "$data")" = 700 ] || die "others can open $what's data folder"
 }
-stop() {
-  as_root systemctl stop lodestar
+stopped() {
+  [ "$(systemctl show -p ActiveState --value lodestar)" = inactive ] || die "the service still runs"
   [ "$(systemctl show -p Result --value lodestar) $(systemctl show -p ExecMainStatus --value lodestar)" = "success 0" ] ||
     die "the service didn't stop cleanly"
+}
+# The guide's own block, as someone pastes it: only its folder is ours. What it says goes to the log,
+# and its last line, which tells whether it worked, into $said.
+paste() { # copy|back FOLDER
+  local text out
+  text=$(python3 -I "$root/packaging/smoke/guide.py" "$1")
+  if [ "$1" = copy ]; then text=${text//"/mnt/backup/"/"$2/"}; else text=${text//"/mnt/backup/<your-copy>"/"$2"}; fi
+  out=$(env PATH="$work/bin:$PATH" bash -c "$text" 2>&1) || true
+  printf '%s\n' "$out"
+  said=$(tail -n 1 <<<"$out")
 }
 
 echo "--- v$version as a service, on its library"
@@ -103,20 +120,29 @@ serves "v$version" --set 5
 setting=5
 for round in 1 2; do
   echo "--- round $round: a copy of the data folder, then this release over v$version"
-  stop
-  backup=$work/copy-$round
-  as_root cp -a /var/lib/private/lodestar "$backup"
+  paste copy "$work/backup"
+  copy=${said#Copy finished: }
+  case $said in "Copy finished: $work/backup/lodestar-"*) ;; *) die "the guide's copy didn't finish" ;; esac
+  [ "$(as_root find "$work/backup" -mindepth 1 -maxdepth 1 | wc -l)" = "$round" ] || die "the guide's copies aren't side by side"
+  stopped
   install_from "$new"
   as_root systemctl restart lodestar
   serves "this release" --expect "$setting" --set $((setting + 1))
+  if [ "$round" = 1 ]; then
+    echo "--- a copy that isn't there changes nothing"
+    paste back "$work/backup/not-there"
+      [ "$said" = "No complete copy of Lodestar in $work/backup/not-there. Nothing was changed." ] || die "the guide's way back took a missing copy"
+    serves "this release" --expect $((setting + 1))
+  fi
   echo "--- the way back: that copy under v$version"
-  stop
-  as_root mv /var/lib/private/lodestar "$aside-$round"
-  as_root cp -a "$backup" /var/lib/private/lodestar
+  paste back "$copy"
+  case $said in "Your copy is back. The newer library is in $data-newer-"*) ;; *) die "the guide's way back didn't finish" ;; esac
+  stopped
   install_from "$old"
   # Another setting for the next round, so its copy can't be taken for this one.
   serves "v$version after going back" --expect "$setting" --set $((setting + 2))
   setting=$((setting + 2))
 done
-stop
+as_root systemctl stop lodestar
+stopped
 echo "the Linux service's update from v$version ok"
