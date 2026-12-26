@@ -17,7 +17,7 @@
 
 	const bare = $derived(isBareRoute(page.url.pathname));
 	let Chrome = $state<typeof import('./Chrome.svelte').default>();
-	let later: typeof import('./later') | undefined;
+	let later: Promise<typeof import('./later')> | undefined;
 	const connection = $derived(bare ? 'ok' : (statusRef.current?.connection ?? 'ok'));
 	const unreachable = $derived(connection === 'unreachable');
 
@@ -102,9 +102,8 @@
 		// hook owns W5's single `onLoginRequired` slot.
 		let gone = false;
 		let uninstall: (() => void) | undefined;
-		void import('./later').then(
+		void (later = import('./later')).then(
 			(mod) => {
-				later = mod;
 				if (!gone) uninstall = mod.installAuthHandlers();
 			},
 			() => {}
@@ -150,7 +149,12 @@
 				// on that reloads the page (only a press, so it can't loop); offline, a line says so.
 				() => {
 					const again = () =>
-						navigator.onLine ? location.reload() : slot && later?.headerFailed(slot);
+						navigator.onLine
+							? location.reload()
+							: void later?.then(
+									(mod) => slot && mod.headerFailed(slot),
+									() => {}
+								);
 					addEventListener('click', (e) => onMenu(e) && again());
 					if (menu) again();
 				}

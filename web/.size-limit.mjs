@@ -2652,7 +2652,8 @@ export default [
 	// + the listener refusal's longer sentence (X-sec-SD-14): 63.96 → 63.98 KB, measured 63.97 kB.
 	// X-cmp-first-start (runner grant, 2026-12-25): 63.98 KB → 64,494 B, measured 64,482 B: the qBittorrent
 	// step loads why a start failed, and offers to try again.
-	entry('Wizard steps (on demand)', wizardLazy, '64494 B'),
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 64,494 → 64,603 B, measured 64,591 B (+109 B): what to do when a part can't load.
+	entry('Wizard steps (on demand)', wizardLazy, '64603 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

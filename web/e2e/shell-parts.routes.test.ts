@@ -4,7 +4,7 @@
 import type { Page } from '@playwright/test';
 import { expectNoA11yViolations } from './a11y';
 import { body, expect, grid, hits, server } from './search-results.fixtures';
-import { chunk, chunkFile } from './support/chunk';
+import { chunk } from './support/chunk';
 import { liveEvents } from './support/events-server';
 import { test } from './support/test';
 
@@ -94,18 +94,18 @@ test.describe('on a phone, without the full header', () => {
 		server(mock, () => body(hits(3)));
 		const gate = await chunk(page, 'src/lib/shell/Chrome.svelte');
 		gate.mode = 'fail';
-		const words = page.waitForResponse((r) =>
-			r.url().endsWith(chunkFile('src/lib/shell/later.ts'))
-		);
+		const words = await chunk(page, 'src/lib/shell/later.ts');
+		words.mode = 'hold';
 		await go('/search?q=lantern');
 		await expect(grid(page)).toBeVisible();
-		await words;
 		await page.evaluate(() =>
 			Object.defineProperty(navigator, 'onLine', { value: false, configurable: true })
 		);
 		let loads = 0;
 		page.on('domcontentloaded', () => loads++);
 		await menu(page).click();
+		await expect.poll(() => gate.asked).toBeGreaterThan(0);
+		await words.release();
 		const line = page.getByRole('alert').filter({ hasText: LINE });
 		await expect(line).toBeVisible();
 		await menu(page).click();
