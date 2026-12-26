@@ -81,9 +81,8 @@
 					<h1 class={PAGE_H1} tabindex="-1">{showBidi(model.title) || m.torrent()}</h1>
 					<div class="{PAGE_ACTIONS} ls-detail-page-actions">
 						<DetailActions detail={model.detail} mode="page" />
-						<a
-							class="link ls-focus target w-fit justify-start text-small"
-							href="{resolve('/help')}/torrent">{m.help_link_torrent()}</a
+						<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/torrent"
+							>{m.help_link_torrent()}</a
 						>
 					</div>
 				</header>

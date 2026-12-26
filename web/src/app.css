@@ -96,6 +96,10 @@
 		align-items: center;
 		justify-content: center;
 	}
+	/* A short text link ("Help") starts where the text around it does. */
+	.link.target {
+		justify-content: flex-start;
+	}
 }
 
 /* Selected text (runner, 2026-12-26): the browser's own colours don't follow the theme, and on some

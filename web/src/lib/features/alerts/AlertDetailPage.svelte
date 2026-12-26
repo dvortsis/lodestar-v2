@@ -221,9 +221,8 @@
 								>
 							{/if}
 						</div>
-						<a
-							class="link ls-focus target w-fit justify-start text-small"
-							href="{resolve('/help')}/alerts">{m.help_link_alert()}</a
+						<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/alerts"
+							>{m.help_link_alert()}</a
 						>
 					</div>
 					{#if d.search}

@@ -10,3 +10,5 @@ The other half of the 1.0 design review's small findings: Settings, Insights, He
 - **Numbers under 10,000 are grouped in Chinese** ("1,988"), as the locale formats them and as the full counts beside them already were.
 - **"couldn't", not "could not"**, everywhere in the interface, with the other contractions.
 - **A new version that this installation can't install itself says what to do** (runner), where it said "Waits for you" with no button: update it with the package manager, change the setting that stands in the way, or update it the way it was installed. They are the words that already stood under Install automatically.
+- **No English is left in the Chinese catalogue** (runner). 38 texts of Sources were still in English on the Chinese page. A test now fails on a Chinese message with no Chinese in it, apart from names, units and abbreviations on a short list.
+- **On touch, a short text link starts where the text beside it does** (`.link.target` in `app.css`). Its 44 px target centred the word, so "Help" stood 7 px in from the edge on every page that has it.

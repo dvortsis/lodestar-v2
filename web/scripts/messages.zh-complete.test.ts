@@ -12,6 +12,17 @@ const result = merge(discover(root));
 const names = (text: string) =>
 	[...new Set((placeholders(text) as { names: string[] }).names)].sort().join(',');
 
+/** What a zh message may say in Latin letters alone: names, units and abbreviations. */
+const NAMES = new Set(
+	(
+		'API BitTorrent Compose DHT Discord Docker GiB HDR KiB Lodestar MB MiB RSS Rust SHA STARTTLS TLS ' +
+		'Torznab Tracker UTC Unraid VPN VR Webhook Windows ntfy systemd v2'
+	).split(' ')
+);
+/** Messages that are a sample, not words. */
+const SAMPLES = new Set(['appearance_card_result']);
+const words = (text: string) => text.replace(/\{[^}]*\}/g, ' ').match(/\p{L}[\p{L}\d]*/gu) ?? [];
+
 describe('zh message catalogue', () => {
 	it('has no catalogue errors', () => {
 		expect(result.errors).toEqual([]);
@@ -27,6 +38,13 @@ describe('zh message catalogue', () => {
 			(k) => names(result.messages.en[k] ?? '') !== names(result.messages.zh[k] ?? '')
 		);
 		expect(mismatched).toEqual([]);
+	});
+
+	it('leaves no message in English, apart from names and units', () => {
+		const english = Object.entries(result.messages.zh)
+			.filter(([key, text]) => !SAMPLES.has(key) && !/\p{Script=Han}/u.test(text))
+			.filter(([, text]) => words(text).some((w) => !NAMES.has(w)));
+		expect(english, 'translate these, or add a name to NAMES').toEqual([]);
 	});
 
 	it('covers every en key (coverage 1)', () => {
