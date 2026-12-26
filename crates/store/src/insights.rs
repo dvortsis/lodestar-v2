@@ -331,9 +331,10 @@ fn sums_by_slot<const N: usize>(
 }
 
 /// [`sums_by_slot`] over the primary key's `slot` column of `table`. SQL
-/// adds up what no grouping keeps apart.
+/// adds up what no grouping keeps apart. One statement a slot, so all of them
+/// in one snapshot: counts that a writer moves meanwhile are seen once.
 pub(crate) fn table_sums<const N: usize>(
-    conn: &Connection,
+    store: &Store,
     (table, slot, hours): (&str, &str, i64),
     metric: u32,
     slots: std::ops::Range<i64>,
@@ -341,11 +342,11 @@ pub(crate) fn table_sums<const N: usize>(
 ) -> Result<[Vec<Counter>; N]> {
     let (cols, tail) = grouped(&bys);
     let sql = slot_sql(table, slot, cols, tail);
-    sums_by_slot(conn, &sql, metric, slots, hours, bys)
+    store.read_snapshot(|s| sums_by_slot(&s.conn, &sql, metric, slots, hours, bys))
 }
 
 /// The columns and the grouping one slot's SQL needs for `bys`.
-fn grouped(bys: &[RollupBy]) -> (&'static str, &'static str) {
+pub(crate) fn grouped(bys: &[RollupBy]) -> (&'static str, &'static str) {
     use RollupBy::{Dim, Hour, HourDim, Total};
     if bys.iter().all(|b| matches!(b, Total | Hour)) {
         ("0, 0, sum(value)", "HAVING count(*) > 0")
@@ -363,8 +364,10 @@ fn grouped(bys: &[RollupBy]) -> (&'static str, &'static str) {
 const COHORT_ROWS: &str = "SELECT cohort, source, stage, reason, count FROM cohort_hour
      WHERE cohort >= ?1 AND cohort < ?2 ORDER BY cohort, source, stage, reason";
 
-fn slot_sql(table: &str, slot: &str, cols: &str, tail: &str) -> String {
-    format!("SELECT {cols} FROM {table} WHERE {slot} = ?1 AND metric = ?2 {tail}")
+/// `+ 0`: on a store with `ANALYZE` data, SQLite looks at a bare parameter's
+/// value to choose a plan, and prepares the statement again for each new one.
+pub(crate) fn slot_sql(table: &str, slot: &str, cols: &str, tail: &str) -> String {
+    format!("SELECT {cols} FROM {table} WHERE {slot} = ?1 + 0 AND metric = ?2 + 0 {tail}")
 }
 
 /// Log buckets with consecutive edges a factor 1.1 apart, so a value
@@ -737,13 +740,7 @@ impl Store {
         to: i64,
         bys: [RollupBy; N],
     ) -> Result<[Vec<Counter>; N]> {
-        table_sums(
-            &self.conn,
-            ("rollup_hour", "hour", 1),
-            metric,
-            from..to,
-            bys,
-        )
+        table_sums(self, ("rollup_hour", "hour", 1), metric, from..to, bys)
     }
 
     /// The funnel for cohorts in `from..to`, summed over buckets of
@@ -1490,6 +1487,103 @@ mod tests {
         assert!(done.done && done.days > 200, "{done:?}");
         write(open - 200 * 24..open - 198 * 24, &mut s);
         assert!(all(&s) > 50_000);
+    }
+
+    /// `ANALYZE` data (Lodestar never makes any, but opens a store that has
+    /// it) must not have each slot's statement prepared again.
+    #[test]
+    fn a_store_with_analyze_data_keeps_its_statements() {
+        let mut s = store();
+        let rows: Vec<Counter> = (0..4000)
+            .map(|i| Counter {
+                hour: H - i / 40,
+                metric: 1 + (i % 4) as u32,
+                dim: 0,
+                key: i % 40,
+                value: 1,
+            })
+            .collect();
+        s.add_counters(&rows).unwrap();
+        s.conn.execute_batch("ANALYZE").unwrap();
+        for by in EVERY {
+            assert!(!s.rollup_sums(2, H - 99, H + 1, by).unwrap().is_empty());
+            let (cols, tail) = grouped(&[by]);
+            let sql = slot_sql("rollup_hour", "hour", cols, tail);
+            let stmt = s.conn.prepare_cached(&sql).unwrap();
+            let count = |of| stmt.get_status(of);
+            assert!(count(rusqlite::StatementStatus::Run) >= 100, "{by:?}");
+            assert_eq!(count(rusqlite::StatementStatus::RePrepare), 0, "{by:?}");
+        }
+    }
+
+    /// A total beside a writer that moves counts between hours, or days, is
+    /// what one moment held.
+    #[test]
+    fn a_sum_is_of_one_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("insights.db");
+        let mut w = Store::open(&path, crate::StoreConfig::default()).unwrap();
+        let r = Store::open(&path, crate::StoreConfig::default()).unwrap();
+        let row = |hour, value| Counter {
+            hour,
+            metric: 1,
+            dim: 0,
+            key: 0,
+            value,
+        };
+        let day = H.div_euclid(24);
+        w.add_counters(&(0..200).map(|i| row(H + i, 10)).collect::<Vec<_>>())
+            .unwrap();
+        w.conn
+            .execute_batch(&format!(
+                "INSERT INTO rollup_day SELECT hour - {H} + {day}, metric, dim, key, value FROM rollup_hour"
+            ))
+            .unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let moved = std::sync::atomic::AtomicUsize::new(0);
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                let mut sign = 1;
+                while !done.load(relaxed) {
+                    w.add_counters(&[row(H, sign), row(H + 199, -sign)]).unwrap();
+                    w.conn
+                        .execute(
+                            "UPDATE rollup_day SET value = value + iif(day = ?1, ?3, -?3) WHERE day IN (?1, ?2)",
+                            params![day, day + 199, sign],
+                        )
+                        .unwrap();
+                    sign = -sign;
+                    moved.fetch_add(1, relaxed);
+                }
+            });
+            // Ends the writer when a check fails, too.
+            struct End<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for End<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            let _end = End(&done);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let mut reads = 0;
+            while reads < 300 || moved.load(relaxed) < 50 {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the writer never moved a count"
+                );
+                let hours = r.rollup_sums(1, H, H + 200, RollupBy::Total).unwrap();
+                let days = r
+                    .rollup_day_sums(1, day, day + 200, RollupBy::Total)
+                    .unwrap();
+                assert_eq!(
+                    (hours[0].value, days[0].value),
+                    (2000, 2000),
+                    "read {reads}"
+                );
+                reads += 1;
+            }
+        });
     }
 
     /// SQL's `sum` refuses to add past the end of an integer, and so does

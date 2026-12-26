@@ -2004,6 +2004,9 @@ fn insights_period(
             (m::FUNNEL_EVENTS, RollupBy::HourDim),
             (m::COVERAGE, RollupBy::HourDim),
             (m::TIME_TO_SEARCHABLE, RollupBy::HourKey),
+            // `overview_serve`, here and below.
+            (m::SEARCHES, RollupBy::All),
+            (m::SEARCH_LATENCY, RollupBy::All),
         ] {
             n += store.rollup_day_sums(metric, from_d, cb_d, by)?.len();
             n += store.rollup_straggler_sums(metric, from_h, cb, by)?.len();
@@ -2024,6 +2027,8 @@ fn insights_period(
         (m::COVERAGE, to_h, RollupBy::HourDim),
         (m::TIME_TO_SEARCHABLE, cut, RollupBy::Key),
         (m::FUNNEL_EVENTS, to_h, RollupBy::Dim),
+        (m::SEARCHES, to_h, RollupBy::All),
+        (m::SEARCH_LATENCY, to_h, RollupBy::All),
     ] {
         n += store.rollup_sums(metric, cb, end, by)?.len();
     }

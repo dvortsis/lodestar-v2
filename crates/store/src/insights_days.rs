@@ -358,7 +358,7 @@ impl Store {
         by: RollupBy,
     ) -> Result<Vec<Counter>> {
         let [sums] = table_sums(
-            &self.conn,
+            self,
             ("rollup_day", "day", 24),
             metric,
             from_day..to_day,
@@ -1680,17 +1680,6 @@ mod tests {
         };
         let src = include_str!("insights_days.rs");
         for (sql, n, want) in [
-            // One day's rows, as `table_sums` asks for them.
-            (
-                "SELECT dim, 0, sum(value) FROM rollup_day WHERE day = ?1 AND metric = ?2 GROUP BY dim ORDER BY dim",
-                2,
-                "SEARCH rollup_day USING PRIMARY KEY (day=? AND metric=?)",
-            ),
-            (
-                "SELECT dim, key, value FROM rollup_day WHERE day = ?1 AND metric = ?2 ORDER BY dim, key",
-                2,
-                "SEARCH rollup_day USING PRIMARY KEY (day=? AND metric=?)",
-            ),
             (
                 "SELECT (hour / 24) * 24 AS d, dim, key, sum(value) FROM rollup_hour
                  WHERE hour >= ?1 AND hour < ?2 AND metric = ?3 GROUP BY d, dim, key
@@ -1762,6 +1751,17 @@ mod tests {
             ] {
                 assert!(!p.contains(&format!("SCAN {t}")), "{sql}\n{p}");
             }
+        }
+        // One day's rows, as `table_sums` asks for them: never sorted again.
+        for by in [RollupBy::Hour, RollupBy::HourDim, RollupBy::All] {
+            let (cols, tail) = crate::insights::grouped(&[by]);
+            let sql = crate::insights::slot_sql("rollup_day", "day", cols, tail);
+            let p = plan(&sql, 2);
+            assert!(
+                p.contains("SEARCH rollup_day USING PRIMARY KEY (day=? AND metric=?)"),
+                "{sql}\n{p}"
+            );
+            assert!(!p.contains("TEMP B-TREE"), "{sql}\n{p}");
         }
         // The fragments above are the module's own SQL: each is there
         // once in the code and once in this list.
