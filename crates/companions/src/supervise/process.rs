@@ -562,7 +562,7 @@ mod tests {
         for file in ["temp/sub/old", "lodestar/store.db"] {
             fs::write(at(file), b"x").unwrap();
         }
-        let open = open_dir(rustix::fs::CWD, &at("temp")).unwrap();
+        let open = open_dir(rustix::fs::CWD, at("temp")).unwrap();
         fs::rename(at("temp"), at("moved")).unwrap();
         symlink(at("lodestar"), at("temp")).unwrap();
         fs::rename(at("moved/sub"), at("sub")).unwrap();
@@ -571,7 +571,7 @@ mod tests {
         assert_eq!(fs::read_dir(at("moved")).unwrap().count(), 0);
         assert!(at("lodestar/store.db").exists());
         assert!(at("sub/old").exists());
-        assert!(open_dir(rustix::fs::CWD, &at("temp")).is_err());
+        assert!(open_dir(rustix::fs::CWD, at("temp")).is_err());
     }
 
     /// A link in its place is refused, not followed: what it names stays.
