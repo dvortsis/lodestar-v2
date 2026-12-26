@@ -170,8 +170,6 @@ To give your network a rest, select **Pause crawler** on this screen; search kee
 
 When the pill says **Needs attention**, select it. On **Insights**, read the sentence at the top, any warning below it, and the **Needs attention** section. If that doesn't help, see [section 6.3](06-troubleshooting.md#63-get-help).
 
-*Figure 5.5: The status pill when Lodestar is working, and when it needs attention. (Screenshot pending; see [`images/SHOTLIST.md`](images/SHOTLIST.md).)*
-
 > [!NOTE]
 > Counts begin to move once Lodestar has found its first DHT nodes. The index still grows over days and weeks, so don't expect it to fill in the first hour.
 
@@ -203,7 +201,7 @@ The topic address, token, Discord webhook, mail password and webhook address are
 
 ![Settings, Notifications screen with the ntfy, Discord, Email and Webhook groups and the Where events go routes, outlined](images/settings-notifications.png)
 
-*Figure 5.6: Settings → Notifications. Each channel has its own Send test. The routes are at the bottom.*
+*Figure 5.5: Settings → Notifications. Each channel has its own Send test. The routes are at the bottom.*
 
 ### Sign webhook messages
 <!-- index: webhook signing secret; Generate secret -->
@@ -276,7 +274,7 @@ It holds the key numbers from **Insights** and how they changed, the funnel, the
 
 ![Settings, Insights and digest screen with the Digest group and its preview open, outlined](images/settings-insights-digest.png)
 
-*Figure 5.7: The Digest group in Settings → Insights & digest, with its preview.*
+*Figure 5.6: The Digest group in Settings → Insights & digest, with its preview.*
 
 > [!TIP]
 > **Key takeaways**
