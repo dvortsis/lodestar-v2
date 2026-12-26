@@ -693,6 +693,7 @@ placement:
   - X-index-bytes-1m
   - X-insights-speed
   - X-flake-insights-print
+  - X-flake-route-teardown
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
@@ -1206,6 +1207,7 @@ placement:
   - X-upd-notice-owners-guide
   - X-guide-polish
   - X-guide-backup-twice
+  - X-guide-linux-service
   - X-stream-client-key
   - X-sec-S5-03-10
   - X-sec-S5-02-04

@@ -3,7 +3,8 @@
 //     app's own mechanisms: the `lodestar.theme` storage key read by the pre-paint script, and the
 //     `density` URL parameter of §10.3 (see `go`);
 //   - `mock`: the OpenAPI mock, installed for every test (auto) so unmocked API calls fail loudly;
-//   - `kbd`: the keyboard-only guard.
+//   - `kbd`: the keyboard-only guard;
+//   - `page`: its route handlers are let go when the test ends, so no spec needs to.
 import { test as base, expect, type Page } from '@playwright/test';
 import {
 	discoverFixture,
@@ -64,6 +65,10 @@ export const test = base.extend<
 	page: async ({ page, themeId, motion }, use) => {
 		await applyTheme(page, themeId, motion);
 		await use(page);
+		// The test is over, but the page may still load in the background: a route handler between
+		// `route.fetch()` and its answer would throw as the page closes, and fail a test that passed.
+		// An error a handler throws before this still fails the test (harness.test.ts).
+		await page.unrouteAll({ behavior: 'ignoreErrors' });
 	},
 
 	mock: [
