@@ -12,6 +12,6 @@
   - Each rollback is told, also a second one on the same version. An install is told once for each version, as before.
   - After a rollback to 0.6.1 or older, that version sends the notification, in its old words.
 - **A log event of its own, `update.rollback_failed`** ("Rollback didn't happen"), with the code. It used to be written as "Update install failed". Only codes this build knows are logged and published, otherwise the outcome (`install_failed`, not `msiexec`'s 1603), as the answer's file is one the service can write.
-- **The Updates page numbers its requests,** so of two refreshes at once the newer answer wins. The banner about a failed install or a rollback goes when a new try starts, one works, or another version runs.
-- **On Linux and Docker only that last point changes.** There, a rollback that worked is still notified as an update that didn't finish.
+- **The Updates page numbers its requests,** so of two refreshes at once the newer answer wins. The banner about a failed install or a rollback goes when a new try starts, one works, or another version runs. A check that failed isn't an install that failed: the status says why. A refresh that fails leaves the banner, which says more than "couldn't be refreshed".
+- **On Linux and Docker only the page changes, by that last point.** There, a rollback that worked is still notified as an update that didn't finish.
 - **An install that Windows' restart finishes** (`installed`, with the answer's `restart`) says so: a notice, and a notification, which used to be silence (runner). It's published as `failed` with `install_restart`, like the rollback that waits, so the page leaves "Installing"; the page and the notification don't call it a failure, and it isn't logged as one.

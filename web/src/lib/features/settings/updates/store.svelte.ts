@@ -74,7 +74,7 @@ export class UpdatesStore {
 	/** A server-worded reason for the last refusal, when it gave one. */
 	reason = $state('');
 	/** The version the last `failed` event names. */
-	private failed: string | null = null;
+	private failed?: string;
 	/** `GET /updates` said this process serves no update engine. */
 	unavailable = $state(false);
 	/** The version the live install step concerns. */
@@ -102,7 +102,8 @@ export class UpdatesStore {
 				if (this.missed() && (this.step || ['done', 'rolled_back'].includes(e.state)))
 					this.error = null;
 				// What waits for Windows to restart has its own notice, which stays.
-				if (e.state === 'failed' && !WAITING.includes(e.error ?? '')) {
+				// A failed check names no version, and the status says why it failed.
+				if (e.state === 'failed' && e.version && !WAITING.includes(e.error ?? '')) {
 					// An install that was accepted and then failed: its stable code, never a URL. Or a
 					// rollback on Windows that didn't happen.
 					this.reason = e.error ?? '';
@@ -144,7 +145,8 @@ export class UpdatesStore {
 			}
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'updates_unavailable') this.unavailable = true;
-			else this.fail('load', e);
+			// What didn't happen says more than a refresh that failed after it.
+			else if (!this.missed()) this.fail('load', e);
 		}
 	}
 
@@ -156,7 +158,7 @@ export class UpdatesStore {
 		this.status = s;
 		// A failure that came before the first status is judged with it. Another version runs now:
 		// an update or a rollback worked since.
-		if (!before && this.error === 'install_failed') this.error = this.verdict();
+		if (!before && this.missed()) this.error = this.verdict();
 		if (before && before !== s.running.version && this.missed()) this.error = null;
 	}
 

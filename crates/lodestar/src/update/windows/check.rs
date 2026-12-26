@@ -5868,7 +5868,18 @@ mod tests {
         e.now
             .store(WINDOW + HANDED_FOR + 1, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(n.due_install(), Some(v("0.5.4")), "the helper isn't coming");
-        assert!(failed_with(&e, "0.5.4", HELPER_UNANSWERED), "told");
+        assert_eq!(n.due_install(), Some(v("0.5.4")), "asked again");
+        // Told once, and for the version it was to install: the running one
+        // would read as a rollback.
+        let unanswered: Vec<_> = lock(&e.events)
+            .iter()
+            .filter(|ev| ev.error.as_deref() == Some(HELPER_UNANSWERED))
+            .map(|ev| (ev.state, ev.version.clone()))
+            .collect();
+        assert_eq!(
+            unanswered,
+            [(UpdatesState::Failed, Some("0.5.4".to_string()))]
+        );
         e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
         *lock(&n.inner.handed) = Some(Handed {
             id: id.clone(),

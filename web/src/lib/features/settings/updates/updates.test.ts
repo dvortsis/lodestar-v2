@@ -1050,6 +1050,50 @@ describe('the Updates screen', () => {
 			}
 		);
 
+		it('a failed check is no failed install, and leaves the refusal', async () => {
+			offer();
+			render(UpdatesScreen);
+			await screen.findByTestId('updates-rollback');
+			const check = (notice: string) => {
+				status.notices = [notice];
+				events.on.mock.calls.findLast((c) => c[0] === 'updates')![1]({
+					state: 'failed',
+					version: null,
+					bytes_done: null,
+					bytes_total: null,
+					error: 'unreachable'
+				});
+				return screen.findByTestId(`updates-notice-${notice}`);
+			};
+			await check('clock_behind');
+			expect(screen.queryByTestId('updates-error')).toBeNull();
+			failed('busy');
+			await until(() => expect(words()).toMatch(/^The rollback didn't happen/));
+			await check('clock_ahead');
+			expect(words()).toMatch(/^The rollback didn't happen.*another rollback/);
+		});
+
+		it('a refresh that fails leaves the refusal', async () => {
+			offer();
+			render(UpdatesScreen);
+			await screen.findByTestId('updates-rollback');
+			const real = vi.mocked(fetch).getMockImplementation()!;
+			let failures = 0;
+			vi.mocked(fetch).mockImplementation(async (url, init) => {
+				if (!String(url).endsWith('/updates')) return real(url, init);
+				failures++;
+				return new Response('{}', { status: 500 });
+			});
+			failed('busy');
+			await until(() => expect(failures).toBe(1));
+			await new Promise((r) => setTimeout(r)); // the answer has been taken
+			await until(() => expect(words()).toMatch(/^The rollback didn't happen.*another rollback/));
+			// Without one, it says so.
+			step('downloading');
+			events.on.mock.calls.findLast((c) => c[0] === 'updates')![2]!.onResync();
+			await until(() => expect(words()).toContain("couldn't be refreshed"));
+		});
+
 		it('a refusal goes when another version runs', async () => {
 			offer();
 			render(UpdatesScreen);
