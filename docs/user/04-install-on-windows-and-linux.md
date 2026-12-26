@@ -205,8 +205,8 @@ The web page answers on this PC only. To open it from another trusted computer o
     ```
 
    This means every network this PC is on. Windows Firewall then decides which networks can reach the page.
-3. Open **Start Lodestar.cmd** again. If Windows asks about the firewall, tick **Private networks** only and clear **Public networks**.
-4. Open **Windows Security**, then **Firewall & network protection**, then **Allow an app through firewall**. Find **lodestar**: **Private** is ticked and **Public** is cleared. If **Public** is ticked, select **Change settings** and clear it.
+3. Before you start Lodestar, open **Windows Security**, then **Firewall & network protection**, then **Allow an app through firewall**. If **lodestar** is in the list with **Public** ticked, select **Change settings** and clear it. If it isn't in the list, Windows asks in the next step.
+4. Open **Start Lodestar.cmd** again. If Windows asks about the firewall, tick **Private networks** only and clear **Public networks**.
    **Result:** Computers on your home network open `http://<this-pc-address>:8090/`, and this PC still opens `http://127.0.0.1:8090/`. Networks Windows treats as public, such as a café's, can't reach the page.
 
 **Settings → Network & VPN** shows the address, but you can't change it there. To go back to this PC only, take the `bind` line out and start Lodestar again.
@@ -265,7 +265,9 @@ Day to day:
 
 The service has a second private folder, `/var/lib/lodestar-witness`, for the restart record. [Safe restart](glossary.md#safe-restart) is on by default, so Lodestar fills it. The Windows service has the same kind of folder, `C:\ProgramData\Lodestar-witness`. Don't back either up together with the data folder ([section 3.8](03-keep-lodestar-safe.md#38-keep-the-safe-restart-check-on)). If Lodestar can't create the folder, or it's inside the data folder, that run keeps no record and samples at once.
 
-To try Linux without a service, open a terminal in the extracted folder and run `./lodestar serve` as your normal user. It stores data in `./data`. Its web page answers other computers too. On a rented server, or to keep it on this computer, run `LODESTAR_HTTP_BIND=127.0.0.1:8090 ./lodestar serve` instead. Stop with **Ctrl+C** and wait for shutdown.
+To try Linux without a service, open a terminal in the extracted folder and run `LODESTAR_HTTP_BIND=127.0.0.1:8090 ./lodestar serve` as your normal user. The web page then answers on this computer only. Lodestar stores its data in `./data`. Stop with **Ctrl+C** and wait for shutdown.
+
+To open the page to your home network, run `./lodestar serve` instead. Never do that on a rented server: the page would be open to the internet.
 
 In a terminal on the Linux server, remove the service with these commands:
 

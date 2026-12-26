@@ -37,9 +37,11 @@ Notepad saves it as config.toml.txt. Add these two lines, and save:
     bind = "0.0.0.0:8090"
 
 If the file has an [http] line already, add only the second line under it.
-This means every network this PC is on. Start Lodestar again. When Windows
-asks about the firewall, tick "Private networks" only. Then check Windows Security > Firewall & network protection >
-Allow an app through firewall: lodestar has Private ticked and Public cleared.
+This means every network this PC is on. Next, look in Windows Security >
+Firewall & network protection > Allow an app through firewall: if lodestar is
+in the list, clear Public there. Then start Lodestar again. When Windows asks
+about the firewall, tick "Private networks" only.
+To go back to this PC only, remove the bind line and start Lodestar again.
 Never forward port 8090 on your router.
 
 This build is not code-signed yet, so Windows SmartScreen may say "Windows

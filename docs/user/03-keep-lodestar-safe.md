@@ -960,7 +960,7 @@ On Windows, `lodestar backup` finds the data folder by itself, so you don't need
 
 If you choose where the backup goes with `--to`, choose a folder on an NTFS drive. A FAT32 or exFAT drive, such as many USB sticks, can't keep the backup private, so the backup stops there. Lodestar never changes or deletes a backup written with `--to`. Keep it private, and delete it once you're done with it.
 
-If the command says `no store at`, it names the folder it looked in. Point it at the folder that holds `lodestar.db`, for example `D:\Lodestar`, in the same PowerShell. Then run the command again:
+If the command says `no store at`, it names the folder it looked in. In the same PowerShell, point it at the folder that holds `lodestar.db` with this line, here for `D:\Lodestar`. Then run the backup command again.
 
 ```powershell
 $env:LODESTAR_DATA_DIR = 'D:\Lodestar'
