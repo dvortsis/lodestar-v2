@@ -888,6 +888,61 @@ describe('the Updates screen', () => {
 			);
 		});
 
+		/** What `updates` says once the helper refused, or never answered. */
+		const failed = (error: string, version = '0.5.2') =>
+			events.on.mock.calls.findLast((c) => c[0] === 'updates')![1]({
+				state: 'failed',
+				version,
+				bytes_done: null,
+				bytes_total: null,
+				error
+			});
+
+		it.each([
+			['busy', 'another rollback is still under way', '另一次回滚'],
+			['no_previous_version', 'No earlier version is kept', '早期版本'],
+			['snapshot_missing', 'The snapshot of your data', '数据快照'],
+			['io', "couldn't read or write its update files", '无法读写'],
+			['request_version', 'Select Roll back again', '再次选择回滚'],
+			['request_stale', 'Select Roll back again', '再次选择回滚'],
+			['helper_unanswered', 'never answered', '没有回应'],
+			['a_newer_code', "a reason this version of Lodestar doesn't describe", '未说明的原因']
+		])(
+			'an accepted rollback that ends as %s says it did not happen, and why',
+			async (code, en, zh) => {
+				offer();
+				render(UpdatesScreen);
+				await screen.findByTestId('updates-rollback');
+				failed(code);
+				const text = () => screen.getByTestId('updates-error').textContent ?? '';
+				await until(() => expect(text()).toContain(en));
+				expect(text()).toMatch(
+					/^The rollback didn't happen\. Nothing was changed, and you're still on 0\.5\.2\. /
+				);
+				expect(text()).not.toContain(code);
+				expect(text()).not.toContain('install failed');
+				document.body.innerHTML = '';
+				initLocale('zh');
+				render(UpdatesScreen);
+				await screen.findByTestId('updates-rollback');
+				failed(code);
+				await until(() => expect(text()).toContain(zh));
+				expect(text()).toMatch(/^回滚没有进行。没有任何更改，当前仍是 0\.5\.2。/);
+			}
+		);
+
+		it('a failed install names the newer version and stays an install', async () => {
+			offer();
+			render(UpdatesScreen);
+			await screen.findByTestId('updates-rollback');
+			failed('helper_unavailable', '0.6.0');
+			await until(() =>
+				expect(screen.getByTestId('updates-error').textContent).toBe(
+					"The install failed. Windows couldn't start the task Lodestar update helper. Restart Windows, then try again. The running version carries on."
+				)
+			);
+		});
+
 		it('the password dialog says what happens and the call carries the password', async () => {
 			offer();
 			pw.real = true;
@@ -1315,10 +1370,12 @@ describe('the Updates screen', () => {
 		it.each([
 			['not_supervised', 'supervisor that can restart'],
 			['image_mode', 'image does the updating'],
-			['busy', 'check or install is running'],
-			['no_previous_version', 'no previous version'],
+			['busy', 'another rollback is still under way'],
+			['no_previous_version', 'No earlier version is kept'],
 			['snapshot_missing', 'snapshot of your data'],
 			['not_built_yet', "Rolling back isn't built"],
+			['io', "couldn't read or write its update files"],
+			['helper_unavailable', "couldn't start the task Lodestar update helper"],
 			['something_new', "reason this version of Lodestar doesn't describe"]
 		])('shows the refusal %s in words', async (reason, words) => {
 			offer();

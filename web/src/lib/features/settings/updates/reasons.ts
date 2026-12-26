@@ -21,7 +21,8 @@ export const failedWords: Record<string, () => string> = {
 	rebuild_running: m.settings_updates_failed_rebuild_running,
 	trust_damaged: m.settings_updates_failed_trust_damaged,
 	trust_not_saved: m.settings_updates_cannot_trust_not_saved,
-	not_current: m.settings_updates_failed_not_current
+	not_current: m.settings_updates_failed_not_current,
+	helper_unavailable: m.settings_updates_rollback_reason_helper_unavailable
 };
 
 /** Why the last check failed; every signature or key problem reads the same to a user. */

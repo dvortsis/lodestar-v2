@@ -223,8 +223,17 @@
 		busy: m.settings_updates_rollback_reason_busy,
 		no_previous_version: m.settings_updates_rollback_reason_no_previous_version,
 		snapshot_missing: m.settings_updates_rollback_reason_snapshot_missing,
-		not_built_yet: m.settings_updates_rollback_reason_not_built_yet
+		not_built_yet: m.settings_updates_rollback_reason_not_built_yet,
+		io: m.settings_updates_rollback_reason_io,
+		request_version: m.settings_updates_rollback_reason_ask_again,
+		request_stale: m.settings_updates_rollback_reason_ask_again,
+		helper_unavailable: m.settings_updates_rollback_reason_helper_unavailable,
+		helper_unanswered: m.settings_updates_rollback_reason_helper_unanswered
 	};
+	const rollbackWhy = () =>
+		store.reason
+			? (rollbackReasons[store.reason]?.() ?? m.settings_updates_rollback_reason_other())
+			: m.settings_updates_install_reason_unknown();
 	const installReasons: Record<string, () => string> = {
 		busy: m.settings_updates_install_reason_busy,
 		not_candidate: m.settings_updates_install_reason_not_candidate,
@@ -240,16 +249,20 @@
 						: m.settings_updates_install_reason_unknown()
 				})
 			: kind === 'rollback_unavailable'
-				? m.settings_updates_error_rollback_unavailable({
-						reason: store.reason
-							? (rollbackReasons[store.reason]?.() ?? m.settings_updates_rollback_reason_other())
-							: m.settings_updates_install_reason_unknown()
-					})
+				? m.settings_updates_error_rollback_unavailable({ reason: rollbackWhy() })
 				: kind === 'install_failed'
-					? m.settings_updates_error_install_failed({
-							reason:
-								(store.reason && failedWords[store.reason]?.()) || m.settings_updates_failed_other()
-						})
+					? // Only a rollback that didn't happen names the version that's running (the server's
+						// `handed_unanswered`): an install names the newer one.
+						store.failedVersion && store.failedVersion === status?.running.version
+						? m.settings_updates_error_rollback_refused({
+								version: store.failedVersion,
+								reason: rollbackWhy()
+							})
+						: m.settings_updates_error_install_failed({
+								reason:
+									(store.reason && failedWords[store.reason]?.()) ||
+									m.settings_updates_failed_other()
+							})
 					: errors[kind]?.();
 
 	/** Install now: a release with manual steps asks first; only a confirm sends `confirm_manual`. */

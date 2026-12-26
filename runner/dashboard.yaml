@@ -704,6 +704,7 @@ placement:
   - X-release-sheet
   - X-release-level
   - X-update-notice-guide
+  - X-update-failure-words
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job

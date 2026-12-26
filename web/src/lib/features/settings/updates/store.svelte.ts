@@ -67,6 +67,8 @@ export class UpdatesStore {
 	error = $state<Failure | null>(null);
 	/** A server-worded reason for the last refusal, when it gave one. */
 	reason = $state('');
+	/** The version the last `failed` event names. */
+	failedVersion = $state<string | null>(null);
 	/** `GET /updates` said this process serves no update engine. */
 	unavailable = $state(false);
 	/** The version the live install step concerns. */
@@ -92,6 +94,7 @@ export class UpdatesStore {
 					// An install that was accepted and then failed: its stable code, never a URL.
 					this.error = 'install_failed';
 					this.reason = e.error ?? '';
+					this.failedVersion = e.version;
 				}
 				if (!isStep(e.state)) void this.refresh();
 			},
