@@ -226,7 +226,6 @@
 	"insights_overview_notice_resumed": "爬虫已恢复",
 	"insights_overview_status_time": "比例和时间只统计已完成的发现批次。",
 	"insights_overview_kpi_imported": "已导入：",
-	"insights_overview_health_reason_paused": "爬虫已暂停。",
 	"insights_overview_health_reason_writer_stalled": "写入新种子已停滞。",
 	"insights_overview_health_reason_index_lag": "搜索索引落后。",
 	"insights_overview_vs_previous": "较上一周期",
@@ -370,11 +369,12 @@
 	"insights_overview_so_far": "截至目前",
 	"insights_overview_open_hour": "最近一小时仍在进行中。",
 	"insights_overview_open_day": "最近一天仍在进行中。",
-	"insights_overview_vs_previous_points": "（百分点）较上一周期",
+	"insights_overview_vs_previous_points": "百分点，较上一周期",
 	"insights_stage_more_na": "暂无数据：{names}",
 	"insights_overview_tile_yield": "变为可搜索",
 	"insights_overview_tile_time": "到可搜索（中位数）",
 	"insights_overview_tile_time_p95": "第 95 百分位",
 	"insights_overview_tile_new": "所选时间范围内新增",
-	"insights_overview_kpi_yield": "端到端转化率"
+	"insights_overview_kpi_yield": "端到端转化率",
+	"insights_overview_tile_goto": "转到{section}"
 }

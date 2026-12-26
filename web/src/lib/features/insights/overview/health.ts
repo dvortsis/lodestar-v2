@@ -105,9 +105,8 @@ export function healthSentence(input: HealthInput): { kind: HealthKind; text: st
 }
 
 const REASONS: Record<string, () => string> = {
-	paused: () => m.insights_overview_health_reason_paused(),
-	writer_stalled: () => m.insights_overview_health_reason_writer_stalled(),
-	index_lag: () => m.insights_overview_health_reason_index_lag()
+	writer_stalled: m.insights_overview_health_reason_writer_stalled,
+	index_lag: m.insights_overview_health_reason_index_lag
 };
 
 /** The process's state and its reason, in words (§10.9.2): beside Pause, and on the printed page. */
@@ -117,5 +116,6 @@ export const healthWords = ({ state, reason }: Overview['kpi']['health']) => ({
 		paused: m.insights_overview_health_paused,
 		degraded: m.insights_overview_health_degraded
 	}[state](),
-	reason: reason ? (REASONS[reason]?.() ?? reason) : undefined
+	// "Paused" needs no "The crawler is paused." after it.
+	reason: reason && reason !== 'paused' ? (REASONS[reason]?.() ?? reason) : undefined
 });

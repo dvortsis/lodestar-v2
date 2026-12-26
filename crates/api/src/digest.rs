@@ -225,17 +225,19 @@ fn format_delta_count(d: i64) -> String {
     }
 }
 
-/// `formatDelta` of a ratio in percent points (f = 1): `−3.2%`, `0.0%`,
-/// `+3.2%`. A change that rounds to zero prints unsigned.
-fn format_delta_percent(d: f64) -> String {
+/// `formatDelta` of a ratio, in points (f = 1): `−3.2 points`, `0.0 points`,
+/// `+3.2 points`. Never "%", which would read as a relative change. A change
+/// that rounds to zero prints unsigned.
+fn format_delta_points(d: f64) -> String {
     if !d.is_finite() {
         return DASH.into();
     }
     let steps = scaled_round(d.abs(), 3);
+    let points = percent_steps(steps, 1).replace('%', " points");
     match steps {
-        0 => "0.0%".into(),
-        s if d > 0.0 => format!("+{}", percent_steps(s, 1)),
-        s => format!("{MINUS}{}", percent_steps(s, 1)),
+        0 => points,
+        _ if d > 0.0 => format!("+{points}"),
+        _ => format!("{MINUS}{points}"),
     }
 }
 
@@ -752,7 +754,7 @@ fn model(o: &OverviewResponse, period: DigestPeriod, now: i64) -> Model {
                 || format!("{DASH} ({NO_COHORTS})"),
                 |y| format_percent(y, 1),
             ),
-            changes: change("", k.yield_delta.map(format_delta_percent))
+            changes: change("", k.yield_delta.map(format_delta_points))
                 .into_iter()
                 .collect(),
             note: None,
@@ -1157,14 +1159,14 @@ mod tests {
         assert_eq!(format_delta_count(-3), "\u{2212}3");
         assert_eq!(format_delta_count(0), "0");
         assert_eq!(format_delta_count(1_000_000_000_000), "+1,000,000,000,000");
-        assert_eq!(format_delta_percent(-0.032), "\u{2212}3.2%");
-        assert_eq!(format_delta_percent(0.032), "+3.2%");
-        assert_eq!(format_delta_percent(-0.5105), "\u{2212}51.1%");
-        assert_eq!(format_delta_percent(0.0), "0.0%");
-        assert_eq!(format_delta_percent(0.00001), "0.0%");
-        assert_eq!(format_delta_percent(-0.00001), "0.0%");
+        assert_eq!(format_delta_points(-0.032), "\u{2212}3.2 points");
+        assert_eq!(format_delta_points(0.032), "+3.2 points");
+        assert_eq!(format_delta_points(-0.5105), "\u{2212}51.1 points");
+        assert_eq!(format_delta_points(0.0), "0.0 points");
+        assert_eq!(format_delta_points(0.00001), "0.0 points");
+        assert_eq!(format_delta_points(-0.00001), "0.0 points");
         assert!(!format_delta_count(-12_345).contains('-'));
-        assert!(!format_delta_percent(-0.5).contains('-'));
+        assert!(!format_delta_points(-0.5).contains('-'));
     }
 
     #[test]

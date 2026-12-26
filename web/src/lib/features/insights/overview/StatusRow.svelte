@@ -30,30 +30,37 @@
 	const kpi = $derived(overview.kpi);
 	const text: Record<Stage, { name: () => string; hint: () => string; base: () => string }> = {
 		discover: {
-			name: () => m.insights_stage_discover(),
-			hint: () => m.insights_overview_stage_discover_hint(),
-			base: () => m.insights_overview_stage_time_harvest()
+			name: m.insights_stage_discover,
+			hint: m.insights_overview_stage_discover_hint,
+			base: m.insights_overview_stage_time_harvest
 		},
 		fetch: {
-			name: () => m.insights_stage_fetch(),
-			hint: () => m.insights_overview_stage_fetch_hint(),
-			base: () => m.insights_overview_stage_time_range()
+			name: m.insights_stage_fetch,
+			hint: m.insights_overview_stage_fetch_hint,
+			base: m.insights_overview_stage_time_range
 		},
 		understand: {
-			name: () => m.insights_stage_understand(),
-			hint: () => m.insights_overview_stage_understand_hint(),
-			base: () => m.insights_overview_stage_time_range()
+			name: m.insights_stage_understand,
+			hint: m.insights_overview_stage_understand_hint,
+			base: m.insights_overview_stage_time_range
 		},
 		index: {
-			name: () => m.insights_stage_index(),
-			hint: () => m.insights_overview_stage_index_hint(),
-			base: () => m.insights_overview_stage_time_now()
+			name: m.insights_stage_index,
+			hint: m.insights_overview_stage_index_hint,
+			base: m.insights_overview_stage_time_now
 		},
 		serve: {
-			name: () => m.insights_stage_serve(),
-			hint: () => m.insights_overview_stage_serve_hint(),
-			base: () => m.insights_overview_stage_time_range()
+			name: m.insights_stage_serve,
+			hint: m.insights_overview_stage_serve_hint,
+			base: m.insights_overview_stage_time_range
 		}
+	};
+	// Said last in each link's name: what's on the tile, then where it goes.
+	const target = {
+		funnel: m.insights_overview_funnel_heading,
+		segments: m.insights_overview_segments_title,
+		movement: m.insights_overview_movement_title,
+		serve: m.insights_overview_serve_title
 	};
 	const value = (stage: Stage): MetricValue =>
 		stage === 'discover' ? { value: stages.discover, approx: true } : stages[stage];
@@ -110,7 +117,7 @@
 						{@render change(
 							'yield',
 							kpi.yield_delta,
-							'percent',
+							'points',
 							m.insights_overview_vs_previous_points()
 						)}
 						{#if kpi.yield === null}<span class="ins-muted" data-testid="insights-kpi-yield-none"
@@ -157,6 +164,9 @@
 						{#if plus}<span class="ins-muted" data-testid="insights-kpi-new-imported">{plus}</span
 							>{/if}
 					{/if}
+					<span class="sr-only"
+						>{m.insights_overview_tile_goto({ section: target[TILE_TARGET[stage]]() })}</span
+					>
 				</a>
 			</li>
 		{/each}

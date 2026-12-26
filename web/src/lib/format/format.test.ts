@@ -221,16 +221,17 @@ describe('formatDelta', () => {
 		[-0, '0'],
 		[1e12, '+1,000,000,000,000']
 	]);
-	table('percent f=1', (v, l) => formatDelta(v, l, 'percent', 1), [
-		[-0.032, `${MINUS}3.2%`],
-		[0.032, '+3.2%'],
-		[0, '0.0%'],
-		[0.00001, '0.0%'],
-		[-0.00001, '0.0%']
+	table('points', (v, l) => formatDelta(v, l, 'points'), [
+		[-0.032, `${MINUS}3.2`],
+		[0.032, '+3.2'],
+		[0, '0.0'],
+		[0.00001, '0.0'],
+		[-0.00001, '0.0']
 	]);
-	it('compact and percent f=0', () => {
+	it('compact, grouped where the locale has no short form', () => {
 		expect(formatDelta(-1200, 'en', 'compact')).toBe(`${MINUS}1.2K`);
-		expect(formatDelta(0.07, 'en', 'percent', 0)).toBe('+7%');
+		expect(formatDelta(1234, 'zh', 'compact')).toBe('+1,234');
+		expect(formatDelta(-56_789, 'zh', 'compact')).toBe(`${MINUS}5.7万`);
 	});
 	it('returns — for an unknown kind instead of throwing', () => {
 		expect(formatDelta(5, 'en', 'bogus' as never)).toBe(DASH);

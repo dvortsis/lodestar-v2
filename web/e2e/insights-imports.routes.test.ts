@@ -40,7 +40,7 @@ test('overview: without an import there is no imported clutter', async ({ page, 
 	mock.on('getInsightsOverview', overviewFixture());
 	mock.on('getCrawler', crawlerFixture());
 	await go('/insights');
-	await expect(page.getByTestId('insights-kpis')).toBeVisible();
+	await expect(page.getByTestId('insights-tiles')).toBeVisible();
 	await expect(page.getByTestId('insights-kpi-new-imported')).toHaveCount(0);
 	await expect(page.getByTestId('insights-kpi-delta-import')).toHaveCount(0);
 });

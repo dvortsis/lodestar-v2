@@ -89,7 +89,6 @@
 	"insights_overview_health_running": "Running",
 	"insights_overview_health_paused": "Paused",
 	"insights_overview_health_degraded": "Degraded",
-	"insights_overview_health_reason_paused": "The crawler is paused.",
 	"insights_overview_health_reason_writer_stalled": "Writing new torrents has stalled.",
 	"insights_overview_health_reason_index_lag": "The search index is behind.",
 	"insights_overview_vs_previous": "vs previous period",
@@ -376,5 +375,6 @@
 	"insights_overview_tile_time": "to searchable (median)",
 	"insights_overview_tile_time_p95": "95th percentile",
 	"insights_overview_tile_new": "new in this range",
-	"insights_overview_kpi_yield": "End-to-end yield"
+	"insights_overview_kpi_yield": "End-to-end yield",
+	"insights_overview_tile_goto": "Go to {section}"
 }

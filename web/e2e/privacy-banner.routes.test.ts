@@ -56,7 +56,7 @@ test('shows nothing and loads no banner code while nothing is on', async ({ page
 	page.on('request', (r) => r.resourceType() === 'script' && scripts.push(r.url()));
 	serve(mock, null);
 	await go('/insights');
-	await expect(page.getByTestId('insights-kpi-searchable-value')).toHaveText('1.2M');
+	await expect(page.getByTestId('insights-stage-index-value')).toHaveText('1.2M');
 	await expect(page.getByTestId('privacy-banners')).toHaveCount(0);
 	expect(scripts.length).toBeGreaterThan(0);
 	expect(scripts.filter((u) => u.endsWith(chunk))).toEqual([]);

@@ -62,11 +62,13 @@
 		{m.insights_print_range({ range: rangeText })}{compare
 			? ` · ${m.insights_print_compare()}`
 			: ''}
-		· {m.insights_overview_tz({ tz })}
-	</p>
-	<!-- On screen it's beside Pause, which paper has no use for. -->
-	<p data-testid="insights-print-health">
-		{m.insights_overview_kpi_health()}: {words.state}{words.reason ? ` · ${words.reason}` : ''}
+		· {m.insights_overview_tz({ tz })} ·
+		<!-- On screen it's beside Pause, which paper has no use for. -->
+		<span data-testid="insights-print-health"
+			>{m.insights_overview_kpi_health()}: {words.state}{words.reason
+				? ` · ${words.reason}`
+				: ''}</span
+		>
 	</p>
 </div>
 <p class="ins-print-foot" data-testid="insights-print-footer">

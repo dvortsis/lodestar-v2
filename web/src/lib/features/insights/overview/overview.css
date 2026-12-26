@@ -4,7 +4,8 @@
 /* The status row: a nav of five links, the stages in order. */
 .ins-strip {
 	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
+	/* Two columns, or one when the text is so large that a figure wouldn't fit in half. */
+	grid-template-columns: repeat(auto-fit, minmax(max(calc(50% - var(--spacing) * 1.5), 8em), 1fr));
 	gap: calc(var(--spacing) * 3);
 	margin: 0;
 	padding: 0;
@@ -24,6 +25,9 @@
 }
 .ins-stage:hover {
 	background: var(--color-hover);
+	.ins-stage-name {
+		text-decoration: underline;
+	}
 }
 .ins-stage .ins-muted,
 .ins-stage-name {
@@ -106,7 +110,8 @@
 	}
 }
 
-@media (min-width: 64rem) {
+/* Print too, as below. */
+@media print, (min-width: 64rem) {
 	.ins-strip {
 		grid-template-columns: repeat(5, minmax(0, 1fr));
 	}
