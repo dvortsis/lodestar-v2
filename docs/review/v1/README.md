@@ -1,8 +1,40 @@
 # Design review of the 1.0 UI (M8-DR)
 
-> **Draft, written before the review.** The harness and the plan are ready; no screen has been reviewed yet. The commit, the results and "What wasn't checked" are filled in when it has.
-
 The second half of the 1.0 design review. The first is [`early/`](early) (M8-DR-a, 2026-12-05). In between, the [visual audit of 2026-12-22](../../reviews/2026-12-22-comprehensive-audit/VISUAL_AUDIT.md) looked at every screen at `21a5b2c9`. This part checks what changed since, and what neither covered. It changes no product code.
+
+## The result
+
+- **Reviewed:** `main` at `9b9d403fa`, 2026-12-26, on the server's fixture data unless the plan says simulated or real.
+- **Four findings had to be in 1.0:** X-dr-must-a fixes them and records them.
+- **20 small findings and two choices:** all placed in 1.0, in X-dr-small-a and X-dr-small-b. They're listed with what fixes them, and with what waits for 1.1, in the gate's evidence, `docs/gates/v1/design/README.md` (it comes with X-dr-small-b).
+- **One found by running the server without the DHT:** a node with nothing to save was called stalled. X-idle-not-stalled fixed it.
+- **Automatic checks:** no page scrolled sideways. axe found nothing in English and three things in Chinese.
+
+| What | Captures | Looked at by eye |
+|---|---|---|
+| Every screen in Riverstone, light and dark, 8 widths | 1,070 | light and dark at 390 and 1440 px in full, the other widths on contact sheets |
+| Every screen at 8 widths, each in one of the other 23 families | 536 | samples at 390, 1366 and 1920 px |
+| All 46 other themes: Search, a torrent, Insights and Appearance at 390 px, Insights and its five stages at 1366 px | 460 | all |
+| Pop-ups in Riverstone: 390 px light, 1366 px light and dark | 887 | all, but for row menus and folds that repeat in dark |
+| Setup and Welcome, light and dark, 8 widths | 192 | all |
+| Workers, two real processes, light and dark, 8 widths | 64 | all |
+| Chinese, 390 and 1366 px | 134 | all |
+| Loading, errors, no answer, paused, Companions, Updates, a form | the plan's states | all |
+| Keyboard, 200% zoom, text spacing, forced colours, less motion, print | main screens | all |
+
+Pop-ups weren't captured at 320 px, in Chinese, or in themes other than Riverstone.
+
+### Looked for and not found
+- The Builder's words out of line with its field, at 320, 390, 768, 1366 and 1920 px.
+- The menu in the bar jumping while tabbing, at 768, 1024, 1366 and 1920 px. A status that changes to a longer text at that moment wasn't tried.
+- Discover's failed page out of view after End, at 1366 px.
+
+### Not checked
+- A real Windows or Unraid installation, a real update, a real crawl.
+- A real phone, Safari and Firefox: everything ran in Chromium.
+- A screen reader: names and roles were read from the page, not heard.
+- The Chinese by a native reader.
+- The fixes themselves: each slice has its own tests, and G-v1-design looks at the release candidate.
 
 ## The plan
 
