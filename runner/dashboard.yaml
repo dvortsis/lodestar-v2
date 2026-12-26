@@ -1126,6 +1126,7 @@ placement:
   - X-about-support
   - X-va-page-frame
   - X-va-page-frame-a
+  - X-search-route-room
   - X-va-page-frame-b
   - X-search-recheck-line
   - X-va-table-end
