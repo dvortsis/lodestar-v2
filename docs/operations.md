@@ -26,7 +26,7 @@ Everything below is built on `main`. Anything still missing is marked **(planned
 | Windows | An `x86_64` MSI that installs a service, and a portable ZIP (§2). |
 | Settings | The app's **Settings** pages, `config.toml`, the `LODESTAR_*` variables below, and `lodestar settings` for when the app can't be reached (§8, §10). |
 | Workers | `lodestar worker` and the Unraid worker template (from 1.0). The main Lodestar accepts workers only when `[cluster] enabled = true` is set in `config.toml`; it is off by default, and then nothing listens on `8091/tcp`. |
-| Not built yet | **(planned)**: a Community Applications listing; incoming peer connections on `6881/tcp`; a Settings screen for the web address; a Settings screen for worker join tokens; and updates that install by themselves on Windows (§7). |
+| Not built yet | **(planned)**: a Community Applications listing; incoming peer connections on `6881/tcp`; and a Settings screen to change the web address. |
 
 Common environment variables (the update settings have their own `LODESTAR_UPDATES*` family; `lodestar --help` lists the main ones):
 
@@ -87,7 +87,7 @@ Templates are in `packaging/unraid/`:
 - `lodestar-worker.xml` **(comes with 1.0)**:
   a worker for an existing Lodestar. It asks for the main instance's address and
   a one-time join token. The main instance must have `[cluster] enabled = true`.
-  A Settings screen for tokens is **(planned)**; today a token comes from the
+  The token comes from **Settings → Workers**, with **Add worker**. A script can ask the
   API: `POST /api/v1/workers/tokens`, with a JSON body holding the worker's `name` and your admin `password`.
   API keys are refused, so sign in first with `POST /api/v1/login`: send its cookie, and the
   `page_value` from its answer as the header `X-Lodestar-Page`.
@@ -339,10 +339,9 @@ the `hot/` folder is a subfolder of it, not a separate place.
   Lodestar can also install updates itself. That is off until you turn it on in
   the app's update settings, and **Fixes only** is the recommended choice. A
   self-installed update that fails its health check rolls back on its own.
-  **Windows:** Lodestar checks and tells you. It installs only when you press
-  **Install now** (MSI or portable); updates that install by themselves, and the
-  app's **Roll back** button, are **(planned)**. A failed update (MSI or portable) rolls
-  back by itself. v0.5.1 on Windows has no update engine: install the new MSI or ZIP by hand. Docker and Unraid don't self-install: you pull the new image
+  **Windows:** the same choices work for the MSI service and the portable ZIP. A
+  failed update rolls back by itself. The MSI service also has **Roll back** in
+  the app; the portable ZIP doesn't yet **(planned)**. v0.5.1 on Windows has no update engine: install the new MSI or ZIP by hand. Docker and Unraid don't self-install: you pull the new image
   tag.
 - **Snapshots before store upgrades.** When a new version has to change the
   database's layout (a schema migration), it first saves a copy beside it:
@@ -762,7 +761,7 @@ Some trackers inflate their counts. Lodestar checks swarms against each other:
 | `healthcheck` | Exits 0 if the local instance answers `/healthz`, 1 with a reason otherwise (§8). | Safe any time. |
 | `stats` | Counts, sizes and the search index's state. `--json` prints JSON. | Safe while the server runs. |
 | `backup` | Copies the store, `config.toml`, `seal.key` and `auth.json` into a new `lodestar-backup-<time>` folder in `<data>/backups`, or in `--to <folder>`. | Safe while the server runs. Copy the folder off the machine and keep it private: it holds `seal.key` and `auth.json`. |
-| `rollback` | With no argument, lists the snapshots taken before each store upgrade. `rollback <name or vN>` restores one. `--update` rolls a self-installed update back to the version before it (Linux only today; on Windows a failed update rolls back by itself, or you reinstall the previous MSI). `--yes` skips the question. | Server stopped. List first, then restore; the replaced store is kept (§7). |
+| `rollback` | With no argument, lists the snapshots taken before each store upgrade. `rollback <name or vN>` restores one. `--update` rolls a self-installed update back to the version before it (Linux, and the Windows MSI service from an administrator prompt, where the service keeps running until the update helper takes over; not the portable ZIP). `--yes` skips the question. | Server stopped. List first, then restore; the replaced store is kept (§7). |
 | `vacuum` | Compacts the store and prints its size before and after. | Server stopped. Back up first. |
 | `reindex` | Rebuilds the search index from the store at the next start. | Server stopped. Search is slow while it rebuilds. |
 | `rollup --repair` | Recounts the Insights totals from the stored torrents. `--since <N>d` sets how far back (default 30 days). | Server stopped. It only raises totals. |

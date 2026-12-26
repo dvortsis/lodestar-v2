@@ -11,18 +11,20 @@ let registered = false;
 function registerKey() {
 	if (registered) return;
 	registered = true;
-	void import('$lib/keys').then(({ keys }) =>
-		keys.register({
-			id: 'detail.send',
-			title: () => m.shortcuts_action_detail_send(),
-			section: () => m.torrent(),
-			keys: ['s'],
-			when: () => (drawerHash === null || drawerHash === loadedHash) && commandTarget() !== null,
-			run: () => {
-				const hash = commandTarget();
-				if (hash) void sendHash(hash);
-			}
-		})
+	void import('$lib/keys').then(
+		({ keys }) =>
+			keys.register({
+				id: 'detail.send',
+				title: () => m.shortcuts_action_detail_send(),
+				section: () => m.torrent(),
+				keys: ['s'],
+				when: () => (drawerHash === null || drawerHash === loadedHash) && commandTarget() !== null,
+				run: () => {
+					const hash = commandTarget();
+					if (hash) void sendHash(hash);
+				}
+			}),
+		() => (registered = false) // the buttons do the same
 	);
 }
 
