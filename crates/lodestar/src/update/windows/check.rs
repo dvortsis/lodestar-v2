@@ -130,6 +130,9 @@ const TOLD: &str = "told.json";
 const TOLD_WITHIN: u64 = 24 * 60 * 60;
 const ROLLBACK_PENDING: &str = "rollback_pending";
 const ROLLBACK_HALTED: &str = "rollback_halted";
+/// Installed, but the old program runs until Windows restarts (the answer's
+/// `restart`).
+const INSTALL_RESTART: &str = "install_restart";
 /// The helper's codes for an install or a Roll back it didn't do
 /// (`Refusal::code`, `ManualRefusal::code`). Any other, `msiexec`'s exit
 /// number say, is logged and published as the answer's outcome
@@ -1261,10 +1264,7 @@ impl Notifier {
     /// `rolled_back` are the history's to announce ([`Self::look_once`]).
     fn tell(&self, answer: &super::msi::Answer) {
         let rollback = answer.id.starts_with(super::rollback::MANUAL_ID)
-            || matches!(
-                answer.outcome.as_str(),
-                ROLLBACK_PENDING | "rollback_halted"
-            );
+            || matches!(answer.outcome.as_str(), ROLLBACK_PENDING | ROLLBACK_HALTED);
         let outcome = match answer.outcome.as_str() {
             ROLLBACK_PENDING => ROLLBACK_PENDING,
             // One that halted later is recovered by hand, with the service
@@ -1278,6 +1278,7 @@ impl Notifier {
             {
                 ROLLBACK_HALTED
             }
+            "installed" if answer.restart => INSTALL_RESTART,
             "refused" => "refused",
             "install_failed" => "install_failed",
             INSTALL_BLOCKED => INSTALL_BLOCKED,
@@ -1328,11 +1329,12 @@ impl Notifier {
         self.missed(rollback, &version, code);
     }
 
-    /// Logs and publishes an install or a Roll back that didn't happen.
+    /// Logs and publishes an install or a Roll back that didn't happen, or
+    /// publishes one that Windows' restart finishes.
     fn missed(&self, rollback: bool, version: &Version, code: &'static str) {
         if rollback {
             log_event!(UPDATE_ROLLBACK_FAILED, error = code);
-        } else {
+        } else if code != INSTALL_RESTART {
             log_event!(UPDATE_INSTALL_FAILED, error = code);
         }
         self.publish(
@@ -1995,6 +1997,14 @@ impl Notifier {
             .is_some_and(|a| a.outcome == ROLLBACK_PENDING && a.version == ctx.running.to_string())
         {
             notices.push(ROLLBACK_PENDING.into());
+        }
+        // Installed, and the old program runs until Windows restarts.
+        if super::msi::answer(&ctx.data_dir).is_some_and(|a| {
+            a.outcome == "installed"
+                && a.restart
+                && crate::update::layout::parse_version(&a.version).is_some_and(|v| v > ctx.running)
+        }) {
+            notices.push(INSTALL_RESTART.into());
         }
         if let Some(a) = missed {
             // "Tries again" is true only while the request the helper will
@@ -4086,6 +4096,36 @@ mod tests {
             [(Some("0.5.3".into()), Some("rollback_halted".into()))]
         );
         assert!(!s["notices"].to_string().contains(ROLLBACK_PENDING), "{s}");
+    }
+
+    /// An install that Windows' restart finishes is told once and has a
+    /// notice, until the new version runs.
+    #[tokio::test]
+    async fn an_install_that_waits_for_a_restart_is_told() {
+        let e = Env::new(Mode::Notify, InstallKind::Msi);
+        let write = |version: &str, restart: bool| {
+            let updates = e.dir.path().join(super::super::msi::UPDATES);
+            std::fs::create_dir_all(&updates).unwrap();
+            let a = json!({"format": 1, "id": "ab".repeat(16), "version": version,
+                "outcome": "installed", "at": NOW, "restart": restart});
+            std::fs::write(updates.join(super::super::msi::RESULT), a.to_string()).unwrap();
+        };
+        write("0.5.4", true);
+        let s = looked(&e);
+        assert!(s["notices"].to_string().contains(INSTALL_RESTART), "{s}");
+        looked(&e);
+        assert_eq!(
+            failures(&e),
+            [(Some("0.5.4".into()), Some(INSTALL_RESTART.into()))]
+        );
+        assert!(history_of(&e).is_empty(), "not the end yet");
+        // The new version runs, or the helper has judged it: no notice.
+        for (version, restart) in [("0.5.3", true), ("0.5.4", false)] {
+            write(version, restart);
+            let s = looked(&e);
+            assert!(!s["notices"].to_string().contains(INSTALL_RESTART), "{s}");
+            assert_eq!(failures(&e).len(), 1);
+        }
     }
 
     /// What's published: a code this build knows, otherwise the outcome,

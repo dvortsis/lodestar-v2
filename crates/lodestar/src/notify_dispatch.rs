@@ -181,43 +181,49 @@ impl Inbox {
 struct UpdateNote {
     what: UpdateWhat,
     version: String,
-    /// With `failed`: it's about a rollback, not an install. A field beside
+    /// With `failed`: how it ended, when that isn't an install that failed. A field beside
     /// `what`, not a kind of its own: an older version, which may send what a
     /// newer one queued before a rollback, ignores the field and would drop a
     /// kind it doesn't know.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    rollback: Option<RollbackNote>,
+    end: Option<EndNote>,
 }
 
-/// How a rollback asked for on Windows ended.
+/// How an install or a rollback ended on Windows, other than an install that
+/// failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum RollbackNote {
-    /// It didn't happen, and nothing was changed.
-    NotDone,
-    /// Windows finishes it at its next start.
-    Pending,
-    /// Done, as asked.
-    Done,
+enum EndNote {
+    /// The rollback didn't happen, and nothing was changed.
+    RollbackNotDone,
+    /// Windows finishes the rollback at its next start.
+    RollbackPending,
+    /// The rollback is done, as asked.
+    RollbackDone,
+    /// The update is installed; Windows has to restart to finish it.
+    InstallRestart,
 }
 
-impl RollbackNote {
+impl EndNote {
     /// What `e` says of a rollback, `running` being this build's version.
     /// One that didn't happen names the version that runs, as an install
     /// never does on Windows; on Linux a queue can still hold the running
     /// version, refused with its own codes ([`INSTALL_CODES`]).
-    fn of(e: &UpdatesEvent, running: &str) -> Option<RollbackNote> {
+    fn of(e: &UpdatesEvent, running: &str) -> Option<EndNote> {
         let code = e.error.as_deref();
         match e.state {
-            UpdatesState::RolledBack if code == Some("manual") => Some(RollbackNote::Done),
+            UpdatesState::RolledBack if code == Some("manual") => Some(EndNote::RollbackDone),
+            UpdatesState::Failed if code == Some("install_restart") => {
+                Some(EndNote::InstallRestart)
+            }
             UpdatesState::Failed
                 if e.version.as_deref() == Some(running)
                     && !code.is_some_and(|c| INSTALL_CODES.contains(&c)) =>
             {
                 Some(if code == Some("rollback_pending") {
-                    RollbackNote::Pending
+                    EndNote::RollbackPending
                 } else {
-                    RollbackNote::NotDone
+                    EndNote::RollbackNotDone
                 })
             }
             _ => None,
@@ -226,9 +232,10 @@ impl RollbackNote {
 
     fn as_str(self) -> &'static str {
         match self {
-            RollbackNote::NotDone => "rollback_not_done",
-            RollbackNote::Pending => "rollback_pending",
-            RollbackNote::Done => "rollback_done",
+            EndNote::RollbackNotDone => "rollback_not_done",
+            EndNote::RollbackPending => "rollback_pending",
+            EndNote::RollbackDone => "rollback_done",
+            EndNote::InstallRestart => "install_restart",
         }
     }
 }
@@ -266,7 +273,7 @@ impl UpdateNote {
         Some(UpdateNote {
             what,
             version,
-            rollback: RollbackNote::of(e, env!("LODESTAR_BUILD_VERSION")),
+            end: EndNote::of(e, env!("LODESTAR_BUILD_VERSION")),
         })
     }
 
@@ -282,7 +289,7 @@ impl UpdateNote {
     /// often it's tried. A Roll back is asked for each time, and its publisher
     /// tells each end once.
     fn once(&self, now: i64) -> String {
-        match self.rollback {
+        match self.end {
             Some(_) => format!("{}:{now}", self.version),
             None => self.version.clone(),
         }
@@ -291,8 +298,7 @@ impl UpdateNote {
     /// What it's told once for: a rollback's ends each have their own, so an
     /// install of that version that failed before doesn't silence them.
     fn kind(&self) -> &'static str {
-        self.rollback
-            .map_or(self.what.as_str(), RollbackNote::as_str)
+        self.end.map_or(self.what.as_str(), EndNote::as_str)
     }
 }
 
@@ -1535,14 +1541,18 @@ fn build(
         Payload::Update(note) => {
             let v = &note.version;
             let (title, body) = match note.what {
-                UpdateWhat::Failed if note.rollback.is_some() => match note.rollback {
-                    Some(RollbackNote::Pending) => (
+                UpdateWhat::Failed if note.end.is_some() => match note.end {
+                    Some(EndNote::RollbackPending) => (
                         "Restart Windows to finish the rollback".to_owned(),
                         "Lodestar's rollback finishes at the next start of Windows. Until then \
                          Lodestar may not run."
                             .to_owned(),
                     ),
-                    Some(RollbackNote::Done) => (
+                    Some(EndNote::InstallRestart) => (
+                        "Restart Windows to finish the update".to_owned(),
+                        format!("Lodestar {v} is installed. Restart Windows to finish it."),
+                    ),
+                    Some(EndNote::RollbackDone) => (
                         format!("Lodestar rolled back from {v}"),
                         "The rollback you asked for is done.".to_owned(),
                     ),
@@ -4086,19 +4096,23 @@ mod tests {
         for (event, rollback) in [
             (
                 ended(UpdatesState::Failed, running, Some("busy")),
-                RollbackNote::NotDone,
+                EndNote::RollbackNotDone,
             ),
             (
                 ended(UpdatesState::Failed, running, Some("rollback_pending")),
-                RollbackNote::Pending,
+                EndNote::RollbackPending,
             ),
             (
                 ended(UpdatesState::RolledBack, "9.9.9", Some("manual")),
-                RollbackNote::Done,
+                EndNote::RollbackDone,
+            ),
+            (
+                ended(UpdatesState::Failed, "9.9.9", Some("install_restart")),
+                EndNote::InstallRestart,
             ),
         ] {
             let note = UpdateNote::of(&event).unwrap();
-            assert_eq!(note.rollback, Some(rollback));
+            assert_eq!(note.end, Some(rollback));
             let version = note.version.clone();
             let bytes = serde_json::to_vec(&Payload::Update(note)).unwrap();
             assert_eq!(
@@ -4115,7 +4129,7 @@ mod tests {
             Payload::Update(UpdateNote {
                 what: UpdateWhat::Failed,
                 version: "0.6.0".into(),
-                rollback: None,
+                end: None,
             })
         );
     }
@@ -4145,7 +4159,7 @@ mod tests {
             ended(UpdatesState::RolledBack, "9.9.9", Some("selftest")),
             ended(UpdatesState::RolledBack, "9.9.9", None),
         ] {
-            assert_eq!(UpdateNote::of(&event).unwrap().rollback, None, "{event:?}");
+            assert_eq!(UpdateNote::of(&event).unwrap().end, None, "{event:?}");
         }
     }
 
@@ -4173,10 +4187,11 @@ mod tests {
             ended(UpdatesState::Failed, running, Some("busy")),
             ended(UpdatesState::Failed, running, Some("rollback_pending")),
             ended(UpdatesState::RolledBack, "9.9.9", Some("manual")),
+            ended(UpdatesState::Failed, "9.9.9", Some("install_restart")),
         ] {
             r.wiring.inbox.offer(&e);
         }
-        until("all four", || sent.lock().unwrap().len() >= 4).await;
+        until("all five", || sent.lock().unwrap().len() >= 5).await;
         stop(r).await;
         let mut got: Vec<(String, String)> = sent
             .lock()
@@ -4204,6 +4219,10 @@ mod tests {
                 "Lodestar's rollback finishes at the next start of Windows. Until then Lodestar may \
                  not run."
                     .to_owned(),
+            ),
+            (
+                "Restart Windows to finish the update".to_owned(),
+                "Lodestar 9.9.9 is installed. Restart Windows to finish it.".to_owned(),
             ),
             (
                 "Lodestar rolled back from 9.9.9".to_owned(),

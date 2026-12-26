@@ -1004,6 +1004,20 @@ describe('the Updates screen', () => {
 			await until(() => expect(words()).toContain('may still install the update'));
 		});
 
+		it('an install that Windows has to finish says so, and is no failure', async () => {
+			offer();
+			render(UpdatesScreen);
+			await screen.findByTestId('updates-rollback');
+			step('installing');
+			await until(() => expect(screen.getByTestId('updates-progress')).toBeTruthy());
+			status.notices = ['install_restart'];
+			failed('install_restart', '0.6.0');
+			const notice = await screen.findByTestId('updates-notice-install_restart');
+			expect(notice.textContent).toBe('Restart Windows to finish it.');
+			expect(screen.queryByTestId('updates-progress')).toBeNull();
+			expect(screen.queryByTestId('updates-error')).toBeNull();
+		});
+
 		it('a new try ends what the last one said', async () => {
 			offer();
 			render(UpdatesScreen);

@@ -291,7 +291,9 @@ pub struct UpdatesStatus {
     /// was installed or changed, Install now tries again, and the Windows
     /// Event Log entry from the update helper gives their count; display
     /// only) and `rollback_pending` (a rollback that the helper finishes at
-    /// the next start of Windows; display only) and `rollback_unavailable` (an
+    /// the next start of Windows; display only) and `install_restart` (the
+    /// update is installed, and the old program runs until Windows restarts;
+    /// display only) and `rollback_unavailable` (an
     /// update is offered, but a failed one couldn't be rolled back: the
     /// signed list has no installer for the running version and the update
     /// helper isn't known to keep one; display only) and

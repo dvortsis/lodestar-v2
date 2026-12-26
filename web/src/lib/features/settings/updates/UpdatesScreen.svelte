@@ -142,6 +142,10 @@
 			m.settings_updates_notice_manifest_lapsed,
 			m.settings_updates_notice_manifest_lapsed_body
 		],
+		install_restart: [
+			m.settings_updates_notice_install_restart,
+			m.settings_updates_notice_install_restart_body
+		],
 		rollback_pending: [
 			m.settings_updates_notice_rollback_pending,
 			m.settings_updates_notice_rollback_pending_body

@@ -247,6 +247,8 @@
 	"settings_updates_error_rollback_refused": "The rollback didn't happen, and nothing was changed. {reason}",
 	"settings_updates_notice_rollback_pending": "The rollback isn't finished",
 	"settings_updates_notice_rollback_pending_body": "Restart Windows, and it finishes by itself.",
-	"settings_updates_rollback_reason_halted": "The reason is in updates\\result.json in Lodestar's data folder.",
-	"settings_updates_failed_helper_unanswered": "The update helper hasn't answered. It may still install the update at the next start of Windows."
+	"settings_updates_rollback_reason_halted": "The reason is in updates\\result.json in Lodestar's data folder (administrators only).",
+	"settings_updates_failed_helper_unanswered": "The update helper hasn't answered. It may still install the update at the next start of Windows.",
+	"settings_updates_notice_install_restart": "The update is installed",
+	"settings_updates_notice_install_restart_body": "Restart Windows to finish it."
 }

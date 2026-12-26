@@ -7,11 +7,11 @@
 - **A rollback that waits for Windows (`rollback_pending`) has a notice, not an error banner.** The helper leaves the service disabled until Windows restarts, so it has to be there after a reload as well. It goes when the helper answers again.
 - **`rollback_halted`:** the page only ever shows the kind that stopped before its first step, with nothing changed. The reason is in `updates\result.json`, and the page points there: the Event Viewer entry leaves it out on purpose. After a later stop Lodestar doesn't run, and Event Viewer tells it. Once an administrator has recovered from that, it isn't told as "nothing was changed".
 - **Notifications say what happened to a rollback:** it didn't happen, Windows has to restart, or it's done as asked. A rollback that worked used to be sent as "Lodestar couldn't update". All three stay under "When an update fails or is rolled back".
-  - A queued one keeps `what: failed` and gains an optional field, `rollback`. An older version ignores it and sends its own words; a kind of its own would have been dropped there.
+  - A queued one keeps `what: failed` and gains an optional field, `end`. An older version ignores it and sends its own words; a kind of its own would have been dropped there.
   - To tell them apart, `rolled_back` from the update helper now carries why: `manual` or `selftest`.
   - Each rollback is told, also a second one on the same version. An install is told once for each version, as before.
   - After a rollback to 0.6.1 or older, that version sends the notification, in its old words.
 - **A log event of its own, `update.rollback_failed`** ("Rollback didn't happen"), with the code. It used to be written as "Update install failed". Only codes this build knows are logged and published, otherwise the outcome (`install_failed`, not `msiexec`'s 1603), as the answer's file is one the service can write.
 - **The Updates page numbers its requests,** so of two refreshes at once the newer answer wins. The banner about a failed install or a rollback goes when a new try starts, one works, or another version runs.
 - **On Linux and Docker only that last point changes.** There, a rollback that worked is still notified as an update that didn't finish.
-- **Known and left:** an install that needs a restart of Windows to finish (`installed`, with `restart`) still says nothing until then. Told to the runner.
+- **An install that Windows' restart finishes** (`installed`, with the answer's `restart`) says so: a notice, and a notification, which used to be silence (runner). It's published as `failed` with `install_restart`, like the rollback that waits, so the page leaves "Installing"; the page and the notification don't call it a failure, and it isn't logged as one.

@@ -3,16 +3,7 @@
 // "installed" or "up to date" without a response that does.
 import { api, ApiError } from '$lib/api/client';
 import { events } from '$lib/state/events.svelte';
-import {
-	isLevel,
-	isMode,
-	isStep,
-	STEPS,
-	type Level,
-	type Mode,
-	type Status,
-	type Step
-} from './logic';
+import { isLevel, isMode, isStep, type Level, type Mode, type Status, type Step } from './logic';
 
 export interface Settings {
 	mode: Mode;
@@ -65,9 +56,7 @@ const passwordRefusal = (e: unknown): e is ApiError =>
 	(e.status === 401 || e.code === 'confirm_required' || e.code === 'rate_limited');
 
 /** Ends that aren't: Windows' next start goes on with them, and a notice says so. */
-const WAITING = ['rollback_pending', 'install_blocked'];
-/** The events that end what the last failure said. */
-const ENDS: string[] = [...STEPS, 'done', 'rolled_back'];
+const WAITING = ['install_restart', 'rollback_pending', 'install_blocked'];
 /** Why an install of the version that runs is refused: on Linux, a queue can still hold one. */
 const INSTALL_CODES = ['not_candidate', 'unknown_version', 'version_skipped'];
 
@@ -110,7 +99,8 @@ export class UpdatesStore {
 				this.stepVersion = this.step ? e.version : null;
 				this.progress = { done: e.bytes_done, total: e.bytes_total };
 				// A new try, or an update or a rollback that worked, ends what the last failure said.
-				if (this.missed() && ENDS.includes(e.state)) this.error = null;
+				if (this.missed() && (this.step || ['done', 'rolled_back'].includes(e.state)))
+					this.error = null;
 				// What waits for Windows to restart has its own notice, which stays.
 				if (e.state === 'failed' && !WAITING.includes(e.error ?? '')) {
 					// An install that was accepted and then failed: its stable code, never a URL. Or a
