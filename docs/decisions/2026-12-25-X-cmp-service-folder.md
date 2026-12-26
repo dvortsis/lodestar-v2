@@ -10,6 +10,7 @@ What the qBittorrent install says where Lodestar can't save downloads. X-cmp-rea
 - **A login setting that couldn't be saved stops the companion, and the sentence now says to choose Restart** after saving again: a later save doesn't start one that's stopped.
 - **The generated Compose service says how a Lodestar outside a container reaches the companion** (runner): create the network, let only this computer reach the web port (`127.0.0.1`), and the address to add. These are words in the comment at the top. No port is published for you, as before. In a container the text is as it was. The terminal's notice gives the whole command, with example folders and the service's data folder.
 - **`lodestar companion compose` takes `--data-dir` in place of a data folder this account can't see.** The Linux service's is closed to everyone else. Without `--data-dir` it's still refused, and the refusal names it.
+- **When the notice can't load,** the line for a missing part (X-part-missing) stands in its place, and the folder is asked for as before.
 - **The guide's sentences for this are M8-DOC-3b-5's.**
 - **The API change is additive:** `InstallOffer.disk_read_only`. No schema change.
 - **The unit is as it was.** A supported way to open one folder is for after 1.0 (runner).
@@ -18,7 +19,7 @@ What the qBittorrent install says where Lodestar can't save downloads. X-cmp-rea
 - `crates/lodestar/src/companions.rs`: `only_a_disk_that_is_read_only_throughout_counts`, `a_mount_is_read_as_the_kernel_lists_it`, `an_offer_says_whether_the_disk_is_read_only`, `a_template_fits_where_lodestar_runs`.
 - `crates/lodestar/src/cli/companion.rs`: `the_services_limit_is_said_ahead_of_the_folder`, `an_install_says_it_first`, `the_command_it_gives_is_accepted`.
 - `crates/companions/tests/templates.rs`: `a_native_lodestar_is_told_how_to_reach_it`.
-- `web/src/lib/features/settings/companions/companions.test.ts` and `web/src/lib/features/wizard/companion/install.test.ts`: it's said at a first install only, and the install goes on.
+- `web/src/lib/features/settings/companions/companions.test.ts` and `web/src/lib/features/wizard/companion/install.test.ts`: it's said at a first install only, and the install goes on. `service-missing.test.ts`: it can't load.
 
 ## Also here (runner)
 - **Two tests skip as root in a container that hides which program its first process is,** and say how to run them. In CI they fail instead of skipping.

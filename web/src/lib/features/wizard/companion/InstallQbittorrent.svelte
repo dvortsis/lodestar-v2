@@ -10,6 +10,7 @@
 	import Checkbox from '$lib/ui/fields/Checkbox.svelte';
 	import Field from '$lib/ui/fields/Field.svelte';
 	import Input from '$lib/ui/fields/Input.svelte';
+	import { missing } from '$lib/ui/part/part';
 	import { createInstall, type DownloadsCode, type Failure } from './install.svelte';
 
 	interface Props {
@@ -170,6 +171,8 @@
 			{#if offer.disk_read_only && !offer.replaces}
 				{#await import('../../settings/companions/service') then { serviceWords }}
 					<Banner kind="info">{serviceWords()}</Banner>
+				{:catch}
+					{#await missing() then Line}<Line />{/await}
 				{/await}
 			{/if}
 			<Field
