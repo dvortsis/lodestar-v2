@@ -81,12 +81,16 @@ pub fn apply() -> Mode {
     let (mode, unknown) = mode(value.as_deref());
     // The supervisor has already warned; its worker inherits the value.
     if let Some(v) = unknown.filter(|_| !is_worker()) {
-        eprintln!("{ENV}: {v:?} isn't `allow` or `off`; transparent huge pages stay off");
+        crate::cli::util::say(format_args!(
+            "{ENV}: {v:?} isn't `allow` or `off`; transparent huge pages stay off"
+        ));
     }
     if mode == Mode::Off
         && let Err(e) = disable()
     {
-        eprintln!("{ENV}: can't turn transparent huge pages off: {e}");
+        crate::cli::util::say(format_args!(
+            "{ENV}: can't turn transparent huge pages off: {e}"
+        ));
     }
     mode
 }
