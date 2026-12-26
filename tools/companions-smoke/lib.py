@@ -10,6 +10,7 @@ import socket
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -90,6 +91,18 @@ def denied_lines(lines: list[str], limit: int = 20) -> list[str]:
     for line in lines:
         if DENIED.search(line) and line not in out:
             out.append(line)
+    return out[:limit]
+
+
+def denied_around(lines: list[str], near: int = 3, limit: int = 40) -> list[str]:
+    """The same, each with the `near` lines before and after it: a program
+    often names the file on the line above."""
+    out, seen, end = [], set(), 0
+    for i, line in enumerate(lines):
+        if DENIED.search(line) and line not in seen:
+            seen.add(line)
+            out += lines[max(i - near, end) : i + near + 1]
+            end = max(end, i + near + 1)
     return out[:limit]
 
 
@@ -249,6 +262,7 @@ class Answer:
     def __init__(self, status: int, headers, body: bytes):
         self.status, self.body = status, body
         self.headers = {k.lower(): v for k, v in headers.items()}
+        self.cookies = headers.get_all("Set-Cookie", []) if hasattr(headers, "get_all") else []
 
     def json(self):
         try:
@@ -264,14 +278,33 @@ class Answer:
         return str((error or {}).get("code") or self.status)
 
 
+def sign_in_told(r: Answer) -> list[str]:
+    """How a sign-in was answered, with no value of a cookie or a query."""
+    out = [f"status {r.status}"]
+    where = urllib.parse.urlsplit(r.headers.get("location", ""))
+    if any(where):
+        names = [k for k, _ in urllib.parse.parse_qsl(where.query, keep_blank_values=True)]
+        out.append(f"on to {where.path}" + (f" with {', '.join(names)}" if names else ""))
+    for cookie in r.cookies:
+        pair, *rest = cookie.split(";")
+        out.append(f"cookie {pair.split('=')[0].strip()}: " + (", ".join(x.strip() for x in rest) or "no attributes"))
+    return out if r.cookies else [*out, "no cookie"]
+
+
 class Web:
-    """One browser-like client: its own cookies, no proxy, no redirects."""
+    """One browser-like client: its own cookies, no proxy, no redirects.
+
+    It talks to this computer only, so it sends a `Secure` cookie back over
+    plain HTTP, as browsers do to loopback.
+    """
 
     def __init__(self, base: str):
         self.base = base
+        self._cookies = http.cookiejar.CookieJar(
+            http.cookiejar.DefaultCookiePolicy(secure_protocols=("http", "https")))
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
-            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+            urllib.request.HTTPCookieProcessor(self._cookies),
             NoRedirect,
         )
 
@@ -283,6 +316,13 @@ class Web:
         except urllib.error.HTTPError as e:
             with e:
                 return Answer(e.code, e.headers, e.read())
+
+    def keeps(self, path: str) -> list[str]:
+        """The names of the cookies it sends to `path`."""
+        req = urllib.request.Request(self.base + path)
+        self._cookies.add_cookie_header(req)
+        sent = req.get_header("Cookie") or ""
+        return [c.split("=")[0].strip() for c in sent.split(";") if c.strip()]
 
     def try_send(self, *args, **kwargs) -> Answer | None:
         """`send`, or None when nothing answered."""

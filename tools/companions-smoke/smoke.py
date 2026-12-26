@@ -27,8 +27,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import (  # noqa: E402
-    CouldntRun, Lodestar, Report, StageFailed, Web, connects, denied_lines, fetch_refused, listeners,
-    loopback_only, own_address, readable_by, rejected, scrub, seal, setup_token, start_failed, state_mounts,
+    CouldntRun, Lodestar, Report, StageFailed, Web, connects, denied_around, denied_lines, fetch_refused, listeners,
+    loopback_only, own_address, readable_by, rejected, scrub, seal, setup_token, sign_in_told, start_failed, state_mounts,
     temporary_password, told, wait,
 )
 from calls import Trace, processes  # noqa: E402
@@ -230,10 +230,17 @@ class Smoke:
         lines = [x if isinstance(x, str) else json.dumps(x) for x in said]
         refused = denied_lines(lines)
         self.report.note(f"{companion}: lines that name a refusal", str(len(refused)))
-        for line in refused:
+        for line in denied_around(lines):
             self.report.note(companion, scrub(line))
         for line in lines[-last:] if last else []:
             self.report.note(f"{companion}, its last lines", scrub(line))
+
+    def sign_in_failed(self, companion: str, how: str, web: Web, answer, path: str) -> None:
+        """What's to be read of a sign-in that didn't work, for the report."""
+        for line in sign_in_told(answer):
+            self.report.note(f"{companion}: {how}, its answer", line)
+        self.report.note(f"{companion}: {how}, cookies sent after it", ", ".join(web.keeps(path)) or "none")
+        self.logs(companion, last=30)
 
     def traced(self, companion: str, body: dict) -> None:
         """The same install once more, with the service's own calls recorded:
@@ -418,14 +425,20 @@ class Smoke:
         self.report.need("prowlarr: Lodestar names the login's user", bool(user))
         form = {"Content-Type": "application/x-www-form-urlencoded"}
 
-        def page_after(password: str) -> int:
+        def signs_in(password: str, how: str = "", **more: str) -> bool:
             web = self.web("prowlarr")
-            fields = {"username": user, "password": password, "rememberMe": "on"}
-            web.send("POST", "/login", urllib.parse.urlencode(fields).encode(), form)
-            return web.send("GET", "/").status
+            fields = {"username": user, "password": password, **more}
+            answer = web.send("POST", "/login", urllib.parse.urlencode(fields).encode(), form)
+            page = web.send("GET", "/")
+            if how and page.status != 200:
+                self.report.note(f"prowlarr: {how}, its page after it", str(page.status))
+                self.sign_in_failed("prowlarr", how, web, answer, "/")
+            return page.status == 200
 
-        self.report.check("prowlarr: the shown password signs in", page_after(self.credential("prowlarr", "webui_password")) == 200)
-        self.report.check("prowlarr: another password doesn't", page_after("not-the-password") != 200)
+        password = self.credential("prowlarr", "webui_password")
+        self.report.check("prowlarr: the shown password signs in", signs_in(password, "a sign-in it's to remember", rememberMe="on"))
+        self.report.check("prowlarr: the shown password signs in for one session", signs_in(password, "a sign-in for one session"))
+        self.report.check("prowlarr: another password doesn't", not signs_in("not-the-password"))
 
     def opens_here(self, when: str) -> None:
         self.here_only("prowlarr")
@@ -462,6 +475,7 @@ class Smoke:
         r = self.install("qbittorrent", DOWNLOADS)
         self.report.need("qbittorrent: it installs once the service may write there", r.status == 200, r.code)
         self.healthy("qbittorrent", "qbittorrent: it runs and is healthy")
+        self.keep_program()
         self.here_only("qbittorrent")
         password = self.credential("qbittorrent", "webui_password")
         web = self.qbittorrent_asks(password, "installed")
@@ -470,7 +484,6 @@ class Smoke:
         self.here_only("qbittorrent")
         self.quiet_qbittorrent(self.qbittorrent_asks(password, "after its restart"), "after its restart")
         self.logs("qbittorrent")
-        self.keep_program()
         self.remove("qbittorrent")
         self.quiet("after qBittorrent")
 
@@ -502,16 +515,23 @@ class Smoke:
         self.report.need(f"qbittorrent ({how}): no DHT, peer exchange, local discovery or torrent",
                          all(has.get(k) is v for k, v in quiet.items()) and torrents == [])
 
-    def qbittorrent_signs_in(self, password: str) -> Web | None:
+    def qbittorrent_signs_in(self, password: str, how: str = "") -> Web | None:
+        """`how` names a sign-in that has to work: the report says why not."""
         web = self.web("qbittorrent")
         body = urllib.parse.urlencode({"username": "admin", "password": password}).encode()
-        web.send("POST", "/api/v2/auth/login", body, {"Content-Type": "application/x-www-form-urlencoded"})
-        return web if web.send("GET", "/api/v2/app/version").status == 200 else None
+        answer = web.send("POST", "/api/v2/auth/login", body, {"Content-Type": "application/x-www-form-urlencoded"})
+        page = web.send("GET", "/api/v2/app/version")
+        if page.status == 200:
+            return web
+        if how:
+            self.report.note(f"qbittorrent: {how}, its API after it", str(page.status))
+            self.sign_in_failed("qbittorrent", how, web, answer, "/api/v2/app/version")
+        return None
 
     def qbittorrent_asks(self, password: str, how: str) -> Web:
         r = self.web("qbittorrent").send("GET", "/api/v2/app/version")
         self.report.check(f"qbittorrent ({how}): it asks for a login on this computer too", r.status in (401, 403), str(r.status))
-        web = self.qbittorrent_signs_in(password)
+        web = self.qbittorrent_signs_in(password, f"the sign-in ({how})")
         self.report.need(f"qbittorrent ({how}): Lodestar's password signs in", web is not None)
         version = web.send("GET", "/api/v2/app/version").body.decode().strip()
         pin = self.linux_pin("qbittorrent")["version"]

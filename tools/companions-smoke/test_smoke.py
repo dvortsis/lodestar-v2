@@ -41,6 +41,15 @@ class Parsers(unittest.TestCase):
         self.assertTrue(lib.start_failed(500, "internal"))
         self.assertFalse(lib.start_failed(409, "downloads_not_writable"))
 
+    def test_a_refusal_comes_with_the_lines_around_it(self):
+        lines = [f"line {i}" for i in range(12)]
+        lines[5] = "---> System.IO.IOException: Permission denied"
+        lines[7] = "bind: Operation not permitted"
+        self.assertEqual(lib.denied_around(lines), lines[2:11])
+        self.assertEqual(lib.denied_around(lines, near=0), [lines[5], lines[7]])
+        self.assertEqual(lib.denied_around([lines[5], "a", "b", lines[5]], near=1), [lines[5], "a"])
+        self.assertEqual(lib.denied_around(["all is well"]), [])
+
     def test_the_services_own_mounts_are_read(self):
         info = (
             "75 74 254:0 / /var/lib ro,relatime shared:2 - ext4 /dev/vda rw\n"
@@ -358,6 +367,88 @@ class Calls(unittest.TestCase):
             self.assertEqual(calls.processes("x"), {})
         with mock.patch.object(calls, "members", return_value=[os.getpid()]):
             self.assertIn("python", calls.processes("x")[os.getpid()])
+
+
+class SignIn(BaseHTTPRequestHandler):
+    """An app's form sign-in: `server.cookies` is what a right one is given."""
+
+    def log_message(self, *args):
+        pass
+
+    def answer(self, status: int, *headers) -> None:
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        if status != 204:
+            self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        if "password=right" not in body:
+            return self.answer(302, ("Location", "/login?returnUrl=%2Fsecret-place&loginFailed=true"))
+        set_them = [("Set-Cookie", c) for c in self.server.cookies]
+        if self.path == "/login":
+            return self.answer(302, ("Location", "/"), *set_them)
+        self.answer(204, *set_them)
+
+    def do_GET(self):
+        if self.path.endswith("/logs"):
+            return self.answer(200)
+        self.answer(200 if "S1D/value" in self.headers.get("Cookie", "") else 401)
+
+
+class SignIns(unittest.TestCase):
+    ONE = "App=S1D/value; path=/; samesite=lax; httponly"
+
+    def smoke(self, *cookies: str) -> smoke.Smoke:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SignIn)
+        server.cookies = cookies
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        class Api:
+            def row(self, companion):
+                return {"login": {"user": "u"}}
+
+            def call(self, *args):
+                return lib.Answer(200, {}, json.dumps({"lines": ["its own words"]}).encode())
+
+        k = smoke.Smoke(lib.Report(lambda _: None), None, Api())
+        k.port = lambda _: server.server_port
+        k.credential = lambda *_: "right"
+        self.assertEqual(k.web("prowlarr").base, base)
+        return k
+
+    def rows(self, k, kind: str) -> list[str]:
+        return [f"{n}: {d}" if d else n for t, n, d in k.report.rows if t == kind]
+
+    def test_a_sign_in_works_with_each_kind_of_cookie(self):
+        for more in ("", "; expires=Sat, 02 Jan 2100 10:00:00 GMT", "; secure"):
+            k = self.smoke(self.ONE + more)
+            k.prowlarr_login()
+            self.assertEqual(self.rows(k, "FAIL"), [], more)
+            self.assertIsNotNone(k.qbittorrent_signs_in("right", "now"))
+            self.assertIsNone(k.qbittorrent_signs_in("wrong"))
+            self.assertEqual(self.rows(k, "note"), [], more)
+
+    def test_one_that_fails_says_why_and_no_value(self):
+        k = self.smoke("App=S1D-other; path=/elsewhere; httponly", "Two=2nd-one; path=/")
+        k.prowlarr_login()
+        self.assertEqual(len(self.rows(k, "FAIL")), 2)
+        self.assertIsNone(k.qbittorrent_signs_in("right", "now"))
+        told = "\n".join(self.rows(k, "note"))
+        for part in ("its answer: status 302", "its answer: status 204", "on to /", "cookie App: path=/elsewhere, httponly",
+                     "cookies sent after it: Two", "its page after it: 401", "its last lines: its own words"):
+            self.assertIn(part, told)
+        for value in ("S1D", "2nd-one", "right"):
+            self.assertNotIn(value, told)
+
+    def test_a_refused_one_is_told_without_its_querys_values(self):
+        r = self.smoke().web("prowlarr").send("POST", "/login", b"password=wrong")
+        self.assertEqual(lib.sign_in_told(r), ["status 302", "on to /login with returnUrl, loginFailed", "no cookie"])
 
 
 class Client(unittest.TestCase):
