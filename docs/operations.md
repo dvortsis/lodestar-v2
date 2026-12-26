@@ -611,6 +611,7 @@ Swarm health is how Lodestar learns whether a torrent is alive: how many seeders
 - The tracker does learn which hashes we asked about. That's the cost of scraping, and it's why private torrents are never scraped.
 - Torrents flagged `private`, and keys that only private sources reported (`private_source`), are never scraped, by tracker or by DHT. A public lookup would leak the hash (BEP 27, architecture §18.7).
 - Lodestar keeps counts only. It never keeps peer addresses or the bloom filters a DHT scrape returns (architecture §18.7).
+- **While the crawler is paused, no new scrape begins,** of a tracker or of the DHT. That holds for a pause you set, for the wait for setup and while the VPN interface is down. A request already begun, with its one retry, ends within about 20 seconds. Its answer counts, unless the pause kept another tracker or the DHT from being asked about the same torrent: the torrent is asked about again later. Opening a torrent during a pause asks nobody for its numbers, and isn't made up for later. Stored numbers stay as they were, and their age goes on. After a resume, scraping goes on at its normal pace.
 
 ### Reading the numbers
 

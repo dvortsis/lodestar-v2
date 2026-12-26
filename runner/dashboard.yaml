@@ -713,6 +713,7 @@ placement:
   - X-update-failure-words
   - X-update-outcomes
   - X-pill-focus
+  - X-idle-not-stalled
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job
@@ -1151,6 +1152,7 @@ placement:
   - X-va-page-frame-b
   - X-va-large-text
   - X-search-box-large-text
+  - X-dr-must-a
   - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note
@@ -1333,6 +1335,7 @@ placement:
   - X-verify-feed-share
   - X-verify-opened-first
   - X-open-means-open
+  - X-pause-trackers
   - X-sig-change-aside
   - X-healthz-cold-start
   - X-healthz-count-async

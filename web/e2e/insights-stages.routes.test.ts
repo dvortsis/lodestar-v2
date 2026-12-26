@@ -171,12 +171,10 @@ test('with Compare on, a previous period keeps the chart instead of the one-read
 	await expect(page.getByTestId('insights-chart-discover-harvested')).toBeVisible();
 });
 
-test('a missing series reads "Not available yet", never 0', async ({ page, mock, go }) => {
+test('a missing series reads "No data", never 0', async ({ page, mock, go }) => {
 	mock.on('getInsightsFetch', fetchFixture());
 	await go('/insights/fetch');
-	await expect(page.getByTestId('insights-stage-more-na')).toContainText(
-		/^Not available yet: .*uTP/
-	);
+	await expect(page.getByTestId('insights-stage-more-na')).toContainText(/^No data: .*uTP/);
 	await expect(page.getByTestId('insights-stage-more-utp_share')).toHaveCount(0);
 });
 
@@ -189,7 +187,7 @@ test('discover: unique harvested is ≈, unmeasured series are not available', a
 	await go('/insights/discover');
 	await expect(page.getByTestId('insights-stage-harvested-value').first()).toHaveText(/^≈\s8,765$/);
 	await expect(page.getByTestId('insights-stage-more-na')).toHaveText(
-		'Not available yet: BEP 51 sample yield, Keyspace coverage, and Seen-filter load'
+		'No data: BEP 51 sample yield, Keyspace coverage, and Seen-filter load'
 	);
 	await expect(page.getByTestId('insights-table-by-ip-family-na')).toBeVisible();
 	await expect(page.getByTestId('insights-table-by-source')).toContainText('DHT'); // the source by name (X-labels), not its plugin id
@@ -241,17 +239,17 @@ test('fetch: the reason survives a range or Compare change; an unknown reason is
 	await expect(page.getByTestId('insights-stage-kpis')).toBeVisible();
 });
 
-test('fetch: null losses read "Not available yet"', async ({ page, mock, go }) => {
+test('fetch: null losses read "No data"', async ({ page, mock, go }) => {
 	mock.on('getInsightsFetch', fetchFixture({ losses: null }));
 	await go('/insights/fetch');
-	await expect(page.getByTestId('insights-bars-losses-na')).toHaveText('Not available yet');
+	await expect(page.getByTestId('insights-bars-losses-na')).toHaveText('No data');
 });
 
 test('index: a stale banner shows and missing sizes are not zeros', async ({ page, mock, go }) => {
 	mock.on('getInsightsIndex', indexFixture());
 	await go('/insights/index');
 	await expect(page.getByTestId('insights-stale')).toBeVisible();
-	await expect(page.getByTestId('insights-stage-more-na')).toContainText('Not available yet: ');
+	await expect(page.getByTestId('insights-stage-more-na')).toContainText('No data: ');
 	await expect(page.getByTestId('insights-stage-more-db')).toHaveCount(0);
 	await expect(page.getByTestId('insights-table-trackers-na')).toBeVisible();
 	await expect(page.getByTestId('insights-stage-note-rebuild')).toHaveText('Building');
