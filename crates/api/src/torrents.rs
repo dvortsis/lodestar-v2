@@ -846,12 +846,37 @@ fn detail_of(
     }
 }
 
+/// Whether the detail view treats `row` as one an adult-enrichment source
+/// may know: for the admin with "Show adult content" on, stored as Adult or
+/// found by an `always_adult` source unless you said Not adult (as ENR-1's
+/// gate reads it), and never one a filter or the core holds back.
+fn may_be_adult(
+    store: &Store,
+    row: &TorrentRow,
+    enrichment: Option<&lodestar_store::Enriched>,
+    always_adult: u64,
+    adult_shown: bool,
+    viewer: Viewer,
+) -> lodestar_store::Result<bool> {
+    if !adult_asked(adult_shown, viewer) {
+        return Ok(false);
+    }
+    let adult = enrichment.is_some_and(crate::search::is_adult)
+        || (always_adult & row.sources != 0
+            && !store
+                .correction(row.id)?
+                .is_some_and(|c| c.adult == Some(false)));
+    Ok(adult && !held_back(store, row)?)
+}
+
 /// Says that somebody opened a torrent
 ///
-/// The detail drawer and the torrent's page send it once when they open. If
-/// it's an import that isn't verified yet, Lodestar asks the network for its
-/// metadata next. Loading the details doesn't say so: the app also does that
-/// for a result the pointer rests on.
+/// The detail drawer and the torrent's page send it once when they open.
+/// Lodestar then asks others about that torrent, as your settings allow: the
+/// trackers for its peer counts, the sources you turned on that look a
+/// torrent up, and the network for the metadata of an import that isn't
+/// verified yet. Loading the details asks nobody: the app also does that for
+/// a result the pointer rests on.
 #[utoipa::path(
     operation_id = "openTorrent",
     post,
@@ -867,21 +892,45 @@ fn detail_of(
 )]
 pub(crate) async fn opened(
     State(s): State<ApiState>,
+    interest: Option<Extension<DrawerInterest>>,
+    ClientIp(client): ClientIp,
     headers: HeaderMap,
     Path(hash): Path<String>,
 ) -> ApiResult<StatusCode> {
     same_origin_json(&headers)?;
     parse_hash(&hash)?;
     let adult_shown = s.adult.shown();
-    tokio::task::spawn_blocking(move || {
+    let names = match &interest {
+        Some(_) => plugin_names(&s).await,
+        None => Default::default(),
+    };
+    let drawer_adult = interest.as_ref().map_or(0, |i| i.0.0.always_adult);
+    let wanted = tokio::task::spawn_blocking(move || {
         // One that can't be shown isn't opened, and the answer doesn't say
         // which it is.
-        if let (Some(e), Ok((row, _))) = (&s.events, load(&s, &hash, adult_shown, Viewer::Admin)) {
+        let (row, _) = load(&s, &hash, adult_shown, Viewer::Admin).ok()?;
+        if let Some(e) = &s.events {
             e.opened(row.id);
         }
+        let store = s.reader.lock().expect("reader lock");
+        let catalogue = Catalogue::read(&store, &names).ok()?;
+        let always_adult = catalogue.always_adult_bits() | drawer_adult;
+        let enrichment = store.enrichment(row.id).ok()?;
+        let adult = may_be_adult(
+            &store,
+            &row,
+            enrichment.as_ref(),
+            always_adult,
+            adult_shown,
+            Viewer::Admin,
+        );
+        (adult.is_ok_and(|a| a) && lookup_wanted(&row)).then_some(row.id)
     })
     .await
     .map_err(internal)?;
+    if let (Some(id), Some(Extension(interest))) = (wanted, interest) {
+        interest.offer(client, id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -901,7 +950,6 @@ pub(crate) async fn detail(
     State(s): State<ApiState>,
     access: Option<Extension<Access>>,
     interest: Option<Extension<DrawerInterest>>,
-    ClientIp(client): ClientIp,
     Path(hash): Path<String>,
 ) -> ApiResult<Json<TorrentDetail>> {
     let viewer = Viewer::of(access.as_ref().map(|a| &a.0));
@@ -913,13 +961,8 @@ pub(crate) async fn detail(
     // agree (a host builds the drawer's from `AdultSources` over the same
     // manifests); the union keeps any extra drawer bit.
     let drawer_adult = interest.as_ref().map_or(0, |i| i.0.0.always_adult);
-    let (detail, wanted) = tokio::task::spawn_blocking(move || {
+    let detail = tokio::task::spawn_blocking(move || {
         let (row, tree) = load(&s, &hash, adult_shown, viewer)?;
-        // Opening a torrent is interest: scrape it soon (§15). A key's
-        // read isn't, as Torznab's isn't.
-        if let (Some(e), Viewer::Admin) = (&s.events, viewer) {
-            e.interest(row.id);
-        }
         let store = s.reader.lock().expect("reader lock");
         let summary = swarm::summary(&store, s.hot.as_deref(), &row).map_err(internal)?;
         let more = swarm::detail(&store, &summary, row.id).map_err(internal)?;
@@ -937,26 +980,19 @@ pub(crate) async fn detail(
         // Shared by the adult gate and the release attributes (`load` and
         // `identified_section` read it on their own).
         let enrichment = store.enrichment(row.id).map_err(internal)?;
-        let (section, wanted) = if adult_asked(adult_shown, viewer) {
-            // As ENR-1's gate reads it: stored as Adult, or found by an
-            // always-adult source unless you said Not adult.
-            let stored_adult = enrichment.as_ref().is_some_and(crate::search::is_adult);
-            let adult = stored_adult
-                || (always_adult & row.sources != 0
-                    && !store
-                        .correction(row.id)
-                        .map_err(internal)?
-                        .is_some_and(|c| c.adult == Some(false)));
-            if adult && !held_back(&store, &row).map_err(internal)? {
-                (
-                    adult_section(&claims, &catalogue, &names),
-                    lookup_wanted(&row),
-                )
-            } else {
-                (None, false)
-            }
+        let section = if may_be_adult(
+            &store,
+            &row,
+            enrichment.as_ref(),
+            always_adult,
+            adult_shown,
+            viewer,
+        )
+        .map_err(internal)?
+        {
+            adult_section(&claims, &catalogue, &names)
         } else {
-            (None, false)
+            None
         };
         // The finders that are always adult, or can't be confirmed not to
         // be (fail closed). `None` only when the plugins couldn't be listed
@@ -987,7 +1023,6 @@ pub(crate) async fn detail(
             None => None,
         };
         drop(store);
-        let id = row.id;
         let mut detail = detail_of(
             &row, &tree, summary, more, provenance, section, identified, attributes,
         );
@@ -995,15 +1030,10 @@ pub(crate) async fn detail(
         if viewer == Viewer::Public {
             detail.id = None;
         }
-        Ok::<_, ApiError>((detail, wanted.then_some(id)))
+        Ok::<_, ApiError>(detail)
     })
     .await
     .map_err(internal)??;
-    // After the answer is built, and the same whether it's taken or
-    // refused, so neither the body nor the timing says which.
-    if let (Some(id), Some(Extension(interest))) = (wanted, interest) {
-        interest.offer(client, id);
-    }
     Ok(Json(detail))
 }
 

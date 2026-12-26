@@ -203,6 +203,55 @@ describe('telling the server a torrent was opened', () => {
 		expect(post).toHaveBeenCalledTimes(2);
 	});
 
+	it('says so again on Retry while the torrent has not come up', async () => {
+		// Neither request got through, or the server found the torrent hidden.
+		get.mockRejectedValue(new ApiError(503, 'unavailable', 'Unavailable'));
+		post.mockRejectedValue(new ApiError(503, 'unavailable', 'Unavailable'));
+		model.load(HASH);
+		await flush();
+		expect(model.status).toBe('error');
+		expect(post).toHaveBeenCalledTimes(1);
+		get.mockResolvedValue(torrentDetail());
+		model.retry();
+		await flush();
+		expect(model.status).toBe('ready');
+		expect(post).toHaveBeenCalledTimes(2);
+		// It has come up: reloading it is the same opening, also after a later error.
+		clearDetailCaches();
+		await flush();
+		get.mockRejectedValue(new ApiError(503, 'unavailable', 'Unavailable'));
+		clearDetailCaches();
+		await flush();
+		expect(model.status).toBe('error');
+		model.retry();
+		await flush();
+		expect(post).toHaveBeenCalledTimes(2);
+	});
+
+	it('says so again when a hidden torrent becomes visible while it is open', async () => {
+		get.mockRejectedValue(new ApiError(404, 'adult_hidden', 'Hidden'));
+		model.load(HASH);
+		await flush();
+		expect(model.status).toBe('error');
+		expect(post).toHaveBeenCalledTimes(1);
+		get.mockResolvedValue(torrentDetail());
+		clearDetailCaches();
+		await flush();
+		expect(model.status).toBe('ready');
+		expect(post).toHaveBeenCalledTimes(2);
+	});
+
+	it('says so for each torrent the drawer moves to', async () => {
+		get.mockResolvedValue(torrentDetail());
+		model.load(hashOf(1));
+		await flush();
+		model.load(hashOf(2));
+		await flush();
+		model.load(hashOf(1));
+		await flush();
+		expect(post).toHaveBeenCalledTimes(3);
+	});
+
 	it('shows no failure and does not ask again', async () => {
 		get.mockResolvedValue(torrentDetail());
 		post.mockRejectedValue(new ApiError(503, 'unavailable', 'Unavailable'));
