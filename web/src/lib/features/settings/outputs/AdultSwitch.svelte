@@ -81,8 +81,11 @@
 			await api.patch('/settings/{section}', { ...CONTENT, body });
 			adult = on;
 		} catch (e) {
-			if (!(e instanceof ApiError) || e.code !== 'login_required') adultState = 'failed';
-			// The switch shows what the server has.
+			// The change may have been saved and only its answer lost, so the switch shows what the server
+			// has now, or isn't shown when that can't be read.
+			await loadAdult();
+			if (adultState === 'ready' && !(e instanceof ApiError && e.code === 'login_required'))
+				adultState = 'failed';
 			adultKey++;
 		} finally {
 			saving = false;

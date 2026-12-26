@@ -302,9 +302,10 @@ test.describe('on touch', () => {
 		}
 	});
 
-	test('a short text link starts where the text beside it does', async ({ page, go }) => {
+	test('a short text link starts where the text beside it does', async ({ page, go, mock }) => {
 		await page.setViewportSize({ width: 390, height: 844 });
-		await go('/logs');
+		mock.on('listSavedSearches', []);
+		await go('/alerts');
 		const help = page.getByRole('link', { name: 'Help', exact: true });
 		await expect(help).toBeVisible({ timeout: 10_000 });
 		const [target, text] = await help.evaluate((el) => {

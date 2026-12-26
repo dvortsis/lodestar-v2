@@ -47,6 +47,12 @@ describe('zh message catalogue', () => {
 		expect(english, 'translate these, or add a name to NAMES').toEqual([]);
 	});
 
+	it('uses the glossary’s name for each thing (docs/ui-glossary.md §2)', () => {
+		const retired = /对等[端点]|抓取器|伴侣应用|伴随程序|警报|屏蔽列表|对比(?!度)|(抓取|爬虫)强度/;
+		const old = Object.entries(result.messages.zh).filter(([, text]) => retired.test(text));
+		expect(old).toEqual([]);
+	});
+
 	it('covers every en key (coverage 1)', () => {
 		expect(result.coverage.zh).toBe(1);
 	});

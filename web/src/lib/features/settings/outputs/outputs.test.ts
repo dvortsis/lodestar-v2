@@ -431,6 +431,44 @@ describe('bitmagnet export', () => {
 		);
 	});
 
+	it('a change that was saved but whose answer was lost shows what the server has', async () => {
+		replies['PATCH /settings/content'] = () => {
+			replies['GET /settings/content'] = () => ({
+				status: 200,
+				body: {
+					...CONTENT(false),
+					fields: { torznab_adult: { value: true, env: null, read_only: false, source: 'db' } }
+				}
+			});
+			return { status: 502, body: { error: { code: 'bad_gateway', message: 'x' } } };
+		};
+		render(OutputsScreen);
+		await fireEvent.click(await screen.findByTestId('outputs-torznab-adult'));
+		const dialog = await screen.findByRole(
+			'dialog',
+			{ name: 'Include adult torrents in Torznab?' },
+			{ timeout: 10_000 }
+		);
+		await fireEvent.click(within(dialog).getByTestId('outputs-adult-include'));
+		expect(await screen.findByText("Couldn't change this setting. Try again.")).toBeTruthy();
+		await until(() => expect(toggleOf('outputs-torznab-adult').checked).toBe(true));
+	});
+
+	it('a change that failed shows no switch when the setting can’t be read again', async () => {
+		render(OutputsScreen);
+		await fireEvent.click(await screen.findByTestId('outputs-torznab-adult'));
+		const dialog = await screen.findByRole(
+			'dialog',
+			{ name: 'Include adult torrents in Torznab?' },
+			{ timeout: 10_000 }
+		);
+		const down = () => ({ status: 502, body: { error: { code: 'bad_gateway', message: 'x' } } });
+		replies['PATCH /settings/content'] = replies['GET /settings/content'] = down;
+		await fireEvent.click(within(dialog).getByTestId('outputs-adult-include'));
+		expect(await screen.findByText("Couldn't load this setting.")).toBeTruthy();
+		expect(screen.queryByTestId('outputs-torznab-adult')).toBeNull();
+	});
+
 	it('a setting locked by the environment shows locked, and sends nothing', async () => {
 		replies['GET /settings/content'] = () => ({
 			status: 200,

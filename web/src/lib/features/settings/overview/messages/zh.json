@@ -67,6 +67,6 @@
 	"settings_overview_name_data": "内容预设 | private=私密 | hashes=哈希 | full=完整",
 	"settings_overview_name_data_until": "种子详情截止时间",
 	"settings_overview_name_kinds": "日志内容",
-	"settings_overview_name_peer_until": "节点活动截止时间",
+	"settings_overview_name_peer_until": "对等节点活动截止时间",
 	"settings_overview_name_changes_until": "过滤更改详情截止时间"
 }

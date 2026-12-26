@@ -37,7 +37,7 @@
 	"insights_overview_action_resume": "resume the crawler",
 	"insights_overview_action_intensity": "change the intensity",
 	"insights_overview_crawler_failed": "Couldn't {action}. Try again.",
-	"insights_overview_crawler_unknown": "Crawler controls are not available yet.",
+	"insights_overview_crawler_unknown": "The crawler's controls aren't available right now.",
 	"insights_overview_vpn_down": "VPN down: {reason}. Crawling stopped to keep your traffic on the VPN, and resumes on its own.",
 	"insights_overview_vpn_reason_missing": "{interface} isn't there",
 	"insights_overview_vpn_reason_down": "{interface} is down",

@@ -333,6 +333,10 @@ test.describe('one alert', () => {
 		// Inside the row, which clips its facts line at its own edge.
 		const rowBox = (await page.getByTestId('alert-row-3').boundingBox())!;
 		expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+		// Without a warning the facts are one line, so the row's text stands in its middle.
+		const facts = page.getByTestId('alert-row-3').locator('.rr-facts');
+		await expect(facts.locator('> .rr-extra + .rr-badges > .rr-optional').first()).toBeAttached();
+		expect((await facts.boundingBox())!.height).toBeLessThan(24);
 	});
 
 	test('with nothing unread there is no mark and nothing is marked', async ({ page, go, mock }) => {

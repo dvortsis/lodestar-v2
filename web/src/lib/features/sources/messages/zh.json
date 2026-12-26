@@ -132,7 +132,7 @@
 	"sources_purge_preview_heading": "如果现在清除，将删除：",
 	"sources_purge_preview_loading": "正在统计将删除的内容…",
 	"sources_purge_preview_failed": "无法统计将删除的内容。你仍可以清除。",
-	"sources_purge_preview_claims": "对其他来源也找到的种子的认领：{count}",
+	"sources_purge_preview_claims": "它与其他来源也找到的种子的关联记录：{count}",
 	"sources_purge_preview_unsettled": "{name} 仍处于开启状态，在清除将其关闭之前可能还会找到更多内容，因此这些数量可能会增加。",
 	"sources_settings": "设置…",
 	"sources_cfg_title": "{name} 设置",
