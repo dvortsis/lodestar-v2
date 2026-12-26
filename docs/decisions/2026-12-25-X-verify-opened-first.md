@@ -12,7 +12,7 @@ A large imported library takes months to verify beside a busy crawl (`2026-12-25
 - **Privacy: with scraping switched off (`scrape.enabled`), opening a torrent asks for nothing.** Then opening one sends nothing out, unless the torrent cache or adult enrichment is on, which have switches of their own and are off by default. With it on, trackers were already asked about an opened torrent. The guide says both. The walk over all imports goes on either way: it says nothing about what anybody looks at.
 - **The page promises nothing.** One lookup finds nothing when nobody shares the torrent, and then it looks as before.
 - **Metric:** `verify_feed_queued_total{via="opened"}`.
-- **Size:** the drawer grows by 28 B (gate 29,064 to 29,075 B). `/t` and the first load keep their gates.
+- **Size:** the drawer grows by 28 B. It, `/t` and the first load stay within their gates.
 
 ## From #1783's review
 
