@@ -1280,3 +1280,6 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-26T18:02Z: #1822 at 58827883 (13 tests wait for the part they measure; approved, waits for CI). New slice X-row-actions-room (slot 7, for 1.0, R-v1-cut): a result row keeps its actions' room free from the first frame.
 - 2026-12-26T18:14Z: G-cr-qual-2 runs: dry run all ok, leak1 ok, ok crawling 18:09:05Z, still running 18:14Z. Commit 20211f27, image sha256:d6423ab6…. The window ends about 19:10Z on 2026-12-27; the report about 19:30Z. 12 h message about 06:10Z. After the report: read it, then clean-up, build cache, then the reboot (own entry).
 - 2026-12-26T18:18Z: #1822 X-guide-shots-refresh merged 6a222d94: the guide's pictures redrawn once for 1.0; 13 browser tests wait for the part they measure.
+- 2026-12-26T18:43Z: slice/X-va-results-list is in use again (#1825 X-row-actions-room): not to be deleted until that is merged; owner told.
+- 2026-12-26T18:59Z: #1824 X-prowlarr-login-always merged 785f3484.
+- 2026-12-26T19:02Z: #1825 X-row-actions-room merged eae59a91 (branch slice/X-va-results-list, used twice).
