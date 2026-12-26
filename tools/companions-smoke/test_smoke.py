@@ -371,7 +371,7 @@ class SignIn(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
-        if "password=right" not in body:
+        if "password=right" not in body or "username=u" not in body:
             return self.answer(302, ("Location", "/login?returnUrl=%2Fsecret-place&loginFailed=true"))
         set_them = [("Set-Cookie", c) for c in self.server.cookies]
         if self.path == "/login":
@@ -382,6 +382,28 @@ class SignIn(BaseHTTPRequestHandler):
         if self.path.endswith("/logs"):
             return self.answer(200)
         self.answer(200 if "S1D/value" in self.headers.get("Cookie", "") else 401)
+
+
+class Own(unittest.TestCase):
+    def test_what_a_program_says_is_heard_while_it_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            program = Path(d, "program")
+            # Python too keeps its output to itself, unless it's a terminal.
+            program.write_text(
+                f"#!{sys.executable}\nimport time\n"
+                "print('A temporary password is provided for this session: aB3dE')\n"
+                "print('Another PASSWORD, in other words: xY9')\ntime.sleep(60)\n")
+            program.chmod(0o755)
+            mine = smoke.OwnQBittorrent(program, Path(d))
+            try:
+                self.assertEqual(lib.wait(mine.temporary, 20, 0.05), "aB3dE")
+                self.assertTrue(lib.wait(lambda: len(mine.told()) == 2, 20, 0.05))
+                told = "\n".join(mine.told())
+                self.assertIn("for this session: [hidden]", told)
+                self.assertNotIn("aB3dE", told)
+                self.assertNotIn("xY9", told)
+            finally:
+                mine.stop()
 
 
 class SignIns(unittest.TestCase):
@@ -416,15 +438,16 @@ class SignIns(unittest.TestCase):
             k = self.smoke(self.ONE + more)
             k.prowlarr_login()
             self.assertEqual(self.rows(k, "FAIL"), [], more)
-            self.assertIsNotNone(k.qbittorrent_signs_in("right", "now"))
-            self.assertIsNone(k.qbittorrent_signs_in("wrong"))
+            self.assertIsNotNone(k.qbittorrent_signs_in("right", "u", "now"))
+            self.assertIsNone(k.qbittorrent_signs_in("wrong", "u"))
+            self.assertIsNone(k.qbittorrent_signs_in("right", "admin"))
             self.assertEqual(self.rows(k, "note"), [], more)
 
     def test_one_that_fails_says_why_and_no_value(self):
         k = self.smoke("App=S1D-other; path=/elsewhere; httponly", "Two=2nd-one; path=/")
         k.prowlarr_login()
         self.assertEqual(len(self.rows(k, "FAIL")), 2)
-        self.assertIsNone(k.qbittorrent_signs_in("right", "now"))
+        self.assertIsNone(k.qbittorrent_signs_in("right", "u", "now"))
         told = "\n".join(self.rows(k, "note"))
         for part in ("its answer: status 302", "its answer: status 204", "on to /", "cookie App: path=/elsewhere, httponly",
                      "cookies sent after it: Two", "its page after it: 401", "its last lines: its own words"):

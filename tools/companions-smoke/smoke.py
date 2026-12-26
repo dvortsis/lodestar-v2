@@ -457,11 +457,13 @@ class Smoke:
         self.keep_program()
         self.here_only("qbittorrent")
         password = self.credential("qbittorrent", "webui_password")
-        web = self.qbittorrent_asks(password, "installed")
+        user = self.api.row("qbittorrent").get("sign_in_as")
+        self.report.need("qbittorrent: Lodestar names the login's user", bool(user))
+        web = self.qbittorrent_asks(password, user, "installed")
         self.quiet_qbittorrent(web, "installed", set_it=True)
         self.restart("qbittorrent", "once installed")
         self.here_only("qbittorrent")
-        self.quiet_qbittorrent(self.qbittorrent_asks(password, "after its restart"), "after its restart")
+        self.quiet_qbittorrent(self.qbittorrent_asks(password, user, "after its restart"), "after its restart")
         self.logs("qbittorrent")
         self.remove("qbittorrent")
         self.quiet("after qBittorrent")
@@ -494,10 +496,10 @@ class Smoke:
         self.report.need(f"qbittorrent ({how}): no DHT, peer exchange, local discovery or torrent",
                          all(has.get(k) is v for k, v in quiet.items()) and torrents == [])
 
-    def qbittorrent_signs_in(self, password: str, how: str = "") -> Web | None:
+    def qbittorrent_signs_in(self, password: str, user: str, how: str = "") -> Web | None:
         """`how` names a sign-in that has to work: the report says why not."""
         web = self.web("qbittorrent")
-        body = urllib.parse.urlencode({"username": "admin", "password": password}).encode()
+        body = urllib.parse.urlencode({"username": user, "password": password}).encode()
         answer = web.send("POST", "/api/v2/auth/login", body, {"Content-Type": "application/x-www-form-urlencoded"})
         page = web.send("GET", "/api/v2/app/version")
         if page.status == 200:
@@ -507,10 +509,10 @@ class Smoke:
             self.sign_in_failed("qbittorrent", how, web, answer, "/api/v2/app/version")
         return None
 
-    def qbittorrent_asks(self, password: str, how: str) -> Web:
+    def qbittorrent_asks(self, password: str, user: str, how: str) -> Web:
         r = self.web("qbittorrent").send("GET", "/api/v2/app/version")
         self.report.check(f"qbittorrent ({how}): it asks for a login on this computer too", r.status in (401, 403), str(r.status))
-        web = self.qbittorrent_signs_in(password, f"the sign-in ({how})")
+        web = self.qbittorrent_signs_in(password, user, f"the sign-in ({how})")
         self.report.need(f"qbittorrent ({how}): Lodestar's password signs in", web is not None)
         version = web.send("GET", "/api/v2/app/version").body.decode().strip()
         pin = self.linux_pin("qbittorrent")["version"]
@@ -524,6 +526,9 @@ class Smoke:
         try:
             port, api = self.port("qbittorrent"), self.api
             temporary = wait(mine.temporary, 60)
+            if not temporary:
+                for line in mine.told():
+                    self.report.note("qbittorrent (yours), its words", scrub(line))
             self.report.need("qbittorrent (yours): it prints a temporary password", bool(temporary))
             self.report.hide(temporary)
             self.report.need("qbittorrent (yours): it answers", bool(wait(lambda: connects("127.0.0.1", port), 30)))
@@ -548,8 +553,8 @@ class Smoke:
             # It starts its web page again when its address was changed.
             again = wait(lambda: self.web("qbittorrent").try_send("GET", "/"), 30)
             self.report.need("guided: its web page answers after that", again is not None)
-            self.report.check("guided: the temporary password no longer signs in", self.qbittorrent_signs_in(temporary) is None)
-            web = self.qbittorrent_asks(self.credential("qbittorrent", "webui_password"), "guided")
+            self.report.check("guided: the temporary password no longer signs in", self.qbittorrent_signs_in(temporary, "admin") is None)
+            web = self.qbittorrent_asks(self.credential("qbittorrent", "webui_password"), "admin", "guided")
             self.quiet_qbittorrent(web, "guided")
             preferences = web.send("GET", "/api/v2/app/preferences").json()
             self.report.check("guided: it asks this computer's programs for a login", preferences.get("bypass_local_auth") is False)
@@ -561,16 +566,39 @@ class Smoke:
 
 
 class OwnQBittorrent:
-    def __init__(self, program: Path, home: Path, uid: int, gid: int):
-        self.uid, self._said = uid, home / "output.txt"
-        with self._said.open("wb") as out:
+    """The program on a terminal, as somebody starts it: into a file, it keeps
+    what it says to itself until there's enough of it."""
+
+    def __init__(self, program: Path, home: Path, **account):
+        self.uid, self._said = account.get("user"), []
+        ours, its = os.openpty()
+        try:
             self._child = subprocess.Popen(
                 [program, f"--profile={home}", "--webui-port=8080"],
-                stdin=subprocess.DEVNULL, stdout=out, stderr=out, cwd=home,
-                user=uid, group=gid, extra_groups=[], env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+                stdin=subprocess.DEVNULL, stdout=its, stderr=its, cwd=home,
+                env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, **account)
+        finally:
+            os.close(its)
+        threading.Thread(target=self._listen, args=(ours,), daemon=True).start()
+
+    def _listen(self, terminal: int) -> None:
+        with open(terminal, "rb", buffering=0) as said:
+            try:
+                while part := said.read(4096):
+                    self._said.append(part)
+            except OSError:
+                pass  # it ended, and the terminal with it
+
+    def said(self) -> str:
+        return b"".join(self._said).decode(errors="replace")
 
     def temporary(self) -> str | None:
-        return temporary_password(self._said.read_text(errors="replace"))
+        return temporary_password(self.said())
+
+    def told(self) -> list[str]:
+        """What it said last, without what follows the word password."""
+        lines = [x.strip() for x in self.said().splitlines() if x.strip()]
+        return [re.sub(r"(?i)(password.*?:).*", r"\1 [hidden]", x) for x in lines[-30:]]
 
     def stop(self) -> None:
         self._child.terminate()
@@ -593,7 +621,7 @@ def own_qbittorrent(fence: Fence) -> OwnQBittorrent:
     for path in (home, *home.rglob("*")):
         os.chown(path, account.pw_uid, account.pw_gid)
     home.chmod(0o700)
-    return OwnQBittorrent(ACCOUNT_PROGRAM, home, account.pw_uid, account.pw_gid)
+    return OwnQBittorrent(ACCOUNT_PROGRAM, home, user=account.pw_uid, group=account.pw_gid, extra_groups=[])
 
 
 def stages(report: Report, steps) -> None:
