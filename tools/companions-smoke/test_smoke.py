@@ -5,6 +5,8 @@ Run: python3 -I -m unittest discover -s tools/companions-smoke -p 'test_*.py' -v
 
 What matters is that a check fails when it should. Standard library only.
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -17,7 +19,6 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import calls  # noqa: E402
 import lib  # noqa: E402
 import smoke  # noqa: E402
 import windows  # noqa: E402
@@ -141,7 +142,8 @@ class Reports(unittest.TestCase):
             opened = subprocess.run(["openssl", "cms", "-decrypt", "-binary", "-inform", "PEM", "-inkey", key, "-recip", cert],
                                     input=sealed.encode(), check=True, capture_output=True).stdout.decode()
             said.remove(sealed)
-            return code, "\n".join(said) + summary.read_text(), opened
+            self.assertEqual(len(opened), lib.SEALED)
+            return code, "\n".join(said) + summary.read_text(), opened.rstrip(" ")
 
     def test_a_failure_is_named_in_the_encrypted_report_only(self):
         said = []
@@ -217,6 +219,19 @@ class Reports(unittest.TestCase):
         self.assertNotIn("first", "".join(said))
         self.assertIn("::error::The report couldn't be encrypted, so it isn't printed.", said)
 
+    def test_the_report_comes_first_and_its_length_says_nothing(self):
+        lengths = set()
+        for checks in (1, 300):
+            said, r = [], lib.Report(lambda x: said.append(x))
+            for i in range(checks):
+                r.check(f"check {i}", False, "why")
+            # A summary that can't be written stops nothing.
+            self.assertEqual(r.finish(smoke.CERTIFICATE, Path("/nonexistent/summary.md")), 1)
+            self.assertEqual(said[0], "=== companions smoke report: begin ===")
+            self.assertEqual(said[-1], "The smoke didn't pass. What didn't hold is in the encrypted report only.")
+            lengths.add(len(said[1]))
+        self.assertEqual(len(lengths), 1)
+
     def test_the_repositorys_certificate_can_be_encrypted_to(self):
         self.assertIsNotNone(lib.seal("x", smoke.CERTIFICATE))
 
@@ -250,6 +265,14 @@ class Prowlarr(BaseHTTPRequestHandler):
 
     def do_GET(self):
         it = self.server.as_it
+        if it["broken"]:
+            return self.answer(500)
+        if self.path == "/api/v1/indexer" and self.headers.get("X-Api-Key") == "right":
+            return self.answer(200, json.dumps(it["indexers"]).encode())
+        if self.path == "/api/v2/app/preferences":
+            return self.answer(200, json.dumps({"dht": False, "pex": False, "lsd": False} | it["preferences"]).encode())
+        if self.path == "/api/v2/torrents/info":
+            return self.answer(200, json.dumps(it["torrents"]).encode())
         host = self.headers["Host"].rpartition(":")[0]
         if it["hosts"] and host not in ("127.0.0.1", "localhost"):
             return self.answer(400)
@@ -261,24 +284,55 @@ class Prowlarr(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        self.answer(401 if self.server.as_it["key"] else 201)
+        it = self.server.as_it
+        self.answer(500 if it["broken"] else it["command"] or (401 if it["key"] else 201))
 
 
 class Outside(unittest.TestCase):
     """The looks from outside, at one that's right and ones that aren't."""
 
-    def look(self, what, **as_it) -> list[str]:
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Prowlarr)
-        server.as_it = {"login": True, "key": True, "hosts": True, "cors": False} | as_it
+    RIGHT = {"login": True, "key": True, "hosts": True, "cors": False, "broken": False, "command": None,
+             "indexers": [], "preferences": {}, "torrents": [], "listens": ["127.0.0.1"]}
+
+    def look(self, what, bind: str = "127.0.0.1", network: str | None = "127.0.0.2", **as_it) -> list[str]:
+        """What fails. This computer's network address is played by another
+        one of its own: a program that listens everywhere answers there."""
+        server = ThreadingHTTPServer((bind, 0), Prowlarr)
+        server.as_it = self.RIGHT | as_it
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        report = lib.Report(lambda _: None)
-        k = smoke.Smoke(report, None, None)
+        report, service = lib.Report(lambda _: None), mock.Mock()
+        service.listening.return_value = server.as_it["listens"]
+        k = smoke.Smoke(report, service, None)
         k.port = lambda _: server.server_port
-        k.here_only = lambda _: None
-        what(k)
+        k.credential = lambda *_: "right"
+        with mock.patch.object(smoke, "own_address", return_value="192.0.2.7" if network else None), \
+                mock.patch.object(smoke, "connects", lambda _, port: lib.connects(network, port)):
+            smoke.stages(report, [("one", lambda: what(k))])
         return [name for kind, name, _ in report.rows if kind == "FAIL"]
+
+    def test_one_that_listens_here_only(self):
+        here = lambda k: k.here_only("prowlarr")
+        listens, answers = "prowlarr: its web page listens on this computer only", "prowlarr: nothing answers at this computer's network address"
+        self.assertEqual(self.look(here), [])
+        self.assertEqual(self.look(here, listens=["0.0.0.0"]), [listens])
+        self.assertEqual(self.look(here, listens=[]), [listens])
+        self.assertEqual(self.look(here, bind="0.0.0.0"), [answers])
+        self.assertEqual(self.look(here, network=None), ["this computer has a network address to look from"])
+
+    def test_one_with_no_indexer(self):
+        none = lambda k: k.no_indexers()
+        self.assertEqual(self.look(none), [])
+        for wrong in ({"indexers": [{"id": 1}]}, {"broken": True}):
+            self.assertEqual(self.look(none, **wrong), ["prowlarr: it has no indexer"], wrong)
+
+    def test_a_quiet_qbittorrent(self):
+        quiet = lambda k: k.quiet_qbittorrent(k.web("qbittorrent"), "now")
+        self.assertEqual(self.look(quiet), [])
+        for wrong in ({"preferences": {"dht": True}}, {"preferences": {"pex": True}}, {"preferences": {"lsd": True}},
+                      {"preferences": {"dht": None}}, {"torrents": [{"hash": "x"}]}, {"broken": True}):
+            self.assertEqual(self.look(quiet, **wrong), ["qbittorrent (now): no DHT, peer exchange, local discovery or torrent"], wrong)
 
     def test_one_that_asks_everyone(self):
         everyone = lambda k: k.asks_everyone("now")
@@ -297,6 +351,11 @@ class Outside(unittest.TestCase):
         self.assertEqual(self.look(site, login=False, hosts=False), ["website: a name of its own isn't answered, now"])
         self.assertEqual(self.look(site, login=False, cors=True), ["website: it can't read /, now", "website: it can't read /initialize.json, now"])
         self.assertEqual(len(self.look(site, login=False, key=False)), 2)
+        # An answer that says nothing passes nowhere: a name of its own, two
+        # pages and two commands.
+        self.assertEqual(len(self.look(site, login=False, broken=True)), 5)
+        for status in (400, 415):
+            self.assertEqual(self.look(site, login=False, command=status), ["website: it can't send a command as application/json, now"])
 
 
 class Fences(unittest.TestCase):
@@ -315,16 +374,29 @@ class Fences(unittest.TestCase):
     def test_no_rule_is_no_fence(self):
         self.assertFalse(smoke.Fence().stands())
 
-    def test_a_crawler_that_runs_is_noticed(self):
-        class Up:
-            stands = staticmethod(lambda: True)
-        for said, ok in (({"paused": True, "dht": None}, True), ({"paused": False, "dht": None}, False),
-                         ({"paused": True, "dht": {}}, False), ({"paused": True}, False), ({}, False)):
+    def test_it_covers_the_accounts_its_rules_are_for(self):
+        fence = smoke.Fence()
+        with mock.patch.object(smoke, "run"):
+            fence.add("61184-65519")
+            fence.add("999")
+        for who, ok in ((["61184"], True), (["65519", "999"], True), (["61184", "0"], False), (["998"], False),
+                        (["65520"], False), ([], False)):
+            self.assertEqual(fence.covers(who), ok, who)
+
+    def test_only_a_quiet_and_fenced_lodestar_passes(self):
+        right = {"paused": True, "dht": None}
+        for said, stands, covers, ok in (
+            (right, True, True, True), (right, False, True, False), (right, True, False, False),
+            ({"paused": False, "dht": None}, True, True, False), ({"paused": True, "dht": {}}, True, True, False),
+            ({"paused": True}, True, True, False), ({}, True, True, False),
+        ):
             api = lib.Lodestar("http://127.0.0.1:1", "p")
             api.call = lambda *_, said=said: lib.Answer(200, {}, json.dumps(said).encode())
+            fence, service = mock.Mock(), mock.Mock()
+            fence.stands.return_value, fence.covers.return_value, service.runs.return_value = stands, covers, ["1"]
             r = lib.Report(lambda _: None)
-            smoke.stages(r, [("one", lambda: smoke.Smoke(r, None, api, Up).quiet("now"))])
-            self.assertEqual(r.failed() == 0, ok, said)
+            smoke.stages(r, [("one", lambda: smoke.Smoke(r, service, api, fence).quiet("now"))])
+            self.assertEqual(r.failed() == 0, ok, (said, stands, covers))
 
 
 class Writes(BaseHTTPRequestHandler):
@@ -349,24 +421,40 @@ class Writes(BaseHTTPRequestHandler):
         self.wfile.write(answer)
 
 
-class Calls(unittest.TestCase):
-    def test_what_says_how_a_start_went_is_kept(self):
-        trace = """7 10:00:00.1 openat(AT_FDCWD, "/a", O_RDONLY) = 3
-7 10:00:00.2 openat(AT_FDCWD, "/b", O_RDWR) = -1 EACCES (Permission denied)
-8 10:00:00.3 openat(AT_FDCWD, "/b", O_RDWR) = -1 EACCES (Permission denied)
-8 10:00:00.4 openat(AT_FDCWD, "/c", O_RDONLY) = -1 ENOENT (No such file or directory)
-8 10:00:00.5 execve("/p", ["p"], 0x7ffe /* 1 var */) = -1 ETXTBSY (Text file busy)
-8 10:00:00.6 +++ exited with 125 +++
-"""
-        lines = trace.splitlines()
-        self.assertEqual(calls.told(trace), [lines[1], lines[4], lines[5]])
-        self.assertEqual(calls.told(trace, first=1, last=1), [lines[1], "(1 more)", lines[5]])
-
+class Watched(unittest.TestCase):
     def test_a_service_that_isnt_there_has_no_processes(self):
-        with mock.patch.object(calls, "members", return_value=[2**22 + 1]):
-            self.assertEqual(calls.processes("x"), {})
-        with mock.patch.object(calls, "members", return_value=[os.getpid()]):
-            self.assertIn("python", calls.processes("x")[os.getpid()])
+        with mock.patch.object(smoke, "members", return_value=[2**22 + 1]):
+            self.assertEqual((smoke.processes("x"), smoke.accounts("x")), ({}, []))
+        with mock.patch.object(smoke, "members", return_value=[os.getpid()]):
+            self.assertIn("python", smoke.processes("x")[os.getpid()])
+            self.assertEqual(smoke.accounts("x"), [str(os.getuid())])
+
+    def test_a_look_that_fails_is_kept_and_the_next_is_made(self):
+        class Odd:
+            looks = 0
+
+            def listening(self, port):
+                return ["127.0.0.1"]
+
+            def processes(self):
+                self.looks += 1
+                if self.looks < 3:
+                    raise ValueError(f"the odd one, {self.looks}")
+                return {7: "a program"}
+
+        watching = smoke.Watching(Odd(), 1)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            watching.start()
+            self.assertTrue(lib.wait(lambda: watching.seen, 20, 0.05))
+            watching.end()
+        self.assertEqual((watching.fault, watching.seen), ("ValueError: the odd one, 1", {7: "a program"}))
+        self.assertEqual(said.getvalue(), "")
+
+    def test_a_thread_that_breaks_prints_nothing(self):
+        code = ("import sys, threading; sys.path.insert(0, sys.argv[1]); import smoke; smoke.silent()\n"
+                "t = threading.Thread(target=lambda: 1 / 0); t.start(); t.join(); print('on')")
+        p = subprocess.run([sys.executable, "-I", "-c", code, str(Path(smoke.__file__).parent)], capture_output=True, text=True)
+        self.assertEqual((p.stdout, p.stderr), ("on\n", ""))
 
 
 class SignIn(BaseHTTPRequestHandler):

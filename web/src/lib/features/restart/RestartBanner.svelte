@@ -35,16 +35,27 @@
 	// The tray floats above the page, so the page makes room for it: while it shows, the body gets
 	// bottom padding (and scroll padding) of the tray's height plus its lift, and the tray sits above
 	// the Settings save bar at that bar's measured height, however tall it wraps. Both follow resizes.
+	// Where the two would meet, the bar is pinned to the window: by itself it comes to rest at its form's
+	// end, anywhere up the page, and so under the tray.
 	const MIN_LIFT = 72; // the first toast; the save bar is 56 px and gets a gap of 16 px
 	let tray = $state<HTMLElement>();
 	let lift = $state(MIN_LIFT);
 	$effect(() => {
 		if (!tray) return;
 		const el = tray;
+		let watched: Element | null = null;
 		const measure = () => {
 			const bar = document.querySelector<HTMLElement>('[data-testid="save-bar"]');
+			if (bar !== watched && (watched = bar)) sizes?.observe(watched);
 			const next = Math.max(MIN_LIFT, bar ? bar.offsetHeight + 16 : 0);
 			lift = next;
+			const form = bar?.parentElement?.getBoundingClientRect();
+			const at = el.getBoundingClientRect();
+			if (bar && form)
+				bar.style.cssText =
+					form.right > at.left && form.left < at.right
+						? `position:fixed;left:${form.left}px;width:${form.width}px`
+						: '';
 			const room = `${next + el.offsetHeight + 16}px`;
 			document.body.style.paddingBottom = room;
 			document.documentElement.style.scrollPaddingBottom = room;
@@ -54,10 +65,11 @@
 			cancelAnimationFrame(frame);
 			frame = requestAnimationFrame(measure);
 		};
-		measure();
 		// (No observers where the browser has none, as in a unit test's DOM.)
 		const sizes = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(soon);
+		measure();
 		sizes?.observe(el);
+		sizes?.observe(document.body);
 		// The save bar comes and goes with the screen and its edits.
 		const watch = new MutationObserver(soon);
 		watch.observe(document.querySelector('main') ?? document.body, {
@@ -70,6 +82,7 @@
 			watch.disconnect();
 			document.body.style.paddingBottom = '';
 			document.documentElement.style.scrollPaddingBottom = '';
+			document.querySelector('[data-testid="save-bar"]')?.removeAttribute('style');
 		};
 	});
 	$effect(() => {
