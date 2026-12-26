@@ -8,8 +8,9 @@
 #   with the candidate     lodestar  sizes  turns  known
 #   at the end             clean-lodestar (before another image), clean-all
 #
-# FOLDER/config holds ORIGINAL (the stopped data folder of bitmagnet's PostgreSQL; only read), LI and
-# BI (both images, by digest or id) and COMMIT (the commit LI was built from). A listing of ORIGINAL
+# FOLDER/config holds ORIGINAL (a zip of bitmagnet's PostgreSQL data folder, or the folder itself with
+# its server stopped; only read), LI and BI (both images, by digest or id), COMMIT (the commit LI was
+# built from) and, if need be, BESIDE (containers that may run beside the measurements). A listing of ORIGINAL
 # from before the copy is compared after it, after `known` and before `clean-all`.
 #
 # Each step checks that the one before it ended well, and leaves FOLDER/done/STEP. Everything it
@@ -60,7 +61,7 @@ cgroup() { echo "/sys/fs/cgroup$(cut -d: -f3 "/proc/$1/cgroup")"; }
 names() { docker ps -a --format '{{.Names}}' && docker volume ls --format '{{.Name}}'; }
 none_left() { local all; all=$(names) && ! grep -q '^cmp-' <<<"$all"; }  # false too when Docker doesn't answer
 # Everything in the original but its reading times: kind, mode, owner, size, last change, name.
-listing() { (cd "$ORIGINAL" && find . -printf '%y %m %U:%G %s %T@ %p\n' | LC_ALL=C sort) >"$1"; }
+listing() { (cd "$(dirname -- "$ORIGINAL")" && find "./$(basename -- "$ORIGINAL")" -printf '%y %m %U:%G %s %T@ %p\n' | LC_ALL=C sort) >"$1"; }
 original_same() {
   listing "$C/original.now" && cmp -s "$C/original.list" "$C/original.now" || die original_same
   ok original_same
@@ -70,6 +71,14 @@ holds() {
   local id all
   id=$(find "$2" -maxdepth 0 -printf '%D:%i') && all=$(find "$1" -printf '%D:%i\n') || die original_apart
   grep -qx "$id" <<<"$all"
+}
+# Nothing else runs while something is measured.
+alone() {
+  local all n
+  all=$(docker ps --format '{{.Names}}') || die docker
+  while read -r n; do
+    [[ -z $n || $n == cmp-* || " ${BESIDE:-} " == *" $n "* ]] || die others_run
+  done <<<"$all"
 }
 stop_all() {
   local n
@@ -106,7 +115,7 @@ copy)
     [[ ! -e $C/$i && ! -L $C/$i ]] || die fresh  # a link here could lead to the original
   done
   none_left || die names_free
-  [[ $(cat -- "$ORIGINAL/PG_VERSION") == 16 && ! -e $ORIGINAL/postmaster.pid ]] || die original_stopped
+  [[ -f $ORIGINAL || $(cat -- "$ORIGINAL/PG_VERSION") == 16 && ! -e $ORIGINAL/postmaster.pid ]] || die original_stopped
   # Neither may lie in the other, and no link may lead out of the original: the copy would hold the
   # link, and PostgreSQL would write to what it points at.
   ! holds "$ORIGINAL" "$C" && ! holds "$C" "$ORIGINAL" || die original_apart
@@ -115,18 +124,25 @@ copy)
   python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die python
   [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]] || die cgroup_v2
   for i in "$LI" "$BI" "$PG"; do docker image inspect "$i" >/dev/null || die images; done
-  size=$(used_kib "$ORIGINAL") && [[ $size =~ ^[1-9][0-9]*$ ]] || die original_size
+  if [[ -f $ORIGINAL ]]; then size=$("${CLIENT[@]}" unpack --zip "$ORIGINAL"); else size=$(used_kib "$ORIGINAL"); fi && [[ $size =~ ^[1-9][0-9]*$ ]] || die original_size
   gib=$((size / 1048576 + 1))
   count original_gib "$gib"
   room $((gib * 2 + LIBRARY))  # the copy, the compaction of its largest table, and Lodestar's library
   listing "$C/original.list" || die listed  # before anything is made
   install -d -m 0700 "$C/private" "$C/results" "$C/secret" "$C/secret/bitmagnet" "$C/done" "$C/postgres" &&
     install -d -m 0700 -o 65532 -g 65532 "$C/secret/reader" "$C/lodestar" || die folders
-  cp -a -- "$ORIGINAL/." "$C/postgres/" || die copied
-  list() { (cd "$1" && find . -type f -printf '%s %p\n' | sort -k2); }
-  want=$(list "$ORIGINAL") && got=$(list "$C/postgres") && [[ $want == "$got" ]] || die copy_whole
-  copied=$(used_kib "$C/postgres") && ((copied * 10 >= size * 9 && copied * 10 <= size * 11)) || die copy_size
+  if [[ -f $ORIGINAL ]]; then
+    "${CLIENT[@]}" unpack --zip "$ORIGINAL" --out "$C/postgres" || die unpacked
+  else
+    cp -a -- "$ORIGINAL/." "$C/postgres/" || die copied
+    list() { (cd "$1" && find . -type f -printf '%s %p\n' | sort -k2); }
+    want=$(list "$ORIGINAL") && got=$(list "$C/postgres") && [[ $want == "$got" ]] || die copy_whole
+    copied=$(used_kib "$C/postgres") && ((copied * 10 >= size * 9 && copied * 10 <= size * 11)) || die copy_size
+  fi
   chmod -R u+w "$C/postgres" && chown -R 70:70 "$C/postgres" && chmod 700 "$C/postgres" || die copy_owned
+  state=$(docker run --rm --network none -u postgres -v "$C/postgres:/d:ro" "$PG" pg_controldata /d | sed -n 's/^Database cluster state: *//p')
+  [[ -n $state ]] || die copy_readable
+  count shut_down_cleanly "$([[ $state == "shut down" ]] && echo 1 || echo 0)"
   original_same
   finish
   ;;
@@ -198,6 +214,7 @@ lodestar)
   needs queries
   [[ $(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$LI") == "$COMMIT" ]] || die image_commit
   room "$LIBRARY"
+  alone
   [[ -z $(ls -A -- "$C/lodestar") ]] || die folder_empty
   [[ -e $C/secret/lodestar_pw ]] || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$C/secret/lodestar_pw"
   docker create --name cmp-lodestar --network none -e LODESTAR_DHT_ENABLED=false -e LODESTAR_SCRAPE_ENABLED=false \
@@ -257,6 +274,7 @@ turns)
   needs sizes
   # A turn is never repeated alone: whatever one of an earlier try left ends the step.
   ! compgen -G "$C/results/turn*" >/dev/null || die turns_fresh
+  alone
   for turn in 1:lodestar 2:bitmagnet 3:bitmagnet 4:lodestar; do
     n=${turn%%:*} system=${turn#*:}
     stop_all
