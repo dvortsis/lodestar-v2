@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-26T00:26:07Z",
+  "updated_at": "2026-12-26T03:38:39Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-26T00:26:07Z",
+  "last_heartbeat": "2026-12-26T03:38:39Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9535,11 +9535,7 @@
       }
     ],
     "last_heartbeat_note": "2026-12-26T00:26Z: 1759f488 red on two flakes outside its change (companion pin tool's faked gpg time; companions limits.rs, a start without output), slice X-flake-companion-start; web green at 508c0ac4; newer runs in progress. Last green 8c879f21.",
-    "last_green": {
-      "commit": "8c879f21",
-      "at": "2026-12-26T00:26Z",
-      "note": "full CI and web green"
-    }
+    "last_green": "b392fdb273896f27d41fb2ee1865cd8dc95c1195"
   },
   "ops": [
     "2026-10-30T08:00Z Local disk filled twice from shared runner-target (23 GB, bisect builds). Wiped. Policy: Rust review builds go to cloud review sessions, not local agents.",
@@ -11940,14 +11936,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-26T00:26:07Z",
+    "updated": "2026-12-26T03:38:39Z",
     "items": [
       {
         "slot": 1,
         "slice": "X-verify-feed-share",
         "role": "build",
         "agent": "claude",
-        "doing": "Imported torrents without file lists are filled in much faster, without slowing the crawl: in its full checks",
+        "doing": "Imported torrents without file lists are filled in much faster, without slowing the crawl: in its last checks. Asking trackers only for an opened torrent follows",
         "since": "2026-12-26T00:26:07Z",
         "status": "active",
         "owner": "runner",
@@ -11955,44 +11951,44 @@
       },
       {
         "slot": 2,
-        "slice": "X-worker-memory-return",
+        "slice": "X-sampler-table-compact",
         "role": "build",
         "agent": "claude",
-        "doing": "A worker gives freed memory back at once: the review's points. A smaller crawler table follows on top of it",
-        "since": "2026-12-25T21:41:35Z",
+        "doing": "The crawler remembers its nodes in much less memory: a last look at the review's points. A repair of an unreliable memory test lands first",
+        "since": "2026-12-26T03:38:39Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn8rS1ftrSjA1hGU236"
       },
       {
         "slot": 3,
-        "slice": "X-release-level",
+        "slice": "X-insights-speed",
         "role": "build",
         "agent": "claude",
-        "doing": "A release that changes the data's format can't be graded as a fix. Then the run sheets for the candidate's tests",
-        "since": "2026-12-26T00:26:07Z",
+        "doing": "Insights reads long histories about a third faster: with a reviewer. An update test for the portable Windows version and the Linux service follows",
+        "since": "2026-12-26T03:38:39Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
       },
       {
         "slot": 4,
-        "slice": "X-search-route-room",
+        "slice": "X-safari-press",
         "role": "build",
         "agent": "claude",
-        "doing": "A smaller first page load: with a reviewer. The search bar with its buttons always in view follows",
+        "doing": "Two controls work in Safari, and the last points of the search bar: in its last checks",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
-        "since": "2026-12-26T00:26:07Z"
+        "since": "2026-12-26T03:38:39Z"
       },
       {
         "slot": 5,
-        "slice": "X-flake-companion-start",
+        "slice": "X-guide-backup-twice",
         "role": "build",
         "agent": "claude",
-        "doing": "A companion's start that now and then says nothing in a test. The guide's chapters 8 and 9 are in their last checks, 4 and 6 with a reviewer",
-        "since": "2026-12-26T00:26:07Z",
+        "doing": "Backup steps in the guide that never mix two copies: in its last checks. Chapters 4, 6, 8 and 9 wait for the last screens",
+        "since": "2026-12-26T03:38:39Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
@@ -12002,7 +11998,7 @@
         "slice": "X-cmp-first-start",
         "role": "build",
         "agent": "claude",
-        "doing": "Prowlarr and qBittorrent under the Linux service: the review's points",
+        "doing": "Prowlarr and qBittorrent under the Linux service: a last look at the review's points",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
@@ -12010,24 +12006,24 @@
       },
       {
         "slot": 7,
-        "slice": "X-discover-restart-note",
+        "slice": "X-va-large-text",
         "role": "build",
         "agent": "claude",
-        "doing": "Discover says when its list started again from the top",
+        "doing": "Every page works at twice the text size: with a reviewer. The design review waits for it",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-26T00:26:07Z",
+        "since": "2026-12-26T03:38:39Z",
         "status": "active"
       },
       {
         "slot": 8,
-        "slice": "X-about-support",
+        "slice": "X-update-failure-words",
         "role": "build",
         "agent": "claude",
-        "doing": "An About page with version, links and support: the last points of its review",
+        "doing": "The Updates page says why a rollback didn't happen: a last look. The other ends of an update follow",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-25T21:41:35Z",
+        "since": "2026-12-26T03:38:39Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12166,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-26T00:26:07Z",
+  "heartbeat": "2026-12-26T03:38:39Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13221,7 +13217,7 @@
     ]
   },
   "next_pick": {
-    "note": "2026-12-26T00:26Z: all eight slots are busy. Next, in order: X-about-support, X-search-route-room, X-va-search-bar-open, then M8-DR on a named commit, its fixes, M8-DOC-3b-3 and X-guide-shots-refresh; X-worker-memory-return, X-sampler-table-compact and X-verify-feed-share, then the 24 h crawler qualification (G-cr-qual) on testerbox after the recovery crawl ends (2026-12-26T16:20:56Z); X-cmp-first-start, its two follow-ups and the real-companion smoke; the run sheets for the candidate's tests.",
+    "note": "Order to the 24-hour qualification: #1791, #1789, #1792, then a dry run. Order to the design review: #1786. Slot 3: X-upgrade-smoke-forms after #1790 and #1791. Slot 1: X-verify-opened-first, X-open-means-open. Slot 8: X-update-outcomes.",
     "unheld": true
   },
   "merge_order": [],
@@ -13307,5 +13303,6 @@
   "builder": {
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
-  }
+  },
+  "last_heartbeat_note": "Eleven merges since the last note, among them the worker's memory, the search bar, Discover's restart line and the comparison's run sheet. main is red now and then through one test's own fault since #1780; its repair is #1791 and lands first. Older CI runs on main were replaced by newer ones."
 }
