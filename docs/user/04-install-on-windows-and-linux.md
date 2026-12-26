@@ -465,7 +465,9 @@ The previous installer is kept in `C:\Program Files\Lodestar\updates`, a folder 
 
 **Install now** works only with the default data folder, `C:\ProgramData\Lodestar`. With any other data folder, download the new installer and run it.
 
-Sometimes Windows needs a restart to put the new files in place. The page then says **The update is installed**, and a notification says so too, if you have them on for updates. The old version runs until you restart Windows. Do that when it suits you, and the helper finishes the update at the next start. In v0.6.1 and earlier, nothing tells you: the page just shows the old version.
+Sometimes Windows needs a restart to put the new files in place. The page then says **The update is installed**, and a notification says so too, if you have them on for updates. The old version runs until you restart Windows. Do that when it suits you, and the helper finishes the update at the next start.
+
+In v0.6.1 and earlier, nothing tells you: the page just shows the old version.
 
 ![The Updates screen with the status card showing 0.5.3 available and an Install now button](images/windows-update-status-illustration.svg)
 *Figure 4.3: The Updates status card. Illustration, not a live screenshot.*
