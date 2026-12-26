@@ -373,6 +373,10 @@ function shareLabel(node: Of<'share'>): Part[] {
 	return bounds(key, lo > 0 ? lo : null, hi < 100 ? hi : null, pct);
 }
 
+/** A pattern as the query bar has it: `/` and `"` are escaped there, and nothing else is. */
+const asTyped = (pattern: string) =>
+	`/${pattern.replace(/\\[^]|[/"]/g, (c) => (c.length > 1 ? c : `\\${c}`))}/`;
+
 /** Label parts for any node; nested clauses are labelled recursively up to MAX_DEPTH. */
 function parts(node: Ast, depth: number): Part[] {
 	if (depth > MAX_DEPTH) return [ELLIPSIS];
@@ -402,7 +406,7 @@ function parts(node: Ast, depth: number): Part[] {
 			return key ? pair(key(), value) : value;
 		}
 		case 'regex':
-			return pair(m.search_filters_pattern(), [mono(`/${node.pattern}/`)]);
+			return pair(m.search_filters_pattern(), [mono(asTyped(node.pattern))]);
 		case 'range':
 			return bounds(NUM_KEY[node.field](), node.lo, node.hi, (n) => numValue(node.field, n));
 		case 'date':

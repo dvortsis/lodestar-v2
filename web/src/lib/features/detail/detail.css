@@ -46,8 +46,11 @@
 /* A labelled field and a checkbox: the checkbox is on the field's own line, not beside its label. */
 .ls-detail-row-end {
 	align-items: flex-end;
-	> label {
-		min-height: var(--control-height-dense);
+	/* On touch both are 44 px already. */
+	@media not (pointer: coarse) {
+		> label {
+			min-height: var(--control-height-dense);
+		}
 	}
 }
 .ls-detail-stack {

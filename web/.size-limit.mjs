@@ -2537,8 +2537,8 @@ export default [
 	// showed its torrent is said again on a reload.
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 29,102 → 29,390 B, measured 29,378 B (+288 B): what to do when a part can't load.
 	// 127 B of it is one small chunk that several views share, counted in each.
-	// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 29,390 → 29,448 B, measured 29,436 B: the drawer's gap, the padding checkbox and the bars in forced colours.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29448 B'),
+	// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 29,390 → 29,469 B, measured 29,457 B: the drawer's gap, the padding checkbox and the bars in forced colours.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29469 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
@@ -2563,8 +2563,8 @@ export default [
 	// X-va-page-frame-a (runner grant, 2026-12-25): 16,192 → 16,344 B, measured 16,336 B (+144 B): the page of a torrent that isn't there loads
 	// on demand, in the page's place.
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 16,344 → 16,520 B, measured 16,508 B (+168 B): what to do when a part can't load.
-	// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 16,520 → 16,549 B, measured 16,537 B: as the drawer.
-	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16549 B'),
+	// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 16,520 → 16,566 B, measured 16,554 B: as the drawer.
+	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16566 B'),
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 51,493 → 51,527 B, measured 51,515 B (+69 B): what to do when a part can't load.
 	entry(
 		'Detail sections (on demand)',
@@ -2584,8 +2584,8 @@ export default [
 		// X-gs-followups: 47.87 → 47.44 KB, measured 47,433 B. Related no longer imports open.ts (the
 		// drawer hands it the open function), and the siblings loader Parsed and Related now share
 		// counts in Related's entry. Earlier, GS-4 (runner §2.26): 47.49 → 47.87 KB for that import.
-		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 51,527 → 51,571 B, measured 51,559 B: the padding checkbox and the bars in forced colours.
-		'51571 B' // X-va-dialogs (runner grant, 2026-12-23): 51,370 → 51,493 B, measured 51,493 B: the same modal changes as Settings companions parts. Earlier: X-va-results-list (runner grant, 2026-12-23): 51,137 → 51,370 B, measured 51,370 B (51,117 B on main): the file tree's list takes a page-scroll module (it passes none). Earlier: runner §2.26, X-dra-blockers: measured 51,105 B with the stacked tracker rows and focusable scroller, + 32 B (was 50,720 B). Earlier: X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
+		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 51,527 → 51,590 B, measured 51,578 B: the padding checkbox and the bars in forced colours.
+		'51590 B' // X-va-dialogs (runner grant, 2026-12-23): 51,370 → 51,493 B, measured 51,493 B: the same modal changes as Settings companions parts. Earlier: X-va-results-list (runner grant, 2026-12-23): 51,137 → 51,370 B, measured 51,370 B (51,117 B on main): the file tree's list takes a page-scroll module (it passes none). Earlier: runner §2.26, X-dra-blockers: measured 51,105 B with the stacked tracker rows and focusable scroller, + 32 B (was 50,720 B). Earlier: X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
 		// (§2.26): the event client and SSE (visibility-events.ts) moved here from the drawer and /t
 		// first views (-2.2 KB each). Alone they compress worse (+0.25 KB net here), and the magnet
 		// error toasts add ~0.17 KB. Was 34.5 KB.
@@ -2667,8 +2667,8 @@ export default [
 		// X-va-page-frame-a (runner grant, 2026-12-25): 51,712 → 51,770 B, measured 51,762 B (+50 B): as the index-state banners.
 		// X-va-page-frame (runner grant, 2026-12-25): 51,770 → 51,844 B, measured 51,833 B: the shared header and its title.
 		// X-va-large-text (runner grant, 2026-12-26): 51,844 → 51,895 B, measured 51,883 B (+52 B): the key figures go to one column when one wouldn’t fit in half the width.
-		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 51,895 → 51,922 B, measured 51,910 B: the bars in forced colours.
-		'51922 B'
+		// X-dr-small-a (runner grant, 2026-12-26: measured + 12 B): 51,895 → 51,948 B, measured 51,936 B: the bars in forced colours.
+		'51948 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',

@@ -347,7 +347,7 @@
 		row-gap: 0;
 		align-content: start;
 	}
-	/* Icons only, in flow: the versions control has a line of its own, so the facts keep their room. */
+	/* Icons only, in flow, as on touch: the facts end where they start. */
 	.rr-action {
 		padding-inline: var(--spacing);
 	}

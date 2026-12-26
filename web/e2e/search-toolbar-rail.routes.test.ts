@@ -138,6 +138,7 @@ test('at 320 px a long filter chip wraps inside the page', async ({ page, go, mo
 	await expect(remove).toBeVisible();
 	const at = await box(remove);
 	expect(at.right).toBeLessThanOrEqual(320 - 16);
+	expect(at.width, 'the long words leave the button whole').toBe(24);
 });
 
 test('at 768 px the Filters button is as tall as the controls beside it', async ({

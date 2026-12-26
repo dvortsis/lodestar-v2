@@ -53,6 +53,7 @@ describe('labels: every AST op', () => {
 		expect(text(node)).toBe('Pattern: /lantern.*(2160p|1080p)/');
 		expect(text({ op: 'not', of: node })).toBe('Not: Pattern: /lantern.*(2160p|1080p)/');
 		expect(chipClauses(node)).toHaveLength(1);
+		expect(text({ op: 'regex', pattern: 'a/b\\/c"\\d' })).toBe('Pattern: /a\\/b\\/c\\"\\d/');
 	});
 
 	it('range: size and largest echo a typed decimal unit (U12), piece stays IEC', () => {

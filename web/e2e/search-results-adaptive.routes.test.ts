@@ -472,7 +472,7 @@ test.describe('the overlay at x-large keeps the list readable (DR-a-19)', () => 
 
 test.describe("narrow rows keep only the icons' room beside the title (DR-a-10)", () => {
 	for (const width of [320, 390]) {
-		test(`at ${width} px with a mouse the hidden actions hold two icons\' room`, async ({
+		test(`at ${width} px with a mouse the hidden actions hold two icons’ room`, async ({
 			page,
 			go,
 			mock

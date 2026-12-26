@@ -52,7 +52,7 @@
 			</div>
 			<div class="h-2 rounded-selector bg-selected" aria-hidden="true">
 				<div
-					class="h-full rounded-selector forced-colors:border"
+					class="h-full rounded-selector {numeric(item.value) ? 'forced-colors:border' : ''}"
 					style:width={lengthPct(numeric(item.value), scale)}
 					style:background-color={item.color ?? 'var(--data-1)'}
 				></div>
