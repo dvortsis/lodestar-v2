@@ -27643,6 +27643,7 @@
         "description": "`GET /stats`: what the global bar and status pill show\n(`docs/metrics.md` §7.6).",
         "required": [
           "data_bytes",
+          "dht_enabled",
           "disk_free_bytes",
           "fetched_per_hour",
           "harvested_per_hour",
@@ -27664,6 +27665,10 @@
             "format": "int64",
             "description": "Bytes the data directory holds (database, index, state).",
             "minimum": 0
+          },
+          "dht_enabled": {
+            "type": "boolean",
+            "description": "The DHT is on in the settings this process started with. Still true\nwhile the crawler is paused, waits for the VPN or finds no nodes."
           },
           "disk_free_bytes": {
             "type": [
@@ -27750,6 +27755,7 @@
         },
         "example": {
           "data_bytes": 9126805504,
+          "dht_enabled": true,
           "disk_free_bytes": null,
           "fetched_per_hour": 1260.0,
           "harvested_per_hour": 184320.0,

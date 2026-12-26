@@ -239,8 +239,9 @@ fn sealed_before(now_h: i64, floor: Option<i64>) -> i64 {
 /// What the overview needs from the process beyond [`OpsApi`]: the
 /// binary implements it.
 pub trait InsightsSource: Send + Sync + fmt::Debug {
-    /// Unix seconds of the writer's last flush (its last commit), or
-    /// `None` if it hasn't committed since the start.
+    /// Unix seconds of the writer's last flush: its last commit, or its
+    /// last look that found nothing to write and nothing waiting. `None`
+    /// if there was neither since the start.
     fn last_flush(&self) -> Option<i64>;
     /// When the pipeline started (unix seconds).
     fn started_at(&self) -> i64;

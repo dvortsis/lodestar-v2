@@ -92,8 +92,9 @@ const QUEUE: usize = 64;
 
 /// What the API reads beside `OpsApi`.
 pub struct Insights {
-    /// The writer's last commit, unix seconds (0: none yet).
-    last_commit: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// When the writer last had nothing left to write, unix seconds (0:
+    /// not yet): `WriterStats::up_to_date`.
+    up_to_date: Box<dyn Fn() -> u64 + Send + Sync>,
     started_at: i64,
     /// Bumped whenever the recorder writes, for the overview cache.
     recorded: AtomicI64,
@@ -128,14 +129,14 @@ impl Insights {
     pub fn new(monitor: Monitor) -> Insights {
         let started_at = monitor.started_at();
         Insights::with_clock(
-            Box::new(move || monitor.writer_stats().last_commit.load(Ordering::Relaxed)),
+            Box::new(move || monitor.writer_stats().up_to_date()),
             started_at,
         )
     }
 
-    fn with_clock(last_commit: Box<dyn Fn() -> u64 + Send + Sync>, started_at: i64) -> Insights {
+    fn with_clock(up_to_date: Box<dyn Fn() -> u64 + Send + Sync>, started_at: i64) -> Insights {
         Insights {
-            last_commit,
+            up_to_date,
             started_at,
             recorded: AtomicI64::new(0),
             imported: AtomicI64::new(-1),
@@ -175,7 +176,7 @@ impl Insights {
 
 impl InsightsSource for Insights {
     fn last_flush(&self) -> Option<i64> {
-        match (self.last_commit)() {
+        match (self.up_to_date)() {
             0 => None,
             t => Some(t as i64),
         }

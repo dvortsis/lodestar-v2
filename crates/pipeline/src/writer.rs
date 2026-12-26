@@ -118,6 +118,9 @@ pub struct WriterStats {
     pub filter_rebuilds: AtomicU64,
     /// Unix seconds of the last commit.
     pub last_commit: AtomicU64,
+    /// Unix seconds of the last flush tick that found nothing to write and
+    /// nothing waiting to be ([`Writer::flush_counts`]).
+    pub last_idle: AtomicU64,
     /// Stored torrents enriched in the background (imports, older rows,
     /// records from an older parser).
     pub enriched: AtomicU64,
@@ -135,6 +138,17 @@ pub struct WriterStats {
     /// The writer's store writes failing in a row, for `/healthz`
     /// (`2026-11-30-X-healthz-store-writes.md`).
     pub write_failures: WriteFailures,
+}
+
+impl WriterStats {
+    /// Unix seconds up to which everything there was to write is written:
+    /// the last commit, or the last flush with nothing owed (0: neither
+    /// yet). It stands still only while something waits, or the writer
+    /// does.
+    pub fn up_to_date(&self) -> u64 {
+        let of = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        of(&self.last_commit).max(of(&self.last_idle))
+    }
 }
 
 /// Store writes that keep failing, a full disk say: the writer's own
@@ -180,6 +194,13 @@ impl WriteFailures {
     /// over.
     pub fn succeeded(&self) {
         self.since.store(0, Ordering::Relaxed);
+    }
+
+    /// Whether a write failed within [`Self::RECENT`] of `now`, whatever
+    /// has gone through since.
+    fn recent(&self, now: i64) -> bool {
+        let last = self.last.load(Ordering::Relaxed);
+        last != 0 && now.saturating_sub(last) <= Self::RECENT
     }
 
     /// When the current run of failures began, if writes have been
@@ -1137,12 +1158,7 @@ impl Writer {
                     self.hold_retry.backoff.retry_due(unix_now());
                     self.ingest_backoff.retry_due(unix_now());
                     self.verify(&io.retry).await;
-                    if self.retained.is_none() {
-                        self.commit(Vec::new(), Vec::new(), Vec::new(), Vec::new(), &io.retry).await;
-                    } else if self.ingest_backoff.ready() {
-                        self.retry_retained(&io.retry).await;
-                    }
-
+                    self.flush_counts(&io.retry).await;
                     self.note_judged().await;
                     self.scan_turn().await;
                     if unix_now() - self.last_purge >= PURGE_EVERY {
@@ -1491,6 +1507,30 @@ impl Writer {
                 crate::log_events::FILTER_PURGE_FAILED,
                 error = crate::log_events::store_error(&e)
             ),
+        }
+    }
+
+    /// The flush tick's write: the counts since the last one, or the
+    /// waiting batch once its backoff ends. With nothing to write, nothing
+    /// waiting and no write failed lately, it notes when it looked, so a
+    /// quiet node isn't taken for a stalled one (`stale_of` in
+    /// `lodestar_api::insights`).
+    async fn flush_counts(&mut self, retry: &mpsc::Sender<Discovery>) {
+        if self.retained.is_some() {
+            if self.ingest_backoff.ready() {
+                self.retry_retained(retry).await;
+            }
+            return;
+        }
+        let Some(batch) = self.prepare(vec![], vec![], vec![], vec![], vec![]).await else {
+            let now = unix_now();
+            if self.hold_retry.holds.is_empty() && !self.stats.write_failures.recent(now) {
+                self.stats.last_idle.store(now as u64, Ordering::Relaxed);
+            }
+            return;
+        };
+        if let Err(failed) = self.write(batch, retry).await {
+            self.retain(failed);
         }
     }
 
@@ -12775,6 +12815,63 @@ mod tests {
                 .map(|c| c.value)
                 .sum();
             (cohorts, dropped)
+        }
+
+        /// A flush with nothing to write says the writer is up to date, and
+        /// commits nothing for it.
+        #[tokio::test]
+        async fn a_flush_with_nothing_owed_is_up_to_date() {
+            let (mut w, _, _, retry) = parts();
+            assert_eq!(w.stats.up_to_date(), 0, "not looked yet");
+            let before = unix_now() as u64;
+            w.flush_counts(&retry).await;
+            assert!(w.stats.up_to_date() >= before);
+            assert_eq!(w.stats.last_commit.load(Ordering::Relaxed), 0);
+            assert_eq!(w.stats.transactions.load(Ordering::Relaxed), 0);
+            // Something to write is a commit, not an idle look.
+            w.stats.last_idle.store(0, Ordering::Relaxed);
+            let source = SourceId::new(1).unwrap();
+            w.rollups.add(7200, metric::DROPPED, source, 0, 1);
+            w.flush_counts(&retry).await;
+            assert_eq!(w.stats.last_idle.load(Ordering::Relaxed), 0);
+            assert!(w.stats.last_commit.load(Ordering::Relaxed) >= before);
+        }
+
+        /// While a batch waits to be written again, or a hold does, or a
+        /// write has just failed, a flush never says up to date.
+        #[tokio::test]
+        async fn a_flush_with_something_waiting_isnt_up_to_date() {
+            let (mut w, c, _, retry) = parts();
+            fail(&w, "torrents");
+            let r = results_named("Big Buck Bunny");
+            w.commit(vec![leased(&c, r)], vec![], vec![], vec![], &retry)
+                .await;
+            assert!(w.retained.is_some(), "kept");
+            for _ in 0..3 {
+                w.flush_counts(&retry).await;
+                assert_eq!(w.stats.up_to_date(), 0, "in its backoff");
+                w.ingest_backoff = Default::default();
+                w.flush_counts(&retry).await;
+                assert_eq!(w.stats.up_to_date(), 0, "it failed again");
+            }
+            clear(&w);
+            w.ingest_backoff = Default::default();
+            w.flush_counts(&retry).await;
+            assert!(w.retained.is_none(), "written");
+            assert!(w.stats.last_commit.load(Ordering::Relaxed) > 0);
+
+            // Lost, not kept: nothing waits, but the store isn't well.
+            let (mut w, _, _, retry) = parts();
+            w.stats.write_failures.failed(unix_now());
+            w.flush_counts(&retry).await;
+            assert_eq!(w.stats.up_to_date(), 0, "a write just failed");
+            let long_ago = unix_now() - WriteFailures::RECENT - 1;
+            w.stats
+                .write_failures
+                .last
+                .store(long_ago, Ordering::Relaxed);
+            w.flush_counts(&retry).await;
+            assert!(w.stats.up_to_date() > 0, "and none since");
         }
 
         /// A failed write keeps its batch and the counts drained for it:
