@@ -24,6 +24,7 @@ With `dht.coordinated_admission` and `dht.preset_slots` on, the same fault turns
 - **With coordinated admission off,** a wanted key still gets its share:
   - Refused by a full DHT, it goes back to the front of its queue. No wanted key asks again until a lookup of the pool's ends and frees a slot; then they ask first, as many as are missing from the floor, and those refused wait again. If none ends within 30 s (others may hold the slots), it asks again.
   - A crawl key that's refused waits in its back-off, not in a queue, so the pool took the crawl for idle and lent up to the ceiling. Now one counts as waiting for 30 s after its refusal.
+- **What a second peer finder would need:** a choice of which one a wanted key asks. With coordinated admission off, its one lookup could go to the other finder only. The DHT is the only one today.
 - **Unchanged:** one lookup a key, sightings before the walk, the permits, and a run without imports. No new setting, no new metric.
 
 ## Measured in the simulator

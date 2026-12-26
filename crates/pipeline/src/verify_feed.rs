@@ -165,7 +165,7 @@ enum Via {
 struct State {
     store: Store,
     walk: Walk,
-    /// [`Feed::window`].
+    /// [`Feed::window`], for the free places and the walk's share alike.
     window: usize,
     /// Sighted ids taken off the queue and not examined yet, oldest first:
     /// at most [`SIGHTING_BUDGET`].
@@ -179,6 +179,18 @@ struct State {
 }
 
 impl State {
+    fn new(store: Store, walk: Walk, window: usize) -> State {
+        State {
+            store,
+            walk,
+            window,
+            carry: VecDeque::new(),
+            flight: HashMap::new(),
+            recent: VecDeque::new(),
+            recent_at: HashMap::new(),
+        }
+    }
+
     /// Tops the carried sightings up from the queue, to
     /// [`SIGHTING_BUDGET`] at most.
     fn refill(&mut self, queue: &mut mpsc::Receiver<i64>) {
@@ -229,15 +241,7 @@ pub(crate) async fn run(feed: Feed) {
         now,
     } = feed;
     let walk: Walk = store.verify_walk().unwrap_or_default();
-    let mut state = Some(State {
-        store,
-        walk,
-        window,
-        carry: VecDeque::new(),
-        flight: HashMap::new(),
-        recent: VecDeque::new(),
-        recent_at: HashMap::new(),
-    });
+    let mut state = Some(State::new(store, walk, window));
     let authority = coordinator.authority().clone();
     loop {
         // Leases that ended since the last tick.
@@ -251,7 +255,7 @@ pub(crate) async fn run(feed: Feed) {
         for (k, _) in &ended {
             st.flight.remove(k);
         }
-        let room = window.saturating_sub(st.flight.len());
+        let room = st.window.saturating_sub(st.flight.len());
         // A bounded share of the queue: the rest wait there, and it drops
         // and counts past [`SIGHTINGS`] (`queue_full`).
         st.refill(&mut sightings);
@@ -567,16 +571,8 @@ mod tests {
 
     fn state(store: Store) -> State {
         let walk = store.verify_walk().unwrap();
-        State {
-            store,
-            walk,
-            // No share of its own, unless a test gives it one.
-            window: 0,
-            carry: VecDeque::new(),
-            flight: HashMap::new(),
-            recent: VecDeque::new(),
-            recent_at: HashMap::new(),
-        }
+        // No share of its own, unless a test gives it one.
+        State::new(store, walk, 0)
     }
 
     fn ids(p: &Picked) -> Vec<i64> {
