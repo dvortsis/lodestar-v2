@@ -14,6 +14,7 @@ pub mod restart;
 
 use std::sync::{Arc, Mutex};
 
+use lodestar_api::companions::CompanionsApi;
 use lodestar_api::dto::events::{RebuildEvent, RebuildPhase};
 use lodestar_api::dto::ops::InterfaceState;
 use lodestar_api::ops::{BoxFuture, OpsApi};
@@ -65,6 +66,7 @@ pub struct System {
     /// The companion manager's snapshot (CMP-6's row); `None` when
     /// companions are off for this run.
     pub companions: Option<watch::Receiver<Snapshot>>,
+    pub companions_api: Option<Arc<dyn CompanionsApi>>,
     /// The saved download clients and Torznab address, and the channels.
     pub integrations: watch::Receiver<Integrations>,
     pub notifications: watch::Receiver<Notifications>,
@@ -76,6 +78,7 @@ pub struct Rows {
     pub trackers: u64,
     pub updates: Option<UpdatesRow>,
     pub companions: Option<watch::Receiver<Snapshot>>,
+    pub companions_api: Option<Arc<dyn CompanionsApi>>,
     pub workers: Arc<dyn WorkersApi>,
 }
 
@@ -156,9 +159,10 @@ fn crawl_state(on: bool, paused: bool, waiting: bool) -> ConnectionState {
     }
 }
 
-/// The Companions row: how many companions Lodestar installed, `on` when
-/// any is. `off` with no count when companions are off for this run.
-fn companions_row(snapshot: Option<&watch::Receiver<Snapshot>>) -> Connection {
+/// The Companions row: how many Lodestar installed, and how many you added
+/// yourself, which it talks to as well. `off` with neither, and when
+/// companions are off for this run.
+fn companions_row(snapshot: Option<&watch::Receiver<Snapshot>>, added: Option<u64>) -> Connection {
     let installed = snapshot.map(|rx| {
         rx.borrow()
             .companions
@@ -167,11 +171,12 @@ fn companions_row(snapshot: Option<&watch::Receiver<Snapshot>>) -> Connection {
             .count() as u64
     });
     Connection {
+        added,
         count: installed,
         kind: ConnectionKind::Companions,
         last_checked_at: None,
         settings: "companions".to_string(),
-        state: Some(on_off(installed.is_some_and(|n| n > 0))),
+        state: Some(on_off(installed.unwrap_or(0) + added.unwrap_or(0) > 0)),
     }
 }
 
@@ -188,6 +193,7 @@ fn integrations_row(integrations: &Integrations, notifications: &Notifications) 
     let set_up =
         integrations.clients.len() + usize::from(!integrations.torznab_url.is_empty()) + channels;
     Connection {
+        added: None,
         count: Some(set_up as u64),
         kind: ConnectionKind::Integrations,
         last_checked_at: None,
@@ -200,6 +206,7 @@ fn integrations_row(integrations: &Integrations, notifications: &Notifications) 
 /// workers have joined. `None` when that couldn't be read.
 pub fn workers_row(list: Option<&WorkerList>) -> Connection {
     Connection {
+        added: None,
         count: list.map(|l| l.workers.len() as u64),
         kind: ConnectionKind::Workers,
         last_checked_at: None,
@@ -213,9 +220,11 @@ impl System {
         &self,
         sources: Option<u64>,
         workers: Option<&WorkerList>,
+        added: Option<u64>,
         subscriptions: Option<(u64, Option<u64>)>,
     ) -> Vec<Connection> {
         let row = |kind, settings: &str, state, count, last_checked_at| Connection {
+            added: None,
             count,
             kind,
             last_checked_at,
@@ -270,7 +279,7 @@ impl System {
                     updates.and_then(|(_, at)| at).map(|t| t.max(0) as u64),
                 )
             },
-            companions_row(self.companions.as_ref()),
+            companions_row(self.companions.as_ref(), added),
             workers_row(workers),
         ]
     }
@@ -292,6 +301,7 @@ impl System {
             trackers,
             updates,
             companions,
+            companions_api,
             workers,
         } = rows;
         let restart = Restart::global().clone();
@@ -319,6 +329,7 @@ impl System {
             trackers,
             updates,
             companions,
+            companions_api,
             integrations: settings.subscribe(),
             notifications: settings.subscribe(),
             workers,
@@ -372,6 +383,14 @@ impl SystemApi for System {
                     .count() as u64
             });
             let workers = self.workers.list().await.ok();
+            let added = match &self.companions_api {
+                Some(api) => api
+                    .list()
+                    .await
+                    .ok()
+                    .map(|all| all.iter().filter(|c| c.added.is_some()).count() as u64),
+                None => Some(0),
+            };
             // Off the runtime: a revert holds the address lock across a save.
             let address = self.address.clone();
             let address_change = tokio::task::spawn_blocking(move || address.change())
@@ -383,7 +402,7 @@ impl SystemApi for System {
                 address_change,
                 build: info::build(),
                 channel: info::channel(),
-                connections: self.connections(sources, workers.as_ref(), subscriptions),
+                connections: self.connections(sources, workers.as_ref(), added, subscriptions),
                 data,
                 data_formats: DataFormats {
                     index: IndexVersion::CURRENT.dir_name(),
@@ -475,7 +494,7 @@ mod tests {
 
     #[test]
     fn the_companions_row_counts_what_lodestar_installed() {
-        let off = companions_row(None);
+        let off = companions_row(None, Some(0));
         assert_eq!(
             (off.kind, off.state, off.count, off.settings.as_str()),
             (
@@ -486,7 +505,7 @@ mod tests {
             )
         );
         let (tx, rx) = watch::channel(Snapshot::default());
-        let none = companions_row(Some(&rx));
+        let none = companions_row(Some(&rx), Some(0));
         assert_eq!(
             (none.state, none.count),
             (Some(ConnectionState::Off), Some(0))
@@ -502,9 +521,16 @@ mod tests {
                 present("prowlarr", None),
             ]
         });
-        let one = companions_row(Some(&rx));
+        let one = companions_row(Some(&rx), Some(0));
         assert_eq!((one.state, one.count), (Some(ConnectionState::On), Some(1)));
         assert_eq!(one.last_checked_at, None);
+        // One you run yourself is talked to too.
+        tx.send_modify(|s| s.companions.clear());
+        let own = companions_row(Some(&rx), Some(1));
+        assert_eq!(
+            (own.state, own.count, own.added),
+            (Some(ConnectionState::On), Some(0), Some(1))
+        );
     }
 
     #[test]

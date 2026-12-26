@@ -146,7 +146,7 @@ describe('the registry keeps long strings off the first view (X-settings-registr
 		expect((await aboutOf(byId('crawler'))).purpose?.()).toBe(
 			'Adjust discovery, fetch limits and peer transport.'
 		);
-		expect((await aboutOf(byId('network'))).notice?.()).toMatch(/read-only/);
+		expect((await aboutOf(byId('network'))).notice?.()).toMatch(/can only be read here/);
 		expect((await aboutOf(byId('trackers'))).purpose).toBeTypeOf('function');
 		expect((await aboutOf(byId('language'))).purpose).toBeTypeOf('function');
 		// A screen without one, or one its file's module doesn't name, has none.

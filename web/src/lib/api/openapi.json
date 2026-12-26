@@ -15831,6 +15831,7 @@
       "Connection": {
         "type": "object",
         "required": [
+          "added",
           "count",
           "kind",
           "last_checked_at",
@@ -15838,6 +15839,15 @@
           "state"
         ],
         "properties": {
+          "added": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The companions you added yourself, beside the `count` Lodestar\ninstalled. Null for every other kind.",
+            "minimum": 0
+          },
           "count": {
             "type": [
               "integer",
@@ -28409,6 +28419,7 @@
           "channel": "stable",
           "connections": [
             {
+              "added": null,
               "count": null,
               "kind": "dht",
               "last_checked_at": null,

@@ -216,7 +216,7 @@
 	"insights_overview_intensity_locked": "Crawler intensity: {level}. Set by {variable}.",
 	"insights_overview_chunk_failed": "This part of the page could not be loaded. Check your connection, then try again.",
 	"insights_overview_palette_section": "Insights",
-	"insights_stage_na": "Not available yet",
+	"insights_stage_na": "No data",
 	"insights_stage_breadcrumb": "Breadcrumb",
 	"insights_stage_kpis": "At a glance",
 	"insights_stage_time_event": "Event time, in {tz}",
@@ -376,5 +376,5 @@
 	"insights_overview_open_hour": "The latest hour is still running.",
 	"insights_overview_open_day": "The latest day is still running.",
 	"insights_overview_vs_previous_points": "points vs previous period",
-	"insights_stage_more_na": "Not available yet: {names}"
+	"insights_stage_more_na": "No data: {names}"
 }

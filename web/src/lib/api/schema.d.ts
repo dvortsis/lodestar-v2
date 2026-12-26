@@ -4965,6 +4965,12 @@ export interface components {
         Connection: {
             /**
              * Format: int64
+             * @description The companions you added yourself, beside the `count` Lodestar
+             *     installed. Null for every other kind.
+             */
+            added: number | null;
+            /**
+             * Format: int64
              * @description How many: trackers asked, sources running that connect out, lists
              *     enabled, integrations and channels set up, companions installed,
              *     workers joined. Null for the DHT and updates, and where it couldn't
@@ -11650,6 +11656,7 @@ export interface components {
          *       "channel": "stable",
          *       "connections": [
          *         {
+         *           "added": null,
          *           "count": null,
          *           "kind": "dht",
          *           "last_checked_at": null,

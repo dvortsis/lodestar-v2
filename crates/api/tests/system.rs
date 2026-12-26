@@ -53,6 +53,7 @@ fn pending() -> AddressChange {
 fn info(method: RestartMethod, address: Option<AddressChange>) -> SystemInfo {
     let available = method == RestartMethod::Reexec;
     let none = |kind, settings: &str| Connection {
+        added: None,
         count: None,
         kind,
         last_checked_at: None,
@@ -71,6 +72,7 @@ fn info(method: RestartMethod, address: Option<AddressChange>) -> SystemInfo {
         channel: Channel::Dev,
         connections: vec![
             Connection {
+                added: None,
                 count: None,
                 kind: ConnectionKind::Dht,
                 last_checked_at: None,
@@ -78,6 +80,7 @@ fn info(method: RestartMethod, address: Option<AddressChange>) -> SystemInfo {
                 state: Some(ConnectionState::Paused),
             },
             Connection {
+                added: None,
                 count: Some(10),
                 kind: ConnectionKind::Trackers,
                 last_checked_at: None,
@@ -85,6 +88,7 @@ fn info(method: RestartMethod, address: Option<AddressChange>) -> SystemInfo {
                 state: Some(ConnectionState::On),
             },
             Connection {
+                added: None,
                 count: Some(0),
                 kind: ConnectionKind::Sources,
                 last_checked_at: None,
@@ -92,6 +96,7 @@ fn info(method: RestartMethod, address: Option<AddressChange>) -> SystemInfo {
                 state: Some(ConnectionState::Off),
             },
             Connection {
+                added: None,
                 count: Some(2),
                 kind: ConnectionKind::BlocklistSubscriptions,
                 last_checked_at: Some(1_792_670_000),

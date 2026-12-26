@@ -1054,7 +1054,7 @@ It needs a signed-in session, like the rest of Settings. Version details aren't 
   - blocklist subscriptions (§20.13), and when one was last fetched;
   - integrations and notification channels: how many are set up, as delivery would use them;
   - updates (on or off, and when it last checked);
-  - companion downloads (§18.10): how many are installed, whose programs make connections of their own;
+  - companions (§18.10): how many are installed and how many you added, all of which make connections of their own;
   - workers (§19): on while the cluster port serves, and how many have joined.
 
   Each row says what this server really does, from what runs and not from what is asked for ("Trackers: On · 10 enabled"). Two things on the list run without your choice: the DHT, which is what Lodestar is, and the lookups at the built-in trackers, which Settings → Trackers turns off. `crates/lodestar/tests/connections.rs` names the row of every source file that opens a connection, and fails for one that has none.

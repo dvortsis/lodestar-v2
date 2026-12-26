@@ -137,8 +137,10 @@
 						: c.kind === 'workers'
 							? m.settings_about_conn_joined
 							: m.settings_about_conn_count)(count),
+			c.added && m.settings_about_conn_added({ count: formatCount(c.added, locale) }),
 			c.kind === 'dht' && c.state === 'paused' && m.settings_about_conn_dht_paused(),
-			c.kind === 'companions' && count && m.settings_about_conn_companions_own()
+			c.kind === 'workers' && c.state === 'on' && !count && m.settings_about_conn_none_joined(),
+			c.kind === 'companions' && c.state === 'on' && m.settings_about_conn_companions_own()
 		]
 			.filter(Boolean)
 			.join(' · ');

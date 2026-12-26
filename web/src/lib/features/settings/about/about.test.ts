@@ -139,6 +139,7 @@ describe('the screen', () => {
 			applyLocale(lang);
 			const connections = [
 				{
+					added: null,
 					kind: 'workers',
 					state: 'on',
 					count: 2,
@@ -156,6 +157,48 @@ describe('the screen', () => {
 			expect(item.textContent!.trim().replace(/\s+/g, ' ')).toMatch(line);
 		}
 	);
+	it('says what each connection really does', async () => {
+		const row = (
+			kind: string,
+			state: string | null,
+			count: number | null,
+			added = null as number | null
+		) => ({
+			added,
+			kind,
+			state,
+			count,
+			last_checked_at: null,
+			settings: 'none'
+		});
+		for (const [connection, text] of [
+			[row('dht', 'paused', null), 'DHT and peers: Paused · still answers other nodes'],
+			[row('trackers', 'waiting', 10), 'Trackers: Waiting for the VPN · 10 enabled'],
+			[row('sources', null, null), 'Sources and plugins: Unknown'],
+			[row('integrations', 'off', 0), 'Integrations and notifications: Off'],
+			[row('integrations', 'on', 2), 'Integrations and notifications: On · 2 set up'],
+			[row('updates', null, null), 'Updates: Not available here'],
+			[
+				row('companions', 'on', 1, 1),
+				'Companions: On · 1 installed · 1 added · these programs make connections of their own'
+			],
+			[row('companions', 'off', 0, 0), 'Companions: Off'],
+			[row('workers', 'on', 0), 'Workers: On · none joined'],
+			[row('workers', 'on', 1), 'Workers: On · 1 joined']
+		] as const) {
+			const connections = [connection] as unknown as System['connections'];
+			vi.mocked(fetch).mockImplementation(async (input) =>
+				String(input).includes('/system') ? json(info({ connections })) : json({}, 500)
+			);
+			const { unmount } = render(AboutScreen);
+			const name = text.split(':')[0]!;
+			const item = await screen.findByText(
+				(_, el) => el?.tagName === 'LI' && el.textContent!.trim().startsWith(`${name}:`)
+			);
+			expect(item.textContent!.trim().replace(/\s+/g, ' ')).toBe(text);
+			unmount();
+		}
+	});
 	it('prints the tagline once (the lockup), marks external links with an icon and shows dates as text', async () => {
 		vi.mocked(fetch).mockImplementation(async (input) =>
 			String(input).includes('/system')
