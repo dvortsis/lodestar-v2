@@ -176,7 +176,7 @@ fn system_reports_and_restarts_in_place() {
     let first = json_request(port, "GET", "/api/v1/system", &cookie, "");
     assert!(first.starts_with("HTTP/1.0 200"), "{first}");
     let info = body(&first);
-    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(info["version"], env!("LODESTAR_BUILD_VERSION"));
     assert_eq!(info["repository"], env!("CARGO_PKG_REPOSITORY"));
     assert_eq!(info["restart"]["available"], true);
     // `serve` on Unix is the supervisor, which restarts its child (§12.2).

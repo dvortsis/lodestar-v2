@@ -1,5 +1,11 @@
 <script lang="ts">
-	import { PAGE_BODY_WIDE, PAGE_FRAME, PAGE_H1, PAGE_HEADER } from '$lib/ui/layout/classes';
+	import {
+		PAGE_ACTIONS,
+		PAGE_BODY,
+		PAGE_FRAME,
+		PAGE_H1,
+		PAGE_HEADER
+	} from '$lib/ui/layout/classes';
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
 	// The Alerts list (§10.8): one row per saved search, in the server's order, with the server's
@@ -25,6 +31,7 @@
 	import { createAlertsList } from './list.svelte';
 	import ChannelBadges from './ChannelBadges.svelte';
 	import PauseToggle from './PauseToggle.svelte';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 
 	const list = createAlertsList();
 	const locale = $derived(currentLocale());
@@ -117,24 +124,24 @@
 		const t = setTimeout(() => (slow = true), SKELETON_DELAY_MS);
 		return () => clearTimeout(t);
 	});
+
+	pageTitle(() => m.alerts_title());
 </script>
 
 <div class={PAGE_FRAME} data-page-frame="">
-	<section
-		class={PAGE_BODY_WIDE}
-		aria-labelledby="alerts-heading"
-		aria-busy={showSkeleton || undefined}
-	>
+	<section class={PAGE_BODY} aria-labelledby="alerts-heading" aria-busy={showSkeleton || undefined}>
 		<header class={PAGE_HEADER}>
 			<h1 id="alerts-heading" class={PAGE_H1} tabindex="-1" bind:this={heading}>
 				{m.alerts_title()}
 			</h1>
-			<Button variant="primary" onclick={openCreate} data-testid="alerts-new">
-				{m.alerts_new()}
-			</Button>
-			<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/alerts"
-				>{m.help_link_alerts()}</a
-			>
+			<div class={PAGE_ACTIONS}>
+				<Button variant="primary" onclick={openCreate} data-testid="alerts-new">
+					{m.alerts_new()}
+				</Button>
+				<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/alerts"
+					>{m.help_link_alerts()}</a
+				>
+			</div>
 		</header>
 
 		{#if list.error}

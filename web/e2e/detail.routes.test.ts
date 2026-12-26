@@ -54,15 +54,12 @@ for (const [themeId, colorMode] of [
 				// Parsed loads when its section scrolls near
 				await page.locator('[data-section="parsed"]').scrollIntoViewIfNeeded();
 				await expect(page.getByTestId('detail-parsed-years')).toHaveText('2019');
-				// the page is the shared frame (X-page-frame): left-aligned at the gutter, up to 80 rem;
-				// its summary keeps the manuscript width
-				const box = await page.locator('main [data-page-frame] > div').boundingBox();
+				// the page fills the shared frame (X-va-page-frame-b), and its header fills the page
+				const box = await page.locator('main .ls-detail-page').boundingBox();
 				const head = await page.locator('main [data-page-frame] header').boundingBox();
-				expect(head!.width).toBeLessThanOrEqual(720 + 1);
-				const summary = await page.locator('[data-section="summary"]').boundingBox();
-				expect(summary!.width).toBeLessThanOrEqual(720 + 1);
+				expect(head!.width).toBe(box!.width);
 				const gutter = page.viewportSize()!.width >= 640 ? 24 : 16;
-				const want = Math.min(page.viewportSize()!.width - 2 * gutter, 1280);
+				const want = Math.min(page.viewportSize()!.width - 2 * gutter, 1536);
 				expect(Math.abs(box!.width - want)).toBeLessThanOrEqual(1);
 				await settled(page);
 				await expectNoA11yViolations(page);
