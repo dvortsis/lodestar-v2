@@ -704,6 +704,7 @@ placement:
   - X-release-sheet
   - X-release-level
   - X-vs-bitmagnet-testerbox
+  - X-vs-bitmagnet-inputs
   - X-update-notice-guide
   - X-update-failure-words
   - X-requeue-size-v10
@@ -1029,6 +1030,7 @@ placement:
   - X-cmp-handover-followups
   - X-cmp-egress-api
   - X-cmp-real-smoke
+  - X-cmp-first-start
   - X-cmp-privilege-refusal-ci
   - X-gluetun-leak
   - X-gluetun-leak-cmp
