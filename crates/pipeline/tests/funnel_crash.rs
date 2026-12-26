@@ -24,7 +24,7 @@ use lodestar_sources::{
     BoxFuture, Consent, Found, Kind, Loss, Manifest, PluginError, PoolConfig, Priority, Risk,
     SourceCtx, SourcePlugin, Stage,
 };
-use lodestar_store::unverified::{Network, NewUnverified};
+use lodestar_store::unverified::{Network, NewUnverified, PurgeCursor};
 use lodestar_store::{
     Prepared, RepairCodes, RepairOptions, Repaired, SearchableCodes, SourceId, SourceState, Store,
     StoreConfig,
@@ -643,6 +643,33 @@ fn a_disabled_sources_keys_end_at_the_start() {
     let run = rig.run();
     assert_eq!(run.authority().len(), 0);
     run.crash().is((4, 1, 3, 0, 0));
+}
+
+/// Counts that wait for the next flush while their source is purged go with
+/// its others: neither that flush nor a restart brings one back.
+#[test]
+fn a_purged_sources_waiting_counts_go_with_it() {
+    let rig = Rig::new(5);
+    let (run, tokens) = rig.first_stored();
+    // Found and lost since the last flush.
+    run.lease(rig.key(4));
+    run.lose(rig.key(1), tokens[1]);
+    let mut store = rig.store();
+    store.begin_source_purge(rig.source, now()).unwrap();
+    let mut cursor = Some(PurgeCursor::START);
+    while let Some(c) = cursor {
+        cursor = store.purge_source(rig.source, c, 100).unwrap().next;
+    }
+    store.finish_source_purge(rig.source, now()).unwrap();
+    // And one lost after it.
+    run.lose(rig.key(2), tokens[2]);
+    run.stop().is((0, 0, 0, 0, 0));
+    rig.run().stop().is((0, 0, 0, 0, 0));
+    rig.repair_changes_nothing();
+    for m in [metric::HARVESTED, metric::STORED] {
+        let left = rig.store().rollup(m, i64::MIN, i64::MAX).unwrap();
+        assert_eq!(left, [], "metric {m}");
+    }
 }
 
 /// A queue an earlier build kept isn't trusted: its rows' ends may have

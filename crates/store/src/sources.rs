@@ -127,6 +127,18 @@ pub(crate) fn stopped_mask(conn: &Connection) -> Result<u64> {
     Ok(mask)
 }
 
+/// The bits of every purged source: nothing is counted or queued for one.
+/// Call it inside the write's transaction, as [`stopped_mask`].
+pub(crate) fn purged_mask(conn: &Connection) -> Result<u64> {
+    let mut stmt = conn.prepare_cached("SELECT id FROM sources WHERE state = ?1")?;
+    let ids = stmt.query_map([SourceState::Purged as i64], |r| r.get::<_, i64>(0))?;
+    let mut mask = 0;
+    for id in ids {
+        mask |= 1u64 << SourceId::from_sql(id?)?.get();
+    }
+    Ok(mask)
+}
+
 /// Where a source's consent record lives in `settings`: this, then the
 /// plugin's manifest id. Its text is the sources crate's to encode.
 const CONSENT_KEY: &str = "sources.consent.";
@@ -416,6 +428,9 @@ impl Store {
         // And keys of its that ended or were found while it ran.
         queue_log::fold(&tx)?;
         tx.execute("DELETE FROM fetch_queue WHERE source = ?1", [id.0])?;
+        // And counts flushed since the purge deleted its others. From here
+        // [`Store::write`] writes none.
+        crate::unverified::drop_counts(&tx, id)?;
         tx.execute(
             "DELETE FROM settings WHERE key = ?1",
             [format!("{PURGING_KEY}{plugin}")],
@@ -687,8 +702,9 @@ impl Store {
     /// attempts and whether it's private. Every other row names no holder
     /// from then on. It adds and removes none: a row comes and goes in the
     /// transaction that counts its key's find and end
-    /// ([`WriteBatch::queue`](crate::WriteBatch::queue)). A key in `keys`
-    /// twice is saved as its first entry says.
+    /// ([`WriteBatch::queue`](crate::WriteBatch::queue)). Only where those
+    /// changes were dropped since the start are `keys` the whole queue. A key
+    /// in `keys` twice is saved as its first entry says.
     /// Durable once it returns, a power loss included.
     pub fn refresh_fetch_queue(&mut self, keys: &[QueuedKey]) -> Result<()> {
         self.durably(|s| {
