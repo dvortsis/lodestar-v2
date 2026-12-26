@@ -1182,3 +1182,40 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-26T06:18Z: #1786 re-review: merge after fixes (the scroll restore on Insights; loop guard with very short pages). Runner reads the last difference.
 - 2026-12-26T06:26Z: X-cmp-first-start-b texts and sizes granted (companions start failure 1,102 B; Updates screen +69 B). New small workflow systemd-unit.yml (ubuntu-22.04 and latest, only when the unit changes, not required).
 - 2026-12-26T06:36Z: #1796 merged (1a28f66a8).
+- 2026-12-26T06:41Z: read and approved, waiting for CI: #1786 at 20d4c96b (Discover 37,379 B, Insights overview 51,895 B), #1798 at dc7ea3dc (drawer 29,102 B; a search for a single hit asks nobody), #1801 X-flake-insights-print at bfee8931 (the printed report always took two Letter pages with a browser's margins; now one, with room; its order on paper is the wide screen's: 1.0 release notes, small).
+- 2026-12-26T06:45Z: #1799 review: merge after fixes (the menu's reload with the server down; keyboard and screen reader below 1024 px; the line must go when the part comes). Slot 4 pushes after #1786 and #1798 are merged: tell them. First load up to +80 B.
+- 2026-12-26T06:49Z: #1802 X-cmp-first-start-b open at 22d1de63, fresh review running.
+- 2026-12-26T06:51Z: #1797 review: merge after fixes (absence tests that look too early; untested wiring; the Compose route for the service incomplete; a printed command that is refused). Runner reads the difference. Guide lines in M8-DOC-3b-5.
+- 2026-12-26T06:52Z: #1800 review: merge after fixes (a request left behind after a day without a restart; guide 4.8; a log help text; tests). Reviewer a38262236e1caffcb reads check.rs's difference.
+- 2026-12-26T06:52Z: #1803 X-worker-prepare-panic open at 8a9edfa8, the runner reads it.
+- 2026-12-26T06:52Z: #1803 at 8a9edfa8 read and approved by the runner (unwind paths checked); merge when green, before G-cr-qual's commit is named (15:00Z). X-ci-steady's last push waits for #1786, #1797, #1798, #1799, #1800.
+- 2026-12-26T06:52Z: #1804 X-pill-focus at 8458e290 read and approved; merge when green.
+- 2026-12-26T06:58Z: #1786 X-va-large-text merged → 9b9d403f. Its branch stays for slot 7.
+- 2026-12-26T07:06Z: #1802 review: merge after fixes (NoExecPaths needs '-', else some drop-ins stop the service; folder made before the check; text needs the restart). Reviewer acc1899a6c2b25ea8 reads the difference. Owner to be named: ExecPaths also lifts an administrator's own noexec mount for the two folders.
+- 2026-12-26T07:06Z: the runner cancelled #1802's three runs at 22d1de63 (its next push replaces them).
+- 2026-12-26T07:13Z: #1805 X-search-box-large-text at 302373a6 read and approved; merge when green.
+- 2026-12-26T07:20Z: #1800's answers accepted (Updates screen 45,946 B); push follows.
+- 2026-12-26T07:21Z: M8-DR starts on 9b9d403f (slot 8). #1800: Updates screen 46,105 B.
+- 2026-12-26T07:21Z: #1804 X-pill-focus merged → ba2b49ef.
+- 2026-12-26T07:22Z: #1799's points fixed locally at slot 4; part b's sizes granted (Companions +232, Updates +209).
+- 2026-12-26T07:31Z: #1801 X-flake-insights-print merged → f665f76f.
+- 2026-12-26T07:37Z: #1805 X-search-box-large-text merged → b073d330; slice/X-va-results-list stays for X-guide-shots-refresh.
+- 2026-12-26T07:39Z: #1798 X-open-means-open merged → da86bc13; slot 1 released.
+- 2026-12-26T07:39Z: M8-DOC-3b-3 approved at 8899fef1; PR follows with main in; before #1800 (both touch 4.8).
+- 2026-12-26T07:42Z: #1806 M8-DOC-3b-3 (with -4) at 5f5ad932 read and approved; merge when green. A small guide PR for chapter 8 follows #1797 and #1802 (slot 5).
+- 2026-12-26T07:50Z: #1803 X-worker-prepare-panic merged → 99a02d5a: candidate for G-cr-qual's commit (all four named changes are in); needs main's CI green.
+- 2026-12-26T07:50Z: main's CI and web green at 1a28f66a and ba2b49ef (last_green for state.json: ba2b49ef).
+- 2026-12-26T07:58Z: #1799 X-part-missing at b9c05333 read and approved; drawer 29,390 B, first load +139 (48 B left under the total), Search route +139 (100 B left), others as in its size file; merge when green.
+- 2026-12-26T08:12Z: M8-DR's first four musts → X-dr-must-a (slot 7, 1.0; r66: deps on R-v1-cut and G-v1-design): the About page's list of connections; restart tray over the save bar on phones; false warning on "/"; Help → Alerts. #1800 pushes after #1806.
+- 2026-12-26T08:15Z: About's list "everything Lodestar connects to" lacks the public trackers (on by default) and says "Not in this version" for workers and integrations → X-dr-must-a (slot 7; also corrects architecture's About list, "Nothing on the list runs without your choice except the DHT": trackers too). New lead, runner's wording, told the owner: "Lodestar sends no usage data to anyone. This is everything it connects to, and each row opens its settings. Whoever it connects to can see your public IP address, or your VPN's."
+- X-pause-trackers (slot 2, 1.0; r66: R-v1-cut dep, G-cr-qual if in by 15:00Z): Pause also stops asking trackers, the runner's ruling (as the DHT's scrape already does), told the owner. 1.0 release notes.
+- 2026-12-26T08:15Z: #1799 X-part-missing merged → 6a8cf891.
+- 2026-12-26T08:19Z: X-pause-trackers under way (slot 2), also: a round caught halfway by a pause no longer stores torrents as dead. Deadline for G-cr-qual's commit: ready by 13:30Z, word by 11:00Z. While paused the DHT still answers, workers go on (their own pause), the torrent cache and Prowlarr have their own switches.
+- 2026-12-26T08:23Z: #1806 M8-DOC-3b-3 (with -4) merged → b58f65ba.
+- 2026-12-26T08:23Z: main's heavy jobs (CI-heavy-*) give way to the next merge, so 99a02d5a won't be fully green. For G-cr-qual's commit: after X-pause-trackers' merge HOLD ALL MERGES until main's CI there has ended (about 40 to 60 min), then name it.
+- 2026-12-26T08:31Z: #1807 X-part-missing-b read by me, approved at 9d3ba9b6 (sizes granted, +12 and +16 B over the first grant: Companions +244, Updates +225, Insights +187, Logging +178, Filters +162, eleven more +13 to 60). After its merge slot 4 is RELEASED.
+- 2026-12-26T08:43Z: #1802 approved at 9c70b2ac (reviewer: merge, 11 mutations caught). Its text lacks daemon-reload → #1797. r66: register M8-DOC-3b-5 in slices.yaml.
+- 2026-12-26T08:47Z: #1807 X-part-missing-b merged → cab40e84. Slot 4 RELEASED.
+- 2026-12-26T08:53Z: M8-DR's list (at 9b9d403f; 67 screens, 1,070 captures, all themes, Chinese, simulated states): no new must beyond X-dr-must-a's four; 20 small ones all go into 1.0: X-dr-small-a (Search, Builder, detail) and X-dr-small-b (the rest, the design gate's evidence, all pictures redrawn once), both slot 8. Also: a switch for content.torznab_adult in Outputs → Torznab (off by default, the same 18+ confirmation; told the owner); mail words: neither TLS nor STARTTLS recommended over the other (guide 5.x: slot 5). Rest is 1.1. r66: R-v1-cut and G-v1-design deps gain both.
+- 2026-12-26T09:10Z: X-idle-not-stalled (slot 8, 1.0, from M8-DR): with the DHT off, a healthy server says 'Counting has stalled' and Degraded after 120 s without anything to save; also reaches notifications. The writer notes when it owes nothing. r66: R-v1-cut dep; release note. Told the owner.
+- 2026-12-26T09:18Z: #1797 read and approved at 00c20a81 (contains #1802 at 7b33fd88, which merges first). X-dr-must-a's texts approved; its test crates/lodestar/tests/connections.rs holds every outgoing connection to a row on About or a reason.

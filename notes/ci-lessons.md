@@ -13,6 +13,8 @@ The runner's running list: one line per cause, newest first, with the rule that 
 
 Beside these, two runs stalled for five minutes while fetching the code, and tested nothing: a short limit and a second try (X-ci-steady).
 
+- **The printed Insights page took two Letter pages once** (1024 px). Fixed (X-flake-insights-print). It was a real fault: with a browser's own margins it always took two, but the test printed without margins and had less than a line to spare. Rules: a test sets things up the way people have them; a layout or a limit that must fit gets room for one more line, and its test tries that line. Why CI printed without the web font once isn't known.
+- **Tests that check that something is absent before the part that would show it has loaded** (review, not a red run; three files). They pass whatever the code does. Rule: wait for the part first, then look; undo the condition once and see the test go red.
+
 ## Open causes
-- **The printed Insights page took two Letter pages once** (1024 px). It had 8 to 16 px to spare, less than a line; without its web font it always takes two. A fault for people too. Fix: room for two to three lines (X-flake-insights-print). Rule: a layout or a limit that must fit gets room for one more line, and its test tries that line.
 - **A stalled checkout:** three times between 2026-12-25T23:47Z and 2026-12-26T05:45Z. X-ci-steady.

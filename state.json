@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-26T06:39:03Z",
+  "updated_at": "2026-12-26T09:40:16Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-26T06:39:03Z",
+  "last_heartbeat": "2026-12-26T09:40:16Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9536,9 +9536,9 @@
     ],
     "last_heartbeat_note": "2026-12-26T00:26Z: 1759f488 red on two flakes outside its change (companion pin tool's faked gpg time; companions limits.rs, a start without output), slice X-flake-companion-start; web green at 508c0ac4; newer runs in progress. Last green 8c879f21.",
     "last_green": {
-      "commit": "29820c2d997a4dda113b64c4f78dbe230bb96676",
-      "at": "2026-12-26T06:39:03Z",
-      "note": "CI and web green; the merges after it are still running"
+      "commit": "b58f65ba8dee8b2e4ed5960217d191d03e1af3ba",
+      "at": "2026-12-26T09:40:16Z",
+      "note": "CI and web green; the merge after it is still running"
     }
   },
   "ops": [
@@ -11940,94 +11940,94 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-26T06:39:03Z",
+    "updated": "2026-12-26T09:40:16Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-open-means-open",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Resting on a result or comparing torrents asks no tracker any more: the review's points. The slot is released afterwards",
-        "since": "2026-12-26T06:39:03Z",
-        "status": "active",
+        "doing": "Released (owner, 2026-12-26: scale down): refilled only for work 1.0 needs that nobody with room can take",
+        "since": "2026-12-26T09:40:16Z",
+        "status": "idle",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
       },
       {
         "slot": 2,
-        "slice": "X-worker-prepare-panic",
+        "slice": "X-pause-trackers",
         "role": "build",
         "agent": "claude",
-        "doing": "A worker that fails on one torrent goes on with the next: last checks. Then steadier CI (a second try for a stalled download, room in the size limits), and the slot is released",
-        "since": "2026-12-26T06:39:03Z",
+        "doing": "Pausing the crawler also stops asking trackers: last checks, before the 24-hour crawl. Then steadier CI, and the slot is released",
+        "since": "2026-12-26T09:40:16Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn8rS1ftrSjA1hGU236"
       },
       {
         "slot": 3,
-        "slice": "X-flake-insights-print",
+        "slice": "X-vs-bitmagnet-testerbox",
         "role": "build",
         "agent": "claude",
-        "doing": "The printed Insights page gets room to spare on Letter paper. The bitmagnet comparison on testerbox follows after the crawls",
-        "since": "2026-12-26T06:39:03Z",
+        "doing": "Waits for testerbox: the comparison with bitmagnet follows the crawls",
+        "since": "2026-12-26T09:40:16Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
       },
       {
         "slot": 4,
-        "slice": "X-part-missing",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "A part of the page that can't load says so: with a reviewer. The other screens follow, and the slot is released",
-        "status": "active",
+        "doing": "Released (owner, 2026-12-26: scale down): refilled only for work 1.0 needs that nobody with room can take",
+        "status": "idle",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
-        "since": "2026-12-26T06:39:03Z"
+        "since": "2026-12-26T09:40:16Z"
       },
       {
         "slot": 5,
-        "slice": "M8-DOC-3b-3",
+        "slice": "M8-DOC-3b-5",
         "role": "build",
         "agent": "claude",
-        "doing": "The guide's chapters 4, 6, 8 and 9: wait for the last screens",
-        "since": "2026-12-26T06:39:03Z",
+        "doing": "The guide: small additions to chapter 8 once two merges are in, then the release's version texts on the candidate",
+        "since": "2026-12-26T09:40:16Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
       {
         "slot": 6,
-        "slice": "X-cmp-first-start-b",
+        "slice": "X-cmp-service-folder",
         "role": "build",
         "agent": "claude",
-        "doing": "Prowlarr and qBittorrent under the Linux service on the newest systems: last checks. The message about the downloads folder is with a reviewer",
+        "doing": "Prowlarr and qBittorrent under the Linux service: two changes in their last checks. The crash test of their updates is next",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-26T06:39:03Z"
+        "since": "2026-12-26T09:40:16Z"
       },
       {
         "slot": 7,
-        "slice": "X-va-large-text",
+        "slice": "X-dr-must-a",
         "role": "build",
         "agent": "claude",
-        "doing": "Every page works at twice the text size: the last points. The design review waits for it",
+        "doing": "The design review's first four points, among them About's list of everything Lodestar connects to: last checks",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-26T03:38:39Z",
+        "since": "2026-12-26T09:40:16Z",
         "status": "active"
       },
       {
         "slot": 8,
-        "slice": "X-update-outcomes",
+        "slice": "X-idle-not-stalled",
         "role": "build",
         "agent": "claude",
-        "doing": "The Updates page says how each update ended: with a reviewer. A keyboard fix for the status label follows",
+        "doing": "No false 'stalled' with the crawler switched off. The Updates page's change is with its reviewer; the design review's small points follow",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-26T06:39:03Z",
+        "since": "2026-12-26T09:40:16Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-26T06:39:03Z",
+  "heartbeat": "2026-12-26T09:40:16Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13221,7 +13221,7 @@
     ]
   },
   "next_pick": {
-    "note": "Owner, 2026-12-26: 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' A freed slot is refilled only for work 1.0 needs and that no session with room can take; otherwise it stays idle and its session is released. Checks whose result the next push replaces are cancelled; small changes are read by the runner, not by a new reviewer. Order to the 24-hour qualification: #1796, #1798, X-worker-prepare-panic, #1787, then a dry run. Order to the design review: #1786. Released after their present work: slot 1 (#1798), slot 2 (X-ci-steady), slot 4 (X-part-missing-b).",
+    "note": "Owner, 2026-12-26: 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' A freed slot is refilled only for work 1.0 needs and that no session with room can take; otherwise it stays idle and its session is released. Checks whose result the next push replaces are cancelled; small changes are read by the runner, not by a new reviewer; pull requests that share a file are stacked. Merge order: #1802, #1797, #1800, X-pause-trackers; then no merges until main's CI has ended there, and that commit is the 24-hour qualification's (named about 15:00Z). Then X-dr-must-a, X-idle-not-stalled, X-dr-small-a and -b, X-ci-steady, the screenshots, the guide's last piece.",
     "unheld": true
   },
   "merge_order": [],
@@ -13308,5 +13308,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "No new causes among the red runs. Merged since the last one: #1785, #1787 to #1796. Scaling down: slots 1, 2 and 4 are released after their present work."
+  "last_heartbeat_note": "No red job in four hours. Merged since the last one: #1786, #1798, #1799, #1801, #1803 to #1807. Slots 1 and 4 are idle; slot 2 follows after X-ci-steady. The design review found no further must; its 20 small points go into 1.0."
 }
