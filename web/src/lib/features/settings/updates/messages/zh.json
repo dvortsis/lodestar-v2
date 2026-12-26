@@ -82,7 +82,7 @@
 	"settings_updates_cannot_auto": "此处已关闭自动安装：{reason}",
 	"settings_updates_cannot_not_supervised": "Lodestar 没有在可以重启它的守护进程下运行。请将其作为服务或在容器中运行。",
 	"settings_updates_cannot_dev_build": "这是开发版本。",
-	"settings_updates_cannot_noexec": "数据卷以 noexec 挂载，因此下载的更新无法运行。请重新挂载，去掉 noexec。",
+	"settings_updates_cannot_noexec": "数据文件夹不允许运行程序，因此更新无法运行。使用 Linux 服务时，请安装此版本的 lodestar.service 文件。否则，请重新挂载数据卷，去掉 noexec。",
 	"settings_updates_cannot_not_writable": "安装文件夹为只读。请使其可写，或使用“容器镜像更新”。",
 	"settings_updates_cannot_package_managed": "Lodestar 由包管理器安装。请使用包管理器更新。",
 	"settings_updates_cannot_image_mode": "已开启“容器镜像更新”，因此由镜像完成更新。",
@@ -244,5 +244,11 @@
 	"settings_updates_rollback_reason_io": "Lodestar 无法读写其更新文件。请检查可用磁盘空间，然后重试。",
 	"settings_updates_rollback_reason_helper_unavailable": "Windows 无法启动任务 Lodestar update helper。请重启 Windows，然后重试。如果无效，请运行安装程序的“修复”。",
 	"settings_updates_rollback_reason_helper_unanswered": "Lodestar update helper 一直没有回应。任务计划程序会显示其上次运行。请重启 Windows，然后重试。如果无效，请运行安装程序的“修复”。",
-	"settings_updates_error_rollback_refused": "回滚没有进行，也没有任何更改。{reason}"
+	"settings_updates_error_rollback_refused": "回滚没有进行，也没有任何更改。{reason}",
+	"settings_updates_notice_rollback_pending": "回滚尚未完成",
+	"settings_updates_notice_rollback_pending_body": "请重启 Windows，它会自动完成。",
+	"settings_updates_rollback_reason_halted": "原因见 Lodestar 数据文件夹中的 updates\\result.json（仅限管理员）。",
+	"settings_updates_failed_helper_unanswered": "更新助手没有回应。它仍可能在 Windows 下次启动时安装更新。",
+	"settings_updates_notice_install_restart": "更新已安装",
+	"settings_updates_notice_install_restart_body": "请重启 Windows 以完成。"
 }

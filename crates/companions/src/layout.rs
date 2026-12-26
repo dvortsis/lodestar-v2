@@ -673,6 +673,22 @@ impl Install {
     }
 }
 
+/// Whether programs in `dir` can't run because of its mount: `noexec`,
+/// also as a service manager sets it for a data folder. `None` when that
+/// can't be read, which isn't "they can". rustix has `ST_NOEXEC` only on
+/// Linux, the one shipped Unix target; elsewhere it isn't checked.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn noexec(dir: &Path) -> Option<bool> {
+    rustix::fs::statvfs(dir)
+        .ok()
+        .map(|s| s.f_flag.contains(rustix::fs::StatVfsMountFlags::NOEXEC))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn noexec(_dir: &Path) -> Option<bool> {
+    Some(false)
+}
+
 /// Whether anything is at `path`, without following a link there.
 fn exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
@@ -732,6 +748,30 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    /// Read from the mount the folder is on; a folder that isn't there
+    /// gives no answer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn noexec_is_read_from_the_mount() {
+        // `/proc` is mounted `noexec` by the kernel's own convention;
+        // where it isn't, the mount table says so too.
+        let table = fs::read_to_string("/proc/self/mounts").unwrap();
+        let options = table
+            .lines()
+            .map(|l| l.split(' ').collect::<Vec<_>>())
+            .rfind(|f| f[1] == "/proc")
+            .map(|f| f[3].to_owned())
+            .unwrap();
+        assert_eq!(
+            noexec(Path::new("/proc")),
+            Some(options.split(',').any(|o| o == "noexec"))
+        );
+        // This test's program runs from its own folder.
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(noexec(exe.parent().unwrap()), Some(false));
+        assert_eq!(noexec(Path::new("/proc/no-such-folder")), None);
     }
 
     #[test]

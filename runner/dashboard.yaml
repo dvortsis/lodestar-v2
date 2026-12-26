@@ -710,6 +710,7 @@ placement:
   - X-vs-bitmagnet-inputs
   - X-update-notice-guide
   - X-update-failure-words
+  - X-update-outcomes
   - X-pill-focus
   - X-dr-small-a
   - X-requeue-size-v10
@@ -1036,6 +1037,7 @@ placement:
   - X-cmp-egress-api
   - X-cmp-real-smoke
   - X-cmp-first-start
+  - X-cmp-first-start-b
   - X-cmp-privilege-refusal-ci
   - X-gluetun-leak
   - X-gluetun-leak-cmp
