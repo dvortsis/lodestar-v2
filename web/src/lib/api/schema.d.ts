@@ -7256,6 +7256,12 @@ export interface components {
          *     The confirmation echoes `version` and `sha256` exactly.
          */
         InstallOffer: {
+            /**
+             * @description The disk is read-only for Lodestar, as its Linux service is set up:
+             *     it can save downloads only in a folder the system opened to it. A
+             *     folder that passes the install's own check is still taken.
+             */
+            disk_read_only: boolean;
             id: string;
             /** @description The SPDX licence id. */
             licence: string;
