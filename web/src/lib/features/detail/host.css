@@ -39,6 +39,11 @@
 	height: calc(100dvh - var(--top));
 }
 
+/* The raw name starts clear of the buttons above it. */
+.ls-detail-row + .ls-detail {
+	margin-block-start: calc(var(--spacing) * 4);
+}
+
 /* The host stays mounted for history focus restoration, but an empty host
    must not cover Search after the outgoing drawer transition finishes. */
 .ls-detail-host:not(:has([data-testid='drawer'])) {

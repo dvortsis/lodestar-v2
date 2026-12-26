@@ -217,16 +217,6 @@
 	color: var(--color-muted-text);
 	font-size: var(--text-small);
 }
-/* A List row's hover actions reach down to where its title ends, mid-row: at large text that line is
-   taller than a button. On a phone a group has three lines, so its title ends sooner. */
-.rr-actions {
-	min-block-size: 50%;
-}
-@container result-row (max-width: 480px) {
-	.rr-row:not(.rr-compact):has(.cl-others) .rr-actions {
-		min-block-size: calc(var(--text-body--line-height) + var(--spacing) * 1.5);
-	}
-}
 /* The list row's select checkbox sits before the row (select mode). */
 .rp-cell:has(> .rp-pick) {
 	display: flex;

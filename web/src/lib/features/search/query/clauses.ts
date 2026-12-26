@@ -401,6 +401,8 @@ function parts(node: Ast, depth: number): Part[] {
 			const value = [mono(textValue(node))];
 			return key ? pair(key(), value) : value;
 		}
+		case 'regex':
+			return pair(m.search_filters_pattern(), [mono(`/${node.pattern}/`)]);
 		case 'range':
 			return bounds(NUM_KEY[node.field](), node.lo, node.hi, (n) => numValue(node.field, n));
 		case 'date':

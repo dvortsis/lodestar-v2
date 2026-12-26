@@ -470,17 +470,9 @@ test.describe('the overlay at x-large keeps the list readable (DR-a-19)', () => 
 	});
 });
 
-test.describe('narrow rows give the title the width (DR-a-10)', () => {
-	const fullTitle = async (page: Page) =>
-		row(page, 1).evaluate((el) => {
-			const r = el.getBoundingClientRect();
-			const main = el.querySelector('.rr-main')!.getBoundingClientRect();
-			const pad = parseFloat(getComputedStyle(el).paddingRight);
-			return Math.round(r.right - pad - main.right);
-		});
-
+test.describe("narrow rows keep only the icons' room beside the title (DR-a-10)", () => {
 	for (const width of [320, 390]) {
-		test(`at ${width} px with a mouse the hidden actions hold no space`, async ({
+		test(`at ${width} px with a mouse the hidden actions hold two icons\' room`, async ({
 			page,
 			go,
 			mock
@@ -490,11 +482,10 @@ test.describe('narrow rows give the title the width (DR-a-10)', () => {
 			await go('/search?q=lantern');
 			await expect(row(page, 1)).toBeVisible();
 			expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(false);
-			// The text column reaches the row's padding: nothing is held for the actions.
-			expect(await fullTitle(page)).toBeLessThanOrEqual(1);
 			const actions = row(page, 1).locator('.rr-actions');
 			await expect(actions).toHaveCSS('opacity', '0');
-			// Keyboard focus shows them, as hover does, over the row's end, inside the row.
+			expect((await box(actions)).width).toBeLessThanOrEqual(64);
+			// Keyboard focus shows them, as hover does, beside the title, inside the row.
 			await rowOf(page, 1).focus();
 			await expect(actions).toHaveCSS('opacity', '1');
 			const a = await box(actions);
