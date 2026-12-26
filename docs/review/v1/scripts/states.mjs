@@ -73,6 +73,8 @@ for (const cell of cells('390:light,390:dark,1366:light,1366:dark'))
 		const page = await ctx.newPage();
 		const log = watch(page);
 		await page.goto(path, { waitUntil: 'domcontentloaded' });
+		// The app listens from the moment it takes over from the static first paint (#boot).
+		await until(page, () => !document.getElementById('boot'));
 		await wake(page);
 		// The top bar's status loads on the first interaction; a page that keeps loading never settles.
 		await page.waitForSelector('[data-testid="status-pill"]', { timeout: 15000 }).catch(() => {});
