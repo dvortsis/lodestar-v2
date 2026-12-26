@@ -3,6 +3,8 @@
 // results toolbar's text sizes. Name ends in `routes.test.ts` so the `core` project runs it.
 import type { Page } from '@playwright/test';
 import { body, expect, grid, hits, server } from './search-results.fixtures';
+import { chunk } from './support/chunk';
+import { pressLikeSafari } from './support/safari-press';
 import { test } from './support/test';
 import { enlarge } from './support/text-size';
 
@@ -65,26 +67,13 @@ test('spaces alone are nothing for Natural phrasing to read', async ({ page, go 
 	await expect(button(page, 'Natural phrasing')).toBeEnabled();
 });
 
-/** Holds, or fails, every script asked for while it is set; `release` lets the held ones go. */
-async function scripts(page: Page) {
-	const held: (() => void)[] = [];
-	const gate = {
-		mode: 'pass' as 'pass' | 'hold' | 'fail',
-		asked: 0,
-		release: () => {
-			gate.mode = 'pass';
-			held.splice(0).forEach((go) => go());
-		}
-	};
-	await page.route(/\/_app\/.*\.js/, async (route) => {
-		if (gate.mode === 'pass') return route.fallback();
-		gate.asked++;
-		if (gate.mode === 'fail') return route.abort();
-		await new Promise<void>((go) => held.push(go));
-		return route.fallback();
-	});
-	return gate;
-}
+/** The parts of the bar that load on demand. */
+const PART = {
+	editor: 'src/lib/features/search/query/Live.svelte',
+	Builder: 'src/lib/features/search/assist/Builder.svelte',
+	'Natural phrasing': 'src/lib/features/search/assist/Natural.svelte',
+	Syntax: 'src/lib/features/search/query/SyntaxPopover.svelte'
+};
 
 // Whether a second press can fetch a part that failed depends on the browser (Chromium 141 never asks
 // again), so what holds everywhere is tested: the bar says so, and after a reload the press works.
@@ -101,9 +90,9 @@ for (const [name, late] of [
 	}) => {
 		server(mock, () => body(hits(3)));
 		const errors: string[] = [];
-		// Not on a bare page: its first press also loads the shell's own parts, which fail here too.
-		if (late) page.on('pageerror', (error) => errors.push(error.message));
-		const gate = await scripts(page);
+		page.on('pageerror', (error) => errors.push(error.message));
+		// On a bare page the press needs the editor first.
+		const gate = await chunk(page, PART[late ? name : 'editor']);
 		await go(late ? '/search?q=lantern' : '/search');
 		if (late) {
 			await field(page).click();
@@ -122,7 +111,7 @@ for (const [name, late] of [
 		await expect(message).toContainText('Reload the page');
 		await expect(opened).toHaveCount(0);
 		expect(errors).toEqual([]);
-		gate.release();
+		await gate.release();
 		await page.reload();
 		await button(page, name).click();
 		await expect(opened).toBeVisible();
@@ -131,7 +120,7 @@ for (const [name, late] of [
 
 test('a panel that loads slowly leaves someone typing alone', async ({ page, go, mock }) => {
 	server(mock, () => body(hits(3)));
-	const gate = await scripts(page);
+	const gate = await chunk(page, PART['Natural phrasing']);
 	await go('/search?q=lantern');
 	await field(page).click();
 	await assisted(page);
@@ -142,31 +131,34 @@ test('a panel that loads slowly leaves someone typing alone', async ({ page, go,
 	await field(page).click();
 	await page.keyboard.type(' keeper');
 	await expect(field(page)).toHaveText(/keeper/);
-	gate.release();
-	await page.waitForLoadState('networkidle');
+	await gate.release();
 	await expect(field(page)).toBeFocused();
 	await expect(page.getByRole('region', { name: 'Natural phrasing preview' })).toHaveCount(0);
 });
 
-test('the button pressed last wins, whichever loads first', async ({ page, go, mock }) => {
-	server(mock, () => body(hits(3)));
-	const gate = await scripts(page);
-	await go('/search?q=lantern');
-	await field(page).click();
-	await assisted(page);
-	await page.keyboard.press('Escape');
-	gate.mode = 'hold';
-	await button(page, 'Builder').click();
-	await expect.poll(() => gate.asked).toBeGreaterThan(0);
-	gate.mode = 'pass';
-	await button(page, 'Natural phrasing').click();
-	const natural = page.getByRole('region', { name: 'Natural phrasing preview' });
-	await expect(natural).toBeVisible();
-	gate.release();
-	await page.waitForLoadState('networkidle');
-	await expect(natural).toBeVisible();
-	await expect(page.getByRole('region', { name: 'Query builder' })).toHaveCount(0);
-});
+for (const safari of [false, true])
+	test(`the button pressed last wins, whichever loads first${safari ? ', in Safari' : ''}`, async ({
+		page,
+		go,
+		mock
+	}) => {
+		server(mock, () => body(hits(3)));
+		const gate = await chunk(page, PART['Builder']);
+		await go('/search?q=lantern');
+		await field(page).click();
+		await assisted(page);
+		await page.keyboard.press('Escape');
+		if (safari) await pressLikeSafari(page);
+		gate.mode = 'hold';
+		await button(page, 'Builder').click();
+		await expect.poll(() => gate.asked).toBeGreaterThan(0);
+		await button(page, 'Natural phrasing').click();
+		const natural = page.getByRole('region', { name: 'Natural phrasing preview' });
+		await expect(natural).toBeVisible();
+		await gate.release();
+		await expect(natural).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Query builder' })).toHaveCount(0);
+	});
 
 for (const width of [640, 768])
 	test(`an error at 200% text has room to be read, ${width} px`, async ({ page, go, mock }) => {
@@ -247,20 +239,6 @@ for (const [what, query] of [
 			expect(syntax.x + syntax.width).toBeLessThanOrEqual(width);
 		});
 
-// Safari doesn't focus a button or a checkbox that is pressed: focus goes to the nearest parent that
-// can have it, <main> as a rule. There's no WebKit here, so the press is imitated.
-const pressLikeSafari = (page: Page) =>
-	page.evaluate(() =>
-		addEventListener(
-			'mousedown',
-			(event) => {
-				if (!(event.target as Element).closest('button, label, input[type="checkbox"]')) return;
-				event.preventDefault();
-				document.querySelector('main')!.focus();
-			},
-			true
-		)
-	);
 for (const [name, role, title] of [
 	['Builder', 'region', 'Query builder'],
 	['Natural phrasing', 'region', 'Natural phrasing preview'],
@@ -295,7 +273,7 @@ test("Enter says so when the editor can't load, and searches after a reload", as
 	mock
 }) => {
 	server(mock, () => body(hits(3)));
-	const gate = await scripts(page);
+	const gate = await chunk(page, PART['editor']);
 	await go('/search');
 	gate.mode = 'fail';
 	await field(page).click();
@@ -304,13 +282,51 @@ test("Enter says so when the editor can't load, and searches after a reload", as
 	await page.keyboard.press('Enter');
 	await expect(page.locator('#search-query-message')).toContainText('Reload the page');
 	expect(asked).toBeGreaterThan(0);
-	gate.release();
+	await gate.release();
 	await page.reload();
 	await field(page).click();
 	await page.keyboard.type('lantern');
 	await page.keyboard.press('Enter');
 	await expect(page).toHaveURL(/[?&]q=lantern/);
 	await expect(grid(page)).toBeVisible();
+});
+
+for (const width of [320, 768, 1366, 2560])
+	test(`Builder starts where the field's text does, ${width} px`, async ({ page, go, mock }) => {
+		server(mock, () => body(hits(3)));
+		await page.setViewportSize({ width, height: 800 });
+		await go('/search?q=lantern');
+		await expect(page.locator('#search-query-message[data-live]')).toHaveCount(1);
+		/** The left edge of an element's own text. */
+		const left = (el: Element) => {
+			const range = document.createRange();
+			range.selectNodeContents(el);
+			return range.getBoundingClientRect().left;
+		};
+		expect(await button(page, 'Builder').evaluate(left)).toBeCloseTo(
+			await field(page).evaluate(left),
+			0
+		);
+	});
+
+test("a part that couldn't load is no longer said after a search", async ({ page, go, mock }) => {
+	server(mock, () => body(hits(3)));
+	const gate = await chunk(page, PART['Builder']);
+	await go('/search?q=lantern');
+	await field(page).click();
+	await assisted(page);
+	await page.keyboard.press('Escape');
+	const message = page.locator('#search-query-message');
+	gate.mode = 'fail';
+	await button(page, 'Builder').click();
+	await expect(message).toContainText('Reload the page');
+	await gate.release();
+	await field(page).click();
+	await page.keyboard.press('End');
+	await page.keyboard.type(' keeper');
+	await page.keyboard.press('Enter');
+	await expect(page).toHaveURL(/[?&]q=lantern\+keeper/);
+	await expect(message).toHaveText('');
 });
 
 test('the toolbar has two text sizes, and room before the banner', async ({ page, go, mock }) => {
