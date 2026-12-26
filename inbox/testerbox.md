@@ -19,6 +19,46 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-26T17:51Z runner: RUN ENTRY, the 24 h qualification of 1.0's crawler settings, second start (G-cr-qual-2). Start now
+
+From the runner. The watch is repaired: it counts an event only from the moment it began, and the dry run now runs the watch's own checks straight after Lodestar's start. This is a whole new run, with its own image and its own dry run. Nothing of G-cr-qual-1 is used or added to it.
+
+**Sheet:** `docs/operations/crawler-qual/README.md` at the commit below. **Values:**
+```sh
+ENTRY=G-cr-qual-2
+PRESET=balanced
+SHA=20211f2791190c5668203b957c6a9c880faadfec
+NOTICE=6
+S=/opt/lodestar-recovery        # not the sheet's /opt/lodestar-qual: the kept VPN connection is here
+R=/opt/lodestar-qual-report
+```
+**Duration:** 60 min of warm-up and 24 h, about 26 h with both leak tests. An empty library, every crawl through the VPN. This entry is the go for all steps; none needs the owner, and none needs a further word from me unless it says stop.
+
+**What differs from the sheet, because the VPN connection stays up** (as in G-cr-qual-1's entry, but for point 3):
+1. **Before step 1:** both restores stay stopped, with their folders and containers.
+2. **Step 1:** instead of the `fresh` line:
+   `test ! -e "$S/data" && test ! -e "$S/witness" && test ! -e "$S/leaktest" && test ! -e "$R" && echo fresh`
+   The "no stack containers" line prints `gluetun` and nothing else. Also: `stat -c '%U %a %s' "$S/secrets/wg0.conf"` reads `root 600` and a size over 0; never read, print or copy the file.
+   In `back.sh` leave out the line `rm -f /etc/lodestar-bench/paused`: the bench loop stays paused.
+3. **Step 2:** first `test ! -e "$S/src-qual-1" && mv "$S/src" "$S/src-qual-1"`, and the same for `$S/image-src` to `$S/image-src-qual-1` if it's there. Then as written, with a new clone and a new image at the commit above.
+4. **Step 3, the dry run:** it needs port 8090, which gluetun holds. So `docker stop gluetun`, the dry run, `docker start gluetun`, then:
+   `timeout 180 sh -c 'until [ "$(docker inspect -f "{{.State.Health.Status}}" gluetun)" = healthy ]; do sleep 2; done' && echo "tunnel up"`
+   No "tunnel up": the three restarts of the 2026-12-25 19:43Z entry, point 3; still down: leave it down and tell me.
+   `ok watch_probe` now comes before `ok check_healthy`. **`ok check` is enough to go on:** send me its lines and carry on, don't wait. Leave out "Bring testerbox back until the day of the run".
+5. **Step 4:** no login and no `pia-login.sh`. The pause and the `still good` line as written; the container line prints `gluetun`.
+6. **Step 5** as written. The first leak test decides: no `ok leak1`, no crawl.
+7. **Step 6:** report as written. Clean up only after I've read the report, and instead of `docker compose … down` and the `rm` line:
+   `docker rm lodestar`, and `lodestar-docker-proxy` if it's there; then
+   `rm -rf "${S:?}/data" "${S:?}/witness" "${S:?}/leaktest"; rm -f "${S:?}/secrets/password" "${S:?}/secrets/salt"`
+   gluetun and `wg0.conf` stay.
+8. **Wherever the sheet says to remove `$S` or `/opt/lodestar-qual`: don't.** Never remove `$S` or its `secrets`.
+
+**Stops:** any `fail` line, a line that differs from the sheet but for the points above, the VPN dropping during the run, less than 60 GiB free at the start. Change nothing, don't retry, tell me the line.
+
+**Messages, no more than these:** the dry run's lines; `ok crawling` with its time, **and a second one five minutes later that the watch still runs**; once in between, about 12 h in (active or not, free disk, memory and swap in use, no rates); the end as step 6 says. At once for a stop.
+
+The reboot and Docker's old build files wait until this run has ended and is reported.
+
 ## 2026-12-26T16:55Z runner: G-cr-qual-1 ended by the watch's own fault; what to do until the next entry
 
 From the runner, on your report of 16:53Z. You did everything right.
