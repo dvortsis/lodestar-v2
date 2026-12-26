@@ -498,11 +498,11 @@ fn service_folder(offer: &Offer, linux: bool) -> Option<&'static str> {
     (linux && asked).then_some(
         "This checks the downloads folder as you can see it. Lodestar checks it again when it \
          runs, and its Linux service can't save downloads outside its own folder yet, unless you \
-         opened one to it yourself. If you use the service, add your own qBittorrent in Settings, \
+         opened one to it. If you use the service, add your own qBittorrent in Settings, \
          Companions, Companions you already run, or run it as a container. For that, this shows \
          what to do, with your own folders in place of these:\n  \
          lodestar companion compose qbittorrent --config-dir /srv/qbittorrent --downloads \
-         /srv/downloads",
+         /srv/downloads --data-dir /var/lib/lodestar",
     )
 }
 
@@ -646,12 +646,22 @@ fn data_folders(
     in_container: bool,
 ) -> Outcome<DataFolders> {
     let mut data = DataFolders::none();
+    let given = a.data_dir.as_deref().filter(|d| !d.is_empty());
     if !in_container && let Some(r) = running {
-        data = data.with(DataFolder::from_running(r).map_err(|e| {
-            Failure::Failed(format!("Lodestar's data folder couldn't be read: {e}"))
-        })?);
+        match DataFolder::from_running(r) {
+            Ok(own) => data = data.with(own),
+            // This account can't see it, as with the Linux service's, or has
+            // none: the one you give stands for it, as in a container.
+            Err(compose::TemplateError::DataFolderUnreadable) if given.is_some() => {}
+            Err(e) => {
+                return Err(Failure::Failed(format!(
+                    "Lodestar's data folder couldn't be read: {e}. Add --data-dir with it (the \
+                     Linux service's is /var/lib/lodestar)"
+                )));
+            }
+        }
     }
-    match a.data_dir.as_deref().filter(|d| !d.is_empty()) {
+    match given {
         Some(d) => Ok(data.with(
             DataFolder::parse(d).map_err(|e| Failure::Refused(format!("--data-dir: it is {e}")))?,
         )),
@@ -931,18 +941,31 @@ mod tests {
         let CompanionCommand::Compose(a) = parsed.command else {
             panic!("{line}");
         };
-        let text = compose_text(catalogue().unwrap(), &a, None, false).unwrap_or_else(|e| {
-            let (Failure::Refused(why) | Failure::Failed(why)) = e;
-            panic!("{why}")
-        });
+        // Typed by somebody who can't see the service's data folder.
+        let unseen = std::path::Path::new("/no/such/folder");
+        let text =
+            compose_text(catalogue().unwrap(), &a, Some(unseen), false).unwrap_or_else(|e| {
+                let (Failure::Refused(why) | Failure::Failed(why)) = e;
+                panic!("{why}")
+            });
         assert!(text.contains("\"source\": \"/srv/downloads\""), "{text}");
         assert!(text.contains("127.0.0.1:8080:8080"), "{text}");
         assert!(text.contains("docker network create lodestar"), "{text}");
         // In a container Lodestar is on that network itself.
-        let mut a = a;
-        a.data_dir = Some("/srv/lodestar".into());
-        let text = compose_text(catalogue().unwrap(), &a, None, true);
-        assert!(text.is_ok_and(|t| !t.contains("network create")));
+        let there = compose_text(catalogue().unwrap(), &a, None, true);
+        assert!(there.is_ok_and(|t| !t.contains("network create")));
+        // The folder it's given is kept out of, and without it it's refused.
+        let mut inside = a;
+        inside.config_dir = Some("/var/lib/lodestar/companions/x".into());
+        let r = compose_text(catalogue().unwrap(), &inside, Some(unseen), false);
+        assert!(matches!(r, Err(Failure::Refused(_))), "{r:?}");
+        inside.config_dir = Some("/srv/qbittorrent".into());
+        inside.data_dir = None;
+        let r = compose_text(catalogue().unwrap(), &inside, Some(unseen), false);
+        assert!(
+            matches!(&r, Err(Failure::Failed(m)) if m.contains("--data-dir")),
+            "{r:?}"
+        );
     }
 
     /// `install` says so ahead of everything else, also ahead of refusing

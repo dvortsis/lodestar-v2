@@ -1882,7 +1882,8 @@ export default [
 	// measured 760 B.
 	entry('Companions start failure (on demand)', companionsStartLazy, '772 B'),
 	// What the Linux service can't do yet (X-cmp-service-folder), in en and zh, measured 517 B.
-	entry('Companions service notice (on demand)', companionsServiceLazy, '529 B'),
+	// 529 → 569 B, measured 557 B (runner grant, 2026-12-26): it leaves room for a folder you opened.
+	entry('Companions service notice (on demand)', companionsServiceLazy, '569 B'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
