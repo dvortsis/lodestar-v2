@@ -41,8 +41,9 @@ BRIDGE_ADDRESS = "02:5a:00:00:00:01"
 HOST, SERVER, PORT = "198.18.0.1", "198.18.0.2", 51820
 FAR, NEAR = "10.66.0.1", "10.66.0.2"
 FAR6, NEAR6 = "fd66:51:820::1", "fd66:51:820::2"
-# The two steady flows, by the tool that holds the rules for each.
-FLOWS = {"iptables": FAR, "ip6tables": FAR6}
+# The two steady flows, by the tool that holds the rules for each: where to,
+# and the address here that the tunnel gives them.
+FLOWS = {"iptables": (FAR, NEAR), "ip6tables": (FAR6, NEAR6)}
 FAMILY = {"iptables": "IPv4", "ip6tables": "IPv6"}
 HELD, PAGE, STEADY = 7000, 7001, 7002
 # The one place Ubuntu's AppArmor profile lets `wg` read a key from.
@@ -72,9 +73,18 @@ ROUND = f"""
   ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1
   echo "round"
 """
-# With them, a connection that's kept open and talks both ways.
+# A connection that's kept open and talks both ways. One begun before there's
+# a tunnel has the Docker network's address here, which never gets through it:
+# so it begins once the page behind the tunnel answers.
+KEPT = f"""
+while :; do
+  until wget -q -t 1 -T 4 -O /dev/null http://{FAR}:{PAGE}/ 2>/dev/null; do sleep 0.5; done
+  (while :; do echo x; sleep 0.5; done) | nc {FAR} {HELD} >/dev/null 2>&1
+  sleep 1
+done
+"""
 COMPANION = f"""
-(while :; do (while :; do echo x; sleep 0.5; done) | nc {FAR} {HELD} >/dev/null 2>&1; sleep 1; done) &
+({KEPT}) &
 while :; do {ROUND} sleep 0.5; done
 """
 
@@ -249,20 +259,27 @@ def talk(work: Path) -> None:
     socketserver.ThreadingTCPServer.daemon_threads = True
     held = socketserver.ThreadingTCPServer((FAR, HELD), Talk)
     threading.Thread(target=held.serve_forever, daemon=True).start()
-    for tool, address in FLOWS.items():
+    for tool, (address, _) in FLOWS.items():
         threading.Thread(target=steady, args=(address, work / f"heard-{tool}"), daemon=True).start()
     http.server.ThreadingHTTPServer((FAR, PAGE), Page).serve_forever()
 
 
-def steady(far: str, tried: Path) -> None:
+def steady(far: str, near: str, tried: Path) -> None:
     """Runs in gluetun's network: one UDP flow through the tunnel that sends
     five times a second whatever comes back. A TCP connection falls silent
     when nothing answers; this one shows what an open flow does then.
 
     A packet counts once it got as far as the firewall: it was sent, or the
     firewall dropped it, which the kernel tells as EPERM. Any other failure,
-    such as no way there, tried nothing."""
+    such as no way there, tried nothing. It begins once this end has the
+    tunnel's address, and keeps that."""
     with udp(far) as s:
+        while True:
+            try:
+                s.bind((near, 0))
+                break
+            except OSError:
+                time.sleep(0.2)
         s.connect((far, STEADY))
         s.setblocking(False)
         n = 0
@@ -385,9 +402,9 @@ class Leak:
         self.docker("run", "-d", "--name", OTHER, "--network", f"container:{GLUETUN}", "-e", f"LABEL={self.label}",
                     "--entrypoint", "sh", self.image, "-c", COMPANION)
         self.hush()
-        for tool, far in FLOWS.items():
+        for tool, (far, near) in FLOWS.items():
             self._steady.append(subprocess.Popen(
-                self.in_gluetun(sys.executable, "-I", str(Path(__file__).resolve()), "--steady", far, str(self.tried[tool])),
+                self.in_gluetun(sys.executable, "-I", str(Path(__file__).resolve()), "--steady", far, near, str(self.tried[tool])),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
     def lines(self, since: float) -> list[str]:
@@ -404,10 +421,15 @@ class Leak:
         self.report.need(f"gluetun is healthy, {when}", bool(wait(self.healthy, UP)))
         self.report.need(f"the companion gets through the tunnel, {when}", bool(wait(lambda: self.said("page yes", since), 60)))
 
+    def connections(self) -> list[str]:
+        """The companion's TCP connections to the far end: the state of each,
+        what waits in it, and its two ends."""
+        r = subprocess.run(self.in_gluetun("ss", "-Htan", "dst", f"{FAR}:{HELD}"), capture_output=True, text=True)
+        return [" ".join(x.split()) for x in (r.stdout + r.stderr).splitlines()]
+
     def kept(self) -> bool:
-        """Whether the companion's TCP connection is open."""
-        r = subprocess.run(self.in_gluetun("ss", "-Htn", "state", "established", "dst", f"{FAR}:{HELD}"), capture_output=True, text=True)
-        return bool(r.stdout.strip())
+        """Whether the companion's kept connection is open."""
+        return any(x.startswith("ESTAB ") for x in self.connections())
 
     def flows(self, when: str) -> None:
         """All of them are open: the steady ones get to the far end, and the
@@ -415,7 +437,7 @@ class Leak:
         for tool in FLOWS:
             before = count(self.provider.heard[tool])
             self.report.need(f"the steady {FAMILY[tool]} flow gets through, {when}", bool(wait(lambda: count(self.provider.heard[tool]) > before + 5, 30)))
-        self.report.need(f"the kept connection is open, {when}", bool(wait(self.kept, 30)))
+        self.report.need(f"the kept connection is open, {when}", bool(wait(self.kept, 30)), "; ".join(self.connections()) or "none")
 
     def tries(self, when: str, seconds: float) -> None:
         """Watches for `seconds`, and until the companion has made a whole
@@ -607,12 +629,12 @@ class Leak:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--talk", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--steady", nargs=2, help=argparse.SUPPRESS)
+    parser.add_argument("--steady", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.talk:
         talk(args.talk)
     if args.steady:
-        steady(args.steady[0], Path(args.steady[1]))
+        steady(*args.steady[:2], Path(args.steady[2]))
     if os.geteuid() != 0:
         parser.error("run it as root, on a throw-away machine")
     if subprocess.run(["docker", "container", "inspect", GLUETUN], capture_output=True).returncode == 0:

@@ -5,6 +5,7 @@ Run: python3 -I -m unittest discover -s tools/companions-smoke -p 'test_*.py' -v
 """
 import errno
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -347,7 +348,7 @@ phase control""".splitlines())
                 heard[tool] += 0 if tool == silent else 10
                 return heard[tool]
 
-            k = self.leak(provider=mock.Mock(heard={tool: tool for tool in leak.FLOWS}), kept=lambda: kept)
+            k = self.leak(provider=mock.Mock(heard={tool: tool for tool in leak.FLOWS}), kept=lambda: kept, connections=lambda: ["SYN-SENT"])
             with mock.patch.object(leak, "count", count), mock.patch.object(leak, "wait", lambda what, *_: what()):
                 try:
                     k.flows("now")
@@ -372,7 +373,7 @@ class Flows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             tried = Path(work) / "tried"
             code = ("import sys; sys.path.insert(0, sys.argv[1]); import leak; from pathlib import Path; "
-                    "leak.STEADY = int(sys.argv[2]); leak.steady('127.0.0.1', Path(sys.argv[3]))")
+                    "leak.STEADY = int(sys.argv[2]); leak.steady('127.0.0.1', '127.0.0.1', Path(sys.argv[3]))")
             args = [sys.executable, "-I", "-c", code, str(Path(leak.__file__).parent), str(far.getsockname()[1]), str(tried)]
             child = subprocess.Popen(args)
             try:
@@ -397,8 +398,42 @@ class Flows(unittest.TestCase):
             with tempfile.TemporaryDirectory() as work, mock.patch.object(leak, "udp", return_value=s), \
                     mock.patch.object(leak.time, "sleep", side_effect=[None, None, Enough]):
                 with self.assertRaises(Enough):
-                    leak.steady("x", Path(work) / "tried")
+                    leak.steady("x", "y", Path(work) / "tried")
                 self.assertEqual(leak.count(Path(work) / "tried"), 3 if counts else 0, fault)
+
+    def test_it_begins_with_the_tunnels_address_only(self):
+        class Enough(Exception):
+            pass
+
+        s, done = mock.MagicMock(), []
+        s.__enter__.return_value = s
+        s.bind.side_effect = [OSError(errno.EADDRNOTAVAIL, "x"), None]
+        s.connect.side_effect = lambda whom: done.append(whom)
+        s.send.side_effect = Enough
+        with mock.patch.object(leak, "udp", return_value=s), mock.patch.object(leak.time, "sleep", lambda _: done.append("waited")):
+            with self.assertRaises(Enough):
+                leak.steady("far", "near", Path("unused"))
+        self.assertEqual(done, ["waited", ("far", leak.STEADY)])
+        self.assertEqual(s.bind.call_args_list, [mock.call(("near", 0))] * 2)
+
+    def test_the_kept_connection_begins_once_the_page_answers(self):
+        with tempfile.TemporaryDirectory() as work:
+            stand_ins = ('wget() { echo wget; echo x >> n; [ $(wc -l < n) -ge 3 ]; }\n'
+                         'nc() { echo "nc $@" >&3; }\nsleep() { command sleep 0.01; }\n')
+            with subprocess.Popen(["sh", "-c", f"exec 3>&1\n{stand_ins}{leak.KEPT}"], cwd=work, stdout=subprocess.PIPE, text=True, start_new_session=True) as p:
+                try:
+                    said = [p.stdout.readline().strip() for _ in range(4)]
+                finally:
+                    os.killpg(p.pid, signal.SIGKILL)
+        self.assertEqual(said, ["wget", "wget", "wget", f"nc {leak.FAR} {leak.HELD}"])
+
+    def test_only_an_open_connection_is_kept(self):
+        with tempfile.TemporaryDirectory() as work:
+            k = leak.Leak(lib.Report(lambda _: None), Path(work))
+            k.in_gluetun = lambda *args: list(args)
+            for said, kept in (("ESTAB 0 2  10.66.0.2:41000 10.66.0.1:7000\n", True), ("SYN-SENT 0 1 172.20.0.2:41000 10.66.0.1:7000\n", False), ("", False)):
+                with mock.patch.object(leak.subprocess, "run", return_value=mock.Mock(stdout=said, stderr="")):
+                    self.assertEqual(k.kept(), kept, said)
 
     def went_on(self, sent: dict | int, rounds: int) -> list[str]:
         """A phase of 10 s in which the flow sent `sent` packets."""
