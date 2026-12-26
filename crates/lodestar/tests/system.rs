@@ -203,6 +203,29 @@ fn system_reports_and_restarts_in_place() {
     assert_eq!(info["address_change"], Value::Null);
     assert_eq!(info["connections"][0]["kind"], "dht");
     assert_eq!(info["connections"][0]["state"], "off");
+    // As installed: the built-in trackers, and nothing set up or allowed.
+    let row = |info: &Value, kind: &str| {
+        let rows = info["connections"].as_array().unwrap();
+        let r = rows.iter().find(|r| r["kind"] == kind).unwrap();
+        (r["state"].clone(), r["count"].clone())
+    };
+    let trackers = row(&info, "trackers");
+    assert_eq!(trackers.0, "on");
+    assert!(trackers.1.as_u64().unwrap() > 0);
+    for kind in ["integrations", "workers", "sources"] {
+        assert_eq!(row(&info, kind), ("off".into(), 0.into()), "{kind}");
+    }
+    // A download client and a channel that can be sent on are counted.
+    let set_up = json_request(
+        port,
+        "PATCH",
+        "/api/v1/settings",
+        &cookie,
+        r#"{"integrations":{"clients":[{"id":"home","name":"Home","kind":"qbittorrent","url":"http://127.0.0.1:1/"}]},"notifications":{"ntfy_url":"https://ntfy.sh/a-topic"}}"#,
+    );
+    assert!(set_up.starts_with("HTTP/1.0 200"), "{set_up}");
+    let with = body(&json_request(port, "GET", "/api/v1/system", &cookie, ""));
+    assert_eq!(row(&with, "integrations"), ("on".into(), 2.into()));
     assert_eq!(
         info["build"]["target"].as_str().map(str::is_empty),
         Some(false)

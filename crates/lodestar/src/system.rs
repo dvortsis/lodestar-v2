@@ -15,6 +15,7 @@ pub mod restart;
 use std::sync::{Arc, Mutex};
 
 use lodestar_api::dto::events::{RebuildEvent, RebuildPhase};
+use lodestar_api::dto::ops::InterfaceState;
 use lodestar_api::ops::{BoxFuture, OpsApi};
 use lodestar_api::settings::{SettingSource, SettingsApi};
 use lodestar_api::system::{
@@ -22,15 +23,20 @@ use lodestar_api::system::{
     DataInfo, Diagnostics, RestartInfo, SystemApi, SystemError, SystemInfo,
 };
 use lodestar_search::{IndexVersion, RebuildProgress, SearchHandle};
+use lodestar_sources_plugins::arr;
 use lodestar_store::Store;
 
+use lodestar_api::dto::workers::WorkerList;
 use lodestar_api::events::EventHub;
+use lodestar_api::workers::WorkersApi;
 use lodestar_companions::manager::Snapshot;
 use tokio::sync::watch;
 
 use crate::config::Config;
 use crate::settings::Registry;
 use crate::settings::crawler::Crawler;
+use crate::settings::integrations::Integrations;
+use crate::settings::notifications::Notifications;
 
 pub use address::Address;
 pub use restart::Restart;
@@ -51,18 +57,26 @@ pub struct System {
     pub sizes: Arc<info::Sizes>,
     /// Whether the DHT runs in this process.
     pub dht: bool,
+    /// How many trackers this process asks; 0 with lookups off.
+    pub trackers: u64,
     /// The update engine's row: whether updates are on and the last
     /// completed check; `None` without an engine.
     pub updates: Option<UpdatesRow>,
     /// The companion manager's snapshot (CMP-6's row); `None` when
     /// companions are off for this run.
     pub companions: Option<watch::Receiver<Snapshot>>,
+    /// The saved download clients and Torznab address, and the channels.
+    pub integrations: watch::Receiver<Integrations>,
+    pub notifications: watch::Receiver<Notifications>,
+    pub workers: Arc<dyn WorkersApi>,
 }
 
 /// What `/system`'s rows read from other services.
 pub struct Rows {
+    pub trackers: u64,
     pub updates: Option<UpdatesRow>,
     pub companions: Option<watch::Receiver<Snapshot>>,
+    pub workers: Arc<dyn WorkersApi>,
 }
 
 /// What `/system`'s Updates row reads from the update engine.
@@ -131,6 +145,17 @@ fn on_off(on: bool) -> ConnectionState {
     }
 }
 
+/// The state of what crawls: `paused` is the reader's own choice, so it
+/// comes before waiting for the interface.
+fn crawl_state(on: bool, paused: bool, waiting: bool) -> ConnectionState {
+    match (on, paused, waiting) {
+        (false, ..) => ConnectionState::Off,
+        (_, true, _) => ConnectionState::Paused,
+        (.., true) => ConnectionState::Waiting,
+        _ => ConnectionState::On,
+    }
+}
+
 /// The Companions row: how many companions Lodestar installed, `on` when
 /// any is. `off` with no count when companions are off for this run.
 fn companions_row(snapshot: Option<&watch::Receiver<Snapshot>>) -> Connection {
@@ -150,10 +175,44 @@ fn companions_row(snapshot: Option<&watch::Receiver<Snapshot>>) -> Connection {
     }
 }
 
+/// The Integrations and notifications row: how many are set up, counting
+/// what Lodestar has an address for and would connect to. A send, a test
+/// or a notification opens the connection, never this.
+fn integrations_row(integrations: &Integrations, notifications: &Notifications) -> Connection {
+    use crate::settings::notifications::Channel::{Discord, Email, Ntfy, Webhook};
+    let channels = [Ntfy, Discord, Email, Webhook]
+        .into_iter()
+        // As delivery builds it: a channel it can't send on isn't counted.
+        .filter(|c| matches!(notifications.build_sender(*c), Ok(Some(_))))
+        .count();
+    let set_up =
+        integrations.clients.len() + usize::from(!integrations.torznab_url.is_empty()) + channels;
+    Connection {
+        count: Some(set_up as u64),
+        kind: ConnectionKind::Integrations,
+        last_checked_at: None,
+        settings: "integrations".to_string(),
+        state: Some(on_off(set_up > 0)),
+    }
+}
+
+/// The Workers row: `on` while the cluster port serves, with how many
+/// workers have joined. `None` when that couldn't be read.
+pub fn workers_row(list: Option<&WorkerList>) -> Connection {
+    Connection {
+        count: list.map(|l| l.workers.len() as u64),
+        kind: ConnectionKind::Workers,
+        last_checked_at: None,
+        settings: "workers".to_string(),
+        state: list.map(|l| on_off(l.allowed)),
+    }
+}
+
 impl System {
     fn connections(
         &self,
         sources: Option<u64>,
+        workers: Option<&WorkerList>,
         subscriptions: Option<(u64, Option<u64>)>,
     ) -> Vec<Connection> {
         let row = |kind, settings: &str, state, count, last_checked_at| Connection {
@@ -164,15 +223,28 @@ impl System {
             state,
         };
         let paused = self.crawler.borrow().paused;
-        let dht = if !self.dht {
-            ConnectionState::Off
-        } else if paused {
-            ConnectionState::Paused
-        } else {
-            ConnectionState::On
-        };
+        // The crawl's interface is down: its sockets are bound to it.
+        let waiting = self
+            .ops
+            .as_ref()
+            .and_then(|o| o.crawler_interface())
+            .is_some_and(|i| i.state == InterfaceState::Down);
         vec![
-            row(ConnectionKind::Dht, "network", Some(dht), None, None),
+            row(
+                ConnectionKind::Dht,
+                "network",
+                Some(crawl_state(self.dht, paused, waiting)),
+                None,
+                None,
+            ),
+            row(
+                ConnectionKind::Trackers,
+                "trackers",
+                // Pausing the crawler doesn't stop these.
+                Some(crawl_state(self.trackers > 0, false, waiting)),
+                Some(self.trackers),
+                None,
+            ),
             row(
                 ConnectionKind::Sources,
                 "sources",
@@ -187,15 +259,7 @@ impl System {
                 subscriptions.map(|(n, _)| n),
                 subscriptions.and_then(|(_, at)| at),
             ),
-            // Download clients and notification channels aren't stored
-            // yet; workers come in v0.6.
-            row(
-                ConnectionKind::Integrations,
-                "integrations",
-                None,
-                None,
-                None,
-            ),
+            integrations_row(&self.integrations.borrow(), &self.notifications.borrow()),
             {
                 let updates = self.updates.as_ref().map(|f| f());
                 row(
@@ -207,7 +271,7 @@ impl System {
                 )
             },
             companions_row(self.companions.as_ref()),
-            row(ConnectionKind::Workers, "workers", None, None, None),
+            workers_row(workers),
         ]
     }
 }
@@ -225,8 +289,10 @@ impl System {
         rows: Rows,
     ) -> Arc<dyn SystemApi> {
         let Rows {
+            trackers,
             updates,
             companions,
+            workers,
         } = rows;
         let restart = Restart::global().clone();
         let address = Arc::new(Address::new(
@@ -250,8 +316,12 @@ impl System {
             restart,
             sizes: Arc::new(info::Sizes::new(config.data_dir.clone())),
             dht: config.dht.enabled,
+            trackers,
             updates,
             companions,
+            integrations: settings.subscribe(),
+            notifications: settings.subscribe(),
+            workers,
         })
     }
 }
@@ -290,16 +360,18 @@ impl SystemApi for System {
                     Vec::new(),
                 ),
             };
-            // Every source but the DHT, which has its own row.
+            // What connects out now: not the DHT, which has its own row, nor
+            // Sonarr's and Radarr's webhooks, which only receive.
             let sources = match &self.ops {
                 Some(ops) => ops.sources().await.ok(),
                 None => None,
             };
             let sources = sources.map(|all| {
                 all.iter()
-                    .filter(|s| s.plugin != "dht" && s.enabled)
+                    .filter(|s| s.plugin != "dht" && s.plugin != arr::ID && s.health.running)
                     .count() as u64
             });
+            let workers = self.workers.list().await.ok();
             // Off the runtime: a revert holds the address lock across a save.
             let address = self.address.clone();
             let address_change = tokio::task::spawn_blocking(move || address.change())
@@ -311,7 +383,7 @@ impl SystemApi for System {
                 address_change,
                 build: info::build(),
                 channel: info::channel(),
-                connections: self.connections(sources, subscriptions),
+                connections: self.connections(sources, workers.as_ref(), subscriptions),
                 data,
                 data_formats: DataFormats {
                     index: IndexVersion::CURRENT.dir_name(),
@@ -433,5 +505,55 @@ mod tests {
         let one = companions_row(Some(&rx));
         assert_eq!((one.state, one.count), (Some(ConnectionState::On), Some(1)));
         assert_eq!(one.last_checked_at, None);
+    }
+
+    #[test]
+    fn what_crawls_is_on_paused_or_waiting() {
+        use ConnectionState::{Off, On, Paused, Waiting};
+        assert_eq!(crawl_state(false, true, true), Off);
+        assert_eq!(crawl_state(true, true, true), Paused);
+        assert_eq!(crawl_state(true, false, true), Waiting);
+        assert_eq!(crawl_state(true, false, false), On);
+    }
+
+    #[test]
+    fn the_integrations_row_counts_what_can_be_connected_to() {
+        use crate::settings::SecretText;
+        let row = |i: &Integrations, n: &Notifications| {
+            let r = integrations_row(i, n);
+            assert_eq!(r.settings, "integrations");
+            (r.state, r.count)
+        };
+        let (mut i, mut n) = (Integrations::default(), Notifications::default());
+        assert_eq!(row(&i, &n), (Some(ConnectionState::Off), Some(0)));
+        // A server name with nobody to write to sends nothing.
+        n.email_host = "smtp.example.com".into();
+        assert_eq!(row(&i, &n), (Some(ConnectionState::Off), Some(0)));
+        n.ntfy_url = SecretText("https://ntfy.sh/a-topic".into());
+        assert_eq!(row(&i, &n), (Some(ConnectionState::On), Some(1)));
+        i.torznab_url = "https://prowlarr.example/1/api".into();
+        i.clients = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "home", "name": "Home", "kind": "qbittorrent",
+                "url": "http://192.168.1.5:8080/"
+            }))
+            .unwrap(),
+        ];
+        assert_eq!(row(&i, &n), (Some(ConnectionState::On), Some(3)));
+    }
+
+    #[test]
+    fn the_workers_row_is_on_while_the_port_serves() {
+        let row = |l: Option<&WorkerList>| {
+            let r = workers_row(l);
+            assert_eq!(r.settings, "workers");
+            (r.state, r.count)
+        };
+        // One that has joined: `cluster::ops`'s tests, over a real server.
+        for (serving, state) in [(false, ConnectionState::Off), (true, ConnectionState::On)] {
+            let list = WorkerList::new(serving, None, Vec::new());
+            assert_eq!(row(Some(&list)), (Some(state), Some(0)));
+        }
+        assert_eq!(row(None), (None, None));
     }
 }

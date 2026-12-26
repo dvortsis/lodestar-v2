@@ -78,6 +78,13 @@ fn info(method: RestartMethod, address: Option<AddressChange>) -> SystemInfo {
                 state: Some(ConnectionState::Paused),
             },
             Connection {
+                count: Some(10),
+                kind: ConnectionKind::Trackers,
+                last_checked_at: None,
+                settings: "trackers".into(),
+                state: Some(ConnectionState::On),
+            },
+            Connection {
                 count: Some(0),
                 kind: ConnectionKind::Sources,
                 last_checked_at: None,
@@ -352,7 +359,7 @@ async fn system_golden() {
     // Unmeasured values are null, never 0.
     assert_eq!(body["host"]["memory_bytes"], Value::Null);
     assert_eq!(body["data"]["free_bytes"], Value::Null);
-    assert_eq!(body["connections"][3]["state"], Value::Null);
+    assert_eq!(body["connections"][4]["state"], Value::Null);
 }
 
 #[tokio::test]

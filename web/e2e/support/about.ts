@@ -28,7 +28,10 @@ export const system = (over: Partial<System> = {}): System =>
 				last_checked_at: NOW - 3600,
 				settings: 'filters'
 			},
-			{ kind: 'workers', state: null, count: null, last_checked_at: null, settings: 'workers' }
+			{ kind: 'trackers', state: 'on', count: 10, last_checked_at: null, settings: 'trackers' },
+			{ kind: 'companions', state: 'on', count: 1, last_checked_at: null, settings: 'companions' },
+			{ kind: 'updates', state: null, count: null, last_checked_at: null, settings: 'updates' },
+			{ kind: 'workers', state: 'off', count: 0, last_checked_at: null, settings: 'workers' }
 		],
 		data: {
 			cold_bytes: null,

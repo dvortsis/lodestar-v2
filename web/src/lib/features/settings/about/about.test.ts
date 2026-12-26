@@ -131,8 +131,8 @@ describe('the screen', () => {
 		expect(await screen.findByText("Couldn't read the update state.")).toBeTruthy();
 	});
 	it.each([
-		['en', 'Workers', /^Workers: On · 2 enabled · last contact 1 hour ago · \S.*\d/],
-		['zh', '工作节点', /^工作节点: 开 · 已启用 2 项 · 上次连接 1小时前 · \S.*\d/]
+		['en', 'Workers', /^Workers: On · 2 joined · last contact 1 hour ago · \S.*\d/],
+		['zh', '工作节点', /^工作节点: 开 · 已加入 2 个 · 上次连接 1小时前 · \S.*\d/]
 	] as const)(
 		'reads each connection as one line, with its spaces (%s)',
 		async (lang, name, line) => {
