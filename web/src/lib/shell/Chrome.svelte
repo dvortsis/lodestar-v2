@@ -27,6 +27,8 @@
 	} = $props();
 
 	const main = () => document.getElementById('main');
+	/** A part that couldn't load: the page goes on without it, and the next need asks again. */
+	const missing = () => {};
 
 	let Toaster = $state<typeof import('$lib/ui/feedback/Toaster.svelte').default>();
 	let Palette = $state<typeof import('./CommandPalette.svelte').default>();
@@ -34,7 +36,10 @@
 
 	function loadToaster() {
 		if (!Toaster)
-			void import('$lib/ui/feedback/Toaster.svelte').then((mod) => (Toaster = mod.default));
+			void import('$lib/ui/feedback/Toaster.svelte').then(
+				(mod) => (Toaster = mod.default),
+				missing
+			);
 	}
 
 	// The toaster (and its icons) load with the first toast or the first interaction, not with the page.
@@ -187,7 +192,7 @@
 			// Fetched now, while the server is up: an error toast and the error screen have to work
 			// when it is down.
 			loadToaster();
-			void import('./ErrorView.svelte');
+			import('./ErrorView.svelte').catch(missing);
 			// A newer server build is noticed when the tab is shown again (dev builds have none). The
 			// banner is fetched now, with the check, while this build's chunks still exist: after an
 			// upgrade the server no longer has them. Bare screens (sign-in) can become the app without
@@ -227,7 +232,7 @@
 		let gone = false;
 		void import('./progress').then((mod) => {
 			if (!gone) stop = mod.startProgress((p) => status.setProgress(p));
-		});
+		}, missing);
 		return () => {
 			gone = true;
 			stop?.();
@@ -242,7 +247,7 @@
 		let gone = false;
 		void import('$lib/features/restart/watch.svelte').then((mod) => {
 			if (!gone) stop = mod.watchRestart((needed) => status.setRestartNeeded(needed));
-		});
+		}, missing);
 		return () => {
 			gone = true;
 			stop?.();
@@ -251,7 +256,11 @@
 
 	$effect(() => {
 		if (shell.paletteOpen && !Palette)
-			void import('./CommandPalette.svelte').then((mod) => (Palette = mod.default));
+			void import('./CommandPalette.svelte').then(
+				(mod) => (Palette = mod.default),
+				// Not left open unseen, where it would keep the page's keys.
+				() => (shell.paletteOpen = false)
+			);
 	});
 
 	// A new page starts at the top of the page, not wherever focus was: move it to <main> when the

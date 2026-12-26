@@ -12,6 +12,7 @@ import type {
 	Template,
 	TemplateRequest
 } from './logic';
+import { isStart } from './logic';
 import type { EgressChanged, EgressSetting } from './egress';
 
 export class CompanionsStore {
@@ -94,17 +95,23 @@ export class CompanionsStore {
 	 * the dialog's acknowledgement, which the server needs where the offer's sandbox level is `none`.
 	 */
 	async install(offer: InstallOffer, downloads?: string, acceptUnsandboxed = false) {
-		this.take(
-			await api.post('/companions/{id}/install', {
-				path: { id: offer.id },
-				body: {
-					version: offer.version,
-					sha256: offer.sha256,
-					downloads,
-					...(acceptUnsandboxed && { accept_unsandboxed: true })
-				}
-			})
-		);
+		try {
+			this.take(
+				await api.post('/companions/{id}/install', {
+					path: { id: offer.id },
+					body: {
+						version: offer.version,
+						sha256: offer.sha256,
+						downloads,
+						...(acceptUnsandboxed && { accept_unsandboxed: true })
+					}
+				})
+			);
+		} catch (e) {
+			// Its row now says why it didn't start, and has its log.
+			if (e instanceof ApiError && isStart(e.code)) await this.refresh(offer.id);
+			throw e;
+		}
 	}
 
 	removalPlan = (id: string): Promise<RemovalPlan> =>
