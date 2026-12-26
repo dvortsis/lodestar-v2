@@ -81,6 +81,8 @@ export function createAlertDetail(id: number) {
 		} catch (e) {
 			if (isAbort(e)) return;
 			if (mustRestartPaging(e)) {
+				// No page to ask for meanwhile, or the list takes this one as asked for and never asks again.
+				cursor = null;
 				return load();
 			}
 			// Stop paging (the list would ask again at once) and offer a Retry.
