@@ -266,7 +266,7 @@
 			<!-- Owner §2.66: one line on why the rows came ungrouped, under the controls. -->
 			<p
 				id="{id}-ungrouped"
-				class="basis-full text-small text-muted-text"
+				class="basis-full text-caption text-muted-text"
 				data-testid="group-versions-unavailable"
 			>
 				{m.search_collapse_unavailable()}

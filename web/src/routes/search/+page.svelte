@@ -160,7 +160,7 @@
 			onclick={(e) => (e.preventDefault(), focusResults())}>{m.search_page_skip_results()}</a
 		>
 		<header><h1 class={PAGE_H1} tabindex="-1">{m.search_page_title()}</h1></header>
-		<QueryBar bind:this={bar} />
+		<QueryBar bind:this={bar} quiet={failed && !Results} />
 		<div class="search-grid">
 			<!-- S-search-2: the facet rail. -->
 			<div id="search-rail">

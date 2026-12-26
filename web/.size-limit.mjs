@@ -1568,7 +1568,11 @@ if (flowsCarried.length)
 export default [
 	// X-zero-rescue (runner §2.26): 45,000 → 45,056 B, measured 45,002 B (+2 B), rounded up to 64 B: the bar reports the caret to the error line while its suggestions are open.
 	// X-search-style-retry (runner, 2026-12-24): 45,120 → 44,800 B, measured 44,780 B: Vite 8.4.5's bundler.
-	entry('Search route JS (initial)', search.js, '44800 B'),
+	// X-search-route-room (runner, 2026-12-25): 44,800 → 43,117 B, measured 42,867 B. The 250 B over the measure are on
+	// purpose, here and in "Total first load": room for the fixes 1.0 still needs. Don't lower it to the measured size.
+	// X-va-search-bar-open (runner grant, 2026-12-25): 43,117 → 43,649 B, measured 43,399 B, the same room again: Builder and
+	// Natural phrasing are in the first paint, and the bar says when a part can't load.
+	entry('Search route JS (initial)', search.js, '43649 B'),
 	// LEGAL-1 (runner §2.26): +64 B for the Legal Notice's box and its token (measured 19.67 KB on
 	// the tree with main merged, residue 16 B, rounded up to 64 B). Still under the §10.1 20 KB.
 	// X-results-drawer-adaptive (runner §2.26): +2 B for --results-min-width-drawer (19,722 B).
@@ -1601,10 +1605,12 @@ export default [
 	// size, rounded up to 64 B, so that what is saved isn't lost unseen. X-va-theme-gates (runner,
 	// 2026-12-25): measured 81,744 B with the disabled controls' rules and a visible field border.
 	// X-va-page-frame (runner grant, 2026-12-25): 81,792 → 81,857 B, measured 81,845 B: the centred frame, and a title per page.
+	// X-search-route-room (runner, 2026-12-25): 81,857 → 80,179 B, measured 79,929 B, with 250 B of room on purpose.
+	// X-va-search-bar-open (runner grant, 2026-12-25): 80,179 → 80,729 B, measured 80,479 B, the same room again.
 	entry(
 		'Total first load',
 		['build/index.html', ...search.js, ...search.css, ...firstPaintFonts],
-		'81857 B'
+		'80729 B'
 	),
 	// Latin subset of Atkinson Hyperlegible Next, fetched at first layout; a preload costs LCP (§10.1).
 	entry('Fonts on first paint', firstPaintFonts, '35 KB'),
@@ -1675,7 +1681,9 @@ export default [
 		// tint, and hover actions clear of its facts.
 		// X-va-table-end (runner's under-100 B rule, 2026-12-24): 37,059 → 37,143 B, measured 37,143 B (+84 B): the shared
 		// row's rule in forced colours, and a title a feature can set out its own way.
-		'37143 B'
+		// X-discover-restart-note (runner grant, 2026-12-26): 37,143 → 37,367 B, measured 37,355 B (+226 B): a list that starts over brings
+		// the reader and the focus to its line, and the line goes with the next page.
+		'37367 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).
@@ -2134,7 +2142,9 @@ export default [
 	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
 	// X-va-settings-b (runner §2.26, 2026-12-25): 9,931 → 9,984 B, measured 9,972 B: a scroll in the
 	// frame in which something loads is the person's too; one that a shorter page makes isn't.
-	entry('Settings find (on demand)', settingsFindLazy, '9984 B'),
+	// X-about-support (runner §2.26, 2026-12-25): 9,984 → 10,227 B, measured 10,224 B: About's Version, Support this project and
+	// Build details, with more search words for its other parts (en, zh).
+	entry('Settings find (on demand)', settingsFindLazy, '10227 B'),
 	// X-va-page-frame-a: with the full-page state screen it shows.
 	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '3466 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
@@ -2438,7 +2448,8 @@ export default [
 	// as Settings companions parts.
 	// X-search-style-retry (runner §2.26): 29,003 → 29,027 B, as measured (+24 B): Vite 8.4.5's chunks.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 29,027 → 29,048 B, measured 29,040 B (+13 B): the words the drawer and the page share.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29048 B'),
+	// X-va-page-frame-b (runner's under-40 B rule, 2026-12-25): 29,048 → 29,064 B, measured 29,056 B (+16 B): the box around what follows the summary.
+	entry('Detail drawer (own JS + CSS)', drawerView, '29064 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)

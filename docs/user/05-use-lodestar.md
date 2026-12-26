@@ -35,6 +35,11 @@ These cover most searches. **Syntax**, beside the search box, shows most of them
 
 [Searching in Lodestar](../query-language.md) explains every filter.
 
+**Two helpers under the search box** save you from learning these. In v0.6.1 they show once you select the box.
+
+- **Builder** makes a filter from a field, an operator and a value you choose.
+- **Natural phrasing** reads your own words, such as a size, a year or a format. It shows the filters it found, and **Apply** uses them.
+
 **Filter without typing.** The filters on the left are **Type**, **Resolution**, **Size**, **Seeders**, **Language**, **Release year** and **Discovered**. **More filters** holds the rest, such as **Extension**. On a narrow screen, select **Filters** to see them.
 
 - Tick a value to keep only those results.

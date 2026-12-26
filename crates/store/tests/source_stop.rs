@@ -6,7 +6,8 @@ use lodestar_bencode::{OwnedValue, to_vec};
 use lodestar_metainfo::{Info, InfoHash};
 use lodestar_store::unverified::PurgeCursor;
 use lodestar_store::{
-    Inserted, PreparedTorrent, SourceId, SourceState, Store, StoreConfig, Touch, WriteBatch,
+    CohortCount, Counter, Inserted, PreparedTorrent, SourceId, SourceState, Store, StoreConfig,
+    Touch, WriteBatch,
 };
 
 const T: i64 = 1_700_000_000;
@@ -168,6 +169,70 @@ fn a_batch_racing_a_purge_leaves_nothing_of_the_source() {
         bits(&store, hash(&info("Shared"))).is_some(),
         "the DHT's stays"
     );
+}
+
+/// The counts of a source go with its purge, also those a batch brings
+/// between the purge's steps or after its end. Another source's stay, and
+/// so do counts whose dimension only has the same number.
+#[test]
+fn a_batch_racing_a_purge_leaves_no_count_of_the_source() {
+    let (mut store, dht, nyaa) = setup();
+    let count = |source: SourceId| CohortCount {
+        cohort: 5,
+        source,
+        stage: 1,
+        reason: 0,
+        count: 1,
+    };
+    // By source: harvested, rediscovered, dropped, stored, late results.
+    // By something else: scraped, by its lane.
+    let counter = |metric, dim: SourceId| Counter {
+        hour: 5,
+        metric,
+        dim: u32::from(dim.get()),
+        key: 0,
+        value: 1,
+    };
+    let of_source = [1, 2, 3, 4, 16];
+    let counters: Vec<_> = (of_source.iter())
+        .flat_map(|&m| [counter(m, dht), counter(m, nyaa)])
+        .chain([counter(6, nyaa)])
+        .collect();
+    let mut batches = 0;
+    let mut write = |store: &mut Store| {
+        batches += 1;
+        (store.write(&WriteBatch {
+            cohorts: &[count(dht), count(nyaa)],
+            counters: &counters,
+            ..WriteBatch::default()
+        }))
+        .unwrap();
+    };
+    write(&mut store);
+    store.begin_source_purge(nyaa, 0).unwrap();
+    let mut cursor = Some(PurgeCursor::START);
+    while let Some(c) = cursor {
+        cursor = store.purge_source(nyaa, c, 1).unwrap().next;
+        write(&mut store);
+    }
+    store.finish_source_purge(nyaa, 9).unwrap();
+    write(&mut store);
+    let want = |c: Counter| Counter {
+        value: batches,
+        ..c
+    };
+    let cohorts = store.cohorts(0, 10).unwrap();
+    assert_eq!(
+        cohorts,
+        [CohortCount {
+            count: batches,
+            ..count(dht)
+        }]
+    );
+    for m in of_source {
+        assert_eq!(store.rollup(m, 0, 10).unwrap(), [want(counter(m, dht))]);
+    }
+    assert_eq!(store.rollup(6, 0, 10).unwrap(), [want(counter(6, nyaa))]);
 }
 
 /// A pool snapshot taken before a purge dropped the source's keys can't
