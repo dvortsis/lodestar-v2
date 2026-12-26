@@ -3,6 +3,7 @@
 
   python3 -I watch.py run --entry ID --run DIR --out DIR --data DIR --collector-pid PID
   python3 -I watch.py env balanced|aggressive     Lodestar's settings, one VAR=value a line
+  python3 -I watch.py qualified REPORT_DIR        what a passed run had in effect, for the candidate's
   python3 -I watch.py probe CONTAINER --data DIR  the dry run's check that it can read this machine
 
 `run` is started by qual.sh beside collect.py, as root on the test machine. It ends when the
@@ -420,6 +421,8 @@ def main(argv=None):
     r.add_argument("--collector-pid", required=True, type=int)
     e = sub.add_parser("env")
     e.add_argument("preset", choices=sorted(verdict.ARM))
+    q = sub.add_parser("qualified")
+    q.add_argument("report", type=Path)
     b = sub.add_parser("probe")
     b.add_argument("container")
     b.add_argument("--data", required=True)
@@ -429,6 +432,12 @@ def main(argv=None):
         failed = probe(System(args.data, args.data, 0), args.container, args.since)
         print("\n".join(f"fail watch_{f}" for f in failed) or "ok watch_probe")
         return 1 if failed else 0
+    if args.command == "qualified":
+        found = verdict.qualified(args.report)
+        if found is None:
+            return 1
+        print(json.dumps(found, sort_keys=True, separators=(",", ":")))
+        return 0
     if args.command == "env":
         print("\n".join(settings(args.preset)))
         return 0

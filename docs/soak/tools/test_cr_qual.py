@@ -1167,6 +1167,104 @@ class NextStepTests(RuleBase):
             self.assertEqual(self.next(), "owner_choice")
 
 
+CRAWL = "G-v1-crawl-1"
+SHIPPED = {"switch_env": dict.fromkeys(watching.collect.SWITCH_ENV, "unset")}
+
+
+class CandidateTests(RunBase):
+    """The 1.0 release candidate's run: as shipped, against what the qualification had in effect."""
+
+    def qualification(self, had="balanced", **said):
+        root = self.tmp / f"qualified{self.n}"
+        self.n += 1
+        (root / "verdict").mkdir(parents=True)
+        (root / "run").mkdir()
+        switches = {**verdict.SWITCHES, "safe_restart": True}
+        (root / "run/run.json").write_text(json.dumps({"commit": cr.COMMIT, "config": {"effective_switches": switches}}))
+        qual = {"schema": 1, "kind": "cr_qual_run", "preset": had, "commit": cr.COMMIT, "image_id": "sha256:" + IMAGE,
+                "fresh_folder": True, "entry_id": "G-cr-qual-2", "tools_commit": "c" * 40, "notice_version": 3,
+                "written_utc": "2026-11-01T05:50:00Z"}
+        (root / "qual.json").write_text(json.dumps(qual))
+        (root / "verdict/verdict.json").write_text(json.dumps({
+            **{k: qual[k] for k in ("entry_id", "commit", "image_id", "preset")}, "verdict": "PASS", "next": f"promote_{had}", **said}))
+        return root
+
+    def test_what_a_qualification_gives(self):
+        for preset in ("balanced", "aggressive"):
+            self.assertEqual(verdict.qualified(self.qualification(preset)), {
+                "commit": cr.COMMIT, "entry_id": "G-cr-qual-2", "preset": preset,
+                "switches": {**verdict.SWITCHES, "safe_restart": True}})
+        self.assertIsNotNone(verdict.qualified(self.qualification(next="runner_confirms")))
+        for said in ({"verdict": "FAIL"}, {"verdict": "NO VERDICT"}, {"next": "new_entry"}, {"commit": "9" * 40},
+                     {"image_id": "sha256:" + "0" * 64}, {"entry_id": "G-cr-qual-3"}, {"preset": "aggressive"}):
+            self.assertIsNone(verdict.qualified(self.qualification(**said)), said)
+
+        def change(name, edit):
+            root = self.qualification()
+            doc = json.loads((root / name).read_text())
+            edit(doc)
+            (root / name).write_text(json.dumps(doc))
+            self.assertIsNone(verdict.qualified(root), name)
+        change("run/run.json", lambda d: d["config"]["effective_switches"].update(utp=False))
+        change("run/run.json", lambda d: d["config"]["effective_switches"].pop("utp"))
+        change("run/run.json", lambda d: d.update(commit="9" * 40))
+        change("run/run.json", lambda d: d.pop("config"))
+        change("qual.json", lambda d: d.update(schema=2))
+        for name in ("run/run.json", "qual.json", "verdict/verdict.json"):
+            root = self.qualification()
+            (root / name).unlink()
+            self.assertIsNone(verdict.qualified(root), name)
+
+    def candidate(self, config=None, **sim):
+        had = {"commit": "9" * 40, "entry_id": "G-cr-qual-2", "preset": "balanced",
+               "switches": {**verdict.SWITCHES, "safe_restart": True}}
+        root = self.run_of(Sim(**sim), qual={"entry_id": CRAWL, "qualified": had}, watch={"entry_id": CRAWL}, end={"entry_id": CRAWL})
+        run = json.loads((root / "run/run.json").read_text())
+        run["config"].update({**SHIPPED, **(config or {})})
+        (root / "run/run.json").write_text(json.dumps(run))
+        return verdict.judge(verdict.load(root))
+
+    def test_a_clean_run_meets_both_gates(self):
+        report = self.candidate()
+        self.assertEqual((report["verdict"], report["next"], report["invalid"], report["entry_id"]), ("PASS", "gates_met", [], CRAWL))
+        self.assertEqual(verdict.problems(report), [])
+        self.assertIn("G-v1-soak-linux", verdict.markdown(report))
+
+    def test_a_slow_run_needs_a_new_candidate(self):
+        report = self.candidate(rate=90.0)
+        self.assertEqual((report["verdict"], report["next"]), ("FAIL", "new_candidate"))
+
+    def test_a_setting_from_outside_is_no_candidate(self):
+        env = SHIPPED["switch_env"]
+        for config in ({"switch_env": {**env, "utp": "true"}}, {"switch_env": {**env, "utp": "invalid"}}, {"switch_env": None},
+                       {"switch_env": {}}, {"env_preset": "balanced"}):
+            with self.subTest(config=config):
+                report = self.candidate(config)
+                self.assertEqual((report["verdict"], report["next"]), ("NO VERDICT", "new_entry"))
+                self.assertIn("settings_from_outside", report["invalid"])
+                self.assertEqual(verdict.problems(report), [])
+
+    def test_the_qualified_switches_are_the_ones_it_must_show(self):
+        sim = Sim()
+        for name in ("utp", "route_backoff", "safe_restart"):
+            with self.subTest(name):
+                other = {**sim.effective, name: not sim.effective[name]}
+                report = self.candidate({"effective_switches": other})  # the program's defaults are others
+                self.assertEqual(report["verdict"], "NO VERDICT")
+                self.assertIn("segment_void", report["invalid"])
+
+    def test_its_record_names_a_whole_qualification_and_only_its_own_does(self):
+        good = {"schema": 1, "kind": "cr_qual_run", "preset": "balanced", "commit": cr.COMMIT, "image_id": "sha256:" + IMAGE,
+                "fresh_folder": True, "entry_id": CRAWL, "tools_commit": "c" * 40, "notice_version": 3, "written_utc": START,
+                "qualified": {"commit": "b" * 40, "entry_id": "G-cr-qual-2", "preset": "balanced",
+                              "switches": {**verdict.SWITCHES, "safe_restart": True}}}
+        self.assertIsNotNone(verdict.check_qual(good))
+        self.assertIsNone(verdict.check_qual({**good, "entry_id": "G-cr-qual-1"}))
+        self.assertIsNone(verdict.check_qual({k: v for k, v in good.items() if k != "qualified"}))
+        for change in ({"preset": "aggressive"}, {"entry_id": CRAWL}, {"commit": "x"}, {"switches": {"utp": True}}):
+            self.assertIsNone(verdict.check_qual({**good, "qualified": {**good["qualified"], **change}}), change)
+
+
 class ReportTests(RunBase):
     """Nothing from the evidence's own text may leave the machine."""
 
@@ -1769,9 +1867,11 @@ if os.environ.get("STOP", "").startswith("lodestar"):
 open(s + "/log", "a").write("collector ended, lodestar " + ("up" if os.path.exists(s + "/up") else "down") + "\n")
 """
 WATCH_STUB = r"""import json, os, sys, time
-if sys.argv[1] == "env":
+if sys.argv[1] in ("env", "qualified"):
     sys.path.insert(0, os.environ["REAL"])
     import watch
+    if sys.argv[1] == "qualified":
+        sys.exit(watch.main(sys.argv[1:]))
     print("\n".join(watch.settings(sys.argv[2])))
     sys.exit()
 if sys.argv[1] == "probe":
@@ -1894,6 +1994,49 @@ class ScriptTests(unittest.TestCase):
                 got = set((self.s / "env").read_text().split())  # LODESTAR_DHT_UTP=false in the caller's shell is gone
                 self.assertEqual(got, set(watching.settings(preset)) | {
                     "LODESTAR_IMAGE=sha256:" + IMAGE, "LODESTAR_GLUETUN_RESTART=no"})
+
+    def candidate(self, *mode, preset="balanced", had="balanced", **env):
+        report = self.tmp / "qualification"
+        if not report.exists():
+            shutil.copytree(CandidateTests.qualification(self, had), report)
+        full = json.dumps(verdict.qualified(report), sort_keys=True, separators=(",", ":"))
+        (self.report / "checked").write_text(self.checked.replace("G-cr-qual-1", CRAWL).rstrip("\n") + f" {full}\n")
+        self.argv = lambda *m, entry, preset: [*ScriptTests.argv(self, *m, entry=entry, preset=preset), str(report)]
+        return self.run_it(*mode, entry=CRAWL, preset=preset, **env)
+
+    n = 0  # CandidateTests.qualification counts its folders
+
+    def test_the_candidate_gets_no_crawler_setting_at_all(self):
+        code, out = self.candidate()
+        self.assertEqual((code, [l for l in out if l.startswith("fail")]), (0, []), (self.report / "errors.log").read_text())
+        self.assertEqual(set((self.s / "env").read_text().split()), {"LODESTAR_IMAGE=sha256:" + IMAGE, "LODESTAR_GLUETUN_RESTART=no"})
+        qual = verdict.check_qual(json.loads((self.report / "qual.json").read_text()))
+        self.assertEqual((qual["entry_id"], qual["qualified"]["entry_id"]), (CRAWL, "G-cr-qual-2"))
+        args = watching.collect.build_parser().parse_args((self.s / "collect-args").read_text().splitlines())
+        self.assertEqual((args.intensity, args.rehearsal), ("balanced", False))
+
+    def test_the_candidates_dry_run_gets_none_either(self):
+        (self.report / "checked").unlink()
+        self.argv = None
+        code, out = self.candidate_check()
+        self.assertEqual((code, out[-1]), (0, "ok check"), (self.report / "errors.log").read_text())
+        self.assertEqual((self.s / "env").read_text().split(), ["LODESTAR_SCRAPE_ENABLED=false"])
+        self.assertIn(f"{CRAWL} balanced ", (self.report / "checked").read_text())
+        self.assertIn('"entry_id":"G-cr-qual-2"', (self.report / "checked").read_text())
+
+    def candidate_check(self):
+        report = CandidateTests.qualification(self)
+        self.argv = lambda *m, entry, preset: [*ScriptTests.argv(self, *m, entry=entry, preset=preset), str(report)]
+        return self.run_it("--check", entry=CRAWL, VERDICT="4", REPORTED=json.dumps(self.REPORTED))
+
+    def test_a_candidate_needs_a_qualification_that_passed_with_its_preset(self):
+        self.assertEqual(self.run_it(entry=CRAWL), (1, ["fail args_valid"]))  # none named
+        whole = self.argv
+        self.argv = lambda *m, **kw: [*whole(*m, **kw), str(self.tmp)]
+        self.assertEqual(self.run_it(), (1, ["fail args_valid"]))  # and none for a qualification run
+        self.assertEqual(self.run_it(entry=CRAWL), (1, ["fail qualified"]))  # a folder that is none
+        self.assertEqual(self.candidate(had="aggressive"), (1, ["fail qualified_preset"]))
+        self.assertFalse((self.s / "up").exists())
 
     def test_the_real_collector_takes_the_arguments(self):
         self.run_it(preset="aggressive")

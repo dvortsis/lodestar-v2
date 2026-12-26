@@ -6,6 +6,10 @@
 #   qual.sh         STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   the run, straight after it
 #   qual.sh --end   STACK REPORT ENTRY PRESET IMAGE_ID COMMIT NOTICE   only the end, if the run was cut off
 #
+# An entry called G-v1-crawl-<n> is the 1.0 release candidate's run (docs/operations/v1-testerbox/
+# crawl.md). It takes one more argument, the REPORT folder of the qualification that passed.
+# Lodestar then gets no crawler setting at all, and must show that run's preset and switches by itself.
+#
 # --check starts the same image with the same settings on a scratch folder, on a Docker network
 # with no way out, and takes the collector and the verdict through a rehearsal of a few minutes. It
 # touches neither the VPN, the host guard nor the stack's data, and removes what it made.
@@ -24,9 +28,12 @@ set -uo pipefail
 umask 077
 mode=run
 case ${1:-} in --check) mode=check; shift ;; --end) mode=end; shift ;; esac
-STACK=${1:?stack} REPORT=${2:?report} ENTRY=${3:?entry} PRESET=${4:?preset} IMAGE_ID=${5:?image id} COMMIT=${6:?commit} NOTICE=${7:?notice version}
-[[ $ENTRY =~ ^G-cr-qual-[0-9]{1,3}$ && $PRESET =~ ^(balanced|aggressive)$ && $IMAGE_ID =~ ^sha256:[0-9a-f]{64}$ &&
+STACK=${1:?stack} REPORT=${2:?report} ENTRY=${3:?entry} PRESET=${4:?preset} IMAGE_ID=${5:?image id} COMMIT=${6:?commit} NOTICE=${7:?notice version} QUALIFIED=${8:-}
+[[ $ENTRY =~ ^G-(cr-qual|v1-crawl)-[0-9]{1,3}$ && $PRESET =~ ^(balanced|aggressive)$ && $IMAGE_ID =~ ^sha256:[0-9a-f]{64}$ &&
   $COMMIT =~ ^[0-9a-f]{40}$ && $NOTICE =~ ^[1-9][0-9]{0,2}$ ]] || { echo "fail args_valid"; exit 1; }
+candidate=""
+[[ $ENTRY != G-v1-* ]] || candidate=1
+[[ -n $candidate && -d $QUALIFIED || -z $candidate && -z $QUALIFIED ]] || { echo "fail args_valid"; exit 1; }
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TOOLS=$(dirname "$HERE")
 ROOT=$(cd "$TOOLS/../../.." && pwd)
@@ -48,9 +55,14 @@ die() { echo "fail $1"; exit 1; }
 # leak test keeps the lock, so it holds even if this script is killed over it.
 exec 9>"$REPORT/lock"
 flock -n 9 || die already_running
-settings=()
-mapfile -t settings < <("${PY[@]}" "$HERE/watch.py" env "$PRESET")
-((${#settings[@]} >= 13)) || die settings
+settings=() expected=""
+if [[ -n $candidate ]]; then
+  expected=$("${PY[@]}" "$HERE/watch.py" qualified "$QUALIFIED") || die qualified
+  [[ $(jq -r .preset <<<"$expected") == "$PRESET" ]] || die qualified_preset
+else
+  mapfile -t settings < <("${PY[@]}" "$HERE/watch.py" env "$PRESET")
+  ((${#settings[@]} >= 13)) || die settings
+fi
 tools_commit=$(git -C "$ROOT" rev-parse HEAD) && [[ $tools_commit =~ ^[0-9a-f]{40}$ ]] || die tools_commit
 changed=$(git -C "$ROOT" status --porcelain) && [[ -z $changed ]] || die tools_unchanged
 SPEC_COMMIT=$tools_commit
@@ -108,8 +120,8 @@ first_setup() {  # container url password-file
 }
 
 write_qual() {  # path; written before Lodestar starts, once the folder was seen empty
-  printf '{"schema":1,"kind":"cr_qual_run","entry_id":"%s","preset":"%s","commit":"%s","image_id":"%s","tools_commit":"%s","notice_version":%s,"fresh_folder":true,"written_utc":"%s"}\n' \
-    "$ENTRY" "$PRESET" "$COMMIT" "$IMAGE_ID" "$tools_commit" "$NOTICE" "$(date -u +%FT%TZ)" >"$1.part" && mv -- "$1.part" "$1"
+  printf '{"schema":1,"kind":"cr_qual_run","entry_id":"%s","preset":"%s","commit":"%s","image_id":"%s","tools_commit":"%s","notice_version":%s,"fresh_folder":true,"written_utc":"%s"%s}\n' \
+    "$ENTRY" "$PRESET" "$COMMIT" "$IMAGE_ID" "$tools_commit" "$NOTICE" "$(date -u +%FT%TZ)" "${expected:+,\"qualified\":$expected}" >"$1.part" && mv -- "$1.part" "$1"
 }
 
 collect_args() {  # root url password-file salt-file
@@ -126,7 +138,7 @@ GOOD_START='.network.gluetun_network_parent == true and .clock.ntp_start.synchro
   and (.clock.ntp_start.offset_seconds | type) == "number" and (.config.unknown_switch_env // []) == []
   and .config.config_file == "absent"'
 # What the dry run tested, for the run to compare: another image, preset or entry needs its own.
-CHECKED="$ENTRY $PRESET $IMAGE_ID $COMMIT $NOTICE $tools_commit"
+CHECKED="$ENTRY $PRESET $IMAGE_ID $COMMIT $NOTICE $tools_commit${expected:+ $expected}"
 
 # The run's own Compose step, up to creating the containers: under another project and other
 # names, on empty folders, and never started. It shows that Compose takes a local image by its id.
