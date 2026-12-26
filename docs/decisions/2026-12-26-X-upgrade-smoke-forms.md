@@ -13,4 +13,4 @@
 
 ## Tried before CI
 - **The service test,** with v0.6.1's real tarball and a build of `main`, under systemd 255 in a container: 17 seconds without the download. A unit that runs as root and one with another data folder both fail it.
-- **The ZIP test's PowerShell,** on Linux with Linux programs and a stand-in for the window. **The window and Ctrl+C can only be tried on Windows,** in the first release check that builds the packages.
+- **The ZIP test's PowerShell,** on Linux with Linux programs and a stand-in for the window. Then the first package build on Windows: the real window opened and Ctrl+C stopped Lodestar cleanly in all five starts.

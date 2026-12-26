@@ -74,5 +74,7 @@ foreach ($round in 1, 2) {
   Test-Copy "v$v after going back" @('--expect', "$setting", '--set', "$($setting + 2)")
   $setting += 2
 }
-Remove-Item -LiteralPath $work -Recurse -Force
+# As far as it goes: the launcher opens the web page from its own folder, and what it started for that
+# can still hold the folder. The test is done, and nothing of it is used again.
+Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "the portable ZIP's update from v$v ok"
