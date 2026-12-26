@@ -6,6 +6,7 @@
 - **Everything runs twice,** with another setting each time. The second way back must end with the second copy: a backup or a folder set aside that lands inside an older one would bring back the wrong library.
 - **The service:** after each start, the program that runs is the one just installed, the unit in use is the one from the tarball, it doesn't run as root, it wasn't started twice, and nobody else can open its data folder. Each stop must be clean.
 - **The ZIP is started with `Start Lodestar.cmd` and stopped with a real Ctrl+C** in its window (`packaging/smoke/portable.py`). Lodestar is never killed: that would hide a fault in its clean stop.
+- **`Start Lodestar.cmd` opens the web page from Windows' own folder now, no longer from its own** (runner, 2026-12-26). A browser it started kept the folder in use, and Windows then refused to delete it. The test uses this ZIP by itself first, and its folder must be deletable afterwards.
 - **Only x86_64.** The aarch64 tarball can't run on that runner.
 - **Unraid has no run of its own.** It uses the same image. Its templates have the same fields and defaults as v0.6.1's; only descriptions and links differ.
 - **`packaging/smoke/shared.ps1`** holds what the two Windows tests share. It was moved out of `upgrade.ps1`, not copied.

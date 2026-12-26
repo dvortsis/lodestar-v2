@@ -225,6 +225,19 @@ class Forms(unittest.TestCase):
                      "-Tag $env:TAG"):
             self.assertEqual(steps.count(call), 1, call)
 
+    def test_each_step_runs(self):
+        """Neither may be switched off, and only the arm64 tarball, which can't run there, is left out."""
+        steps = re.split(r"\n      - ", self.text(".github/workflows/release.yml"))
+        for script, conditions in (("upgrade-service.sh", ["matrix.smoke"]), ("upgrade-portable.ps1", [])):
+            step = [s for s in steps if f"packaging/smoke/{script}" in s]
+            self.assertEqual(len(step), 1, script)
+            self.assertEqual(re.findall(r"(?m)^ *if: *(.*)$", step[0]), conditions, script)
+            self.assertNotIn("continue-on-error", step[0])
+
+    def test_the_newest_version_is_the_start(self):
+        self.assertIn('$(tail -n 1 <<<"$rows")', self.text("packaging/smoke/upgrade-service.sh"))
+        self.assertIn("$r = @(Get-Released $Tag)[-1]\n", self.text("packaging/smoke/upgrade-portable.ps1"))
+
     def test_the_columns_each_script_reads(self):
         row = dict(ROWS[-1])
         with redirect_stdout(StringIO()) as out, mock.patch.object(sys, "argv", ["released.py"]):
@@ -246,7 +259,7 @@ class Forms(unittest.TestCase):
             self.assertIn(f"  as_root {command}", test)
         guide = self.text("docs/user/03-keep-lodestar-safe.md")
         self.assertIn("then run `sudo systemctl restart lodestar`", guide)
-        self.assertRegex(test, r'  install_from "\$new" .*\n  uncounted\n  as_root systemctl restart lodestar \|\| die ')
+        self.assertRegex(test, r'  install_from "\$new" .*\n.*own program"\n  uncounted\n  as_root systemctl restart lodestar \|\| die ')
         self.assertIn("**Windows portable ZIP:** replace everything in its folder except `data`, then start it.", guide)
 
     def test_the_guides_copy_and_way_back(self):

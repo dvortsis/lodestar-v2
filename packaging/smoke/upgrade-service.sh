@@ -96,7 +96,9 @@ serves() { # WHAT FLOW-ARGS...: the program just installed runs, and serves the 
   [ "$(as_root stat -c %a "$data")" = 700 ] || die "others can open $what's data folder"
 }
 stopped() {
-  [ "$(systemctl show -p ActiveState --value lodestar)" = inactive ] || die "the service still runs"
+  local state
+  state=$(systemctl show -p ActiveState --value lodestar)
+  [ "$state" = inactive ] || die "the service isn't stopped but $state ($(systemctl show -p Result --value lodestar))"
   [ "$(systemctl show -p Result --value lodestar) $(systemctl show -p ExecMainStatus --value lodestar)" = "success 0" ] ||
     die "the service didn't stop cleanly"
 }
@@ -120,6 +122,7 @@ as_root gunzip "$data/lodestar.db.gz"
 printf '[dht]\nenabled = false\n\n[scrape]\nenabled = false\n' | as_root tee "$data/config.toml" >/dev/null
 install_from "$old" "v$version"
 serves "v$version" --set 5
+old_program=$program
 
 setting=5
 for round in 1 2; do
@@ -130,6 +133,7 @@ for round in 1 2; do
   [ "$(as_root find "$work/backup" -mindepth 1 -maxdepth 1 | wc -l)" = "$round" ] || die "the guide's copies aren't side by side"
   stopped
   install_from "$new" "this release (round $round)"
+  [ "$program" != "$old_program" ] || die "this tarball holds v$version's own program"
   uncounted
   as_root systemctl restart lodestar || die "this release (round $round) didn't start again after the update"
   serves "this release" --expect "$setting" --set $((setting + 1))

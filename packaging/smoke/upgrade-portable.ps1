@@ -3,7 +3,8 @@
   The update that someone with the portable ZIP makes, and their way back, step by step as the user
   guide gives them (docs/user/03, section 3.5 and "Go back"): the newest released version's ZIP on
   its library, a copy of its data folder, this ZIP's files over it, the copy put back under the
-  released version. All of it twice: the second way back must end with the second copy.
+  released version. All of it twice: the second way back must end with the second copy. Before that,
+  this ZIP alone: once it's stopped, its folder can be deleted, as the guide says it's removed.
 
   -Zip : this release's portable ZIP. Port 8090 must be free.
   -Tag : the tag of a release: the newest version older than it (released.py).
@@ -19,11 +20,32 @@ $v = $r.version
 $old = Get-ReleaseFile $v "lodestar-$v-x86_64-windows-portable.zip" $r.zip
 
 $work = Join-Path $logs ('lodestar-portable-' + [guid]::NewGuid())
-$dir = Join-Path $work 'Lodestar'
-$data = Join-Path $dir 'data'
-$exe = Join-Path $dir 'lodestar.exe'
 $helper = Join-Path $PSScriptRoot 'portable.py'
-New-Item -ItemType Directory $data | Out-Null
+
+function Use-Folder([string]$name) {
+  $script:dir = Join-Path $work $name
+  $script:data = Join-Path $dir 'data'
+  $script:exe = Join-Path $dir 'lodestar.exe'
+  New-Item -ItemType Directory $data | Out-Null
+}
+# Whether $path is gone within 30 seconds: Windows can hold a file for a moment after a program ended.
+function Remove-Folder([string]$path) {
+  $until = (Get-Date).AddSeconds(30)
+  while (Test-Path -LiteralPath $path) {
+    if ((Get-Date) -gt $until) { return $false }
+    Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+  }
+  return $true
+}
+# The launcher waits 3 seconds in a window of its own, then opens the page: until that's done.
+function Wait-PageOpened {
+  $until = (Get-Date).AddSeconds(60)
+  while (Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object CommandLine -Like '*//127.0.0.1:8090/*') {
+    Assert ((Get-Date) -lt $until) "the launcher's window that opens the page is still there"
+    Start-Sleep -Milliseconds 200
+  }
+}
 
 # "Replace everything in its folder except data": the files lie in the ZIP's one folder.
 function Install-Zip([string]$file) {
@@ -50,7 +72,21 @@ function Test-Copy([string]$what, [string[]]$flow) {
   Assert ($LASTEXITCODE -eq 0) "$what didn't stop cleanly"
 }
 
+Write-Host '--- this ZIP alone: used, stopped, and its folder deleted'
+Use-Folder 'Alone'
+$began = Get-Date
+Install-Zip $Zip
+Copy-Library $r.library $data
+Test-Copy 'this release' @()
+Wait-PageOpened
+if (-not (Remove-Folder $dir)) {
+  Write-Host 'what was started meanwhile, and still runs:'
+  Get-CimInstance Win32_Process | Where-Object CreationDate -GT $began | ForEach-Object { "$($_.Name) (parent $($_.ParentProcessId))" } | Write-Host
+  Assert $false "the folder can't be deleted after Lodestar was stopped"
+}
+
 Write-Host "--- v$v, on its library"
+Use-Folder 'Lodestar'
 Install-Zip $old
 $oldExe = (Get-FileHash $exe).Hash
 Copy-Library $r.library $data
@@ -74,7 +110,6 @@ foreach ($round in 1, 2) {
   Test-Copy "v$v after going back" @('--expect', "$setting", '--set', "$($setting + 2)")
   $setting += 2
 }
-# As far as it goes: the launcher opens the web page from its own folder, and what it started for that
-# can still hold the folder. The test is done, and nothing of it is used again.
-Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+# Up to v0.6.1 the launcher opened the page from its own folder, so a browser can still hold this one.
+if (-not (Remove-Folder $work)) { Write-Host "::warning::v$v's folder is still in use: $dir" }
 Write-Host "the portable ZIP's update from v$v ok"
