@@ -2453,6 +2453,8 @@ mod tests {
         };
         assert!(why.contains("is gone"), "{why}");
         assert!(recovery.contains("couldn't start"), "{recovery}");
+        // What the service tells this kind from a later stop by.
+        assert!(recovery.contains(super::super::check::NOTHING_CHANGED));
         // Nothing was changed: the store, no marker, no skip, no journal,
         // and the service started again as it was.
         let store = std::fs::read(env.ctx.data_dir.join(STORE)).unwrap();
@@ -3124,7 +3126,8 @@ mod tests {
             (a.id, a.outcome.as_str()),
             (format!("manual-{id}"), "rollback_halted")
         );
-        assert!(a.detail.is_some(), "the recovery steps");
+        let detail = a.detail.expect("the recovery steps");
+        assert!(!detail.contains(super::super::check::NOTHING_CHANGED));
         let calls = fake.calls();
         assert!(
             calls

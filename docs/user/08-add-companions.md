@@ -107,6 +107,34 @@ To print qBittorrent's service:
 
 A container that already has the same name stops the new one from starting, so remove or rename the old one first.
 
+### If Lodestar doesn't run in a container
+
+Use this for Lodestar's Linux service, or a Lodestar you start yourself. It isn't on Docker's network, so qBittorrent has to answer on this computer:
+
+1. In a terminal, create the network once: `docker network create lodestar`.
+2. Create both folders, as in step 2 above.
+3. In the app, open **Settings → Companions** and select **Run as its own container** on qBittorrent's row. Give the two folders and choose how its traffic leaves. Select **Compose service**, then **Copy**. Paste it into a new file, `docker-compose.yml`, in a folder of its own.
+
+   In a terminal, this prints the same file for the Linux service:
+
+   ```bash
+   lodestar companion compose qbittorrent --config-dir /srv/qbittorrent --downloads /srv/downloads --data-dir /var/lib/lodestar
+   ```
+
+4. In that file, publish the web port for this computer only. Add these lines under the `qbittorrent` service, or under `gluetun` if the file has one:
+
+   ```yaml
+       ports:
+         - "127.0.0.1:8080:8080"
+   ```
+
+5. In that folder, run `docker compose up -d`. Then add `http://127.0.0.1:8080` in **Settings → Companions**, under **Companions you already run** (section 8.7).
+   **Result:** The row says **Something there answers as qBittorrent would.**
+
+Keep the `127.0.0.1:` in front. Without it, the page answers other computers too.
+
+### What the command refuses, and its options
+
 The command never starts anything. It refuses some input:
 
 - **without `--data-dir`, when Lodestar runs in a container:** **Lodestar runs in a container, so it can't see where its data is on the host. Add --data-dir …**;
@@ -222,7 +250,24 @@ Where Lodestar runs in a container, it can't install a companion itself. Use sec
    **Result:** Lodestar downloads the file, checks it, installs it into its own folder, generates a random password, configures the companion and starts it. The row's status turns **Running**.
 
 > [!IMPORTANT]
-> **With Lodestar's Linux service (systemd), Lodestar can't write to a downloads folder yet.** The service sees the rest of the computer as read-only. That keeps a compromised program from changing your files. So the install refuses every folder, saying **Lodestar can't write to that folder**. A later release will let you choose a folder the service may write to **(planned)**. Until then, run qBittorrent as its own container (section 8.3). Or install it yourself and use section 8.7.
+> **With Lodestar's Linux service (systemd), Lodestar can't write to a downloads folder yet.** The service sees the rest of the computer as read-only. That keeps a compromised program from changing your files. So the install refuses every folder you haven't opened to the service yourself. The dialog, the first-run wizard and the terminal say so before you type one.
+>
+> The refusal says **Lodestar can't write to that folder**, or **Lodestar can't see that folder** for one under `/home`, which the service hides. A later release will let you choose a folder the service may write to **(planned)**.
+>
+> Until then, run qBittorrent as its own container ([the steps for a Lodestar outside a container](#if-lodestar-doesnt-run-in-a-container)). Or install it yourself and use section 8.7.
+
+<a id="service-file"></a>
+
+> [!IMPORTANT]
+> **With the Linux service, use the `lodestar.service` file from the same download.** Newer systemd versions don't let a service run programs from its data folder. The file that comes with 1.0 allows it there only for companions and Lodestar's own updates. With an older file, Lodestar still runs, but on those systems it refuses to install a companion.
+>
+> The new file replaces the old one. If you changed yours, first put those changes in `sudo systemctl edit lodestar`. Then run these in a terminal, in the folder of the new download ([section 4.5](04-install-on-windows-and-linux.md#45-install-on-linux)):
+>
+> ```bash
+> sudo install -m 0644 lodestar.service /etc/systemd/system/lodestar.service
+> sudo systemctl daemon-reload
+> sudo systemctl restart lodestar
+> ```
 
 The first-run wizard has the same step, under **Download client**. Select **Install qBittorrent for me**, check the details, type the **Downloads folder** and select **Confirm and install**. Select **Not now** to skip it. The wizard offers this only where Lodestar can install it itself, which means native Linux, not Windows, Docker or Unraid.
 
@@ -567,9 +612,10 @@ A source that needs a companion that isn't there shows **Needs qBittorrent** wit
 | **Something else is changing this companion. Try again in a minute.** | An install or restart is running. Wait for it to finish. |
 | **The Prowlarr source uses your own Prowlarr.** | Keep using your own Prowlarr. Lodestar never replaces it with its own. |
 | **Enter a downloads folder.** | qBittorrent needs one the first time Lodestar installs it. Type the full path of an existing folder, such as `/srv/downloads`. |
-| **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc` or `/opt`, a home folder itself such as `/home/alex`, a folder that holds it, or a hidden folder in it such as `/home/alex/.config` can't be used, wherever your home folder is. An ordinary folder inside your home folder, such as `/home/alex/Downloads`, can. A folder directly in `/mnt`, such as `/mnt/downloads`, can't: use one more level, such as `/mnt/disk1/downloads`. |
-| **Lodestar can't write to that folder.** | Give Lodestar write access to the folder. With the Linux service, see the note in section 8.5. |
-| **That folder doesn't exist.** | Create the downloads folder first, then select **Install** again. |
+| **Enter a full path like /srv/downloads, …** | Use only letters, digits, spaces, `-`, `_` and `.`. A system folder such as `/etc` or `/opt`, a home folder itself such as `/home/alex`, a folder that holds it, or a hidden folder in it such as `/home/alex/.config` can't be used, wherever your home folder is. An ordinary folder inside your home folder, such as `/home/alex/Downloads`, can. Not with Lodestar's Linux service, though, which can't see `/home` at all: see the note in section 8.5. A folder directly in `/mnt`, such as `/mnt/downloads`, can't: use one more level, such as `/mnt/disk1/downloads`. |
+| **Lodestar can't write to that folder.** | With the Linux service, no change of permissions helps: see the note in section 8.5. Otherwise, give the account Lodestar runs under write access to the folder. |
+| **Lodestar can't see that folder. Check the path, …** | Check the spelling, and create the folder if it isn't there. If it exists, the account Lodestar runs under may not open it. Lodestar's Linux service can't see anything under `/home`: see the note in section 8.5. |
+| **Programs can't run from the folder Lodestar installs companions in, …** | Nothing was downloaded. With the Linux service, install the [service file from the same download](#service-file). Otherwise, the disk with Lodestar's data is mounted with `noexec`: mount it without that option. Then try again. |
 | **That folder is inside Lodestar's data folder or contains it.** | Choose a folder that has nothing to do with Lodestar's data folder, such as `/srv/downloads`. Downloads there could fill the disk Lodestar's database is on. |
 | **That folder is inside qBittorrent's own folder, which removing it deletes.** | Choose a folder outside `companions/qbittorrent`, so removing qBittorrent can't delete your downloads. |
 | **What you confirmed no longer matches what's on offer.** | Nothing was changed. Open the install dialog again to see the new details. |
