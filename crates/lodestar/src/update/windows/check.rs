@@ -3904,6 +3904,12 @@ mod tests {
             .collect()
     }
 
+    /// `GET /updates`: a look at the helper's answer, then the status.
+    fn looked(e: &Env) -> Value {
+        e.n().look();
+        e.status()
+    }
+
     fn failures(e: &Env) -> Vec<(Option<String>, Option<String>)> {
         lock(&e.events)
             .iter()
@@ -3930,16 +3936,16 @@ mod tests {
             let told = [(Some("0.5.4".into()), Some(outcome.into()))];
             e.n().announce_start();
             assert_eq!(failures(&e), told);
-            e.status();
+            looked(&e);
             restart(&mut e);
             e.n().announce_start();
-            e.status();
+            looked(&e);
             assert_eq!(failures(&e), told, "{outcome}: once, over a restart too");
             answered_to(&e, &"cd".repeat(16), outcome, "0.5.4", NOW - 5);
-            e.status();
+            looked(&e);
             assert_eq!(failures(&e).len(), 2, "{outcome}: another try");
             answered_to(&e, &"ef".repeat(16), "installed", "0.5.4", NOW - 1);
-            let s = e.status();
+            let s = looked(&e);
             assert_eq!(failures(&e).len(), 2, "{outcome}: {s}");
             assert!(!s["notices"].to_string().contains("install_failed"), "{s}");
         }
@@ -3982,7 +3988,7 @@ mod tests {
             let e = Env::new(Mode::Notify, InstallKind::Msi);
             answered_to(&e, id, outcome, version, at);
             e.n().announce_start();
-            e.status();
+            looked(&e);
             assert!(failures(&e).is_empty(), "{id} {outcome} {version} {at}");
         }
     }
@@ -3995,14 +4001,14 @@ mod tests {
         let e = Env::new(Mode::Notify, InstallKind::Msi);
         let id = format!("manual-{}", "ab".repeat(16));
         answered_to(&e, &id, ROLLBACK_PENDING, "0.5.3", NOW - 10);
-        let s = e.status();
+        let s = looked(&e);
         assert_eq!(
             failures(&e),
             [(Some("0.5.3".into()), Some(ROLLBACK_PENDING.into()))]
         );
         assert!(s["notices"].to_string().contains(ROLLBACK_PENDING), "{s}");
         answered_to(&e, &id, "rollback_halted", "0.5.3", NOW - 5);
-        let s = e.status();
+        let s = looked(&e);
         assert_eq!(
             failures(&e)[1..],
             [(Some("0.5.3".into()), Some("rollback_halted".into()))]
