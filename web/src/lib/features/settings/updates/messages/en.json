@@ -213,7 +213,7 @@
 	"settings_updates_error_rollback": "The rollback didn't start. Nothing was changed.",
 	"settings_updates_error_rollback_unavailable": "Lodestar can't roll back now: {reason}",
 	"settings_updates_error_rollback_updates_unavailable": "This installation has no update engine, so it can't roll back.",
-	"settings_updates_rollback_reason_busy": "An update check, an install or another rollback is still under way. Try again when it's finished.",
+	"settings_updates_rollback_reason_busy": "A check, an install or another rollback is still under way. Try again when it finishes.",
 	"settings_updates_rollback_reason_no_previous_version": "No earlier version is kept to go back to. Stay on this version until a newer one comes out.",
 	"settings_updates_rollback_reason_not_built_yet": "Rolling back isn't built into this version yet.",
 	"settings_updates_rollback_reason_snapshot_missing": "The snapshot of your data from before the update is gone. Stay on this version until a newer one comes out.",
@@ -241,9 +241,8 @@
 	"settings_updates_failed_rebuild_running": "A search rebuild is running. Try again when it finishes.",
 	"settings_updates_failed_trust_damaged": "Lodestar's update trust data is damaged, so nothing was installed.",
 	"settings_updates_failed_not_current": "The last check is out of date. Check now, then try again.",
-	"settings_updates_rollback_reason_io": "Lodestar couldn't read or write its update files. Check that the disk works and has free space, then try again.",
-	"settings_updates_rollback_reason_ask_again": "The request came too late or named another version. Select Roll back again.",
+	"settings_updates_rollback_reason_io": "Lodestar couldn't read or write its update files. Check the free disk space, then try again.",
 	"settings_updates_rollback_reason_helper_unavailable": "Windows couldn't start the task Lodestar update helper. Restart Windows, then try again.",
-	"settings_updates_rollback_reason_helper_unanswered": "The Lodestar update helper never answered; Task Scheduler shows whether it ran. Restart Windows and try again. If it happens again, run the installer's Repair as an administrator.",
+	"settings_updates_rollback_reason_helper_unanswered": "The Lodestar update helper never answered. Task Scheduler shows its last run. Restart Windows, then try again. If that doesn't help, run the installer's Repair.",
 	"settings_updates_error_rollback_refused": "The rollback didn't happen. Nothing was changed, and you're still on {version}. {reason}"
 }

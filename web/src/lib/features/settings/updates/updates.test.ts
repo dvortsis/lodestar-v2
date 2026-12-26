@@ -903,8 +903,7 @@ describe('the Updates screen', () => {
 			['no_previous_version', 'No earlier version is kept', '早期版本'],
 			['snapshot_missing', 'The snapshot of your data', '数据快照'],
 			['io', "couldn't read or write its update files", '无法读写'],
-			['request_version', 'Select Roll back again', '再次选择回滚'],
-			['request_stale', 'Select Roll back again', '再次选择回滚'],
+			['request_stale', "a reason this version of Lodestar doesn't describe", '未说明的原因'],
 			['helper_unanswered', 'never answered', '没有回应'],
 			['a_newer_code', "a reason this version of Lodestar doesn't describe", '未说明的原因']
 		])(

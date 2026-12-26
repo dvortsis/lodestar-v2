@@ -225,8 +225,6 @@
 		snapshot_missing: m.settings_updates_rollback_reason_snapshot_missing,
 		not_built_yet: m.settings_updates_rollback_reason_not_built_yet,
 		io: m.settings_updates_rollback_reason_io,
-		request_version: m.settings_updates_rollback_reason_ask_again,
-		request_stale: m.settings_updates_rollback_reason_ask_again,
 		helper_unavailable: m.settings_updates_rollback_reason_helper_unavailable,
 		helper_unanswered: m.settings_updates_rollback_reason_helper_unanswered
 	};
@@ -253,9 +251,9 @@
 				: kind === 'install_failed'
 					? // Only a rollback that didn't happen names the version that's running (the server's
 						// `handed_unanswered`): an install names the newer one.
-						store.failedVersion && store.failedVersion === status?.running.version
+						status && store.failedVersion === status.running.version
 						? m.settings_updates_error_rollback_refused({
-								version: store.failedVersion,
+								version: status.running.version,
 								reason: rollbackWhy()
 							})
 						: m.settings_updates_error_install_failed({
