@@ -204,7 +204,8 @@ fn scene() -> Scene {
         );
         exec(
             conn,
-            "INSERT INTO rollup_hour (hour, metric, dim, key, value) VALUES (?1, 1, ?2, 0, 4)",
+            "INSERT INTO rollup_hour (hour, metric, dim, key, value)
+             VALUES (?1, 1, ?2, 0, 4), (?1, 16, ?2, 0, 1)",
             params![T / 3600, s.get()],
         );
     }
@@ -250,6 +251,7 @@ fn of_source(path: &Path, source: SourceId) -> Vec<(&'static str, i64)> {
         ("imported text", "SELECT count(*) FROM torrents WHERE name = 'shared'".into()),
         ("cohorts", format!("SELECT count(*) FROM cohort_hour WHERE source = {id}")),
         ("rollups", format!("SELECT count(*) FROM rollup_hour WHERE metric = 1 AND dim = {id}")),
+        ("late results", format!("SELECT count(*) FROM rollup_hour WHERE metric = 16 AND dim = {id}")),
     ]
     .into_iter()
     .map(|(what, sql)| (what, count(&conn, &sql)))
@@ -271,6 +273,7 @@ fn assert_others_kept(path: &Path, other: SourceId) {
         format!("SELECT count(*) FROM source_state WHERE source_id = {id}"),
         format!("SELECT count(*) FROM fetch_queue WHERE source = {id}"),
         format!("SELECT count(*) FROM cohort_hour WHERE source = {id}"),
+        format!("SELECT count(*) FROM rollup_hour WHERE metric = 16 AND dim = {id}"),
         "SELECT count(*) FROM import_candidates WHERE job = 1 AND privacy = 2".into(),
         "SELECT count(*) FROM torrents WHERE name != 'alone'".into(),
     ] {

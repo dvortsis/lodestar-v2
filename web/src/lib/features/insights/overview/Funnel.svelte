@@ -129,7 +129,7 @@
 		{query}
 		testid="insights-funnel-panel"
 	>
-		<p class="ins-muted" data-testid="insights-funnel-conversion-note">
+		<p class="ins-muted text-small" data-testid="insights-funnel-conversion-note">
 			{m.insights_overview_funnel_conversion_note()}
 		</p>
 		<LinkedBars

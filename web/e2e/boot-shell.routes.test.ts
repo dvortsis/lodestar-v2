@@ -39,7 +39,8 @@ async function boxes(page: Page): Promise<Record<string, Box | null>> {
 
 for (const [label, viewport] of [
 	['desktop', { width: 1366, height: 768 }],
-	['phone', { width: 390, height: 844 }]
+	['phone', { width: 390, height: 844 }],
+	['a wide desktop', { width: 2560, height: 1440 }]
 ] as const) {
 	test.describe(`boot shell at ${label}`, () => {
 		test.use({ viewport });
@@ -59,7 +60,7 @@ for (const [label, viewport] of [
 			await expect(page.locator('#boot-h1 h1')).toHaveText('Search');
 			await expect(page.locator('#boot-h1 [data-testid="query-editor"]')).toBeVisible();
 			await expect(page.locator('#boot-h1')).toBeVisible();
-			if (label === 'desktop') {
+			if (label !== 'phone') {
 				await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
 				const links = page.locator('#boot-header nav a');
 				await expect(links).toHaveText(['Search', 'Discover', 'Alerts', 'Insights', 'Settings']);
@@ -77,7 +78,7 @@ for (const [label, viewport] of [
 			await blockApp(page);
 			await go('/insights/harvest');
 			await expect(page.locator('#boot-h1')).toBeHidden();
-			if (label === 'desktop') {
+			if (label !== 'phone') {
 				await expect(page.locator('#boot-header nav a[aria-current="page"]')).toHaveText(
 					'Insights'
 				);

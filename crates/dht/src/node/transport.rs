@@ -62,19 +62,20 @@ impl RecvSocket {
 /// iteration order to repeat across runs, platforms and toolchains; a fixed
 /// hasher isn't enough, since the table layout differs by SIMD width and
 /// std release. So `testing` swaps in B-trees, whose order is `Ord` alone.
-/// Only the methods both types share are used.
-#[cfg(not(feature = "testing"))]
+/// Only the methods both types share are used. `testing-maps` keeps
+/// production's, to measure their memory.
+#[cfg(any(not(feature = "testing"), feature = "testing-maps"))]
 pub(crate) type Map<K, V> = std::collections::HashMap<K, V>;
-#[cfg(not(feature = "testing"))]
+#[cfg(any(not(feature = "testing"), feature = "testing-maps"))]
 pub(crate) type Set<T> = std::collections::HashSet<T>;
-#[cfg(feature = "testing")]
+#[cfg(all(feature = "testing", not(feature = "testing-maps")))]
 pub(crate) type Map<K, V> = std::collections::BTreeMap<K, V>;
-#[cfg(feature = "testing")]
+#[cfg(all(feature = "testing", not(feature = "testing-maps")))]
 pub(crate) type Set<T> = std::collections::BTreeSet<T>;
 /// The entry API of [`Map`], so a lookup-then-update hashes once.
-#[cfg(not(feature = "testing"))]
+#[cfg(any(not(feature = "testing"), feature = "testing-maps"))]
 pub(crate) type MapEntry<'a, K, V> = std::collections::hash_map::Entry<'a, K, V>;
-#[cfg(feature = "testing")]
+#[cfg(all(feature = "testing", not(feature = "testing-maps")))]
 pub(crate) type MapEntry<'a, K, V> = std::collections::btree_map::Entry<'a, K, V>;
 
 /// The seen filter's hash keys. Production keys it randomly per process;

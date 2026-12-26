@@ -566,7 +566,7 @@ fn write_readme(dir: &Path, files: &[(String, u64)], now: i64) -> Outcome {
     let mut text = format!(
         "Lodestar backup, taken {} by lodestar {}.\n\n",
         super::util::format_time(now),
-        env!("CARGO_PKG_VERSION")
+        env!("LODESTAR_BUILD_VERSION")
     );
     for (name, _) in files {
         text.push_str(&format!("  {name}\n"));

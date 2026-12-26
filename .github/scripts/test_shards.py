@@ -52,18 +52,26 @@ SPLIT = ("tests-a", "tests-b")
 # build on the `bins` shard, with the lodestar binary's unit tests.
 ROOT_STEP_TESTS = ("privdrop", "cli", "worker_join", "supervise")
 
-# Seconds per test target on a 4-core Linux machine (2026-11-28). They only
-# balance tests-a against tests-b; a target that isn't listed still runs, at
-# DEFAULT_WEIGHT. Names shared by several packages (`--test watch` runs each
-# package's `watch`) add up.
+# Seconds each test name takes on Windows, the slower machine: medians of ten
+# green runs on 2026-12-25, for names over 15 s (`funnel_crash` and
+# `worker_room` are newer: one run each). They only balance tests-a against
+# tests-b; a name that isn't listed still runs, at DEFAULT_WEIGHT per target.
+# A name several packages share (`--test props` runs each package's `props`)
+# is listed with what they take together.
 WEIGHTS = {
-    "dataset": 142,
-    "watch": 90,
-    "sim": 56,
-    "supervisor": 45,
-    "identify": 45,
-    "props": 28,
-    "unverified_details": 21,
+    "dataset": 177,
+    "sim": 120,
+    "gate": 117,
+    "props": 114,
+    "windows_service": 39,
+    "manager": 24,
+    "identify": 23,
+    "detect": 21,
+    "remote_intake": 18,
+    "unverified_details": 18,
+    "flaresolverr": 17,
+    "funnel_crash": 17,
+    "worker_room": 16,
 }
 DEFAULT_WEIGHT = 2
 
@@ -177,9 +185,10 @@ def plan(metadata: dict) -> dict[str, list[list[str]]]:
     missing = [n for n in ROOT_STEP_TESTS if n not in tests]
     if missing:
         raise ShardError(f"the root-only steps' tests are gone: {', '.join(missing)}")
-    weight = {n: 0 for n in tests}
+    weight = {n: WEIGHTS.get(n, 0) for n in tests}
     for _, t in found.get("test", []):
-        weight[t["name"]] += WEIGHTS.get(t["name"], DEFAULT_WEIGHT)
+        if t["name"] not in WEIGHTS:
+            weight[t["name"]] += DEFAULT_WEIGHT
     split = [n for n in tests if n not in ROOT_STEP_TESTS]
     # Longest first, each to the lighter shard; ties go by name, so every
     # shard computes the same split.

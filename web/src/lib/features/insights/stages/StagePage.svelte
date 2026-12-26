@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { ticketed } from '$lib/api/download';
-	import { PAGE_BODY_FULL, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
+	import { PAGE_BODY, PAGE_FRAME, PAGE_H1, PAGE_HEADER } from '$lib/ui/layout/classes';
 	// A stage detail page (§10.9.5): breadcrumb and stage strip, 3–4 KPIs, one primary trend, then
 	// drivers and tables. One component for the four stages that have a typed endpoint; the data
 	// mapping is in `model.ts`. The range and Compare come from the URL and are kept by every link.
@@ -344,7 +344,7 @@
 {/snippet}
 
 <div class={PAGE_FRAME} data-page-frame="">
-	<div class={PAGE_BODY_FULL}>
+	<div class={PAGE_BODY}>
 		<div class="ins-page" data-testid="insights-stage-page">
 			<nav aria-label={m.insights_stage_breadcrumb()} data-testid="insights-breadcrumb">
 				<ol class="ins-row">
@@ -360,10 +360,12 @@
 					</li>
 				</ol>
 			</nav>
-			<h1 class={PAGE_H1} tabindex="-1">{names[stage]()}</h1>
-			<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/insights"
-				>{m.help_link_stages()}</a
-			>
+			<header class={PAGE_HEADER}>
+				<h1 class={PAGE_H1} tabindex="-1">{names[stage]()}</h1>
+				<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/insights"
+					>{m.help_link_stages()}</a
+				>
+			</header>
 
 			<nav aria-label={m.insights_overview_strip_label()} data-testid="insights-strip">
 				<ol class="ins-row">

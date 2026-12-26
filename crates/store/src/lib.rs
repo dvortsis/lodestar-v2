@@ -1183,7 +1183,7 @@ impl Store {
             .iter()
             .map(|u| swarm::apply(&tx, u))
             .collect::<Result<_>>()?;
-        insights::write(&tx, batch.counters, batch.cohorts, batch.events)?;
+        insights::write_live(&tx, batch.counters, batch.cohorts, batch.events)?;
         queue_log::append(&tx, &batch.queue)?;
         // Nothing stays stored under a hash this batch holds back.
         let deleted = write_holds(&tx, batch.filtered, batch.hold_sigs)?;

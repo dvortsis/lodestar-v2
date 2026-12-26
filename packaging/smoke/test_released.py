@@ -11,10 +11,14 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claims  # noqa: E402
 import released  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,6 +130,82 @@ class Forgotten(unittest.TestCase):
         for tags in ([], ["v1.0.0"], ["v0.5.1-rc.1"]):
             with self.subTest(tags), self.assertRaises(ValueError):
                 self.forgotten(["0.5.1"], "v0.7.0", tags)
+
+
+class Claims(unittest.TestCase):
+    """migrates and reindex say what the update test saw."""
+
+    SEEN = [("0.5.1", True, True), ("0.6.0", True, False), ("0.6.1", False, False)]
+
+    def wrong(self, migrates, reindex, min_from, seen=None):
+        meta = {"migrates": migrates, "reindex": reindex, "min_from": min_from}
+        return [w.split('"')[1] if '"' in w else w for w in claims.wrong(meta, self.SEEN if seen is None else seen)]
+
+    def test_only_versions_that_may_update_directly_count(self):
+        self.assertEqual(self.wrong(True, True, None), [])
+        self.assertEqual(self.wrong(True, True, "0.5.1"), [])
+        self.assertEqual(self.wrong(True, False, "0.6.0"), [])
+        self.assertEqual(self.wrong(False, False, "0.6.1"), [])
+
+    def test_each_wrong_claim_is_named(self):
+        self.assertEqual(self.wrong(False, True, None), ["migrates"])
+        self.assertEqual(self.wrong(True, False, None), ["reindex"])
+        self.assertEqual(self.wrong(True, True, "0.6.1"), ["migrates", "reindex"])
+
+    def test_nothing_to_compare_with_is_no_pass(self):
+        for args in ((True, True, "0.7.0"), (False, False, None, [])):
+            self.assertEqual(len(self.wrong(*args)), 1)
+
+    def test_min_from_may_be_left_out(self):
+        self.assertEqual(claims.wrong({"migrates": True, "reindex": True}, self.SEEN), [])
+
+    def test_the_command(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, did = Path(d), Path(d, "did.txt")
+            (root / "docs/releases").mkdir(parents=True)
+            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "1.0.0"\n', encoding="utf-8")
+
+            def run(*tag, lines="0.6.1 yes yes\n"):
+                did.write_text(lines, encoding="utf-8")
+                with redirect_stdout(StringIO()), redirect_stderr(StringIO()) as err:
+                    return claims.main(["claims.py", str(did), *tag], root), err.getvalue()
+            self.assertEqual(run(), (0, ""))  # no metadata yet
+            with self.assertRaises(FileNotFoundError):
+                run("v1.0.0")
+            path = root / "docs/releases/v1.0.0.update.json"
+            path.write_text('{"migrates": true, "reindex": true}', encoding="utf-8")
+            for tag in ((), ("v1.0.0",), ("v1.0.0-rc.1",)):
+                self.assertEqual(run(*tag), (0, ""))
+                code, said = run(*tag, lines="0.6.1 yes no\n")
+                self.assertEqual(code, 1)
+                self.assertIn('::error::v1.0.0.update.json: "reindex" is true', said)
+            for lines in ("0.6.1 yes\n", "0.6.1 yes maybe\n"):
+                with self.assertRaises(SystemExit):
+                    run(lines=lines)
+
+    def test_both_update_tests_end_with_it(self):
+        """Their last lines, unconditional: `set -e` and Assert make its refusal theirs."""
+        def end(name, n):
+            return (ROOT / "packaging/smoke" / name).read_text(encoding="utf-8").splitlines()[-n:]
+        self.assertEqual(end("upgrade.sh", 1), ['python3 -I "$root/packaging/smoke/claims.py" "$did" ${2:+"$2"}'])
+        self.assertIn("\nset -euo pipefail\n", (ROOT / "packaging/smoke/upgrade.sh").read_text(encoding="utf-8"))
+        self.assertEqual(end("upgrade.ps1", 3), [
+            "Set-Content -Path $file -Value $did -Encoding ascii",
+            "& $py.Source -I (Join-Path $PSScriptRoot 'claims.py') $file @(if ($Tag) { $Tag })",
+            """Assert ($LASTEXITCODE -eq 0) "the release's metadata doesn't say what the update does\""""])
+
+    def test_what_both_note(self):
+        """A saved copy means a changed format; other index folders mean a rebuilt index."""
+        sh, ps1 = ((ROOT / "packaging/smoke" / n).read_text(encoding="utf-8") for n in ("upgrade.sh", "upgrade.ps1"))
+        self.assertIn('echo "$version $([ -n "$copy" ] && echo yes || echo no) '
+                      '$([ "$(indexes)" = "$index" ] && echo no || echo yes)" >>"$did"', sh)
+        self.assertIn('$did += "$v $(if ($saved.Count) { \'yes\' } else { \'no\' }) '
+                      '$(if ((Get-Indexes) -eq $index) { \'no\' } else { \'yes\' })"', ps1)
+
+    def test_the_releases_out_there(self):
+        # 0.6.1's update as the real programs did it (format 26 to 27, one index throughout).
+        meta = json.loads((ROOT / "docs/releases/v0.6.1.update.json").read_text(encoding="utf-8"))
+        self.assertEqual(claims.wrong(meta, [("0.5.1", True, True), ("0.6.0", True, False)]), [])
 
 
 if __name__ == "__main__":

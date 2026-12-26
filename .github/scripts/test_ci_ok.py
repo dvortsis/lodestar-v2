@@ -596,8 +596,8 @@ class E2eShardsTest(unittest.TestCase):
                       r"&& '(\[.*?\])' \|\| '(\[.*?\])'\) \}\}$", self.BODY, re.M)
         return json.loads(m.group(1)), json.loads(m.group(2))
 
-    def play(self, shard, shards, marker=False, dispatch=""):
-        """The Playwright step with a stand-in `npx`: (exit code, what it was called with)."""
+    def play(self, shard, shards, marker=False, dispatch="", ends=0):
+        """The Playwright step with a stand-in `npx` that `ends` so: (exit code, what it was called with)."""
         code = next(s for s in scripts(self.BODY) if "playwright test" in s)
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -605,7 +605,7 @@ class E2eShardsTest(unittest.TestCase):
             if marker:
                 (tmp / "e2e" / ".update-snapshots").touch()
             npx = tmp / "npx"
-            npx.write_text(f'#!/bin/sh\necho "$E2E_ALL_THEMES|$*" >> {tmp}/calls\n')
+            npx.write_text(f'#!/bin/sh\necho "$E2E_ALL_THEMES|$*" >> {tmp}/calls\nexit {ends}\n')
             npx.chmod(0o755)
             env = {"SHARD": str(shard), "SHARDS": str(shards), "UPDATE_SNAPSHOTS": dispatch,
                    "GITHUB_ENV": str(tmp / "env"), "GITHUB_OUTPUT": str(tmp / "out")}
@@ -622,7 +622,17 @@ class E2eShardsTest(unittest.TestCase):
         self.assertIn("          SHARD: ${{ matrix.shard }}\n          SHARDS: ${{ strategy.job-total }}\n", self.BODY)
         for n in parts:
             self.assertEqual(self.play(n, len(parts)), (0, [f"|playwright test --shard={n}/{len(parts)}"]))
-        self.assertNotRegex(self.BODY, r"(?m)^        (include|exclude):")
+        # A second key would raise the total, and leave out the parts nobody runs.
+        matrix = re.search(r"^      matrix:\n((?:        .*\n)+)", self.BODY, re.M).group(1)
+        keys = [line for line in matrix.splitlines() if re.match(r" {8}[^ #]", line)]
+        self.assertEqual([k.split(":")[0].strip() for k in keys], ["shard"])
+
+    def test_a_failed_part_fails_its_job(self):
+        self.assertNotEqual(self.play(1, 3, ends=1)[0], 0)
+        self.assertNotEqual(self.play(1, 1, marker=True, ends=1)[0], 0)
+        step = re.search(r"^      - name: Playwright\n(.*?)(?=^      - |\Z)", self.BODY, re.M | re.S).group(1)
+        self.assertNotRegex(step, r"(?m)^        if:")
+        self.assertNotIn("continue-on-error", job("e2e.yml", "e2e-ok"))
 
     def test_every_part_runs_to_its_end_and_has_its_own_report(self):
         self.assertIn("      fail-fast: false\n", self.BODY)
