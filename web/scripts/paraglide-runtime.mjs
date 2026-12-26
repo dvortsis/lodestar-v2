@@ -17,6 +17,7 @@ export const experimentalStaticLocale = undefined;
 let current = baseLocale;
 export const getLocale = () => current;
 // Never reloads the page: src/lib/i18n is the only caller, and asks for none.
+// Keeps what it's given: that caller passes a locale it has checked.
 export const setLocale = (locale) => void (current = locale);
 export const isLocale = (locale) => locales.includes(locale);
 `;

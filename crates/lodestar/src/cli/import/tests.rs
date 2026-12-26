@@ -163,6 +163,8 @@ fn magnetico_db(path: &Path, n: u32) {
          PRAGMA user_version = 2;",
     )
     .unwrap();
+    // In one transaction: each commit is flushed to disk.
+    conn.execute_batch("BEGIN").unwrap();
     for i in 1..=n {
         let mut hash = [0u8; 20];
         hash[..4].copy_from_slice(&i.to_be_bytes());
@@ -179,6 +181,7 @@ fn magnetico_db(path: &Path, n: u32) {
         )
         .unwrap();
     }
+    conn.execute_batch("COMMIT").unwrap();
 }
 
 /// A data folder with a store Lodestar has set up.
