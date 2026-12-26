@@ -3,6 +3,7 @@
 // results toolbar's text sizes. Name ends in `routes.test.ts` so the `core` project runs it.
 import type { Page } from '@playwright/test';
 import { body, expect, grid, hits, server } from './search-results.fixtures';
+import { pressLikeSafari } from './support/safari-press';
 import { test } from './support/test';
 import { enlarge } from './support/text-size';
 
@@ -247,20 +248,6 @@ for (const [what, query] of [
 			expect(syntax.x + syntax.width).toBeLessThanOrEqual(width);
 		});
 
-// Safari doesn't focus a button or a checkbox that is pressed: focus goes to the nearest parent that
-// can have it, <main> as a rule. There's no WebKit here, so the press is imitated.
-const pressLikeSafari = (page: Page) =>
-	page.evaluate(() =>
-		addEventListener(
-			'mousedown',
-			(event) => {
-				if (!(event.target as Element).closest('button, label, input[type="checkbox"]')) return;
-				event.preventDefault();
-				document.querySelector('main')!.focus();
-			},
-			true
-		)
-	);
 for (const [name, role, title] of [
 	['Builder', 'region', 'Query builder'],
 	['Natural phrasing', 'region', 'Natural phrasing preview'],

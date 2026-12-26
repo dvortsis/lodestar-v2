@@ -98,10 +98,21 @@
 		propose(id, got.key);
 	}
 
+	/** A press anywhere but on the pressed Change button ends it. The button's `blur` says so too, but
+	 * not in Safari, which never focused it. */
+	function onpress(event: PointerEvent) {
+		const own = `[data-testid="shortcut-change-${capturing}"]`;
+		if (!(event.target instanceof Element && event.target.closest(own))) stop();
+	}
+
 	$effect(() => {
 		if (!capturing) return;
 		window.addEventListener('keydown', onkey, true);
-		return () => window.removeEventListener('keydown', onkey, true);
+		window.addEventListener('pointerdown', onpress, true);
+		return () => {
+			window.removeEventListener('keydown', onkey, true);
+			window.removeEventListener('pointerdown', onpress, true);
+		};
 	});
 
 	function begin(id: ActionId) {

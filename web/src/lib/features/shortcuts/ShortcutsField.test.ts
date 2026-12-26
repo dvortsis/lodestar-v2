@@ -80,6 +80,18 @@ describe('ShortcutsField', () => {
 		expect(onchange).not.toHaveBeenCalled();
 	});
 
+	it('a press elsewhere cancels, though the button never had focus (Safari)', async () => {
+		const onchange = setup();
+		const button = change('Next result');
+		await fireEvent.click(button);
+		await fireEvent.pointerDown(button);
+		expect(button.getAttribute('aria-pressed')).toBe('true');
+		await fireEvent.pointerDown(document.body);
+		expect(button.getAttribute('aria-pressed')).toBe('false');
+		await press('n');
+		expect(onchange).not.toHaveBeenCalled();
+	});
+
 	it('does not let the key reach the registry', async () => {
 		const run = vi.fn();
 		const off = keys.register({ id: 'test.n', title: 'N', keys: ['n'], run });

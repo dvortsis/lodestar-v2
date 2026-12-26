@@ -1118,6 +1118,7 @@ placement:
   - X-va-wizard-stepper
   - X-va-small-marks
   - X-va-search-bar-open
+  - X-safari-press
   - X-va-settings
   - X-va-settings-b
   - X-va-page-frame

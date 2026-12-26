@@ -51,11 +51,30 @@
 		onOpenChange?.(next);
 	}
 
+	// A press on the trigger while the panel is open. Safari doesn't focus a pressed button: focus
+	// leaves the panel for what holds the trigger, before the click. Were that to close the panel, the
+	// click would open it again. Until the click, not until the pointer is up: a tap moves focus after.
+	let pressing = false;
+	$effect(() => {
+		if (!open) return;
+		const press = (e: PointerEvent) => (pressing = !!triggerEl?.contains(e.target as Node));
+		const over = () => (pressing = false);
+		addEventListener('pointerdown', press, true);
+		addEventListener('click', over);
+		addEventListener('keydown', over, true);
+		return () => {
+			over();
+			removeEventListener('pointerdown', press, true);
+			removeEventListener('click', over);
+			removeEventListener('keydown', over, true);
+		};
+	});
+
 	/** Focus leaving the panel for anything but the trigger closes it, so a panel never lingers
 	    over the content focus moved on to (WCAG 2.4.11) or pulls Tab back into it. */
 	function onContentFocusout(event: FocusEvent) {
 		const to = event.relatedTarget as Node | null;
-		if (!to) return; // the window lost focus, or a click on non-focusable panel content
+		if (!to || pressing) return; // the window lost focus, a click on non-focusable panel content, or `pressing`
 		const panel = event.currentTarget as HTMLElement;
 		if (panel.contains(to) || triggerEl?.contains(to)) return;
 		setOpen(false);
