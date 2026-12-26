@@ -29,8 +29,9 @@
 	flex-direction: column;
 	gap: calc(var(--spacing) * 1);
 	min-width: 0;
+	/* The name, and the line of what differs: both can hold a name without a space. */
+	overflow-wrap: anywhere;
 }
 .ls-related-name {
 	font-size: var(--text-body);
-	overflow-wrap: anywhere;
 }

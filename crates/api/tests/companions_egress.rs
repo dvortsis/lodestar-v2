@@ -97,6 +97,7 @@ fn socks5() -> EgressSetting {
 
 fn companion(id: &str) -> Companion {
     Companion {
+        added: None,
         available: None,
         credentials: Vec::new(),
         egress: Some(CompanionEgress {

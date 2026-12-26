@@ -4391,6 +4391,7 @@ export interface components {
         };
         /** @description One companion: the list's row and the detail. */
         Companion: {
+            added: null | components["schemas"]["CompanionAdded"];
             /**
              * @description The version an install or update would fetch here; null when it's
              *     up to date or can't be installed here (`refusal` says why).
@@ -4457,6 +4458,25 @@ export interface components {
          */
         CompanionAccepted: {
             id: string;
+        };
+        /**
+         * @description A companion you run and added by its address or after a detection.
+         *     Lodestar asks it for its version every 30 seconds, without signing in.
+         */
+        CompanionAdded: {
+            /** @description Where Lodestar reaches it, e.g. `http://192.168.1.5:8080`. */
+            address: string;
+            /**
+             * @description You confirmed Lodestar's settings for it. Without that, no source
+             *     or download client counts on it.
+             */
+            confirmed: boolean;
+            /**
+             * @description What the last checks saw. It's only what whoever answers there says:
+             *     it confirms nothing, and nothing is set by it. Null until the first
+             *     check at this address has run.
+             */
+            seen: null | ("answers" | "answers_otherwise" | "no_answer");
         };
         /** @description `POST /companions/{id}/confirm`: the plan's settings, echoed exactly. */
         CompanionConfirmRequest: {

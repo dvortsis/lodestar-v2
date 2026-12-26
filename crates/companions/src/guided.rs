@@ -308,6 +308,22 @@ impl Record {
     }
 }
 
+/// Where `entry` was added and not confirmed: its target row, read as
+/// [`Record::read`] reads it, with no origin row at all (one that doesn't
+/// parse is neither). It's watched, so its row can say whether it answers;
+/// it's no [`Record`], and nothing that needs one counts it. A
+/// confirmation that stopped part-way reads the same.
+pub fn unconfirmed(
+    entry: &Entry,
+    runtime: Runtime,
+    row: impl Fn(&str) -> Option<String>,
+) -> Option<Target> {
+    if row(&origin_key(&entry.id)).is_some() {
+        return None;
+    }
+    StoredTarget::from_row(&row(&target_key(&entry.id))?)?.target(entry, runtime)
+}
+
 /// The provenance of `id`'s credential `field`, through `row`. `None` for
 /// a field that isn't the companion's, no row, or one that doesn't parse.
 pub fn provenance(

@@ -103,58 +103,62 @@
 
 	{#if detail}
 		<Summary {detail} {hit} {level} />
-		<Provenance provenance={detail.provenance} {level} />
-		{#if Identified}<Identified {detail} {level} />{/if}
-		{#if Adult}<Adult {detail} {level} />{/if}
-		<section
-			class="ls-detail-section"
-			aria-labelledby="detail-h-contents"
-			data-section="contents"
-			use:whenVisible={loadContents}
-		>
-			<div role="heading" aria-level={level} id="detail-h-contents">
-				{m.detail_section_contents()}
-			</div>
-			{#if Contents}
-				<Contents {detail} {hit} {level} />
-			{:else}
-				<div aria-busy="true"><Skeleton class="ls-detail-tree" /></div>
-			{/if}
-		</section>
-		<section
-			class="ls-detail-section"
-			aria-labelledby="detail-h-parsed"
-			data-section="parsed"
-			use:whenVisible={loadParsed}
-		>
-			<div role="heading" aria-level={level} id="detail-h-parsed">{m.detail_section_parsed()}</div>
-			{#if Parsed}
-				<Parsed
-					hash={detail.hash}
-					{hit}
-					attributes={detail.attributes}
-					hitDone={model.hitDone}
-					{level}
-				/>
-			{:else}
-				<Skeleton lines={3} />
-			{/if}
-		</section>
-		<div use:whenVisible={loadSwarm}>
-			{#if Swarm}
-				<Swarm {detail} {level} />
-			{:else}
-				<div class="ls-detail-section" aria-busy="true">
-					<div role="heading" aria-level={level}>{m.detail_section_swarm()}</div>
-					<Skeleton lines={3} />
+		<div class="ls-detail-main">
+			<Provenance provenance={detail.provenance} {level} />
+			{#if Identified}<Identified {detail} {level} />{/if}
+			{#if Adult}<Adult {detail} {level} />{/if}
+			<section
+				class="ls-detail-section"
+				aria-labelledby="detail-h-contents"
+				data-section="contents"
+				use:whenVisible={loadContents}
+			>
+				<div role="heading" aria-level={level} id="detail-h-contents">
+					{m.detail_section_contents()}
 				</div>
-			{/if}
+				{#if Contents}
+					<Contents {detail} {hit} {level} />
+				{:else}
+					<div aria-busy="true"><Skeleton class="ls-detail-tree" /></div>
+				{/if}
+			</section>
+			<section
+				class="ls-detail-section"
+				aria-labelledby="detail-h-parsed"
+				data-section="parsed"
+				use:whenVisible={loadParsed}
+			>
+				<div role="heading" aria-level={level} id="detail-h-parsed">
+					{m.detail_section_parsed()}
+				</div>
+				{#if Parsed}
+					<Parsed
+						hash={detail.hash}
+						{hit}
+						attributes={detail.attributes}
+						hitDone={model.hitDone}
+						{level}
+					/>
+				{:else}
+					<Skeleton lines={3} />
+				{/if}
+			</section>
+			<div use:whenVisible={loadSwarm}>
+				{#if Swarm}
+					<Swarm {detail} {level} />
+				{:else}
+					<div class="ls-detail-section" aria-busy="true">
+						<div role="heading" aria-level={level}>{m.detail_section_swarm()}</div>
+						<Skeleton lines={3} />
+					</div>
+				{/if}
+			</div>
+			<div use:whenVisible={loadTechnical}>
+				{#if Technical}<Technical {detail} {hit} />{:else}<Skeleton lines={1} />{/if}
+			</div>
+			<RelatedMount {detail} {hit} {level} {mode} />
+			<!-- Slot for Notes & labels (a follow-up), in story order. -->
 		</div>
-		<div use:whenVisible={loadTechnical}>
-			{#if Technical}<Technical {detail} {hit} />{:else}<Skeleton lines={1} />{/if}
-		</div>
-		<RelatedMount {detail} {hit} {level} {mode} />
-		<!-- Slot for Notes & labels (a follow-up), in story order. -->
 	{:else if !error}
 		<div role="status" aria-busy="true" aria-label={m.detail_loading()}>
 			<Skeleton lines={6} />

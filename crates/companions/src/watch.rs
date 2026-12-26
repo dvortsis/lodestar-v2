@@ -130,6 +130,9 @@ pub fn spawn(
                     .entry(id.clone())
                     .or_insert_with(|| (t.clone(), Tracker::new()));
             }
+            // One after another: a companion that doesn't answer holds up the
+            // others by one probe's time limit. Only qBittorrent can be
+            // added now; check them at once when more kinds can be.
             // On the tick every companion is checked; on a change of list
             // only the new or moved ones, so edits to the list never
             // hurry another companion's debounce.

@@ -46,7 +46,9 @@
 <div class={PAGE_FRAME} data-page-frame="">
 	<div class={PAGE_BODY}>
 		<div class={PAGE_COLUMN}>
-			<p><a class="link ls-focus target text-small" href={resolve('/help')}>{m.help_back()}</a></p>
+			<a class="ls-focus target w-fit text-primary underline" href={resolve('/help')}
+				>{m.help_back()}</a
+			>
 			<h1 class={PAGE_H1} tabindex="-1">{chapter.title()}</h1>
 			<p class={PAGE_INTRO}>{chapter.lead()}</p>
 			<ul class="flex list-disc flex-col gap-2 ps-4" data-testid="help-items">

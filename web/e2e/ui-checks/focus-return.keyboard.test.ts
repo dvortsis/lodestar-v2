@@ -22,6 +22,7 @@ type Companion = components['schemas']['Companion'];
 
 const SHA = '0123456789abcdef'.repeat(4);
 const companion: Companion = {
+	added: null,
 	available: '5.0.1',
 	credentials: [],
 	egress: null,

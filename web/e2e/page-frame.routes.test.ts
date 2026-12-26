@@ -301,3 +301,29 @@ for (const name of ['login', 'setup', 'welcome'])
 		await expect(page.getByRole('heading', { level: 1, name: route.heading! })).toBeVisible();
 		await expect(page).toHaveTitle(`${route.heading} · Lodestar`);
 	});
+
+test('the ways back above a title look the same', async ({ page, go, mock }) => {
+	await page.setViewportSize({ width: 390, height: 900 });
+	for (const d of DESTINATIONS) if (!d.settings) d.mock?.(mock);
+	settingsMock(() => {})(mock);
+	const looks: string[] = [];
+	for (const [path, name] of [
+		['/alerts/1', 'Back to Alerts'],
+		['/help/torrent', 'All help topics'],
+		[DESTINATIONS.find((d) => d.name === 'torrent')!.path, 'Back to Search'],
+		['/settings/companions', 'Back to Settings']
+	] as const) {
+		if (path.startsWith('/settings'))
+			DESTINATIONS.find((d) => d.name === 'settings-companions')!.mock!(mock);
+		await go(path);
+		const back = page.getByRole('main').getByRole('link', { name, exact: true });
+		await expect(back).toBeVisible();
+		looks.push(
+			await back.evaluate((a) => {
+				const s = getComputedStyle(a);
+				return [s.fontSize, s.fontWeight, s.color, s.textDecorationLine].join(' ');
+			})
+		);
+	}
+	expect(new Set(looks).size, looks.join(' | ')).toBe(1);
+});

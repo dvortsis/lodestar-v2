@@ -6,6 +6,10 @@
 	gap: calc(var(--spacing) * 6);
 	min-width: 0;
 }
+/* Everything after the summary; a box of its own only on the page (page.css). */
+.ls-detail-main {
+	display: contents;
+}
 .ls-detail-section {
 	display: flex;
 	flex-direction: column;

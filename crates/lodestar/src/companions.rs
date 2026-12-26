@@ -24,11 +24,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
-    Companion, CompanionEgress, CompanionEgressChanged, CompanionFailure, CompanionHealth,
-    CompanionInterface, CompanionLogin, CompanionLoginChanged, CompanionRuns, CompanionSandbox,
-    CompanionTemplate, EgressFrom, InstallOffer, LoginAsk, LoginWas, RemovalItem, RemovalItemKind,
-    RemovalPlan, SandboxLevel, SandboxReason, TemplateKind, TemplateRequest, TemplateRoute,
-    UnraidField, UnraidFile,
+    Companion, CompanionAdded, CompanionEgress, CompanionEgressChanged, CompanionFailure,
+    CompanionHealth, CompanionInterface, CompanionLogin, CompanionLoginChanged, CompanionRuns,
+    CompanionSandbox, CompanionSeen, CompanionTemplate, EgressFrom, InstallOffer, LoginAsk,
+    LoginWas, RemovalItem, RemovalItemKind, RemovalPlan, SandboxLevel, SandboxReason, TemplateKind,
+    TemplateRequest, TemplateRoute, UnraidField, UnraidFile,
 };
 use lodestar_companions::adapter::{AdapterError, BoxFuture, Credentials, Target};
 use lodestar_companions::catalogue::{Sha256, TemplateId};
@@ -632,6 +632,7 @@ async fn start_with(
         crawl_interface,
         changing: Arc::default(),
         routing: Arc::default(),
+        watched: Arc::default(),
         #[cfg(test)]
         park: None,
     });
@@ -1452,6 +1453,8 @@ pub struct Service {
     /// restart and is refused `busy` before it saves, so the route a
     /// started restart reads is the one its answer reports.
     routing: Arc<tokio::sync::Mutex<()>>,
+    /// What the watch last saw of the companions you added, once it runs.
+    watched: Arc<OnceLock<tokio::sync::watch::Receiver<lodestar_companions::watch::Watched>>>,
     /// A test's pause inside a native install, once it holds the lock:
     /// says so on the first, waits for the second.
     #[cfg(test)]
@@ -1666,6 +1669,7 @@ impl Service {
             crawl_interface: self.crawl_interface.clone(),
             changing: self.changing.clone(),
             routing: self.routing.clone(),
+            watched: self.watched.clone(),
             #[cfg(test)]
             park: self.park.clone(),
         }
@@ -1734,10 +1738,17 @@ impl Service {
         let installed = present.as_ref().and_then(|p| p.version.clone());
         // A journal that can't be read isn't Lodestar's install, for this.
         let ours = self.installed(&e.id).unwrap_or(false);
+        // One Lodestar installed is judged by its own health, whatever
+        // address was added before.
+        let added = if ours { None } else { self.added_at(e)? };
         let runs = if ours {
             CompanionRuns::Lodestar
         } else if self.added(&e.id)? || present.is_some() {
             // Added, or detected running: someone else runs it.
+            CompanionRuns::Yours
+        } else if added.is_some() && (self.host.in_container || refusal.is_some()) {
+            // Only its address was added, and there's no install to offer
+            // here. Where there is one, this says where that would run.
             CompanionRuns::Yours
         } else if self.host.in_container {
             CompanionRuns::OwnContainer
@@ -1767,6 +1778,7 @@ impl Service {
             None
         };
         Ok(Companion {
+            added,
             available,
             credentials: self
                 .listed(&e.id, ours)?
@@ -1940,6 +1952,51 @@ impl Service {
     /// The lock a native install and the guided steps share.
     pub(crate) fn changes(&self) -> Arc<tokio::sync::Mutex<()>> {
         self.changing.clone()
+    }
+
+    /// The watch over the companions you added runs: their rows show what
+    /// it sees.
+    pub(crate) fn wire_watch(
+        &self,
+        watched: tokio::sync::watch::Receiver<lodestar_companions::watch::Watched>,
+    ) {
+        let _ = self.watched.set(watched);
+    }
+
+    /// Where you added `e`, and what the watch last saw there: a result for
+    /// an earlier address never shows. Blocking.
+    fn added_at(&self, e: &Entry) -> Result<Option<CompanionAdded>, CompanionsError> {
+        use lodestar_companions::{guided, watch::Seen};
+        let runtime = crate::companion_wiring::runtime(self.host.in_container);
+        let (target, confirmed) = {
+            let store = self
+                .rows
+                .0
+                .lock()
+                .map_err(|_| CompanionsError::Internal("store"))?;
+            let text = |k: &str| store.setting_text(k).ok().flatten();
+            match guided::Record::read(e, runtime, text) {
+                Some(r) => (r.target, true),
+                None => match guided::unconfirmed(e, runtime, text) {
+                    Some(t) => (t, false),
+                    None => return Ok(None),
+                },
+            }
+        };
+        let seen = self.watched.get().and_then(|w| {
+            let w = w.borrow();
+            let (at, seen) = w.get(&e.id)?;
+            (*at == target).then_some(match seen {
+                Seen::Healthy => CompanionSeen::Answers,
+                Seen::Unhealthy => CompanionSeen::AnswersOtherwise,
+                Seen::Missing => CompanionSeen::NoAnswer,
+            })
+        });
+        Ok(Some(CompanionAdded {
+            address: crate::companion_wiring::target_url(&target),
+            confirmed,
+            seen,
+        }))
     }
 
     /// Whether you added `id` and confirmed it (CMP-5g-2's `origin` row).
@@ -3658,6 +3715,7 @@ pub(crate) fn test_service(
         crawl_interface: None,
         changing: Arc::default(),
         routing: Arc::default(),
+        watched: Arc::default(),
         park: None,
     })
 }
@@ -3914,6 +3972,7 @@ mod tests {
             crawl_interface: None,
             changing: Arc::default(),
             routing: Arc::default(),
+            watched: Arc::default(),
             park: None,
         }
     }
