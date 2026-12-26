@@ -12,14 +12,14 @@
 //!   saved route whose restart didn't begin reported as not applied;
 //! - no password or proxy credential in a response or a log line.
 //!
-//! And `PUT /companions/{id}/login` (X-sec-S6-05-b): asking fewer people
-//! for its web login needs the admin password, going back doesn't.
+//! And `POST /companions/{id}/login/lodestar`: Lodestar's own web login in
+//! place of yours. Whom it's asked of can't be set.
 //!
 //! What the binary does with it (saved, then restarted; nothing saved
 //! when refused) is tested in `crates/lodestar/src/companions.rs`.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
 use axum::body::Body;
@@ -28,9 +28,8 @@ use axum::http::{Request, header};
 use axum::{Extension, Router};
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
-    Companion, CompanionEgress, CompanionEgressChanged, CompanionLoginChanged, CompanionRuns,
-    CompanionTemplate, EgressFrom, InstallOffer, LoginAsk, RemovalPlan, SandboxLevel, TemplateKind,
-    TemplateRequest,
+    Companion, CompanionEgress, CompanionEgressChanged, CompanionRuns, CompanionTemplate,
+    EgressFrom, InstallOffer, RemovalPlan, SandboxLevel, TemplateKind, TemplateRequest,
 };
 use lodestar_api::dto::ops::{EgressRoute, EgressSetting, SocksDns};
 use lodestar_api::ops::BoxFuture;
@@ -68,8 +67,8 @@ fn capture() {
 struct Fake {
     /// The routes `set_egress` was given.
     calls: Mutex<Vec<EgressSetting>>,
-    /// What was asked of its web login: `None` for Lodestar's own.
-    logins: Mutex<Vec<Option<LoginAsk>>>,
+    /// How often Lodestar's own web login was asked for.
+    logins: AtomicUsize,
     /// What qBittorrent's restart answers.
     restart: Result<(), CompanionsError>,
 }
@@ -78,7 +77,7 @@ impl Fake {
     fn new(restart: Result<(), CompanionsError>) -> Fake {
         Fake {
             calls: Mutex::new(Vec::new()),
-            logins: Mutex::default(),
+            logins: AtomicUsize::default(),
             restart,
         }
     }
@@ -191,25 +190,8 @@ impl CompanionsApi for Fake {
     fn regenerate(&self, _: String, _: String) -> BoxFuture<'_, Result<(), CompanionsError>> {
         unused()
     }
-    fn set_login(
-        &self,
-        id: String,
-        ask: LoginAsk,
-    ) -> BoxFuture<'_, Result<CompanionLoginChanged, CompanionsError>> {
-        Box::pin(async move {
-            self.logins.lock().unwrap().push(Some(ask));
-            match id.as_str() {
-                "prowlarr" => Ok(CompanionLoginChanged {
-                    applied: true,
-                    ask,
-                    id,
-                }),
-                _ => Err(CompanionsError::Refused("takes_no_login")),
-            }
-        })
-    }
     fn use_lodestar_login(&self, _: String) -> BoxFuture<'_, Result<(), CompanionsError>> {
-        self.logins.lock().unwrap().push(None);
+        self.logins.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
     fn set_egress(
@@ -722,86 +704,28 @@ async fn credentials_never_appear_in_a_response_or_a_log() {
     );
 }
 
-/// Asking fewer people for a companion's web login takes the admin
-/// password, right, each time. Going back to everyone takes none. Nothing
-/// else than those two is taken.
+/// Whom a companion's web login is asked of can't be set, whatever the
+/// request says and with the password too. Lodestar's own login in place of
+/// yours can, from the app's own page.
 #[tokio::test]
-async fn only_a_password_lets_fewer_be_asked_for_a_login() {
+async fn whom_a_login_is_asked_of_cant_be_set() {
     let f = fixture(Ok(()));
     let cookie = session(&f);
     let path = "/api/v1/companions/prowlarr/login";
-    let logins = || f.fake.logins.lock().unwrap().clone();
-    for (body, status, code) in [
-        (json!({ "ask": "not_local" }), 428, "confirm_required"),
-        (
-            json!({ "ask": "not_local", "password": null }),
-            428,
-            "confirm_required",
-        ),
-        (
-            json!({ "ask": "not_local", "password": "wrong wrong wrong" }),
-            401,
-            "bad_password",
-        ),
-        (
-            json!({ "ask": "none", "password": PASSWORD }),
-            422,
-            "bad_body",
-        ),
-        (
-            json!({ "ask": "external", "password": PASSWORD }),
-            422,
-            "bad_body",
-        ),
-        (json!({ "password": PASSWORD }), 422, "bad_body"),
-        (json!({ "ask": "always", "user": "x" }), 422, "bad_body"),
-    ] {
-        let r = put(&f, &cookie, path, body.clone()).await;
-        assert_eq!((r.status, r.code()), (status, code), "{body}: {}", r.text);
+    for ask in ["not_local", "always", "none"] {
+        for method in ["PUT", "POST"] {
+            let body = json!({ "ask": ask, "password": PASSWORD });
+            let r = send(&f, req(method, path, Some(&cookie), Some(body))).await;
+            assert_eq!((r.status, r.code()), (404, "no_route"), "{method} {ask}");
+        }
     }
-    // An unknown id learns nothing without the password.
-    let nope = "/api/v1/companions/nope/login";
-    let r = put(&f, &cookie, nope, json!({ "ask": "not_local" })).await;
-    assert_eq!(r.status, 428);
-    // Nor without a session, or from another site.
-    let good = || json!({ "ask": "not_local", "password": PASSWORD });
-    let r = send(&f, req("PUT", path, None, Some(good()))).await;
-    assert_eq!(r.status, 401);
-    for (method, path) in [
-        ("PUT", path.to_owned()),
-        ("POST", format!("{path}/lodestar")),
-    ] {
-        let mut q = req(method, &path, Some(&cookie), Some(good()));
-        let evil = "https://evil.example".parse().unwrap();
-        q.headers_mut().insert(header::ORIGIN, evil);
-        assert_eq!(send(&f, q).await.code(), "cross_origin");
-    }
-    assert!(logins().is_empty(), "{:?}", logins());
-
-    let r = put(&f, &cookie, path, good()).await;
-    let want = json!({ "applied": true, "ask": "not_local", "id": "prowlarr" });
-    assert_eq!((r.status, r.body), (200, want));
-    let r = put(&f, &cookie, path, json!({ "ask": "always" })).await;
-    let want = json!({ "applied": true, "ask": "always", "id": "prowlarr" });
-    assert_eq!((r.status, r.body), (200, want));
-    let r = put(
-        &f,
-        &cookie,
-        "/api/v1/companions/qbittorrent/login",
-        json!({ "ask": "always" }),
-    )
-    .await;
-    assert_eq!((r.status, r.code()), (409, "takes_no_login"));
     let path = format!("{path}/lodestar");
+    let mut q = req("POST", &path, Some(&cookie), Some(json!({})));
+    let evil = "https://evil.example".parse().unwrap();
+    q.headers_mut().insert(header::ORIGIN, evil);
+    assert_eq!(send(&f, q).await.code(), "cross_origin");
+    assert_eq!(f.fake.logins.load(Ordering::SeqCst), 0);
     let r = send(&f, req("POST", &path, Some(&cookie), Some(json!({})))).await;
     assert_eq!(r.status, 202, "{}", r.text);
-    assert_eq!(
-        logins(),
-        [
-            Some(LoginAsk::NotLocal),
-            Some(LoginAsk::Always),
-            Some(LoginAsk::Always),
-            None
-        ]
-    );
+    assert_eq!(f.fake.logins.load(Ordering::SeqCst), 1);
 }

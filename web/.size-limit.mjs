@@ -438,7 +438,7 @@ const settingsUpdatesModules = [/features\/settings\/updates\/(icon|about)\.ts$/
 const settingsCompanionsModules = [/features\/settings\/companions\/icon\.ts$/];
 // Companions' dialogs and panels load on the first press that needs them; gated on their own below.
 const settingsCompanionsParts = [
-	/features\/settings\/companions\/(Added|InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held|Login|LoginAsk|Failure)\.svelte$/
+	/features\/settings\/companions\/(Added|InstallDialog|RemoveDialog|Credentials|Logs|Templates|Route|Held|Login|OwnLogin|Failure)\.svelte$/
 ];
 // The route editor (X-cmp-egress-ui) is one of those parts with its own entry (runner, §2.26): its
 // refusal and restart sentences would crowd the other parts' budget.
@@ -446,8 +446,8 @@ const settingsCompanionsRoute = [/features\/settings\/companions\/Route\.svelte$
 // So are the row's web login and why a start failed (X-sec-S6-05): loaded after the first view, only
 // for a row that has one.
 const settingsCompanionsLogin = [/features\/settings\/companions\/(Login|Failure)\.svelte$/];
-// And whom that login is asked of (X-sec-S6-05-b), which opens from its row.
-const settingsCompanionsAsk = [/features\/settings\/companions\/LoginAsk\.svelte$/];
+// And Lodestar's own login in place of yours (X-sec-S6-05-b), which opens from its row.
+const settingsCompanionsAsk = [/features\/settings\/companions\/OwnLogin\.svelte$/];
 // How far a start got, in words (X-cmp-first-start): it loads once a start has failed, for the row, the
 // install dialog, Sources' setup and the wizard, so each of those stops at it. Its own entry below.
 const companionsStart = [/features\/settings\/companions\/start\.ts$/];
@@ -1879,7 +1879,8 @@ export default [
 	// X-cmp-service-folder (runner grant, 2026-12-26): 37,985 → 38,139 B, measured 38,127 B: the service notice ahead of
 	// the downloads folder, its line when it can't load, and a refusal's longer sentence.
 	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '38230 B'),
-	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6240 B'),
+	// X-prowlarr-login-always (2026-12-26): 6,240 → 5,700 B, measured 5,597 B.
+	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '5700 B'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
 	// couldn't be saved (X-sec-S6-05-b); 3.52 kB with one for settings that weren't confirmed and a
@@ -1890,12 +1891,9 @@ export default [
 	// X-cmp-temp-folder (runner §2.26: measured + 12 B): 4,005 → 4,026 B, measured 4,014 B: whom to sign in to
 	// qBittorrent as.
 	entry('Settings companions login and failure (on demand)', settingsCompanionsLoginLazy, '4120 B'),
-	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
-	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
-	// 7,715 B with `main`'s newer Vite.
-	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 7,715 → 7,752 B, measured 7,740 B (+38 B): what to do when a part can't load.
-	// X-cmp-service-folder (runner grant, 2026-12-25): 7,752 → 7,767 B, measured 7,755 B: Restart after a save.
-	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7860 B'),
+	// Lodestar's own web login in place of yours (X-sec-S6-05-b): 7,860 → 2,200 B, measured 2,090 B, without the
+	// choice of whom to ask (X-prowlarr-login-always, 2026-12-26).
+	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '2200 B'),
 	// How far a start got (X-cmp-first-start): the four sentences in en and zh,
 	// measured 760 B. X-cmp-first-start-b (runner §2.26, 2026-12-26): 772 → 1,142 B, measured 1,130 B:
 	// two more, for where programs can't run.

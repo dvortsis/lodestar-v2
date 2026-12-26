@@ -14,7 +14,7 @@ use lodestar_companions::adapter::{
     AdapterError, BoxFuture, ConfigPlan, Configure, ConfigureInput, CredentialError, Credentials,
     EnteredUrl, Target,
 };
-use lodestar_companions::config_files::{ReplacedLogin, Username};
+use lodestar_companions::config_files::Username;
 use lodestar_companions::configure::{
     self, BIND_UNSUITED, Category, CategoryName, ConfigSink, Confirmation, DownloadClientEntry,
     Downloads, IndexerManagerEntry, InstallReceipt, InterfaceName, NOT_CONFIRMED,
@@ -23,7 +23,6 @@ use lodestar_companions::configure::{
 };
 use lodestar_companions::detect::CompanionHttp;
 use lodestar_companions::inputs::{HostPath, PortNumber};
-use lodestar_companions::login_ask::LoginAsk;
 use lodestar_integrations::secret::Secret;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1154,7 +1153,8 @@ async fn a_managed_prowlarr_asks_everyone_for_a_login() {
             let input = ConfigureInput::new(&creds).installed(receipt(&target));
             let asked = (method, required) == ("forms", "enabled");
             let was = prowlarr::login(&http, &target, &input).await.unwrap();
-            assert!(!was.loopback, "it listens everywhere");
+            let binds = || state.lock().unwrap().host["bindAddress"].clone();
+            assert_ne!(binds(), "127.0.0.1", "it listens everywhere");
             let whose = match user {
                 "" => LoginUser::Nobody,
                 _ => LoginUser::Yours,
@@ -1169,12 +1169,12 @@ async fn a_managed_prowlarr_asks_everyone_for_a_login() {
             assert_eq!(prowlarr::asks_for_login(&http, &target).await, Ok(asked));
             let before = state.lock().unwrap().host.clone();
             let new = user.is_empty().then_some(&password);
-            prowlarr::set_login(&http, &target, &input, LoginAsk::Always, new)
+            prowlarr::set_login(&http, &target, &input, new)
                 .await
                 .unwrap();
             assert_eq!(prowlarr::asks_for_login(&http, &target).await, Ok(true));
             let now = prowlarr::login(&http, &target, &input).await.unwrap();
-            assert_eq!((now.open, now.loopback), (None, true));
+            assert_eq!((now.open, binds()), (None, "127.0.0.1".into()));
             assert_eq!(now.mark == was.mark, new.is_none());
             let host = state.lock().unwrap().host.clone();
             if user.is_empty() {
@@ -1185,15 +1185,6 @@ async fn a_managed_prowlarr_asks_everyone_for_a_login() {
                 assert_eq!(host["username"], user);
                 assert_eq!(host["password"], before["password"]);
             }
-            // And as you choose otherwise, with the same login.
-            prowlarr::set_login(&http, &target, &input, LoginAsk::NotLocal, None)
-                .await
-                .unwrap();
-            assert_eq!(prowlarr::asks_for_login(&http, &target).await, Ok(false));
-            let local = prowlarr::login(&http, &target, &input).await.unwrap();
-            assert_eq!(local.open, Some(ReplacedLogin::Local));
-            assert_eq!((local.user, local.mark), (now.user, now.mark));
-            assert_eq!(state.lock().unwrap().host["bindAddress"], "127.0.0.1");
             for (k, v) in &before {
                 let ours = [
                     "authentication",
@@ -1212,26 +1203,19 @@ async fn a_managed_prowlarr_asks_everyone_for_a_login() {
     }
 }
 
-/// One that asks fewer people names the hosts it answers for: this
-/// computer's own names where the list is empty, yours where it isn't.
-/// Asking everyone again takes only Lodestar's own away. A version without
-/// the list is given none.
+/// The hosts an earlier build set it to answer for go, and a list of yours
+/// stays. A version without the list is given none.
 #[tokio::test]
-async fn a_prowlarr_open_to_local_addresses_names_its_hosts() {
+async fn a_prowlarrs_own_hosts_are_kept() {
     use lodestar_companions::configure::prowlarr;
     capture();
     let creds = Creds(HashMap::from([("api_key", API_KEY)]));
     let http = http();
-    let ours = Some("127.0.0.1,localhost");
-    for (was, local, always) in [
-        (Some(""), ours, Some("")),
-        (Some(" ; ,"), ours, Some("")),
-        (
-            Some("prowlarr.example"),
-            Some("prowlarr.example"),
-            Some("prowlarr.example"),
-        ),
-        (None, None, None),
+    for (was, want) in [
+        (Some("127.0.0.1,localhost"), Some("")),
+        (Some(""), Some("")),
+        (Some("prowlarr.example"), Some("prowlarr.example")),
+        (None, None),
     ] {
         let state = prowlarr_state();
         state.lock().unwrap().host.remove("allowedHosts");
@@ -1242,26 +1226,12 @@ async fn a_prowlarr_open_to_local_addresses_names_its_hosts() {
         let server = Server::start(prowlarr_handler(Arc::clone(&state))).await;
         let target = server.loopback();
         let input = ConfigureInput::new(&creds).installed(receipt(&target));
-        let has = async || prowlarr::login(&http, &target, &input).await.unwrap().hosts;
-        assert_eq!(has().await, local == was, "{was:?}");
-        for (ask, want) in [(LoginAsk::NotLocal, local), (LoginAsk::Always, always)] {
-            prowlarr::set_login(&http, &target, &input, ask, None)
-                .await
-                .unwrap();
-            let host = state.lock().unwrap().host.clone();
-            let now = host.get("allowedHosts").map(|h| h.as_str().unwrap());
-            assert_eq!(now, want, "{was:?} {ask:?}");
-        }
-        // A null list names none either.
-        if was.is_some() {
-            let null = serde_json::Value::Null;
-            state
-                .lock()
-                .unwrap()
-                .host
-                .insert("allowedHosts".into(), null);
-            assert!(!has().await);
-        }
+        prowlarr::set_login(&http, &target, &input, None)
+            .await
+            .unwrap();
+        let host = state.lock().unwrap().host.clone();
+        let now = host.get("allowedHosts").map(|h| h.as_str().unwrap());
+        assert_eq!(now, want, "{was:?}");
     }
 }
 
@@ -1301,7 +1271,7 @@ async fn prowlarrs_answers_are_told_apart() {
         let creds = Creds(HashMap::from([("api_key", API_KEY)]));
         let input = ConfigureInput::new(&creds).installed(receipt(&target));
         assert_eq!(
-            prowlarr::set_login(&http, &target, &input, LoginAsk::Always, None).await,
+            prowlarr::set_login(&http, &target, &input, None).await,
             Err(AdapterError::Refused(code))
         );
     }
@@ -1319,7 +1289,7 @@ async fn your_own_prowlarrs_login_is_left_alone() {
     let input = ConfigureInput::new(&creds).confirmed(Confirmation::of(target.clone()));
     assert!(prowlarr::login(&http, &target, &input).await.is_err());
     assert!(
-        prowlarr::set_login(&http, &target, &input, LoginAsk::Always, None)
+        prowlarr::set_login(&http, &target, &input, None)
             .await
             .is_err()
     );

@@ -25,10 +25,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use lodestar_api::companions::{CompanionsApi, CompanionsError, Revealed};
 use lodestar_api::dto::companions::{
     Companion, CompanionAdded, CompanionEgress, CompanionEgressChanged, CompanionFailure,
-    CompanionHealth, CompanionInterface, CompanionLogin, CompanionLoginChanged, CompanionRuns,
-    CompanionSandbox, CompanionSeen, CompanionTemplate, EgressFrom, InstallOffer, LoginAsk,
-    LoginWas, RemovalItem, RemovalItemKind, RemovalPlan, SandboxLevel, SandboxReason, TemplateKind,
-    TemplateRequest, TemplateRoute, UnraidField, UnraidFile,
+    CompanionHealth, CompanionInterface, CompanionLogin, CompanionRuns, CompanionSandbox,
+    CompanionSeen, CompanionTemplate, EgressFrom, InstallOffer, LoginWas, RemovalItem,
+    RemovalItemKind, RemovalPlan, SandboxLevel, SandboxReason, TemplateKind, TemplateRequest,
+    TemplateRoute, UnraidField, UnraidFile,
 };
 use lodestar_companions::adapter::{AdapterError, BoxFuture, Credentials, Target};
 use lodestar_companions::catalogue::{Sha256, TemplateId};
@@ -940,11 +940,10 @@ impl ApiConfigure for Wiring {
         target: &'a Target,
         receipt: InstallReceipt,
         credentials: &'a dyn Credentials,
-        ask: lodestar_companions::login_ask::LoginAsk,
         password: Option<&'a Secret>,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
         match self.api.get() {
-            Some(a) => a.set_login(id, target, receipt, credentials, ask, password),
+            Some(a) => a.set_login(id, target, receipt, credentials, password),
             None => Box::pin(async { Err(AdapterError::Refused("not_wired")) }),
         }
     }
@@ -1345,18 +1344,6 @@ impl Live for Supervision {
             pending.finished().await.map_err(refused)
         })
     }
-    fn set_login<'a>(
-        &'a self,
-        id: &'a CompanionId,
-        ask: LoginAsk,
-    ) -> BoxFuture<'a, Result<bool, CompanionsError>> {
-        use lodestar_companions::login_ask::LoginAsk as Ask;
-        let ask = match ask {
-            LoginAsk::Always => Ask::Always,
-            LoginAsk::NotLocal => Ask::NotLocal,
-        };
-        Box::pin(async move { self.manager.set_login_ask(id, ask).await.map_err(refused) })
-    }
     fn use_lodestar_login<'a>(
         &'a self,
         id: &'a CompanionId,
@@ -1403,16 +1390,6 @@ pub trait Live: Send + Sync {
         id: &'a CompanionId,
         field: Field,
     ) -> BoxFuture<'a, Result<(), CompanionsError>>;
-    /// Asks for its web login as `ask` says ([`Manager::set_login_ask`]).
-    /// `not_wired` by default, as nothing runs without a supervisor.
-    fn set_login<'a>(
-        &'a self,
-        id: &'a CompanionId,
-        ask: LoginAsk,
-    ) -> BoxFuture<'a, Result<bool, CompanionsError>> {
-        let _ = (id, ask);
-        Box::pin(async { Err(CompanionsError::Refused("not_wired")) })
-    }
     /// Lodestar's own web login in place of yours
     /// ([`Manager::use_own_login`]). `not_wired` by default.
     fn use_lodestar_login<'a>(
@@ -1549,14 +1526,6 @@ fn refused(e: ManagerError) -> CompanionsError {
                 code
                 @ ("managed_client_in_use" | "managed_source_in_use" | "sink_refused" | "timed_out"),
         } => CompanionsError::Refused(code),
-        ManagerError::Step {
-            code: code @ "login_restart_failed",
-            ..
-        } => CompanionsError::Refused(code),
-        ManagerError::Step {
-            step: "login",
-            code: STORE_FAILED,
-        } => CompanionsError::Refused("login_not_saved"),
         // It was started and never answered: undone, and the code says how
         // far it got.
         ManagerError::Step {
@@ -2084,12 +2053,7 @@ impl Service {
             Some(_) => None,
             None => return Ok(None),
         };
-        let ask = match self.manager.login_ask(id) {
-            lodestar_companions::login_ask::LoginAsk::Always => LoginAsk::Always,
-            lodestar_companions::login_ask::LoginAsk::NotLocal => LoginAsk::NotLocal,
-        };
         let changed = text(lodestar_companions::manager::login_changed_key(id))?
-            .filter(|_| ask == LoginAsk::Always)
             .and_then(|v| lodestar_companions::manager::login_changed_parse(&v))
             // Your own login has no password here to show, which would end
             // the notice: it ends by itself.
@@ -2101,7 +2065,7 @@ impl Service {
                 ReplacedLogin::External => LoginWas::External,
                 ReplacedLogin::Local => LoginWas::Local,
             });
-        Ok(Some(CompanionLogin { ask, changed, user }))
+        Ok(Some(CompanionLogin { changed, user }))
     }
 
     /// The host's container detection, for detection's runtime.
@@ -2857,22 +2821,6 @@ impl CompanionsApi for Service {
                 id: e.id.as_str().to_owned(),
                 not_restarted: not_restarted.map(str::to_owned),
                 restarting: not_restarted.is_none(),
-            })
-        })
-    }
-
-    fn set_login(
-        &self,
-        id: String,
-        ask: LoginAsk,
-    ) -> lodestar_api::ops::BoxFuture<'_, Result<CompanionLoginChanged, CompanionsError>> {
-        Box::pin(async move {
-            let e = self.with_login(&id).await?;
-            let applied = self.live.set_login(&e.id, ask).await?;
-            Ok(CompanionLoginChanged {
-                applied,
-                ask,
-                id: e.id.as_str().to_owned(),
             })
         })
     }
@@ -4535,12 +4483,10 @@ mod tests {
         assert_eq!(named("prowlarr").await.as_deref(), Some("lodestar"));
     }
 
-    /// The row says whom the login is asked of, and nothing of what was
-    /// replaced once that isn't everyone. Only a companion with a login of
-    /// its own that Lodestar installed takes a choice.
+    /// The row says what was replaced so that everyone is asked. Only a
+    /// companion with a login of its own that Lodestar installed has one.
     #[tokio::test]
-    async fn the_row_says_whom_the_login_is_asked_of() {
-        use lodestar_companions::login_ask::LoginAsk as Ask;
+    async fn the_row_says_what_of_the_login_was_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let s = service(dir.path(), pinned(), NATIVE, Arc::new(Unwired));
         let id = || "prowlarr".to_owned();
@@ -4551,13 +4497,10 @@ mod tests {
             ("qbittorrent", "takes_no_login"),
             ("gluetun", "takes_no_login"),
         ] {
-            let got = s.set_login(id.to_owned(), LoginAsk::NotLocal).await;
-            assert_eq!(got, refused(code));
-            let got = s.use_lodestar_login(id.to_owned()).await;
-            assert_eq!(got, Err(CompanionsError::Refused(code)));
+            assert_eq!(s.use_lodestar_login(id.to_owned()).await, refused(code));
         }
         installed(&s, dir.path(), "prowlarr").await;
-        let got = s.set_login(id(), LoginAsk::NotLocal).await;
+        let got = s.use_lodestar_login(id()).await;
         assert_eq!(got, refused("not_wired"), "asked of what runs it");
 
         let note = |k: String, v| s.rows.note(&k, Some(v)).unwrap();
@@ -4567,33 +4510,19 @@ mod tests {
             "none 1",
         );
         let row = s.get(id()).await.unwrap().login.unwrap();
-        assert_eq!(
-            (row.ask, row.changed),
-            (LoginAsk::Always, Some(LoginWas::None))
-        );
-        let applied = s.manager.set_login_ask(&pid, Ask::NotLocal).await;
-        assert_eq!(applied, Ok(false), "it isn't running");
-        let row = s.get(id()).await.unwrap().login.unwrap();
-        assert_eq!((row.ask, row.changed), (LoginAsk::NotLocal, None));
+        assert_eq!(row.changed, Some(LoginWas::None));
 
         // In a container nothing is Lodestar's own, whatever its folder
-        // holds: no choice is shown, and none is taken.
+        // holds.
         drop(s);
         let s = service(dir.path(), pinned(), CONTAINER, Arc::new(Unwired));
         assert_eq!(s.get(id()).await.unwrap().login, None);
-        let got = s.set_login(id(), LoginAsk::NotLocal).await;
-        assert_eq!(got, refused("not_installed"));
+        assert_eq!(s.use_lodestar_login(id()).await, refused("not_installed"));
     }
 
     #[test]
-    fn a_login_choice_that_failed_says_how() {
+    fn a_failed_step_says_how() {
         let step = |step, code| super::refused(ManagerError::Step { step, code });
-        for (step_name, code, says) in [
-            ("login", "login_restart_failed", "login_restart_failed"),
-            ("login", "store", "login_not_saved"),
-        ] {
-            assert_eq!(step(step_name, code), CompanionsError::Refused(says));
-        }
         // An install's start that refuses its downloads folder names the
         // field (`tests/manager.rs` has the install that answers so).
         assert_eq!(
@@ -4604,7 +4533,6 @@ mod tests {
             }
         );
         assert_eq!(step("start", "spawn"), CompanionsError::Internal("spawn"));
-        // Elsewhere a failed save isn't about that.
         assert_eq!(
             step("configure", "store"),
             CompanionsError::Internal("store")

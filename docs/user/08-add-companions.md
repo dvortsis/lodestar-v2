@@ -513,7 +513,7 @@ To undo step 5, run `certutil -delstore Root "<name>"` with the certificate's na
 
 **Make a new one** replaces it at once, so anything using the old one needs the new one. Treat it like a password. A password you pasted yourself is never shown back.
 
-**Prowlarr's login.** The Prowlarr Lodestar installed asks everyone for a login, unless you choose otherwise below. A Prowlarr you run yourself isn't covered: Lodestar never changes its login. The row in **Settings → Companions** says who to sign in as:
+**Prowlarr's login.** The Prowlarr Lodestar installed always asks for a login, on this computer too. A Prowlarr you run yourself isn't covered: Lodestar never changes its login. The row in **Settings → Companions** says who to sign in as:
 
 - `lodestar`, with the password under **Passwords and keys**; or
 - the login you made in Prowlarr yourself.
@@ -522,30 +522,7 @@ If Lodestar had to turn the login on, the row says what changed and why. If you 
 
 To use a login of your own, change both its user name and its password in Prowlarr. If you change only the user name, the password stays the one under **Passwords and keys**. Apps that use Prowlarr's API key keep working.
 
-If you've lost the password of your own login, select **Login setting** on the row, then **Use Lodestar's login instead**, and confirm. Your login stops working, and you sign in as `lodestar` from then on.
-
-**Choose who has to sign in.** Select **Login setting** on Prowlarr's row, choose one under **Ask for a login**, and select **Save**:
-
-- **Always (recommended).** Everyone signs in, on this computer too. This is how it starts, after an update too.
-- **Not for local addresses.** Nobody has to sign in on this computer. Lodestar asks for your Lodestar password before it saves this.
-
-Saving can take a little longer, because Lodestar restarts Prowlarr when the setting needs it. Going back to **Always** needs no password. The row then says one of these:
-
-| The row says | What it means | What to do |
-|---|---|---|
-| **Saved. Prowlarr does so now.** | The setting is on. | Nothing. |
-| **Saved, but Prowlarr didn't confirm it.** | It takes effect when Prowlarr next starts. | Select **Restart** to do that now. |
-| **Prowlarr didn't start with that setting, so everyone still has to sign in.** | Nothing changed. | Check that Prowlarr is running, then save again. |
-| **Lodestar couldn't save the setting, so it stopped Prowlarr.** | Prowlarr stays off, so nobody gets in by mistake. | Make sure the disk isn't full, save again, then select **Restart**. |
-
-If someone else may have used Prowlarr while it didn't ask for a login, also make a new API key under **Passwords and keys**.
-
-> [!WARNING]
-> With **Not for local addresses**, anything on this computer can control Prowlarr without a login. That is every program, every person who uses it and any Docker container. It's also any website you open in a browser on it.
->
-> - **Keep Always if a program on this computer opens Prowlarr to others,** such as a [reverse proxy](glossary.md#tls-reverse-proxy) or a tunnel. Visitors who come through it may get in without a login, from your home network and possibly from the internet.
-> - Lodestar keeps Prowlarr's web page on this computer. It can't tell whether another program passes visitors on.
-> - Prowlarr then answers only at `127.0.0.1`, `localhost` and this computer's name. If you open it by another name, add that name under **Allowed Hosts** in Prowlarr's own settings, then select **Restart** for it in Lodestar. Lodestar keeps a list of your own as it is.
+If you've lost the password of your own login, select **Login setting** on the row, then **Use Lodestar's login instead**, and confirm. Your login stops working, and you sign in as `lodestar` from then on. The row has this button only while Prowlarr uses a login of yours.
 
 If Prowlarr doesn't start because it refuses one of its own settings, its row says so. For a setting kept in Prowlarr's file, the row gives the file and the line to delete. Deleting it puts that setting back to normal and changes nothing else.
 
