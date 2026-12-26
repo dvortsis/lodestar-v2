@@ -802,6 +802,58 @@ fn private_is_sticky() {
     assert_eq!(quality(&store, ia).unwrap().2, Privacy::Private);
 }
 
+/// What the verify feeder looks up in public ([`lodestar_store::wanted`]):
+/// never a torrent an import declared private, whole or with a partial
+/// file list, in whichever order the declarations came.
+#[test]
+fn a_declared_private_import_is_never_wanted() {
+    let mut store = mem();
+    let src = source(&mut store);
+    let j = reading(&mut store, b"ds-1");
+    let names = ["Alpha", "Beta", "Gamma", "Delta"];
+    let [a, b, c, d] = names.map(|n| prepared(&store, n));
+    let partial = ImportRecord::Torrent(ImportTorrent {
+        completeness: Completeness::Partial,
+        ..match torrent(&b, Privacy::Private) {
+            ImportRecord::Torrent(t) => t,
+            _ => unreachable!(),
+        }
+    });
+    let first = [
+        torrent(&a, Privacy::Private),
+        partial,
+        torrent(&c, Privacy::Unknown),
+        torrent(&d, Privacy::Unknown),
+    ];
+    let out = outcomes(
+        store
+            .commit_import_batch(&batch(j.id, 1, src, &first))
+            .unwrap(),
+    );
+    let ids: Vec<i64> = out
+        .iter()
+        .map(|o| match o {
+            RecordOutcome::New(id) => *id,
+            o => panic!("{o:?}"),
+        })
+        .collect();
+    let wanted = |store: &Store| -> Vec<i64> {
+        let b = store.wanted_between(0, 1_000).unwrap();
+        b.rows.iter().map(|r| r.0).collect()
+    };
+    assert_eq!(wanted(&store), [ids[2], ids[3]], "only the undeclared ones");
+    // A later import declares one private, and nothing takes it back.
+    for (seq, p) in [(2, Privacy::Private), (3, Privacy::Unknown)] {
+        outcomes(
+            store
+                .commit_import_batch(&batch(j.id, seq, src, &[torrent(&d, p)]))
+                .unwrap(),
+        );
+        assert_eq!(wanted(&store), [ids[2]]);
+        assert_eq!(store.is_wanted(ids[3]).unwrap(), None);
+    }
+}
+
 #[test]
 fn a_verified_fetch_upgrades_a_partial_import_and_keeps_it_private() {
     let mut store = mem();
