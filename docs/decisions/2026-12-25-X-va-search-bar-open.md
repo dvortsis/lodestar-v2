@@ -27,6 +27,6 @@ VA-004 and VA-012 of the visual audit (`docs/reviews/2026-12-22-comprehensive-au
 
 ## Size
 
-- **Two limits rise** (runner, 2026-12-25), each to the measured size plus the 250 B of room `2026-12-25-X-search-route-room.md` keeps on purpose: the Search route's JS from 43,117 to 43,649 B (measured 43,399 B, 532 B more than before), and the total first load from 80,192 to 80,730 B (measured 80,480 B, 538 B more). It pays for the two buttons and for saying when a part can't load.
+- **Two limits rise** (runner, 2026-12-25), each to the measured size plus the 250 B of room `2026-12-25-X-search-route-room.md` keeps on purpose: the Search route's JS from 43,117 to 43,649 B (measured 43,399 B, 532 B more than before), and the total first load from 80,179 to 80,729 B (measured 80,479 B, 550 B more). It pays for the two buttons and for saying when a part can't load.
 
 - **Owns:** `web/src/lib/features/search/query/**`, `web/src/lib/features/search/assist/**`, `web/src/lib/features/search/toolbar/{toolbar.css,ResultsToolbar.svelte}`, `web/src/lib/features/search/collapse/GroupToggle.svelte`, `web/src/lib/features/search/results/commands.ts`, `web/src/lib/features/search/table/ColumnChooser.svelte`, their tests, `web/src/routes/search/+page.svelte`, `web/e2e/README.md`, `web/e2e/{search-bar-open,search-toolbar-rail,results-scroll}.routes.test.ts`, one text in `web/src/lib/features/filters/messages/en.json`, the Search pictures, two entries of `web/.size-limit.mjs`, its plan entry and placement, this file.

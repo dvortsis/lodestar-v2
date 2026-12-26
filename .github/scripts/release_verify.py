@@ -241,7 +241,8 @@ def look(tag, api, verify, ask, trust, signed, now, folder):
             # What GitHub didn't answer isn't known. "There is none" is an answer.
             silent = str(e).startswith(("GitHub didn't answer", "GitHub refused")) and not re.search(r"\(HTTP (404|422)\)", str(e))
             state = UNKNOWN if silent else WRONG
-            results.append((state, name, str(e)))
+            fresh = "\nPublished only minutes ago? Wait a few and run this again: GitHub may not show it yet."
+            results.append((state, name, str(e) + (fresh if "(HTTP 404)" in str(e) else "")))
         except (OSError, http.client.HTTPException) as e:
             results.append((UNKNOWN, name, f"no answer: {e!r}"))
         except (KeyError, TypeError, ValueError, u.Refused) as e:
@@ -310,8 +311,8 @@ def api_download(api, channel):
 def show(results, tag):
     for state, name, detail in results:
         print(f"{state}  {name}")
-        if detail:
-            print(f"      {detail}")
+        for line in detail.splitlines():
+            print(f"      {line}")
     states = {s for s, _, _ in results}
     word, code = (("WRONG", 1) if WRONG in states else ("NOT ALL KNOWN", 2) if UNKNOWN in states or not results
                   else ("ALL FINE", 0))

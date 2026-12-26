@@ -6,7 +6,7 @@ The Search route's JS was within 230 B of §10.1's cap of 45 KB. X-va-search-bar
   - Unit tests, dev and the server build keep Paraglide's own. `paraglide-runtime.test.ts` holds the two together: same exports as used, same answers, and a digest of Paraglide's functions behind those exports, their helpers included, so an update that changes them fails until someone has read it.
   - The language shown stays as it was: a saved choice first, then the browser's, then English. `locale-boot.routes.test.ts` checks each on the built app.
 - **Only the parts of `svelte` that SvelteKit's client uses are in the first load** (`kitSvelteNames` in `web/scripts/first-load.mjs`). The client takes the whole module apart in one statement, which kept every export. The build stops if that statement, or the client, isn't found.
-- **Limits, each at the measured size plus 250 B:** the Search route's JS from 44,800 to 43,117 B (measured 42,867 B; `main` had 44,771 B), and the total first load from 81,857 to 80,192 B (measured 79,942 B; `main` had 81,845 B). The 250 B are there on purpose, for later fixes.
+- **Limits, each at the measured size plus 250 B:** the Search route's JS from 44,800 to 43,117 B (measured 42,867 B; `main` had 44,771 B), and the total first load from 81,857 to 80,179 B (measured 79,929 B). The 250 B are there on purpose, for later fixes.
 
 ## What else could go
 

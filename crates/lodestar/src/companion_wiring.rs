@@ -6,7 +6,8 @@
 //!   (`lodestar_pipeline::requires`) reads. Every companion Lodestar
 //!   installed, with its health; every one you added and confirmed
 //!   (the guided records, sent through [`Wired::added`]), watched every 30 s
-//!   (`lodestar_companions::watch`); whether a download client you set up
+//!   (`lodestar_companions::watch`), as is one you added and didn't confirm,
+//!   which only its row shows; whether a download client you set up
 //!   yourself exists; and whether the Prowlarr source runs against an
 //!   indexer you set up yourself.
 //! - [`Sink`]: CMP-8b's `ConfigSink`, writing a configured companion into
@@ -204,6 +205,34 @@ type Endpoints = Arc<dyn Fn() -> BoxFuture<'static, Result<Option<Vec<String>>, 
 /// A companion you added and confirmed: its id and where it is.
 pub type Added = (CompanionId, Target);
 
+/// The companions you added, as their rows say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listed {
+    /// Confirmed: the ones the gate counts.
+    pub confirmed: Vec<Added>,
+    /// Added by their address and not confirmed: watched, so their rows say
+    /// whether they answer, and never given to [`present`].
+    pub unconfirmed: Vec<Added>,
+}
+
+impl Listed {
+    /// What the watch checks: all of them, but not an unconfirmed address
+    /// of a companion Lodestar has installed since.
+    fn watched(&self, installed: &Snapshot) -> Vec<Added> {
+        let ours = |id: &CompanionId| {
+            installed
+                .companions
+                .iter()
+                .any(|c| c.id == *id && c.version.is_some())
+        };
+        self.confirmed
+            .iter()
+            .chain(self.unconfirmed.iter().filter(|(id, _)| !ours(id)))
+            .cloned()
+            .collect()
+    }
+}
+
 /// The companion gate for the pipeline: its sender, for [`serve`], and
 /// the receiver `PipelineConfig::companions` takes. With companions off
 /// for the run (a fixture, a held lock, a bad catalogue) there's no
@@ -224,7 +253,9 @@ pub fn gate<T>(
 pub struct Wired {
     /// The companions you added, which the guided endpoints send after a
     /// change to their records.
-    pub added: channel::Sender<Vec<Added>>,
+    pub added: channel::Sender<Listed>,
+    /// What the watch last saw of each, for their rows.
+    pub watched: channel::Receiver<Watched>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -244,7 +275,7 @@ const REFRESH: Duration = watch::EVERY;
 /// the gate its [`requires::Snapshot`]s. The gate holds `Unknown` until
 /// the first is sent, so nothing gated starts before then.
 pub fn start(
-    added: Vec<Added>,
+    added: Listed,
     installed: channel::Receiver<Snapshot>,
     integrations: channel::Receiver<Integrations>,
     ops: Arc<dyn OpsApi>,
@@ -294,10 +325,6 @@ pub async fn serve(
     companions.wire_sink(sink.clone());
     let service = companions.api.clone();
     let (catalogue, rt) = (service.catalogue(), runtime(service.in_container()));
-    let read = store.clone();
-    let stored = tokio::task::spawn_blocking(move || records(&read, catalogue, rt))
-        .await
-        .unwrap_or_default();
     let failed = |code: &'static str| {
         lodestar_log::log_event!(
             lodestar_companions::log_events::INSTALL_FAILED,
@@ -317,15 +344,18 @@ pub async fn serve(
     // steps or the watch send.
     let approved = companions.approved.clone();
     read_back(store.clone(), catalogue, rt, approved.clone(), &settings).await;
-    let wired = match start(
-        added_of(&stored),
-        companions.snapshot.clone(),
-        settings.subscribe(),
-        ops.clone(),
-        store.clone(),
-        gate,
-        http.clone(),
-    ) {
+    let begin = |stored| {
+        start(
+            stored,
+            companions.snapshot.clone(),
+            settings.subscribe(),
+            ops.clone(),
+            store.clone(),
+            gate,
+            http.clone(),
+        )
+    };
+    let wired = match start_stored(&service, &store, begin).await {
         Ok(w) => w,
         Err(code) => {
             failed(code);
@@ -345,6 +375,25 @@ pub async fn serve(
     Some((wired, guided))
 }
 
+/// Reads the companions you added from their rows, starts the watch over
+/// them with `start` and shows their rows what it sees.
+async fn start_stored(
+    service: &crate::companions::Service,
+    store: &Arc<Mutex<Store>>,
+    start: impl FnOnce(Listed) -> Result<Wired, &'static str>,
+) -> Result<Wired, &'static str> {
+    let (read, catalogue) = (store.clone(), service.catalogue());
+    let rt = runtime(service.in_container());
+    let stored = tokio::task::spawn_blocking(move || listed(&read, catalogue, rt))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let wired = start(stored)?;
+    service.wire_watch(wired.watched.clone());
+    Ok(wired)
+}
+
 /// The guided endpoints as serve builds them: each approval they put in
 /// force or take back for a port goes through the listeners approved for
 /// integrations' ports ([`crate::settings::Registry::release_listener`]),
@@ -356,7 +405,7 @@ fn guided_for(
     rt: Runtime,
     http: Arc<dyn GuardedHttp>,
     sink: Arc<dyn ConfigSink>,
-    added: channel::Sender<Vec<Added>>,
+    added: channel::Sender<Listed>,
     approved: Arc<Approved>,
     settings: Arc<crate::settings::Registry>,
 ) -> Guided {
@@ -375,7 +424,7 @@ fn guided_for(
 
 #[allow(clippy::too_many_arguments, reason = "test seams")]
 fn start_with(
-    added: Vec<Added>,
+    added: Listed,
     mut installed: channel::Receiver<Snapshot>,
     mut integrations: channel::Receiver<Integrations>,
     endpoints: Endpoints,
@@ -385,8 +434,10 @@ fn start_with(
     every: Duration,
 ) -> Result<Wired, &'static str> {
     let (added_tx, mut added_rx) = channel::channel(added);
-    let (list_tx, list_rx) = channel::channel(added_rx.borrow().clone());
+    let first = added_rx.borrow().watched(&installed.borrow());
+    let (list_tx, list_rx) = channel::channel(first);
     let (mut watched, watching) = watch::spawn(http, checker, list_rx, every);
+    let seen = watched.clone();
     let composing = tokio::spawn(async move {
         let period = REFRESH.min(every * 3);
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
@@ -416,17 +467,19 @@ fn start_with(
             let endpoints = known.clone();
             let snapshot = {
                 let added = added_rx.borrow_and_update().clone();
+                let installed = installed.borrow_and_update();
+                let list = added.watched(&installed);
                 list_tx.send_if_modified(|l| {
-                    let changed = *l != added;
-                    l.clone_from(&added);
+                    let changed = *l != list;
+                    *l = list;
                     changed
                 });
                 requires::Snapshot::Known(present(
-                    &installed.borrow_and_update(),
+                    &installed,
                     &watched.borrow_and_update(),
                     &integrations.borrow_and_update().clients,
                     endpoints.as_deref(),
-                    &added,
+                    &added.confirmed,
                 ))
             };
             gate.send_if_modified(|g| {
@@ -457,6 +510,7 @@ fn start_with(
     });
     Ok(Wired {
         added: added_tx,
+        watched: seen,
         tasks: vec![watching, composing],
     })
 }
@@ -1111,24 +1165,21 @@ pub(crate) fn kept_approvals(
     catalogue.entries().iter().filter_map(kept).collect()
 }
 
-/// The companions you added and confirmed, from their rows. A row that
-/// doesn't read is no record (`guided`'s rule). Blocking.
-pub fn records(store: &Mutex<Store>, catalogue: &Catalogue, runtime: Runtime) -> Vec<Record> {
-    let rows = texts(store).unwrap_or_default();
+/// The companions you added, from their rows. A row that doesn't read is
+/// no record (`guided`'s rule); `None` when the store couldn't be read.
+/// Blocking.
+pub fn listed(store: &Mutex<Store>, catalogue: &Catalogue, runtime: Runtime) -> Option<Listed> {
+    let rows = texts(store).ok()?;
     let text = |key: &str| rows.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-    catalogue
-        .entries()
-        .iter()
-        .filter_map(|e| Record::read(e, runtime, text))
-        .collect()
-}
-
-/// The records as the watch takes them.
-fn added_of(records: &[Record]) -> Vec<Added> {
-    records
-        .iter()
-        .map(|r| (r.id.clone(), r.target.clone()))
-        .collect()
+    let mut out = Listed::default();
+    for e in catalogue.entries() {
+        if let Some(r) = Record::read(e, runtime, text) {
+            out.confirmed.push((r.id, r.target));
+        } else if let Some(t) = guided::unconfirmed(e, runtime, text) {
+            out.unconfirmed.push((e.id.clone(), t));
+        }
+    }
+    Some(out)
 }
 
 /// One credential, held for a configuration run.
@@ -1226,7 +1277,7 @@ pub struct Guided {
     http: Arc<dyn GuardedHttp>,
     sink: Arc<dyn ConfigSink>,
     /// The watch's list (`Wired::added`), sent after every change.
-    added: channel::Sender<Vec<Added>>,
+    added: channel::Sender<Listed>,
     /// Detection's overall cap: [`DETECT_CAP`], shorter in tests.
     detect_cap: Duration,
     /// One detection at a time.
@@ -1276,7 +1327,7 @@ impl Guided {
         runtime: Runtime,
         http: Arc<dyn GuardedHttp>,
         sink: Arc<dyn ConfigSink>,
-        added: channel::Sender<Vec<Added>>,
+        added: channel::Sender<Listed>,
         approved: Arc<Approved>,
     ) -> Guided {
         Guided {
@@ -1670,11 +1721,21 @@ impl Guided {
         r
     }
 
-    /// Sends the watch the records as stored now.
-    async fn refresh(&self) {
-        let (store, cat, rt) = (self.store.clone(), self.catalogue, self.runtime);
-        if let Ok(r) = tokio::task::spawn_blocking(move || records(&store, cat, rt)).await {
-            self.added.send_replace(added_of(&r));
+    /// Sends the watch the companions as stored now. Run at the end of the
+    /// write that changed `id`'s rows, so a dropped request still updates
+    /// it. If they can't be read back, `id` leaves the list and the others
+    /// stay: what the list said of it no longer holds. Blocking.
+    fn relist(&self, id: &CompanionId) -> impl FnOnce(&Mutex<Store>) + Send + 'static {
+        let (added, cat, rt) = (self.added.clone(), self.catalogue, self.runtime);
+        let id = id.clone();
+        move |s| match listed(s, cat, rt) {
+            Some(l) => {
+                added.send_replace(l);
+            }
+            None => added.send_modify(|l| {
+                l.confirmed.retain(|(c, _)| *c != id);
+                l.unconfirmed.retain(|(c, _)| *c != id);
+            }),
         }
     }
 
@@ -1758,12 +1819,14 @@ impl Guided {
                     .map_err(|_| ())?
                     .set_settings_text(&[(&origin, RecordOrigin::Confirmed.as_str())])
                     .map_err(|_| ())?;
-                Ok::<_, ()>(records(&store, cat, rt))
+                Ok::<_, ()>(listed(&store, cat, rt))
             })
             .await
             .map_err(|_| CompanionsError::Internal("panicked"))?
             .map_err(|()| CompanionsError::Internal("store"))?;
-            added.send_replace(added_of(&recorded));
+            if let Some(l) = recorded {
+                added.send_replace(l);
+            }
             Ok::<(), CompanionsError>(())
         });
         tail.await
@@ -1885,12 +1948,15 @@ impl CompanionsGuidedApi for Guided {
             self.unplan();
             let key = guided::target_key(&e.id);
             let row = StoredTarget::of(&target).to_row();
+            let relist = self.relist(&e.id);
             self.write(one, move |s| {
                 let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
                 s.lock()
                     .map_err(|_| ())?
                     .update_settings_text(&[(&key, &row)], &gone)
-                    .map_err(|_| ())
+                    .map_err(|_| ())?;
+                relist(s);
+                Ok(())
             })
             .await?;
             Ok(DetectedCompanion {
@@ -2175,19 +2241,21 @@ impl CompanionsGuidedApi for Guided {
                     .map(|f| CredentialKey::new(e.id.clone(), *f).row_key()),
             );
             let gone = keys.clone();
+            let relist = self.relist(&e.id);
             let _one = self
                 .write(one, move |s| {
                     let keys: Vec<&str> = gone.iter().map(String::as_str).collect();
                     s.lock()
                         .map_err(|_| ())?
                         .update_settings_text(&[], &keys)
-                        .map_err(|_| ())
+                        .map_err(|_| ())?;
+                    relist(s);
+                    Ok(())
                 })
                 .await?;
             if let Ok(mut n) = self.failures.lock() {
                 *n = 0;
             }
-            self.refresh().await;
             Ok(CompanionForgotten {
                 credential_in_use: in_use,
                 deleted: keys,
@@ -2306,7 +2374,7 @@ mod tests {
         let (gate_tx, mut gate) = channel::channel(requires::Snapshot::Unknown);
         let endpoints: Endpoints = Arc::new(|| Box::pin(async { Ok(None) }));
         let w = start_with(
-            Vec::new(),
+            Listed::default(),
             inst,
             ints,
             endpoints,
@@ -2340,10 +2408,13 @@ mod tests {
         .await
         .expect("the gate didn't see your client")
         .unwrap();
-        w.added.send_replace(vec![(
-            id("prowlarr"),
-            Target::Loopback(PortNumber::new(9696).unwrap()),
-        )]);
+        w.added.send_replace(Listed {
+            confirmed: vec![(
+                id("prowlarr"),
+                Target::Loopback(PortNumber::new(9696).unwrap()),
+            )],
+            ..Default::default()
+        });
         tokio::time::timeout(
             deadline,
             gate.wait_for(|g| {
@@ -2355,7 +2426,7 @@ mod tests {
         .await
         .expect("the gate didn't see the companion you added")
         .unwrap();
-        w.added.send_replace(Vec::new());
+        w.added.send_replace(Listed::default());
         tokio::time::timeout(
             deadline,
             gate.wait_for(|g| known(g, &|p| p.companions.is_empty())),
@@ -2678,7 +2749,7 @@ mod tests {
         let (int_tx, ints) = channel::channel(ints);
         let (gate_tx, mut gate) = channel::channel(requires::Snapshot::Unknown);
         let _w = start_with(
-            Vec::new(),
+            Listed::default(),
             inst,
             ints,
             endpoints,
