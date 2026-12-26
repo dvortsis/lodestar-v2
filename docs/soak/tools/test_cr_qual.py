@@ -2029,6 +2029,15 @@ class ScriptTests(unittest.TestCase):
         self.argv = lambda *m, entry, preset: [*ScriptTests.argv(self, *m, entry=entry, preset=preset), str(report)]
         return self.run_it("--check", entry=CRAWL, VERDICT="4", REPORTED=json.dumps(self.REPORTED))
 
+    def test_only_the_candidates_stack_may_hold_the_port_already(self):
+        """Its VPN connection stays up between runs, and gluetun has the port with it."""
+        server = http.server.HTTPServer(("127.0.0.1", 8090), http.server.BaseHTTPRequestHandler)
+        self.addCleanup(server.server_close)
+        self.assertEqual(self.check(), (1, ["ok preflight", "fail port_free"]))
+        self.setUp()
+        (self.report / "checked").unlink()
+        self.assertEqual(self.candidate_check()[1][-1], "ok check")
+
     def test_a_candidate_needs_a_qualification_that_passed_with_its_preset(self):
         self.assertEqual(self.run_it(entry=CRAWL), (1, ["fail args_valid"]))  # none named
         whole = self.argv

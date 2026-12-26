@@ -60,7 +60,7 @@ New-Item -ItemType Directory C:\LodestarSoak | Out-Null
 
    **Result:** `lifecycle.json` holds the two versions, the program file's hash before and after, whether the service runs, restarted and runs the installed program, whether the data folder is non-empty, and the torrent count before and after. **Pass needs** `torrents_after` at least `torrents_before`.
 
-## Phase 3: the 24 h soak (about 31 h)
+## Phase 3: the 24 h soak (about 25 h)
 
 Start the collector. It watches the service and never stops or restarts it. It waits until the crawler samples, which is at once since CR-0w, then a 30-minute warm-up, then records 24 hours.
 

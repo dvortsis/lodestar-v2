@@ -172,7 +172,8 @@ if [[ $mode == check ]]; then
   iptables -S INPUT >/dev/null && iptables -t "$ICMP_TABLE" -S "$ICMP_CHAIN" >/dev/null || die iptables
   env LODESTAR_IMAGE="$IMAGE_ID" DOCKER_GID=unused docker compose -f "$STACK/compose.yaml" --project-directory "$STACK" \
     --profile block config --quiet || die compose
-  ! (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null || die port_free
+  # The candidate's stack holds the VPN connection already, and with it the run's port.
+  [[ -n $candidate ]] || ! (exec 3<>/dev/tcp/127.0.0.1/8090) 2>/dev/null || die port_free
   name=cr-qual-check-$$
   # shellcheck disable=SC2329 # run by the trap
   clean() {
