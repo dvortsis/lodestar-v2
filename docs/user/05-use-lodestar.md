@@ -58,6 +58,8 @@ Where a result shows its seeders, **—** means that Lodestar hasn't asked yet. 
 
 `verified:imported` finds torrents that came from another [indexer](glossary.md#indexer)'s database, such as a Magnetico or [bitmagnet](glossary.md#bitmagnet) import. Lodestar shows them by default, but hasn't checked their file lists against the torrent's hash, so `verified:yes` leaves them out.
 
+Lodestar checks them over time: first the torrents it also sees on the network and those you open. The rest follow slowly, about 22 days per million torrents at **Balanced** beside a busy crawl, and sometimes much longer.
+
 ### Use the keyboard
 <!-- index: keyboard shortcuts; command palette -->
 
