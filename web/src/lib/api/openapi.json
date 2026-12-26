@@ -3,7 +3,7 @@
   "info": {
     "title": "Lodestar API",
     "description": "Every node is a new discovery. The JSON API under `/api/v1` (architecture §9): errors are always the `Error` envelope, and every path but the auth ones and this document needs a session (its cookie, and the `X-Lodestar-Page` header with the `page_value` signing in answered with), and the search reads also take an API key (`api_key`).",
-    "version": "0.5.0"
+    "version": "1.0.0"
   },
   "servers": [
     {
@@ -14679,6 +14679,7 @@
         "type": "object",
         "description": "One companion: the list's row and the detail.",
         "required": [
+          "added",
           "available",
           "credentials",
           "egress",
@@ -14699,6 +14700,17 @@
           "templates"
         ],
         "properties": {
+          "added": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CompanionAdded",
+                "description": "Where you added it, and whether it answers there. Null when you\ndidn't add it, or Lodestar installed it."
+              }
+            ]
+          },
           "available": {
             "type": [
               "string",
@@ -14883,6 +14895,42 @@
         "properties": {
           "id": {
             "type": "string"
+          }
+        }
+      },
+      "CompanionAdded": {
+        "type": "object",
+        "description": "A companion you run and added by its address or after a detection.\nLodestar asks it for its version every 30 seconds, without signing in.",
+        "required": [
+          "address",
+          "confirmed",
+          "seen"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Where Lodestar reaches it, e.g. `http://192.168.1.5:8080`."
+          },
+          "confirmed": {
+            "type": "boolean",
+            "description": "You confirmed Lodestar's settings for it. Without that, no source\nor download client counts on it."
+          },
+          "seen": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "description": "What Lodestar's checks saw at the address of a companion you added. Any\nprogram can answer as another does, so none of these says that it's the\ncompanion.",
+                "enum": [
+                  "answers",
+                  "answers_otherwise",
+                  "no_answer"
+                ]
+              }
+            ],
+            "description": "What the last checks saw. It's only what whoever answers there says:\nit confirms nothing, and nothing is set by it. Null until the first\ncheck at this address has run."
           }
         }
       },

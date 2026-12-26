@@ -4,6 +4,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Button from '$lib/ui/controls/Button.svelte';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 
 	// The Overview's code loads here, on demand, so no other Settings page carries it.
 	let Overview = $state<Component>();
@@ -14,11 +15,12 @@
 			() => (failed = true)
 		);
 	});
+
+	pageTitle(() => m.settings_shell_title());
 </script>
 
-<svelte:head><title>{m.settings_shell_title()} · Lodestar</title></svelte:head>
 <h1 class={PAGE_H1} tabindex="-1">{m.settings_shell_overview()}</h1>
-<p class="mb-4">{m.settings_shell_overview_purpose()}</p>
+<p class="mb-4 text-muted-text">{m.settings_shell_overview_purpose()}</p>
 {#if Overview}
 	<Overview />
 {:else if failed}

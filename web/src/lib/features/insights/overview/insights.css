@@ -8,7 +8,6 @@
 	flex-direction: column;
 	gap: calc(var(--spacing) * 6);
 	width: 100%;
-	max-width: 96rem;
 }
 
 /* Context bar: sticky, always visible. */
@@ -375,6 +374,14 @@
 .ins-updated {
 	min-width: min(100%, calc(var(--spacing) * 52));
 	text-align: end;
+}
+/* On the narrowest phones the time and its zone take a line each: both start at the edge. */
+@media not (min-width: 22.5rem) {
+	.ins-updated {
+		min-width: 0;
+		margin-inline-start: 0;
+		text-align: start;
+	}
 }
 .ins-crawler {
 	min-height: calc(var(--spacing) * 8);

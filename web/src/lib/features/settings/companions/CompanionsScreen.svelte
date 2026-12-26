@@ -67,7 +67,7 @@
 	<h2 id="companions-heading" class="text-body-lg font-semibold">
 		{m.settings_companions_heading()}
 	</h2>
-	<p class="text-small text-muted-text">{m.settings_companions_intro()}</p>
+	<p class="text-muted-text">{m.settings_companions_intro()}</p>
 
 	{#if store.loading}
 		<Skeleton class="h-12 w-full" />

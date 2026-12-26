@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PAGE_BODY_FULL, PAGE_FRAME, PAGE_H1 } from '$lib/ui/layout/classes';
+	import { PAGE_BODY_FULL, PAGE_FRAME, PAGE_H1, PAGE_HEADER } from '$lib/ui/layout/classes';
 	// Discover (§10.7): Newest with a tab per content type, then Rising and Recently resolved.
 	// The URL is the state: `?type=<tab>` and `?density=`. Every count, section and the Adult rule
 	// come from `GET /discover`; the client names, lays out and links, and never filters or counts.
@@ -34,6 +34,7 @@
 		type Tab
 	} from './tabs';
 	import { unavailableText } from './unavailable';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 
 	/** The page's query string: `type`, `density` and anything else, kept on every link. */
 	let { search }: { search: URLSearchParams } = $props();
@@ -240,6 +241,8 @@
 				: []
 		)
 	);
+
+	pageTitle(() => m.discover_title());
 </script>
 
 {#snippet failure()}
@@ -258,10 +261,12 @@
 <div class={PAGE_FRAME} data-page-frame="">
 	<div class={PAGE_BODY_FULL}>
 		<div class="contents" style:--row-h="{rowHeight}px">
-			<h1 class={PAGE_H1} tabindex="-1">{m.discover_title()}</h1>
-			<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/discover"
-				>{m.help_link_discover()}</a
-			>
+			<header class={PAGE_HEADER}>
+				<h1 class={PAGE_H1} tabindex="-1">{m.discover_title()}</h1>
+				<a class="link ls-focus target w-fit text-small" href="{resolve('/help')}/discover"
+					>{m.help_link_discover()}</a
+				>
+			</header>
 
 			<nav aria-label={m.discover_tabs_label()} class="dsc-tabs-box" bind:this={strip}>
 				<ul class="dsc-tabs">

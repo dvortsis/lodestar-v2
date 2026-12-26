@@ -248,6 +248,8 @@ No `rounded-full` on containers or primary buttons. Tailwind's default
 | `--drawer-max-width` | 640px | Persistent drawer maximum. |
 | `--drawer-overlay-width` | 560px | Drawer overlay at x-large (§10.15). |
 | `--drawer-overlay-width-narrow` | 480px | Drawer overlay at large (or full width). |
+| `--container-shell` | 120rem | The widest page box, centred: the top bar's contents, Search, Discover and Logs (`max-w-shell`, in `app.css`; X-va-page-frame). |
+| `--container-page` | 96rem | Every other page's box, centred inside it (`max-w-page`). |
 | `--manuscript-width` | 720px | Settings, help and syntax pages. |
 | `--prose-measure` | 70ch | Prose line length cap. |
 | `--compbar-min-width` | 64px | Composition bar in a row, minimum. |

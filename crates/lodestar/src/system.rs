@@ -335,7 +335,8 @@ impl SystemApi for System {
                 restart_required,
                 started_at,
                 uptime_s: (crate::unix_now().max(0) as u64).saturating_sub(started_at),
-                version: env!("CARGO_PKG_VERSION").to_string(),
+                // The whole version, which About and the report text show.
+                version: env!("LODESTAR_BUILD_VERSION").to_string(),
             }
         })
     }

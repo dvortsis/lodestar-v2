@@ -15,6 +15,7 @@
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import { loadSettingsIndex, type SettingsIndexView } from '../form/schema';
 	import { aboutOf, screens, screenFields, type Screen } from './screens';
+	import { pageTitle } from '$lib/shell/page-title.svelte';
 	let { section }: { section: string } = $props();
 	let index = $state<SettingsIndexView>();
 	let failed = $state(false);
@@ -85,6 +86,8 @@
 			bodies.set(screen, mod.default);
 			return mod.default;
 		});
+
+	pageTitle(() => screen?.title() ?? m.settings_shell_title());
 </script>
 
 {#snippet chunkFailed()}
@@ -95,8 +98,6 @@
 			>{/snippet}</Banner
 	>
 {/snippet}
-
-<svelte:head><title>{screen?.title() ?? m.settings_shell_title()} · Lodestar</title></svelte:head>
 {#if screen?.load}
 	{@const Body = bodies.get(screen)}
 	{#if Body}

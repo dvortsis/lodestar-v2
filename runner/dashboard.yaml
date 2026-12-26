@@ -694,10 +694,13 @@ placement:
   - X-regex-tie-order
   - X-worker-cutoff-pause
   - X-workers-checks-label
+  - X-cmp-add-watch
   - X-settings-doc-check
   - X-workers-say-so
   - X-rollback-guide
   - X-upgrade-smoke-main
+  - X-release-ready
+  - X-release-verify
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
@@ -722,6 +725,7 @@ placement:
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-ci-e2e-shards
+  - X-ci-windows-lib
   - X-release-paths
   - X-store-migrate-race
   - X-flake-store-migrate-race

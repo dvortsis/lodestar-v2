@@ -1,4 +1,4 @@
-# X-ci-e2e-shards decisions (PR pending)
+# X-ci-e2e-shards decisions (#1757)
 
 - **A pull request's browser tests run as three jobs side by side** (runner, 2026-12-25). The one job, `playwright (core, matrix, sample, motion, keyboard)`, took 19 to 25 minutes in four runs that day: 17 to 22 minutes of tests on four workers and 2 to 3 minutes of start-up. Now `playwright (1 of 3)` to `(3 of 3)` each run one part of Playwright's own `--shard`. Those runs' test times, replayed over the parts, give 6 to 8 minutes of tests for the longest one, so about 9 to 11 with the start-up. That's an estimate; the pull request has the first run's times.
   - **`results-scroll.routes.test.ts` runs its own tests side by side.** Playwright gives a spec file to one worker, and this one took 7 to 9 minutes there: it alone would have kept its part at 11 to 13 minutes of tests. Its tests share nothing, so it now sets `mode: 'parallel'`.
