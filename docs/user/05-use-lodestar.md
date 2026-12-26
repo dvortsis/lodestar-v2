@@ -35,6 +35,11 @@ These cover most searches. **Syntax**, beside the search box, shows most of them
 
 [Searching in Lodestar](../query-language.md) explains every filter.
 
+**Two helpers under the search box** save you from learning these. In v0.6.1 they show once you select the box.
+
+- **Builder** makes a filter from a field, an operator and a value you choose.
+- **Natural phrasing** reads your own words, such as a size, a year or a format. It shows the filters it found, and **Apply** uses them.
+
 **Filter without typing.** The filters on the left are **Type**, **Resolution**, **Size**, **Seeders**, **Language**, **Release year** and **Discovered**. **More filters** holds the rest, such as **Extension**. On a narrow screen, select **Filters** to see them.
 
 - Tick a value to keep only those results.
@@ -57,6 +62,8 @@ Where a result shows its seeders, **—** means that Lodestar hasn't asked yet. 
 **Recommended:** leave all three as they are.
 
 `verified:imported` finds torrents that came from another [indexer](glossary.md#indexer)'s database, such as a Magnetico or [bitmagnet](glossary.md#bitmagnet) import. Lodestar shows them by default, but hasn't checked their file lists against the torrent's hash, so `verified:yes` leaves them out.
+
+Lodestar checks them over time. One you open is checked next, then those it also sees on the network. The rest follow slowly: beside a busy crawl, about three weeks for each million torrents at **Balanced**, and sometimes much longer.
 
 ### Use the keyboard
 <!-- index: keyboard shortcuts; command palette -->
@@ -121,9 +128,11 @@ Until that finishes, a pattern search checks every name, so it's slower. It may 
 
 Select a result to open its detail drawer without leaving your search. On a phone, the drawer fills the screen. It shows the size and dates, seeders and leechers, what kinds of files are inside, the folder tree and related torrents. Open **Technical details** for the info hash and the piece size.
 
-When you search or open **Discover**, Lodestar may ask how many people share the first ten results. When you open a torrent, it may ask about that one. It asks public trackers, the servers that count who shares a torrent, and other computers on the [DHT](glossary.md#dht). It asks nobody when you only move the pointer over the results. Opening an imported torrent also asks the DHT for people who can send its file list, if Lodestar hasn't checked that list yet.
+When you search or open **Discover**, Lodestar may ask how many people share the first ten results. When you open a torrent, it may ask about that one. It asks public trackers, the servers that count who shares a torrent, and other computers on the [DHT](glossary.md#dht).
 
-To stop all of this, go to **Settings → Trackers**, turn off **Ask trackers for peer counts** and restart Lodestar. It still checks imported torrents in the background, a few at a time. The torrent cache isn't part of that setting: if you turned it on, it asks its websites about some of these torrents too, until you turn it off in **Settings → Sources**.
+It asks nobody when you only move the pointer over the results. Opening an imported torrent also asks the DHT for people who can send its file list, if Lodestar hasn't checked that list yet.
+
+To stop all of this, go to **Settings → Trackers**, turn off **Ask trackers for peer counts** and restart Lodestar. It still checks imported torrents in the background, a few at a time. The torrent cache isn't part of that setting. If you turned it on, it asks its websites about some of these torrents too. You turn it off in **Settings → Sources**.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/detail-dark.png">
@@ -172,8 +181,6 @@ To give your network a rest, select **Pause crawler** on this screen; search kee
 
 When the pill says **Needs attention**, select it. On **Insights**, read the sentence at the top, any warning below it, and the **Needs attention** section. If that doesn't help, see [section 6.3](06-troubleshooting.md#63-get-help).
 
-*Figure 5.5: The status pill when Lodestar is working, and when it needs attention. (Screenshot pending; see [`images/SHOTLIST.md`](images/SHOTLIST.md).)*
-
 > [!NOTE]
 > Counts begin to move once Lodestar has found its first DHT nodes. The index still grows over days and weeks, so don't expect it to fill in the first hour.
 
@@ -205,7 +212,7 @@ The topic address, token, Discord webhook, mail password and webhook address are
 
 ![Settings, Notifications screen with the ntfy, Discord, Email and Webhook groups and the Where events go routes, outlined](images/settings-notifications.png)
 
-*Figure 5.6: Settings → Notifications. Each channel has its own Send test. The routes are at the bottom.*
+*Figure 5.5: Settings → Notifications. Each channel has its own Send test. The routes are at the bottom.*
 
 ### Sign webhook messages
 <!-- index: webhook signing secret; Generate secret -->
@@ -278,7 +285,7 @@ It holds the key numbers from **Insights** and how they changed, the funnel, the
 
 ![Settings, Insights and digest screen with the Digest group and its preview open, outlined](images/settings-insights-digest.png)
 
-*Figure 5.7: The Digest group in Settings → Insights & digest, with its preview.*
+*Figure 5.6: The Digest group in Settings → Insights & digest, with its preview.*
 
 > [!TIP]
 > **Key takeaways**
