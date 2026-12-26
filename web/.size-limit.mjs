@@ -2672,7 +2672,9 @@ export default [
 	// X-cmp-first-start (runner grant, 2026-12-25): 63.98 KB → 64,494 B, measured 64,482 B: the qBittorrent
 	// step loads why a start failed, and offers to try again.
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 64,494 → 64,643 B, measured 64,631 B (+173 B): what to do when a part can't load.
-	entry('Wizard steps (on demand)', wizardLazy, '64643 B'),
+	// X-cmp-first-start-b (runner §2.26, 2026-12-26: measured + 12 B): 64,643 → 64,666 B, measured 64,654 B: the
+	// two codes for programs that can't run.
+	entry('Wizard steps (on demand)', wizardLazy, '64666 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:
