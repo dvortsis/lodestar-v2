@@ -599,6 +599,9 @@ pub struct Monitor {
     stop_timeout: Duration,
     /// The verify feeder's counters (X-import-verify-refetch).
     verify: Arc<verify_feed::VerifyStats>,
+    /// Asks the verify feeder for an opened torrent, while it runs
+    /// (X-verify-opened-first).
+    verify_opened: Option<verify_feed::Opened>,
 }
 
 impl std::fmt::Debug for Monitor {
@@ -662,6 +665,12 @@ impl Monitor {
     /// it doesn't run (no peer finder, or a store it can't reopen).
     pub fn verify_stats(&self) -> &verify_feed::VerifyStats {
         &self.verify
+    }
+
+    /// Asks the verify feeder for a torrent somebody has opened
+    /// (X-verify-opened-first); `None` while it doesn't run.
+    pub fn verify_opened(&self) -> Option<&verify_feed::Opened> {
+        self.verify_opened.as_ref()
     }
 
     /// The crawler gate's counters (owner-decisions §2.25).
@@ -1456,6 +1465,7 @@ impl Pipeline {
         // connection, through the first enabled peer finder. A store that
         // can't be reopened (in memory) runs none.
         let verify_stats = Arc::new(verify_feed::VerifyStats::default());
+        let (opened_tx, opened_rx) = verify_feed::opened();
         let (sightings, verify_feed) = match (refetch_finder, verify_reopen) {
             (Some(finder), Some((path, store_config))) => {
                 let opened = tokio::task::spawn_blocking(move || Store::open(path, store_config))
@@ -1472,6 +1482,7 @@ impl Pipeline {
                             finder,
                             held: held.clone(),
                             filter: config.filter.clone(),
+                            opened: opened_rx,
                             sightings: rx,
                             stats: verify_stats.clone(),
                             window: verify_feed::window(&config.pool),
@@ -1520,13 +1531,10 @@ impl Pipeline {
                     // a key the heartbeat hands to the pool in between is
                     // then in both, and saved once (the first row wins),
                     // never in neither.
-                    let mut rows = remote.begin_save();
-                    rows.extend(pool.snapshot().await);
-                    let (done, saved) = oneshot::channel();
-                    let sent = queue_tx.send(writer::QueueWrite::Save { rows, done }).await;
-                    let saved = sent.is_ok() && saved.await.unwrap_or(false);
+                    let rows = remote.begin_save();
+                    let (saved, writer) = save_queue(rows, &pool, &queue_tx).await;
                     authority.end_save(saved);
-                    if sent.is_err() {
+                    if !writer {
                         break;
                     }
                 }
@@ -1741,6 +1749,7 @@ impl Pipeline {
                 reenrich: config.reenrich.clone(),
                 stop_timeout: config.plugin_stop_timeout,
                 verify: verify_stats,
+                verify_opened: verify_feed.is_some().then_some(opened_tx),
             },
             tasks,
             egress_tasks,
@@ -2040,6 +2049,25 @@ pub fn record_stop(store: &mut Store, queued: usize) -> Result<(), lodestar_stor
             ..WriteBatch::default()
         })
         .map(drop)
+}
+
+/// One periodic save: `rows` (remote and waiting leases) and the pool's own
+/// queue. Whether it was saved, and whether the writer still runs. Without
+/// the pool, which ended in a panic, there's nothing to say about its keys:
+/// the saved rows stay as they are, since a save of the rest could remove
+/// them.
+async fn save_queue(
+    mut rows: Vec<QueuedKey>,
+    pool: &PoolHandle,
+    queue_tx: &mpsc::Sender<writer::QueueWrite>,
+) -> (bool, bool) {
+    let Some(queued) = pool.snapshot().await else {
+        return (false, !queue_tx.is_closed());
+    };
+    rows.extend(queued);
+    let (done, saved) = oneshot::channel();
+    let sent = queue_tx.send(writer::QueueWrite::Save { rows, done }).await;
+    (sent.is_ok() && saved.await.unwrap_or(false), sent.is_ok())
 }
 
 /// A refetch saved in the fetch queue: strategy code 200 under
@@ -2781,6 +2809,67 @@ mod tests {
         assert_eq!(state_of(&states, &on), SourceState::Enabled);
         assert_eq!(state_of(&states, &off), SourceState::Disabled);
         assert_eq!(state_of(&states, &missing), SourceState::Disabled);
+    }
+
+    /// A pool that has ended says nothing about its keys, so no save is
+    /// sent that would remove their rows. One that runs is saved, with an
+    /// empty queue too.
+    #[tokio::test]
+    async fn no_queue_is_saved_once_its_pool_has_ended() {
+        let row = |n: u8| QueuedKey {
+            info_hash: InfoHash([n; 20]),
+            source: SourceId::new(1).unwrap(),
+            cohort: 0,
+            strategy: 0,
+            priority: 0,
+            attempts: 0,
+            private_source: false,
+            held: None,
+        };
+        let (_stop, shutdown) = Shutdown::new();
+        let (_disc, discoveries) = mpsc::channel(1);
+        let (out, _fetched) = mpsc::channel(1);
+        let fetcher = PeerWireFetcher(FetchOptions::default());
+        let (pool, task) = lodestar_sources::pool::spawn(
+            PoolConfig::default(),
+            Arc::new(fetcher),
+            lodestar_sources::pool::PoolIo {
+                discoveries,
+                peer_finders: Vec::new(),
+                out,
+                funnel: Arc::new(FunnelCounts::default()),
+                shutdown,
+            },
+            HashMap::new(),
+            Vec::new(),
+        );
+        let (queue_tx, mut writes) = mpsc::channel(1);
+        let write = tokio::spawn(async move {
+            let Some(writer::QueueWrite::Save { rows, done }) = writes.recv().await else {
+                panic!("a save")
+            };
+            done.send(true).unwrap();
+            (rows, writes)
+        });
+        assert_eq!(
+            save_queue(vec![row(1)], &pool, &queue_tx).await,
+            (true, true)
+        );
+        let (rows, mut writes) = write.await.unwrap();
+        assert_eq!(rows, [row(1)]);
+
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            save_queue(vec![row(1)], &pool, &queue_tx).await,
+            (false, true)
+        );
+        assert!(writes.try_recv().is_err(), "nothing sent");
+        drop(writes);
+        assert_eq!(
+            save_queue(vec![row(1)], &pool, &queue_tx).await,
+            (false, false)
+        );
     }
 
     /// A store with one torrent, and the path to open it again.

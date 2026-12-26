@@ -2661,6 +2661,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/torrents/{hash}/opened": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Says that somebody opened a torrent
+         * @description The detail drawer and the torrent's page send it once when they open. If
+         *     it's an import that isn't verified yet, Lodestar asks the network for its
+         *     metadata next. Loading the details doesn't say so: the app also does that
+         *     for a result the pointer rests on.
+         */
+        post: operations["openTorrent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/torrents/{hash}/siblings": {
         parameters: {
             query?: never;
@@ -19205,6 +19228,55 @@ export interface operations {
             };
             /** @description `torrent_not_found`, or `adult_hidden`: an Adult torrent while "Show adult content" is off. An API key gets `torrent_not_found` for any torrent its search wouldn't show. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    openTorrent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A 40-character hex info hash. */
+                hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Always, whatever the torrent: one that's unknown, hidden or withheld answers the same and is left alone. It promises nothing. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `bad_hash`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `login_required`: a session, never an API key. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `unsupported_media_type`: not JSON. */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };

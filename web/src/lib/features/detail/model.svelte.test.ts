@@ -4,9 +4,10 @@ import { HASH, searchHit, torrentDetail } from './fixtures';
 import { cacheDetail, cacheHit, cachedDetail, cachedHit, clearDetailCaches } from './cache';
 
 const get = vi.hoisted(() => vi.fn());
+const post = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/client', async (original) => ({
 	...(await original<typeof import('$lib/api/client')>()),
-	api: { get }
+	api: { get, post }
 }));
 vi.mock('./visibility', () => ({ watchDetailVisibility: vi.fn() }));
 const { DetailModel } = await import('./model.svelte');
@@ -18,6 +19,7 @@ let model: InstanceType<typeof DetailModel>;
 beforeEach(() => {
 	clearDetailCaches(false);
 	get.mockReset();
+	post.mockReset().mockResolvedValue(undefined);
 	model = new DetailModel();
 });
 afterEach(() => model.destroy());
@@ -170,5 +172,43 @@ describe('hover prefetch', () => {
 		finish(torrentDetail());
 		await flush();
 		expect(model.title).toBe('Show');
+	});
+});
+
+describe('telling the server a torrent was opened', () => {
+	const loads = () => get.mock.calls.filter(([path]) => path === '/torrents/{hash}').length;
+	const hashOf = (n: number) => n.toString(16).padStart(40, '0');
+
+	it('says nothing for twenty rows the pointer rests on, and so once for the one opened', async () => {
+		vi.useFakeTimers();
+		get.mockResolvedValue(torrentDetail());
+		for (let n = 1; n <= 20; n++) {
+			prefetchDetail(hashOf(n));
+			await vi.advanceTimersByTimeAsync(200);
+		}
+		vi.useRealTimers();
+		expect(loads()).toBe(20);
+		expect(post).not.toHaveBeenCalled();
+		model.load(hashOf(20));
+		// At once, not after the detail.
+		expect(post.mock.calls).toEqual([['/torrents/{hash}/opened', { path: { hash: hashOf(20) } }]]);
+		await flush();
+		expect(loads()).toBe(20);
+		model.retry();
+		await flush();
+		expect(post).toHaveBeenCalledTimes(1);
+		model.destroy();
+		model.load(hashOf(20));
+		await flush();
+		expect(post).toHaveBeenCalledTimes(2);
+	});
+
+	it('shows no failure and does not ask again', async () => {
+		get.mockResolvedValue(torrentDetail());
+		post.mockRejectedValue(new ApiError(503, 'unavailable', 'Unavailable'));
+		model.load(HASH);
+		await flush();
+		expect(post).toHaveBeenCalledTimes(1);
+		expect(model.status).toBe('ready');
 	});
 });

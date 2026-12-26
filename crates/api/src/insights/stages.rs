@@ -438,8 +438,8 @@ fn discover(
 
 /// Each worker's `WORKER_LEASES` sums in a window, by worker and key.
 ///
-/// Window totals only, so each span is grouped by (worker, key) in SQL
-/// rather than read bucket by bucket as [`read_metric`] does: a year of
+/// Window totals only, so each span is added up by (worker, key) in the
+/// store rather than read bucket by bucket as [`read_metric`] does: a year of
 /// compacted days would otherwise bring back every day's rows (the 50 ms
 /// budget). Sealed days come from the cache, as there.
 fn worker_leases(c: &Ctx<'_>) -> lodestar_store::Result<BTreeMap<u32, [u64; 7]>> {

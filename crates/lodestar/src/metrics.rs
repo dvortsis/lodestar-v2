@@ -870,7 +870,11 @@ fn verify_feed(o: &mut Out, m: &Monitor) {
         "counter",
         "Imports queued for their verified info dict, by how they were found.",
     );
-    for (via, n) in [("sighting", &v.queued_sighting), ("sweep", &v.queued_sweep)] {
+    for (via, n) in [
+        ("opened", &v.queued_opened),
+        ("sighting", &v.queued_sighting),
+        ("sweep", &v.queued_sweep),
+    ] {
         o.value(
             "verify_feed_queued_total",
             &format!("via=\"{via}\""),
