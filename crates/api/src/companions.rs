@@ -252,10 +252,10 @@ fn refusal_message(code: &str) -> &'static str {
             "Lodestar couldn't start the companion, so nothing was changed. Try again. If it happens again, please report it."
         }
         "start_noexec" => {
-            "Programs can't run from the folder companions are installed in, so nothing was downloaded. With the Linux service, install the lodestar.service file from this version's download. Otherwise, mount the disk Lodestar's data is on without noexec. Then try again."
+            "Programs can't run from the folder Lodestar installs companions in, so nothing was downloaded. With the Linux service, install the lodestar.service file from this version's download. Otherwise, mount that disk without noexec. Then try again."
         }
         "start_noexec_unknown" => {
-            "Lodestar couldn't check whether programs can run from the folder companions are installed in, so nothing was downloaded. Try again. If it happens again, please report it."
+            "Lodestar couldn't check whether programs can run from the folder it installs companions in, so nothing was downloaded. Try again. If it happens again, please report it."
         }
         "start_port_taken" => {
             "Another program uses the companion's port, so nothing was changed. Stop that program, then try again."

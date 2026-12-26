@@ -1867,8 +1867,9 @@ export default [
 	// 7,715 B with `main`'s newer Vite.
 	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7715 B'),
 	// How far a start got (X-cmp-first-start): the four sentences in en and zh,
-	// measured 760 B.
-	entry('Companions start failure (on demand)', companionsStartLazy, '772 B'),
+	// measured 760 B. X-cmp-first-start-b (runner §2.26, 2026-12-26): 772 → 1,102 B, measured 1,090 B:
+	// two more, for where programs can't run.
+	entry('Companions start failure (on demand)', companionsStartLazy, '1102 B'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
@@ -2070,7 +2071,9 @@ export default [
 																// X-va-settings-b (runner §2.26, 2026-12-25): 45,248 → 45,283 B, measured 45,271 B.
 																// X-update-failure-words (runner §2.26, 2026-12-26): 45,105 → 45,582 B, measured 45,570 B (main 45,082 B): why a
 																// rollback didn't happen, in words (en, zh).
-																'45582 B'
+																// X-cmp-first-start-b (runner §2.26, 2026-12-26): 45,582 → 45,651 B, measured 45,639 B: the reason for
+																// programs that can't run names the Linux service file (en, zh).
+																'45651 B'
 															: '45 KB'
 		)
 	),
