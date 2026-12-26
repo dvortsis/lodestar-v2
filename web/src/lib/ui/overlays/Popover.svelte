@@ -54,17 +54,29 @@
 	// A press on the trigger while the panel is open. Safari doesn't focus a pressed button: focus
 	// leaves the panel for what holds the trigger, before the click. Were that to close the panel, the
 	// click would open it again. Until the click, not until the pointer is up: a tap moves focus after.
+	// A press that ends in no click (let go elsewhere, a right click) closes the panel at the next one,
+	// or the next key: focus did leave it.
 	let pressing = false;
+	let left = false;
 	$effect(() => {
 		if (!open) return;
-		const press = (e: PointerEvent) => (pressing = !!triggerEl?.contains(e.target as Node));
-		const over = () => (pressing = false);
+		const press = (e: PointerEvent) => {
+			over();
+			pressing = !!triggerEl?.contains(e.target as Node);
+		};
+		const over = () => {
+			pressing = false;
+			if (left && open) setOpen(false);
+			left = false;
+		};
 		addEventListener('pointerdown', press, true);
+		addEventListener('pointercancel', over);
 		addEventListener('click', over);
 		addEventListener('keydown', over, true);
 		return () => {
-			over();
+			pressing = left = false;
 			removeEventListener('pointerdown', press, true);
+			removeEventListener('pointercancel', over);
 			removeEventListener('click', over);
 			removeEventListener('keydown', over, true);
 		};
@@ -74,9 +86,10 @@
 	    over the content focus moved on to (WCAG 2.4.11) or pulls Tab back into it. */
 	function onContentFocusout(event: FocusEvent) {
 		const to = event.relatedTarget as Node | null;
-		if (!to || pressing) return; // the window lost focus, a click on non-focusable panel content, or `pressing`
+		if (!to) return; // the window lost focus, or a click on non-focusable panel content
 		const panel = event.currentTarget as HTMLElement;
 		if (panel.contains(to) || triggerEl?.contains(to)) return;
+		if (pressing) return void (left = true);
 		setOpen(false);
 	}
 
