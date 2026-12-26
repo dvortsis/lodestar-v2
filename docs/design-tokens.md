@@ -95,6 +95,8 @@ Rules from the §10.18 "Derived token" table.
 - **A disabled control is drawn at 60%** (X-va-theme-gates): checkboxes, radios, switches, sliders
   and fields as a whole, as the segmented control and combobox are, and a button's label, on
   daisyUI's own fill. The rules are in `tokens.css`.
+- **A locked field in Settings can still be read and copied** (X-va-large-text), so it isn't at 60%:
+  muted text on the page's own ground, with a hairline border. The rule is in `SettingsShell.svelte`.
 - **A switch that is on has a filled track** (X-va-switch-on): the text colour, with the knob in
   `--color-base-100`. Off, the track is empty. In forced colours the knob is solid when on, hollow
   when off.

@@ -22,7 +22,8 @@ export const enlarge = (page: Page, n: number) =>
 		else document.addEventListener('readystatechange', add, { once: true });
 	}, n);
 
-/** A browser's text-only zoom: every `--text-*` size and its line height, `factor` times as large. */
+/** A browser's text-only zoom: every `--text-*` size and its line height, and text with no size of its
+ *  own, `factor` times as large. */
 export async function enlargeText(page: Page, factor: number): Promise<void> {
 	await page.evaluate((by) => {
 		const root = document.documentElement;
@@ -33,6 +34,8 @@ export async function enlargeText(page: Page, factor: number): Promise<void> {
 			if (!(px > 0)) throw new Error(`${name} isn't a size: the scale in tokens.css changed`);
 			root.style.setProperty(name, `${px * by}px`);
 		}
+		// What sets no size inherits the root's; not on the root itself, which would grow every rem.
+		document.body.style.fontSize = `${by * 100}%`;
 	}, factor);
 }
 
