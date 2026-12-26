@@ -242,6 +242,18 @@ fn refusal_message(code: &str) -> &'static str {
         "login_restart_failed" => {
             "The companion didn't start with that setting, so everyone still has to sign in. Check that it's running, then try again."
         }
+        "start_no_answer" => {
+            "The companion started but didn't answer, so nothing was changed. Its log may say why. Then try again."
+        }
+        "start_ended" => {
+            "The companion started and stopped by itself, so nothing was changed. Its log may say why. Then try again."
+        }
+        "start_not_made" => {
+            "Lodestar couldn't start the companion, so nothing was changed. Try again. If it happens again, please report it."
+        }
+        "start_port_taken" => {
+            "Another program uses the companion's port, so nothing was changed. Stop that program, then try again."
+        }
         "login_not_saved" => {
             "Lodestar couldn't save the setting, so it stopped the companion. Make sure the disk Lodestar's data is on isn't full, then choose again who has to sign in."
         }
@@ -466,7 +478,7 @@ pub(crate) async fn install_offer(
         (status = 403, description = "`cross_origin`.", body = ErrorEnvelope),
         (status = 404, description = "`unknown_companion`.", body = ErrorEnvelope),
         (status = 400, description = "The downloads folder (`field: downloads`, X-crfix-companions CMP-02): `downloads_required`, `bad_downloads`, `downloads_not_found`, `downloads_overlap_data`, `downloads_inside_companion`, `downloads_not_writable` or `takes_no_downloads`.", body = ErrorEnvelope),
-        (status = 409, description = "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, or why it can't be installed here.", body = ErrorEnvelope),
+        (status = 409, description = "`confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here, or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`.", body = ErrorEnvelope),
         (status = 415, description = "`unsupported_media_type`: not JSON.", body = ErrorEnvelope),
         (status = 503, description = "`companions_unavailable`: companions are off in this process.", body = ErrorEnvelope),
     )
