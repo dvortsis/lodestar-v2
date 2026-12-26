@@ -56,7 +56,7 @@ use crate::layout::{self, Install, LayoutError};
 use crate::log_events::{
     INSTALL_FAILED, INSTALLED, RECOVERED, REMOVED, ROLLED_BACK, SANDBOX_DROPPED, START_FAILED,
 };
-use crate::login_ask::{self, LoginAsk};
+use crate::login_ask;
 use crate::sandbox_record::{self, SandboxRecord};
 use crate::state::{self, Op, OpKind, Record, StateError, Step};
 use crate::supervise::bind::Bindings;
@@ -475,8 +475,8 @@ pub trait ApiConfigure: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
-    /// Asks for a login as `ask` says, and with `password` makes that the
-    /// login Lodestar looks after. Called only where [`login`](Self::login) has
+    /// Asks everyone for a login, and with `password` makes that the login
+    /// Lodestar looks after. Called only where [`login`](Self::login) has
     /// one.
     fn set_login<'a>(
         &'a self,
@@ -484,7 +484,6 @@ pub trait ApiConfigure: Send + Sync {
         _target: &'a Target,
         _receipt: InstallReceipt,
         _credentials: &'a dyn Credentials,
-        _ask: LoginAsk,
         _password: Option<&'a Secret>,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
         Box::pin(async { Err(AdapterError::Refused("not_wired")) })
@@ -1309,14 +1308,14 @@ impl Inner {
         let prof = profile(id, &home, 0).ok_or(Refusal::NoProfile)?;
         let dir = config_dir(&self.p.data, id, prof.config.0)?;
         let name = prof.config.1;
-        let choice = self.login_choice(id);
+        let before = self.chosen_before(id);
         let written = match field {
             Field::WebUiPassword => {
                 config_files::write_qbittorrent(&dir, name, &Username::default(), secret)
             }
             // Said on its row; stored before the file says otherwise.
-            Field::ApiKey => config_files::write_prowlarr(&dir, name, secret, choice.ask, |was| {
-                (self.note_replaced(id, choice, was)).map_err(|_| ConfigError::Io {
+            Field::ApiKey => config_files::write_prowlarr(&dir, name, secret, |was| {
+                (self.note_replaced(id, before, was)).map_err(|_| ConfigError::Io {
                     op: "note",
                     kind: std::io::ErrorKind::Other,
                 })
@@ -1330,23 +1329,20 @@ impl Inner {
         })
     }
 
-    /// Whom `id`'s web login is asked of, as chosen.
-    fn login_choice(&self, id: &CompanionId) -> login_ask::Choice {
-        self.folder(id)
-            .map_or_else(|_| Default::default(), |f| login_ask::load(f.root()))
+    /// Whether an earlier build saved whom `id`'s web login is asked of.
+    fn chosen_before(&self, id: &CompanionId) -> bool {
+        self.folder(id).is_ok_and(|f| login_ask::saved(f.root()))
     }
 
     /// Notes for its row that Lodestar replaces its login setting `was` so
-    /// that everyone is asked. Not when that was your own choice, on its way
-    /// back, or when you chose otherwise.
+    /// that everyone is asked. Not when that was chosen here `before`.
     fn note_replaced(
         &self,
         id: &CompanionId,
-        choice: login_ask::Choice,
+        before: bool,
         was: ReplacedLogin,
     ) -> Result<(), RowError> {
-        let yours = choice.going_back && was == ReplacedLogin::Local;
-        if yours || choice.ask == LoginAsk::NotLocal {
+        if before && was == ReplacedLogin::Local {
             return Ok(());
         }
         let said = login_changed(was, unix_now());
@@ -1427,17 +1423,6 @@ impl Inner {
             Err(ConfigError::Malformed { .. }) => Err(failed("files")(SETTINGS_DAMAGED)),
             _ => Ok(()),
         }
-    }
-
-    /// Logs why its web login wasn't set.
-    fn log_login(&self, id: &CompanionId, e: &ManagerError) {
-        lodestar_log::log_event!(
-            INSTALL_FAILED,
-            companion = self.label(id),
-            version = "",
-            step = "login",
-            reason = e.code()
-        );
     }
 
     /// The stored password of the login Lodestar looks after.
@@ -2295,20 +2280,18 @@ impl Manager {
         }
     }
 
-    /// A managed companion with a web login of its own asks for it as you
-    /// chose, and there's one to sign in with: yours if you made one, or else
+    /// A managed companion with a web login of its own asks everyone for it,
+    /// and there's one to sign in with: yours if you made one, or else
     /// one Lodestar makes, stores sealed and shows you when asked. That one
     /// gets its stored password each time, so what you're shown signs in
     /// whatever was restored or changed since. Its page is then asked
-    /// without a login, and must turn that away unless you chose otherwise.
-    /// Answers whether it now does as you chose: `false` only for one that
-    /// still asks more than it has to, which is left running.
+    /// without a login, and must turn that away.
     async fn settle_login(
         &self,
         id: &'static CompanionId,
         target: &Target,
         opened: &Opened,
-    ) -> Result<bool, ManagerError> {
+    ) -> Result<(), ManagerError> {
         let api = &self.0.p.api;
         let bad = |e: AdapterError| failed("configure")(configure::code(&e));
         let receipt = || InstallReceipt::new(target.clone());
@@ -2317,7 +2300,7 @@ impl Manager {
             .await
             .map_err(bad)?
         else {
-            return Ok(true);
+            return Ok(());
         };
         // Only what changed is sent: the companion checks all its settings
         // then, and refuses them for any it doesn't like.
@@ -2328,18 +2311,11 @@ impl Manager {
             }
             _ => false,
         };
-        let choice = self.off(move |m| Ok(m.login_choice(id))).await?;
-        let ask = choice.ask;
-        let as_chosen = match state.open {
-            None => ask == LoginAsk::Always,
-            // Local addresses are this computer's own only while its page
-            // listens on nothing else.
-            Some(open) => open.chosen(ask) && state.loopback && state.hosts,
-        };
-        if !has_password || !as_chosen {
-            if let Some(open) = state.open.filter(|_| !as_chosen) {
+        let before = self.off(move |m| Ok(m.chosen_before(id))).await?;
+        if !has_password || state.open.is_some() {
+            if let Some(open) = state.open {
                 self.off(move |m| {
-                    m.note_replaced(id, choice, open)
+                    m.note_replaced(id, before, open)
                         .map_err(|_| failed("configure")("store"))
                 })
                 .await?;
@@ -2348,17 +2324,9 @@ impl Manager {
                 true => None,
                 false => Some(self.off(move |m| m.login_password(id)).await?),
             };
-            let set = api
-                .set_login(id, target, receipt(), opened, ask, password.as_ref())
-                .await;
-            match set {
-                Ok(()) => {}
-                // It still asks everyone, which is never a reason to stop it.
-                Err(e) if has_password && state.open.is_none() && refused_it(&e) => {
-                    return Ok(false);
-                }
-                Err(e) => return Err(bad(e)),
-            }
+            api.set_login(id, target, receipt(), opened, password.as_ref())
+                .await
+                .map_err(bad)?;
             if password.is_some() {
                 self.note_login(id, target, opened).await;
             }
@@ -2383,20 +2351,16 @@ impl Manager {
                 .map_err(|_| failed("configure")("store"))
         })
         .await?;
-        let asked = api.asks_for_login(id, target).await.map_err(bad)?;
-        match ask {
-            LoginAsk::Always if !asked => {
-                return Err(failed("configure")(configure::prowlarr::LOGIN_NOT_ASKED));
-            }
-            LoginAsk::Always if choice.going_back => {
-                // Best effort: it only keeps the way back from being noted.
-                let _ = self
-                    .off(move |m| Ok(m.folder(id).map(|f| login_ask::clear(f.root()))))
-                    .await;
-            }
-            _ => {}
+        if !api.asks_for_login(id, target).await.map_err(bad)? {
+            return Err(failed("configure")(configure::prowlarr::LOGIN_NOT_ASKED));
         }
-        Ok((ask == LoginAsk::Always) == asked)
+        if before {
+            // Best effort: it only keeps that setting from being noted.
+            let _ = self
+                .off(move |m| Ok(m.folder(id).map(|f| login_ask::clear(f.root()))))
+                .await;
+        }
+        Ok(())
     }
 
     /// Notes the password the companion was just given. If that
@@ -2460,12 +2424,11 @@ impl Manager {
                 Ok((old, issued))
             })
             .await?;
-        let ask = self.off(move |m| Ok(m.login_choice(id).ask)).await?;
         let mut set = Ok(());
         let mut unanswered = false;
         for _ in 0..2 {
             set = api
-                .set_login(id, target, receipt(), &opened, ask, Some(&issued.secret))
+                .set_login(id, target, receipt(), &opened, Some(&issued.secret))
                 .await;
             if set.is_ok() || set.as_ref().is_err_and(refused_it) {
                 break;
@@ -2706,9 +2669,6 @@ const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// How long setting or looking at a running companion's web login may take.
 const LOGIN_LIMIT: Duration = Duration::from_secs(60);
-/// The companion didn't start again as asked for a login of fewer people,
-/// so it asks everyone, as before.
-pub const LOGIN_RESTART_FAILED: &str = "login_restart_failed";
 
 /// How long an operation waits for a follower's try to end: a request
 /// that gets no answer takes up to 10 s.
@@ -2831,190 +2791,6 @@ impl Manager {
     /// for one whose password you've lost.
     pub async fn use_own_login(&self, id: &CompanionId) -> Result<Pending, ManagerError> {
         self.begin(id, LiveOp::RenewLogin { instead: true }).await
-    }
-
-    /// Whom its web login is asked of. Blocking (a small file read).
-    pub fn login_ask(&self, id: &CompanionId) -> LoginAsk {
-        self.0.login_choice(id).ask
-    }
-
-    /// Asks for its web login as `ask` says: saved first, then set in a
-    /// running companion at once. `false`: saved, but it isn't seen to do so
-    /// yet, and it does from its next start.
-    ///
-    /// Asking fewer people than before restarts it: part of what goes with
-    /// that is read only as it starts. If it doesn't start, everyone is
-    /// asked again: that's saved, and it's started once more, which writes
-    /// it into its own file. It then fails as [`LOGIN_RESTART_FAILED`]. If
-    /// that can't be saved, it's stopped and stays so, and it fails as
-    /// [`STORE_FAILED`].
-    ///
-    /// One that's to ask everyone again is started afresh too if it's on its
-    /// way up, or if it runs and doesn't confirm that at once. If that can't
-    /// be saved, it's stopped as well, and fails as [`STORE_FAILED`]. Whoever
-    /// calls this for [`LoginAsk::NotLocal`] has checked your password. Runs
-    /// to completion in a task of its own.
-    pub async fn set_login_ask(
-        &self,
-        id: &CompanionId,
-        ask: LoginAsk,
-    ) -> Result<bool, ManagerError> {
-        let me = Manager(self.0.clone());
-        let entry = self.0.entry(id)?;
-        if self.0.p.host.in_container || !has_login(&entry.id) {
-            return Err(Refusal::NotInstalled.into());
-        }
-        tokio::spawn(async move { me.set_login_ask_now(entry, ask).await })
-            .await
-            .map_err(|_| failed("login")("panicked"))?
-    }
-
-    async fn set_login_ask_now(
-        &self,
-        entry: &'static Entry,
-        ask: LoginAsk,
-    ) -> Result<bool, ManagerError> {
-        let m = &self.0;
-        let id = &entry.id;
-        let _slot = m.claim_soon(id).await?;
-        let record = self.off(move |m| m.record(id)).await;
-        if record.is_err() && ask == LoginAsk::Always {
-            // Its folder may not be readable: then it's stopped.
-            self.save_always(entry, None).await?;
-        }
-        let version = match record? {
-            Some(Record { op: Some(_), .. }) => return Err(Refusal::Busy.into()),
-            Some(Record {
-                installed: Some(v), ..
-            }) => v,
-            _ => return Err(Refusal::NotInstalled.into()),
-        };
-        let running = || {
-            let state = m.p.run.status(id).map(|s| s.borrow().state);
-            // One on its way up may have read its file already.
-            (
-                matches!(state, Some(State::Running | State::Unhealthy { .. })),
-                matches!(state, Some(State::Starting | State::BackingOff { .. })),
-            )
-        };
-        let (mut runs, mut starts) = running();
-        let fewer = ask == LoginAsk::NotLocal
-            && self.off(move |m| Ok(m.login_choice(id))).await?.ask != ask;
-        let restart = (runs || starts) && fewer;
-        if restart {
-            // Refused before anything is saved or stopped.
-            self.off(move |m| m.sandbox_gate(id)).await?;
-        }
-        if ask == LoginAsk::Always {
-            // Nothing to save only when no choice is there: one that can't
-            // be read may be readable again later.
-            let absent = self.off(move |m| Ok(login_ask::absent(m.folder(id)?.root())));
-            if absent.await != Ok(true) {
-                self.save_always(entry, Some(&version)).await?;
-            }
-            // One that began to start meanwhile may have read the old choice.
-            (runs, starts) = running();
-        } else {
-            let saved = self
-                .off(move |m| Ok(login_ask::save(m.folder(id)?.root(), ask)?))
-                .await;
-            if let Err(e) = saved {
-                // It may be there all the same: everyone is still asked.
-                if fewer {
-                    self.save_always(entry, Some(&version)).await?;
-                }
-                return Err(e);
-            }
-        }
-        if restart {
-            self.halt(id).await;
-            let started = self.start_in_time(entry, &version, "login").await;
-            if let Err(e) = started {
-                m.log_login(id, &e);
-                return Err(self.ask_everyone_again(entry, &version).await);
-            }
-            self.started(entry, &version, &started).await;
-        } else if starts && ask == LoginAsk::Always {
-            return Ok(self.start_asking_everyone(entry, &version).await);
-        } else if !runs {
-            return Ok(false);
-        }
-        let target = Inner::target(entry)?;
-        // Reading its key is part of it: without one it can't be told to ask
-        // everyone again.
-        let settled = async {
-            let secret = self.off(move |m| m.secret(id)).await;
-            let opened = Opened {
-                field: field_name(id),
-                secret: secret.map_err(|e| failed("configure")(e.code()))?,
-            };
-            self.settle_login(id, &target, &opened).await
-        };
-        let settled = tokio::time::timeout(LOGIN_LIMIT.min(m.deadline()), settled)
-            .await
-            .unwrap_or_else(|_| Err(failed("configure")("timed_out")));
-        match settled {
-            Ok(now) => Ok(now),
-            Err(e) => {
-                m.log_login(id, &e);
-                if ask == LoginAsk::Always {
-                    return Ok(self.start_asking_everyone(entry, &version).await);
-                }
-                Ok(false)
-            }
-        }
-    }
-
-    /// Saves that everyone is asked ([`login_ask::save_always`]). If that
-    /// can't be done, it's stopped, and fails as [`STORE_FAILED`]. The caller
-    /// holds the slot.
-    async fn save_always(
-        &self,
-        entry: &'static Entry,
-        version: Option<&Version>,
-    ) -> Result<(), ManagerError> {
-        let id = &entry.id;
-        let saved = self
-            .off(move |m| {
-                login_ask::save_always(m.folder(id)?.root())
-                    .map_err(|_| failed("configure")(STORE_FAILED))
-            })
-            .await;
-        let Err(e) = saved else { return Ok(()) };
-        self.halt(id).await;
-        self.0.log_login(id, &e);
-        self.0.set_unset(id, Some(&e));
-        self.0
-            .publish(id, Some((version.cloned(), Health::Unhealthy)));
-        Err(failed("login")(STORE_FAILED))
-    }
-
-    /// Starts it again from a file that asks everyone, and answers whether
-    /// it's seen to. One that isn't is followed as after any start: tried
-    /// again, or stopped if it refuses or its page opens without a login.
-    /// The caller has saved the choice, and holds the slot.
-    async fn start_asking_everyone(&self, entry: &'static Entry, version: &Version) -> bool {
-        let m = &self.0;
-        let id = &entry.id;
-        self.halt(id).await;
-        let started = self.start_in_time(entry, version, "login").await;
-        self.started(entry, version, &started).await;
-        if let Err(e) = &started {
-            m.log_login(id, e);
-        }
-        started.is_ok()
-    }
-
-    /// After a restart to ask fewer people failed: everyone is asked again.
-    /// It may run, from a file that says otherwise, so it's stopped first,
-    /// and started again only once that's saved. The caller holds the slot.
-    async fn ask_everyone_again(&self, entry: &'static Entry, version: &Version) -> ManagerError {
-        self.halt(&entry.id).await;
-        if let Err(e) = self.save_always(entry, Some(version)).await {
-            return e;
-        }
-        self.start_asking_everyone(entry, version).await;
-        failed("login")(LOGIN_RESTART_FAILED)
     }
 
     /// Claims the slot and checks the journal, then runs `op` in a task
@@ -3797,12 +3573,11 @@ impl ApiConfigure for Api {
         target: &'a Target,
         receipt: InstallReceipt,
         credentials: &'a dyn Credentials,
-        ask: LoginAsk,
         password: Option<&'a Secret>,
     ) -> BoxFuture<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let input = crate::adapter::ConfigureInput::new(credentials).installed(receipt);
-            configure::prowlarr::set_login(&*self.http, target, &input, ask, password).await
+            configure::prowlarr::set_login(&*self.http, target, &input, password).await
         })
     }
 

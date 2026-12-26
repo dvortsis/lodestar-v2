@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import (  # noqa: E402
     CouldntRun, Lodestar, Report, StageFailed, Web, connects, denied_around, denied_lines, fetch_refused, listeners,
-    loopback_only, own_address, readable_by, rejected, scrub, seal, setup_token, sign_in_told, start_failed, state_mounts,
+    loopback_only, own_address, rejected, scrub, seal, setup_token, sign_in_told, start_failed, state_mounts,
     temporary_password, told, wait,
 )
 
@@ -43,7 +43,6 @@ DOWNLOADS = Path("/srv/lodestar-smoke")
 ACCOUNT = "smoke-qbittorrent"
 ACCOUNT_HOME = Path("/srv/smoke-qbittorrent")
 ACCOUNT_PROGRAM = Path("/usr/local/bin/smoke-qbittorrent-nox")
-SITE = "https://site.example"
 # A quiet qBittorrent's own settings, from before its first start.
 QUIET_QBITTORRENT = """[BitTorrent]
 Session\\DHTEnabled=false
@@ -171,6 +170,12 @@ class Service:
         """The files systemd has it from, and whether they changed since."""
         said = run("systemctl", "show", "-p", "FragmentPath,DropInPaths,NeedDaemonReload", "lodestar")
         return dict(line.split("=", 1) for line in said.splitlines() if "=" in line)
+
+    def stop(self) -> None:
+        run("systemctl", "stop", "lodestar")
+
+    def start(self) -> None:
+        run("systemctl", "start", "lodestar")
 
     def restart(self) -> None:
         run("systemctl", "daemon-reload")
@@ -419,43 +424,45 @@ class Smoke:
         self.asks_everyone("at first")
         self.prowlarr_login()
 
-        refused = self.api.call("PUT", "/companions/prowlarr/login", {"ask": "not_local"})
-        self.report.check("prowlarr: opening it needs the admin password", refused.status == 428, refused.code)
-        self.choose("not_local", self.opens_here)
-        self.choose("always", self.asks_everyone)
+        self.report.check("prowlarr: whom to ask for it can't be set", self.sets_whom_to_ask() == 404)
+        self.restart("prowlarr", "once installed")
+        self.asks_everyone("after its restart")
+        self.logs("prowlarr")
+        self.chosen_before()
+        self.here_only("prowlarr")
+        self.asks_everyone("with an earlier choice saved")
         self.no_indexers()
         self.logs("prowlarr")
         self.remove("prowlarr")
 
-    def choose(self, whom: str, look) -> None:
-        """Makes the choice, and looks right after it and after each restart."""
-        self.ask(whom)
-        look(f"right after {whom}")
-        self.healthy("prowlarr", f"prowlarr: it's healthy on {whom}")
-        look(f"settled on {whom}")
-        self.restart("prowlarr", f"on {whom}")
-        look(f"on {whom}, after its restart")
-        self.logs("prowlarr")
-        self.service.restart()
+    def sets_whom_to_ask(self) -> int:
+        body = {"ask": "not_local", "password": self.api.password}
+        return self.api.call("PUT", "/companions/prowlarr/login", body).status
+
+    def chosen_before(self) -> None:
+        """Starts Lodestar on what an earlier build left with that choice:
+        its own note, and Prowlarr's settings as they were then."""
+        folder = self.service.companions / "prowlarr"
+        saved, settings = folder / "login.json", folder / "home" / "config.xml"
+        asks = lambda whom: f"<AuthenticationRequired>{whom}</AuthenticationRequired>".encode()
+        self.service.stop()
+        # Written over, so that whose files they are stays.
+        text = settings.read_bytes()
+        self.report.need("prowlarr: its settings ask everyone for a login", asks("Enabled") in text)
+        settings.write_bytes(text.replace(asks("Enabled"), asks("DisabledForLocalAddresses")))
+        saved.write_bytes(b'{"format":1,"ask":"not_local"}')
+        self.service.start()
         self.signed_in()
-        self.quiet(f"after Lodestar's restart on {whom}")
-        self.report.need(f"prowlarr: its page is back after Lodestar's restart on {whom}", bool(wait(lambda: self.ready("prowlarr"), START)))
-        self.healthy("prowlarr", f"prowlarr: it's healthy after Lodestar's restart on {whom}")
-        look(f"on {whom}, after Lodestar's restart")
+        self.quiet("with an earlier choice saved")
+        self.report.need("prowlarr: its page is back with an earlier choice saved", bool(wait(lambda: self.ready("prowlarr"), START)))
+        self.healthy("prowlarr", "prowlarr: it's healthy with an earlier choice saved")
+        self.report.check("prowlarr: the earlier choice is gone", bool(wait(lambda: not saved.exists(), 30)))
+        self.report.check("prowlarr: its settings ask everyone again", asks("Enabled") in settings.read_bytes())
 
     def no_indexers(self) -> None:
         key = self.credential("prowlarr", "api_key")
         r = self.web("prowlarr").send("GET", "/api/v1/indexer", headers={"X-Api-Key": key})
         self.report.need("prowlarr: it has no indexer", r.status == 200 and r.json() == [], str(r.status))
-
-    def ask(self, whom: str) -> None:
-        body = {"ask": whom}
-        if whom == "not_local":
-            body["password"] = self.api.password
-        self.logs("prowlarr")
-        r = self.api.when_free("PUT", "/companions/prowlarr/login", body, timeout=2 * START)
-        said = r.json()
-        self.report.need(f"prowlarr: it takes the choice {whom}", r.status == 200 and said.get("applied") is True, json.dumps(said))
 
     def asks_everyone(self, when: str) -> None:
         web = self.web("prowlarr")
@@ -490,29 +497,6 @@ class Smoke:
         self.report.check("prowlarr: the shown password signs in", signs_in(password, "a sign-in it's to remember", rememberMe="on"))
         self.report.check("prowlarr: the shown password signs in for one session", signs_in(password, "a sign-in for one session"))
         self.report.check("prowlarr: another password doesn't", not signs_in("not-the-password"))
-
-    def opens_here(self, when: str) -> None:
-        self.here_only("prowlarr")
-        for host in ("127.0.0.1", "localhost"):
-            r = self.web("prowlarr").send("GET", "/", headers={"Host": f"{host}:{self.port('prowlarr')}"})
-            self.report.check(f"prowlarr: its page opens at {host} without a login, {when}", r.status == 200, str(r.status))
-        self.asks_for_its_key(when)
-        self.from_a_website(when)
-
-    def from_a_website(self, when: str) -> None:
-        """What a page of another site, open in a browser here, gets."""
-        web, port = self.web("prowlarr"), self.port("prowlarr")
-        across = {"Origin": SITE, "Referer": SITE + "/", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"}
-        r = web.send("GET", "/", headers={"Host": f"site.example:{port}"})
-        self.report.check(f"website: a name of its own isn't answered, {when}", r.status in (400, 403, 421), str(r.status), private=True)
-        for path in ("/", "/initialize.json"):
-            r = web.send("GET", path, headers=across)
-            # An answer of its own kind, not any failure.
-            shut = r.status in (302, 400, 401, 403) or (r.status == 200 and not readable_by(r.headers, SITE))
-            self.report.check(f"website: it can't read {path}, {when}", shut, str(r.status), private=True)
-        for kind, refusals in (("text/plain", (400, 401, 403, 415)), ("application/json", (401, 403))):
-            r = web.send("POST", "/api/v1/command", b'{"name":"LodestarSmoke"}', across | {"Content-Type": kind})
-            self.report.check(f"website: it can't send a command as {kind}, {when}", r.status in refusals, str(r.status), private=True)
 
     def qbittorrent(self) -> None:
         DOWNLOADS.mkdir(mode=0o777, exist_ok=True)

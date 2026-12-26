@@ -258,8 +258,6 @@ class Prowlarr(BaseHTTPRequestHandler):
 
     def answer(self, status: int, body: bytes = b"") -> None:
         self.send_response(status)
-        if self.server.as_it["cors"] and self.headers.get("Origin"):
-            self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -274,25 +272,17 @@ class Prowlarr(BaseHTTPRequestHandler):
             return self.answer(200, json.dumps({"dht": False, "pex": False, "lsd": False} | it["preferences"]).encode())
         if self.path == "/api/v2/torrents/info":
             return self.answer(200, json.dumps(it["torrents"]).encode())
-        host = self.headers["Host"].rpartition(":")[0]
-        if it["hosts"] and host not in ("127.0.0.1", "localhost"):
-            return self.answer(400)
         if self.path.startswith("/api/"):
             return self.answer(401 if it["key"] else 200)
         if it["login"]:
             return self.answer(302)
         self.answer(200, b'{"apiKey":"k"}')
 
-    def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        it = self.server.as_it
-        self.answer(500 if it["broken"] else it["command"] or (401 if it["key"] else 201))
-
 
 class Outside(unittest.TestCase):
     """The looks from outside, at one that's right and ones that aren't."""
 
-    RIGHT = {"login": True, "key": True, "hosts": True, "cors": False, "broken": False, "command": None,
+    RIGHT = {"login": True, "key": True, "broken": False,
              "indexers": [], "preferences": {}, "torrents": [], "listens": ["127.0.0.1"]}
 
     def look(self, what, bind: str = "127.0.0.1", network: str | None = "127.0.0.2", **as_it) -> list[str]:
@@ -341,22 +331,32 @@ class Outside(unittest.TestCase):
         self.assertEqual(len(self.look(everyone, login=False)), 2)
         self.assertEqual(self.look(everyone, key=False), ["prowlarr: its API asks for a key, now"])
 
-    def test_one_open_to_this_computer(self):
-        here = lambda k: k.opens_here("now")
-        self.assertEqual(self.look(here, login=False), [])
-        self.assertEqual(len(self.look(here)), 2)
+    def test_an_earlier_choice_has_to_be_gone(self):
+        asks = "<Config><AuthenticationRequired>{}</AuthenticationRequired></Config>".format
+        for keeps, wrong in (((), []), (("saved",), ["prowlarr: the earlier choice is gone"]),
+                             (("settings",), ["prowlarr: its settings ask everyone again"])):
+            with tempfile.TemporaryDirectory() as d:
+                folder = Path(d) / "prowlarr"
+                (folder / "home").mkdir(parents=True)
+                saved, settings = folder / "login.json", folder / "home/config.xml"
+                settings.write_text(asks("Enabled"))
 
-    def test_what_a_website_gets(self):
-        site = lambda k: k.from_a_website("now")
-        self.assertEqual(self.look(site, login=False), [])
-        self.assertEqual(self.look(site, login=False, hosts=False), ["website: a name of its own isn't answered, now"])
-        self.assertEqual(self.look(site, login=False, cors=True), ["website: it can't read /, now", "website: it can't read /initialize.json, now"])
-        self.assertEqual(len(self.look(site, login=False, key=False)), 2)
-        # An answer that says nothing passes nowhere: a name of its own, two
-        # pages and two commands.
-        self.assertEqual(len(self.look(site, login=False, broken=True)), 5)
-        for status in (400, 415):
-            self.assertEqual(self.look(site, login=False, command=status), ["website: it can't send a command as application/json, now"])
+                def start():
+                    # What it starts on: as an earlier build left it.
+                    self.assertEqual(json.loads(saved.read_text()), {"format": 1, "ask": "not_local"})
+                    self.assertEqual(settings.read_text(), asks("DisabledForLocalAddresses"))
+                    if "saved" not in keeps:
+                        saved.unlink()
+                    if "settings" not in keeps:
+                        settings.write_text(asks("Enabled"))
+
+                k = smoke.Smoke(lib.Report(lambda _: None), mock.Mock(companions=Path(d), start=start), None)
+                for step in ("signed_in", "quiet", "healthy"):
+                    setattr(k, step, lambda *_: None)
+                k.ready = lambda _: True
+                with mock.patch.object(smoke, "wait", lambda what, *_: what()):
+                    k.chosen_before()
+            self.assertEqual([n for kind, n, _ in k.report.rows if kind == "FAIL"], wrong)
 
 
 class Fences(unittest.TestCase):

@@ -161,16 +161,6 @@ export class CompanionsStore {
 		return r;
 	}
 
-	/**
-	 * Sets whom a companion's web login is asked of (`PUT …/login`): fewer people only with the
-	 * admin password. Whether it does so now, or from its next start.
-	 */
-	async setLoginAsk(id: string, ask: 'always' | 'not_local', password?: string): Promise<boolean> {
-		const r = await api.put('/companions/{id}/login', { path: { id }, body: { ask, password } });
-		await this.refresh(id);
-		return r.applied;
-	}
-
 	/** Lodestar's own web login in place of the one you made there. */
 	async useLodestarLogin(id: string) {
 		await api.post('/companions/{id}/login/lodestar', { path: { id } });

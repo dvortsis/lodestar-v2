@@ -143,11 +143,6 @@ def rejected(rules: str) -> int:
     return sum(int(x.split()[0]) for x in rules.splitlines() if len(x.split()) > 3 and x.split()[2] == "REJECT")
 
 
-def readable_by(headers: dict[str, str], origin: str) -> bool:
-    """Whether a browser would let a page of `origin` read this answer."""
-    return headers.get("access-control-allow-origin", "").strip() in ("*", origin)
-
-
 def say(line: str) -> None:
     """Prints at once: a value has to be masked before anything else runs."""
     print(line, flush=True)
