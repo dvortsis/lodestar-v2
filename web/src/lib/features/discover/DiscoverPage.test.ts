@@ -392,7 +392,9 @@ describe('Newest', () => {
 		mount();
 		await screen.findByTestId('discover-newest-total');
 		await scrollPage(100_000);
-		await screen.findByText(/started again from the top/);
+		expect((await screen.findByTestId('discover-restarted')).textContent).toMatch(
+			/started again from the top/
+		);
 		await waitFor(() => expect(calls).toBe(2));
 		// The restart lands once; it is not aborted by a re-armed load-more (no request loop).
 		// The restarted list settles with the next page appended (a loop would keep aborting it).

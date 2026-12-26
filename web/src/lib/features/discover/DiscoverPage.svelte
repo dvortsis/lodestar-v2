@@ -146,9 +146,11 @@
 	const showSkeleton = $derived(d.newest === null ? d.loading : d.slow);
 	const lowerLabel = $derived(tab === undefined ? '' : tabLabel(tab).toLocaleLowerCase(locale));
 	const announce = $derived(
-		d.switched && d.newest && !adultHidden
-			? m.discover_newest_total_announce({ count: total, type: tabLabel(tab ?? null) })
-			: ''
+		d.restarted
+			? m.discover_error_restart()
+			: d.switched && d.newest && !adultHidden
+				? m.discover_newest_total_announce({ count: total, type: tabLabel(tab ?? null) })
+				: ''
 	);
 
 	// --- opening a torrent and keys -------------------------------------------------------------
@@ -177,12 +179,36 @@
 		const here = onScreen(foot);
 		void tick().then(() => {
 			const next = foot?.querySelector('button');
-			if (!here) return (next ?? foot)?.focus({ preventScroll: true });
+			// Loading here is a list starting over: focus waits, for its first row.
+			if (!here || d.loading) return (next ?? foot)?.focus({ preventScroll: true });
 			if (more || !next) return list?.moveTo(from);
 			next.focus();
 			foot?.scrollIntoView?.({ block: 'nearest' }); // the message too, not only its button
 		});
 	});
+	// The list started over, and says so above its rows: the reader goes there from its end, and the
+	// focus to row 1 (on "Load more" it would ask for page 2). Where the focus is, is read before the
+	// rows change.
+	let note = $state<HTMLElement>();
+	// Until the reader is there, the list still thinks it's at its end, and would ask for page 2.
+	let going = $state(false);
+	$effect.pre(() => {
+		void d.loads;
+		if (!d.restarted) return;
+		const el = document.activeElement;
+		const held = listBox?.contains(el) || foot?.contains(el);
+		going = true;
+		void tick().then(() => {
+			if (held) list?.moveTo(0);
+			note?.scrollIntoView?.({ block: 'nearest' });
+			requestAnimationFrame(() => (going = false)); // the scroll event comes first
+		});
+	});
+	/** The next page. The line has been read once it is out of sight, where its going moves nothing. */
+	function more() {
+		if (note && !onScreen(note)) d.restarted = false;
+		d.more();
+	}
 	function step(delta: number) {
 		if (!list) return;
 		if (listBox?.contains(document.activeElement)) list.move(delta);
@@ -333,9 +359,9 @@
 						{#if d.failure === 'other'}
 							<div class="dsc-notice-box">{@render failure()}</div>
 						{/if}
-						{#if d.restarted}
-							<div class="dsc-notice-box">
-								<Banner kind="info">{m.discover_error_restart()}</Banner>
+						{#if d.restarted && !showSkeleton}
+							<div class="dsc-notice-box" bind:this={note} data-testid="discover-restarted">
+								<Banner kind="info" live={false}>{m.discover_error_restart()}</Banner>
 							</div>
 						{/if}
 						{#if showSkeleton}
@@ -393,9 +419,9 @@
 									totalCount={d.newest?.total_approx ? undefined : d.newest?.total}
 									resetKey="{type}:{d.loads}"
 									pageScroll={createPageScroll()}
-									hasMore={wide && d.hasMore}
+									hasMore={wide && d.hasMore && !going}
 									loadingMore={d.loadingMore}
-									onLoadMore={() => d.more()}
+									onLoadMore={more}
 									loadMoreLabel={m.discover_loading_more()}
 									onActivate={(_, hit) => open(hit)}
 								>
@@ -428,7 +454,7 @@
 										type="button"
 										class={linkButton}
 										aria-disabled={d.loadingMore}
-										onclick={() => d.more()}
+										onclick={more}
 										>{d.loadingMore
 											? m.discover_loading_more()
 											: m.search_results_load_more()}</button
