@@ -29406,7 +29406,7 @@
               "string",
               "null"
             ],
-            "description": "A stable error code with `failed`. With `rolled_back` from\nWindows' update helper, why: `manual` (asked for) or `selftest`."
+            "description": "A stable error code with `failed`. Two codes aren't failures:\nWindows' next start finishes what `install_restart` and\n`rollback_pending` name. With `rolled_back` from\nWindows' update helper, why: `manual` (asked for) or `selftest`."
           },
           "state": {
             "$ref": "#/components/schemas/UpdatesState"

@@ -12221,7 +12221,9 @@ export interface components {
             /** Format: int64 */
             bytes_total: number | null;
             /**
-             * @description A stable error code with `failed`. With `rolled_back` from
+             * @description A stable error code with `failed`. Two codes aren't failures:
+             *     Windows' next start finishes what `install_restart` and
+             *     `rollback_pending` name. With `rolled_back` from
              *     Windows' update helper, why: `manual` (asked for) or `selftest`.
              */
             error: string | null;

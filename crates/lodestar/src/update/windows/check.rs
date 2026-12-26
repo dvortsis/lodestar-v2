@@ -875,6 +875,9 @@ struct Inner {
     handed: Mutex<Option<Handed>>,
     /// The answer last told in this process ([`Notifier::tell`]).
     told: Mutex<Option<Told>>,
+    /// The helper is being started and its step isn't published yet: an
+    /// answer it already gave is told after that step ([`Notifier::tell`]).
+    starting: std::sync::atomic::AtomicBool,
     /// Roll back's count of the torrents it would lose, for a snapshot (by
     /// name), when it was counted: reused for [`LOST_FOR`].
     lost: Mutex<Option<(String, Instant, Option<u64>)>>,
@@ -991,6 +994,7 @@ impl Notifier {
                 failed: Mutex::new(None),
                 handed: Mutex::new(None),
                 told: Mutex::new(None),
+                starting: std::sync::atomic::AtomicBool::new(false),
                 lost: Mutex::new(None),
                 trust: Mutex::new(None),
                 held: std::sync::atomic::AtomicBool::new(false),
@@ -1232,11 +1236,22 @@ impl Notifier {
         let Some(Handed { id, version, at }) = handed.as_ref() else {
             return false;
         };
-        if let Some(a) = super::msi::answer(&self.inner.ctx.data_dir).filter(|a| a.id == *id) {
-            *handed = None;
-            drop(handed);
-            self.tell(&a);
-            return false;
+        if let Some(a) = super::msi::answer(&self.inner.ctx.data_dir) {
+            if a.id == *id {
+                *handed = None;
+                drop(handed);
+                self.tell(&a);
+                return false;
+            }
+            // It answered the earlier run that waits for Windows, and leaves
+            // this request alone until then. Told under that run's id
+            // already, so published here, to end the step.
+            if let Some((rollback, version, code)) = self.waits_for_windows(&a) {
+                *handed = None;
+                drop(handed);
+                self.missed(rollback, &version, code);
+                return false;
+            }
         }
         if (self.inner.clock)().saturating_sub(*at) > HANDED_FOR {
             let rollback = id.starts_with(super::rollback::MANUAL_ID);
@@ -1256,13 +1271,51 @@ impl Notifier {
         true
     }
 
+    /// What Windows' next start finishes, when `answer` says so: whether it's
+    /// a rollback, the version and the code. Until then the helper only
+    /// repeats that answer, whatever it's asked.
+    fn waits_for_windows(
+        &self,
+        answer: &super::msi::Answer,
+    ) -> Option<(bool, Version, &'static str)> {
+        let version = crate::update::layout::parse_version(&answer.version)?;
+        let running = &self.inner.ctx.running;
+        match answer.outcome.as_str() {
+            "installed" if answer.restart && version > *running => {
+                Some((false, version, INSTALL_RESTART))
+            }
+            ROLLBACK_PENDING if version == *running => Some((true, version, ROLLBACK_PENDING)),
+            _ => None,
+        }
+    }
+
+    /// Whether nothing can be handed over before Windows restarts
+    /// ([`Self::waits_for_windows`]). For [`REQUEST_FRESH`] after the answer:
+    /// one left over by an install by hand doesn't block for good, and a try
+    /// made later only gets the same answer again.
+    fn awaits_windows(&self) -> bool {
+        let now = u64::try_from((self.inner.clock)()).unwrap_or(0);
+        super::msi::answer(&self.inner.ctx.data_dir).is_some_and(|a| {
+            now.abs_diff(a.at) <= REQUEST_FRESH.as_secs() && self.waits_for_windows(&a).is_some()
+        })
+    }
+
     /// Publishes the helper's `answer` as `failed`, once, when an install or
     /// a Roll back ended without doing it, or waits for Windows to restart:
     /// the screen, left at `installing` or `restarting`, and the
     /// notification say so (nothing else would, as the service keeps
-    /// running). Once also over a restart ([`TOLD`]). `installed` and
-    /// `rolled_back` are the history's to announce ([`Self::look_once`]).
+    /// running). Once also over a restart ([`TOLD`]). `rolled_back` is the
+    /// history's to announce ([`Self::look_once`]), and an install that's
+    /// done needs no words: the new version runs.
     fn tell(&self, answer: &super::msi::Answer) {
+        // Its step comes first; [`Self::await_answer`] asks again after it.
+        if self
+            .inner
+            .starting
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
         let rollback = answer.id.starts_with(super::rollback::MANUAL_ID)
             || matches!(answer.outcome.as_str(), ROLLBACK_PENDING | ROLLBACK_HALTED);
         let outcome = match answer.outcome.as_str() {
@@ -1311,6 +1364,7 @@ impl Notifier {
             id: answer.id.clone(),
             outcome: answer.outcome.clone(),
         };
+        let bin = self.bin();
         {
             let mut told = lock(&self.inner.told);
             if told.as_ref() == Some(&this) {
@@ -1319,23 +1373,25 @@ impl Notifier {
             // In this process whatever the file does; without the file it may
             // be told again after a restart.
             *told = Some(this.clone());
-            if let Some(bin) = self.bin() {
-                if bin.read::<Told>(TOLD).ok().flatten().as_ref() == Some(&this) {
-                    return;
-                }
-                let _ = self.write(Some(&bin), TOLD, &this);
+            if let Some(bin) = &bin
+                && bin.read::<Told>(TOLD).ok().flatten().as_ref() == Some(&this)
+            {
+                return;
             }
         }
+        // Published first: stopped in between, it's told twice, not never.
         self.missed(rollback, &version, code);
+        let _ = self.write(bin.as_ref(), TOLD, &this);
     }
 
     /// Logs and publishes an install or a Roll back that didn't happen, or
-    /// publishes one that Windows' restart finishes.
+    /// only publishes one that Windows' restart finishes.
     fn missed(&self, rollback: bool, version: &Version, code: &'static str) {
-        if rollback {
-            log_event!(UPDATE_ROLLBACK_FAILED, error = code);
-        } else if code != INSTALL_RESTART {
-            log_event!(UPDATE_INSTALL_FAILED, error = code);
+        match code {
+            // Not failures: the page, the notification and the notice tell.
+            INSTALL_RESTART | ROLLBACK_PENDING => {}
+            _ if rollback => log_event!(UPDATE_ROLLBACK_FAILED, error = code),
+            _ => log_event!(UPDATE_INSTALL_FAILED, error = code),
         }
         self.publish(
             UpdatesState::Failed,
@@ -1408,9 +1464,10 @@ impl Notifier {
 
     /// Why nothing installs automatically now because of the helper: a
     /// request it will still act on ([`Self::handed_unanswered`],
-    /// [`Self::request_waiting`]), shown as `helper_busy`.
+    /// [`Self::request_waiting`]) or a restart of Windows it waits for
+    /// ([`Self::awaits_windows`]), shown as `helper_busy`.
     fn helper_busy(&self) -> Option<Reason> {
-        (self.handed_unanswered() || self.request_waiting())
+        (self.handed_unanswered() || self.request_waiting() || self.awaits_windows())
             .then_some(Reason::Platform(HELPER_BUSY))
     }
 
@@ -2133,9 +2190,9 @@ impl Notifier {
             return Err(UpdatesError::InstallUnavailable("busy"));
         };
         // Nor while the helper has yet to answer the request this process
-        // last started it for.
+        // last started it for, or waits for Windows to restart.
         let n = self.clone();
-        if blocking(move || n.handed_unanswered()).await {
+        if blocking(move || n.handed_unanswered() || n.awaits_windows()).await {
             return Err(UpdatesError::InstallUnavailable("busy"));
         }
         let (n, w) = (self.clone(), v.clone());
@@ -2369,7 +2426,10 @@ impl Notifier {
         match result {
             // The helper stops this service: what follows is the MSI's.
             Ok(()) => {
-                self.publish(UpdatesState::Installing, Some(v.to_string()), None);
+                // The MSI's was published at the helper's start.
+                if self.inner.ctx.kind != InstallKind::Msi {
+                    self.publish(UpdatesState::Installing, Some(v.to_string()), None);
+                }
                 self.await_answer();
             }
             Err(code) => {
@@ -2563,7 +2623,8 @@ impl Notifier {
             blocking(move || n.remove_request()).await;
             return Err(STOPPING);
         }
-        if (installer.start)().is_err() {
+        let step = (UpdatesState::Installing, v.to_string());
+        if !self.start_helper(installer, step, id, v.clone()) {
             // An automatic install's request isn't left for the helper's
             // boot run, which could act on it outside the window; it's made
             // again after the next check. (Install now's stays, as before.)
@@ -2573,12 +2634,36 @@ impl Notifier {
             }
             return Err("helper_unavailable");
         }
-        *lock(&self.inner.handed) = Some(Handed {
-            id,
-            version: v.clone(),
-            at: (self.inner.clock)(),
-        });
         Ok(())
+    }
+
+    /// Starts the helper for request `id` and publishes the `step` it's at.
+    /// The helper may answer before its start returns: that answer is told
+    /// after the step, or the page would stay at it. `false` when it didn't
+    /// start, with nothing published.
+    fn start_helper(
+        &self,
+        installer: &super::msi::Installer,
+        step: (UpdatesState, String),
+        id: String,
+        version: Version,
+    ) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.inner.starting.store(true, SeqCst);
+        let started = (installer.start)().is_ok();
+        if started {
+            self.publish(step.0, Some(step.1), None);
+        }
+        // Before `handed`, whose answer is told by the first to see it.
+        self.inner.starting.store(false, SeqCst);
+        if started {
+            *lock(&self.inner.handed) = Some(Handed {
+                id,
+                version,
+                at: (self.inner.clock)(),
+            });
+        }
+        started
     }
 
     /// What a manual Roll back would roll back, from the helper's copy of
@@ -2717,19 +2802,15 @@ impl Notifier {
                 );
                 UpdatesError::RollbackUnavailable("io")
             })?;
-        if (installer.start)().is_err() {
+        let step = (UpdatesState::Restarting, copy.from);
+        let running = self.inner.ctx.running.clone();
+        if !self.start_helper(installer, step, request.answer_id(), running) {
             // Not left for the helper's boot run: Roll back is asked for
             // now or not at all.
             let n = self.clone();
             blocking(move || n.remove_request()).await;
             return Err(UpdatesError::RollbackUnavailable("helper_unavailable"));
         }
-        *lock(&self.inner.handed) = Some(Handed {
-            id: request.answer_id(),
-            version: self.inner.ctx.running.clone(),
-            at: (self.inner.clock)(),
-        });
-        self.publish(UpdatesState::Restarting, Some(copy.from), None);
         self.await_answer();
         let n = self.clone();
         Ok(blocking(move || n.status()).await)
@@ -3228,6 +3309,8 @@ mod tests {
 
     // ---- The notifier ----
 
+    type OnStart = Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>;
+
     /// The notifier comes first, so it's dropped (and its folder
     /// released, which Windows needs) before the temporary folder.
     struct Env {
@@ -3244,6 +3327,8 @@ mod tests {
         installer: bool,
         downloads: Arc<crate::update::download::tests::Fake>,
         started: Arc<std::sync::atomic::AtomicUsize>,
+        /// Runs as the helper's task starts, before the start returns.
+        on_start: OnStart,
         /// The portable build's install, and its data folder when it
         /// isn't `dir`.
         portable: Option<Portable>,
@@ -3319,6 +3404,7 @@ mod tests {
                 installer: false,
                 downloads: Arc::default(),
                 started: Arc::default(),
+                on_start: Arc::default(),
                 portable: None,
                 data: None,
                 mid_download: None,
@@ -3383,6 +3469,7 @@ mod tests {
                     }),
                     installer: self.installer.then(|| {
                         let started = self.started.clone();
+                        let on_start = self.on_start.clone();
                         let fails = self.start_fails.clone();
                         let source: Arc<dyn crate::update::download::Source> =
                             match (&self.mid_download, &self.gate) {
@@ -3403,6 +3490,9 @@ mod tests {
                                     return Err(std::io::Error::other("schtasks failed"));
                                 }
                                 started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                if let Some(f) = lock(&on_start).as_ref() {
+                                    f();
+                                }
                                 Ok(())
                             }),
                         }
@@ -4125,6 +4215,95 @@ mod tests {
             let s = looked(&e);
             assert!(!s["notices"].to_string().contains(INSTALL_RESTART), "{s}");
             assert_eq!(failures(&e).len(), 1);
+        }
+    }
+
+    /// The helper's answer for an install that waits for a restart.
+    fn waits_for_a_restart(updates: &Path, at: i64) {
+        let a = json!({"format": 1, "id": "ab".repeat(16), "version": "0.5.4",
+            "outcome": "installed", "at": at, "restart": true});
+        std::fs::write(updates.join(super::super::msi::RESULT), a.to_string()).unwrap();
+    }
+
+    /// Until Windows restarts nothing else is handed over, as the helper
+    /// would only repeat its answer. A try a day later gets that answer,
+    /// under the first request's id: it ends "Installing" in the same words,
+    /// and isn't told as an install nobody answered.
+    #[tokio::test]
+    async fn an_install_that_waits_for_a_restart_isnt_tried_again() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let e = offered_a_fix().await;
+        plan(&e, "0.5.2", "0.5.3", None);
+        let updates = e.dir.path().join(super::super::msi::UPDATES);
+        std::fs::create_dir_all(&updates).unwrap();
+        e.now.store(WINDOW, SeqCst);
+        assert_eq!(e.n().due_install(), Some(v("0.5.4")));
+        assert_eq!(e.status()["rollback"]["reason"], Value::Null);
+        waits_for_a_restart(&updates, WINDOW);
+        looked(&e);
+        let told = (Some("0.5.4".to_string()), Some(INSTALL_RESTART.to_string()));
+        assert_eq!(failures(&e), [told.clone()]);
+        assert_eq!(e.n().due_install(), None);
+        assert_eq!(e.status()["rollback"]["reason"], "busy");
+        let install = || {
+            e.n()
+                .install_request("0.5.4".into(), InstallWhen::Now, false)
+        };
+        assert_eq!(
+            install().await.unwrap_err(),
+            UpdatesError::InstallUnavailable("busy")
+        );
+        let later = WINDOW + i64::try_from(REQUEST_FRESH.as_secs()).unwrap() + 1;
+        e.now.store(later, SeqCst);
+        install().await.unwrap();
+        until("the step", || {
+            e.states()
+                .contains(&(UpdatesState::Installing, Some("0.5.4".into())))
+        })
+        .await;
+        waits_for_a_restart(&updates, later);
+        until("its end", || failures(&e).len() == 2).await;
+        assert_eq!(failures(&e), [told.clone(), told]);
+        e.now.store(later + HANDED_FOR + 1, SeqCst);
+        looked(&e);
+        assert_eq!(failures(&e).len(), 2, "not told as unanswered");
+    }
+
+    /// The helper answers before its start returns, and another page's
+    /// status sees that answer first: the step is still published before its
+    /// end, once each.
+    #[tokio::test]
+    async fn an_answer_that_beats_the_step_is_told_after_it() {
+        for rollback in [false, true] {
+            let e = offered_a_fix().await;
+            plan(&e, "0.5.2", "0.5.3", None);
+            let (n, dir) = (e.n().clone(), e.dir.path().to_path_buf());
+            *lock(&e.on_start) = Some(Box::new(move || {
+                let updates = dir.join(super::super::msi::UPDATES);
+                let r = pending_request(&dir).unwrap();
+                let version = if rollback { "0.5.3" } else { "0.5.4" };
+                let a = json!({"format": 1, "id": r.answer_id(), "version": version,
+                    "outcome": "refused", "at": (n.inner.clock)()});
+                std::fs::write(updates.join(super::super::msi::RESULT), a.to_string()).unwrap();
+                n.look();
+            }));
+            let step = if rollback {
+                UpdatesApi::rollback(e.n()).await.unwrap();
+                (UpdatesState::Restarting, Some("0.5.2".to_string()))
+            } else {
+                e.n()
+                    .install_request("0.5.4".into(), InstallWhen::Now, false)
+                    .await
+                    .unwrap();
+                (UpdatesState::Installing, Some("0.5.4".to_string()))
+            };
+            until("the end", || !failures(&e).is_empty()).await;
+            looked(&e);
+            assert_eq!(failures(&e).len(), 1);
+            let states = e.states();
+            assert_eq!(states.last().unwrap().0, UpdatesState::Failed, "{states:?}");
+            assert_eq!(states[states.len() - 2], step, "{states:?}");
+            *lock(&e.on_start) = None;
         }
     }
 

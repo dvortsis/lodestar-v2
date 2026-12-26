@@ -308,7 +308,9 @@ pub struct UpdatesEvent {
     pub bytes_done: Option<u64>,
     #[schema(required = true)]
     pub bytes_total: Option<u64>,
-    /// A stable error code with `failed`. With `rolled_back` from
+    /// A stable error code with `failed`. Two codes aren't failures:
+    /// Windows' next start finishes what `install_restart` and
+    /// `rollback_pending` name. With `rolled_back` from
     /// Windows' update helper, why: `manual` (asked for) or `selftest`.
     #[schema(required = true)]
     pub error: Option<String>,

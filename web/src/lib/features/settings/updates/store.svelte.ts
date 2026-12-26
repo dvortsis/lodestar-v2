@@ -101,14 +101,14 @@ export class UpdatesStore {
 				// A new try, or an update or a rollback that worked, ends what the last failure said.
 				if (this.missed() && (this.step || ['done', 'rolled_back'].includes(e.state)))
 					this.error = null;
-				// What waits for Windows to restart has its own notice, which stays.
 				// A failed check names no version, and the status says why it failed.
-				if (e.state === 'failed' && e.version && !WAITING.includes(e.error ?? '')) {
+				if (e.state === 'failed' && e.version) {
 					// An install that was accepted and then failed: its stable code, never a URL. Or a
 					// rollback on Windows that didn't happen.
 					this.reason = e.error ?? '';
 					this.failed = e.version;
-					this.error = this.verdict();
+					// What waits for Windows to restart has its own notice, which stays.
+					this.error = WAITING.includes(this.reason) ? null : this.verdict();
 				}
 				if (!isStep(e.state)) void this.refresh();
 			},
@@ -146,7 +146,8 @@ export class UpdatesStore {
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'updates_unavailable') this.unavailable = true;
 			// What didn't happen says more than a refresh that failed after it.
-			else if (!this.missed()) this.fail('load', e);
+			// A newer answer came: this one doesn't matter.
+			else if (ticket > this.taken && !this.missed()) this.fail('load', e);
 		}
 	}
 
@@ -158,8 +159,7 @@ export class UpdatesStore {
 		this.status = s;
 		// A failure that came before the first status is judged with it. Another version runs now:
 		// an update or a rollback worked since.
-		if (!before && this.missed()) this.error = this.verdict();
-		if (before && before !== s.running.version && this.missed()) this.error = null;
+		if (this.missed() && before !== s.running.version) this.error = before ? null : this.verdict();
 	}
 
 	/** Whether the banner is about an install or a rollback that didn't happen. */

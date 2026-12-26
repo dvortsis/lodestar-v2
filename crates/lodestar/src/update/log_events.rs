@@ -47,8 +47,8 @@ lodestar_log::catalogue! {
         message: "The update couldn't be installed",
         fields: { error: Label },
     }
-    /// A rollback asked for on Windows didn't happen, or waits for Windows to
-    /// restart (the code says which). The running version carries on.
+    /// A rollback on Windows didn't happen (the code says why). The running
+    /// version carries on.
     UPDATE_ROLLBACK_FAILED {
         id: "update.rollback_failed",
         component: System,

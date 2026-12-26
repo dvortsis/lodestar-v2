@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { initLocale } from '$lib/i18n/locale.svelte';
 import UpdatesScreen from './UpdatesScreen.svelte';
+import { UpdatesStore } from './store.svelte';
 import type { Release, Status } from './logic';
 import { cannotAuto, noticesOf, safeHttps, securityDefault, securityVisible } from './logic';
 
@@ -1073,26 +1074,52 @@ describe('the Updates screen', () => {
 			expect(words()).toMatch(/^The rollback didn't happen.*another rollback/);
 		});
 
-		it('a refresh that fails leaves the refusal', async () => {
+		const opened = async () => {
 			offer();
-			render(UpdatesScreen);
-			await screen.findByTestId('updates-rollback');
+			const store = new UpdatesStore();
+			store.start();
+			await until(() => expect(store.loading).toBe(false));
+			return store;
+		};
+
+		it('a refresh that fails leaves the refusal', async () => {
+			const store = await opened();
+			vi.mocked(fetch).mockImplementation(async () => new Response('{}', { status: 500 }));
+			failed('busy');
+			await store.refresh();
+			expect([store.error, store.reason]).toEqual(['rollback_refused', 'busy']);
+			// Without a refusal, it says so.
+			step('downloading');
+			await store.refresh();
+			expect(store.error).toBe('load');
+		});
+
+		it('an older refresh that fails says nothing over a newer answer', async () => {
+			const store = await opened();
 			const real = vi.mocked(fetch).getMockImplementation()!;
-			let failures = 0;
-			vi.mocked(fetch).mockImplementation(async (url, init) => {
-				if (!String(url).endsWith('/updates')) return real(url, init);
-				failures++;
+			let fail = () => {};
+			vi.mocked(fetch).mockImplementationOnce(async () => {
+				await new Promise<void>((go) => (fail = go));
 				return new Response('{}', { status: 500 });
 			});
-			failed('busy');
-			await until(() => expect(failures).toBe(1));
-			await new Promise((r) => setTimeout(r)); // the answer has been taken
-			await until(() => expect(words()).toMatch(/^The rollback didn't happen.*another rollback/));
-			// Without one, it says so.
-			step('downloading');
-			events.on.mock.calls.findLast((c) => c[0] === 'updates')![2]!.onResync();
-			await until(() => expect(words()).toContain("couldn't be refreshed"));
+			const older = store.refresh();
+			vi.mocked(fetch).mockImplementation(real);
+			await store.refresh();
+			fail();
+			await older;
+			expect(store.error).toBeNull();
 		});
+
+		it.each(['install_restart', 'install_blocked'])(
+			'what the helper says later ends "never answered" (%s)',
+			async (code) => {
+				const store = await opened();
+				failed('helper_unanswered', '0.6.0');
+				expect(store.error).toBe('install_failed');
+				failed(code, '0.6.0');
+				expect(store.error).toBeNull();
+			}
+		);
 
 		it('a refusal goes when another version runs', async () => {
 			offer();
