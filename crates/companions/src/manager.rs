@@ -1845,7 +1845,11 @@ impl Manager {
         // companion's folder is made in this one, on its mount.
         self.off(|m| {
             let noexec = *m.noexec.lock().unwrap_or_else(|e| e.into_inner());
-            match noexec(&m.p.data.join("companions")) {
+            let dir = m.p.data.join("companions");
+            // Made again if it's gone, as the download would: a folder that
+            // isn't there tells nothing.
+            let _ = std::fs::create_dir(&dir);
+            match noexec(&dir) {
                 Some(false) => Ok(()),
                 Some(true) => Err(Refusal::Noexec.into()),
                 // Not known isn't "not noexec".

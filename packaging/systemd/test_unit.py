@@ -127,9 +127,9 @@ class ShippedUnit(unittest.TestCase):
             "a nested name stops the service on systemd 245 and 249 (238/STATE_DIRECTORY)",
         )
         self.assertEqual(state, ["/var/lib/lodestar", "/var/lib/lodestar-witness"])
-        self.assertEqual(values(unit, "NoExecPaths"), state)
+        # `-`: a folder that isn't there doesn't stop the service.
+        self.assertEqual(values(unit, "NoExecPaths"), ["-" + d for d in state])
         run = ["/var/lib/lodestar/companions", "/var/lib/lodestar/bin"]
-        # `-`: a folder that isn't there yet doesn't stop the service.
         self.assertEqual(values(unit, "ExecPaths"), ["-" + d for d in run])
         # They exist before the service's own process gets its mounts.
         self.assertEqual(

@@ -803,6 +803,26 @@ async fn nothing_is_downloaded_where_programs_cant_run() {
     assert_eq!(*w.run.started.lock().unwrap(), ["5.0.3"]);
 }
 
+/// The real check is the one in use: it can't read a folder that a broken
+/// link stands for, and it lets an install go on where the folder was
+/// deleted meanwhile, which is made again.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_folders_own_mount_is_what_is_read() {
+    let _g = SERIAL.lock().await;
+    let w = World::new();
+    let m = w.manager(catalogue("5.0.3"), LINUX);
+    let folder = w.data.path().join("companions");
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(w.data.path().join("gone"), &folder).unwrap();
+    assert_eq!(
+        m.install(&token("5.0.3")).await,
+        refused(Refusal::NoexecUnknown)
+    );
+    std::fs::remove_file(&folder).unwrap();
+    assert_eq!(m.install(&token("5.0.3")).await.unwrap().as_str(), "5.0.3");
+}
+
 /// A full or partial sandbox needs no acknowledgement.
 #[tokio::test]
 async fn a_sandboxed_install_needs_no_acknowledgement() {

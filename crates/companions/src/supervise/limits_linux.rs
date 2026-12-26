@@ -958,6 +958,23 @@ mod tests {
         assert_eq!(u(b"\\078"), b"\\078");
     }
 
+    /// Why a program couldn't be run is told by the kernel's own error.
+    #[test]
+    fn an_exec_that_fails_says_why() {
+        for (errno, want) in [
+            (Errno::ACCESS, LaunchError::ExecDenied),
+            (Errno::PERM, LaunchError::ExecDenied),
+            (Errno::NOENT, LaunchError::ExecMissing),
+            (Errno::TXTBSY, LaunchError::ExecBusy),
+            (Errno::NOMEM, LaunchError::Exec),
+        ] {
+            let e = std::io::Error::from_raw_os_error(errno.raw_os_error());
+            assert_eq!(LaunchError::exec(&e), want, "{errno:?}");
+        }
+        let other = std::io::Error::other("no number");
+        assert_eq!(LaunchError::exec(&other), LaunchError::Exec);
+    }
+
     /// No link is followed or opened, wherever it is on the way; what's
     /// missing is told apart, and so is a file where a folder has to be.
     #[test]

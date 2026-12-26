@@ -42,7 +42,8 @@ chmod 755 "$program"
 install -m 0644 "$here/lodestar.service" "$unit"
 systemctl daemon-reload
 
-# starts WHEN COMPANIONS BIN: a start that comes to its end, and what ran.
+# starts WHEN COMPANIONS BIN [WITNESS]: a start that comes to its end, and
+# what ran.
 starts() {
   local out=126 state="" result="" i
   # Before 248 systemd warns about the two settings and ignores them.
@@ -58,7 +59,7 @@ starts() {
   result=$(systemctl show -p Result --value lodestar)
   [ "$state $result" = "inactive success" ] ||
     die "$1: $state, $result ($(systemctl show -p ExecMainStatus --value lodestar))"
-  diff <(printf '%s\n' ". $out" "companions $2" "bin $3" "/var/lib/lodestar-witness $out") \
+  diff <(printf '%s\n' ". $out" "companions $2" "bin $3" "/var/lib/lodestar-witness ${4:-$out}") \
     "$data/report" || die "$1: programs run in other places than they should (above)"
   echo "ok: $1"
 }
@@ -70,3 +71,11 @@ starts "a data folder without the two folders" 0 0
 rm -r "$data/companions"
 touch "$data/companions"
 starts "a folder that couldn't be made" none 0
+rm "$data/companions"
+
+# Your own drop-in: the folder for the restart record isn't made.
+rm -r "$data-witness" /var/lib/lodestar-witness
+mkdir "$unit.d"
+printf '[Service]\nStateDirectory=\nStateDirectory=lodestar\n' > "$unit.d/own.conf"
+systemctl daemon-reload
+starts "a drop-in that leaves a folder out" 0 0 none
