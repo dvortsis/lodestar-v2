@@ -1049,7 +1049,7 @@ It needs a signed-in session, like the rest of Settings. Version details aren't 
   - **Report a security issue**, which links to the repository's private vulnerability reporting, not to public issues.
 - **Privacy: "No telemetry, ever."** Below that, a short list of **everything Lodestar connects to**, each with its current state and a link to its setting:
   - the DHT and peers (on; paused, it still answers other nodes);
-  - trackers (on, with how many are asked for seeder counts);
+  - trackers (on, with how many are asked for seeder counts; pausing the crawler stops the lookups);
   - sources and plugins that are running and connect out (§18);
   - blocklist subscriptions (§20.13), and when one was last fetched;
   - integrations and notification channels: how many are set up, as delivery would use them;

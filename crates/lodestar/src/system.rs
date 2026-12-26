@@ -249,8 +249,7 @@ impl System {
             row(
                 ConnectionKind::Trackers,
                 "trackers",
-                // Pausing the crawler doesn't stop these.
-                Some(crawl_state(self.trackers > 0, false, waiting)),
+                Some(crawl_state(self.trackers > 0, paused, waiting)),
                 Some(self.trackers),
                 None,
             ),
