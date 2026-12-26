@@ -26,6 +26,58 @@ pub enum CrawlerState {
     /// missing or down, so nothing is crawled (whatever `paused` says).
     #[serde(rename = "vpn_down")]
     VpnDown,
+    /// Not started: the question before the first crawl isn't answered, or
+    /// its answer applies at the next start (`GET /crawler/start`).
+    Waiting,
+}
+
+/// `GET /crawler/start`: the question before the first crawl, "Do you use
+/// a VPN?", and what helps to answer it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[schema(example = json!({
+    "container": false,
+    "interfaces": [{ "address": "10.8.0.2", "name": "wg0", "vpn": true }],
+    "restart_required": false,
+    "waiting": true
+}))]
+pub struct CrawlStart {
+    /// The question is open: nothing crawls until `POST /crawler/start`
+    /// answers it. False once answered, and on an instance that was never
+    /// asked.
+    pub waiting: bool,
+    /// Answered, and the crawl starts when Lodestar restarts: the answer
+    /// chose an interface, which only a start applies.
+    pub restart_required: bool,
+    /// Lodestar runs in a container.
+    pub container: bool,
+    /// The network interfaces that are up and have an address, likely
+    /// VPNs first. Empty unless `waiting`.
+    #[schema(inline)]
+    pub interfaces: Vec<FoundInterface>,
+}
+
+/// One interface the crawl could be limited to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct FoundInterface {
+    pub name: String,
+    #[schema(required = true)]
+    pub address: Option<String>,
+    /// It looks like a VPN's: a tunnel, not a network card. A guess, to
+    /// sort by.
+    pub vpn: bool,
+}
+
+/// `POST /crawler/start`: the answer. It starts the first crawl.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(example = json!({ "vpn": false }))]
+pub struct CrawlAnswer {
+    pub vpn: bool,
+    /// With `vpn`: the interface to limit the crawl to, saved as
+    /// `crawler.interface`. Without it the crawl uses the usual route, as
+    /// in a container that goes through a VPN container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
 }
 
 /// X-vpn-bind: whether the crawl's interface can be used.

@@ -696,6 +696,23 @@ impl OpsApi for Ops {
         })
     }
 
+    fn network_here(&self) -> (bool, Vec<lodestar_api::dto::ops::FoundInterface>) {
+        use lodestar_api::dto::system::DeploymentKind;
+        let container = matches!(
+            crate::system::info::deployment_here().kind,
+            DeploymentKind::Docker | DeploymentKind::Unraid
+        );
+        let interfaces = lodestar_network_policy::iface::list()
+            .into_iter()
+            .map(|i| lodestar_api::dto::ops::FoundInterface {
+                name: i.name,
+                address: Some(i.addr.to_string()),
+                vpn: i.tunnel,
+            })
+            .collect();
+        (container, interfaces)
+    }
+
     fn stored_torrents(&self) -> Option<u64> {
         self.monitor.torrents()
     }

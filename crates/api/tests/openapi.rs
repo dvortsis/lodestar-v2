@@ -93,6 +93,8 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/stats"),
     ("GET", "/crawler"),
     ("PATCH", "/crawler"),
+    ("GET", "/crawler/start"),
+    ("POST", "/crawler/start"),
     ("POST", "/crawler/pause"),
     ("POST", "/crawler/resume"),
     ("GET", "/sources"),

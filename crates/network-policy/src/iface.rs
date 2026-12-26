@@ -516,6 +516,66 @@ fn usable_addrs(mine: &[if_addrs::Interface]) -> Vec<IpAddr> {
     v4.into_iter().chain(v6).collect()
 }
 
+/// An interface that's up, for someone to choose from ([`list`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: String,
+    /// One address, IPv4 where it has one.
+    pub addr: IpAddr,
+    /// A tunnel, as VPNs make, rather than a network card. A guess.
+    pub tunnel: bool,
+}
+
+/// The interfaces that are up with a usable address, loopback left out, by
+/// name. Empty where the system won't say, or where the crawl can't be
+/// limited to one ([`check`]).
+pub fn list() -> Vec<Found> {
+    list_os()
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn list_os() -> Vec<Found> {
+    let Ok(all) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    let mut by_name = std::collections::BTreeMap::<String, Vec<if_addrs::Interface>>::new();
+    for i in all.into_iter().filter(|i| !i.is_loopback()) {
+        by_name.entry(i.name.clone()).or_default().push(i);
+    }
+    by_name
+        .into_iter()
+        .filter(|(_, mine)| {
+            // Linux reports a tunnel's state as unknown.
+            !mine
+                .iter()
+                .all(|i| i.oper_status == if_addrs::IfOperStatus::Down)
+        })
+        .filter_map(|(name, mine)| {
+            let addr = *usable_addrs(&mine).first()?;
+            let tunnel = mine.iter().any(|i| i.is_p2p) || named_like_a_tunnel(&name);
+            Some(Found { name, addr, tunnel })
+        })
+        .collect()
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn list_os() -> Vec<Found> {
+    Vec::new()
+}
+
+/// VPN programs that make something other than a point-to-point device: a
+/// bridge (`tap0`), or on Windows an adapter with their name.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+fn named_like_a_tunnel(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["wg", "tun", "tap"].iter().any(|p| {
+        name.strip_prefix(p)
+            .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+    }) || ["vpn", "wireguard", "wintun", "nordlynx"]
+        .iter()
+        .any(|p| name.contains(p))
+}
+
 /// Checks the interface now.
 ///
 /// - **Linux:** `/sys/class/net/<name>`: `IFF_UP` set, `operstate` not

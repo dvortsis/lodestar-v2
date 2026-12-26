@@ -1,0 +1,2 @@
+200
+{"waiting":true,"restart_required":false,"container":false,"interfaces":[{"name":"wg0","address":"10.8.0.2","vpn":true},{"name":"eth0","address":"192.0.2.10","vpn":false}]}

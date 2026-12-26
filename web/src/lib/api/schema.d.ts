@@ -5120,6 +5120,12 @@ export interface components {
              *     pill's "VPN down". Never the interface's name.
              */
             vpn_down?: null | ("missing" | "down" | "no_address" | "bind_failed" | "unsupported" | "weak_host_send" | "forwarding" | "host_model_unreadable");
+            /**
+             * @description The first crawl's question is open (`GET /crawler/start`), so
+             *     nothing crawls (`paused` is then true too); absent once it's
+             *     answered.
+             */
+            waiting?: boolean;
         };
         /**
          * @description X-vpn-bind: the network interface the crawl is limited to
@@ -5201,7 +5207,7 @@ export interface components {
              */
             since: number;
             /** @enum {string} */
-            state: "running" | "paused" | "vpn_down";
+            state: "running" | "paused" | "vpn_down" | "waiting";
         };
         /** @description `POST /keys`. `Debug` redacts the password. */
         CreateKeyRequest: {
