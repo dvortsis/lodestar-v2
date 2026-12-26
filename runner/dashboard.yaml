@@ -701,6 +701,7 @@ placement:
   - X-upgrade-smoke-main
   - X-release-ready
   - X-release-verify
+  - X-release-sheet
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
