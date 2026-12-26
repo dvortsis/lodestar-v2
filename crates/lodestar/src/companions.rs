@@ -6795,6 +6795,95 @@ mod tests {
         }
     }
 
+    /// Starts anything, and notes the folder its sandbox would be given.
+    #[cfg(target_os = "linux")]
+    struct Granted(CompanionRoutes, Mutex<Vec<Option<PathBuf>>>);
+
+    #[cfg(target_os = "linux")]
+    impl Run for Granted {
+        fn start(&self, l: Launch) -> BoxFuture<'_, Result<(), &'static str>> {
+            Box::pin(async move {
+                let pre = self.0.route(&l.id).await.ok_or("no_route")?;
+                self.1.lock().unwrap().push(pre.downloads);
+                Ok(())
+            })
+        }
+        fn healthy<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
+            Box::pin(async { false })
+        }
+        fn stop<'a>(&'a self, _: &'a CompanionId) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn ready_run(&self, _: &CompanionId) -> Option<u64> {
+            None
+        }
+        fn recheck<'a>(&'a self, _: &'a CompanionId, _: &'a Target) -> BoxFuture<'a, bool> {
+            Box::pin(async { false })
+        }
+        fn refusal(&self, _: &CompanionId) -> Option<&'static str> {
+            None
+        }
+        fn outcome(&self, _: &CompanionId) -> Option<Outcome> {
+            None
+        }
+        fn keep_log(&self, _: &CompanionId) {}
+    }
+
+    /// Lodestar crashed in the middle of an update that changed the
+    /// downloads folder: the earlier version starts with the one folder
+    /// that's saved, the new one, and saves there too.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn after_a_crash_in_an_update_the_earlier_version_has_one_folder() {
+        use lodestar_companions::state::{Op, OpKind, Record, Step, save};
+        let (_t, dir) = plain_tmp();
+        let [(_a, own), (_b, new)] = [plain_tmp(), plain_tmp()];
+        let s = service(&dir, pinned(), NATIVE, Arc::new(Unwired));
+        installed(&s, &dir, "qbittorrent").await;
+        stored(&s, "qbittorrent", Field::WebUiPassword);
+        let qbt = CompanionId::parse("qbittorrent").unwrap();
+        // The folder it had, then what an update saves ahead of its install.
+        s.save_downloads(&qbt, own.to_str()).unwrap();
+        s.save_downloads(&qbt, new.to_str()).unwrap();
+        let store = s.rows.0.clone();
+        drop(s);
+        let home = dir.join("companions/qbittorrent");
+        let [old, next] = ["5.1.2", "9.9.9"].map(|v| Version::parse(v).unwrap());
+        for v in [&old, &next] {
+            std::fs::create_dir_all(home.join(v.as_str())).unwrap();
+        }
+        let op = Op {
+            kind: OpKind::Update,
+            version: Some(next),
+            step: Step::Committed,
+        };
+        let crashed = Record {
+            installed: Some(old),
+            op: Some(op),
+        };
+        save(&home, &crashed).unwrap();
+
+        let run = Arc::new(Granted(
+            CompanionRoutes::new(store.clone()),
+            Mutex::default(),
+        ));
+        let (m, _) = manager_with(
+            dir.clone(),
+            store.clone(),
+            pinned(),
+            NATIVE,
+            run.clone(),
+            Arc::new(Unwired),
+        )
+        .unwrap();
+        m.recover().await;
+        // Its health is refused here: only what it's started with counts.
+        m.start(&qbt).await.unwrap_err();
+        assert_eq!(*run.1.lock().unwrap(), [Some(new.clone())]);
+        let configured = configured_downloads(&store, &qbt).unwrap();
+        assert_eq!(configured.save_path().as_str(), new.to_str().unwrap());
+    }
+
     /// CMP-02: the saved folder reaches each start (its grant) and each
     /// configuration (qBittorrent's save path); removing it names the
     /// folder as kept, clears the row, and leaves the folder.
