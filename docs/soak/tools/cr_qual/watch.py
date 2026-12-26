@@ -212,6 +212,7 @@ class Watch:
         self.unreadable = 0
         self.hung = False
         self.vpn_ok = self.host_ok = None
+        self.saw = None  # what the last look at a container showed, for the log
 
     def at(self, clock):
         """The time of day of a moment on the monotonic clock."""
@@ -271,9 +272,29 @@ class Watch:
     def acts(self, box):
         return {action.split(":")[0] for i, action, _ in self.events if i == box["id"]}
 
+    def note(self, before, box, skip=()):
+        """For the log, in fixed words only: no id, address or path."""
+        changed = [k for k in FIXED if box[k] != before[k]]
+        if before is self.gluetun and box["health"] != "healthy":
+            changed.append("health")
+        self.saw = changed, [(a if a in EVENTS else "other", round((at - nanos(self.began)) / 10 ** 6))
+                             for i, action, at in self.events for a in [action.split(":")[0]] if i == before["id"] and a not in skip]
+
+    def told(self, stop):
+        """What made it stop at a container: the fields that differ, and the events that count,
+        each with its milliseconds since the watch began. None for any other stop."""
+        if stop not in ("lodestar_restarted", "lodestar_exited", "gluetun_restarted", "gluetun_unhealthy"):
+            return None
+        if self.saw is None:
+            return f"saw {stop}: the collector's end"
+        fields, events = self.saw
+        return (f"saw {stop}: changed {' '.join(fields) or 'none'}; "
+                f"events {' '.join(f'{a}+{ms}ms' for a, ms in events) or 'none'}")
+
     def check_gluetun(self, now):
         gluetun = self.sys.container("gluetun")
         self.look()
+        self.note(self.gluetun, gluetun)
         own = self.acts(self.gluetun)
         if any(gluetun[k] != self.gluetun[k] for k in FIXED) or own - {"health_status"}:
             raise Stop("gluetun_restarted")
@@ -283,6 +304,7 @@ class Watch:
     def check_lodestar(self, now):
         self.vpn_ok = True
         lodestar = self.sys.container("lodestar")
+        self.note(self.lodestar, lodestar, skip={"health_status"})
         acts = self.acts(self.lodestar) - {"health_status"}
         if not lodestar["running"]:
             raise Stop("lodestar_exited")
@@ -322,6 +344,7 @@ class Watch:
     def collector_end(self):
         """The stop code for a collector that ended; None for a finished window, and for an end
         that is Lodestar's own failure with no code here (the collector's reason names it)."""
+        self.saw = None
         reason = str((self.sys.result() or {}).get("reason") or "")
         if not reason:
             return "collector_lost"
@@ -340,11 +363,12 @@ class Watch:
         # Before the containers are read: what happens to one from here on is seen in one or the
         # other. Their own start is older, and is no act.
         self.began = self.checked = self.sys.now()
-        self.judged = set()
+        self.judged, self.events = set(), []
         self.gluetun, self.lodestar = self.sys.container("gluetun"), self.sys.container("lodestar")
         self.last_row = now
         if self.docker is None:
             raise Stop("watch_error")
+        self.note(self.gluetun, self.gluetun)
         if not self.gluetun["running"] or self.gluetun["health"] != "healthy":
             raise Stop("gluetun_unhealthy")
         self.check_tunnel()
@@ -459,6 +483,8 @@ def probe_watch(system, container):
             if watch.unreadable:
                 return "unreadable"
     except Stop as stop:
+        if watch.told(str(stop)):
+            print(watch.told(str(stop)))
         return str(stop)
     except Exception:  # noqa: BLE001: whatever went wrong, the watch wouldn't work here
         return "error"
@@ -528,6 +554,8 @@ def main(argv=None):
         signal.signal(number, on_signal)
     stop = watch.loop()
     write_whole(args.out / "watch.json", watch.record(stop))
+    if watch.told(stop):
+        print(watch.told(stop))
     print("ok watch" if stop is None else f"fail watch {stop}")
     return 0 if stop is None else 1
 

@@ -1557,7 +1557,8 @@ class RealWatchTests(unittest.TestCase):
             machine.act("lodestar", "start", -0.4)
             machine.present, before = False, int(machine.now()) - 1
             change(machine)
-            return watching.probe(machine, "lodestar", before)
+            with contextlib.redirect_stdout(io.StringIO()):
+                return watching.probe(machine, "lodestar", before)
         self.assertEqual(probed(), [])
         self.assertEqual(probed(self.set(daemon=None)), ["checks_watch_error", "docker_identity"])
         self.assertEqual(probed(self.set(space=0)), ["checks_disk_low", "free"])
@@ -1589,7 +1590,8 @@ class RealWatchTests(unittest.TestCase):
         machine.act("lodestar", "start", -0.4)
         exact = machine.events
         with mock.patch.object(watching, "nanos", lambda t: int(t) * 10 ** 9), \
-                mock.patch.object(machine, "events", lambda ids, a, b: [e for e in exact(ids, 0, 2 ** 40) if a <= e[2] / 1e9 <= b]):
+                mock.patch.object(machine, "events", lambda ids, a, b: [e for e in exact(ids, 0, 2 ** 40) if a <= e[2] / 1e9 <= b]), \
+                contextlib.redirect_stdout(io.StringIO()):
             self.assertIn("checks_gluetun_restarted", watching.probe(machine, "lodestar", 0))
 
     def started(self, *acts, at=None, second=0.825):
@@ -1602,6 +1604,78 @@ class RealWatchTests(unittest.TestCase):
             machine.act(name, action, after)
         self.machine = machine
         return watching.Watch(machine, "G-cr-qual-1").loop()
+
+    def replay(self, *acts):
+        """G-cr-qual-1's own times, down to the question put to Docker: Lodestar started at
+        16:46:04.372Z and the watch began at 16:46:04.825Z. The `docker events` here answers as
+        29.10 does, whatever the reader asks for. `acts` are (action, time of day)."""
+        day = datetime(2026, 12, 26, tzinfo=timezone.utc).timestamp()
+        machine, asked = Machine(end=60), []
+        machine.corrected = day + 16 * 3600 + 46 * 60 + 4.825 - cr.T0.timestamp()
+        kept = [(day + 16 * 3600 + 46 * 60 + second, action) for action, second in (("start", 4.372), *acts)]
+
+        def docker(argv):
+            def asked_for(option):
+                whole, _, part = argv[argv.index(option) + 1].partition(".")
+                return int(whole) * 10 ** 9 + int(part.ljust(9, "0") or 0)
+            since, until = asked_for("--since"), asked_for("--until")
+            asked.append(argv)
+            line = argv[argv.index("--format") + 1]
+            return "".join(line.replace("{{.Actor.ID}}", "lodestar").replace("{{.TimeNano}}", str(round(t * 1e9)))
+                           .replace("{{.Action}}", action) + "\n" for t, action in kept if since <= round(t * 1e9) <= until)
+        reader = watching.System("/x", "/x", 1)
+        with mock.patch.object(reader, "docker", docker), mock.patch.object(machine, "events", reader.events):
+            self.machine = machine
+            return watching.Watch(machine, "G-cr-qual-1").loop(), len(asked)
+
+    def test_the_times_of_g_cr_qual_1(self):
+        """The code that ran then stops here with `lodestar_restarted`, at its second check."""
+        self.assertEqual(self.replay(), (None, 7))
+        self.assertEqual(self.replay(("restart", 4.9)), ("lodestar_restarted", 2))
+
+    def test_a_stop_at_a_container_says_what_it_saw(self):
+        """In fixed words: the names of the fields that differ, and the events that count."""
+        def told(at, end=60, **state):
+            machine = Machine(end, at)
+            for k, v in state.items():
+                setattr(machine, k, v)
+            watch = watching.Watch(machine, "G-cr-qual-1")
+            return watch.told(watch.loop())
+
+        secret = {"id": "0123456789ab", "pid": "4242"}
+        self.assertEqual(told({9: lambda m: m.act("lodestar", "restart", -0.75)}),
+                         "saw lodestar_restarted: changed none; events restart+9250ms")
+        self.assertEqual(told({19: lambda m: (m.act("lodestar", "health_status: healthy"), m.act("lodestar", "kill"), m.act("lodestar", "die"), m.boxes["lodestar"].update(running=False))}),
+                         "saw lodestar_exited: changed running; events kill+20000ms die+20000ms")
+        self.assertEqual(told({9: lambda m: m.boxes["gluetun"].update(secret)}),
+                         "saw gluetun_restarted: changed id pid; events none")
+        self.assertEqual(told({9: lambda m: (m.act("gluetun", "health_status: /a/path 203.0.113.7"), m.act("gluetun", "/a/path"))}),
+                         "saw gluetun_restarted: changed none; events health_status+10000ms other+10000ms")
+        self.assertEqual(told({9: lambda m: m.boxes["gluetun"].update(health="unhealthy")}),
+                         "saw gluetun_unhealthy: changed health; events none")
+        self.assertEqual(told({0: lambda m: None}, boxes={**Machine().boxes, "gluetun": {**Machine().boxes["gluetun"], "health": "starting"}}),
+                         "saw gluetun_unhealthy: changed health; events none")
+        self.assertEqual(told({}, reason="process_exited"), "saw lodestar_exited: the collector's end")
+        self.assertIsNone(told({}))
+        self.assertIsNone(told({9: self.set(space=0)}))
+
+    def test_what_it_saw_is_in_the_log_of_the_run_and_of_the_dry_run(self):
+        kill = {9: lambda m: m.act("lodestar", "kill")}
+        with tempfile.TemporaryDirectory() as temp:
+            for at, want in ((kill, ["saw lodestar_restarted: changed none; events kill+10000ms", "fail watch lodestar_restarted"]),
+                             ({}, ["ok watch"])):
+                out = io.StringIO()
+                with mock.patch.object(watching, "System", return_value=Machine(60, at)), \
+                        mock.patch.object(watching.signal, "signal"), contextlib.redirect_stdout(out):
+                    watching.main(["run", "--entry", "G-cr-qual-1", "--run", temp, "--out", temp, "--data", temp, "--collector-pid", "1"])
+                self.assertEqual(out.getvalue().splitlines(), want)
+        out = io.StringIO()
+        machine = Machine(at={3: kill[9]})
+        machine.act("lodestar", "start", -0.4)
+        machine.present = False
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(watching.probe(machine, "lodestar", 0), ["checks_gluetun_restarted"])
+        self.assertEqual(out.getvalue(), "saw gluetun_restarted: changed none; events kill+4000ms\n")
 
     def test_a_start_in_the_second_the_watch_began_is_no_restart(self):
         self.assertIsNone(self.started())
