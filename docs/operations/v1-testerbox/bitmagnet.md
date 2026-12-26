@@ -12,7 +12,7 @@
 
 - **Reports hold only what the script prints and `$C/results`:** counts, times, sizes, versions, and hashes of files. Never a torrent name, an info hash, a query, a path, a raw log, a database or a binary. `$C/private`, `$C/secret` and `$C/errors.log` stay on testerbox.
 - **No network.** Every container of the comparison runs without one. Nothing crawls. Only the images are fetched, before.
-- **The original stays as it is.** bitmagnet's data folder is read once, for the copy. `bitmagnet-restore` and its volumes aren't touched.
+- **The original stays as it is.** bitmagnet's data folder is only read, for the copy. The script lists every file's size, owner and last change before, and compares it three times: after the copy, after the last search, and before the clean-up (`ok original_same`). `bitmagnet-restore` and its volumes aren't touched.
 - **One system at a time, and nothing else beside them.** While one is measured, the other is stopped, its PostgreSQL included.
 - **A gap is a stop.** A turn is never repeated alone.
 - **Times are UTC.**
@@ -39,13 +39,12 @@
 
 ## Step 1: names, checks and the pause
 
-Everything runs in a root shell (`sudo -i`). The run entry gives the first five values.
+Everything runs in a root shell (`sudo -i`). The run entry gives the first four values.
 
 ```sh
 TOOLS=<the commit of main whose scripts to use, 40 hex digits>
 ORIGINAL=<the stopped data folder of bitmagnet's PostgreSQL: the original of input B>
-LI=<the Lodestar image: @sha256:… of the candidate, or for the rehearsal the image built here>
-COMMIT=<the commit that image was built from, 40 hex digits>
+COMMIT=<the commit of main for the rehearsal, 40 hex digits>
 BI=ghcr.io/bitmagnet-io/bitmagnet@sha256:<the digest of v0.10.1 the crawl comparators pinned>
 C=/opt/lodestar-cmp                 # everything the comparison makes
 SRC=/opt/lodestar-cmp-src           # the scripts
@@ -58,7 +57,6 @@ stat -fc %T /sys/fs/cgroup                                                      
 nproc; grep -m1 'model name' /proc/cpuinfo; grep MemTotal /proc/meminfo            # report these three
 docker ps --format '{{.Names}}'                                                   # nothing that crawls, imports or benchmarks
 install -d -m 0700 -o root -g root "$C"
-printf '%s=%q\n' ORIGINAL "$ORIGINAL" LI "$LI" BI "$BI" COMMIT "$COMMIT" > "$C/config"
 declare -p C SRC TOOLS | sed 's/^declare -- //' > "$C/names"
 git clone --quiet https://github.com/dvortsis/lodestar-v2.git "$SRC" && git -C "$SRC" checkout --quiet --detach "$TOOLS"
 test "$(git -C "$SRC" rev-parse HEAD)" = "$TOOLS" && echo "at the commit"          # at the commit
@@ -66,10 +64,19 @@ find "$SRC" \( ! -user root -o -perm /022 \) ! -type l | wc -l                  
 docker pull --quiet "$BI"; docker pull --quiet postgres:16-alpine
 ```
 
-**Write the commands that pause testerbox and bring it back.** The pause stops the automatic updates (one could restart Docker) and sets two watches: a time limit, and one that stops the comparison below 25 GiB free. The bench loop is paused already and stays so.
+**Build the rehearsal's Lodestar image,** marked with its commit (about 20 minutes, an estimate). `copy` checks that all three images are there:
 
 ```sh
-systemctl list-timers apt-daily.timer apt-daily-upgrade.timer --no-pager --no-legend | grep -o 'apt-daily[a-z-]*\.timer' | sort -u > "$C/timers"
+git -C "$SRC" archive "$COMMIT" | docker build --quiet -f packaging/docker/Dockerfile --build-arg REVISION="$COMMIT" -t lodestar-cmp:rehearsal -
+LI=$(docker image inspect -f '{{.Id}}' lodestar-cmp:rehearsal)
+docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$LI" | grep -x "$COMMIT"   # the commit
+printf '%s=%q\n' ORIGINAL "$ORIGINAL" LI "$LI" BI "$BI" COMMIT "$COMMIT" > "$C/config"
+```
+
+**Write the commands that pause testerbox and bring it back.** The pause stops the automatic updates (one could restart Docker) and sets two watches: a time limit, and one that looks every 30 seconds and stops the comparison below 25 GiB free. The bench loop is paused already and stays so.
+
+```sh
+[ -s "$C/timers" ] || systemctl list-timers apt-daily.timer apt-daily-upgrade.timer --no-pager --no-legend | grep -o 'apt-daily[a-z-]*\.timer' | sort -u > "$C/timers"
 cat > "$C/back.sh" <<EOF
 #!/bin/sh
 systemctl stop cmp-limit.timer cmp-disk.timer 2>/dev/null
@@ -90,10 +97,11 @@ free=\$(df -BG --output=avail "$C" | tail -1 | tr -dc 0-9)
 EOF
 cat > "$C/hold.sh" <<EOF
 #!/bin/sh
-# hold.sh HOURS
+# hold.sh HOURS. What an earlier stop left is kept under another name.
+[ ! -e "$C/stopped" ] || mv "$C/stopped" "$C/stopped-\$(date -u +%Y%m%dT%H%M%SZ)"
 systemctl stop cmp-limit.timer cmp-disk.timer 2>/dev/null
 systemd-run --collect --on-active="\$1h" --unit=cmp-limit /bin/sh "$C/stop.sh" "time limit" || exit 1
-systemd-run --collect --on-active=5min --on-unit-active=5min --unit=cmp-disk /bin/sh "$C/disk.sh" || exit 1
+systemd-run --collect --on-active=30s --on-unit-active=30s --timer-property=AccuracySec=1s --unit=cmp-disk /bin/sh "$C/disk.sh" || exit 1
 systemctl stop apt-daily.timer apt-daily-upgrade.timer
 EOF
 cat > "$C/step.sh" <<EOF
@@ -106,6 +114,8 @@ for s in "\$@"; do bash "$SRC/docs/soak/tools/vs_bitmagnet/compare.sh" "\$s" "$C
 EOF
 sh "$C/hold.sh" 14
 systemctl is-active apt-daily.service apt-daily-upgrade.service                    # inactive, twice; or wait
+cat "$C/timers"                                                                    # the timers back.sh starts again
+sleep 70; systemctl show -p LastTriggerUSec cmp-disk.timer                         # a time in the last minute
 ```
 
 **In every new shell** first: `. /opt/lodestar-cmp/names && echo loaded`.
@@ -120,7 +130,7 @@ sh "$C/step.sh" copy serve bitmagnet compact
 
 | Step | What it does | What to look at |
 |---|---|---|
-| `copy` | copies the original and compares every file's name and size | `count original_gib` |
+| `copy` | copies the original and compares every file's name and size. Refuses an original that overlaps `$C` or holds links | `count original_gib`, about 36; `ok original_same` |
 | `serve` | starts PostgreSQL on the copy and makes two logins: one that only reads the three tables Lodestar imports, one that owns the tables, for bitmagnet. Counts and hashes the three tables | `count torrents 12403806`, `count files 28617823` |
 | `bitmagnet` | first start, its own migrations if it has any (up to 4 h), one search | its version, `v0.10.1`; `schema_before` and `schema_after` |
 | `compact` | `VACUUM (FULL, ANALYZE)`, then hashes the three tables again | `ok unchanged` |
@@ -141,13 +151,22 @@ sh "$C/step.sh" queries
 
 ## Step 4: the rehearsal, with a build of `main`
 
-It runs step 5 with the image the runner names. **Its times and sizes aren't results.** It shows that every step works at this size, how long each takes, and whether the two systems find the same things (`comparable` in `compare.json`). At the end:
+It runs step 5's four steps with the image built in step 1:
+
+```sh
+sh "$C/hold.sh" 16
+sh "$C/step.sh" lodestar sizes turns known
+```
+
+**Its times and sizes aren't results.** It shows that every step works at this size, how long each takes, and whether the two systems find the same things (`comparable` in `compare.json`). At the end:
 
 ```sh
 sh "$C/step.sh" clean-lodestar
 ```
 
-That removes Lodestar's library and puts the results aside in a folder of their own. **Report** `$C/results-…/`, each step's length, and the free space. If fewer than 3 of the 5 kinds of query are comparable, the runner decides before the candidate exists.
+That removes Lodestar's library and puts the results aside in a folder of their own. Once its log ends with `ok clean-lodestar`, bring testerbox back until the candidate's day: `sh "$C/back.sh"`. Otherwise the time limit would still run out.
+
+**Report** `$C/results-…/`, each step's length, and the free space. If fewer than 3 of the 5 kinds of query are comparable, the runner decides before the candidate exists.
 
 ## Step 5: the candidate's day
 
@@ -168,7 +187,7 @@ sh "$C/step.sh" lodestar sizes turns known
 | `lodestar` | sets up a new Lodestar, imports all torrents, waits until all are searchable, compacts it | `"ended": "done"`; `stored` and `searchable` the same |
 | `sizes` | both data folders on disk, both systems stopped | five counts |
 | `turns` | Lodestar, bitmagnet, bitmagnet, Lodestar: each from a fresh start with an empty page cache | four lines with both speeds and the memory peak, then the comparison |
-| `known` | 200 torrents, each asked for by a query made from its name: how many come first, in the first 5, in the first 10 | one line for each system |
+| `known` | 200 torrents, each asked for by a query made from its name: how many come first, in the first 5, in the first 10 | one line for each system; `ok original_same` |
 
 **Don't use testerbox for anything while it runs,** not even to look at a page. `systemctl is-active cmp-step` is fine.
 
@@ -196,7 +215,7 @@ docker ps --format '{{.Names}}' | grep '^cmp-' || echo "nothing runs"           
 sh "$C/step.sh" clean-all          # then: ok clean-all
 ```
 
-It removes both systems, the copy, the query lists and the passwords. `$C/results*`, the logs, `$SRC` and the images stay until a later entry drops them. The original and `bitmagnet-restore` are as they were.
+It first checks the original once more, and removes nothing if that has changed (`fail original_same`): tell the runner, because the copy may be needed. Then it removes both systems, the copy, the query lists and the passwords. `$C/results*`, the logs, `$SRC` and the images stay until a later entry drops them. The original and `bitmagnet-restore` are as they were.
 
 ## How the runner reads it
 

@@ -2,9 +2,11 @@
 compare.sh refuses. The two together ran against a real bitmagnet, PostgreSQL and Lodestar before
 they went to testerbox (docs/decisions/2026-12-26-X-vs-bitmagnet-testerbox.md)."""
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -18,6 +20,7 @@ spec = importlib.util.spec_from_file_location("vs_client", HERE / "cmp.py")  # `
 c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
 SCRIPT = (HERE / "compare.sh").read_text(encoding="utf-8")
+SHEET = HERE.parents[2] / "operations" / "v1-testerbox" / "bitmagnet.md"
 
 
 def names(n=7500):
@@ -182,15 +185,223 @@ class Script(unittest.TestCase):
 
     def test_the_original_is_only_read(self):
         uses = [l.strip() for l in SCRIPT.splitlines() if "$ORIGINAL" in l]
-        self.assertEqual(len(uses), 4)
+        self.assertEqual(len(uses), 8)
         for line in uses:
-            self.assertRegex(line, r"^(\[\[ |size=\$\(used_gib|cp -a -- )")
+            self.assertRegex(line, r"^(\[\[ |C=\$\(realpath|listing\(\) \{ \(cd \"\$ORIGINAL\" && find |links=\$\(find |size=\$\(used_kib|cp -a -- )")
+
+    def test_the_two_hashes_cover_what_lodestar_imports(self):
+        for column in ("name", "size", "private", "files_status", "files_count", "created_at", "path", "piece_length", "pieces"):
+            self.assertRegex(SCRIPT.split("fingerprint() {")[1].split("\n}")[0], rf"\b{column}\b")
 
     def test_the_client_is_never_given_more_than_its_own_folder_allows(self):
         """Lines printed are the client's or fixed names; everything else goes to errors.log."""
         self.assertIn('exec 2>>"$C/errors.log"', SCRIPT)
         for name in ("queries.json", "known.json", "candidates.tsv", "import.json"):
             self.assertNotIn(f"results/{name}", SCRIPT)
+
+
+def stub(folder, **bodies):
+    folder.mkdir(exist_ok=True)
+    for name, body in bodies.items():
+        (folder / name.replace("_", "-")).write_text(f"#!/bin/bash\n{body}\n")
+        (folder / name.replace("_", "-")).chmod(0o755)
+
+
+class Guards(unittest.TestCase):
+    """Each step on real folders. Docker, the owner changes and the machine's own figures are stand-ins."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name).resolve()
+        self.work, self.original, self.tools = self.d / "work", self.d / "original", self.d / "bin"
+        self.work.mkdir()
+        (self.original / "base").mkdir(parents=True)
+        for name, text in (("PG_VERSION", "16\n"), ("pg_hba.conf", "as it was\n"), ("base/1", "x" * 300_000)):
+            (self.original / name).write_text(text)
+            (self.original / name).chmod(0o440)
+        self.config(self.original)
+        # `install` without its owner options, which need root.
+        stub(self.tools, docker="exit 0", chown="exit 0", nsenter="exit 0", df="printf 'Avail\\n500G\\n'",
+             stat="echo cgroup2fs", install='a=()\nwhile (($#)); do case $1 in -o|-g) shift;; *) a+=("$1");; esac; shift; done\n'
+             'exec /usr/bin/install "${a[@]}"')
+
+    def config(self, original):
+        (self.work / "config").write_text(f"ORIGINAL={original} LI=a BI=b COMMIT=c\n")
+
+    def step(self, name):
+        done = subprocess.run(["bash", str(HERE / "compare.sh"), name, str(self.work)], capture_output=True, text=True, timeout=60,
+                              env={"PATH": f"{self.tools}:/usr/bin:/bin:/usr/sbin:/sbin"})
+        last = done.stdout.splitlines()[-1]
+        self.assertEqual(done.returncode, 0 if last.startswith("ok ") else 1, done.stdout)
+        return last
+
+    def tree(self):
+        return sorted((str(p), p.lstat().st_mode, p.lstat().st_size, p.lstat().st_mtime_ns) for p in [self.original, *self.original.rglob("*")])
+
+    def after(self, *steps):
+        for folder in ("done", "private", "results"):
+            (self.work / folder).mkdir(exist_ok=True)
+        for name in steps:
+            (self.work / "done" / name).touch()
+
+    def test_a_copy_and_the_original_as_it_was(self):
+        before = self.tree()
+        self.assertEqual(self.step("copy"), "ok copy")
+        self.assertEqual(self.tree(), before)
+        self.assertEqual((self.work / "postgres/base/1").read_text(), "x" * 300_000)
+        self.assertEqual(self.step("copy"), "fail fresh")
+
+    def test_an_original_named_by_a_link_is_copied_not_linked(self):
+        (self.d / "link").symlink_to(self.original)
+        self.config(self.d / "link")
+        before = self.tree()
+        self.assertEqual(self.step("copy"), "ok copy")
+        self.assertFalse((self.work / "postgres").is_symlink())
+        (self.work / "postgres/pg_hba.conf").write_text("new\n")
+        self.assertEqual(self.tree(), before)
+        self.assertEqual((self.original / "pg_hba.conf").read_text(), "as it was\n")
+
+    def test_the_two_folders_never_overlap(self):
+        for outer, inner in ((self.original, self.original / "base/work"), (self.d / "w", self.d / "w/original")):
+            with self.subTest(inner=inner.name):
+                if inner.name == "work":
+                    inner.mkdir()
+                    self.work = inner
+                else:
+                    outer.mkdir()
+                    self.work, self.original = outer, self.original.rename(inner)
+                self.config(self.original)
+                self.assertEqual(self.step("copy"), "fail original_apart")
+        for name in ("PG_VERSION", "config"):
+            (self.original / name).write_text("16\n" if name == "PG_VERSION" else f"ORIGINAL={self.original} LI=a BI=b COMMIT=c\n")
+        self.work = self.original
+        self.assertEqual(self.step("copy"), "fail original_apart")
+
+    def test_a_link_in_the_original_or_in_the_copys_place_is_refused(self):
+        (self.original / "pg_tblspc").symlink_to(self.d)
+        self.assertEqual(self.step("copy"), "fail original_links")
+        (self.original / "pg_tblspc").unlink()
+        for target in (self.d / "nowhere", self.original):
+            (self.work / "postgres").unlink(missing_ok=True)
+            (self.work / "postgres").symlink_to(target)
+            self.assertEqual(self.step("copy"), "fail fresh")
+        self.after("copy")
+        self.assertEqual(self.step("serve"), "fail copy_folder")
+
+    def test_a_copy_of_another_size_or_a_touched_original_is_refused(self):
+        real = "/usr/bin/du \"$@\""
+        for du, want in (("exit 1", "fail original_size"), ("echo 0", "fail original_size"),
+                         (f"[[ ${{!#}} == */postgres ]] && echo 0 || {real}", "fail copy_size"),
+                         (f"[[ ${{!#}} == */postgres ]] && echo 100 || {real}", "fail copy_size"),
+                         (f"[[ ${{!#}} == */postgres ]] && echo 900 || {real}", "fail copy_size"), (real, "ok copy")):
+            with self.subTest(du=du):
+                stub(self.tools, du=du)
+                self.assertEqual(self.step("copy"), want)
+                subprocess.run(["rm", "-rf", *(str(self.work / n) for n in ("done", "postgres", "private"))], check=True)
+        stub(self.tools, cp=f'/usr/bin/cp "$@"; touch {self.original}/PG_VERSION')
+        self.assertEqual(self.step("copy"), "fail original_same")
+        subprocess.run(["rm", "-rf", *(str(self.work / n) for n in ("done", "postgres", "private"))], check=True)
+        stub(self.tools, cp='/usr/bin/cp "$@"; chmod u+w "${!#}base/1"; echo more >>"${!#}base/1"')
+        self.assertEqual(self.step("copy"), "fail copy_whole")
+
+    def test_the_room_each_step_leaves(self):
+        # 1 GiB copied, 1 for its compaction, 25 for Lodestar's library, and 25 always free.
+        for free, want in (("51G", "fail room"), ("", "fail room"), ("52G", "ok copy")):
+            stub(self.tools, df=f"printf 'Avail\\n{free}\\n'")
+            self.assertEqual(self.step("copy"), want, free)
+        self.after("bitmagnet", "queries")
+        stub(self.tools, docker="echo c", df="printf 'Avail\\n49G\\n'")
+        self.assertEqual(self.step("lodestar"), "fail room")
+
+    def test_a_size_that_couldnt_be_read_is_no_size_of_0(self):
+        self.after("bitmagnet")
+        for answer, want in (("", "fail room_size"), ("error", "fail room_size"), ("476", "fail room"), ("475", "ok compact")):
+            stub(self.tools, docker=f"echo {answer}")
+            (self.work / "private/before").write_text("475\n")
+            self.assertEqual(self.step("compact"), want, answer)
+
+    def test_changed_tables_stop_the_compaction(self):
+        self.after("bitmagnet")
+        stub(self.tools, docker="echo 1")
+        (self.work / "private/before").write_text("2\n")
+        self.assertEqual(self.step("compact"), "fail unchanged")
+
+    def test_one_step_at_a_time(self):
+        with open(self.work / "lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.step("copy"), "fail already_running")
+        self.assertEqual(self.step("copy"), "ok copy")
+
+    def test_names_in_use_or_a_silent_docker_stop_it(self):
+        for docker in ('[[ $1 != ps ]] || echo cmp-postgres', '[[ $1 != volume ]] || echo cmp-socket', "exit 1", "[[ $1 != ps ]] || exit 1"):
+            stub(self.tools, docker=docker)
+            self.assertEqual(self.step("copy"), "fail names_free", docker)
+        stub(self.tools, docker="[[ $1 != ps ]] || echo other-cmp-postgres")
+        self.assertEqual(self.step("copy"), "ok copy")
+
+    def test_no_turn_is_repeated_alone(self):
+        self.after("sizes")
+        (self.work / "results/turn1-lodestar.json").touch()
+        self.assertEqual(self.step("turns"), "fail turns_fresh")
+
+    def test_the_last_step_looks_at_the_original_again(self):
+        self.assertEqual(self.step("copy"), "ok copy")
+        self.after("turns")
+        for change, want in ((lambda: (self.original / "base/new").touch(), "fail original_same"), (lambda: None, "ok known")):
+            change()
+            (self.work / "private/candidates.tsv").touch()
+            self.assertEqual(self.step("known"), want)
+            subprocess.run(["cp", "-p", self.work / "private/original.now", self.work / "private/original"], check=True)
+
+    def test_the_clean_up_keeps_the_results_and_removes_nothing_too_early(self):
+        self.assertEqual(self.step("copy"), "ok copy")
+        (self.work / "results/disk.txt").write_text("count\n")
+        (self.work / "copy.log").touch()
+        stub(self.tools, docker="exit 1")
+        self.assertEqual(self.step("clean-all"), "fail docker")
+        self.assertTrue((self.work / "postgres/base/1").exists())
+        stub(self.tools, docker='[[ "$*" != "ps -a"* ]] || echo cmp-import')
+        # A name that stays is told, once everything else is gone.
+        os.utime(self.original / "base/1", (1, 1))
+        self.assertEqual(self.step("clean-all"), "fail original_same")
+        self.assertTrue((self.work / "postgres/base/1").exists())
+        subprocess.run(["cp", "-p", self.work / "private/original.now", self.work / "private/original"], check=True)
+        self.assertEqual(self.step("clean-all"), "fail cleaned")
+        stub(self.tools, docker="exit 0")
+        self.assertEqual(self.step("clean-all"), "ok clean-all")
+        self.assertEqual({p.name for p in self.work.iterdir()}, {"config", "copy.log", "errors.log", "lock", "results"})
+        self.assertEqual((self.work / "results/disk.txt").read_text(), "count\n")
+        self.assertTrue((self.original / "base/1").exists())
+
+
+class Sheet(unittest.TestCase):
+    """The commands the sheet has pasted into testerbox's console, with a stand-in for systemd."""
+
+    def test_the_pause_survives_a_second_paste_and_an_old_stop(self):
+        block = next(b for b in re.findall(r"```sh\n(.*?)```", SHEET.read_text(encoding="utf-8"), re.S) if "hold.sh" in b and "cat >" in b)
+        with tempfile.TemporaryDirectory() as d:
+            work, tools = Path(d, "work"), Path(d, "bin")
+            work.mkdir()
+            (work / "stopped").write_text("an old stop\n")
+            # The two update timers are listed until something stops them.
+            stub(tools, sleep="exit 0", docker="exit 0", systemd_run=f'echo "run $*" >>{d}/calls', systemctl=f"""echo "$*" >>{d}/calls
+[[ $1 != stop || $* != *apt-daily.timer* ]] || touch {d}/paused
+[[ $1 != list-timers || -e {d}/paused ]] || printf 'x x apt-daily.timer y\\nx x apt-daily-upgrade.timer y\\n'
+exit 0""")
+            env = {"PATH": f"{tools}:/usr/bin:/bin", "C": str(work), "SRC": f"{d}/src"}
+            for _ in range(2):
+                subprocess.run(["bash", "-c", block], env=env, check=True, capture_output=True, timeout=60)
+            self.assertEqual((work / "timers").read_text().split(), ["apt-daily-upgrade.timer", "apt-daily.timer"])
+            self.assertFalse((work / "stopped").exists())
+            self.assertEqual([p.read_text() for p in work.glob("stopped-*")], ["an old stop\n"])
+            subprocess.run(["sh", str(work / "back.sh")], env=env, check=True, timeout=60)
+            calls = Path(d, "calls").read_text().splitlines()
+            self.assertEqual(calls[-1], "start apt-daily-upgrade.timer apt-daily.timer")
+            guard = [l for l in calls if "--unit=cmp-disk" in l]
+            self.assertEqual(len(guard), 2)
+            for line in guard:
+                self.assertRegex(line, r"--on-active=30s --on-unit-active=30s --timer-property=AccuracySec=1s ")
 
 
 if __name__ == "__main__":

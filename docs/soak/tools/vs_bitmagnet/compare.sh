@@ -9,7 +9,8 @@
 #   at the end             clean-lodestar (before another image), clean-all
 #
 # FOLDER/config holds ORIGINAL (the stopped data folder of bitmagnet's PostgreSQL; only read), LI and
-# BI (both images, by digest or id) and COMMIT (the commit LI was built from).
+# BI (both images, by digest or id) and COMMIT (the commit LI was built from). A listing of ORIGINAL
+# from before the copy is compared after it, after `known` and before `clean-all`.
 #
 # Each step checks that the one before it ended well, and leaves FOLDER/done/STEP. Everything it
 # makes has a name starting with cmp-, or lies in FOLDER. All containers run without a network.
@@ -35,13 +36,15 @@ count() { echo "count $1 $2"; }
 # shellcheck source=/dev/null
 . "$C/config" || die config
 [[ -n ${ORIGINAL:-} && -n ${LI:-} && -n ${BI:-} && -n ${COMMIT:-} ]] || die config
+C=$(realpath -e -- "$C") && ORIGINAL=$(realpath -m -- "$ORIGINAL") || die folder
 exec 9>"$C/lock"
 flock -n 9 || die already_running
 
 free_gib() { df -BG --output=avail -- "$C" | tail -n 1 | tr -dc 0-9; }
-used_gib() { du -s --block-size=1G -- "$1" | cut -f1; }
+used_kib() { du -s --block-size=1K -- "$1" | cut -f1; }
 room() {  # GiB this step may need beside the floor
   local free
+  [[ ${1:-} =~ ^[0-9]+$ ]] || die room_size
   free=$(free_gib)
   count free_gib "${free:-0}"
   [[ $free =~ ^[0-9]+$ ]] && ((free >= $1 + FLOOR)) || die room
@@ -54,8 +57,17 @@ finish() { date -u +%FT%TZ >"$C/done/$STEP"; ok "$STEP"; }
 running() { [[ $(docker inspect --type container -f '{{.State.Running}}' "$1") == true ]]; }
 pid() { docker inspect --type container -f '{{.State.Pid}}' "$1"; }
 cgroup() { echo "/sys/fs/cgroup$(cut -d: -f3 "/proc/$1/cgroup")"; }
+names() { docker ps -a --format '{{.Names}}' && docker volume ls --format '{{.Name}}'; }
+none_left() { local all; all=$(names) && ! grep -q '^cmp-' <<<"$all"; }  # false too when Docker doesn't answer
+# Everything in the original but its reading times: kind, mode, owner, size, last change, name.
+listing() { (cd "$ORIGINAL" && find . -printf '%y %m %U:%G %s %T@ %p\n' | LC_ALL=C sort) >"$1"; }
+original_same() {
+  listing "$C/private/original.now" && cmp -s "$C/private/original" "$C/private/original.now" || die original_same
+  ok original_same
+}
 stop_all() {
   local n
+  docker ps -q >/dev/null || die docker
   for n in cmp-lodestar cmp-bitmagnet cmp-postgres; do
     ! running "$n" || docker stop -t 120 "$n" >/dev/null || die "stop_${n#cmp-}"
   done
@@ -73,10 +85,10 @@ inside() { local p; p=$(pid "$1"); shift; nsenter -t "$p" -n "${CLIENT[@]}" "$@"
 lodestar_up() { docker start cmp-lodestar >/dev/null || die lodestar_started; }
 bitmagnet_up() { pg_up; docker start cmp-bitmagnet >/dev/null || die bitmagnet_started; }
 
-# What the three tables Lodestar imports hold: rows, and a sum over a hash of every row. The piece
+# What Lodestar imports from the three tables: rows, and a sum over a hash of every row. The piece
 # hashes count by their length, which is all the importer reads.
 fingerprint() {
-  psql -F ' ' -c "SELECT 'torrents', count(*), sum(hashtextextended(concat_ws('|', info_hash::text, encode(convert_to(name, 'SQL_ASCII'), 'hex'), size, private, files_status, files_count), 0)) FROM torrents" \
+  psql -F ' ' -c "SELECT 'torrents', count(*), sum(hashtextextended(concat_ws('|', info_hash::text, encode(convert_to(name, 'SQL_ASCII'), 'hex'), size, private, files_status, files_count, extract(epoch FROM created_at)), 0)) FROM torrents" \
     -c "SELECT 'files', count(*), sum(hashtextextended(concat_ws('|', info_hash::text, index, encode(convert_to(path, 'SQL_ASCII'), 'hex'), size), 0)) FROM torrent_files" \
     -c "SELECT 'pieces', count(*), sum(hashtextextended(concat_ws('|', info_hash::text, piece_length, octet_length(pieces)), 0)) FROM torrent_pieces"
 }
@@ -84,26 +96,37 @@ fingerprint() {
 case $STEP in
 # ------------------------------------------------------------ before the candidate
 copy)
-  [[ ! -e $C/done ]] || die fresh
-  ! docker ps -a --format '{{.Names}}' | grep -q '^cmp-' && ! docker volume ls --format '{{.Name}}' | grep -q '^cmp-' || die names_free
+  [[ ! -e $C/done && ! -e $C/postgres && ! -L $C/postgres ]] || die fresh
+  none_left || die names_free
+  # Neither may lie in the other, and no link may lead out of the original: the copy would hold the
+  # link, and PostgreSQL would write to what it points at.
+  [[ $ORIGINAL/ != "$C"/* && $C/ != "$ORIGINAL"/* ]] || die original_apart
   [[ $(cat -- "$ORIGINAL/PG_VERSION") == 16 && ! -e $ORIGINAL/postmaster.pid ]] || die original_stopped
-  for t in docker nsenter flock du; do command -v "$t" >/dev/null || die "tool_$t"; done
+  links=$(find "$ORIGINAL" -type l -printf x) && [[ -z $links ]] || die original_links
+  for t in docker nsenter flock du cmp; do command -v "$t" >/dev/null || die "tool_$t"; done
   python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die python
   [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]] || die cgroup_v2
   for i in "$LI" "$BI" "$PG"; do docker image inspect "$i" >/dev/null || die images; done
-  size=$(used_gib "$ORIGINAL")
-  count original_gib "$size"
-  room $((size * 2 + LIBRARY))  # the copy, the compaction of its largest table, and Lodestar's library
-  install -d -m 0700 "$C/private" "$C/results" "$C/secret" "$C/secret/bitmagnet" "$C/done" &&
+  size=$(used_kib "$ORIGINAL")
+  [[ $size =~ ^[1-9][0-9]*$ ]] || die original_size
+  gib=$((size / 1048576 + 1))
+  count original_gib "$gib"
+  room $((gib * 2 + LIBRARY))  # the copy, the compaction of its largest table, and Lodestar's library
+  install -d -m 0700 "$C/private" "$C/results" "$C/secret" "$C/secret/bitmagnet" "$C/done" "$C/postgres" &&
     install -d -m 0700 -o 65532 -g 65532 "$C/secret/reader" "$C/lodestar" || die folders
-  cp -a -- "$ORIGINAL" "$C/postgres" || die copied
+  listing "$C/private/original" || die listed
+  cp -a -- "$ORIGINAL/." "$C/postgres/" || die copied
   list() { (cd "$1" && find . -type f -printf '%s %p\n' | sort -k2); }
   [[ $(list "$ORIGINAL" | sha256sum) == $(list "$C/postgres" | sha256sum) ]] || die copy_whole
+  copied=$(used_kib "$C/postgres")  # nothing at all counts as 0
+  ((copied * 10 >= size * 9 && copied * 10 <= size * 11)) || die copy_size
   chmod -R u+w "$C/postgres" && chown -R 70:70 "$C/postgres" && chmod 700 "$C/postgres" || die copy_owned
+  original_same
   finish
   ;;
 serve)
   needs copy
+  [[ -d $C/postgres && ! -L $C/postgres ]] || die copy_folder
   docker volume create cmp-socket >/dev/null && docker volume create cmp-secrets >/dev/null || die volumes
   docker run --rm --network none -v cmp-secrets:/s -v cmp-socket:/p "$PG" sh -c \
     'umask 077; for n in reader_pw server_pw; do head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" >/s/$n; done
@@ -261,6 +284,7 @@ known)
   inside cmp-bitmagnet known --system bitmagnet --known "$C/private/known.json" | tee -a "$C/results/known.txt"
   [[ ${PIPESTATUS[0]} == 0 ]] || die known_bitmagnet
   stop_all
+  original_same
   finish
   ;;
 # ------------------------------------------------------------ the end
@@ -278,10 +302,12 @@ clean-lodestar)  # another image starts at the step `lodestar` again; what the l
   ;;
 clean-all)  # everything but the results and the logs
   stop_all
+  # Before anything goes: if the original has changed, the copy may be needed.
+  [[ ! -e $C/done && ! -e $C/postgres ]] || original_same
   docker rm -f cmp-lodestar cmp-bitmagnet cmp-postgres cmp-import cmp-vacuum >/dev/null
   docker volume rm cmp-socket cmp-secrets >/dev/null
   rm -rf -- "${C:?}/lodestar" "${C:?}/postgres" "${C:?}/private" "${C:?}/secret" "${C:?}/done"
-  ! docker ps -a --format '{{.Names}}' | grep -q '^cmp-' && ! docker volume ls --format '{{.Name}}' | grep -q '^cmp-' || die cleaned
+  none_left || die cleaned
   ok clean-all
   ;;
 *) die step ;;

@@ -9,6 +9,7 @@ The release candidate's tests run on testerbox, not on lodestar-host (owner, 202
   - The commands are one script with steps, and the client is a file with tests. The old sheet held both as text that nothing ran.
   - Everything has names of its own (`cmp-…`), because `bitmagnet-restore` is testerbox's standing copy and stays.
   - The three tables are compared before and after by a hash over every row, inside PostgreSQL. The old sheet built a separate checker, which read a sample.
+- **The original can't be written to.** It is copied by its real path into a new folder. An original that overlaps the working folder, or holds a link (as a database with a second tablespace does), is refused. A listing of its files, owners, sizes and times is compared after the copy, after the last search and before the clean-up.
 - **bitmagnet's side is done before the candidate exists.** So the candidate's day holds only what needs the candidate.
 - **The disk floor is counted, not taken from the old rule** ("twice the data plus 150 GiB", made for another machine): each step's own peak, and 25 GiB always free (runner). The 93 GiB copy kept there can stay.
 - **The paired crawl isn't part of it.** It comes after the release and gates nothing (runner).
@@ -23,6 +24,6 @@ The release candidate's tests run on testerbox, not on lodestar-host (owner, 202
 - **Its library's checksum is then committed,** so the candidate's run needn't build it again.
 
 ## Tried before testerbox sees it
-- **The whole comparison,** on 4 cores and 15 GB, with bitmagnet 0.10.1 built from its source, PostgreSQL 16 and two Lodestar images, on 60,000 made-up torrents: every step, a second image after `clean-lodestar`, `clean-all`, and the sheet's own command blocks with both emergency stops.
+- **The whole comparison,** on 4 cores and 15 GB, with bitmagnet 0.10.1 built from its source, PostgreSQL 16 and two Lodestar images, on 60,000 made-up torrents: every step, a second image after `clean-lodestar`, `clean-all`, and the sheet's own command blocks with both emergency stops. After the review every step ran again, with the original named by a link: it was the same before and after.
 - **Stand-ins there:** the memory figures were translated from the older cgroup v1, and `systemd-run` and `systemctl` were scripts.
 - **Its speeds say nothing about the real size.**
