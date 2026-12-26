@@ -332,23 +332,29 @@ class Outside(unittest.TestCase):
         self.assertEqual(self.look(everyone, key=False), ["prowlarr: its API asks for a key, now"])
 
     def test_an_earlier_choice_has_to_be_gone(self):
-        asks = "<Config><AuthenticationRequired>{}</AuthenticationRequired></Config>".format
-        for keeps, wrong in (((), []), (("saved",), ["prowlarr: the earlier choice is gone"]),
-                             (("settings",), ["prowlarr: its settings ask everyone again"])):
+        asks = "<Config><AuthenticationRequired>{}</AuthenticationRequired>{}</Config>".format
+        hosts = "<AllowedHosts>{}</AllowedHosts>".format
+        filled = hosts("127.0.0.1,localhost")
+        for before, keeps, wrong in (
+            (hosts(""), (), []), ("<AllowedHosts />", (), []), ("", (), []),
+            (hosts(""), ("saved",), ["prowlarr: the earlier choice is gone"]),
+            (hosts(""), ("settings",), ["prowlarr: its settings ask everyone again"]),
+            (hosts(""), ("hosts",), ["prowlarr: the hosts filled in with it are gone"]),
+        ):
             with tempfile.TemporaryDirectory() as d:
                 folder = Path(d) / "prowlarr"
                 (folder / "home").mkdir(parents=True)
                 saved, settings = folder / "login.json", folder / "home/config.xml"
-                settings.write_text(asks("Enabled"))
+                settings.write_text(asks("Enabled", before))
 
                 def start():
                     # What it starts on: as an earlier build left it.
                     self.assertEqual(json.loads(saved.read_text()), {"format": 1, "ask": "not_local"})
-                    self.assertEqual(settings.read_text(), asks("DisabledForLocalAddresses"))
+                    self.assertEqual(settings.read_text(), asks("DisabledForLocalAddresses", filled))
                     if "saved" not in keeps:
                         saved.unlink()
-                    if "settings" not in keeps:
-                        settings.write_text(asks("Enabled"))
+                    whom = "DisabledForLocalAddresses" if "settings" in keeps else "Enabled"
+                    settings.write_text(asks(whom, filled if "hosts" in keeps else hosts("")))
 
                 k = smoke.Smoke(lib.Report(lambda _: None), mock.Mock(companions=Path(d), start=start), None)
                 for step in ("signed_in", "quiet", "healthy"):

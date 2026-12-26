@@ -824,7 +824,8 @@ fn remove_leftovers(dir: &Path) -> std::io::Result<()> {
 
 /// What a first install can leave before `begun`: the journal's temporary
 /// file and the sandbox record, which is written just before it (or an
-/// older build's uninstall left behind, as it does the login's choice).
+/// older build's uninstall left behind). Nothing writes the login's two
+/// files now: their names stay for folders from before.
 const LEFTOVERS: [&str; 5] = [
     state::STATE_TMP,
     login_ask::LOGIN_FILE,
@@ -3221,7 +3222,7 @@ impl Manager {
 enum Looked {
     /// Its run is over.
     Over,
-    /// As chosen, or an operation holds it: looked at the next time.
+    /// Everyone is asked, or an operation holds it: looked at the next time.
     Settled,
     /// It couldn't be told, or its process was replaced meanwhile.
     Unsettled,

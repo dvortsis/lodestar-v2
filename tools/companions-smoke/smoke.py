@@ -449,7 +449,9 @@ class Smoke:
         # Written over, so that whose files they are stays.
         text = settings.read_bytes()
         self.report.need("prowlarr: its settings ask everyone for a login", asks("Enabled") in text)
-        settings.write_bytes(text.replace(asks("Enabled"), asks("DisabledForLocalAddresses")))
+        text = re.sub(rb"<AllowedHosts>[^<]*</AllowedHosts>|<AllowedHosts */>", b"", text).replace(asks("Enabled"), asks("DisabledForLocalAddresses"))
+        hosts = b"<AllowedHosts>127.0.0.1,localhost</AllowedHosts>"
+        settings.write_bytes(text.replace(b"</Config>", hosts + b"</Config>"))
         saved.write_bytes(b'{"format":1,"ask":"not_local"}')
         self.service.start()
         self.signed_in()
@@ -458,6 +460,7 @@ class Smoke:
         self.healthy("prowlarr", "prowlarr: it's healthy with an earlier choice saved")
         self.report.check("prowlarr: the earlier choice is gone", bool(wait(lambda: not saved.exists(), 30)))
         self.report.check("prowlarr: its settings ask everyone again", asks("Enabled") in settings.read_bytes())
+        self.report.check("prowlarr: the hosts filled in with it are gone", hosts not in settings.read_bytes())
 
     def no_indexers(self) -> None:
         key = self.credential("prowlarr", "api_key")

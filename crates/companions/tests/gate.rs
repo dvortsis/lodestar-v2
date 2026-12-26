@@ -1936,6 +1936,21 @@ async fn everyone_is_asked_whatever_was_saved_before() {
     assert!(pending.finished().await.is_err());
     assert_eq!(m.not_configured(&id), Some("login_not_asked"));
     assert!(w.run.status.lock().unwrap().is_none(), "it's stopped");
+    assert!(choice.exists(), "it hasn't been seen to ask");
+    w.api.not_asked.store(false, Ordering::SeqCst);
+
+    // It goes with the companion, and one left in its folder is no
+    // stranger's: it installs again.
+    m.remove(&id).await.unwrap();
+    assert!(!w.folder().exists());
+    std::fs::create_dir(w.folder()).unwrap();
+    for name in [login_ask::LOGIN_FILE, login_ask::LOGIN_TMP] {
+        std::fs::write(w.folder().join(name), r#"{"format":1,"ask":"not_local"}"#).unwrap();
+    }
+    *w.api.login.lock().unwrap() = state(LoginUser::Nobody, true);
+    m.install(&token()).await.unwrap();
+    assert_eq!(open_to(&w), None);
+    assert!(!choice.exists());
 }
 
 /// While it runs, its login is looked at now and then, and set back if it
@@ -2248,6 +2263,27 @@ async fn a_look_counts_only_for_its_process_and_ends_in_time() {
     wait_for("the next look", || asked() >= before + 2).await;
     assert!(w.run.status.lock().unwrap().is_some(), "it still runs");
     assert_eq!(m.not_configured(&prowlarr()), None);
+}
+
+/// One whose stored API key doesn't open can't be looked at: a running one
+/// is stopped at the next look, and a start is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_whose_stored_key_doesnt_open_is_stopped() {
+    let _g = SERIAL.lock().await;
+    let (w, m) = looked_at(Duration::from_millis(200)).await;
+    let id = prowlarr();
+    // Sealed for another row, so it doesn't open.
+    let other = CredentialKey::new(id.clone(), Field::WebUiPassword);
+    let value = credentials::generate(&w.secrets, &other).unwrap().row.value;
+    let key = CredentialKey::new(id.clone(), Field::ApiKey).row_key();
+    let starts = w.run.starts.load(Ordering::SeqCst);
+    w.rows.put(&SealedRow { key, value }).unwrap();
+    wait_for("it to stop", || w.run.status.lock().unwrap().is_none()).await;
+    assert_eq!(m.not_configured(&id), Some("open"));
+    let pending = m.restart(&id).await.unwrap();
+    assert_eq!(pending.finished().await.unwrap_err().code(), "open");
+    assert!(w.run.status.lock().unwrap().is_none(), "it isn't started");
+    assert_eq!(w.run.starts.load(Ordering::SeqCst), starts);
 }
 
 /// Lodestar's login takes the place of one you made and lost the password

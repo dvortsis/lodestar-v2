@@ -67,7 +67,7 @@ fn capture() {
 struct Fake {
     /// The routes `set_egress` was given.
     calls: Mutex<Vec<EgressSetting>>,
-    /// What was asked of its web login: `None` for Lodestar's own.
+    /// How often Lodestar's own web login was asked for.
     logins: AtomicUsize,
     /// What qBittorrent's restart answers.
     restart: Result<(), CompanionsError>,
