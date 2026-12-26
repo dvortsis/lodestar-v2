@@ -306,7 +306,7 @@ fn split_on_a_streak_moves_as_its_switch_off_cooldown() {
     // Another: now the streak is the soonest by its switch-off end, and it
     // moves to the filter until then.
     sample(&mut s, wide(4), 4, t0);
-    assert!(!s.states.contains_key(&wide(2)));
+    assert!(!s.states.contains(&wide(2)));
     let t1 = t0 + FIRST_FAILURE_BACKOFF;
     s.prune(t1);
     assert!(!s.offer(node(wide(2)), t1), "spilled to its switch-off end");
@@ -339,10 +339,7 @@ fn the_snapshot_lists_cooldowns_not_streaks() {
     let listed: Vec<_> = s.restrictions(t2).collect();
     assert_eq!(listed, [(wide(1), t2 + FULL)]);
     s.prune(t2 + FULL);
-    assert!(
-        !s.states.contains_key(&wide(1)),
-        "the seal ended the streak"
-    );
+    assert!(!s.states.contains(&wide(1)), "the seal ended the streak");
 }
 
 /// A restored restriction replaces a streak (it can't happen: seeding
@@ -467,25 +464,31 @@ proptest! {
                 }
                 _ => {}
             }
-            // Indexes: a plain cooldown is in `expiry` alone; a streak's
-            // short cooldown in `short` and `struck`; a Struck in `struck`.
+            // Orders: a plain cooldown is in `Ends` alone; a streak's short
+            // cooldown in `Short` and `Streaks`; a Struck in `Streaks`.
             let mut plain = 0;
             let mut short = 0;
             let mut struck = 0;
-            for (a, st) in &s.states {
-                match *st {
+            let ends = s.states.soonest(Order::Ends, usize::MAX);
+            let shorts = s.states.soonest(Order::Short, usize::MAX);
+            let streaks = s.states.soonest(Order::Streaks, usize::MAX);
+            for order in [&ends, &shorts, &streaks] {
+                prop_assert!(order.is_sorted());
+            }
+            for (a, st) in s.states.iter() {
+                match st {
                     State::Cooling { until, token: k, struck: false, .. } => {
                         plain += 1;
-                        prop_assert!(s.expiry.contains(&(until, k, *a)));
+                        prop_assert!(ends.contains(&(until, k, a)));
                     }
                     State::Cooling { until, token: k, struck: true, .. } => {
                         short += 1;
-                        prop_assert!(s.short.contains(&(until, k, *a)));
-                        prop_assert!(s.struck.contains(&(forget_of(until), k, *a)));
+                        prop_assert!(shorts.contains(&(until, k, a)));
+                        prop_assert!(streaks.contains(&(forget_of(until), k, a)));
                     }
                     State::Struck { forget, token: k } => {
                         struck += 1;
-                        prop_assert!(s.struck.contains(&(forget, k, *a)));
+                        prop_assert!(streaks.contains(&(forget, k, a)));
                     }
                     State::InFlight { .. } => {}
                 }
@@ -501,9 +504,9 @@ proptest! {
             if !escalate {
                 prop_assert_eq!(s.streak_events(), [0; StreakEvent::ALL.len()]);
             }
-            prop_assert_eq!(s.expiry.len(), plain);
-            prop_assert_eq!(s.short.len(), short);
-            prop_assert_eq!(s.struck.len(), short + struck);
+            prop_assert_eq!(ends.len(), plain);
+            prop_assert_eq!(shorts.len(), short);
+            prop_assert_eq!(streaks.len(), short + struck);
             prop_assert_eq!(s.inflight(), flying.len());
             prop_assert!(s.known() <= capacity);
             if !escalate {
