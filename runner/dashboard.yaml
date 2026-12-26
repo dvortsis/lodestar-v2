@@ -703,6 +703,7 @@ placement:
   - X-release-verify
   - X-release-sheet
   - X-release-level
+  - X-insights-speed
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs

@@ -3,12 +3,12 @@
 //! metric, dimension, stage and reason codes as opaque; their meanings are
 //! defined by the pipeline and are persisted, so append only.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Connection, params};
 
 use crate::sources::SourceId;
-use crate::{Result, Store};
+use crate::{Error, Result, Store};
 
 /// An increment to `rollup_hour`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,11 +104,7 @@ impl Store {
 
     /// The funnel for cohorts in `from..to`.
     pub fn cohorts(&self, from: i64, to: i64) -> Result<Vec<CohortCount>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT cohort, source, stage, reason, count FROM cohort_hour
-             WHERE cohort >= ?1 AND cohort < ?2
-             ORDER BY cohort, source, stage, reason",
-        )?;
+        let mut stmt = self.conn.prepare_cached(COHORT_ROWS)?;
         let rows = stmt.query_map(params![from, to], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
@@ -226,6 +222,124 @@ pub enum RollupBy {
     DimKey,
     /// Every (hour, dim, key) the metric has.
     All,
+}
+
+/// Adds without wrapping: SQL's `sum` refuses an overflow too.
+pub(crate) fn add(to: &mut i64, value: i64) -> Result<()> {
+    *to = to
+        .checked_add(value)
+        .ok_or(Error::Corrupt("an Insights count is too large to add up"))?;
+    Ok(())
+}
+
+/// Sums by (dim, key).
+type Cells = BTreeMap<(u32, i64), i64>;
+
+/// Sums of one metric over `slots` (hours, or UTC days), one list for each
+/// grouping in `bys`, in order. `sql` gives one slot's `(dim, key, value)`
+/// rows for the parameters (slot, metric), in the primary key's order; a
+/// returned row's `hour` is its slot times `hours`.
+///
+/// The slots are walked here and the rows added up as they come. In one
+/// statement over all slots SQLite can't tell that the rows already arrive
+/// in order, and sorted every row again to group them: most of a wide
+/// range's time.
+fn sums_by_slot<const N: usize>(
+    conn: &Connection,
+    sql: &str,
+    metric: u32,
+    slots: std::ops::Range<i64>,
+    hours: i64,
+    bys: [RollupBy; N],
+) -> Result<[Vec<Counter>; N]> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    // Each grouping's rows, and what the slot (or the whole range) adds up
+    // to so far.
+    let mut out: [(Vec<Counter>, Cells); N] = std::array::from_fn(|_| <_>::default());
+    let row = |hour, dim, key, value| Counter {
+        hour,
+        metric,
+        dim,
+        key,
+        value,
+    };
+    for slot in slots {
+        let hour = slot * hours;
+        let mut rows = stmt.query(params![slot, metric])?;
+        while let Some(r) = rows.next()? {
+            let (dim, key, value) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            for (by, (list, cells)) in bys.iter().zip(&mut out) {
+                let cell = match by {
+                    // One row each already.
+                    RollupBy::All => {
+                        list.push(row(hour, dim, key, value));
+                        continue;
+                    }
+                    RollupBy::Total | RollupBy::Hour => (0, 0),
+                    RollupBy::Dim | RollupBy::HourDim => (dim, 0),
+                    RollupBy::Key | RollupBy::HourKey => (0, key),
+                    RollupBy::DimKey => (dim, key),
+                };
+                add(cells.entry(cell).or_insert(0), value)?;
+            }
+        }
+        for (by, (list, cells)) in bys.iter().zip(&mut out) {
+            if matches!(by, RollupBy::Hour | RollupBy::HourDim | RollupBy::HourKey) {
+                while let Some(((dim, key), value)) = cells.pop_first() {
+                    list.push(row(hour, dim, key, value));
+                }
+            }
+        }
+    }
+    let mut bys = bys.into_iter();
+    Ok(out.map(|(mut list, cells)| {
+        let total = bys.next() == Some(RollupBy::Total);
+        list.extend(
+            cells
+                .into_iter()
+                // Nothing at all and a total of 0 read the same.
+                .filter(|&(_, value)| !total || value != 0)
+                .map(|((dim, key), value)| row(0, dim, key, value)),
+        );
+        list
+    }))
+}
+
+/// [`sums_by_slot`] over the primary key's `slot` column of `table`. SQL
+/// adds up what no grouping keeps apart.
+pub(crate) fn table_sums<const N: usize>(
+    conn: &Connection,
+    (table, slot, hours): (&str, &str, i64),
+    metric: u32,
+    slots: std::ops::Range<i64>,
+    bys: [RollupBy; N],
+) -> Result<[Vec<Counter>; N]> {
+    let (cols, tail) = grouped(&bys);
+    let sql = slot_sql(table, slot, cols, tail);
+    sums_by_slot(conn, &sql, metric, slots, hours, bys)
+}
+
+/// The columns and the grouping one slot's SQL needs for `bys`.
+fn grouped(bys: &[RollupBy]) -> (&'static str, &'static str) {
+    use RollupBy::{Dim, Hour, HourDim, Total};
+    if bys.iter().all(|b| matches!(b, Total | Hour)) {
+        ("0, 0, sum(value)", "HAVING count(*) > 0")
+    } else if bys
+        .iter()
+        .all(|b| matches!(b, Total | Hour | Dim | HourDim))
+    {
+        ("dim, 0, sum(value)", "GROUP BY dim ORDER BY dim")
+    } else {
+        ("dim, key, value", "ORDER BY dim, key")
+    }
+}
+
+/// Cohort rows of a range of hours, in the primary key's order.
+const COHORT_ROWS: &str = "SELECT cohort, source, stage, reason, count FROM cohort_hour
+     WHERE cohort >= ?1 AND cohort < ?2 ORDER BY cohort, source, stage, reason";
+
+fn slot_sql(table: &str, slot: &str, cols: &str, tail: &str) -> String {
+    format!("SELECT {cols} FROM {table} WHERE {slot} = ?1 AND metric = ?2 {tail}")
 }
 
 /// Log buckets with consecutive edges a factor 1.1 apart, so a value
@@ -578,7 +692,7 @@ impl Store {
     /// Sums of one metric over hours in `from..to`, grouped `by`, in
     /// order. One primary-key seek per hour (`hour = ? AND metric = ?`),
     /// so the cost follows the hours and that metric's rows, not every
-    /// metric's.
+    /// metric's. Rows are added up as they come (`sums_by_slot`).
     pub fn rollup_sums(
         &self,
         metric: u32,
@@ -586,53 +700,25 @@ impl Store {
         to: i64,
         by: RollupBy,
     ) -> Result<Vec<Counter>> {
-        let (cols, group) = match by {
-            RollupBy::Total => ("0, 0, 0", ""),
-            RollupBy::Hour => ("r.hour, 0, 0", "GROUP BY r.hour ORDER BY r.hour"),
-            RollupBy::Dim => ("0, r.dim, 0", "GROUP BY r.dim ORDER BY r.dim"),
-            RollupBy::Key => ("0, 0, r.key", "GROUP BY r.key ORDER BY r.key"),
-            RollupBy::HourDim => (
-                "r.hour, r.dim, 0",
-                "GROUP BY r.hour, r.dim ORDER BY r.hour, r.dim",
-            ),
-            RollupBy::HourKey => (
-                "r.hour, 0, r.key",
-                "GROUP BY r.hour, r.key ORDER BY r.hour, r.key",
-            ),
-            RollupBy::DimKey => (
-                "0, r.dim, r.key",
-                "GROUP BY r.dim, r.key ORDER BY r.dim, r.key",
-            ),
-            RollupBy::All => (
-                "r.hour, r.dim, r.key",
-                "GROUP BY r.hour, r.dim, r.key ORDER BY r.hour, r.dim, r.key",
-            ),
-        };
-        // `CROSS JOIN` keeps the hour list as the outer loop.
-        let sql = format!(
-            "WITH RECURSIVE h(x) AS (
-                 SELECT ?1 WHERE ?1 < ?2
-                 UNION ALL SELECT x + 1 FROM h WHERE x + 1 < ?2)
-             SELECT {cols}, sum(r.value) FROM h CROSS JOIN rollup_hour r
-             WHERE r.hour = h.x AND r.metric = ?3 {group}"
-        );
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params![from, to, metric], |r| {
-            Ok(Counter {
-                hour: r.get(0)?,
-                metric,
-                dim: r.get(1)?,
-                key: r.get(2)?,
-                value: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
-            })
-        })?;
-        let out: Vec<Counter> = rows.collect::<rusqlite::Result<_>>()?;
-        // An aggregate without GROUP BY returns one row even over nothing.
-        Ok(if by == RollupBy::Total {
-            out.into_iter().filter(|c| c.value != 0).collect()
-        } else {
-            out
-        })
+        let [sums] = self.rollup_sums_each(metric, from, to, [by])?;
+        Ok(sums)
+    }
+
+    /// [`Store::rollup_sums`] for several groupings at once, read once.
+    pub fn rollup_sums_each<const N: usize>(
+        &self,
+        metric: u32,
+        from: i64,
+        to: i64,
+        bys: [RollupBy; N],
+    ) -> Result<[Vec<Counter>; N]> {
+        table_sums(
+            &self.conn,
+            ("rollup_hour", "hour", 1),
+            metric,
+            from..to,
+            bys,
+        )
     }
 
     /// The funnel for cohorts in `from..to`, summed over buckets of
@@ -640,31 +726,38 @@ impl Store {
     /// each row's `cohort` is its bucket's first hour.
     pub fn cohort_sums(&self, from: i64, to: i64, grain: i64) -> Result<Vec<CohortCount>> {
         let grain = grain.max(1);
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT (cohort / ?3) * ?3 AS b, source, stage, reason, sum(count) FROM cohort_hour
-             WHERE cohort >= ?1 AND cohort < ?2
-             GROUP BY b, source, stage, reason ORDER BY b, source, stage, reason",
-        )?;
-        let rows = stmt.query_map(params![from.max(0), to, grain], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, u8>(2)?,
-                r.get::<_, u8>(3)?,
-                r.get::<_, i64>(4)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (cohort, source, stage, reason, count) = row?;
-            Ok(CohortCount {
-                cohort,
-                source: SourceId::from_sql(source)?,
-                stage,
-                reason,
-                count,
-            })
-        })
-        .collect()
+        // Rows come in the primary key's order, so a bucket's rows are
+        // together: they add up here, where SQL would sort them all again.
+        let mut stmt = self.conn.prepare_cached(COHORT_ROWS)?;
+        let mut rows = stmt.query(params![from.max(0), to])?;
+        let mut out = Vec::new();
+        let mut bucket = None;
+        let mut cells: BTreeMap<(i64, u8, u8), i64> = BTreeMap::new();
+        let mut close = |bucket: Option<i64>, cells: &mut BTreeMap<_, _>| -> Result<()> {
+            for ((source, stage, reason), count) in std::mem::take(cells) {
+                out.push(CohortCount {
+                    cohort: bucket.unwrap_or(0),
+                    source: SourceId::from_sql(source)?,
+                    stage,
+                    reason,
+                    count,
+                });
+            }
+            Ok(())
+        };
+        while let Some(r) = rows.next()? {
+            let at = r.get::<_, i64>(0)? / grain * grain;
+            if bucket != Some(at) {
+                close(bucket, &mut cells)?;
+                bucket = Some(at);
+            }
+            add(
+                cells.entry((r.get(1)?, r.get(2)?, r.get(3)?)).or_insert(0),
+                r.get(4)?,
+            )?;
+        }
+        close(bucket, &mut cells)?;
+        Ok(out)
     }
 
     /// The earliest hour any rollup or cohort row holds, hourly or daily
@@ -1130,6 +1223,293 @@ mod tests {
         assert!(s.conn.is_autocommit());
     }
 
+    /// What `rollup_sums`, `rollup_day_sums` and `cohort_sums` asked SQLite
+    /// before they added up in Rust, kept as the measure of the new ones.
+    mod in_sql {
+        use super::*;
+
+        pub fn rollup(
+            s: &Store,
+            (table, slot, hours): (&str, &str, i64),
+            metric: u32,
+            (from, to): (i64, i64),
+            by: RollupBy,
+        ) -> rusqlite::Result<Vec<Counter>> {
+            let (cols, group) = match by {
+                RollupBy::Total => ("0, 0, 0", ""),
+                RollupBy::Hour => ("at, 0, 0", "GROUP BY at ORDER BY at"),
+                RollupBy::Dim => ("0, dim, 0", "GROUP BY dim ORDER BY dim"),
+                RollupBy::Key => ("0, 0, key", "GROUP BY key ORDER BY key"),
+                RollupBy::HourDim => ("at, dim, 0", "GROUP BY at, dim ORDER BY at, dim"),
+                RollupBy::HourKey => ("at, 0, key", "GROUP BY at, key ORDER BY at, key"),
+                RollupBy::DimKey => ("0, dim, key", "GROUP BY dim, key ORDER BY dim, key"),
+                RollupBy::All => (
+                    "at, dim, key",
+                    "GROUP BY at, dim, key ORDER BY at, dim, key",
+                ),
+            };
+            let mut stmt = s.conn.prepare(&format!(
+                "WITH RECURSIVE h(x) AS (
+                     SELECT ?1 WHERE ?1 < ?2
+                     UNION ALL SELECT x + 1 FROM h WHERE x + 1 < ?2),
+                 r AS (SELECT {slot} * {hours} AS at, dim, key, value
+                       FROM h CROSS JOIN {table} WHERE {slot} = h.x AND metric = ?3)
+                 SELECT {cols}, sum(value) FROM r {group}"
+            ))?;
+            let rows = stmt.query_map(params![from, to, metric], |r| {
+                Ok(Counter {
+                    hour: r.get(0)?,
+                    metric,
+                    dim: r.get(1)?,
+                    key: r.get(2)?,
+                    value: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                })
+            })?;
+            rows.filter(|c| by != RollupBy::Total || !matches!(c, Ok(c) if c.value == 0))
+                .collect()
+        }
+
+        pub fn cohorts(s: &Store, from: i64, to: i64, grain: i64) -> Vec<CohortCount> {
+            let mut stmt = s
+                .conn
+                .prepare(
+                    "SELECT (cohort / ?3) * ?3 AS b, source, stage, reason, sum(count)
+                     FROM cohort_hour WHERE cohort >= ?1 AND cohort < ?2
+                     GROUP BY b, source, stage, reason ORDER BY b, source, stage, reason",
+                )
+                .unwrap();
+            stmt.query_map(params![from.max(0), to, grain.max(1)], |r| {
+                Ok(CohortCount {
+                    cohort: r.get(0)?,
+                    source: SourceId::from_sql(r.get(1)?).unwrap(),
+                    stage: r.get(2)?,
+                    reason: r.get(3)?,
+                    count: r.get(4)?,
+                })
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        }
+    }
+
+    const EVERY: [RollupBy; 8] = [
+        RollupBy::Total,
+        RollupBy::Hour,
+        RollupBy::Dim,
+        RollupBy::Key,
+        RollupBy::HourDim,
+        RollupBy::HourKey,
+        RollupBy::DimKey,
+        RollupBy::All,
+    ];
+
+    /// Every reading of the range, the new way and the old: the same rows
+    /// in the same order. Returns how many rows were compared.
+    fn same_as_in_sql(s: &Store, from: i64, to: i64) -> usize {
+        let mut n = 0;
+        // 9 has no rows at all, and 12 adds up to 0.
+        for metric in [1, 4, 9, 10, 11, 12, 14] {
+            let (d0, d1) = (from.div_euclid(24), to.div_euclid(24));
+            for by in EVERY {
+                let hours = s.rollup_sums(metric, from, to, by).unwrap();
+                let days = s.rollup_day_sums(metric, d0, d1, by).unwrap();
+                let at = format!("metric {metric}, {from}..{to}, {by:?}");
+                assert_eq!(
+                    hours,
+                    in_sql::rollup(s, ("rollup_hour", "hour", 1), metric, (from, to), by).unwrap(),
+                    "{at}"
+                );
+                assert_eq!(
+                    days,
+                    in_sql::rollup(s, ("rollup_day", "day", 24), metric, (d0, d1), by).unwrap(),
+                    "days, {at}"
+                );
+                n += hours.len() + days.len();
+            }
+            // Read once for all of them, and for the pair the overview asks.
+            let all = s.rollup_sums_each(metric, from, to, EVERY).unwrap();
+            for (by, got) in EVERY.into_iter().zip(all) {
+                assert_eq!(got, s.rollup_sums(metric, from, to, by).unwrap(), "{by:?}");
+            }
+        }
+        for grain in [-1, 0, 1, 7, 24] {
+            let got = s.cohort_sums(from, to, grain).unwrap();
+            assert_eq!(
+                got,
+                in_sql::cohorts(s, from, to, grain),
+                "{from}..{to} by {grain}"
+            );
+            n += got.len();
+        }
+        n
+    }
+
+    /// A made-up year, random with a fixed seed: hours and days without a
+    /// row, counts below 0 and at 0, dims and keys that come and go. Read
+    /// before and after a compaction and a restart, with the open hour
+    /// growing in between.
+    #[test]
+    fn sums_are_what_sql_gave() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("insights.db");
+        let mut s = Store::open(&path, crate::StoreConfig::default()).unwrap();
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |n: u64| {
+            // splitmix64
+            seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (z ^ (z >> 31)) % n
+        };
+        let open = H.div_euclid(24) * 24 + 13;
+        let mut hour = |h: i64, counters: &mut Vec<Counter>, cohorts: &mut Vec<CohortCount>| {
+            for metric in [1, 4, 10, 11, 14] {
+                for _ in 0..next(6) {
+                    counters.push(Counter {
+                        hour: h,
+                        metric,
+                        dim: [0, 1, 2, 7, u32::MAX][next(5) as usize],
+                        key: [i64::MIN, -3, 0, 1, 40, i64::MAX][next(6) as usize],
+                        value: [0, 1, 1, 9, 1 << 40, -2][next(6) as usize],
+                    });
+                }
+            }
+            for _ in 0..next(5) {
+                cohorts.push(CohortCount {
+                    cohort: h,
+                    source: SourceId::from_sql(next(3) as i64).unwrap(),
+                    stage: next(7) as u8,
+                    reason: next(3) as u8,
+                    count: 1 + next(50) as i64,
+                });
+            }
+        };
+        let mut write = |hours: std::ops::Range<i64>, s: &mut Store| {
+            let (mut counters, mut cohorts) = (Vec::new(), Vec::new());
+            for h in hours {
+                // Ten days off, a night off every week, and any hour now and then.
+                let day = h.div_euclid(24);
+                if day % 97 < 10 || (day % 7 == 0 && h % 24 < 9) || h % 31 == 0 {
+                    continue;
+                }
+                hour(h, &mut counters, &mut cohorts);
+            }
+            assert!(!counters.is_empty());
+            s.write(&crate::WriteBatch {
+                counters: &counters,
+                cohorts: &cohorts,
+                ..crate::WriteBatch::default()
+            })
+            .unwrap();
+        };
+        write(open - 365 * 24..open + 1, &mut s);
+        // Two counts that cancel out, and an hour before 1970, which only
+        // a wrong clock gives.
+        let odd = |hour, metric, value| Counter {
+            hour,
+            metric,
+            dim: 0,
+            key: 0,
+            value,
+        };
+        s.write(&crate::WriteBatch {
+            counters: &[odd(open, 12, 5), odd(open - 1, 12, -5), odd(-5, 4, 1)],
+            cohorts: &[CohortCount {
+                cohort: -5,
+                source: SourceId::from_sql(0).unwrap(),
+                stage: 1,
+                reason: 0,
+                count: 3,
+            }],
+            ..crate::WriteBatch::default()
+        })
+        .unwrap();
+        let ranges = [
+            (open - 23, open + 1),
+            (open - 7 * 24, open + 1),
+            (open - 30 * 24, open + 1),
+            (open - 365 * 24, open + 24),
+            // On, just before and just after a day's boundary.
+            (open - 13 - 24, open - 13),
+            (open - 13 - 25, open - 14),
+            (open - 13 - 23, open - 12),
+            // One hour, none, and the wrong way round.
+            (open, open + 1),
+            (open, open),
+            (open + 1, open - 40),
+            (-30, 5),
+            (0, 1 << 11),
+        ];
+        let all =
+            |s: &Store| -> usize { ranges.iter().map(|&(a, b)| same_as_in_sql(s, a, b)).sum() };
+        assert!(all(&s) > 100_000);
+        // The open hour grows, the program stops and starts within it, and
+        // the next one begins.
+        write(open..open + 1, &mut s);
+        drop(s);
+        let mut s = Store::open(&path, crate::StoreConfig::default()).unwrap();
+        write(open..open + 1, &mut s);
+        write(open + 1..open + 2, &mut s);
+        // Older days move to the day tables; late counts stay hourly.
+        let done = s
+            .compact_rollups(crate::CompactOptions {
+                now: open * 3600,
+                keep_days: 30,
+                hold_from_day: None,
+                budget: std::time::Duration::from_secs(600),
+                kind: &|_| Some(crate::Aggregation::Sum),
+            })
+            .unwrap();
+        assert!(done.done && done.days > 200, "{done:?}");
+        write(open - 200 * 24..open - 198 * 24, &mut s);
+        assert!(all(&s) > 50_000);
+    }
+
+    /// SQL's `sum` refuses to add past the end of an integer, and so does
+    /// this: an error, never a wrong figure.
+    #[test]
+    fn a_sum_too_large_is_an_error() {
+        let mut s = store();
+        let row = |hour, key, value| Counter {
+            hour,
+            metric: 4,
+            dim: 0,
+            key,
+            value,
+        };
+        s.add_counters(&[row(H, 0, i64::MAX), row(H + 1, 0, 1)])
+            .unwrap();
+        let sql = |by| in_sql::rollup(&s, ("rollup_hour", "hour", 1), 4, (H, H + 2), by);
+        for by in EVERY {
+            let got = s.rollup_sums(4, H, H + 2, by);
+            assert_eq!(got.is_ok(), sql(by).is_ok(), "{by:?}");
+            assert_eq!(
+                got.is_ok(),
+                matches!(
+                    by,
+                    RollupBy::Hour | RollupBy::HourDim | RollupBy::HourKey | RollupBy::All
+                )
+            );
+        }
+        let huge = |cohort| CohortCount {
+            cohort,
+            source: SourceId::from_sql(0).unwrap(),
+            stage: 1,
+            reason: 0,
+            count: i64::MAX,
+        };
+        let day = H.div_euclid(24) * 24;
+        s.write(&crate::WriteBatch {
+            cohorts: &[huge(day), huge(day + 1)],
+            ..crate::WriteBatch::default()
+        })
+        .unwrap();
+        assert_eq!(s.cohort_sums(day, day + 2, 1).unwrap().len(), 2);
+        assert!(s.cohort_sums(day, day + 2, 24).is_err());
+    }
+
     /// Every read the overview makes is an indexed seek, never a scan of
     /// a table (§10.9: ≤ 50 ms whatever the index size).
     #[test]
@@ -1188,23 +1568,16 @@ mod tests {
                 .unwrap()
                 .join("\n")
         };
-        let rollup = "WITH RECURSIVE h(x) AS (SELECT ?1 WHERE ?1 < ?2 UNION ALL SELECT x + 1 FROM h WHERE x + 1 < ?2)
-             SELECT r.hour, r.dim, 0, sum(r.value) FROM h CROSS JOIN rollup_hour r
-             WHERE r.hour = h.x AND r.metric = ?3 GROUP BY r.hour, r.dim";
-        // The stage pages' grouping (`RollupBy::All`).
-        let rollup_all = "WITH RECURSIVE h(x) AS (SELECT ?1 WHERE ?1 < ?2 UNION ALL SELECT x + 1 FROM h WHERE x + 1 < ?2)
-             SELECT r.hour, r.dim, r.key, sum(r.value) FROM h CROSS JOIN rollup_hour r
-             WHERE r.hour = h.x AND r.metric = ?3 GROUP BY r.hour, r.dim, r.key
-             ORDER BY r.hour, r.dim, r.key";
-        let cohorts =
-            "SELECT (cohort / ?3) * ?3 AS b, source, stage, reason, sum(count) FROM cohort_hour
-             WHERE cohort >= ?1 AND cohort < ?2 GROUP BY b, source, stage, reason";
+        // One hour's rows, as `table_sums` asks for them.
+        let slot = |by| {
+            let (cols, tail) = grouped(&[by]);
+            slot_sql("rollup_hour", "hour", cols, tail)
+        };
+        let rollup: &str = &slot(RollupBy::HourDim);
+        let rollup_all: &str = &slot(RollupBy::All);
+        let rollup_total: &str = &slot(RollupBy::Hour);
         let events =
             "SELECT at, kind, detail FROM events WHERE at >= ?1 AND at < ?2 ORDER BY at, id";
-        // `cohorts()` as prepared, for the recent hours.
-        let raw = "SELECT cohort, source, stage, reason, count FROM cohort_hour
-             WHERE cohort >= ?1 AND cohort < ?2
-             ORDER BY cohort, source, stage, reason";
         let before = "SELECT at, kind, detail FROM events WHERE at < ? AND kind IN (?, ?)
              ORDER BY at DESC, id DESC LIMIT 1";
         let watermarks =
@@ -1215,21 +1588,21 @@ mod tests {
         for (sql, params, want) in [
             (
                 rollup,
-                &[1, 2, 3][..],
-                "SEARCH r USING PRIMARY KEY (hour=? AND metric=?)",
+                &[1, 2][..],
+                "SEARCH rollup_hour USING PRIMARY KEY (hour=? AND metric=?)",
             ),
             (
                 rollup_all,
-                &[1, 2, 3][..],
-                "SEARCH r USING PRIMARY KEY (hour=? AND metric=?)",
+                &[1, 2][..],
+                "SEARCH rollup_hour USING PRIMARY KEY (hour=? AND metric=?)",
             ),
             (
-                cohorts,
-                &[1, 2, 24][..],
-                "SEARCH cohort_hour USING PRIMARY KEY (cohort>? AND cohort<?)",
+                rollup_total,
+                &[1, 2][..],
+                "SEARCH rollup_hour USING PRIMARY KEY (hour=? AND metric=?)",
             ),
             (
-                raw,
+                COHORT_ROWS,
                 &[1, 2][..],
                 "SEARCH cohort_hour USING PRIMARY KEY (cohort>? AND cohort<?)",
             ),
@@ -1256,6 +1629,8 @@ mod tests {
         ] {
             let p = plan(sql, params);
             assert!(p.contains(want), "{sql}\n{p}");
+            // Rows in the key's order are never sorted again.
+            assert!(!p.contains("TEMP B-TREE"), "{sql}\n{p}");
             for table in [
                 "rollup_hour",
                 "cohort_hour",
@@ -1266,14 +1641,8 @@ mod tests {
                 assert!(!p.contains(&format!("SCAN {table}")), "{sql}\n{p}");
             }
         }
-        // The SQL above is the store's own.
+        // The SQL written out above is the store's own.
         let src = include_str!("insights.rs");
-        for frag in [
-            "SELECT (cohort / ?3) * ?3 AS b",
-            "ORDER BY at DESC, id DESC LIMIT 1",
-            "CROSS JOIN rollup_hour r",
-        ] {
-            assert!(src.contains(frag));
-        }
+        assert!(src.contains("ORDER BY at DESC, id DESC LIMIT 1"));
     }
 }

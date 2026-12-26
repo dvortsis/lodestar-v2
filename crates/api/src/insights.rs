@@ -1088,19 +1088,15 @@ fn read_period(
         cb
     };
     let cut = cutoff(w, now_h).max(split);
+    let [newly_by_hour, newly_by_dim] = store.rollup_sums_each(
+        metric::NEWLY_SEARCHABLE,
+        split,
+        w.to_h,
+        [RollupBy::HourKey, RollupBy::DimKey],
+    )?;
     let mut rows = PeriodRows {
-        newly_by_hour: store.rollup_sums(
-            metric::NEWLY_SEARCHABLE,
-            split,
-            w.to_h,
-            RollupBy::HourKey,
-        )?,
-        newly_by_dim: store.rollup_sums(
-            metric::NEWLY_SEARCHABLE,
-            split,
-            w.to_h,
-            RollupBy::DimKey,
-        )?,
+        newly_by_hour,
+        newly_by_dim,
         stored_by_hour: store.rollup_sums(metric::STORED, split, w.to_h, RollupBy::Hour)?,
         coverage: store.rollup_sums(metric::COVERAGE, split, w.to_h, RollupBy::HourDim)?,
         cohorts_old: store.cohort_sums(split, cut, w.grain)?,

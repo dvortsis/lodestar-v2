@@ -24,7 +24,9 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::insights::{CohortCount, Counter, RollupBy, SEARCHABLE_CHUNK, SearchableCodes};
+use crate::insights::{
+    CohortCount, Counter, RollupBy, SEARCHABLE_CHUNK, SearchableCodes, table_sums,
+};
 use crate::insights::{HARVESTED_STAGE, UNCLASSIFIED, log_bucket};
 use crate::sources::SourceId;
 use crate::{Result, Store};
@@ -355,51 +357,14 @@ impl Store {
         to_day: i64,
         by: RollupBy,
     ) -> Result<Vec<Counter>> {
-        let (cols, group) = match by {
-            RollupBy::Total => ("0, 0, 0", ""),
-            RollupBy::Hour => ("r.day * 24, 0, 0", "GROUP BY r.day ORDER BY r.day"),
-            RollupBy::Dim => ("0, r.dim, 0", "GROUP BY r.dim ORDER BY r.dim"),
-            RollupBy::Key => ("0, 0, r.key", "GROUP BY r.key ORDER BY r.key"),
-            RollupBy::HourDim => (
-                "r.day * 24, r.dim, 0",
-                "GROUP BY r.day, r.dim ORDER BY r.day, r.dim",
-            ),
-            RollupBy::HourKey => (
-                "r.day * 24, 0, r.key",
-                "GROUP BY r.day, r.key ORDER BY r.day, r.key",
-            ),
-            RollupBy::DimKey => (
-                "0, r.dim, r.key",
-                "GROUP BY r.dim, r.key ORDER BY r.dim, r.key",
-            ),
-            RollupBy::All => (
-                "r.day * 24, r.dim, r.key",
-                "GROUP BY r.day, r.dim, r.key ORDER BY r.day, r.dim, r.key",
-            ),
-        };
-        let sql = format!(
-            "WITH RECURSIVE d(x) AS (
-                 SELECT ?1 WHERE ?1 < ?2
-                 UNION ALL SELECT x + 1 FROM d WHERE x + 1 < ?2)
-             SELECT {cols}, sum(r.value) FROM d CROSS JOIN rollup_day r
-             WHERE r.day = d.x AND r.metric = ?3 {group}"
-        );
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params![from_day, to_day, metric], |r| {
-            Ok(Counter {
-                hour: r.get(0)?,
-                metric,
-                dim: r.get(1)?,
-                key: r.get(2)?,
-                value: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
-            })
-        })?;
-        let out: Vec<Counter> = rows.collect::<rusqlite::Result<_>>()?;
-        Ok(if by == RollupBy::Total {
-            out.into_iter().filter(|c| c.value != 0).collect()
-        } else {
-            out
-        })
+        let [sums] = table_sums(
+            &self.conn,
+            ("rollup_day", "day", 24),
+            metric,
+            from_day..to_day,
+            [by],
+        )?;
+        Ok(sums)
     }
 
     /// Sums of one metric over hours `from..to` by a range scan of
@@ -1715,20 +1680,16 @@ mod tests {
         };
         let src = include_str!("insights_days.rs");
         for (sql, n, want) in [
+            // One day's rows, as `table_sums` asks for them.
             (
-                "WITH RECURSIVE d(x) AS (SELECT ?1 WHERE ?1 < ?2 UNION ALL SELECT x + 1 FROM d WHERE x + 1 < ?2)
-                 SELECT r.day * 24, r.dim, 0, sum(r.value) FROM d CROSS JOIN rollup_day r
-                 WHERE r.day = d.x AND r.metric = ?3 GROUP BY r.day, r.dim ORDER BY r.day, r.dim",
-                3,
-                "SEARCH r USING PRIMARY KEY (day=? AND metric=?)",
+                "SELECT dim, 0, sum(value) FROM rollup_day WHERE day = ?1 AND metric = ?2 GROUP BY dim ORDER BY dim",
+                2,
+                "SEARCH rollup_day USING PRIMARY KEY (day=? AND metric=?)",
             ),
             (
-                "WITH RECURSIVE d(x) AS (SELECT ?1 WHERE ?1 < ?2 UNION ALL SELECT x + 1 FROM d WHERE x + 1 < ?2)
-                 SELECT r.day * 24, r.dim, r.key, sum(r.value) FROM d CROSS JOIN rollup_day r
-                 WHERE r.day = d.x AND r.metric = ?3 GROUP BY r.day, r.dim, r.key
-                 ORDER BY r.day, r.dim, r.key",
-                3,
-                "SEARCH r USING PRIMARY KEY (day=? AND metric=?)",
+                "SELECT dim, key, value FROM rollup_day WHERE day = ?1 AND metric = ?2 ORDER BY dim, key",
+                2,
+                "SEARCH rollup_day USING PRIMARY KEY (day=? AND metric=?)",
             ),
             (
                 "SELECT (hour / 24) * 24 AS d, dim, key, sum(value) FROM rollup_hour
@@ -1749,11 +1710,7 @@ mod tests {
                 3,
                 "SEARCH rollup_hour USING PRIMARY KEY (hour>? AND hour<?)",
             ),
-            (
-                "SELECT key, value FROM insights_state",
-                0,
-                "insights_state",
-            ),
+            ("SELECT key, value FROM insights_state", 0, "insights_state"),
             (
                 "SELECT DISTINCT metric FROM rollup_hour WHERE hour >= ?1 AND hour < ?2",
                 2,
@@ -1796,14 +1753,19 @@ mod tests {
         ] {
             let p = plan(sql, n);
             assert!(p.contains(want), "{sql}\n{p}");
-            for t in ["rollup_hour", "rollup_day", "cohort_hour", "cohort_day", "torrents"] {
+            for t in [
+                "rollup_hour",
+                "rollup_day",
+                "cohort_hour",
+                "cohort_day",
+                "torrents",
+            ] {
                 assert!(!p.contains(&format!("SCAN {t}")), "{sql}\n{p}");
             }
         }
         // The fragments above are the module's own SQL: each is there
         // once in the code and once in this list.
         for frag in [
-            "FROM d CROSS JOIN rollup_day r",
             "SELECT day * 24, source, stage, reason, count FROM cohort_day",
             "FROM torrents WHERE id >= ?1 AND id < ?2",
             "SELECT DISTINCT hour / 24 FROM rollup_hour WHERE hour >= 0 AND hour < ?1",
