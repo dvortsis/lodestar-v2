@@ -565,7 +565,8 @@ const eventNamesLimits = {
 	// runner §2.26, X-gluetun-restart-recover: measured 6460 B with the two network-watch events, + 10%.
 	// runner §2.26, X-nightly-off-v1: measured 7.14 kB (size:ci) with the update-channel-moved event.
 	// runner §2.26, X-sec-SD-12: measured 7.28 kB with the rollback's credentials event.
-	system: '7300 B',
+	// X-update-outcomes (runner's under-100 B rule, 2026-12-26): 7,300 → 7,355 B, measured 7,343 B: `update.rollback_failed`.
+	system: '7355 B',
 	// runner §2.26, X-sec-SD-01: measured 1715 B with the old-page sign-in event, rounded up to 64 B.
 	// runner §2.26, X-sec-SD-22: measured 1812 B with the full-list event, rounded up to 64 B.
 	auth: '1856 B',
@@ -2046,7 +2047,9 @@ export default [
 																// X-va-settings-b (runner §2.26, 2026-12-25): 45,248 → 45,283 B, measured 45,271 B.
 																// X-update-failure-words (runner §2.26, 2026-12-26): 45,105 → 45,493 B, measured 45,481 B (main 45,082 B): why a
 																// rollback didn't happen, in words (en, zh).
-																'45493 B'
+																// X-update-outcomes (runner §2.26, 2026-12-26): 45,493 → 45,653 B, measured 45,641 B: a rollback that waits for
+																// Windows has a notice, one that stopped has words, and the newer of two answers wins.
+																'45653 B'
 															: '45 KB'
 		)
 	),
