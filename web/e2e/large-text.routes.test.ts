@@ -34,7 +34,7 @@ const SHOWS: Record<string, string[]> = {
 	'help-chapter': ['Read the full guide'],
 	'not-found': ['Go to Search'],
 	logs: ['message 2'],
-	settings: ['Workers offline: 1', 'Errors to the Windows Event Log'],
+	settings: ['Workers offline: 1', 'Total size cap'],
 	'settings-about': ['Copy version info', 'Data formats'],
 	'settings-appearance': ['LODESTAR_SHOW_ADULT'],
 	'settings-blocklists': ['Lists are downloaded directly'],

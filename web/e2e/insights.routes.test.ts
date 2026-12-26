@@ -491,7 +491,7 @@ test.describe('crawler controls', () => {
 		await go('/insights');
 		await page.getByTestId('insights-pause').click();
 		await expect(page.getByTestId('insights-crawler-error')).toContainText(
-			'Could not pause the crawler'
+			"Couldn't pause the crawler"
 		);
 		await expect(page.getByTestId('insights-pause')).toBeVisible();
 	});
