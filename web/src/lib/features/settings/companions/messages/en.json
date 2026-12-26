@@ -2,7 +2,7 @@
 	"$schema": "https://inlang.com/schema/inlang-message-format",
 	"settings_companions_title": "Companions",
 	"settings_companions_purpose": "Download and manage the helper programs Lodestar can run beside itself: qBittorrent, Prowlarr and FlareSolverr.",
-	"settings_companions_heading": "Companions",
+	"settings_companions_heading": "Your companions",
 	"settings_companions_intro": "Companions are separate programs that Lodestar can download, start and stop for you. Nothing is downloaded until you confirm it.",
 	"settings_companions_off": "Companions are switched off in this copy of Lodestar.",
 	"settings_companions_load_failed": "The list of companions couldn't be loaded.",

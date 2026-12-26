@@ -55,7 +55,7 @@
 	"settings_find_part_logging_events": "事件 | 详细程度 级别 调试",
 	"settings_find_part_logging_data": "日志内容 | 种子详情 名称 哈希 隐私 地址",
 	"settings_find_part_logging_optins": "仅在你选择加入时记录",
-	"settings_find_part_logging_files": "日志文件 | 下载 删除 轮换",
+	"settings_find_part_logging_files": "已有的日志文件 | 下载 删除 轮换",
 	"settings_find_part_security_password": "修改密码",
 	"settings_find_part_security_sessions": "会话 | 退出登录 注销 设备 浏览器",
 	"settings_find_part_security_keys": "API 密钥和订阅令牌 | 令牌 Prowlarr Sonarr RSS",

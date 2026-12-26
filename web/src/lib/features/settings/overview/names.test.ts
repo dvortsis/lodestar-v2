@@ -11,7 +11,7 @@ import type { FieldKey } from '../form/types';
 import { FIELD_SCREENS } from '../shell/find';
 import { HAND_BUILT_FIELDS } from '../shell/find-parts';
 import { INERT, screens } from '../shell/screens';
-import { changedFromDefault } from './logic';
+import { changedFromDefault, UNUSED } from './logic';
 import { labelKey, NAMES, nameOf, valueOf } from './names';
 
 // B2's golden `GET /settings`: every field the server has.
@@ -24,12 +24,15 @@ const text = readFileSync(
 );
 const golden = JSON.parse(text.slice(text.indexOf('\n') + 1));
 const view = indexView(golden);
-const specs = view.fieldsOf(golden.sections.map((s: { section: string }) => s.section));
+const specs = view
+	.fieldsOf(golden.sections.map((s: { section: string }) => s.section))
+	.filter((s) => !UNUSED.test(s.key));
 const spec = (key: string) => view.spec(key as FieldKey)!;
 
 /** The screens' own words, where one has the same: the copies in NAMES must match them. */
 const SAME: Readonly<Record<string, readonly (() => string)[]>> = {
 	'content.show_adult': [m.appearance_adult_label],
+	'content.torznab_adult': [m.settings_outputs_torznab_adult_heading],
 	'content.export_adult': [m.settings_outputs_adult_heading],
 	'updates.mode': [
 		m.settings_updates_how_heading,
@@ -252,6 +255,9 @@ describe('where a changed setting is listed', () => {
 			})),
 			own
 		);
+		expect(
+			groups.flatMap((g) => g.rows.map((r) => r.spec.key)).filter((k) => UNUSED.test(k))
+		).toEqual([]);
 		const wrong: string[] = [];
 		let links = 0;
 		for (const g of groups)

@@ -333,7 +333,8 @@
 	}
 	/* An alert's own fact and a warning don't fit one line: the raw name's free line takes the rest,
 	   so the warning keeps its words. A version's title has that line already. */
-	.rr-row:not(.rr-compact, .cl-row > *) .rr-facts:has(> .rr-extra + .rr-badges) {
+	.rr-row:not(.rr-compact, .cl-row > *)
+		.rr-facts:has(> .rr-extra + .rr-badges > :not(.rr-optional)) {
 		height: 2lh;
 		row-gap: 0;
 		align-content: start;

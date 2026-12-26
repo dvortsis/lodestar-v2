@@ -1,0 +1,11 @@
+# X-dr-small-b decisions
+
+The other half of the 1.0 design review's small findings: Settings, Insights, Help, Welcome, the Chinese wording, and two choices the runner made. The first half is X-dr-small-a.
+
+- **Outputs → Torznab has a switch for adult torrents** (`content.torznab_adult`; runner). The setting worked, but no screen had it. It is off by default, says the same as the exports' switch and asks the same 18+ question; the server and its defaults are unchanged. Settings → Overview links to it.
+- **Two settings that do nothing yet are no longer listed on the Overview** (`content.stremio_adult`, `logging.event_log_errors`; runner). The server still keeps them.
+- **Notifications → Email recommends neither TLS nor STARTTLS** (runner). Both encrypt, and which one works depends on the mail server, so the help gives the port that goes with each. "TLS (recommended)" stood beside a default of STARTTLS.
+- **Selected text has the theme's own colours:** the filled button's pair, which the theme compiler already holds to 4.5:1 in every theme. The browser's own went as low as 3.3:1.
+- **One Chinese name per thing** (runner; `docs/ui-glossary.md` §2 has the names). Crawler, Peer, Companion, Alert, Blocklist, Compare and Serve each had two or three.
+- **Numbers under 10,000 are grouped in Chinese** ("1,988"), as the locale formats them and as the full counts beside them already were.
+- **"couldn't", not "could not"**, everywhere in the interface, with the other contractions.

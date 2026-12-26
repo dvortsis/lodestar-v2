@@ -139,6 +139,6 @@ describe('Language & region', () => {
 	it('says so when the server has no region fields', async () => {
 		index.load = () => Promise.resolve({ fieldsOf: () => [] });
 		await open();
-		await until(() => expect(screen.getByText(/does not provide settings/)).toBeTruthy());
+		await until(() => expect(screen.getByText(/doesn't provide settings/)).toBeTruthy());
 	});
 });

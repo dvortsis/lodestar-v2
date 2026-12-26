@@ -711,6 +711,7 @@ placement:
   - X-update-notice-guide
   - X-update-failure-words
   - X-pill-focus
+  - X-dr-small-b
   - X-requeue-size-v10
   - X-release-publish-needs
   - X-release-publish-job

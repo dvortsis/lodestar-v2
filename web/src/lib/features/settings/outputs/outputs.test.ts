@@ -37,7 +37,10 @@ const CONTENT = (exportAdult: boolean) => ({
 	section: 'content',
 	revision: 1,
 	restart_required: [],
-	fields: { export_adult: { value: exportAdult, env: null, read_only: false, source: 'default' } }
+	fields: {
+		export_adult: { value: exportAdult, env: null, read_only: false, source: 'default' },
+		torznab_adult: { value: false, env: null, read_only: false, source: 'default' }
+	}
 });
 let jobs: unknown[];
 
@@ -322,6 +325,8 @@ describe('Torznab', () => {
 	});
 });
 
+const toggleOf = (id: string) => screen.getByTestId(id) as HTMLInputElement;
+
 describe('bitmagnet export', () => {
 	it('says what is always left out, and links to the bitmagnet format', async () => {
 		render(OutputsScreen);
@@ -378,6 +383,33 @@ describe('bitmagnet export', () => {
 		// Turning it off asks nothing.
 		await until(() => expect(screen.queryByRole('dialog')).toBeNull());
 		expect(writes()).toHaveLength(2);
+	});
+
+	it('asks the same question for Torznab, on its own setting', async () => {
+		render(OutputsScreen);
+		const toggle = (await screen.findByTestId('outputs-torznab-adult')) as HTMLInputElement;
+		expect(toggle.checked).toBe(false);
+		await fireEvent.click(toggle);
+		const dialog = await screen.findByRole(
+			'dialog',
+			{ name: 'Include adult torrents in Torznab?' },
+			{ timeout: 10_000 }
+		);
+		expect(within(dialog).getByText(/18/)).toBeTruthy();
+		expect(writes()).toEqual([]);
+		await fireEvent.click(within(dialog).getByTestId('outputs-adult-include'));
+		await until(() =>
+			expect(writes()).toEqual([
+				{
+					method: 'PATCH',
+					path: '/settings/content',
+					body: { torznab_adult: true, confirm_adult: true }
+				}
+			])
+		);
+		await until(() => expect(toggleOf('outputs-torznab-adult').checked).toBe(true));
+		// The exports' own switch hasn't moved.
+		expect(toggleOf('outputs-adult').checked).toBe(false);
 	});
 
 	it('a refused change says so and the switch shows the server value', async () => {
@@ -683,7 +715,8 @@ describe('bitmagnet export', () => {
 			body: { error: { code: 'internal', message: 'x' } }
 		});
 		render(OutputsScreen);
-		expect(await screen.findByText("Couldn't load this setting.")).toBeTruthy();
+		// Torznab's own switch and this one read the same section.
+		await until(() => expect(screen.getAllByText("Couldn't load this setting.")).toHaveLength(2));
 		expect(screen.queryByTestId('outputs-adult')).toBeNull();
 		replies['GET /settings/content'] = () => ({ status: 200, body: CONTENT(true) });
 		await fireEvent.click(

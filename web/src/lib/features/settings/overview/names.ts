@@ -15,7 +15,6 @@ import type { FieldSpec } from '../form/types';
 export const NAMES: Readonly<Record<string, () => string>> = {
 	'content.show_adult': m.settings_overview_name_show_adult,
 	'content.torznab_adult': m.settings_overview_name_torznab_adult,
-	'content.stremio_adult': m.settings_overview_name_stremio_adult,
 	'content.export_adult': m.settings_overview_name_export_adult,
 	'updates.mode': m.settings_overview_name_update_mode,
 	'updates.level': m.settings_overview_name_update_level,

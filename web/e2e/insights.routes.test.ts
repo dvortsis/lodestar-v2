@@ -215,7 +215,7 @@ test.describe('states', () => {
 		mock.error('getInsightsOverview', 500, 'internal', 'boom');
 		mock.on('getCrawler', crawlerFixture());
 		await go('/insights');
-		await expect(page.getByRole('alert')).toContainText('Insights could not be loaded');
+		await expect(page.getByRole('alert')).toContainText("Insights couldn't load");
 		await expect(page.getByTestId('insights-pause')).toBeEnabled();
 		mock.on('getInsightsOverview', overviewFixture());
 		await page.getByTestId('insights-retry').click();
