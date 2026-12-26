@@ -195,6 +195,11 @@ export class OpenApiMock {
 		if (op.id === 'releaseSearchLive' && override === undefined) {
 			return route.fulfill({ status: 204 });
 		}
+		// Opening a torrent, in the drawer or on its page, tells the server so (X-verify-opened-first).
+		// Nothing waits for the answer. A 204 by default, as the server always says.
+		if (op.id === 'openTorrent' && override === undefined) {
+			return route.fulfill({ status: 204 });
+		}
 		// The toolbar (X-hidden-count) asks how many a filter rule hid once rows show: none by default,
 		// so specs that don't test "N hidden · Show" see the count alone.
 		if (op.id === 'searchHiddenCount' && override === undefined) {

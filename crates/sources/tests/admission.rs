@@ -302,7 +302,14 @@ async fn a_refusal_costs_no_attempt_or_back_off_and_holds_one_second() {
     assert_eq!(load(&h.stats().admission_waits[2]), 1, "a requeue");
     assert_eq!(load(&h.stats().lookup_unaccepted), 1);
     assert_eq!(load(&h.stats().retry_unaccepted), 1);
-    assert!(h.handle.snapshot().await.iter().all(|q| q.attempts == 0));
+    assert!(
+        h.handle
+            .snapshot()
+            .await
+            .unwrap()
+            .iter()
+            .all(|q| q.attempts == 0)
+    );
     // Accepted: the hold is gone, so a new key is asked at once.
     let held = h.accept(r);
     h.discover(2, false).await;
@@ -346,7 +353,14 @@ async fn pause_and_resume_while_waiting_and_while_admitted() {
     .await;
     assert_eq!(load(&h.stats().admission_waits[2]), 1);
     h.quiet_for(Duration::from_secs(300)).await;
-    assert!(h.handle.snapshot().await.iter().all(|q| q.attempts == 0));
+    assert!(
+        h.handle
+            .snapshot()
+            .await
+            .unwrap()
+            .iter()
+            .all(|q| q.attempts == 0)
+    );
     h.conserved().await;
     // Resumed: A first (it was admitted before), then B.
     h.handle.set_paused(false).await;
@@ -575,7 +589,14 @@ async fn replay_a_b_c_a_rejection_churn_is_bounded_without_back_off() {
         asked += 1;
     }
     assert!((9..=11).contains(&asked), "{asked}");
-    assert!(h.handle.snapshot().await.iter().all(|q| q.attempts == 0));
+    assert!(
+        h.handle
+            .snapshot()
+            .await
+            .unwrap()
+            .iter()
+            .all(|q| q.attempts == 0)
+    );
     h.conserved().await;
     let (saved, mut requests) = h.stop().await;
     assert_eq!(saved.len(), 2);
@@ -597,7 +618,14 @@ async fn replay_retained_a_is_retried_after_the_hold_not_the_back_off() {
     assert_eq!(h.stats().lost_count(Loss::Evicted), 0);
     h.until("one lifetime retry", |s| load(&s.retry_unaccepted) == 1)
         .await;
-    assert!(h.handle.snapshot().await.iter().all(|q| q.attempts == 0));
+    assert!(
+        h.handle
+            .snapshot()
+            .await
+            .unwrap()
+            .iter()
+            .all(|q| q.attempts == 0)
+    );
     h.conserved().await;
     h.stop().await;
 }
@@ -728,6 +756,7 @@ async fn a_permitted_lookup_is_released_and_evictable_after_every_boundary() {
             .handle
             .snapshot()
             .await
+            .unwrap()
             .iter()
             .map(|q| q.info_hash)
             .collect();
@@ -780,6 +809,7 @@ async fn the_eviction_bound_holds_when_every_entry_holds_a_permit() {
         h.handle
             .snapshot()
             .await
+            .unwrap()
             .iter()
             .any(|q| q.info_hash == key(200)),
         "the arrival got in"
@@ -946,7 +976,14 @@ async fn an_unanswered_request_is_requeued_not_backed_off() {
     assert_eq!(load(&h.stats().admission_refusals[1]), 1);
     assert_eq!(load(&h.stats().admission_holds), 1);
     assert_eq!(load(&h.stats().lookup_unaccepted), 1);
-    assert!(h.handle.snapshot().await.iter().all(|q| q.attempts == 0));
+    assert!(
+        h.handle
+            .snapshot()
+            .await
+            .unwrap()
+            .iter()
+            .all(|q| q.attempts == 0)
+    );
     h.refuse(again);
     h.conserved().await;
     h.stop().await;

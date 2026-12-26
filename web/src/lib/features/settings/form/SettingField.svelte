@@ -274,7 +274,9 @@
 		{#if f.env}
 			<span class="inline-flex flex-wrap items-center gap-1" data-testid="status-env">
 				<IconLock class="size-(--icon-size-row) shrink-0" aria-hidden="true" />
-				<span class="text-base-content">{m.setting_env({ variable: f.env })}</span>
+				<span class="min-w-0 wrap-anywhere text-base-content"
+					>{m.setting_env({ variable: f.env })}</span
+				>
 				<Button
 					dense
 					variant="quiet"
