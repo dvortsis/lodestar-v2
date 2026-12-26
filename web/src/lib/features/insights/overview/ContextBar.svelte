@@ -327,11 +327,9 @@
 					<IconPause class="ins-icon-s" aria-hidden="true" />{restarts
 						? m.insights_overview_waiting_restart()
 						: m.insights_overview_waiting()}
-					<a class="link ls-focus" href="{resolve('/welcome')}?next=/insights"
-						>{restarts
-							? m.insights_overview_waiting_how()
-							: m.insights_overview_waiting_answer()}</a
-					>
+					{#if !restarts}<a class="link ls-focus" href="{resolve('/welcome')}?next=/insights"
+							>{m.insights_overview_waiting_answer()}</a
+						>{/if}
 				</span>
 			{:else if vpnDown}
 				<span class="ins-note ins-sentence" data-testid="insights-vpn-down">

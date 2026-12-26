@@ -156,6 +156,8 @@ Lodestar works without a VPN. A [VPN](glossary.md#vpn) changes one thing for it:
 
 A VPN doesn't hide what Lodestar does from the VPN provider, and it doesn't make the web UI private (section 3.1 covers that). Lodestar downloads [metadata](glossary.md#metadata) only, never torrent content, with or without a VPN.
 
+**Set up the VPN before you start crawling.** Newer than v0.6.1, a new Lodestar asks **Do you use a VPN?** right after the admin password. It crawls only once you answer. Select **Not yet** if your VPN isn't ready. v0.6.1 starts crawling as soon as the password exists. With that version, set up the VPN before you create the password.
+
 You have three routes:
 
 | Route | Where it fits | What peers see |
@@ -325,7 +327,7 @@ To run it:
     ```
 
    **Result:** Docker starts Lodestar once gluetun reports healthy. If gluetun can't connect, Lodestar doesn't start.
-8. Create the admin password as in [section 2.5](02-install-lodestar-on-unraid-and-docker.md#25-create-the-admin-password). Run `docker compose port gluetun 8090` and open the address it prints, such as `http://192.168.1.20:8090`.
+8. Create the admin password as in [section 2.5](02-install-lodestar-on-unraid-and-docker.md#25-create-the-admin-password). Run `docker compose port gluetun 8090` and open the address it prints, such as `http://192.168.1.20:8090`. When Lodestar asks **Do you use a VPN?** (newer than v0.6.1), select **Yes**, then **Start crawling**.
 
 When gluetun restarts, Lodestar notices it has lost its network within about half a minute and restarts itself. The web UI comes back as soon as Lodestar has started again. If Lodestar shows as stopped after gluetun was down for a while, start Lodestar again. Docker doesn't retry a start that fails because gluetun isn't running.
 

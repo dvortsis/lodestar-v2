@@ -11,8 +11,7 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Radio from '$lib/ui/fields/Radio.svelte';
-	import { failureOf, usableUrl } from '../restart/flow';
-	import { pendingOf, type Waiting } from '../restart/logic';
+	import type { Waiting } from '../restart/logic';
 	import { VPN_GUIDE } from './guide';
 
 	type Start = components['schemas']['CrawlStart'];
@@ -22,8 +21,8 @@
 		start: Start;
 		/** Crawling starts: go on. */
 		started: () => void;
-		/** "Not yet", or going on before the restart: nothing crawls. */
-		later: () => void;
+		/** "Not yet", or going on before the restart: nothing crawls, and this says why and how to end it. */
+		later: (why: { kind: 'waiting' | 'restart'; text: string; label: string }) => void;
 	}
 	let { start = $bindable(), started, later }: Props = $props();
 
@@ -78,16 +77,15 @@
 			if (byHand) return;
 			// Fetched while the server is up: it shows while the server is away.
 			const Page = (await import('../restart/RestartingPage.svelte')).default;
-			const url = pendingOf(system)?.newUrl;
 			const accepted = await api.post('/system/restart');
 			Restarting = Page;
 			restarting = {
-				target: url ? usableUrl(url, location.hostname) : null,
+				target: null,
 				startedAt: system.started_at,
 				estimateSeconds: accepted.estimated_seconds
 			};
 		} catch (e) {
-			reason = failureOf(e).message;
+			reason = e instanceof Error ? e.message : String(e);
 		}
 	}
 	async function canRestart() {
@@ -100,6 +98,13 @@
 	onMount(() => {
 		if (start.restart_required) void canRestart().catch(() => {});
 	});
+
+	const notNow = () =>
+		later(
+			start.restart_required
+				? { kind: 'restart', text: m.wizard_hold_restart(), label: m.wizard_hold_how() }
+				: { kind: 'waiting', text: m.wizard_hold_waiting(), label: m.wizard_hold_answer() }
+		);
 
 	let root = $state<HTMLElement>();
 	async function choose(on: boolean) {
@@ -219,7 +224,7 @@
 				>{m.wizard_vpn_no()}</Button
 			>
 		{/if}
-		<Button variant="quiet" onclick={later} disabled={!!busy} data-testid="vpn-later"
+		<Button variant="quiet" onclick={notNow} disabled={!!busy} data-testid="vpn-later"
 			>{start.restart_required ? m.wizard_vpn_go_on() : m.wizard_vpn_later()}</Button
 		>
 	</div>

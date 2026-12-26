@@ -6,7 +6,6 @@
 	import WizardPage from '../wizard/WizardPage.svelte';
 	import { api } from '$lib/api/client';
 	import type { components } from '$lib/api/schema';
-	import { events } from '$lib/state/events.svelte';
 	import { checkAuth } from './gate';
 	import { currentSession } from './session.svelte';
 	import { safeNext } from './next';
@@ -90,50 +89,36 @@
 	async function started() {
 		if (next) return leave();
 		await look();
-		asking = false;
 		await focusHeading();
 	}
 	/** Not now: nothing crawls, and the wizard says so. It's asked again at the next sign-in. */
-	async function later() {
+	async function later(why: { kind: 'waiting' | 'restart'; text: string; label: string }) {
 		if (next) return leave();
-		const waiting = start?.waiting;
-		hold = {
-			kind: waiting ? 'waiting' : 'restart',
-			text: waiting ? m.wizard_hold_waiting() : m.wizard_hold_restart(),
-			act: {
-				label: waiting ? m.wizard_hold_answer() : m.wizard_hold_how(),
-				go: () => {
-					asking = true;
-					void focusHeading();
-				}
-			}
+		const go = () => {
+			asking = true;
+			void focusHeading();
 		};
+		hold = { ...why, act: { label: why.label, go } };
 		asking = false;
 		await focusHeading();
 	}
 	/** An interface that isn't there keeps the crawl stopped after the restart: the wizard says why. */
+	const vpn = (text: string | null) => {
+		if (live && !asking) hold = text ? { kind: 'vpn_down', text } : undefined;
+	};
+	let unwatch = () => {};
 	async function look() {
-		const crawler = await api.get('/crawler').catch(() => undefined);
-		const text =
-			crawler?.state === 'vpn_down'
-				? await import('../insights/overview/vpn').then(
-						(v) => v.vpnDownText(crawler),
-						() => m.shell_status_vpn_down_help()
-					)
-				: null;
-		hold = text ? { kind: 'vpn_down', text } : undefined;
+		const part = await import('../wizard/hold').catch(() => undefined);
+		const text = (await part?.vpnHold()) ?? null;
+		asking = false;
+		vpn(text);
+		unwatch();
+		if (live && part) unwatch = part.watchVpn(text !== null, vpn);
 	}
-	// The VPN came back, or went: ask again.
-	const watch = () =>
-		events.on('crawler', (d) => {
-			if (ready && !asking && !d.waiting && !!d.vpn_down !== (hold?.kind === 'vpn_down'))
-				void look();
-		});
 
 	onMount(() => {
 		live = true;
 		void check();
-		const unwatch = watch();
 		return () => {
 			live = false;
 			unwatch();

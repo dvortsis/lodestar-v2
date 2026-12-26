@@ -311,7 +311,7 @@ Docker Compose runs Lodestar from one file, `docker-compose.yml`. The file maps 
 | Bind mount | You want the data in a folder you pick, such as `./data`. |
 
 > [!IMPORTANT]
-> **Using a VPN? Do [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) first.** Lodestar starts crawling as soon as you create the admin password, before the short **Finish setting up** wizard. After that, it crawls at every start. The steps below give it your normal network. To keep your home IP away from DHT peers, use the [gluetun Compose file](03-keep-lodestar-safe.md#run-lodestar-through-gluetun-with-docker-compose) in place of these steps.
+> **Using a VPN? Do [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional) first.** The steps below give Lodestar your normal network. Newer than v0.6.1, Lodestar asks **Do you use a VPN?** right after you create the admin password, and crawls only once you answer. v0.6.1 doesn't ask: it starts crawling as soon as the password exists. After that, it crawls at every start. To keep your home IP away from DHT peers, use the [gluetun Compose file](03-keep-lodestar-safe.md#run-lodestar-through-gluetun-with-docker-compose) in place of these steps.
 
 To install with the named volume:
 
@@ -509,8 +509,15 @@ To create the admin password:
 
 5. Paste the token, then select **Continue**.
 6. Choose a password from your password manager, enter it twice, and select **Create password and sign in**.
-   **Result:** Lodestar signs you in and opens **Finish setting up**, a short wizard of optional steps. It prints no token again.
-7. Go through the steps, or skip any of them. You can change them later in **Settings**. The exception is a value set in the Unraid template or the Compose file, such as **Intensity** on Unraid: change it there.
+   **Result:** Lodestar signs you in. It prints no token again.
+7. Answer **Do you use a VPN?** (newer than v0.6.1; v0.6.1 doesn't ask, and starts crawling now). Until you answer, Lodestar contacts nobody on the BitTorrent network.
+
+   - **No, start now** starts crawling over your normal connection.
+   - **Yes** shows what to do next. In a container, that's a VPN container such as gluetun: set it up first, as in [section 3.3](03-keep-lodestar-safe.md#33-use-a-vpn-optional). Outside a container, choose your VPN's connection, then select **Start crawling**. Lodestar restarts once, and crawls only through that connection.
+   - **Not yet** leaves crawling off. Lodestar asks again each time you sign in.
+
+   **Result:** Lodestar opens **Finish setting up**, a short wizard of optional steps.
+8. Go through the steps, or skip any of them. You can change them later in **Settings**. The exception is a value set in the Unraid template or the Compose file, such as **Intensity** on Unraid: change it there.
 
 ![The setup page's first step, Legal Notice: a summary of six points, and at the bottom of the window the outlined checkbox I have read the Legal Notice above the Continue button.](images/setup-notice.png)
 *Figure 2.3: The Legal Notice step with its summary (newer than v0.6.1).*
@@ -518,7 +525,13 @@ To create the admin password:
 ![The setup page's second step, Setup token, with the field for the token and Continue below it.](images/setup-screen.png)
 *Figure 2.4: The setup token comes after the Legal Notice.*
 
-The crawler starts as soon as you've created the admin password. Create it promptly, so nobody else on your network can claim the instance. The library fills slowly while the DHT routing table warms up.
+![The page Do you use a VPN? says that other computers can see the internet address Lodestar uses, and that crawling starts when you answer. The outlined buttons are Yes, No, start now and Not yet.](images/setup-vpn.png)
+*Figure 2.5: Nothing crawls until you answer (newer than v0.6.1).*
+
+![After Yes, outside a container: under Crawl only through your VPN, the outlined list of connections has wg0 selected. Below it are Back, Start crawling and Not yet.](images/setup-vpn-interface.png)
+*Figure 2.6: Choose your VPN's connection (newer than v0.6.1). The names and addresses are examples.*
+
+The crawler starts when you answer the question about a VPN. In v0.6.1 it starts as soon as you've created the admin password. Create the password promptly, so nobody else on your network can claim the instance. The library fills slowly while the DHT routing table warms up.
 
 > [!NOTE]
 > **What to expect in the first hours**

@@ -11,7 +11,7 @@
 	import { formatCompact, formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import type { Route } from '$lib/shell/nav';
-	import { shellStatus } from '$lib/shell/status.svelte';
+	import { statusRef } from '$lib/shell/status-ref.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import StateScene from '$lib/shell/StateScene.svelte';
 	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
@@ -400,7 +400,7 @@
 							</div>
 						{:else if empty}
 							{#if tab === null}
-								{@const waiting = shellStatus.pill.kind === 'waiting'}
+								{@const waiting = statusRef.current?.pill.kind === 'waiting'}
 								<EmptyState
 									headingLevel={3}
 									title={waiting ? m.discover_waiting_title() : m.discover_empty_title()}

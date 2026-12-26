@@ -378,8 +378,8 @@
 	"insights_overview_vs_previous_points": "points vs previous period",
 	"insights_stage_more_na": "No data: {names}",
 	"insights_overview_waiting": "Crawling hasn't started. Lodestar waits for your answer: do you use a VPN?",
-	"insights_overview_waiting_restart": "Crawling hasn't started. It starts when Lodestar restarts.",
 	"insights_overview_waiting_answer": "Answer",
-	"insights_overview_waiting_how": "How to restart",
-	"insights_health_waiting": "Crawling hasn't started, so there's nothing to count yet."
+	"insights_overview_waiting_restart": "Crawling hasn't started. It starts when Lodestar restarts.",
+	"insights_overview_health_waiting": "Not started",
+	"insights_health_waiting": "Nothing is counted until crawling starts."
 }

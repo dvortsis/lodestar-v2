@@ -390,6 +390,37 @@ test.describe('setup', () => {
 		await ready(page);
 		await capture(page, 'setup-screen', page.getByLabel(/setup token/i).first());
 	});
+
+	// Section 2.7, "Do you use a VPN?" (X-setup-vpn-first): the question, then where Yes leads outside
+	// a container. The addresses are examples.
+	const question = {
+		container: false,
+		interfaces: [
+			{ name: 'wg0', address: '10.8.0.2', vpn: true },
+			{ name: 'eth0', address: '192.168.1.5', vpn: false }
+		],
+		restart_required: false,
+		waiting: true
+	};
+	for (const [name, yes] of [
+		['setup-vpn', false],
+		['setup-vpn-interface', true]
+	] as const)
+		test(name, async ({ page, go, mock }) => {
+			mock.on('getAuthStatus', { logged_in: true, notice_required: false, setup_required: false });
+			mock.on('getCrawlStart', question);
+			await page.setViewportSize({ width: 800, height: yes ? 600 : 300 });
+			await go('/welcome');
+			await expect(page.getByRole('heading', { name: 'Do you use a VPN?' })).toBeVisible();
+			let on = page.getByTestId('vpn-no').locator('xpath=..');
+			if (yes) {
+				await page.getByTestId('vpn-yes').click();
+				await page.getByLabel('wg0 (10.8.0.2)').check();
+				on = page.getByRole('radiogroup');
+			}
+			await ready(page);
+			await capture(page, name, on);
+		});
 });
 
 // Section 3.3, route B (D-vpn-guide): the VPN interface field with a name typed in, so its note

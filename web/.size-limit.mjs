@@ -1445,7 +1445,20 @@ const wizardSteps = [/features\/wizard\/(\w+Step|LiveCounts)\.svelte$/];
 // The blocklist step (S-blocklists) lives in its feature and has its own entry below, so the
 // wizard steps' limit is not raised for it.
 const blocklistStep = [/features\/blocklists\/WizardStep\.svelte$/];
-const wizardFirst = own('/welcome', { onDemand: [...wizardSteps, ...blocklistStep] });
+// The question before the first crawl (X-setup-vpn-first), and why a VPN that's gone holds it: loaded
+// only when the server says so. Own entry below.
+const vpnQuestion = [/features\/wizard\/VpnQuestion\.svelte$/, /features\/wizard\/hold\.ts$/];
+const wizardFirst = own('/welcome', {
+	onDemand: [...wizardSteps, ...blocklistStep, ...vpnQuestion]
+});
+const vpnQuestionLazy = requireMeasuredJs(
+	'First-crawl question (on demand)',
+	Object.keys(manifest)
+		.filter((key) => vpnQuestion.some((re) => re.test(key)))
+		.flatMap((key) =>
+			ownChunk(key, [/restart\/RestartingPage\.svelte$/, ...settingsMessages], false, wizardFirst)
+		)
+);
 // A step is measured from its own module, beyond the first view, and stops at the engine's lazy
 // parts (controls, previews, the edit chunk, the section maps), which "Settings controls (on
 // demand)", "Settings edit chunk (on demand)" and "Settings messages (on demand)" gate already.
@@ -2737,6 +2750,8 @@ export default [
 	// X-cmp-first-start-b (runner grant, 2026-12-26: measured + 12 B): 64,703 → 64,726 B, measured 64,714 B: the
 	// two codes for programs that can't run.
 	// X-cmp-service-folder (runner grant, 2026-12-26): 64,726 → 64,901 B, measured 64,889 B: the notice, and its line when it can't load.
+	// X-setup-vpn-first: the question, the restart its answer can need, and why the VPN holds the crawl.
+	entry('First-crawl question (on demand)', vpnQuestionLazy, '9000 B'),
 	entry('Wizard steps (on demand)', wizardLazy, '65000 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')

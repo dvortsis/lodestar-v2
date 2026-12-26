@@ -312,7 +312,7 @@
 							{m.insights_overview_status_title()}
 						</h2>
 						<p class="ins-sub">{m.insights_overview_status_time()}</p>
-						<KpiRow kpi={overview.kpi} annotations={overview.annotations} />
+						<KpiRow kpi={overview.kpi} annotations={overview.annotations} {waiting} />
 					</section>
 
 					<!-- §10.9.6. The DOM is the wide order (trend, needs attention, funnel), so focus follows

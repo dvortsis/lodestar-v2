@@ -17,8 +17,13 @@
 	import { hasFinishedImport, plusImported } from './imports';
 	import type { Overview } from './model';
 
-	let { kpi, annotations = [] }: { kpi: Overview['kpi']; annotations?: Overview['annotations'] } =
-		$props();
+	interface Props {
+		kpi: Overview['kpi'];
+		annotations?: Overview['annotations'];
+		/** The first crawl waits for the person: "Not started", not "Paused". */
+		waiting?: boolean;
+	}
+	let { kpi, annotations = [], waiting = false }: Props = $props();
 
 	const locale = $derived(currentLocale());
 	const vsPrevious = $derived(m.insights_overview_vs_previous());
@@ -28,7 +33,7 @@
 	const healthText = $derived(
 		{
 			running: m.insights_overview_health_running(),
-			paused: m.insights_overview_health_paused(),
+			paused: waiting ? m.insights_overview_health_waiting() : m.insights_overview_health_paused(),
 			degraded: m.insights_overview_health_degraded()
 		}[kpi.health.state]
 	);
@@ -38,7 +43,9 @@
 		index_lag: () => m.insights_overview_health_reason_index_lag()
 	};
 	const reason = $derived(
-		kpi.health.reason ? (reasons[kpi.health.reason]?.() ?? kpi.health.reason) : undefined
+		kpi.health.reason && !waiting
+			? (reasons[kpi.health.reason]?.() ?? kpi.health.reason)
+			: undefined
 	);
 	const plus = $derived(plusImported(kpi.new_searchable_imported, locale));
 	const delta = (value: number | null) =>
