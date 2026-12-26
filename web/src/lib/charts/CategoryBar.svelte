@@ -46,7 +46,8 @@
 	>
 		{#each ordered as s, i (s.group)}
 			<span
-				class="h-full min-w-px forced-colors:border {i === 0 ? 'rounded-l-selector' : ''} {i === ordered.length - 1
+				class="h-full min-w-px forced-colors:border {i === 0 ? 'rounded-l-selector' : ''} {i ===
+				ordered.length - 1
 					? 'rounded-r-selector'
 					: ''}"
 				style:flex-grow={s.value}
