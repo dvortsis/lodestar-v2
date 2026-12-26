@@ -151,9 +151,9 @@
 								{#if s.floor}<Badge>{m.blocklists_state_floor()}</Badge>{/if}
 							</div>
 							<p class="text-small text-muted-text" data-testid="list-{s.id}-figures">
-								{figures(c.figures)}{#if c.figures.measured}
-									· {m.blocklists_measured()}{/if}{#if s.updated_at !== null}
-									· {m.blocklists_updated({ when: formatDateTime(s.updated_at, locale()) })}{/if}
+								{figures(
+									c.figures
+								)}{#if c.figures.measured}{` · ${m.blocklists_measured()}`}{/if}{#if s.updated_at !== null}{` · ${m.blocklists_updated({ when: formatDateTime(s.updated_at, locale()) })}`}{/if}
 							</p>
 							{#if s.error && s.status !== 'held'}
 								<p class="text-small text-error" data-testid="list-{s.id}-error">

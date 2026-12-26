@@ -2134,7 +2134,9 @@ export default [
 	// screens' 39 parts, each with its label and search words (en, zh), and the scroll and focus on arrival.
 	// X-va-settings-b (runner §2.26, 2026-12-25): 9,931 → 9,984 B, measured 9,972 B: a scroll in the
 	// frame in which something loads is the person's too; one that a shorter page makes isn't.
-	entry('Settings find (on demand)', settingsFindLazy, '9984 B'),
+	// X-about-support (runner §2.26, 2026-12-25): 9,984 → 10,227 B, measured 10,224 B: About's Version, Support this project and
+	// Build details, with more search words for its other parts (en, zh).
+	entry('Settings find (on demand)', settingsFindLazy, '10227 B'),
 	// X-va-page-frame-a: with the full-page state screen it shows.
 	entry('Alert that is gone (on demand)', onDemandOf('/alerts/[id]', alertMissing), '3466 B'),
 	// The dialogs' on-demand code (Bits UI overlays, Dialog, both dialogs), still gated.
