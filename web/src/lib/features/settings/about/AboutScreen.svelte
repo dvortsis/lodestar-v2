@@ -105,6 +105,7 @@
 	);
 	const connLabels = {
 		dht: m.settings_about_conn_dht,
+		trackers: m.settings_about_conn_trackers,
 		sources: m.settings_about_conn_sources,
 		blocklist_subscriptions: m.settings_about_conn_blocklist_subscriptions,
 		integrations: m.settings_about_conn_integrations,
@@ -112,14 +113,38 @@
 		companions: m.settings_about_conn_companions,
 		workers: m.settings_about_conn_workers
 	};
-	const stateLabel = (s: 'on' | 'paused' | 'off' | null) =>
-		s === null
-			? m.settings_about_state_none()
-			: {
-					on: m.settings_about_state_on,
-					paused: m.settings_about_state_paused,
-					off: m.settings_about_state_off
-				}[s]();
+	type Connection = System['connections'][number];
+	const stateLabels = {
+		on: m.settings_about_state_on,
+		paused: m.settings_about_state_paused,
+		waiting: m.settings_about_state_waiting,
+		off: m.settings_about_state_off
+	};
+	/** What a row says after its name: its state, how many, and what the state alone would hide. */
+	function connText(c: Connection): string {
+		const count = c.count ? { count: formatCount(c.count, locale) } : undefined;
+		return [
+			c.state
+				? stateLabels[c.state]()
+				: c.kind === 'updates'
+					? m.settings_about_state_no_updates()
+					: m.settings_about_state_unknown(),
+			count &&
+				(c.kind === 'integrations'
+					? m.settings_about_conn_set_up
+					: c.kind === 'companions'
+						? m.settings_about_conn_installed
+						: c.kind === 'workers'
+							? m.settings_about_conn_joined
+							: m.settings_about_conn_count)(count),
+			c.added && m.settings_about_conn_added({ count: formatCount(c.added, locale) }),
+			c.kind === 'dht' && c.state === 'paused' && m.settings_about_conn_dht_paused(),
+			c.kind === 'workers' && c.state === 'on' && !count && m.settings_about_conn_none_joined(),
+			c.kind === 'companions' && c.state === 'on' && m.settings_about_conn_companions_own()
+		]
+			.filter(Boolean)
+			.join(' · ');
+	}
 
 	async function copyVersion() {
 		if (!info) return;
@@ -371,9 +396,9 @@
 							class="target underline"
 							href={resolve('/settings/[section]', { section: c.settings })}
 							>{connLabels[c.kind]()}</a
-						>{:else}{connLabels[c.kind]()}{/if}: {stateLabel(
-						c.state
-					)}{#if c.count !== null}{` · ${m.settings_about_conn_count({ count: formatCount(c.count, locale) })}`}{/if}{#if c.last_checked_at !== null}{` · ${m.settings_about_conn_checked()} `}{@render when(
+						>{:else}{connLabels[c.kind]()}{/if}: {connText(
+						c
+					)}{#if c.last_checked_at !== null}{` · ${m.settings_about_conn_checked()} `}{@render when(
 							c.last_checked_at
 						)}{/if}
 				</li>
