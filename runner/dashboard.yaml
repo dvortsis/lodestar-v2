@@ -1332,6 +1332,7 @@ placement:
   - X-verify-feed-share
   - X-verify-opened-first
   - X-open-means-open
+  - X-pause-trackers
   - X-sig-change-aside
   - X-healthz-cold-start
   - X-healthz-count-async
