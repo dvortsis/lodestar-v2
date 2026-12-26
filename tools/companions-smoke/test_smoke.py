@@ -614,6 +614,17 @@ class Windows(unittest.TestCase):
             with mock.patch.object(windows, "powershell", side_effect=[off + "\n", held + "\n"]):
                 self.assertEqual(fence.stands(), stands, (off, held))
 
+    def test_the_fence_covers_the_programs_it_names(self):
+        fence = windows.Fence([Path("C:/L/lodestar.exe"), Path("C:/D/Prowlarr.exe")])
+        for runs, ok in ((["c:/l/LODESTAR.exe"], True), (["C:/L/lodestar.exe", "C:/D/Prowlarr.exe"], True),
+                         (["C:/L/lodestar.exe", "C:/D/Prowlarr.Console.exe"], False), ([""], False), ([], False)):
+            self.assertEqual(fence.covers(runs), ok, runs)
+
+    def test_what_runs_is_lodestar_and_its_companions(self):
+        said = ["C:\\L\\lodestar.exe\n", "41|NT SERVICE\\Lodestar|C:\\D\\Prowlarr.exe\n"]
+        with mock.patch.object(windows, "powershell", side_effect=said):
+            self.assertEqual(windows.Service().runs(), ["C:\\L\\lodestar.exe", "C:\\D\\Prowlarr.exe"])
+
     def test_the_fence_leaves_https_alone_open(self):
         with mock.patch.object(windows, "powershell") as ps:
             windows.Fence([Path("a.exe")]).up()

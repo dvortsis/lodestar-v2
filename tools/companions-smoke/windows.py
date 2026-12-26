@@ -14,7 +14,6 @@ import argparse
 import ctypes
 import os
 import secrets
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -72,6 +71,11 @@ class Fence:
             " | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Block' }).Count", RULE).strip()
         return off == "0" and held == str(len(self.programs) * len(self.BLOCKED))
 
+    def covers(self, programs: list[str]) -> bool:
+        """Whether its rules are for each of these programs, and there is one."""
+        named = {str(p).casefold() for p in self.programs}
+        return bool(programs) and all(p.casefold() in named for p in programs)
+
     def refused(self) -> int:
         return 0  # Windows keeps no count per rule
 
@@ -82,7 +86,6 @@ class Service:
     what = "the Windows service"
     companions = DATA / "companions"
     levels = ("none",)
-    traces = False
 
     def install(self, msi: Path) -> None:
         log = Path(os.environ.get("RUNNER_TEMP", os.environ.get("TEMP", "."))) / "smoke-msi.log"
@@ -126,9 +129,18 @@ class Service:
         said = powershell(
             "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and"
             " $_.ExecutablePath.StartsWith($a0, 'OrdinalIgnoreCase') } | ForEach-Object {"
-            " $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner;"
+            # One that has ended since the list was made has no owner to ask for.
+            " try { $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner } catch { return };"
             " \"$($_.ProcessId)|$($o.Domain)\\$($o.User)|$($_.ExecutablePath)\" }", str(self.companions) + "\\")
         return [line.strip().split("|", 2) for line in said.splitlines() if line.count("|") == 2]
+
+    def runs(self) -> list[str]:
+        """What `Fence.covers` goes by: the programs that run, Lodestar's own
+        first."""
+        own = powershell(
+            "$s = Get-CimInstance Win32_Service -Filter \"Name='Lodestar'\"\n"
+            "(Get-CimInstance Win32_Process -Filter \"ProcessId=$($s.ProcessId)\").ExecutablePath").strip()
+        return [own, *(path for _, _, path in self.running())]
 
     def account(self) -> str:
         return powershell("(Get-CimInstance Win32_Service -Filter \"Name='Lodestar'\").StartName").strip()
@@ -200,15 +212,14 @@ def main() -> int:
         parser.error("the report couldn't be encrypted, so nothing was run")
     it = Smoke(report, Service(), Lodestar("http://127.0.0.1:8090", password))
     it.fence = Fence([PROGRAM, prowlarr_program(it.entries)])
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
     smoke.whole(report, [
         ("set up", lambda: it.set_up(args.msi.resolve())),
         ("Prowlarr", it.prowlarr),
         ("qBittorrent", it.qbittorrent),
     ], it.service_refusals)
-    return report.finish(smoke.CERTIFICATE, Path(summary) if summary else None)
+    return smoke.finish(report)
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    smoke.silent()
     sys.exit(main())
