@@ -10,7 +10,7 @@ Evidence for the gate from M8-DR, the review of the 1.0 interface. **The gate it
 | What | How much |
 |---|---|
 | Every screen, light and dark | 67 screens at 320, 390, 768, 1024, 1366, 1440, 1920 and 2560 px (1,070 captures) |
-| Every theme | Search, a torrent's details and Insights at 390 px; Insights' pages at 1366 px |
+| The other 46 themes | every screen at the eight widths, each in one of them (536 captures); all 46 on Search, a torrent, Insights and Appearance at 390 px and Insights' pages at 1366 px (460) |
 | Chinese | every screen at 390 and 1366 px |
 | Setup and Welcome | 192 captures, at the eight widths |
 | Workers | two real workers, at the eight widths (64 captures) |
