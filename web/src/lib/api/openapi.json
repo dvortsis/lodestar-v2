@@ -15850,6 +15850,7 @@
       "Connection": {
         "type": "object",
         "required": [
+          "added",
           "count",
           "kind",
           "last_checked_at",
@@ -15857,13 +15858,22 @@
           "state"
         ],
         "properties": {
+          "added": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The companions you added yourself, beside the `count` Lodestar\ninstalled. Null for every other kind.",
+            "minimum": 0
+          },
           "count": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
-            "description": "How many are enabled (sources, lists, integrations); null for the\nDHT, and for what this build doesn't have yet.",
+            "description": "How many: trackers asked, sources running that connect out, lists\nenabled, integrations and channels set up, companions installed,\nworkers joined. Null for the DHT and updates, and where it couldn't\nbe read.",
             "minimum": 0
           },
           "kind": {
@@ -15871,6 +15881,7 @@
             "description": "Something Lodestar connects to (§10.10.13 \"No telemetry, ever\").",
             "enum": [
               "dht",
+              "trackers",
               "sources",
               "blocklist_subscriptions",
               "integrations",
@@ -15902,11 +15913,12 @@
                 "enum": [
                   "on",
                   "paused",
+                  "waiting",
                   "off"
                 ]
               }
             ],
-            "description": "Null for what this build doesn't have yet (updates until the\nupdate engine, companions and workers until v0.6)."
+            "description": "Null where it couldn't be read, and for updates where Lodestar\ncan't check for them."
           }
         }
       },
@@ -28437,6 +28449,7 @@
           "channel": "stable",
           "connections": [
             {
+              "added": null,
               "count": null,
               "kind": "dht",
               "last_checked_at": null,

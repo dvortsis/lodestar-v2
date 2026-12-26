@@ -46,7 +46,7 @@
 	"shortcuts_conflict_used": "已被 {action} 使用",
 	"shortcuts_conflict_swap": "交换",
 	"shortcuts_conflict_cancel": "取消",
-	"shortcuts_conflict_command": "{key} 也被 {command} 使用；在同时有两者的页面上，两者都不会生效。",
+	"shortcuts_conflict_command": "{key} 也被 {command} 使用。在同时有两者的页面上，只有其中一个会生效。",
 	"shortcuts_saved": "已保存。",
 	"shortcuts_stale": "其他标签页或设备也做了更改；两边的更改都已保留。",
 	"shortcuts_save_failed": "无法保存此更改，已恢复为上次保存的设置。",

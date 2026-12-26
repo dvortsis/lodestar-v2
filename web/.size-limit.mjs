@@ -1775,7 +1775,8 @@ export default [
 	// 33.71 KB → 33,792 B, measured 33,722 B.
 	// X-va-settings (runner §2.26, 2026-12-25), +~200 B: the scrolling list → 34,122 B, measured 34,110 B.
 	// X-va-settings-b (runner §2.26, 2026-12-25): 34,122 → 34,154 B, measured 34,142 B.
-	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '34154 B'),
+	// X-dr-must-a (runner grant, 2026-12-26): 34,154 → 34,188 B, measured 34,176 B: true words in place of "yet".
+	routeEntry('Settings section (own JS + CSS)', settingsSectionView, '34188 B'),
 	// The engine's on-demand code on a Settings screen, still gated: 34.34 KB with S-settings-1's
 	// screen (limit = measured + 10%). The production screen now uses it: missing chunks fail.
 	entry('Settings controls (on demand)', settingsLazy, '38 KB'),
@@ -2050,7 +2051,8 @@ export default [
 								// the reason for an install that was undone.
 								// X-va-large-text (runner §2.26, 2026-12-26): 35,364 → 35,511 B, measured 35,499 B on the merged tree.
 								// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 35,511 → 35,755 B, measured 35,743 B (+244 B): what to do when a part can't load.
-								'35755 B'
+								// X-dr-must-a (runner grant, 2026-12-26): 35,755 → 35,791 B, measured 35,779 B: true words in place of "yet".
+								'35791 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.

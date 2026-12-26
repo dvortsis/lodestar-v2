@@ -13,7 +13,6 @@ export interface Chapter {
 	items: (() => string)[];
 	/** A term an item uses, by item index: its "What's this?" follows the item. */
 	terms?: Partial<Record<number, TermKey>>;
-	note?: () => string;
 }
 
 export const CHAPTERS: Record<HelpSlug, Chapter> = {
@@ -59,12 +58,11 @@ export const CHAPTERS: Record<HelpSlug, Chapter> = {
 		]
 	},
 	alerts: {
-		guide: '05-use-lodestar.md#51-search-and-filter',
+		guide: '05-use-lodestar.md#54-get-alerts-and-the-digest',
 		title: () => m.help_ch_alerts_title(),
 		lead: () => m.help_ch_alerts_lead(),
 		items: [() => m.help_ch_alerts_1(), () => m.help_ch_alerts_2(), () => m.help_ch_alerts_3()],
-		terms: { 0: 'alert' },
-		note: () => m.help_ch_alerts_note()
+		terms: { 0: 'alert' }
 	},
 	compare: {
 		guide: '05-use-lodestar.md#52-inspect-a-torrent',

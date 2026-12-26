@@ -1048,15 +1048,16 @@ It needs a signed-in session, like the rest of Settings. Version details aren't 
   - **Request a feature** and **Discussions**
   - **Report a security issue**, which links to the repository's private vulnerability reporting, not to public issues.
 - **Privacy: "No telemetry, ever."** Below that, a short list of **everything Lodestar connects to**, each with its current state and a link to its setting:
-  - the DHT and peers (on);
-  - updates (off, check and notify, or install automatically, and when it last checked);
-  - enabled sources and plugins (§18);
-  - blocklist subscriptions (§20.13);
-  - integrations and notification channels;
-  - the companion catalogue (§18.10);
-  - workers (§19).
+  - the DHT and peers (on; paused, it still answers other nodes);
+  - trackers (on, with how many are asked for seeder counts; pausing the crawler stops the lookups);
+  - sources and plugins that are running and connect out (§18);
+  - blocklist subscriptions (§20.13), and when one was last fetched;
+  - integrations and notification channels: how many are set up, as delivery would use them;
+  - updates (on or off, and when it last checked);
+  - companions (§18.10): how many are installed and how many you added, all of which make connections of their own;
+  - workers (§19): on while the cluster port serves, and how many have joined.
 
-  Each row reads like "Blocklist subscriptions: 2 lists, refreshed daily from their publishers". Nothing on the list runs without your choice except the DHT, which is what Lodestar is.
+  Each row says what this server really does, from what runs and not from what is asked for ("Trackers: On · 10 enabled"). Two things on the list run without your choice: the DHT, which is what Lodestar is, and the lookups at the built-in trackers, which Settings → Trackers turns off. `crates/lodestar/tests/connections.rs` names the row of every source file that opens a connection, and fails for one that has none.
 - **Diagnostics:**
   - the copyable diagnostics block: versions, OS, deployment, settings sources and which settings were changed (names only, never values of secrets), the logging presets, and recent error counts;
   - **Download diagnostics** (that block plus the last 24 h of logs, with torrent details and the opt-in kinds always removed; §12.1).
