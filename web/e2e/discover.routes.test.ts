@@ -420,30 +420,33 @@ test.describe('paging', () => {
 			await expect(retry).toHaveCount(0);
 		});
 
-	test('a next page that is always refused: the list starts over once, then asks', async ({
-		page,
-		go,
-		mock
-	}) => {
-		// Few enough rows that the list's end is always near, so it asks for the next page by itself.
-		await page.setViewportSize({ width: 1366, height: 800 });
-		mock.on('getSettings', showAdultSettings(false));
-		mock.on('getDiscover', (request) =>
-			cursorOf(request)
-				? EXPIRED
-				: response({ newest: newest({ hits: page1.slice(0, 5), total: 60, next_cursor: 'c1' }) })
-		);
-		await go('/discover');
-		const retry = page.getByRole('button', { name: 'Try again' });
-		const asked = () => mock.calls('getDiscover').length;
-		await expect(retry).toBeVisible();
-		// Page 1, page 2, page 1 again, page 2 again; then nothing until the reader asks.
-		await expect.poll(asked, { intervals: [200, 200, 200, 200, 200] }).toBe(4);
-		await retry.click();
-		await expect.poll(asked).toBe(7);
-		await expect(retry).toBeVisible();
-		await expect.poll(asked, { intervals: [200, 200, 200, 200, 200] }).toBe(7);
-	});
+	for (const bad of [2, 3])
+		test(`page ${bad} always refused: the list starts over once, then asks`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			// Few enough rows that the list's end is always near, so it asks for the next page by itself.
+			await page.setViewportSize({ width: 1366, height: 800 });
+			mock.on('getSettings', showAdultSettings(false));
+			mock.on('getDiscover', (request) => {
+				const asks = Number(cursorOf(request) ?? 1); // the cursor is the page it asks for
+				const hits = page1.slice(2 * asks - 2, 2 * asks);
+				return asks === bad
+					? EXPIRED
+					: response({ newest: newest({ hits, total: 60, next_cursor: `${asks + 1}` }) });
+			});
+			await go('/discover');
+			const retry = page.getByRole('button', { name: 'Try again' });
+			const asked = () => mock.calls('getDiscover').length;
+			await expect(retry).toBeVisible();
+			// Every page up to the refused one, twice; then nothing until the reader asks.
+			await expect.poll(asked, { intervals: [200, 200, 200, 200, 200] }).toBe(2 * bad);
+			await retry.click();
+			await expect.poll(asked).toBe(3 * bad + 1);
+			await expect(retry).toBeVisible();
+			await expect.poll(asked, { intervals: [200, 200, 200, 200, 200] }).toBe(3 * bad + 1);
+		});
 
 	test('a list that starts over with nothing in it gives the focus to its heading', async ({
 		page,

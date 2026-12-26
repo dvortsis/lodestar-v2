@@ -496,35 +496,41 @@ test.describe('one alert', () => {
 		expect(asked()).toBe(5);
 	});
 
-	test('a next page that is always refused: the list starts over once, then asks', async ({
-		page,
-		go,
-		mock
-	}) => {
-		mock.on('getSavedSearch', { ...LANTERN, unread: 0 });
-		mock.on('markAlertsRead', { ok: true });
-		mock.on('listAlerts', (request) =>
-			new URL(request.url()).searchParams.get('cursor')
-				? { status: 410, body: { error: { code: 'cursor_expired', message: 'expired' } } }
-				: { items: [row(6, true), row(5, true)], next_cursor: 'c1' }
-		);
-		await go('/alerts/1');
-		const retry = page.getByRole('button', { name: 'Retry' });
-		const asked = () => mock.calls('listAlerts').length;
-		// Page 1, page 2, page 1 again, page 2 again; then nothing until the reader asks.
-		const steady = async (n: number) => {
-			await expect(retry).toBeVisible();
-			await expect.poll(asked, { intervals: [200, 200, 200, 200, 200] }).toBe(n);
-			await frames(page);
-			expect(asked()).toBe(n);
-		};
-		await steady(4);
-		await expect(page.getByTestId('alert-row-5')).toBeVisible();
-		await retry.click();
-		// Page 2, page 1, page 2: a Retry starts the list over once more.
-		await expect.poll(asked).toBe(7);
-		await steady(7);
-	});
+	for (const bad of [2, 3])
+		test(`page ${bad} always refused: the list starts over once, then asks`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			mock.on('getSavedSearch', { ...LANTERN, unread: 0 });
+			mock.on('markAlertsRead', { ok: true });
+			mock.on('listAlerts', (request) => {
+				// The cursor is the page it asks for.
+				const asks = Number(new URL(request.url()).searchParams.get('cursor') ?? 1);
+				return asks === bad
+					? { status: 410, body: { error: { code: 'cursor_expired', message: 'expired' } } }
+					: {
+							items: [row(8 - 2 * asks, true), row(7 - 2 * asks, true)],
+							next_cursor: `${asks + 1}`
+						};
+			});
+			await go('/alerts/1');
+			const retry = page.getByRole('button', { name: 'Retry' });
+			const asked = () => mock.calls('listAlerts').length;
+			// Every page up to the refused one, twice; then nothing until the reader asks.
+			const steady = async (n: number) => {
+				await expect(retry).toBeVisible();
+				await expect.poll(asked, { intervals: [200, 200, 200, 200, 200] }).toBe(n);
+				await frames(page);
+				expect(asked()).toBe(n);
+			};
+			await steady(2 * bad);
+			await expect(page.getByTestId('alert-row-5')).toBeVisible();
+			await retry.click();
+			// The refused page, then all of them: a Retry starts the list over once more.
+			await expect.poll(asked).toBe(3 * bad + 1);
+			await steady(3 * bad + 1);
+		});
 
 	test('a later page appends; a bad cursor starts over', async ({ page, go, mock }) => {
 		mock.on('getSavedSearch', { ...LANTERN, unread: 0 });

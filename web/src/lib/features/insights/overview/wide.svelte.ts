@@ -11,7 +11,6 @@ export function wideScreen() {
 		// its place, as a tap far up leaves focus there.
 		const change = () => {
 			const held = document.activeElement as HTMLElement | null;
-			const at = scrollY;
 			wide = query.matches;
 			void tick().then(() => {
 				still = true;
@@ -19,9 +18,6 @@ export function wideScreen() {
 					document
 						.querySelector<HTMLElement>(`[data-testid="${held.dataset.testid}"]`)
 						?.focus({ preventScroll: true });
-				// The browser follows what's below as the controls come and go, by as much as it happened to
-				// lay out in between.
-				scrollTo(0, at);
 				still = false;
 			});
 		};

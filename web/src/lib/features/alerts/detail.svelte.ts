@@ -37,8 +37,15 @@ export function createAlertDetail(id: number) {
 		void markAlertsRead(id, top.id).catch(() => {});
 	}
 
+	/** The list has started over by itself: once, until the reader asks for a new one or presses Retry. */
+	let startedOver = false;
+	function load(): Promise<void> {
+		startedOver = false;
+		return first();
+	}
+
 	/** The search and its first page together, then the read mark. */
-	async function load(): Promise<void> {
+	async function first(): Promise<void> {
 		loading = true;
 		moreSlot.cancel(); // a page of the old list must not land on the new one
 		loadingMore = false;
@@ -77,16 +84,15 @@ export function createAlertDetail(id: number) {
 			rows = [...rows, ...page.items.filter((r) => !seen.has(r.id))];
 			cursor = page.next_cursor;
 			moreError = undefined;
-			startedOver = false;
 			place();
 		} catch (e) {
 			if (isAbort(e)) return;
-			// Once: a next page refused again right after would start the list over on and on.
+			// Once: later pages refused again would start the list over on and on.
 			if (mustRestartPaging(e) && !startedOver) {
 				startedOver = true;
 				// No page to ask for meanwhile, or the list takes this one as asked for and never asks again.
 				cursor = null;
-				return load();
+				return first();
 			}
 			// Stop paging (the list would ask again at once) and offer a Retry.
 			retryCursor = requested;
@@ -97,8 +103,6 @@ export function createAlertDetail(id: number) {
 		}
 	}
 	let retryCursor: string | null = null;
-	/** The list started over, and no later page has come since. */
-	let startedOver = false;
 	let queued = false;
 
 	return {

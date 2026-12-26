@@ -4,7 +4,7 @@ Points that reviewers and sessions had seen, taken off the design review's list 
 
 ## Text at 200%
 
-- **One test for every page and all 24 Settings screens:** at 320, 390, 1024, 1100, 1366 and 1920 px, no page scrolls sideways and no button cuts off its text. No box inside a page scrolls sideways either, except a table, code, a strip of tabs and what can take the focus.
+- **One test for every page and all 24 Settings screens:** at 320, 390, 1024, 1100, 1366 and 1920 px, no page scrolls sideways and no text is cut off at the top or bottom of its box. No box inside a page scrolls sideways either, except a table, code, a strip of tabs and what can take the focus.
   - **Settings is checked with touch as well,** where buttons have another least height.
   - **Each page has loaded its own content first.** The test waits for words that only the loaded page shows, named for each page, so a new page or screen has to name its own. `support/settings-screens.ts` answers for every Settings screen from the server's own field list.
   - **The full top bar is there,** with the live status, not only the bar painted before the app starts.
@@ -30,11 +30,11 @@ Points that reviewers and sessions had seen, taken off the design review's list 
 
 A fix of its own, found while checking for Discover's request loop (X-discover-restart-note). When an alert's list started over because its cursor had expired, its next page never loaded if the new first page was as long as the old one, which is the usual case: the reader stayed at the first 50. There was no request loop: a first page that keeps failing is asked for once, and a test counts that.
 
-**It starts over once.** With that fix, a next page that was refused every time started the list over on and on. Discover could do the same when its first page was shorter than the window. Now a second refusal in a row stops, and the reader gets Retry.
+**It starts over once.** With that fix, a next page that was refused every time started the list over on and on. Discover could do the same when its first page was shorter than the window. Now it starts over by itself once. A page refused after that stops, and the reader gets Retry; a new list or a Retry allows it once more.
 
-## Insights keeps its place when the window crosses 1024 px
+## Insights where the window crosses 1024 px
 
-Its controls are drawn anew there. The browser's scroll anchoring followed them, by an amount that depended on how many layouts ran in between. The top bar's new rule adds a layout, and the page moved by 6 px. The page now goes back to where it was.
+The controls are drawn anew there, and the browser's scroll anchoring keeps what is on screen in place. The top bar's new rule adds a layout in between, so with a control focused the page lands 6 px from where it does without. The test allows 8 px. Setting the scroll position back by hand moved the page's sections by 30 to 44 px, so it's left to the browser.
 
 ## Size (granted by the runner, `docs/owner-decisions.md` §2.26)
 
@@ -42,7 +42,7 @@ Its controls are drawn anew there. The browser's scroll anchoring followed them,
 | -------------------------------------- | ------------ | -------- | --------- |
 | Workers drawer and dialogs (on demand) | 45,898 B     | 45,903 B | 45,915 B  |
 | Settings find (on demand)              | 10,227 B     | 10,498 B | 10,510 B  |
-| Insights overview (own JS + CSS)       | 51,844 B     | 51,896 B | 51,908 B  |
-| Alert route (own JS + CSS)             | 38,284 B     | 38,296 B | 38,308 B  |
+| Insights overview (own JS + CSS)       | 51,844 B     | 51,883 B | 51,895 B  |
+| Alert route (own JS + CSS)             | 38,284 B     | 38,302 B | 38,308 B  |
 
 The Settings screens' first views are 159 to 176 B larger; the 12 with a tight limit get measured + 12 B. The total first load is 62 B larger, for the top bar: 80,540 B of 80,729 B.

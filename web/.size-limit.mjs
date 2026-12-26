@@ -2608,8 +2608,8 @@ export default [
 		// the row that stays.
 		// X-va-page-frame-a (runner grant, 2026-12-25): 51,712 → 51,770 B, measured 51,762 B (+50 B): as the index-state banners.
 		// X-va-page-frame (runner grant, 2026-12-25): 51,770 → 51,844 B, measured 51,833 B: the shared header and its title.
-		// X-va-large-text (runner grant, 2026-12-26): 51,844 → 51,908 B, measured 51,896 B (+65 B): the key figures go to one column when one wouldn’t fit in half the width, and the page keeps its place across 1024 px.
-		'51908 B'
+		// X-va-large-text (runner grant, 2026-12-26): 51,844 → 51,895 B, measured 51,883 B (+52 B): the key figures go to one column when one wouldn’t fit in half the width.
+		'51895 B'
 	),
 	entry(
 		'Insights stage charts (uPlot, on demand)',
