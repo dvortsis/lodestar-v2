@@ -4,10 +4,18 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import WizardPage from '../wizard/WizardPage.svelte';
+	import { api } from '$lib/api/client';
 	import { checkAuth } from './gate';
 	import { currentSession } from './session.svelte';
 	import { toLoginFrom, toSetup } from './nav';
 
+	// PROTOTYPE
+	let Ask = $state.raw<typeof import('../wizard/VpnQuestion.svelte').default>();
+	let start = $state.raw<{
+		waiting: boolean;
+		container: boolean;
+		interfaces: { name: string; address: string | null; vpn: boolean }[];
+	}>();
 	let ready = $state(false);
 	let failed = $state(false);
 	let container = $state<HTMLElement>();
@@ -40,6 +48,8 @@
 			document.fonts?.load("600 14px 'Atkinson Hyperlegible Next'"),
 			new Promise((done) => setTimeout(done, 2000))
 		]).catch(() => {});
+		start = (await api.get('/crawler/start' as never).catch(() => undefined)) as never;
+		if (start?.waiting) Ask = (await import('../wizard/VpnQuestion.svelte')).default;
 		if (!live) return;
 		ready = true;
 		await tick();
@@ -62,7 +72,9 @@
 </script>
 
 <div bind:this={container} class="welcome">
-	{#if signedIn}
+	{#if signedIn && Ask && start}
+		<Ask {start} answer={async () => {}} again={async () => {}} later={() => (Ask = undefined)} />
+	{:else if signedIn}
 		<WizardPage />
 	{:else}
 		<div class="mx-auto flex max-w-xl flex-col gap-4 px-4 py-8">
