@@ -225,7 +225,7 @@
 					class="flex flex-wrap items-center gap-3 rounded-box border border-base-300 p-3"
 					data-testid="security-key"
 				>
-					<div class="flex min-w-0 flex-1 basis-48 flex-col gap-1">
+					<div class="flex min-w-0 flex-1 basis-1/2 flex-col gap-1">
 						<p class="font-semibold">{key.name}</p>
 						<p class="flex flex-wrap items-center gap-1 text-small text-muted-text">
 							{kindLabel(key.kind)} · <span class="font-mono">{key.prefix}…</span> ·

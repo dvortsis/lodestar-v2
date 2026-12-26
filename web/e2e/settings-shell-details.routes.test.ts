@@ -127,3 +127,29 @@ test('a key’s name keeps its words whole on a small phone', async ({ page, go,
 	});
 	expect(broken).toEqual([]);
 });
+
+test.describe('touch', () => {
+	test.use({ hasTouch: true, isMobile: true });
+	for (const id of ['about', 'companions', 'filters'])
+		test(`every button of ${id} is at least 44 px high under a finger`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			await page.setViewportSize({ width: 390, height: 900 });
+			mockAllSettings(mock);
+			await go(`/settings/${id}`);
+			const main = page.locator('main');
+			await expect(main.locator('.btn').first()).toBeVisible();
+			await expect(main.locator('[aria-busy="true"], [data-testid="skeleton"]')).toHaveCount(0);
+			const low = () =>
+				main
+					.locator('.btn:visible')
+					.evaluateAll((all) =>
+						all
+							.filter((b) => b.getBoundingClientRect().height < 44)
+							.map((b) => `${b.textContent!.trim()} ${b.getBoundingClientRect().height}`)
+					);
+			await expect.poll(low).toEqual([]);
+		});
+});
