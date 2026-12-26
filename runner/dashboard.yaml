@@ -1316,6 +1316,7 @@ placement:
   - X-import-verify-refetch
   - X-verify-feed-share
   - X-verify-opened-first
+  - X-open-means-open
   - X-sig-change-aside
   - X-healthz-cold-start
   - X-healthz-count-async

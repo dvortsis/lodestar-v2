@@ -122,9 +122,8 @@ fn fixture_with(frozen: bool) -> Fixture {
 struct Opened(Mutex<Vec<i64>>);
 
 impl lodestar_api::ApiEvents for Opened {
-    fn interest(&self, _: i64) {}
-
-    fn opened(&self, id: i64) {
+    // An opening is interest too, so this counts both.
+    fn interest(&self, id: i64) {
         self.0.lock().unwrap().push(id);
     }
 

@@ -66,6 +66,7 @@ impl ApiEvents for Recorder {
 
     fn opened(&self, id: i64) {
         self.opened.lock().unwrap().push(id);
+        self.interest(id);
     }
 
     fn searched(&self, _took: std::time::Duration, total: Option<usize>) {
@@ -586,17 +587,13 @@ async fn swarm_health_in_search_and_detail() {
     let week = &body["swarm_history"]["weekly"][0];
     assert_eq!(week["at"].as_i64().unwrap() % (7 * 86_400), 0);
     assert_eq!(body["swarm_suspect"], false);
-    assert_eq!(
-        f.events.interest.lock().unwrap().len(),
-        1,
-        "a detail view is interest"
-    );
-    let opened = &f.events.opened;
-    assert!(opened.lock().unwrap().is_empty(), "loaded, not opened");
+    let interest = &f.events.interest;
+    assert!(interest.lock().unwrap().is_empty(), "loaded, not opened");
     let uri = format!("/api/v1/torrents/{}/opened", f.hashes[0]);
     let (status, _, _) = call(&f.app, post(&uri, c, json!({}))).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(opened.lock().unwrap().len(), 1);
+    assert_eq!(interest.lock().unwrap().len(), 1, "opening is interest");
+    assert_eq!(f.events.opened.lock().unwrap().len(), 1);
 
     let (_, _, body) = call(&f.app, get(&format!("/api/v1/torrents/{}", f.hashes[1]), c)).await;
     assert_eq!(body["seeders"], Value::Null, "never scraped");
