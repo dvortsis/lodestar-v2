@@ -48,12 +48,14 @@ export class Discover {
 	/** The tab the held cursor belongs to (a cursor is bound to its tab, B13). */
 	#pageType = $state<string | null>(null);
 
-	/** Never while a first page is loading, or when the held cursor belongs to another tab. */
+	/** Never while a first page is loading, after one failed (its cursor may be the one that expired, and
+	 *  the list would ask on and on), or when the held cursor belongs to another tab. */
 	readonly hasMore = $derived(
 		this.newest !== null &&
 			this.newest.next_cursor !== null &&
 			!this.moreFailed &&
 			!this.loading &&
+			!this.failure &&
 			this.#pageType === this.type
 	);
 

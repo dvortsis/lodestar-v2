@@ -161,7 +161,7 @@
 
 	let list = $state<{
 		move(delta: number): void;
-		moveTo(index: number): void;
+		moveTo(index: number, focus?: boolean): void;
 		focusActive(): void;
 	}>();
 	let listBox = $state<HTMLElement>();
@@ -178,6 +178,7 @@
 		const more = had > from;
 		const here = onScreen(foot);
 		void tick().then(() => {
+			if (going) return; // below
 			const next = foot?.querySelector('button');
 			// Loading here is a list starting over: focus waits, for its first row.
 			if (!here || d.loading) return (next ?? foot)?.focus({ preventScroll: true });
@@ -186,20 +187,24 @@
 			foot?.scrollIntoView?.({ block: 'nearest' }); // the message too, not only its button
 		});
 	});
-	// The list started over, and says so above its rows: the reader goes there from its end, and the
-	// focus to row 1 (on "Load more" it would ask for page 2). Where the focus is, is read before the
-	// rows change.
+	// The list started over, or couldn't: a line above its rows says so. The reader goes there from the
+	// list's end, and the focus to row 1 (on "Load more" it would ask for page 2) or to the failure's
+	// Retry. Where the focus is, is read before the rows change.
 	let note = $state<HTMLElement>();
+	let heading = $state<HTMLElement>();
 	// Until the reader is there, the list still thinks it's at its end, and would ask for page 2.
 	let going = $state(false);
 	$effect.pre(() => {
 		void d.loads;
-		if (!d.restarted) return;
+		if (!d.restarted && !(d.failure && d.hits.length)) return;
 		const el = document.activeElement;
-		const held = listBox?.contains(el) || foot?.contains(el);
+		const held = listBox?.contains(el) || foot?.contains(el) || (!!el && el === heading);
 		going = true;
 		void tick().then(() => {
-			if (held) list?.moveTo(0);
+			// The row first, focus or not, so the list has taken in the line above it.
+			list?.moveTo(0, held && !d.failure);
+			// No rows any more, or none to show.
+			if (held && (d.failure || !list)) (note?.querySelector('button') ?? heading)?.focus();
 			note?.scrollIntoView?.({ block: 'nearest' });
 			requestAnimationFrame(() => (going = false)); // the scroll event comes first
 		});
@@ -278,7 +283,10 @@
 			<button
 				type="button"
 				class="btn btn-sm btn-outline border-field-border {FOCUS_RING} {TARGET_MIN}"
-				onclick={() => d.retry()}>{m.discover_retry()}</button
+				onclick={() => {
+					heading?.focus({ preventScroll: true }); // this button goes; row 1 takes it from there
+					void d.retry();
+				}}>{m.discover_retry()}</button
 			>
 		{/snippet}
 	</Banner>
@@ -339,7 +347,14 @@
 				<div class="dsc-grid" class:dsc-solo={sections.length === 0}>
 					<section class="dsc-panel" aria-labelledby="discover-newest-h" aria-busy={d.loading}>
 						<header class="dsc-panel-head">
-							<h2 id="discover-newest-h" class="dsc-panel-title">{m.discover_newest()}</h2>
+							<h2
+								id="discover-newest-h"
+								class="dsc-panel-title {FOCUS_RING}"
+								tabindex="-1"
+								bind:this={heading}
+							>
+								{m.discover_newest()}
+							</h2>
 							{#if d.newest && !adultHidden && !showSkeleton}
 								<p class="dsc-total">
 									<span data-testid="discover-newest-total">{total}</span>
@@ -357,9 +372,8 @@
 						</div>
 
 						{#if d.failure === 'other'}
-							<div class="dsc-notice-box">{@render failure()}</div>
-						{/if}
-						{#if d.restarted && !showSkeleton}
+							<div class="dsc-notice-box" bind:this={note}>{@render failure()}</div>
+						{:else if d.restarted && !showSkeleton}
 							<div class="dsc-notice-box" bind:this={note} data-testid="discover-restarted">
 								<Banner kind="info" live={false}>{m.discover_error_restart()}</Banner>
 							</div>
