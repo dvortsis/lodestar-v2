@@ -15,3 +15,7 @@ What the qBittorrent install says where Lodestar can't save downloads. X-cmp-rea
 - `crates/lodestar/src/companions.rs`: `only_a_disk_that_is_read_only_throughout_counts`.
 - `crates/lodestar/src/cli/companion.rs`: `the_services_limit_is_said_ahead_of_the_folder`.
 - `web/src/lib/features/settings/companions/companions.test.ts` and `web/src/lib/features/wizard/companion/install.test.ts`: it's said at a first install only, and the install goes on.
+
+## Also here (runner)
+- **Two tests skip as root in a container that hides which program its first process is,** and say how to run them. In CI they fail instead of skipping.
+- **`only_the_childs_own_listener_counts` looks again** when a look ran out of time on a busy computer.
