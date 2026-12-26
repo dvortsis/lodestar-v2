@@ -3746,7 +3746,7 @@ pub(crate) mod post_rules {
 
 /// The command line's manager over `store` and the compiled-in catalogue,
 /// on Linux x86-64 and outside a container, wherever the test runs.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn test_manager(dir: &std::path::Path, store: Arc<Mutex<Store>>) -> Manager {
     let host = Host {
         platform: Some((
