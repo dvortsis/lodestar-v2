@@ -637,6 +637,11 @@ pub(crate) fn prepare(
 /// goes to the companion's log ring).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LaunchError {
+    /// The companion's program couldn't be run: why, where it's one of the
+    /// usual reasons ([`LaunchError::exec`]).
+    ExecDenied = 117,
+    ExecMissing = 118,
+    ExecBusy = 119,
     Plan = 120,
     Rlimit = 122,
     Landlock = 123,
@@ -647,8 +652,23 @@ enum LaunchError {
 }
 
 impl LaunchError {
+    /// Why an `exec` failed, by its error number.
+    fn exec(e: &std::io::Error) -> LaunchError {
+        match e.raw_os_error().map(Errno::from_raw_os_error) {
+            // Its mode, or a folder mounted `noexec`.
+            Some(Errno::ACCESS | Errno::PERM) => LaunchError::ExecDenied,
+            // It, or the loader it names.
+            Some(Errno::NOENT) => LaunchError::ExecMissing,
+            Some(Errno::TXTBSY) => LaunchError::ExecBusy,
+            _ => LaunchError::Exec,
+        }
+    }
+
     fn code(self) -> &'static str {
         match self {
+            LaunchError::ExecDenied => "launcher_exec_denied",
+            LaunchError::ExecMissing => "launcher_exec_missing",
+            LaunchError::ExecBusy => "launcher_exec_busy",
             LaunchError::Plan => "launcher_bad_plan",
             LaunchError::Rlimit => "launcher_rlimit",
             LaunchError::Landlock => "launcher_landlock",
@@ -661,6 +681,9 @@ impl LaunchError {
     /// The code for a launcher's exit code, so a failed start says why.
     fn from_exit(code: i32) -> Option<&'static str> {
         [
+            LaunchError::ExecDenied,
+            LaunchError::ExecMissing,
+            LaunchError::ExecBusy,
             LaunchError::Plan,
             LaunchError::Rlimit,
             LaunchError::Landlock,
@@ -743,8 +766,7 @@ fn launch() -> Result<std::convert::Infallible, LaunchError> {
         .args(&plan.args)
         .env_remove(PLAN_ENV)
         .exec();
-    let _ = err;
-    Err(LaunchError::Exec)
+    Err(LaunchError::exec(&err))
 }
 
 /// Waits until a just-spawned launcher has `exec`d the companion, so
