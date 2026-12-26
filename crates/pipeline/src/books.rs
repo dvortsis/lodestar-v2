@@ -429,6 +429,12 @@ mod tests {
         r.found(3, 50, 8);
         r.found(3, 40, 7);
         assert_eq!(r.drain().rows.added[0].cohort, 8);
+        // A find told after two ends, the later of a newer lease: it has
+        // ended too.
+        r.ended(4, 10);
+        r.ended(4, 30);
+        r.found(4, 20, 5);
+        assert_eq!(keys(&r.drain().rows), (vec![], vec![4]));
     }
 
     /// The end of a saved row names that row's source, whatever became of

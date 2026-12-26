@@ -31,7 +31,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -89,9 +89,12 @@ pub struct Folder(pub PathBuf);
 
 impl Folder {
     pub fn new(name: &str) -> Folder {
+        // Tests of one process run side by side, on the same seeds.
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        let n = MADE.fetch_add(1, Ordering::Relaxed);
         let ms = SystemClock.now_ms();
         let p = std::env::temp_dir().join(format!(
-            "lodestar-chaos-x2-{}-{name}-{ms}",
+            "lodestar-chaos-x2-{}-{name}-{ms}-{n}",
             std::process::id()
         ));
         std::fs::create_dir_all(&p).expect("a scratch folder");

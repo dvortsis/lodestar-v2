@@ -1182,8 +1182,9 @@ impl Writer {
         while let Ok(batch) = io.swarm.try_recv() {
             swarm.extend(batch);
         }
-        let queue = io.finish.await.unwrap_or_default();
-        let queued = queue.len();
+        // None when the pool or the prepare task ended in a panic.
+        let queue = io.finish.await.ok();
+        let queued = queue.as_ref().map_or(0, Vec::len);
         self.commit(Vec::new(), Vec::new(), swarm, Vec::new(), &io.retry)
             .await;
         // The counts last: every batch before this one has ended its leases.
@@ -1192,7 +1193,13 @@ impl Writer {
         if self.stats.errors.load(Ordering::Relaxed) != errors {
             failed.push(stop_save::COMMIT);
         }
-        if !self.save_queue(queue).await {
+        // Without the queue the saved one stays: an empty save could remove
+        // it (`Store::refresh_fetch_queue`, after changes were dropped).
+        let saved = match queue {
+            Some(queue) => self.save_queue(queue).await,
+            None => false,
+        };
+        if !saved {
             failed.push(stop_save::QUEUE);
         }
         // One more try for holds still waiting, whatever their backoff.
@@ -9171,7 +9178,7 @@ mod tests {
     #[tokio::test]
     async fn a_stop_names_its_failed_saves_and_records_no_stop_event() {
         use lodestar_store::QueuedKey;
-        async fn stop(w: Writer, queue: Vec<QueuedKey>) -> Stopped {
+        async fn stop(w: Writer, queue: impl Into<Option<Vec<QueuedKey>>>) -> Stopped {
             let (results_tx, results) = crate::stages::byte_queue(crate::stages::RESULTS_BYTES, 1);
             let (touches_tx, touches) = mpsc::channel(1);
             let (queues_tx, queues) = mpsc::channel(1);
@@ -9192,7 +9199,10 @@ mod tests {
                 cache: mpsc::channel(1).1,
                 stop: lodestar_sources::Shutdown::new().1,
             }));
-            finish_tx.send(queue).unwrap();
+            match queue.into() {
+                Some(queue) => finish_tx.send(queue).unwrap(),
+                None => drop(finish_tx),
+            }
             tokio::time::timeout(Duration::from_secs(10), run)
                 .await
                 .expect("the stop ends")
@@ -9231,6 +9241,36 @@ mod tests {
         assert_eq!(stopped.queued, 1);
         assert_eq!(stopped.store.load_fetch_queue().unwrap(), last);
         assert_eq!(stop_events(&stopped.store), 0, "left to the caller");
+
+        // After the queue's changes were dropped, the last save writes it
+        // whole, without the refetches in flight. With no queue to save,
+        // since the pool ended in a panic, the saved one stays.
+        for last in [Some(()), None] {
+            let (mut w, _) = arms_writer();
+            let store = w.store.as_mut().unwrap();
+            store.save_fetch_queue(&queue()).unwrap();
+            store
+                .set_setting_i64(crate::QUEUE_COUNTED_SETTING, 0)
+                .unwrap();
+            let found = QueuedKey {
+                info_hash: InfoHash([0x42; 20]),
+                ..queue()[0]
+            };
+            let refetch = QueuedKey {
+                info_hash: InfoHash([0x43; 20]),
+                cohort: crate::REFETCH_COHORT,
+                ..queue()[0]
+            };
+            let stopped = stop(w, last.map(|()| vec![found, refetch])).await;
+            let saved = stopped.store.load_fetch_queue().unwrap();
+            if last.is_some() {
+                assert!(stopped.failed.is_empty(), "{:?}", stopped.failed);
+                assert_eq!(saved, [found]);
+            } else {
+                assert_eq!(stopped.failed, [stop_save::QUEUE]);
+                assert_eq!(saved, queue());
+            }
+        }
 
         // A temporary table shadows `fetch_queue` without its columns:
         // the queue save fails, and the stop still ends.
