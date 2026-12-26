@@ -1,6 +1,10 @@
 # What red checks taught us
 The runner's running list: one line per cause, newest first, with the rule that prevents a repeat. A cause that comes back a second time gets a fix in the tests or the workflow, not another re-run.
 
+## 2026-12-26T05:45Z to 2026-12-26T18:40Z
+- **A browser test measured a page before a part of it had loaded** ("the drawer stays one column"). The same kind as "a test that depended on timing" above, so the whole suite was searched: every test that measures the page ran twice with the separately loaded parts held back, and twelve more acted too early. All thirteen are fixed (X-guide-shots-refresh). Rule: a test that measures, presses a key or saves waits first for every part it measures or that answers. Holding parts back finds such tests without waiting for a slow machine. One case was a fault in the app: a result row made room for its buttons only once they had loaded (X-row-actions-room).
+- **A 24-hour run on testerbox stopped after 10 seconds** (not CI). Its watch took Lodestar's own start for a restart, and the dry run hadn't shown it, because it tried a stand-in for the watch. Fixed (X-cr-qual-watch-start). Rules: a dry run goes the run's own way through the code; a watch counts events from the exact moment it began; a stop writes down what it saw.
+
 ## 2026-12-25T06:00Z to 2026-12-26T05:45Z
 57 runs ended red. 42 of them tested nothing: 30 belong to the bot's own commits of redrawn pictures (no job runs on them), 12 are the summary check that stays red while pictures are being redrawn. The other 15, by cause:
 

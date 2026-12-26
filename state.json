@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-26T15:40:36Z",
+  "updated_at": "2026-12-26T18:40:21Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-26T15:40:36Z",
+  "last_heartbeat": "2026-12-26T18:40:21Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9536,9 +9536,9 @@
     ],
     "last_heartbeat_note": "2026-12-26T00:26Z: 1759f488 red on two flakes outside its change (companion pin tool's faked gpg time; companions limits.rs, a start without output), slice X-flake-companion-start; web green at 508c0ac4; newer runs in progress. Last green 8c879f21.",
     "last_green": {
-      "commit": "c16e3412c6a5efae1a51318fb037c55bc67f18de",
-      "at": "2026-12-26T15:40:36Z",
-      "note": "CI and Web green in full, with the design review's fixes. The 24-hour qualification runs on 07a521bb."
+      "commit": "6a222d946feac200c3d97e7197aa17b0a1b857c6",
+      "at": "2026-12-26T18:40:21Z",
+      "note": "CI and Web green in full, with the guide's pictures and the watch's repair. The 24-hour qualification runs on 20211f27."
     }
   },
   "ops": [
@@ -11940,14 +11940,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-26T15:40:36Z",
+    "updated": "2026-12-26T18:40:21Z",
     "items": [
       {
         "slot": 1,
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Released: no work for 1.0 that nobody with room can take",
+        "doing": "Released: waits for an answer from the owner",
         "since": "2026-12-26T09:40:16Z",
         "status": "idle",
         "owner": "runner",
@@ -11958,11 +11958,11 @@
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Released after the steadier tests",
+        "doing": "Released after the steadier tests; its session is archived",
         "since": "2026-12-26T12:40:47Z",
         "status": "idle",
         "owner": "runner",
-        "session": "session_01MMjhn8rS1ftrSjA1hGU236"
+        "session": "none (archived 2026-12-26)"
       },
       {
         "slot": 3,
@@ -11980,10 +11980,10 @@
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Released after the messages for parts of a page that can't load",
+        "doing": "Released after the messages for parts of a page that can't load; its session is archived",
         "status": "idle",
         "owner": "runner",
-        "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
+        "session": "none (archived 2026-12-26)",
         "since": "2026-12-26T09:40:16Z"
       },
       {
@@ -11999,24 +11999,24 @@
       },
       {
         "slot": 6,
-        "slice": "X-cmp-real-smoke-b",
+        "slice": "X-prowlarr-login-always",
         "role": "build",
         "agent": "claude",
-        "doing": "Merged: the real Prowlarr, qBittorrent and gluetun are tested in CI. Rests until the companions' versions are checked again at the candidate",
+        "doing": "Prowlarr, when Lodestar runs it, always asks for a login: reviewed, its last checks run",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-26T15:40:36Z"
+        "since": "2026-12-26T18:40:21Z"
       },
       {
         "slot": 7,
-        "slice": "X-guide-shots-refresh",
+        "slice": "X-row-actions-room",
         "role": "build",
         "agent": "claude",
-        "doing": "The guide's screenshots, and the command box in Add a worker that cut off its last line",
+        "doing": "A result row keeps the room for its buttons free from the first moment",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-26T12:40:47Z",
+        "since": "2026-12-26T18:40:21Z",
         "status": "active"
       },
       {
@@ -12024,7 +12024,7 @@
         "slice": "M8-DOC-3a-3",
         "role": "build",
         "agent": "claude",
-        "doing": "Rests: the design review's fixes are merged. The guide's safety chapter comes just before the cut",
+        "doing": "Rests: the guide's safety chapter comes just before the cut",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
         "since": "2026-12-26T15:40:36Z",
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-26T15:40:36Z",
+  "heartbeat": "2026-12-26T18:40:21Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13221,7 +13221,7 @@
     ]
   },
   "next_pick": {
-    "note": "Owner, 2026-12-26: 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' A freed slot is refilled only for work 1.0 needs and that no session with room can take; otherwise it stays idle and its session is released. Checks whose result the next push replaces are cancelled; small changes are read by the runner, not by a new reviewer; pull requests that share a file are stacked. Left before the candidate: the guide's screenshots (#1822), the 24-hour qualification on 07a521bb (starts by itself after 16:21Z), the comparison with bitmagnet, the repeated recovery run, the faster defaults, the guide's last piece.",
+    "note": "Owner, 2026-12-26: 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' A freed slot is refilled only for work 1.0 needs and that no session with room can take; otherwise it stays idle and its session is released. Checks whose result the next push replaces are cancelled; small changes are read by the runner, not by a new reviewer; pull requests that share a file are stacked. Left before the candidate: Prowlarr's login (#1824), the row's room for its buttons, the 24-hour qualification (runs), the comparison with bitmagnet, the repeated recovery run, the faster defaults, the guide's last piece.",
     "unheld": true
   },
   "merge_order": [],
@@ -13308,5 +13308,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "Nothing under way but the guide's screenshots. The nightly browser run on main was red on two correct words; the fix is merged and the next nightly run shows it. testerbox: the recovery run ends at 16:20:56Z, then G-cr-qual-1 starts by itself."
+  "last_heartbeat_note": "G-cr-qual-2 runs on testerbox since 18:09Z (20211f27); its result comes about 19:30Z on 2026-12-27. Prowlarr's login: reviewed, last checks. Finished sessions are archived at the owner's wish."
 }
