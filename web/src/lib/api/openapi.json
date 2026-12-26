@@ -20363,6 +20363,7 @@
         "type": "object",
         "description": "What an install or update would fetch, shown before you confirm it.\nThe confirmation echoes `version` and `sha256` exactly.",
         "required": [
+          "disk_read_only",
           "id",
           "licence",
           "name",
@@ -20373,6 +20374,10 @@
           "version"
         ],
         "properties": {
+          "disk_read_only": {
+            "type": "boolean",
+            "description": "The disk is read-only for Lodestar, as its Linux service is set up:\nit can save downloads only in a folder the system opened to it. A\nfolder that passes the install's own check is still taken."
+          },
           "id": {
             "type": "string"
           },
