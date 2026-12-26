@@ -1699,7 +1699,8 @@ export default [
 		// row's rule in forced colours, and a title a feature can set out its own way.
 		// X-discover-restart-note (runner grant, 2026-12-26): 37,143 → 37,367 B, measured 37,355 B (+226 B): a list that starts over brings
 		// the reader and the focus to its line, and the line goes with the next page.
-		'37367 B'
+		// X-va-large-text (2026-12-26): 37,367 → 37,379 B, measured 37,367 B: a list starts over by itself once.
+		'37379 B'
 	),
 	// Logs (S-logs-1): the live log's own JS + CSS, with the virtual list, the stream client and
 	// both languages' messages. Limit = measured + 10% (measured 35.97 KB).

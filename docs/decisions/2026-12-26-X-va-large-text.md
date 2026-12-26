@@ -43,6 +43,7 @@ The controls are drawn anew there, and the browser's scroll anchoring keeps what
 | Workers drawer and dialogs (on demand) | 45,898 B     | 45,903 B | 45,915 B  |
 | Settings find (on demand)              | 10,227 B     | 10,498 B | 10,510 B  |
 | Insights overview (own JS + CSS)       | 51,844 B     | 51,883 B | 51,895 B  |
+| Discover route (own JS + CSS)          | 37,367 B     | 37,367 B | 37,379 B  |
 | Alert route (own JS + CSS)             | 38,284 B     | 38,302 B | 38,308 B  |
 
 The Settings screens' first views are 159 to 176 B larger; the 12 with a tight limit get measured + 12 B. The total first load is 62 B larger, for the top bar: 80,540 B of 80,729 B.
