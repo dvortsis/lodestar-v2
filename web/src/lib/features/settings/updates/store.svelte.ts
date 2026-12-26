@@ -80,8 +80,10 @@ export class UpdatesStore {
 	readonly signal = this.ctl.signal;
 	private off: (() => void) | undefined;
 	private live = true;
-	/** A response only replaces the status when no newer one has been taken since it was asked. */
-	private seq = 0;
+	/** Each request's number, and the newest one whose answer was taken: an older answer that comes
+	 * later is dropped. */
+	private asked = 0;
+	private taken = 0;
 
 	start() {
 		this.live = true;
@@ -92,7 +94,11 @@ export class UpdatesStore {
 				this.step = isStep(e.state) ? e.state : null;
 				this.stepVersion = this.step ? e.version : null;
 				this.progress = { done: e.bytes_done, total: e.bytes_total };
-				if (e.state === 'failed') {
+				// A new try ends what the last one said.
+				if (this.step && (this.error === 'install_failed' || this.error === 'rollback_refused'))
+					this.error = null;
+				// A rollback that waits for Windows to restart has its own notice, which stays.
+				if (e.state === 'failed' && e.error !== 'rollback_pending') {
 					this.reason = e.error ?? '';
 					// An install that was accepted and then failed: its stable code, never a URL. Or a
 					// rollback on Windows that didn't happen: it names the version that runs. Decided now,
@@ -128,11 +134,11 @@ export class UpdatesStore {
 
 	/** Takes `GET /updates`; on failure the last status stays. */
 	async refresh() {
-		const ticket = this.seq;
+		const ticket = ++this.asked;
 		try {
 			const s = await api.get('/updates');
-			if (ticket === this.seq) {
-				this.take(s);
+			if (ticket > this.taken) {
+				this.take(s, ticket);
 				this.unavailable = false;
 			}
 		} catch (e) {
@@ -141,8 +147,9 @@ export class UpdatesStore {
 		}
 	}
 
-	private take(s: Status) {
-		this.seq++;
+	/** An answer to a change is newer than anything asked before it came. */
+	private take(s: Status, ticket = ++this.asked) {
+		this.taken = ticket;
 		if (this.live) this.status = s;
 	}
 

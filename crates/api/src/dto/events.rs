@@ -308,7 +308,8 @@ pub struct UpdatesEvent {
     pub bytes_done: Option<u64>,
     #[schema(required = true)]
     pub bytes_total: Option<u64>,
-    /// A stable error code with `failed`.
+    /// A stable error code with `failed`. With `rolled_back` on Windows, why:
+    /// `manual` (asked for) or `selftest`.
     #[schema(required = true)]
     pub error: Option<String>,
 }

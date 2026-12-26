@@ -849,6 +849,39 @@ describe('the Updates screen', () => {
 		expect(t).not.toContain('odd_result');
 	});
 
+	it.each([
+		['the newer', 1, 0],
+		['the older', 0, 1]
+	])('of two refreshes at once the newer answer wins, %s one first', async (_, first, second) => {
+		render(UpdatesScreen);
+		await screen.findByTestId('updates-state');
+		const real = vi.mocked(fetch).getMockImplementation()!;
+		const answers: ((version: string) => void)[] = [];
+		vi.mocked(fetch).mockImplementation((url, init) =>
+			String(url).endsWith('/updates') && (init?.method ?? 'GET') === 'GET'
+				? new Promise((resolve) =>
+						answers.push((version) =>
+							resolve(reply(200, { ...status, running: { ...status.running, version } }))
+						)
+					)
+				: real(url, init)
+		);
+		const send = events.on.mock.calls.findLast((c) => c[0] === 'updates')![1];
+		const event = { version: null, bytes_done: null, bytes_total: null, error: null };
+		send({ ...event, state: 'checked' });
+		send({ ...event, state: 'done' });
+		await until(() => expect(answers).toHaveLength(2));
+		const versions = ['1.0.0', '2.0.0'];
+		const state = () => screen.getByTestId('updates-state').textContent;
+		answers[first]!(versions[first]!);
+		await until(() => expect(state()).toContain(versions[first]));
+		answers[second]!(versions[second]!);
+		// The answer that comes last is read before a third refresh's, which stays unanswered.
+		send({ ...event, state: 'checked' });
+		await until(() => expect(answers).toHaveLength(3));
+		await until(() => expect(state()).toContain('2.0.0'));
+	});
+
 	describe('Roll back', () => {
 		const offer = () => {
 			status.rollback = { available: true, lost_torrents: 3, reason: null, to_version: '0.5.0' };
@@ -905,7 +938,8 @@ describe('the Updates screen', () => {
 			['io', "couldn't read or write its update files", '无法读写'],
 			['a_newer_code', "a reason this version of Lodestar doesn't describe", '未说明的原因'],
 			['request_stale', "a reason this version of Lodestar doesn't describe", '未说明的原因'],
-			['helper_unanswered', 'never answered', '没有回应']
+			['helper_unanswered', 'never answered', '没有回应'],
+			['rollback_halted', 'Event Viewer says why', '事件查看器']
 		])(
 			'an accepted rollback that ends as %s says it did not happen, and why',
 			async (code, en, zh) => {
@@ -929,6 +963,42 @@ describe('the Updates screen', () => {
 		);
 
 		const words = () => screen.getByTestId('updates-error').textContent ?? '';
+
+		const step = (state: string, version = '0.6.0') =>
+			events.on.mock.calls.findLast((c) => c[0] === 'updates')![1]({
+				state,
+				version,
+				bytes_done: null,
+				bytes_total: null,
+				error: null
+			});
+
+		it('a rollback that waits for Windows has a notice, no error, and ends Restarting', async () => {
+			offer();
+			render(UpdatesScreen);
+			await screen.findByTestId('updates-rollback');
+			step('restarting', '0.5.0');
+			await until(() => expect(screen.getByTestId('updates-progress')).toBeTruthy());
+			status.notices = ['rollback_pending'];
+			failed('rollback_pending');
+			const notice = await screen.findByTestId('updates-notice-rollback_pending');
+			expect(notice.textContent).toBe('Restart Windows, and it finishes by itself.');
+			expect(screen.queryByTestId('updates-progress')).toBeNull();
+			expect(screen.queryByTestId('updates-error')).toBeNull();
+		});
+
+		it('a new try ends what the last one said', async () => {
+			offer();
+			render(UpdatesScreen);
+			await screen.findByTestId('updates-rollback');
+			step('installing');
+			await until(() => expect(screen.getByTestId('updates-progress')).toBeTruthy());
+			failed('refused', '0.6.0');
+			await until(() => expect(words()).toMatch(/^The install failed\. /));
+			expect(screen.queryByTestId('updates-progress')).toBeNull();
+			step('downloading');
+			await until(() => expect(screen.queryByTestId('updates-error')).toBeNull());
+		});
 
 		it('a failed install stays one, also once that version runs', async () => {
 			offer();

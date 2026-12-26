@@ -142,6 +142,10 @@
 			m.settings_updates_notice_manifest_lapsed,
 			m.settings_updates_notice_manifest_lapsed_body
 		],
+		rollback_pending: [
+			m.settings_updates_notice_rollback_pending,
+			m.settings_updates_notice_rollback_pending_body
+		],
 		install_failed: [
 			m.settings_updates_notice_install_failed,
 			m.settings_updates_notice_install_failed_body
@@ -225,6 +229,7 @@
 		snapshot_missing: m.settings_updates_rollback_reason_snapshot_missing,
 		not_built_yet: m.settings_updates_rollback_reason_not_built_yet,
 		io: m.settings_updates_rollback_reason_io,
+		rollback_halted: m.settings_updates_rollback_reason_halted,
 		helper_unavailable: m.settings_updates_rollback_reason_helper_unavailable,
 		helper_unanswered: m.settings_updates_rollback_reason_helper_unanswered
 	};

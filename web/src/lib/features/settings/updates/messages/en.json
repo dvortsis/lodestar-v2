@@ -244,5 +244,8 @@
 	"settings_updates_rollback_reason_io": "Lodestar couldn't read or write its update files. Check the free disk space, then try again.",
 	"settings_updates_rollback_reason_helper_unavailable": "Windows couldn't start the task Lodestar update helper. Restart Windows, then try again.",
 	"settings_updates_rollback_reason_helper_unanswered": "The Lodestar update helper never answered. Task Scheduler shows its last run. Restart Windows, then try again. If that fails, run the installer's Repair.",
-	"settings_updates_error_rollback_refused": "The rollback didn't happen, and nothing was changed. {reason}"
+	"settings_updates_error_rollback_refused": "The rollback didn't happen, and nothing was changed. {reason}",
+	"settings_updates_notice_rollback_pending": "The rollback isn't finished",
+	"settings_updates_notice_rollback_pending_body": "Restart Windows, and it finishes by itself.",
+	"settings_updates_rollback_reason_halted": "Event Viewer says why, under Windows Logs → Application."
 }

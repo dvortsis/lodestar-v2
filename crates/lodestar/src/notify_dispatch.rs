@@ -181,7 +181,61 @@ impl Inbox {
 struct UpdateNote {
     what: UpdateWhat,
     version: String,
+    /// With `failed`: it's about a rollback, not an install. A field beside
+    /// `what`, not a kind of its own: an older version, which may send what a
+    /// newer one queued before a rollback, ignores the field and would drop a
+    /// kind it doesn't know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rollback: Option<RollbackNote>,
 }
+
+/// How a rollback asked for on Windows ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RollbackNote {
+    /// It didn't happen, and nothing was changed.
+    NotDone,
+    /// Windows finishes it at its next start.
+    Pending,
+    /// Done, as asked.
+    Done,
+}
+
+impl RollbackNote {
+    /// What `e` says of a rollback, `running` being this build's version.
+    /// One that didn't happen names the version that runs, as an install
+    /// never does on Windows; on Linux a queue can still hold the running
+    /// version, refused with its own codes ([`INSTALL_CODES`]).
+    fn of(e: &UpdatesEvent, running: &str) -> Option<RollbackNote> {
+        let code = e.error.as_deref();
+        match e.state {
+            UpdatesState::RolledBack if code == Some("manual") => Some(RollbackNote::Done),
+            UpdatesState::Failed
+                if e.version.as_deref() == Some(running)
+                    && !code.is_some_and(|c| INSTALL_CODES.contains(&c)) =>
+            {
+                Some(if code == Some("rollback_pending") {
+                    RollbackNote::Pending
+                } else {
+                    RollbackNote::NotDone
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            RollbackNote::NotDone => "rollback_not_done",
+            RollbackNote::Pending => "rollback_pending",
+            RollbackNote::Done => "rollback_done",
+        }
+    }
+}
+
+/// Why an install of the version that runs is refused (the Updates screen
+/// tells the two apart the same way).
+const INSTALL_CODES: [&str; 3] = ["not_candidate", "unknown_version", "version_skipped"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -209,7 +263,11 @@ impl UpdateNote {
         if version.is_empty() || version.len() > 64 || version.chars().any(char::is_control) {
             return None;
         }
-        Some(UpdateNote { what, version })
+        Some(UpdateNote {
+            what,
+            version,
+            rollback: RollbackNote::of(e, env!("LODESTAR_BUILD_VERSION")),
+        })
     }
 
     fn wanted(&self, u: &Updates) -> bool {
@@ -221,7 +279,15 @@ impl UpdateNote {
     }
 
     fn key(&self) -> String {
-        format!("update:{}:{}", self.what.as_str(), self.version)
+        format!("update:{}:{}", self.kind(), self.version)
+    }
+
+    /// What it's told once for, by version: a rollback's ends each have
+    /// their own, so an install of that version that failed before doesn't
+    /// silence them.
+    fn kind(&self) -> &'static str {
+        self.rollback
+            .map_or(self.what.as_str(), RollbackNote::as_str)
     }
 }
 
@@ -1112,7 +1178,7 @@ impl Dispatcher {
             routed(&n.route_updates, &n)
         };
         let key = note.key();
-        let (kind, version) = (note.what.as_str(), note.version.clone());
+        let (kind, version) = (note.kind(), note.version.clone());
         let Ok(bytes) = serde_json::to_vec(&Payload::Update(note)) else {
             return;
         };
@@ -1463,6 +1529,25 @@ fn build(
         Payload::Update(note) => {
             let v = &note.version;
             let (title, body) = match note.what {
+                UpdateWhat::Failed if note.rollback.is_some() => match note.rollback {
+                    Some(RollbackNote::Pending) => (
+                        "Restart Windows to finish the rollback".to_owned(),
+                        "Lodestar's rollback finishes at the next start of Windows. Until then \
+                         Lodestar may not run."
+                            .to_owned(),
+                    ),
+                    Some(RollbackNote::Done) => (
+                        format!("Lodestar rolled back from {v}"),
+                        "The rollback you asked for is done.".to_owned(),
+                    ),
+                    _ => (
+                        "Lodestar didn't roll back".to_owned(),
+                        format!(
+                            "The rollback didn't happen, and nothing was changed. Lodestar stays on \
+                             {v}. See Settings \u{2192} Updates."
+                        ),
+                    ),
+                },
                 UpdateWhat::Available => (
                     format!("Lodestar {v} is available"),
                     "A new version is ready to install. See Settings \u{2192} Updates.".to_owned(),
@@ -3963,6 +4048,153 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    /// What an older version makes of a queued update, as 0.6.x declares it.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum OldPayload {
+        Update(OldNote),
+    }
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct OldNote {
+        what: String,
+        version: String,
+    }
+
+    fn ended(state: UpdatesState, version: &str, error: Option<&str>) -> UpdatesEvent {
+        UpdatesEvent {
+            state,
+            version: Some(version.into()),
+            bytes_done: None,
+            bytes_total: None,
+            error: error.map(String::from),
+        }
+    }
+
+    /// A queued notification about a rollback is read by an older version,
+    /// which knows no rollbacks, and one an older version queued is read here.
+    #[test]
+    fn a_queued_rollback_is_read_both_ways() {
+        let running = env!("LODESTAR_BUILD_VERSION");
+        for (event, rollback) in [
+            (
+                ended(UpdatesState::Failed, running, Some("busy")),
+                RollbackNote::NotDone,
+            ),
+            (
+                ended(UpdatesState::Failed, running, Some("rollback_pending")),
+                RollbackNote::Pending,
+            ),
+            (
+                ended(UpdatesState::RolledBack, "9.9.9", Some("manual")),
+                RollbackNote::Done,
+            ),
+        ] {
+            let note = UpdateNote::of(&event).unwrap();
+            assert_eq!(note.rollback, Some(rollback));
+            let version = note.version.clone();
+            let bytes = serde_json::to_vec(&Payload::Update(note)).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<OldPayload>(&bytes).unwrap(),
+                OldPayload::Update(OldNote {
+                    what: "failed".into(),
+                    version,
+                })
+            );
+        }
+        let old = br#"{"kind":"update","what":"failed","version":"0.6.0"}"#;
+        assert_eq!(
+            serde_json::from_slice::<Payload>(old).unwrap(),
+            Payload::Update(UpdateNote {
+                what: UpdateWhat::Failed,
+                version: "0.6.0".into(),
+                rollback: None,
+            })
+        );
+    }
+
+    /// An install stays one: a newer version's, the running version's from a
+    /// queue on Linux, and a rollback after a failed health check.
+    #[test]
+    fn an_install_that_failed_isnt_told_as_a_rollback() {
+        let running = env!("LODESTAR_BUILD_VERSION");
+        for event in [
+            ended(UpdatesState::Failed, "9.9.9", Some("io")),
+            ended(UpdatesState::Failed, running, Some("not_candidate")),
+            ended(UpdatesState::Failed, running, Some("unknown_version")),
+            ended(UpdatesState::Failed, running, Some("version_skipped")),
+            ended(UpdatesState::RolledBack, "9.9.9", Some("selftest")),
+            ended(UpdatesState::RolledBack, "9.9.9", None),
+        ] {
+            assert_eq!(UpdateNote::of(&event).unwrap().rollback, None, "{event:?}");
+        }
+    }
+
+    /// Each end of a rollback in its own words, once, though an install of
+    /// the same version failed before.
+    #[tokio::test]
+    async fn a_rollback_is_told_in_its_own_words() {
+        let s = setup();
+        let mut store = store_of(&s);
+        store.set_notify_alerts_through(i64::MAX).unwrap();
+        let sent = Sent::default();
+        let running = env!("LODESTAR_BUILD_VERSION");
+        let r = start(
+            &s,
+            routes(&[], &[Channel::Discord]),
+            Updates {
+                notify_failure: true,
+                ..Updates::default()
+            },
+            senders(&ALL, Answer::Ok, &sent),
+            quick(),
+        );
+        for e in [
+            ended(UpdatesState::Failed, running, Some("not_candidate")),
+            ended(UpdatesState::Failed, running, Some("busy")),
+            ended(UpdatesState::Failed, running, Some("busy")),
+            ended(UpdatesState::Failed, running, Some("rollback_pending")),
+            ended(UpdatesState::RolledBack, "9.9.9", Some("manual")),
+        ] {
+            r.wiring.inbox.offer(&e);
+        }
+        until("all four", || sent.lock().unwrap().len() >= 4).await;
+        stop(r).await;
+        let mut got: Vec<(String, String)> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, n)| (n.title.clone(), n.body.clone()))
+            .collect();
+        got.sort();
+        let mut want = vec![
+            (
+                format!("Lodestar couldn't update to {running}"),
+                "The update didn't finish, and Lodestar kept the version it had. See Settings \u{2192} \
+                 Updates."
+                    .to_owned(),
+            ),
+            (
+                "Lodestar didn't roll back".to_owned(),
+                format!(
+                    "The rollback didn't happen, and nothing was changed. Lodestar stays on {running}. \
+                     See Settings \u{2192} Updates."
+                ),
+            ),
+            (
+                "Restart Windows to finish the rollback".to_owned(),
+                "Lodestar's rollback finishes at the next start of Windows. Until then Lodestar may \
+                 not run."
+                    .to_owned(),
+            ),
+            (
+                "Lodestar rolled back from 9.9.9".to_owned(),
+                "The rollback you asked for is done.".to_owned(),
+            ),
+        ];
+        want.sort();
+        assert_eq!(got, want);
     }
 
     #[tokio::test]
