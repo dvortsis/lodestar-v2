@@ -400,6 +400,15 @@ describe('during and after the install', () => {
 		expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
 	});
 
+	it('says when programs can not run here, before anything is downloaded', async () => {
+		post = () => refuse(409, 'start_noexec');
+		await open();
+		await fireEvent.click(await askButton());
+		await fireEvent.click(await screen.findByRole('button', { name: 'Confirm and install' }));
+		await screen.findByText(/Programs can't run from the folder/);
+		expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+	});
+
 	it('leaves focus on the button while the offer loads', async () => {
 		offerReply = () => new Promise<Response>(() => {}) as never;
 		await open();

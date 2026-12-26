@@ -207,6 +207,8 @@
 	"settings_companions_code_start_ended": "It started, then stopped by itself. Its log may say why: in Settings, open Companions and choose Logs. Then try again.",
 	"settings_companions_code_start_not_made": "Lodestar couldn't start it. Try again. If it happens again, please report it, with the line about it in Lodestar's log.",
 	"settings_companions_code_start_port_taken": "Another program uses its port, so Lodestar couldn't start it. Stop that program, then try again.",
+	"settings_companions_code_start_noexec": "Programs can't run from the folder companions are installed in, so nothing was downloaded. With the Linux service, install the lodestar.service file from this version's download. Otherwise, mount the disk Lodestar's data is on without noexec. Then try again.",
+	"settings_companions_code_start_noexec_unknown": "Lodestar couldn't check whether programs can run from the folder companions are installed in, so nothing was downloaded. Try again. If it happens again, please report it.",
 	"settings_companions_code_timed_out": "That took too long. Try again in a minute.",
 	"settings_companions_detect_found_version": "Found {id} {version}",
 	"settings_companions_cred_copy": "Copy",

@@ -82,7 +82,7 @@
 	"settings_updates_cannot_auto": "Automatic installs are off here: {reason}",
 	"settings_updates_cannot_not_supervised": "Lodestar isn't running under a supervisor that can restart it. Run it as a service or in a container.",
 	"settings_updates_cannot_dev_build": "This is a development build.",
-	"settings_updates_cannot_noexec": "Your data volume is mounted noexec, so downloaded updates can't run. Remount it without noexec.",
+	"settings_updates_cannot_noexec": "Programs can't run from Lodestar's data folder, so downloaded updates can't either. With the Linux service, install the lodestar.service file from this version's download. Otherwise, remount the data volume without noexec.",
 	"settings_updates_cannot_not_writable": "The install folder is read-only. Make it writable, or use Container image updates.",
 	"settings_updates_cannot_package_managed": "A package manager installed Lodestar. Update it with the package manager.",
 	"settings_updates_cannot_image_mode": "Container image updates are on, so the image does the updating.",
