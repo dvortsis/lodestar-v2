@@ -75,7 +75,7 @@ pub fn init_with_writer(log: &str, console: Box<dyn Write + Send>) {
             None => log_event!(events::APP_CRASH),
         }
     }));
-    log_event!(events::APP_START, version = env!("CARGO_PKG_VERSION"));
+    log_event!(events::APP_START, version = env!("LODESTAR_BUILD_VERSION"));
 }
 
 /// Replaces the filter behind `handle`.

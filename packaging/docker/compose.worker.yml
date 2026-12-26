@@ -1,8 +1,9 @@
 # Lodestar worker: adds crawling and metadata capacity to an existing Lodestar
-# (v0.6 or newer). It keeps no database and no web UI.
+# (v1.0 or newer). It keeps no database and no web UI.
 #
-# 0. In the main Lodestar: Settings, Workers, turn on "Allow workers", and
-#    publish its cluster port 8091/tcp (in its compose file, uncomment the
+# 0. In the main Lodestar's data folder, put `enabled = true` under
+#    `[cluster]` in config.toml and restart it (docs/user/09-add-workers.md,
+#    section 9.3). Then publish its cluster port 8091/tcp (in its compose file, uncomment the
 #    8091 line and put its home-network or private-link address in front,
 #    such as `- "192.168.1.20:8091:8091/tcp"`). Never publish it without an
 #    address: Docker then opens it on every network, and ufw or firewalld

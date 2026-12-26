@@ -4,7 +4,7 @@
 use lodestar_metainfo::InfoHash;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Error, Result, Store};
+use crate::{Error, Result, Store, queue_log};
 
 /// `torrents.sources` is a u64 bitset, so there are at most 64 sources.
 /// Ids are never reused, even after a purge.
@@ -123,6 +123,18 @@ pub(crate) fn stopped_mask(conn: &Connection) -> Result<u64> {
     let mut mask = 0u64;
     for id in ids {
         mask |= SourceId::from_sql(id?)?.bit() as u64;
+    }
+    Ok(mask)
+}
+
+/// The bits of every purged source: nothing is counted or queued for one.
+/// Call it inside the write's transaction, as [`stopped_mask`].
+pub(crate) fn purged_mask(conn: &Connection) -> Result<u64> {
+    let mut stmt = conn.prepare_cached("SELECT id FROM sources WHERE state = ?1")?;
+    let ids = stmt.query_map([SourceState::Purged as i64], |r| r.get::<_, i64>(0))?;
+    let mut mask = 0;
+    for id in ids {
+        mask |= 1u64 << SourceId::from_sql(id?)?.get();
     }
     Ok(mask)
 }
@@ -277,16 +289,20 @@ pub(crate) fn drop_records(conn: &Connection, plugin: &str) -> rusqlite::Result<
     Ok(())
 }
 
-/// Changes a row, so the commit has something to write: one that changes
-/// nothing writes nothing to the log, and syncs none of the commits before
-/// it either.
-fn synced(tx: &rusqlite::Transaction<'_>) -> Result<()> {
-    tx.execute(
-        "INSERT INTO settings (key, value) VALUES ('fetch_queue_writes', 1)
-         ON CONFLICT (key) DO UPDATE SET value = value + 1",
-        [],
-    )?;
-    Ok(())
+/// The saved fetch queue's rows that come and go with a batch's counts:
+/// `ended` first, then `added`, which replace any row of the same key.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QueueDelta<'a> {
+    /// Each with the source its row names.
+    pub ended: &'a [(InfoHash, SourceId)],
+    /// New rows, naming no holder yet ([`Store::refresh_fetch_queue`]).
+    pub added: &'a [QueuedKey],
+}
+
+impl QueueDelta<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.ended.is_empty() && self.added.is_empty()
+    }
 }
 
 impl Store {
@@ -409,6 +425,12 @@ impl Store {
         )?;
         drop_records(&tx, &plugin)?;
         tx.execute("DELETE FROM source_state WHERE source_id = ?1", [id.0])?;
+        // And keys of its that ended or were found while it ran.
+        queue_log::fold(&tx)?;
+        tx.execute("DELETE FROM fetch_queue WHERE source = ?1", [id.0])?;
+        // And counts flushed since the purge deleted its others. From here
+        // [`Store::write`] writes none.
+        crate::unverified::drop_counts(&tx, id)?;
         tx.execute(
             "DELETE FROM settings WHERE key = ?1",
             [format!("{PURGING_KEY}{plugin}")],
@@ -667,12 +689,72 @@ impl Store {
         .collect()
     }
 
-    /// Replaces the persisted fetch queue (called on shutdown and
-    /// periodically, so a crash loses little). Keys of a disabled or
-    /// purged source are left out: the writer would refuse their fetches.
+    /// Replaces the persisted fetch queue, for tools and tests: the
+    /// pipeline's own rows come and go with the counts
+    /// ([`WriteBatch::queue`](crate::WriteBatch::queue)). Keys of a
+    /// disabled or purged source are left out.
     /// Durable once it returns, a power loss included.
     pub fn save_fetch_queue(&mut self, keys: &[QueuedKey]) -> Result<()> {
         self.durably(|s| s.replace_fetch_queue(keys))
+    }
+
+    /// Updates the saved rows of `keys`: who holds each, its priority,
+    /// attempts and whether it's private. Every other row names no holder
+    /// from then on. It adds and removes none: a row comes and goes in the
+    /// transaction that counts its key's find and end
+    /// ([`WriteBatch::queue`](crate::WriteBatch::queue)). Only where those
+    /// changes were dropped since the start are `keys` the whole queue. A key
+    /// in `keys` twice is saved as its first entry says.
+    /// Durable once it returns, a power loss included.
+    pub fn refresh_fetch_queue(&mut self, keys: &[QueuedKey]) -> Result<()> {
+        self.durably(|s| {
+            let tx = crate::begin_write(&mut s.conn)?;
+            queue_log::refresh(&tx, keys)?;
+            queue_log::written(&tx)?;
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Counts the end of every saved key that's stored, and removes its row:
+    /// a start's first step with the queue. How many, or `None` for a queue
+    /// an earlier build kept, where none is counted. `stage` is
+    /// `cohort_hour.stage` for "stored".
+    pub fn settle_fetch_queue(&mut self, stage: u8) -> Result<Option<u64>> {
+        let tx = crate::begin_write(&mut self.conn)?;
+        let settled = queue_log::settle(&tx, stage)?;
+        tx.commit()?;
+        Ok(settled)
+    }
+
+    /// Makes the saved queue this run's, in one transaction: the rows of
+    /// `left_out` go, `cohorts` and `counters` count the ends of those that
+    /// had one, and each of `settings` is set (the run's epoch, and the mark
+    /// that says this run keeps the rows with the counts).
+    /// Durable once it returns, a power loss included.
+    pub fn start_fetch_queue(
+        &mut self,
+        left_out: &[InfoHash],
+        cohorts: &[crate::CohortCount],
+        counters: &[crate::Counter],
+        settings: &[(&str, i64)],
+    ) -> Result<()> {
+        self.durably(|s| {
+            let tx = crate::begin_write(&mut s.conn)?;
+            queue_log::fold(&tx)?;
+            queue_log::end_rows(&tx, left_out)?;
+            crate::insights::write(&tx, counters, cohorts, &[])?;
+            for (key, value) in settings {
+                tx.prepare_cached(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                )?
+                .execute(params![key, value])?;
+            }
+            queue_log::written(&tx)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Takes the holder, whoever it is, off the saved rows of `keys`, in one
@@ -690,7 +772,7 @@ impl Store {
                     stmt.execute([&key.0[..]])?;
                 }
             }
-            synced(&tx)?;
+            queue_log::written(&tx)?;
             tx.commit()?;
             Ok(())
         })
@@ -705,7 +787,7 @@ impl Store {
 
     /// Runs `write` with its commit synced to the disk (`synchronous=FULL`),
     /// which the store's other commits aren't. `write` changes a row, by
-    /// [`synced`] if nothing else does.
+    /// [`queue_log::written`] if nothing else does.
     fn durably<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.conn.pragma_update(None, "synchronous", "FULL")?;
         let done = write(self);
@@ -717,6 +799,7 @@ impl Store {
     fn replace_fetch_queue(&mut self, keys: &[QueuedKey]) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM fetch_queue", [])?;
+        queue_log::clear(&tx)?;
         // A disabled or purged source's keys aren't saved (SRC-14b): a
         // pool snapshot taken before its purge dropped them, or a key
         // still on its way to the pool then, mustn't outlive the purge.
@@ -745,52 +828,14 @@ impl Store {
                 ])?;
             }
         }
-        synced(&tx)?;
+        queue_log::written(&tx)?;
         tx.commit()?;
         Ok(())
     }
 
+    /// The saved queue, highest priority first.
     pub fn load_fetch_queue(&self) -> Result<Vec<QueuedKey>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT info_hash, source, cohort, strategy, priority, attempts, flags,
-                    holder, token
-             FROM fetch_queue ORDER BY priority DESC, cohort",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, Vec<u8>>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, u8>(3)?,
-                r.get::<_, u8>(4)?,
-                r.get::<_, u16>(5)?,
-                r.get::<_, i64>(6)?,
-                r.get::<_, Option<u32>>(7)?,
-                r.get::<_, Option<i64>>(8)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (hash, source, cohort, strategy, priority, attempts, flags, holder, token) = row?;
-            Ok(QueuedKey {
-                info_hash: InfoHash(
-                    hash.try_into()
-                        .map_err(|_| Error::Corrupt("fetch_queue hash length"))?,
-                ),
-                source: SourceId::from_sql(source)?,
-                cohort,
-                strategy,
-                priority,
-                attempts,
-                private_source: flags & QUEUE_PRIVATE != 0,
-                // Only both: a row with one alone goes to the built-in
-                // worker, as a row saved before V25 does.
-                held: holder.zip(token).map(|(worker, token)| QueueHolder {
-                    worker,
-                    token: token as u64,
-                }),
-            })
-        })
-        .collect()
+        queue_log::load(&self.conn)
     }
 }
 

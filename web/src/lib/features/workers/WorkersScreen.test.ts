@@ -145,6 +145,34 @@ describe('Workers screen: the drawer', () => {
 		expect(writes().map((w) => `${w.method} ${w.path}`)).toEqual(['POST /workers/1/pause']);
 	});
 
+	it('offers Resume for a drained worker that is offline, and says why it stays stopped', async () => {
+		const drained = worker(1, { name: 'alpha', status: 'offline', drained: true });
+		setup(list([drained]));
+		net.on('POST /workers/{id}/resume', { body: { ...drained, drained: false } });
+		const drawer = await openDrawer('alpha');
+		expect(text(drawer.querySelector('[data-status]')!)).toBe('Drained');
+		expect(within(drawer).getByText(/stops again each time it starts/)).toBeTruthy();
+		await fireEvent.click(within(drawer).getByRole('button', { name: 'Resume' }));
+		await waitFor(() => expect(text(drawer.querySelector('[data-status]')!)).toBe('Offline'));
+		expect(within(drawer).queryByRole('button', { name: 'Resume' })).toBeNull();
+		expect(writes().map((w) => w.path)).toEqual(['/workers/1/resume']);
+	});
+
+	it.each([
+		['admin', 'By an admin'],
+		['reverify_failed', "A result it sent didn't match what this server found"],
+		['unreadable', "Its saved state couldn't be read"]
+	] as const)('says why a worker is quarantined: %s', async (reason, words) => {
+		const since = reason === 'unreadable' ? null : 1;
+		setup(
+			list([worker(1, { name: 'alpha', status: 'quarantined', quarantine: { reason, since } })])
+		);
+		const drawer = await openDrawer('alpha');
+		expect(text(drawer.querySelector('[data-fact="quarantine"]')!)).toContain(words);
+		// Since when, unless its saved state couldn't be read.
+		expect(drawer.querySelectorAll('[data-fact="quarantine"] time')).toHaveLength(since ? 1 : 0);
+	});
+
 	it('says the worker stopped crawling on its own while its VPN is down', async () => {
 		setup(list([worker(1, { name: 'alpha', vpn_down: true })]));
 		const drawer = await openDrawer('alpha');
@@ -317,14 +345,12 @@ describe('Workers screen: the Danger zone', () => {
 			within(drawer).getByRole('button', { name: 'Purge data from this worker…' })
 		);
 		const dlg = await screen.findByRole('dialog', { name: 'Purge data from alpha?' });
-		expect(await within(dlg).findByText('12 torrents it stored')).toBeTruthy();
+		expect(await within(dlg).findByText('Torrents it stored: 12')).toBeTruthy();
 		expect(within(dlg).getByTestId('worker-purge-confirm').textContent).toContain(
 			'Delete 12 torrents from alpha'
 		);
 		await fireEvent.click(within(dlg).getByTestId('worker-purge-unattributed'));
-		expect(
-			await within(dlg).findByText('5 more torrents that no worker is recorded for')
-		).toBeTruthy();
+		expect(await within(dlg).findByText('Other torrents, with no worker recorded: 5')).toBeTruthy();
 		expect(within(dlg).getByTestId('worker-purge-confirm').textContent).toContain(
 			'Delete 17 torrents from alpha'
 		);
@@ -333,7 +359,7 @@ describe('Workers screen: the Danger zone', () => {
 		const pw = within(dlg).getByTestId('worker-purge-password') as HTMLInputElement;
 		await fireEvent.input(pw, { target: { value: 'hunter2' } });
 		await fireEvent.click(within(dlg).getByTestId('worker-purge-confirm'));
-		expect(await within(dlg).findByText('alpha is purged. 17 torrents were deleted.')).toBeTruthy();
+		expect(await within(dlg).findByText('alpha is purged. Torrents deleted: 17.')).toBeTruthy();
 		const post = writes().find((w) => w.path === '/workers/1/purge')!;
 		expect(JSON.parse(post.body!)).toEqual({ password: 'hunter2', unattributed: true });
 	});

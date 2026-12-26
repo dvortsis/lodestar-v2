@@ -79,7 +79,9 @@ A second accepted risk: with an image built **before** a rotation, someone who c
 
 ## Decided (`docs/owner-decisions.md` §2.21)
 
-- **The `release` environment is limited to `v*` tags, with the owner as required reviewer.** Every Stable and Beta release waits for one approval before it's signed.
+- **The `release` environment is limited to `v*` tags, with the owner as required reviewer.** No Stable or Beta release is signed without the owner's approval.
+  - **A tag asks for four approvals, one after the other:** the Windows package (publishes nothing to install), the draft release (signs `SHA256SUMS`, still a draft), the Docker images (public, `:latest` included), then the release and the signed update list (public).
+  - **One approval covers every job that waits in the environment at that moment.** That's why the four never wait together. Steps and failures: `docs/operations/release.md`.
 - **Nightlies use a separate key and environment,** trusted only on the Nightly channel. A compromised nightly pipeline can't sign Stable or Beta manifests.
 - **A freshness key keeps current manifests from lapsing** without a weekly approval. It can only extend an already-signed manifest's expiry, so a leak can freeze updates but never install or roll back anything.
 - **Owner setup:** create the `nightly` and `freshness` key pairs (`minisign -G -W`), add their public keys here, and create the `nightly` and `freshness` environments (main only) with their secrets.

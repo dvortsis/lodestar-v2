@@ -29,6 +29,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 use crate::hash::term_hash;
+use crate::memory;
 
 mod confusables;
 
@@ -404,6 +405,9 @@ struct Plan {
 struct Spill<K, P> {
     map: std::collections::HashMap<K, P>,
     spare: Vec<P>,
+    /// The most plans it held since it was last emptied, each asked for
+    /// ([`Spill::room`]).
+    most: usize,
 }
 
 impl<K, P> Default for Spill<K, P> {
@@ -411,6 +415,7 @@ impl<K, P> Default for Spill<K, P> {
         Spill {
             map: std::collections::HashMap::new(),
             spare: Vec::new(),
+            most: 0,
         }
     }
 }
@@ -420,8 +425,23 @@ impl<K, P> Default for Spill<K, P> {
 const SPILL_KEPT: usize = 1_024;
 
 impl<K: std::hash::Hash + Eq, P> Spill<K, P> {
+    /// What a plan of a character takes at most: its place in the table,
+    /// twice over while it grows, and its two lists of steps.
+    const PLAN: usize = 8 * size_of::<(K, P)>() + 1_024;
+
+    /// Asks for one more plan ([`memory::take`]).
+    fn room(&mut self) -> bool {
+        if self.map.len() < self.most {
+            return true;
+        }
+        let granted = memory::take(Self::PLAN);
+        self.most += usize::from(granted);
+        granted
+    }
+
     /// Empties it for a new read, keeping some buffers.
     fn clear(&mut self) {
+        memory::give(std::mem::take(&mut self.most) * Self::PLAN);
         if self.map.is_empty() {
             return;
         }
@@ -500,12 +520,18 @@ const NO_TOKEN: (Token, bool) = (
 struct WordSpill {
     keys: std::hash::RandomState,
     index: crate::hash::IdMap<u32>,
-    entries: Vec<Stashed>,
+    /// In chunks of [`STASH_CHUNK`], so growing never moves them.
+    entries: Vec<Vec<Stashed>>,
     free: Vec<u32>,
     /// Tokens of entries with more than [`STASHED_TOKENS`].
     long: Vec<Vec<(Token, bool)>>,
     long_free: Vec<u32>,
+    /// What it asked for since it was last emptied ([`memory::take`]).
+    asked: usize,
 }
+
+/// Entries of a chunk of [`WordSpill`].
+const STASH_CHUNK: usize = 256;
 
 /// Entries whose room [`WordSpill`] keeps between reads; a larger read's
 /// is freed when the next starts.
@@ -523,16 +549,17 @@ impl WordSpill {
 
     /// Empties it for a new read, keeping some room.
     fn clear(&mut self) {
-        if self.entries.is_empty() {
+        if self.entries.iter().all(Vec::is_empty) {
             return;
         }
+        memory::give(std::mem::take(&mut self.asked));
         self.index.clear();
-        self.entries.clear();
+        self.entries.iter_mut().for_each(Vec::clear);
         self.free.clear();
         self.long_free.clear();
         self.long_free.extend(0..self.long.len() as u32);
-        if self.entries.capacity() > STASH_KEPT {
-            self.entries.shrink_to(STASH_KEPT);
+        if self.entries.len() * STASH_CHUNK > STASH_KEPT {
+            self.entries.truncate(STASH_KEPT / STASH_CHUNK);
             self.index.shrink_to(STASH_KEPT);
             self.free.shrink_to(STASH_KEPT);
         }
@@ -552,7 +579,7 @@ impl WordSpill {
     fn find_hashed(&self, word: &str, h: u64) -> Option<u32> {
         let mut at = *self.index.get(&h)?;
         while at != NONE {
-            let e = &self.entries[at as usize];
+            let e = self.entry(at);
             if &e.key[..usize::from(e.key_len)] == word.as_bytes() {
                 return Some(at);
             }
@@ -561,12 +588,46 @@ impl WordSpill {
         None
     }
 
-    /// A free entry, its fields stale.
-    fn alloc(&mut self) -> u32 {
-        if let Some(at) = self.free.pop() {
-            return at;
+    fn entry(&self, at: u32) -> &Stashed {
+        let at = at as usize;
+        &self.entries[at / STASH_CHUNK][at % STASH_CHUNK]
+    }
+
+    fn entry_mut(&mut self, at: u32) -> &mut Stashed {
+        let at = at as usize;
+        &mut self.entries[at / STASH_CHUNK][at % STASH_CHUNK]
+    }
+
+    /// Asks for `bytes`, to be given back when it's emptied.
+    fn ask(&mut self, bytes: usize) -> bool {
+        let granted = memory::take(bytes);
+        if granted {
+            self.asked += bytes;
         }
-        self.entries.push(Stashed {
+        granted
+    }
+
+    /// A free entry, its fields stale, or `None` without room for more.
+    fn alloc(&mut self) -> Option<u32> {
+        if let Some(at) = self.free.pop() {
+            return Some(at);
+        }
+        let last = self.entries.iter().rposition(|c| !c.is_empty());
+        let chunk = match last {
+            Some(c) if self.entries[c].len() < STASH_CHUNK => c,
+            Some(c) => c + 1,
+            None => 0,
+        };
+        if chunk == self.entries.len() {
+            // The chunk, and its entries' places in the lists of numbers
+            // while they grow.
+            const CHUNK: usize = STASH_CHUNK * (size_of::<Stashed>() + 6 * size_of::<u32>());
+            if !self.ask(CHUNK) {
+                return None;
+            }
+            self.entries.push(Vec::with_capacity(STASH_CHUNK));
+        }
+        self.entries[chunk].push(Stashed {
             key: [0; MAX_PLANNED_BYTES],
             key_len: 0,
             empty: false,
@@ -579,10 +640,22 @@ impl WordSpill {
             next: NONE,
             hash: 0,
         });
-        (self.entries.len() - 1) as u32
+        Some((chunk * STASH_CHUNK + self.entries[chunk].len() - 1) as u32)
     }
 
-    /// Keeps a copy of `plan`, a word this read has used.
+    /// Room in the index for one more, asked for while it grows: the larger
+    /// table beside the smaller one.
+    fn index_room(&mut self) -> bool {
+        const ENTRY: usize = size_of::<(u64, u32)>();
+        if self.index.len() < self.index.capacity() {
+            return true;
+        }
+        let old = self.index.capacity();
+        self.ask(memory::table(old + 1, ENTRY))
+    }
+
+    /// Keeps a copy of `plan`, a word this read has used. Without room it
+    /// isn't kept, and the read ends ([`Tokenizer::trade`]).
     fn put(&mut self, plan: &Plan) {
         self.put_hashed(plan, self.hash(plan.key.as_bytes()));
     }
@@ -590,6 +663,12 @@ impl WordSpill {
     fn put_hashed(&mut self, plan: &Plan, h: u64) {
         let key = plan.key.as_bytes();
         debug_assert!(key.len() <= MAX_PLANNED_BYTES, "only short words are kept");
+        if !self.index_room() {
+            return;
+        }
+        let Some(at) = self.alloc() else {
+            return;
+        };
         let more = if plan.tokens.len() <= STASHED_TOKENS {
             NONE
         } else {
@@ -600,14 +679,22 @@ impl WordSpill {
                     (self.long.len() - 1) as u32
                 }
             };
+            let room = self.long[more as usize].capacity();
+            if room < plan.tokens.len() {
+                // Its buffer, and its place in the list of them.
+                const ENTRY: usize = size_of::<(Token, bool)>();
+                const PLACE: usize = 3 * size_of::<Vec<(Token, bool)>>();
+                if !self.ask(2 * plan.tokens.len() * ENTRY + PLACE) {
+                    return;
+                }
+            }
             let buf = &mut self.long[more as usize];
             buf.clear();
             buf.extend_from_slice(&plan.tokens);
             more
         };
-        let at = self.alloc();
         let next = self.index.insert(h, at).unwrap_or(NONE);
-        let e = &mut self.entries[at as usize];
+        let e = self.entry_mut(at);
         e.key[..key.len()].copy_from_slice(key);
         e.key_len = key.len() as u8;
         e.empty = plan.empty;
@@ -626,7 +713,7 @@ impl WordSpill {
     /// Moves entry `at`'s plan into `plan`, reusing its buffers, as used
     /// by read `round`, and frees the entry.
     fn take(&mut self, at: u32, plan: &mut Plan, round: u32) {
-        let e = &self.entries[at as usize];
+        let e = &self.entries[at as usize / STASH_CHUNK][at as usize % STASH_CHUNK];
         let (next, more, h) = (e.next, e.more, e.hash);
         let key = &e.key[..usize::from(e.key_len)];
         plan.key.clear();
@@ -654,10 +741,10 @@ impl WordSpill {
             }
         } else {
             let mut prev = *head;
-            while self.entries[prev as usize].next != at {
-                prev = self.entries[prev as usize].next;
+            while self.entry(prev).next != at {
+                prev = self.entry(prev).next;
             }
-            self.entries[prev as usize].next = next;
+            self.entry_mut(prev).next = next;
         }
         self.free.push(at);
     }
@@ -1241,7 +1328,11 @@ impl Tokenizer {
                         }
                     };
                     let held = std::mem::replace(&mut self.chars[slot], plan);
-                    self.char_spill.map.insert(held.key, held);
+                    if self.char_spill.room() {
+                        self.char_spill.map.insert(held.key, held);
+                    } else {
+                        self.cut();
+                    }
                     debug_assert!(
                         self.char_spill.map.len() as u64 * cost::CHAR_PLAN <= self.work,
                         "each kept character was charged as new"
@@ -1751,6 +1842,9 @@ impl Tokenizer {
             self.kept_words as u64 * cost::PLAN <= self.work,
             "each kept word was charged as new"
         );
+        if memory::stopped() {
+            self.cut();
+        }
     }
 
     /// Moves the plan at `kept[from]`, a word this read keeps, to one of
@@ -2607,6 +2701,14 @@ pub(crate) fn with_splitting<R>(f: impl FnOnce(&mut Tokenizer) -> R) -> R {
     }
 }
 
+/// Lets go of what this thread's tokenizers hold of the texts they read,
+/// and the core's buffers ([`memory::within`]).
+pub(crate) fn release() {
+    with_tokenizer(Tokenizer::release);
+    with_splitting(Tokenizer::release);
+    crate::core::release();
+}
+
 /// Appends the tokens of `text` to `out`, positions starting at 0.
 /// Without the extra ones ([`Kind`]).
 pub fn tokens(text: &str, out: &mut Vec<Token>) {
@@ -2654,9 +2756,40 @@ struct Paused {
     /// The meter's work for reading the folder, charged again for each
     /// path that the core reads a second time with its segments apart.
     cost: u64,
+    /// What it asked for ([`memory::take`]).
+    asked: usize,
+}
+
+/// The most tokens a text of `bytes` gives: with everything a word can
+/// read as, far fewer than this for each of its bytes.
+pub(crate) const fn most_tokens(bytes: usize) -> usize {
+    64 + 8 * bytes
+}
+
+impl Paused {
+    /// Asks for what a folder of `bytes` can take here, on top of what an
+    /// earlier one did.
+    fn room(&mut self, bytes: usize) -> bool {
+        // Twice: it doubles as it grows.
+        let most = 2 * most_tokens(bytes) * size_of::<Token>();
+        let granted = most <= self.asked || memory::take(most - self.asked);
+        if granted {
+            self.asked = self.asked.max(most);
+        }
+        granted
+    }
 }
 
 impl Tokenizer {
+    /// Lets go of what grew with the texts read, so that nothing of one
+    /// torrent is held while the next is read ([`memory::within`]).
+    fn release(&mut self) {
+        self.folders = Default::default();
+        self.plan_spill = Default::default();
+        self.char_spill = Default::default();
+        self.kept_words = 0;
+    }
+
     /// Reads `dirs` joined by `/` with a `/` after, the start of a text,
     /// into `into`. It ends with a `/`, where no word goes on, so the
     /// state between words is all there is to keep: the position and a
@@ -2709,17 +2842,172 @@ pub fn paths<'p>(
     out: &mut Vec<Token>,
     ends: &mut Vec<usize>,
 ) {
-    paths_apart(paths, out, ends, &mut Vec::new());
+    paths_apart(paths, &mut Flat { out, ends }, &mut Vec::new());
+}
+
+/// Where the tokens of a torrent's texts go, one text after another.
+pub(crate) trait Sink {
+    /// The buffer the next text is appended to, with room for `tokens`
+    /// more, or `None` where there's none to be had ([`memory::take`]).
+    fn begin(&mut self, tokens: usize) -> Option<&mut Vec<Token>>;
+    /// The text begun last is whole; without one, the next is empty. False
+    /// without the room to note it.
+    fn end(&mut self) -> bool;
+    /// The tokens of every text so far.
+    fn total(&self) -> usize;
+}
+
+/// Every text in one buffer, and where each ends in it.
+pub(crate) struct Flat<'a> {
+    pub(crate) out: &'a mut Vec<Token>,
+    pub(crate) ends: &'a mut Vec<usize>,
+}
+
+impl Sink for Flat<'_> {
+    fn begin(&mut self, _: usize) -> Option<&mut Vec<Token>> {
+        Some(self.out)
+    }
+
+    fn end(&mut self) -> bool {
+        self.ends.push(self.out.len());
+        true
+    }
+
+    fn total(&self) -> usize {
+        self.out.len()
+    }
+}
+
+/// Tokens a block of [`Blocks`] has room for: 1 MiB of them.
+const BLOCK: usize = 1 << 16;
+
+/// Texts in tokens, each whole in one of several blocks. A list this long
+/// never moves as it grows: a full block stays where it is, and the next
+/// text starts another.
+#[derive(Debug, Default)]
+pub(crate) struct Blocks {
+    /// The blocks before the last one.
+    full: Vec<Vec<Token>>,
+    last: Vec<Token>,
+    /// Each text's block, and where it ends there.
+    ends: Vec<(u32, u32)>,
+    /// The tokens of the blocks before the last one.
+    before: usize,
+}
+
+impl Blocks {
+    /// Room for `tokens` in `texts` texts to begin with.
+    pub(crate) fn sized(tokens: usize, texts: usize) -> Blocks {
+        let mut blocks = Blocks::default();
+        if memory::take(tokens * size_of::<Token>() + texts * size_of::<(u32, u32)>()) {
+            blocks.last.reserve_exact(tokens);
+            blocks.ends.reserve_exact(texts);
+        }
+        blocks
+    }
+
+    /// Empties it, keeping its last block, the largest: the next torrent
+    /// like this one fits in it.
+    pub(crate) fn clear(&mut self) {
+        self.full.clear();
+        self.last.clear();
+        self.ends.clear();
+        self.before = 0;
+    }
+
+    /// Whether it has room for more than `most` tokens or texts.
+    pub(crate) fn holds_over(&self, most: usize) -> bool {
+        self.room() > most || self.ends.capacity() > most
+    }
+
+    /// The tokens it has room for.
+    fn room(&self) -> usize {
+        self.full.iter().map(Vec::capacity).sum::<usize>() + self.last.capacity()
+    }
+
+    /// How many texts it has.
+    pub(crate) fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// Text `i`'s tokens.
+    pub(crate) fn text(&self, i: usize) -> &[Token] {
+        let (block, end) = self.ends[i];
+        let start = match i.checked_sub(1).map(|p| self.ends[p]) {
+            Some((b, end)) if b == block => end,
+            Some(_) | None => 0,
+        };
+        let tokens = self.full.get(block as usize).unwrap_or(&self.last);
+        &tokens[start as usize..end as usize]
+    }
+
+    /// Every text's tokens, in order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &[Token]> {
+        (0..self.len()).map(|i| self.text(i))
+    }
+
+    /// Starts another block, with room for `tokens` at least. False without
+    /// the memory for it.
+    #[cold]
+    fn another(&mut self, tokens: usize) -> bool {
+        // Twice the one before, up to a whole block.
+        let next = (2 * self.last.capacity()).clamp(256, BLOCK).max(tokens);
+        if !memory::take(next * size_of::<Token>()) {
+            return false;
+        }
+        let full = std::mem::replace(&mut self.last, Vec::with_capacity(next));
+        self.before += full.len();
+        // One nothing was read into has no text in it.
+        if !full.is_empty()
+            || self
+                .ends
+                .last()
+                .is_some_and(|e| e.0 as usize == self.full.len())
+        {
+            self.full.push(full);
+        }
+        true
+    }
+
+    /// The bytes it holds.
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> usize {
+        self.room() * size_of::<Token>() + self.ends.capacity() * size_of::<(u32, u32)>()
+    }
+}
+
+impl Sink for Blocks {
+    #[inline]
+    fn begin(&mut self, tokens: usize) -> Option<&mut Vec<Token>> {
+        let room = self.last.capacity() - self.last.len();
+        if room < tokens && !self.another(tokens) {
+            return None;
+        }
+        Some(&mut self.last)
+    }
+
+    #[inline]
+    fn end(&mut self) -> bool {
+        let room = memory::room_for_one(&mut self.ends);
+        if room {
+            self.ends
+                .push((self.full.len() as u32, self.last.len() as u32));
+        }
+        room
+    }
+
+    #[inline]
+    fn total(&self) -> usize {
+        self.before + self.last.len()
+    }
 }
 
 /// A torrent's name and paths in tokens, read once for keyword entries
 /// ([`paths_apart`]), for the core to reuse where it would read the same.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Read<'a> {
-    /// The name's, then each path's, in one buffer.
-    pub(crate) tokens: &'a [Token],
-    /// Where the name and each path end.
-    pub(crate) ends: &'a [usize],
+    /// The name's, then each path's.
+    pub(crate) texts: &'a Blocks,
     /// Whether each path reads the same with its segments apart.
     pub(crate) apart: &'a [bool],
     /// The read passed the core's work budget ([`read_whole`]): its
@@ -2734,13 +3022,13 @@ pub(crate) struct Read<'a> {
 impl<'a> Read<'a> {
     /// The name's tokens, as [`Tokenizer::text`] gives them.
     pub(crate) fn name(self) -> &'a [Token] {
-        &self.tokens[..self.ends[0]]
+        self.texts.text(0)
     }
 
     /// Path `i`'s tokens, if they're what [`Tokenizer::path`] gives for
     /// its segments.
     pub(crate) fn path(self, i: usize) -> Option<&'a [Token]> {
-        (self.apart.get(i) == Some(&true)).then(|| &self.tokens[self.ends[i]..self.ends[i + 1]])
+        (self.apart.get(i) == Some(&true)).then(|| self.texts.text(i + 1))
     }
 }
 
@@ -2750,11 +3038,10 @@ impl<'a> Read<'a> {
 /// ends at it read apart.
 pub(crate) fn paths_apart<'p>(
     paths: impl IntoIterator<Item = &'p [String]>,
-    out: &mut Vec<Token>,
-    ends: &mut Vec<usize>,
+    out: &mut impl Sink,
     apart: &mut Vec<bool>,
 ) {
-    with_tokenizer(|tok| paths_apart_with(tok, paths, out, ends, apart));
+    with_tokenizer(|tok| paths_apart_with(tok, paths, out, apart));
 }
 
 /// What a metered read of a torrent found ([`read_whole`], [`read_split`]).
@@ -2784,11 +3071,10 @@ impl Drop for Unmeter<'_> {
 pub(crate) fn read_whole<'p>(
     name: &str,
     paths: impl IntoIterator<Item = &'p [String]>,
-    out: &mut Vec<Token>,
-    ends: &mut Vec<usize>,
+    out: &mut impl Sink,
     apart: &mut Vec<bool>,
 ) -> Metered {
-    with_tokenizer(|tok| read_with(tok, name, paths, out, ends, apart))
+    with_tokenizer(|tok| read_with(tok, name, paths, out, apart))
 }
 
 /// [`read_whole`] in the earlier reading ([`Tokenizer::splitting`]), with
@@ -2798,26 +3084,29 @@ pub(crate) fn read_whole<'p>(
 pub(crate) fn read_split<'p>(
     name: &str,
     paths: impl IntoIterator<Item = &'p [String]>,
-    out: &mut Vec<Token>,
-    ends: &mut Vec<usize>,
+    out: &mut impl Sink,
 ) -> Metered {
-    with_splitting(|tok| read_with(tok, name, paths, out, ends, &mut Vec::new()))
+    with_splitting(|tok| read_with(tok, name, paths, out, &mut Vec::new()))
 }
 
 fn read_with<'p>(
     tok: &mut Tokenizer,
     name: &str,
     paths: impl IntoIterator<Item = &'p [String]>,
-    out: &mut Vec<Token>,
-    ends: &mut Vec<usize>,
+    out: &mut impl Sink,
     apart: &mut Vec<bool>,
 ) -> Metered {
     tok.meter(crate::core::budget());
     let tok = Unmeter(tok);
     // Paths are read in turn, so the whole read is cut at the cap too.
-    tok.0.text(name, out);
-    ends.push(out.len());
-    paths_apart_with(tok.0, paths, out, ends, apart);
+    match out.begin(most_tokens(name.len())) {
+        Some(text) => tok.0.text(name, text),
+        None => tok.0.cut(),
+    }
+    if !out.end() {
+        tok.0.cut();
+    }
+    paths_apart_with(tok.0, paths, out, apart);
     Metered {
         work: (!tok.0.over()).then_some(tok.0.work),
         marks: tok.0.saw_mark,
@@ -2827,77 +3116,96 @@ fn read_with<'p>(
 fn paths_apart_with<'p>(
     tok: &mut Tokenizer,
     paths: impl IntoIterator<Item = &'p [String]>,
-    out: &mut Vec<Token>,
-    ends: &mut Vec<usize>,
+    out: &mut impl Sink,
     apart: &mut Vec<bool>,
 ) {
-    {
-        let mut paused = std::mem::take(&mut tok.folders);
-        let mut dirs_of: [&[String]; FOLDERS] = [&[]; FOLDERS];
-        let (mut known, mut next) = (0, 0);
-        for path in paths {
-            if out.len() >= MAX_TOKENS {
-                tok.cut();
-            }
-            if tok.over() {
-                apart.push(true);
-                ends.push(out.len());
-                continue;
-            }
-            let bytes: usize = path.iter().map(String::len).sum();
-            tok.work +=
-                cost::FILE + path.len() as u64 * cost::SEGMENT + bytes as u64 / cost::COMPARED;
-            match path.split_last() {
-                Some((name, dirs)) if !dirs.is_empty() => {
-                    let slot = match dirs_of[..known].iter().position(|d| *d == dirs) {
-                        Some(slot) => slot,
-                        None => {
-                            let slot = if known < FOLDERS {
-                                known += 1;
-                                known - 1
-                            } else {
-                                let slot = next;
-                                next = (next + 1) % FOLDERS;
-                                slot
-                            };
-                            dirs_of[slot] = dirs;
-                            tok.pause(dirs, &mut paused[slot]);
-                            slot
-                        }
-                    };
-                    let (before, cold) = (tok.work, tok.cold);
-                    tok.resume(&paused[slot], name, out);
-                    if !paused[slot].apart {
-                        // The core reads this path again with its segments
-                        // apart (`Read::path`), so the meter counts that
-                        // read too: its folder in full, its name as this
-                        // read of it cost and its caches again as if cold
-                        // (the second read may miss them), its least, and
-                        // its tokens looked at. A read that can't fit the
-                        // text's cap is past the budget.
-                        let again = out.len() - ends.last().copied().unwrap_or(0);
-                        if again + path.len() >= MAX_TOKENS {
-                            tok.cut();
-                        }
-                        tok.work += paused[slot].cost
-                            + (tok.work - before)
-                            + (tok.cold - cold)
-                            + least_path_cost(path)
-                            + again as u64 * cost::TOKEN;
-                    }
-                    apart.push(paused[slot].apart);
-                }
-                // One segment is its own text; none is an empty one.
-                Some((name, _)) => {
-                    tok.text(name, out);
-                    apart.push(true);
-                }
-                None => apart.push(true),
-            }
-            ends.push(out.len());
+    let mut paused = std::mem::take(&mut tok.folders);
+    let mut dirs_of: [&[String]; FOLDERS] = [&[]; FOLDERS];
+    let (mut known, mut next) = (0, 0);
+    for path in paths {
+        if out.total() >= MAX_TOKENS || !memory::room_for_one(apart) {
+            tok.cut();
         }
-        tok.folders = paused;
+        if tok.over() {
+            // Being stopped cuts it, so it's only asked here.
+            if memory::stopped() || !out.end() {
+                break;
+            }
+            apart.push(true);
+            continue;
+        }
+        let bytes: usize = path.iter().map(String::len).sum();
+        tok.work += cost::FILE + path.len() as u64 * cost::SEGMENT + bytes as u64 / cost::COMPARED;
+        match path.split_last() {
+            Some((name, dirs)) if !dirs.is_empty() => {
+                let slot = match dirs_of[..known].iter().position(|d| *d == dirs) {
+                    Some(slot) => slot,
+                    None => {
+                        let slot = if known < FOLDERS {
+                            known += 1;
+                            known - 1
+                        } else {
+                            let slot = next;
+                            next = (next + 1) % FOLDERS;
+                            slot
+                        };
+                        if !paused[slot].room(bytes - name.len()) {
+                            tok.cut();
+                            break;
+                        }
+                        dirs_of[slot] = dirs;
+                        tok.pause(dirs, &mut paused[slot]);
+                        slot
+                    }
+                };
+                let paused = &paused[slot];
+                let Some(text) = out.begin(paused.tokens.len() + most_tokens(name.len())) else {
+                    tok.cut();
+                    break;
+                };
+                let (before, cold, start) = (tok.work, tok.cold, text.len());
+                tok.resume(paused, name, text);
+                if !paused.apart {
+                    // The core reads this path again with its segments
+                    // apart (`Read::path`), so the meter counts that
+                    // read too: its folder in full, its name as this
+                    // read of it cost and its caches again as if cold
+                    // (the second read may miss them), its least, and
+                    // its tokens looked at. A read that can't fit the
+                    // text's cap is past the budget.
+                    let again = text.len() - start;
+                    if again + path.len() >= MAX_TOKENS {
+                        tok.cut();
+                    }
+                    tok.work += paused.cost
+                        + (tok.work - before)
+                        + (tok.cold - cold)
+                        + least_path_cost(path)
+                        + again as u64 * cost::TOKEN;
+                }
+                apart.push(paused.apart);
+            }
+            // One segment is its own text; none is an empty one.
+            Some((name, _)) => {
+                let Some(text) = out.begin(most_tokens(name.len())) else {
+                    tok.cut();
+                    break;
+                };
+                tok.text(name, text);
+                apart.push(true);
+            }
+            None => apart.push(true),
+        }
+        if !out.end() {
+            tok.cut();
+            break;
+        }
     }
+    // Wherever it was stopped, what it read isn't the whole torrent.
+    if memory::stopped() {
+        tok.cut();
+    }
+    tok.folders = paused;
 }
 
 #[cfg(test)]
@@ -2915,8 +3223,10 @@ pub(crate) mod tests {
         paths_apart_with(
             tok,
             paths.iter().map(|p| &p[..]),
-            &mut out,
-            &mut ends,
+            &mut Flat {
+                out: &mut out,
+                ends: &mut ends,
+            },
             &mut apart,
         );
         let read = (tok.work, tok.cold, out);
@@ -3043,8 +3353,10 @@ pub(crate) mod tests {
             paths_apart_with(
                 tok,
                 paths.iter().map(|p| &p[..]),
-                &mut out,
-                &mut ends,
+                &mut Flat {
+                    out: &mut out,
+                    ends: &mut ends,
+                },
                 &mut apart,
             );
             out
@@ -3223,8 +3535,98 @@ pub(crate) mod tests {
         assert_eq!(now, 3_167_860_963_260_436_076);
     }
 
+    /// Texts read into [`Blocks`] are the ones read into one buffer,
+    /// however many blocks they take, and again once it's emptied. No block
+    /// grows past what it began with.
+    #[test]
+    fn blocks_hold_the_texts_one_buffer_does() {
+        let mut blocks = Blocks::default();
+        let long = "word ".repeat(700);
+        for files in [0, 1, 3, 400, 20_000, 5] {
+            let paths: Vec<Vec<String>> = (0..files)
+                .map(|i| match i % 97 {
+                    0 => vec![],
+                    1 => vec![long.clone()],
+                    2 => vec![format!("disc {}", i / 50), String::new()],
+                    _ => vec![format!("disc {}", i / 50), format!("track {i}.flac")],
+                })
+                .collect();
+            let of = || paths.iter().map(|p| &p[..]);
+            let (mut out, mut ends) = (Vec::new(), vec![0]);
+            let (mut one, mut other) = (Vec::new(), Vec::new());
+            let flat = &mut Flat {
+                out: &mut out,
+                ends: &mut ends,
+            };
+            let read = read_whole("name", of(), flat, &mut one);
+            blocks.clear();
+            let again = read_whole("name", of(), &mut blocks, &mut other);
+            assert_eq!((read.work, read.marks), (again.work, again.marks));
+            assert_eq!(one, other);
+            assert_eq!(blocks.len(), files + 1);
+            assert_eq!(blocks.total(), out.len());
+            for (text, w) in blocks.iter().zip(ends.windows(2)) {
+                assert_eq!(text, &out[w[0]..w[1]]);
+            }
+            assert_eq!(blocks.full.len() > 1, files == 20_000);
+            assert!(blocks.last.capacity() <= BLOCK);
+        }
+    }
+
+    /// The most any text here gives of [`most_tokens`], in either reading,
+    /// in percent: [`Sink::begin`] makes room for that many, so a text
+    /// never moves its block.
+    fn share_of_most(texts: impl Iterator<Item = String>) -> usize {
+        let mut toks = [Tokenizer::default(), Tokenizer::splitting()];
+        let mut out = Vec::new();
+        let mut most = 0;
+        for t in texts {
+            for tok in &mut toks {
+                out.clear();
+                tok.text(&t, &mut out);
+                most = most.max(out.len() * 100 / most_tokens(t.len()));
+            }
+        }
+        most
+    }
+
+    /// Every character that's written out as several, alone, in a run, as
+    /// words and inside words, keeps to [`most_tokens`].
+    #[test]
+    fn a_text_gives_at_most_the_tokens_room_is_made_for() {
+        let long = (0..=u32::from(char::MAX))
+            .filter_map(char::from_u32)
+            .filter(|c| c.nfkd().nth(2).is_some())
+            .chain([
+                'a', '1', 'l', '\u{fff0}', '\u{24d0}', '\u{4e2d}', '\u{430}', '-', '.',
+            ]);
+        let texts = long.flat_map(|c| {
+            let run: String = [c; 12].iter().collect();
+            let words = format!("{c} ").repeat(60);
+            [
+                c.to_string(),
+                run.repeat(5),
+                words,
+                format!("ab{c}cd{c}1{c} ").repeat(20),
+            ]
+        });
+        let most = share_of_most(texts);
+        assert!(most <= 100, "{most} %");
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4000))]
+
+        #[test]
+        fn a_text_keeps_to_the_tokens_room_is_made_for(
+            text in proptest::prop_oneof![
+                "\\PC{0,600}",
+                "([a-e0-4lo$@. _-]|\u{fff0}|\u{430}|\u{fb03}|\u{24d0}|\u{fdfa}){0,600}",
+            ],
+        ) {
+            let most = share_of_most(std::iter::once(text));
+            proptest::prop_assert!(most <= 100, "{most} %");
+        }
 
         /// What a read has made since version 11 of the core only adds
         /// tokens and work of reading the text: none where no three
@@ -3297,7 +3699,11 @@ pub(crate) mod tests {
             .map(|i| vec!["disc".into(), format!("{i}")])
             .collect();
         let read = |out: &mut Vec<Token>, ends: &mut Vec<usize>| {
-            read_split("name", paths.iter().map(|p| &p[..]), out, ends)
+            read_split(
+                "name",
+                paths.iter().map(|p| &p[..]),
+                &mut Flat { out, ends },
+            )
         };
         let fresh = {
             let (mut out, mut ends) = (Vec::new(), Vec::new());
@@ -3305,8 +3711,10 @@ pub(crate) mod tests {
                 &mut Tokenizer::splitting(),
                 "name",
                 paths.iter().map(|p| &p[..]),
-                &mut out,
-                &mut ends,
+                &mut Flat {
+                    out: &mut out,
+                    ends: &mut ends,
+                },
                 &mut Vec::new(),
             );
             (m.work, out, ends)
@@ -3372,7 +3780,10 @@ pub(crate) mod tests {
             }
             // Its entry is reused.
             spill.put_hashed(&plan_of("again"), 7);
-            assert_eq!(spill.entries.len(), words.len());
+            assert_eq!(
+                spill.entries.iter().map(Vec::len).sum::<usize>(),
+                words.len()
+            );
             assert!(spill.find_hashed("again", 7).is_some());
         }
     }
@@ -3494,8 +3905,10 @@ pub(crate) mod tests {
         let read = read_whole(
             &word,
             std::iter::empty::<&[String]>(),
-            &mut out,
-            &mut ends,
+            &mut Flat {
+                out: &mut out,
+                ends: &mut ends,
+            },
             &mut apart,
         );
         assert!(read.work.is_none());
@@ -4577,8 +4990,10 @@ pub(crate) mod tests {
         let (mut out, mut ends, mut apart) = (Vec::new(), vec![0], Vec::new());
         paths_apart(
             paths.iter().map(|p| &p[..]),
-            &mut out,
-            &mut ends,
+            &mut Flat {
+                out: &mut out,
+                ends: &mut ends,
+            },
             &mut apart,
         );
         (out, ends, apart)
@@ -4623,7 +5038,7 @@ pub(crate) mod tests {
                 .collect();
             let least = name.len() as u64 + paths.iter().map(|p| least_path_cost(p)).sum::<u64>();
             let (mut out, mut ends, mut apart) = (Vec::new(), Vec::new(), Vec::new());
-            let read = read_whole(&name, paths.iter().map(|p| &p[..]), &mut out, &mut ends, &mut apart);
+            let read = read_whole(&name, paths.iter().map(|p| &p[..]), &mut Flat { out: &mut out, ends: &mut ends }, &mut apart);
             proptest::prop_assert!(least <= read.work.unwrap(), "{} > {:?}", least, read.work);
         }
 
@@ -4645,12 +5060,13 @@ pub(crate) mod tests {
                 })
                 .collect();
             let (mut out, mut ends, mut apart) = (Vec::new(), Vec::new(), Vec::new());
-            let read = read_whole(&name, paths.iter().map(|p| &p[..]), &mut out, &mut ends, &mut apart);
+            let read = read_whole(&name, paths.iter().map(|p| &p[..]), &mut Flat { out: &mut out, ends: &mut ends }, &mut apart);
             let texts = std::iter::once(&name[..]).chain(paths.iter().flatten().map(|s| &s[..]));
             proptest::prop_assert_eq!(read.marks, splits(texts));
             proptest::prop_assert!(read.work.is_some());
             let (mut split, mut split_ends) = (Vec::new(), Vec::new());
-            proptest::prop_assert!(read_split(&name, paths.iter().map(|p| &p[..]), &mut split, &mut split_ends).work.is_some());
+            let read = read_split(&name, paths.iter().map(|p| &p[..]), &mut Flat { out: &mut split, ends: &mut split_ends });
+            proptest::prop_assert!(read.work.is_some());
             let mut each = Vec::new();
             Tokenizer::splitting().text(&name, &mut each);
             proptest::prop_assert_eq!(settled(&split[..split_ends[0]]), settled(&each));

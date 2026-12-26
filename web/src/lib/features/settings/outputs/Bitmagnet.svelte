@@ -185,7 +185,7 @@
 	<p data-testid="outputs-bitmagnet-left-out">{m.settings_outputs_bitmagnet_left_out()}</p>
 
 	<div class="flex flex-col gap-2" role="group" aria-labelledby="outputs-adult">
-		<h3 id="outputs-adult" class="font-semibold">{m.settings_outputs_adult_heading()}</h3>
+		<h3 id="outputs-adult" class="text-body font-semibold">{m.settings_outputs_adult_heading()}</h3>
 		<p class="text-small text-muted-text">{m.settings_outputs_adult_help()}</p>
 		{#if adultState === 'failed'}<Banner kind="error">{m.settings_outputs_adult_failed()}</Banner
 			>{/if}

@@ -270,6 +270,9 @@ mod tests {
              ) STRICT;",
         )
         .unwrap();
+        // In one transaction, as the store migrates: on their own, the
+        // statements are hundreds of commits, each flushed to disk.
+        conn.execute_batch("BEGIN").unwrap();
         for (v, sql) in crate::schema::MIGRATIONS
             .iter()
             .filter(|(v, _)| *v <= version)
@@ -278,6 +281,7 @@ mod tests {
             conn.execute("INSERT INTO schema_migrations VALUES (?1, 0)", [v])
                 .unwrap();
         }
+        conn.execute_batch("COMMIT").unwrap();
         conn
     }
 

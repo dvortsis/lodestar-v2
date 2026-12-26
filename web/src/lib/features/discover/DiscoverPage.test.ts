@@ -372,6 +372,8 @@ describe('Newest', () => {
 	});
 
 	it('starts over, with a notice, when the cursor expired', async () => {
+		// jsdom's does nothing, and the list would take the reader's old place for its own top.
+		vi.stubGlobal('scrollTo', (_: number, y: number) => void scrollPage(y));
 		let calls = 0;
 		let expired = false;
 		handler = (q) => {
@@ -392,13 +394,22 @@ describe('Newest', () => {
 		mount();
 		await screen.findByTestId('discover-newest-total');
 		await scrollPage(100_000);
-		await screen.findByText(/started again from the top/);
+		expect((await screen.findByTestId('discover-restarted')).textContent).toMatch(
+			/started again from the top/
+		);
 		await waitFor(() => expect(calls).toBe(2));
 		// The restart lands once; it is not aborted by a re-armed load-more (no request loop).
-		// The restarted list settles with the next page appended (a loop would keep aborting it).
-		await waitFor(() => expect(screen.getByTestId(`discover-row-${hash(99)}`)).toBeTruthy(), {
-			timeout: 10_000
-		});
+		// The reader is taken to its top, so page 2 waits until they scroll down again; then it is appended
+		// (a loop would keep aborting it).
+		await waitFor(() => expect(scrollY).toBe(0));
+		expect(discoverCalls().filter((q) => q.cursor)).toHaveLength(1);
+		await waitFor(
+			async () => {
+				await scrollPage(100_000);
+				expect(screen.getByTestId(`discover-row-${hash(99)}`)).toBeTruthy();
+			},
+			{ timeout: 10_000 }
+		);
 		expect(calls).toBe(2);
 		expect(discoverCalls().filter((q) => !q.cursor)).toHaveLength(2);
 		expect(screen.getByTestId(`discover-row-${hash(1)}`)).toBeTruthy();
@@ -776,7 +787,7 @@ describe('announcements', () => {
 		handler = () => response({ newest: newest({ hits: [hit(1)], total: 1284 }) });
 		await view.rerender({ search: new URLSearchParams('type=movie') });
 		await waitFor(() =>
-			expect(screen.getByTestId('discover-announce').textContent).toBe('1,284 torrents in Movie')
+			expect(screen.getByTestId('discover-announce').textContent).toBe('Torrents in Movie: 1,284')
 		);
 	});
 });

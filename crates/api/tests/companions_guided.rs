@@ -127,6 +127,7 @@ impl CompanionsGuidedApi for Fake {
         Box::pin(async move {
             self.call(format!("confirm {id} {}", settings.join(",")))?;
             Ok(Companion {
+                added: None,
                 available: Some("5.1.2".into()),
                 credentials: vec!["webui_password".into()],
                 egress: None,

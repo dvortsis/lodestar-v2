@@ -295,6 +295,7 @@ async fn status(State(s): State<AppState>) -> Response {
         })
     });
     let body = json!({
+        // The short one, as before: programs read this; About has the whole one.
         "version": env!("CARGO_PKG_VERSION"),
         "now": now,
         "started_at": m.started_at(),

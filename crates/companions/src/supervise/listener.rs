@@ -127,6 +127,24 @@ pub(crate) fn kin(
     imp::kin(proc, me, inodes, late)
 }
 
+/// [`kin`] for a program that runs beside the server, not in it (a
+/// `lodestar` command), so no companion descends from it.
+///
+/// `companions` is the folder companions run from. The answer for each
+/// socket is a companion's, apart from them, or unknown when it can't be
+/// told. It blocks.
+#[cfg(target_os = "linux")]
+pub(crate) fn kin_beside(
+    proc: &std::path::Path,
+    me: u32,
+    uid: u32,
+    companions: &std::path::Path,
+    inodes: &[u64],
+    late: Late<'_>,
+) -> std::collections::HashMap<u64, Kin> {
+    imp::kin_beside(proc, me, uid, companions, inodes, late)
+}
+
 /// How long one look through `/proc` may take. How many processes,
 /// descriptors and sockets there are to read is up to the programs on this
 /// computer, so past it the look ends and nothing is told.
@@ -383,6 +401,112 @@ mod imp {
         }
     }
 
+    /// See [`super::kin_beside`].
+    pub(super) fn kin_beside(
+        proc: &Path,
+        me: u32,
+        uid: u32,
+        companions: &Path,
+        inodes: &[u64],
+        late: Late<'_>,
+    ) -> HashMap<u64, Kin> {
+        // Where it really is, as a process's program shows it.
+        let folder = fs::canonicalize(companions).unwrap_or_else(|_| companions.to_owned());
+        let mut told: HashMap<u64, Kin> = HashMap::new();
+        for n in 0..TRIES {
+            if n > 0 {
+                std::thread::sleep(AGAIN);
+            }
+            // Read whole each time: one reading can miss a second holder.
+            told.clear();
+            for pid in fs::read_dir(proc).into_iter().flatten().flatten() {
+                if late() {
+                    break;
+                }
+                let name = pid.file_name();
+                let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
+                    continue;
+                };
+                let Ok(open) = sockets(proc, pid, late) else {
+                    continue;
+                };
+                let held: Vec<u64> = (inodes.iter().copied())
+                    .filter(|i| open.contains(i))
+                    .collect();
+                if held.is_empty() {
+                    continue;
+                }
+                let kin = match pid == me {
+                    true => Kin::Apart,
+                    false => beside(proc, me, uid, &folder, pid),
+                };
+                for i in held {
+                    let k = told.entry(i).or_insert(kin);
+                    *k = match (*k, kin) {
+                        (c @ Kin::Child(_), _) | (_, c @ Kin::Child(_)) => c,
+                        (Kin::Apart, Kin::Apart) => Kin::Apart,
+                        _ => Kin::Unknown,
+                    };
+                }
+            }
+            if late() || inodes.iter().all(|i| told.contains_key(i)) {
+                break;
+            }
+        }
+        if late() {
+            told.clear();
+        }
+        for i in inodes {
+            told.entry(*i).or_insert(Kin::Unknown);
+        }
+        told
+    }
+
+    /// How `pid` stands to a Lodestar that isn't this process.
+    fn beside(proc: &Path, me: u32, uid: u32, folder: &Path, pid: u32) -> Kin {
+        let mut at = pid;
+        let mut child: Option<Process> = None;
+        for _ in 0..256 {
+            let Some(this) = process(proc, at) else {
+                return Kin::Unknown;
+            };
+            if child.is_some_and(|c| this.started > c.started) {
+                return Kin::Unknown;
+            }
+            // This command itself starts no companion.
+            if at != me {
+                match companion(proc, uid, folder, at) {
+                    Some(true) => return Kin::Child(at),
+                    Some(false) => {}
+                    None => return Kin::Unknown,
+                }
+            }
+            if this.parent == 0 {
+                return Kin::Apart;
+            }
+            (at, child) = (this.parent, Some(this));
+        }
+        Kin::Unknown
+    }
+
+    /// Whether `pid` is Lodestar or a companion's program. `None` when it
+    /// can't be told.
+    fn companion(proc: &Path, uid: u32, folder: &Path, pid: u32) -> Option<bool> {
+        let dir = proc.join(pid.to_string());
+        match fs::read_link(dir.join("exe")) {
+            Ok(exe) => {
+                let name = exe.file_name()?.to_string_lossy().into_owned();
+                let name = name.strip_suffix(" (deleted)").unwrap_or(&name);
+                Some(name == "lodestar" || exe.starts_with(folder))
+            }
+            Err(_) => {
+                let status = fs::read_to_string(dir.join("status")).ok()?;
+                let uids = super::linux::uids(&status)?;
+                (!uids.contains(&uid)).then_some(false)
+            }
+        }
+    }
+
     /// Every process but `me`, by where its parents lead.
     #[derive(Default)]
     struct Family {
@@ -457,6 +581,20 @@ mod imp {
                 self
             }
 
+            /// The program `pid` runs.
+            fn runs(self, pid: u32, exe: &str) -> Fake {
+                let link = self.0.path().join(pid.to_string()).join("exe");
+                std::os::unix::fs::symlink(exe, link).unwrap();
+                self
+            }
+
+            /// `pid` under `uid`, its program unreadable.
+            fn hidden(self, pid: u32, uid: u32) -> Fake {
+                let status = format!("Name:\ta\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t0\n");
+                fs::write(self.0.path().join(pid.to_string()).join("status"), status).unwrap();
+                self
+            }
+
             fn put(proc: &Path, pid: u32, parent: u32, started: u64, open: &[u64]) {
                 let dir = proc.join(pid.to_string());
                 fs::create_dir_all(dir.join("fd")).unwrap();
@@ -505,6 +643,77 @@ mod imp {
                 asked.get() >= n
             });
             (kin, asked.get())
+        }
+
+        #[test]
+        fn beside_the_server_a_companions_program_isnt_your_own() {
+            const ME: u32 = 900;
+            const UID: u32 = 1000;
+            let folder = Path::new("/data/companions");
+            let never = || false;
+            let kin_of = |f: &Fake| kin_beside(f.0.path(), ME, UID, folder, &[7], &never)[&7];
+            let base = || {
+                Fake::new()
+                    .with(1, 0, &[])
+                    .hidden(1, 0)
+                    .with(20, 1, &[])
+                    .runs(20, "/usr/bin/bash")
+                    .with(ME, 20, &[])
+                    .runs(ME, "/usr/bin/lodestar")
+            };
+            // The user's own proxy.
+            for parent in [1, 20] {
+                let f = base().with(30, parent, &[7]).runs(30, "/usr/bin/proxy");
+                assert_eq!(kin_of(&f), Kin::Apart, "{parent}");
+            }
+            // One this command holds itself.
+            assert_eq!(
+                kin_of(&base().with(901, ME, &[7]).runs(901, "/bin/a")),
+                Kin::Apart
+            );
+            // A companion.
+            let exe = "/data/companions/prowlarr/Prowlarr";
+            let f = base().with(30, 1, &[7]).runs(30, exe);
+            assert_eq!(kin_of(&f), Kin::Child(30));
+            let f = base().with(29, 1, &[]).runs(29, exe).with(30, 29, &[7]);
+            assert_eq!(kin_of(&f.runs(30, "/bin/sh")), Kin::Child(29));
+            for server in ["/usr/bin/lodestar", "/usr/bin/lodestar (deleted)"] {
+                let f = base().with(28, 1, &[]).runs(28, server).with(30, 28, &[7]);
+                assert_eq!(kin_of(&f.runs(30, "/bin/sh")), Kin::Child(28), "{server}");
+            }
+            let f = Fake::new().with(1, 0, &[]).runs(1, "/usr/bin/lodestar");
+            let f = f.with(ME, 0, &[]).with(30, 1, &[7]).runs(30, "/bin/sh");
+            assert_eq!(kin_of(&f), Kin::Child(1));
+            let f = base().with(30, 1, &[7]).runs(30, exe);
+            let f = f.with(31, 20, &[7]).runs(31, "/usr/bin/proxy");
+            assert_eq!(kin_of(&f), Kin::Child(30));
+        }
+
+        #[test]
+        fn beside_the_server_what_cant_be_read_is_unknown() {
+            const ME: u32 = 900;
+            const UID: u32 = 1000;
+            let folder = Path::new("/data/companions");
+            let kin_by =
+                |f: &Fake, late: Late<'_>| kin_beside(f.0.path(), ME, UID, folder, &[7], late)[&7];
+            let kin_of = |f: &Fake| kin_by(f, &|| false);
+            let base = || Fake::new().with(1, 0, &[]).hidden(1, 0).with(ME, 1, &[]);
+            let proxy = |f: Fake, parent| f.with(30, parent, &[7]).runs(30, "/usr/bin/proxy");
+            assert_eq!(kin_of(&proxy(base(), 1)), Kin::Apart);
+            assert_eq!(kin_of(&base()), Kin::Unknown);
+            let f = base().with(30, 1, &[7]);
+            assert_eq!(kin_of(&f.hidden(30, UID)), Kin::Unknown);
+            let f = base().with(29, 1, &[]).hidden(29, UID);
+            assert_eq!(kin_of(&proxy(f, 29)), Kin::Unknown);
+            let f = base().with(29, 1, &[]);
+            assert_eq!(kin_of(&proxy(f, 29)), Kin::Unknown);
+            assert_eq!(kin_of(&proxy(base(), 29)), Kin::Unknown);
+            let f = base().at(29, 1, 99, &[]).runs(29, "/bin/sh");
+            assert_eq!(kin_of(&proxy(f, 29)), Kin::Unknown);
+            let f = base().with(29, 1, &[]).hidden(29, 33);
+            assert_eq!(kin_of(&proxy(f, 29)), Kin::Apart);
+            // Out of time.
+            assert_eq!(kin_by(&proxy(base(), 1), &|| true), Kin::Unknown);
         }
 
         #[test]
@@ -941,6 +1150,15 @@ mod linux {
             parent: f.nth(1)?.parse().ok()?,
             started: f.nth(17)?.parse().ok()?,
         })
+    }
+
+    /// The four user ids in a `/proc/<pid>/status` text.
+    pub(super) fn uids(status: &str) -> Option<[u32; 4]> {
+        let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+        let ids: Vec<u32> = (line.split_whitespace())
+            .map(|n| n.parse().ok())
+            .collect::<Option<_>>()?;
+        ids.try_into().ok()
     }
 
     /// Where a process's parents lead.

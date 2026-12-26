@@ -82,12 +82,27 @@ pub enum WorkerIntensity {
 pub struct WorkerBudget {
     /// CPU share in ‰, 1–1000.
     pub cpu_permille: u16,
-    /// Download cap in kB/s.
+    /// Download cap in kB/s. Not supported yet: a saved one changes nothing.
     pub down_kbps: u32,
     /// Memory cap in MB.
     pub ram_mb: u32,
-    /// Upload cap in kB/s.
+    /// Upload cap in kB/s. Not supported yet: a saved one changes nothing.
     pub up_kbps: u32,
+}
+
+/// A worker's resource budget as a `PATCH` sets it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkerBudgetPatch {
+    /// CPU share in ‰, 1–1000.
+    pub cpu_permille: u16,
+    /// Not supported yet: leave it out. A value is refused (422).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down_kbps: Option<u32>,
+    /// Memory cap in MB.
+    pub ram_mb: u32,
+    /// Not supported yet: leave it out. A value is refused (422).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_kbps: Option<u32>,
 }
 
 /// One worker. Live values are null while it has not connected since the
@@ -115,6 +130,11 @@ pub struct Worker {
     /// `name`; null when none is set. `name` and `id` don't change.
     #[schema(required = true)]
     pub display_name: Option<String>,
+    /// A drain stands and the worker isn't connected: it stops again each
+    /// time it starts, until it's resumed or the main Lodestar restarts (a
+    /// drain isn't saved; a pause is). `status` then says `offline`, or
+    /// `quarantined` for one that is quarantined too.
+    pub drained: bool,
     /// The public addresses the worker reported for itself (its egress),
     /// at most 8. Never a peer's.
     pub external_ips: Vec<String>,
@@ -168,14 +188,15 @@ pub struct Worker {
 /// `GET /workers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WorkerList {
-    /// "Allow workers" is on and the cluster port is serving.
+    /// Workers are on (`[cluster] enabled`) and the cluster port is serving.
     pub allowed: bool,
-    /// Why the cluster port couldn't open, while "Allow workers" is on and
+    /// Why the cluster port couldn't open, while workers are on and
     /// it's being tried again; null otherwise (X-cluster-start-retry). While
     /// it's set, `allowed` is false: the port isn't serving.
     #[schema(required = true)]
     pub start_failure: Option<ClusterStartFailure>,
-    /// Of `workers`, how many are offline. Counted here, with `skewed`, so
+    /// Of `workers`, how many are offline and not `drained`: one that was
+    /// told to stop is no problem to report. Counted here, with `skewed`, so
     /// every screen shows the server's number (`docs/metrics.md`).
     pub offline: u64,
     /// Of `workers`, connected ones whose clock is off: `clock_skewed` and
@@ -194,7 +215,7 @@ impl WorkerList {
     ) -> Self {
         let offline = workers
             .iter()
-            .filter(|w| w.status == WorkerStatus::Offline)
+            .filter(|w| w.status == WorkerStatus::Offline && !w.drained)
             .count() as u64;
         let skewed = workers
             .iter()
@@ -394,13 +415,13 @@ pub struct WorkerRevoked {
 }
 
 /// `PATCH /workers/{id}`: any of these; absent fields are kept. `budget`
-/// is sent whole, all four fields.
+/// is sent whole, both fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub budget: Option<WorkerBudget>,
+    pub budget: Option<WorkerBudgetPatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub dht: Option<DhtPin>,

@@ -1788,6 +1788,9 @@ impl From<socks::SocksError> for TcpRouteError {
 /// - **The kill-switch**, when given, is checked before anything is sent,
 ///   races the whole connection (an abandoned attempt's socket is closed),
 ///   and is checked again before the stream is returned.
+/// - **A SOCKS5 proxy's listener** is asked of the process's peer check
+///   ([`set_peer_check`]) for every connection, before its login is sent.
+///   A refusal ends the attempt.
 /// - `timeout` covers resolving, connecting and the proxy handshake.
 pub async fn connect_tcp_routed(
     resolver: &dyn Resolve,
@@ -1798,6 +1801,38 @@ pub async fn connect_tcp_routed(
     kill: Option<&dyn KillSwitch>,
     timeout: Duration,
 ) -> Result<tokio::net::TcpStream, TcpRouteError> {
+    let peer = PeerSlot::Process;
+    routed(resolver, host, port, policy, route, kill, timeout, &peer).await
+}
+
+/// [`connect_tcp_routed`] asking `check` in place of the process's peer
+/// check, for a program that sets none (`lodestar import`).
+#[allow(clippy::too_many_arguments)]
+pub async fn connect_tcp_routed_checked(
+    resolver: &dyn Resolve,
+    host: &str,
+    port: u16,
+    policy: NetPolicy,
+    route: &Route,
+    kill: Option<&dyn KillSwitch>,
+    timeout: Duration,
+    check: Arc<dyn PeerCheck>,
+) -> Result<tokio::net::TcpStream, TcpRouteError> {
+    let peer = PeerSlot::Own(check);
+    routed(resolver, host, port, policy, route, kill, timeout, &peer).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn routed(
+    resolver: &dyn Resolve,
+    host: &str,
+    port: u16,
+    policy: NetPolicy,
+    route: &Route,
+    kill: Option<&dyn KillSwitch>,
+    timeout: Duration,
+    peer: &PeerSlot,
+) -> Result<tokio::net::TcpStream, TcpRouteError> {
     let refused = || kill.is_some_and(|k| !k.is_up());
     if refused() {
         return Err(TcpRouteError::KillSwitch);
@@ -1806,7 +1841,7 @@ pub async fn connect_tcp_routed(
     let work = async {
         tokio::time::timeout(
             timeout,
-            connect_on(resolver, host, port, policy, route, iface::check),
+            connect_on(resolver, host, port, policy, route, iface::check, peer),
         )
         .await
         .map_err(|_| TcpRouteError::Net(NetError::Timeout))?
@@ -1866,6 +1901,7 @@ async fn connect_on(
     policy: NetPolicy,
     route: &Route,
     link_check: LinkCheck,
+    peer: &PeerSlot,
 ) -> Result<tokio::net::TcpStream, TcpRouteError> {
     #[cfg(not(target_os = "linux"))]
     let _ = link_check;
@@ -1920,7 +1956,7 @@ async fn connect_on(
         Route::Interface(_) => {
             return Err(RouteError::Unsupported(INTERFACE_UNSUPPORTED).into());
         }
-        Route::Socks5(s) => return via_socks(resolver, host, port, policy, s).await,
+        Route::Socks5(s) => return via_socks(resolver, host, port, policy, s, peer).await,
     }
     Err(TcpRouteError::Net(NetError::Connect))
 }
@@ -1935,6 +1971,7 @@ async fn via_socks(
     port: u16,
     policy: NetPolicy,
     route: &Socks5Route,
+    peer: &PeerSlot,
 ) -> Result<tokio::net::TcpStream, TcpRouteError> {
     local_proxy(policy, route)?;
     use socks::Target;
@@ -1965,7 +2002,7 @@ async fn via_socks(
     };
     let mut last = TcpRouteError::Net(NetError::Connect);
     for target in &targets {
-        match socks_handshake(route, target).await {
+        match socks_handshake(route, target, peer).await {
             Ok(s) => return Ok(s),
             Err(e @ TcpRouteError::Socks(socks::SocksError::Refused(_))) => last = e,
             Err(e) => return Err(e),
@@ -1976,14 +2013,26 @@ async fn via_socks(
 
 /// One SOCKS5 `CONNECT` through a fresh connection to the proxy. The proxy
 /// is infrastructure the user chose, so its own address isn't checked
-/// against the policy (as on the HTTP route).
+/// against the policy (as on the HTTP route). The program listening there is
+/// judged ahead of the handshake, which carries its login and the
+/// destination.
 async fn socks_handshake(
     route: &Socks5Route,
     target: &socks::Target,
+    peer: &PeerSlot,
 ) -> Result<tokio::net::TcpStream, TcpRouteError> {
+    let check = peer.get();
+    if let Some(check) = &check {
+        (check.listener(route.proxy).await).map_err(NetError::Listener)?;
+    }
+    let since = std::time::SystemTime::now();
     let stream = tokio::net::TcpStream::connect(route.proxy)
         .await
         .map_err(|_| NetError::Connect)?;
+    if let Some(check) = &check {
+        let local = stream.local_addr().map_err(|_| NetError::Connect)?;
+        (check.connected(local, route.proxy, since).await).map_err(NetError::Listener)?;
+    }
     let with_auth = route.auth.is_some();
     write_all(&stream, &socks::greeting(with_auth)).await?;
     socks::parse_method(read_array(&stream).await?, with_auth)?;
@@ -3424,7 +3473,17 @@ pub(crate) mod tests {
         let resolver = ScriptedResolver::new(&[]);
         let lo = Route::Interface("lo".into());
         let policy = NetPolicy::download_client();
-        let reach = |check| connect_on(&*resolver, "127.0.0.1", port, policy, &lo, check);
+        let reach = |check| {
+            connect_on(
+                &*resolver,
+                "127.0.0.1",
+                port,
+                policy,
+                &lo,
+                check,
+                &PeerSlot::Off,
+            )
+        };
         if reach(v4_link).await.is_err() {
             return;
         }
@@ -3445,7 +3504,8 @@ pub(crate) mod tests {
             ("2606:4700:4700::1111", v4_link),
             ("8.8.8.8", no_address_link),
         ] {
-            let got = connect_on(&*resolver, host, 443, policy, &route, check).await;
+            let got =
+                connect_on(&*resolver, host, 443, policy, &route, check, &PeerSlot::Off).await;
             assert_eq!(
                 got.err(),
                 Some(TcpRouteError::Net(NetError::Connect)),
