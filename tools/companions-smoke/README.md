@@ -6,6 +6,7 @@ X-cmp-real-smoke's test of the real, pinned companions under `packaging/systemd/
 - `smoke.py`: the stages. It needs root and systemd, installs Lodestar's service and doesn't clean up, so never run it on a computer you use.
 - `leak.py`: gluetun's leak test. It needs root, Docker, `tcpdump` and `wireguard-tools`, and doesn't clean up either.
 - `packets.py`: reads the leak test's recording.
+- `windows.py`: Prowlarr under the Windows service, with `smoke.py`'s stages. It needs an administrator and the MSI. Decisions: `docs/decisions/2026-12-26-X-cmp-real-smoke-win.md`.
 - `lib.py`: the API client, the report and the parsers.
 - `test_*.py`: tests that run anywhere: `python3 -I -m unittest discover -s tools/companions-smoke -p 'test_*.py' -v`.
 

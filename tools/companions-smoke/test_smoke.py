@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lib  # noqa: E402
 import smoke  # noqa: E402
+import windows  # noqa: E402
 
 SS = """LISTEN 0 512 127.0.0.1:9696 0.0.0.0:*
 LISTEN 0 512 [::1]:9696 [::]:*
@@ -59,6 +60,19 @@ class Parsers(unittest.TestCase):
         self.assertEqual(
             lib.state_mounts(info), ["/var/lib: ro,relatime", "/var/lib/private/lodestar: rw,nosuid,noexec"]
         )
+
+    def test_windows_listeners_are_read_in_any_language(self):
+        said = (
+            "  Proto  Local Address          Foreign Address        State           PID\n"
+            "  TCP    127.0.0.1:9696         0.0.0.0:0              LISTENING       41\n"
+            "  TCP    [::1]:9696             [::]:0                 ABH\u00d6REN         41\n"
+            "  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       42\n"
+            "  TCP    10.0.0.4:9696          10.0.0.9:50000         ESTABLISHED     41\n"
+            "  UDP    0.0.0.0:9696           *:*                                    41\n"
+        )
+        self.assertEqual(lib.windows_listeners(said, 9696), ["127.0.0.1", "::1"])
+        self.assertEqual(lib.windows_listeners(said, 8080), ["0.0.0.0"])
+        self.assertEqual(lib.windows_listeners(said, 969), [])
 
     def test_the_temporary_password_is_read(self):
         said = "The WebUI administrator username is: admin\nA temporary password is provided for this session: aB3dE\n"
@@ -580,6 +594,84 @@ class Client(unittest.TestCase):
         with ThreadingHTTPServer(("127.0.0.1", 0), Prowlarr) as s:
             port = s.server_port
         self.assertIsNone(lib.Web(f"http://127.0.0.1:{port}").try_send("GET", "/"))
+
+
+
+class Windows(unittest.TestCase):
+    """The parts of windows.py that don't need Windows."""
+
+    def test_the_fence_names_the_pinned_program(self):
+        entries = {e["id"]: e for e in json.loads(smoke.CATALOGUE.read_text(encoding="utf-8"))["entries"]}
+        path = windows.prowlarr_program(entries)
+        version = path.relative_to(windows.Service.companions / "prowlarr").parts[0]
+        pins = [a["pin"]["version"] for a in entries["prowlarr"]["native"]["artifacts"] if a["platform"] == "windows"]
+        self.assertEqual([version], pins)
+        self.assertEqual(path.name, "Prowlarr.exe")
+
+    def test_the_fence_stands_only_with_the_firewall_on_and_every_rule(self):
+        fence = windows.Fence([Path("a.exe"), Path("b.exe")])
+        for off, held, stands in (("0", "4", True), ("1", "4", False), ("0", "3", False), ("0", "", False)):
+            with mock.patch.object(windows, "powershell", side_effect=[off + "\n", held + "\n"]):
+                self.assertEqual(fence.stands(), stands, (off, held))
+
+    def test_the_fence_covers_the_programs_it_names(self):
+        fence = windows.Fence([Path("C:/L/lodestar.exe"), Path("C:/D/Prowlarr.exe")])
+        for runs, ok in ((["c:/l/LODESTAR.exe"], True), (["C:/L/lodestar.exe", "C:/D/Prowlarr.exe"], True),
+                         (["C:/L/lodestar.exe", "C:/D/Prowlarr.Console.exe"], False), ([""], False), ([], False)):
+            self.assertEqual(fence.covers(runs), ok, runs)
+
+    def test_what_runs_is_lodestar_and_its_companions(self):
+        said = ["C:\\L\\lodestar.exe\n", "41|NT SERVICE\\Lodestar|C:\\D\\Prowlarr.exe\n"]
+        with mock.patch.object(windows, "powershell", side_effect=said):
+            self.assertEqual(windows.Service().runs(), ["C:\\L\\lodestar.exe", "C:\\D\\Prowlarr.exe"])
+
+    def test_the_fence_leaves_https_alone_open(self):
+        with mock.patch.object(windows, "powershell") as ps:
+            windows.Fence([Path("a.exe")]).up()
+        rules = {c.args[3]: c.args[4] for c in ps.call_args_list}
+        self.assertEqual(rules, {"TCP": "1-442,444-65535", "UDP": "Any"})
+        self.assertTrue(all("-Action Block" in c.args[0] for c in ps.call_args_list))
+
+    def test_an_install_without_a_sandbox_is_accepted_only_after_its_refusal(self):
+        said = []
+
+        class Api:
+            password = "x"
+
+            def call(self, method, path, body=None, timeout=60):
+                if method == "GET":
+                    pin = next(a["pin"] for a in k.entries["prowlarr"]["native"]["artifacts"] if a["platform"] == "windows")
+                    offer = {"version": pin["version"], "sha256": pin["sha256"], "sandbox": {"level": "none", "reason": "no_safe_wrapper"}}
+                    return lib.Answer(200, {}, json.dumps(offer).encode())
+                said.append(dict(body))
+                if body.get("accept_unsandboxed"):
+                    return lib.Answer(200, {}, b"{}")
+                return lib.Answer(409, {}, json.dumps({"error": {"code": refusal}}).encode())
+
+        class Here(windows.Service):
+            def journal(self):
+                return ""
+
+            def listening(self, port):
+                return []
+
+            def processes(self):
+                return {}
+
+        class Quiet:
+            def refused(self):
+                return 0
+
+        for refusal, stops in (("unsandboxed_unconfirmed", False), ("busy", True)):
+            said.clear()
+            k = windows.Smoke(lib.Report(lambda _: None), Here(), Api(), Quiet())
+            if stops:
+                with self.assertRaises(lib.StageFailed):
+                    k.install("prowlarr")
+                self.assertEqual(len(said), 1)
+            else:
+                self.assertEqual(k.install("prowlarr").status, 200)
+                self.assertEqual([b.get("accept_unsandboxed") for b in said], [None, True])
 
 
 if __name__ == "__main__":
