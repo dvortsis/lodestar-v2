@@ -293,6 +293,22 @@ test.describe('axe waits until the page stands still', () => {
 		await animationsEnded(page);
 	});
 
+	test("a transition of Svelte's that is about to start is waited for", async ({ page }) => {
+		await show(page, '#000', 'none');
+		// As Svelte does it: a placeholder of no length, then the slide. Held for a while here.
+		await page.locator('main').evaluate((el) => {
+			const hold = el.animate([], { duration: 0, fill: 'forwards' });
+			setTimeout(() => {
+				hold.cancel();
+				const slide = el.animate([{ translate: '300px' }, { translate: '0px' }], 300);
+				(globalThis as { slide?: Animation }).slide = slide;
+			}, 300);
+		});
+		await animationsEnded(page);
+		const slide = () => (globalThis as { slide?: Animation }).slide?.playState;
+		expect(await page.evaluate(slide)).toBe('finished');
+	});
+
 	test("an animation that doesn't end in time is named", async ({ page }) => {
 		await show(page, '#000', 'fade 600s linear');
 		await expect(animationsEnded(page, 3_000)).rejects.toThrow(/fade on <main/);
