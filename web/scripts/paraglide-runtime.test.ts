@@ -25,7 +25,8 @@ const src = join(import.meta.dirname, '../src');
 const files = (readdirSync(src, { recursive: true }) as string[])
 	.map((f) => f.replaceAll('\\', '/'))
 	.filter((f) => /\.(ts|js|svelte)$/.test(f) && !/\.test\.ts$|\.d\.ts$/.test(f));
-/** What is imported from Paraglide's runtime, by the file that does it. */
+/** What is imported from Paraglide's runtime, by the file that does it. Vitest's messages are one file a
+ * language, the build's one file a message; a name only those import stops the build itself. */
 const imports = files.flatMap((file) => {
 	const text = readFileSync(join(src, file), 'utf8');
 	return [
@@ -53,6 +54,11 @@ describe('the small Paraglide runtime', () => {
 		expect(app.map(({ file }) => file)).toEqual(['lib/i18n/locale.svelte.ts']);
 		const calls = readFileSync(join(src, app[0]!.file), 'utf8').match(/setLocale\([^)]*\)/g);
 		expect(calls).toEqual(['setLocale(locale, { reload: false })']);
+		// A dynamic import would get past the build, which only checks names it can see.
+		for (const file of files.filter((f) => !f.startsWith('lib/paraglide/')))
+			expect(readFileSync(join(src, file), 'utf8'), file).not.toMatch(
+				/import\(\s*['"][^'"]*paraglide\/runtime/
+			);
 	});
 
 	it('answers as Paraglide does', async () => {
@@ -75,27 +81,34 @@ describe('the small Paraglide runtime', () => {
 		const file = join(src, 'lib/paraglide/runtime.js');
 		expect(existsSync(file)).toBe(true);
 		const text = readFileSync(file, 'utf8');
-		const used = Object.keys(slim);
-		const parts = parseAst(text).body.flatMap((node) => {
-			const decl = node.type === 'ExportNamedDeclaration' ? node.declaration : null;
-			if (!decl) return [];
-			const ids =
-				decl.type === 'VariableDeclaration'
-					? decl.declarations.map((d) => (d.id.type === 'Identifier' ? d.id.name : ''))
-					: 'id' in decl && decl.id
-						? [decl.id.name]
-						: [];
-			return ids.some((id) => used.includes(id)) ? [text.slice(node.start, node.end)] : [];
-		});
-		expect(parts).toHaveLength(used.length);
+		// Its functions by name, exported or not. Its constants (the locales, the strategies) are
+		// compared by value above.
+		const functions = new Map<string, string>();
+		for (const node of parseAst(text).body) {
+			const decl = node.type === 'ExportNamedDeclaration' ? node.declaration : node;
+			const code = text.slice(node.start, node.end);
+			if (decl?.type === 'FunctionDeclaration' && decl.id) functions.set(decl.id.name, code);
+			if (decl?.type === 'VariableDeclaration')
+				for (const d of decl.declarations)
+					if (d.id.type === 'Identifier' && /Function/.test(d.init?.type ?? ''))
+						functions.set(d.id.name, code);
+		}
+		// The ones the app uses, and all they call in turn: `getLocale` leaves the choice to a helper.
+		const reached = new Set(Object.keys(slim).filter((name) => functions.has(name)));
+		expect([...reached].sort()).toEqual(['getLocale', 'isLocale', 'setLocale']);
+		for (const name of reached)
+			for (const [word] of functions.get(name)!.matchAll(/[\w$]+/g))
+				if (functions.has(word)) reached.add(word);
+		expect(reached).toContain('resolveLocaleWithStrategies');
+		const parts = [...reached].map((name) => functions.get(name)!);
 		const digest = createHash('sha256')
 			.update(parts.sort().join('\n').replace(/\s+/g, ' '))
 			.digest('hex');
 		expect(
 			digest.slice(0, 16),
-			"Paraglide's code for an export the app uses has changed. Read it again, change " +
+			"Paraglide's code behind an export the app uses has changed. Read it again, change " +
 				'slimRuntime (scripts/paraglide-runtime.mjs) if it now does more, then put the new digest here.'
-		).toBe('847665a5da4075f6');
+		).toBe('81e28ed18552d12f');
 	});
 
 	it('stops the build when the runtime it replaces is gone', () => {

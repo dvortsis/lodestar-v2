@@ -1,7 +1,7 @@
 // Paraglide's own runtime carries locale-by-URL patterns, cookies, custom strategies and redirects:
-// 1.2 KB of every first load (§10.1). Lodestar's locale is a client setting (src/lib/i18n), so the
+// 1.1 KB of every first load (§10.1). Lodestar's locale is a client setting (src/lib/i18n), so the
 // browser build gets this instead: the same exports the app and the messages use, and nothing else.
-// An import of any other export stops the build. `paraglide-runtime.test.ts` compares the two, and
+// A named import of any other export stops the build. `paraglide-runtime.test.ts` compares the two, and
 // fails when an update changes Paraglide's side. Dev, unit tests and the server build use Paraglide's.
 import { readFileSync } from 'node:fs';
 import { normalizePath } from 'vite';
