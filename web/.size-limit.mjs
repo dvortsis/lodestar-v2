@@ -1873,8 +1873,9 @@ export default [
 	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 7,715 → 7,752 B, measured 7,740 B (+38 B): what to do when a part can't load.
 	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7752 B'),
 	// How far a start got (X-cmp-first-start): the four sentences in en and zh,
-	// measured 760 B.
-	entry('Companions start failure (on demand)', companionsStartLazy, '772 B'),
+	// measured 760 B. X-cmp-first-start-b (runner §2.26, 2026-12-26): 772 → 1,142 B, measured 1,130 B:
+	// two more, for where programs can't run.
+	entry('Companions start failure (on demand)', companionsStartLazy, '1142 B'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
@@ -2095,9 +2096,11 @@ export default [
 																// rollback didn't happen, in words (en, zh).
 																// X-va-large-text (runner §2.26, 2026-12-26): 45,582 → 45,741 B, measured 45,729 B on the merged tree.
 																// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 45,741 → 45,966 B, measured 45,954 B (+225 B): what to do when a part can't load.
-																// X-update-outcomes (runner §2.26, 2026-12-26): 45,966 → 46,336 B, measured 46,324 B on the merged tree: what waits for a restart of
+																// X-cmp-first-start-b (runner §2.26, 2026-12-26): 45,966 → 46,035 B, measured 46,023 B: the reason for
+																// programs that can't run names the Linux service file (en, zh).
+																// X-update-outcomes (runner §2.26, 2026-12-26): 46,035 → 46,400 B, measured 46,388 B on the merged tree: what waits for a restart of
 																// Windows has a notice, a rollback that stopped has words, and the newer of two answers wins.
-																'46336 B'
+																'46400 B'
 															: '45 KB'
 		)
 	),
@@ -2688,7 +2691,9 @@ export default [
 	// step loads why a start failed, and offers to try again.
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 64,494 → 64,643 B, measured 64,631 B (+173 B): what to do when a part can't load.
 	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 64,643 → 64,703 B, measured 64,691 B (+60 B): what to do when a part can't load.
-	entry('Wizard steps (on demand)', wizardLazy, '64703 B'),
+	// X-cmp-first-start-b (runner grant, 2026-12-26: measured + 12 B): 64,703 → 64,726 B, measured 64,714 B: the
+	// two codes for programs that can't run.
+	entry('Wizard steps (on demand)', wizardLazy, '64726 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:
