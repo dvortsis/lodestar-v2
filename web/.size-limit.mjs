@@ -1855,7 +1855,8 @@ export default [
 	// added: its address, what the checks see there and Remove address with its question, in en and zh.
 	// X-cmp-first-start (runner §2.26, 2026-12-26): 37,710 → 37,958 B, measured 37,946 B: the install dialog
 	// loads why a start failed.
-	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '37958 B'),
+	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 37,958 → 37,985 B, measured 37,973 B (+38 B): what to do when a part can't load.
+	entry('Settings companions parts (on demand)', settingsCompanionsPartsLazy, '37985 B'),
 	entry('Settings companions route editor (on demand)', settingsCompanionsRouteLazy, '6.15 KB'),
 	// The row's web login and why a start failed (X-sec-S6-05): measured 3.19 kB,
 	// 3.25 kB with what it says when it isn't asked for, and 3.37 kB with the reason for one that
@@ -1868,10 +1869,12 @@ export default [
 	// Whom a companion's web login is asked of (X-sec-S6-05-b): measured 7.39 kB; 7.69 kB with the
 	// restart it can need and a fuller warning, and with what to do when it can't be saved (X-cmp-pins);
 	// 7,715 B with `main`'s newer Vite.
-	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7715 B'),
+	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 7,715 → 7,752 B, measured 7,740 B (+38 B): what to do when a part can't load.
+	entry('Settings companions login setting (on demand)', settingsCompanionsAskLazy, '7752 B'),
 	// How far a start got (X-cmp-first-start): the four sentences in en and zh,
-	// measured 760 B.
-	entry('Companions start failure (on demand)', companionsStartLazy, '772 B'),
+	// measured 760 B. X-cmp-first-start-b (runner §2.26, 2026-12-26): 772 → 1,142 B, measured 1,130 B:
+	// two more, for where programs can't run.
+	entry('Companions start failure (on demand)', companionsStartLazy, '1142 B'),
 	entry('Settings companions icon and purpose (on demand)', settingsCompanionsModulesLazy, '1 KB'),
 	// WK-16: Workers' icon and purpose line, measured 687 B; limit = measured + ~8%.
 	entry('Settings workers icon and purpose (on demand)', settingsWorkersModulesLazy, '0.74 KB'),
@@ -2003,17 +2006,20 @@ export default [
 					// loading the notice about exceptions that don't apply; its text is on demand.
 					// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 32,707 B, measured 32,695 B.
 					// X-va-settings-b (runner §2.26, 2026-12-25): 32,707 → 32,750 B, measured 32,738 B.
-					'32761 B'
+					// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 32,761 → 32,926 B, measured 32,914 B (+162 B): what to do when a part can't load.
+					'32926 B'
 				: name === 'JobsScreen'
 					? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 						// 28,608 → 28,789 B, measured 28,777 B.
 						// X-va-settings-b (runner §2.26, 2026-12-25): 28,789 → 28,826 B, measured 28,814 B.
-						'28808 B'
+						// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 28,808 → 28,823 B, measured 28,811 B (+15 B): what to do when a part can't load.
+						'28823 B'
 					: name === 'BlocklistsScreen'
 						? // X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 							// 30,720 → 30,864 B, measured 30,852 B.
 							// X-va-settings-b (runner §2.26, 2026-12-25): 30,864 → 30,903 B, measured 30,891 B.
-							'30878 B'
+							// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 30,878 → 30,893 B, measured 30,881 B (+15 B): what to do when a part can't load.
+							'30893 B'
 						: name === 'CompanionsScreen'
 							? // + the install sandbox notice (X-sec-S6-16): 33.6 → 34.22 KB, measured 33.97 kB.
 								// + the held row (X-companion-sandbox-start): 34.22 → 34.46 KB, measured 34.27 kB.
@@ -2027,19 +2033,22 @@ export default [
 								// X-cmp-first-start (runner §2.26, 2026-12-26): 35,118 → 35,364 B, measured 35,352 B: Logs and
 								// the reason for an install that was undone.
 								// X-va-large-text (runner §2.26, 2026-12-26): 35,364 → 35,511 B, measured 35,499 B on the merged tree.
-								'35511 B'
+								// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 35,511 → 35,755 B, measured 35,743 B (+244 B): what to do when a part can't load.
+								'35755 B'
 							: name === 'SourcesScreen'
 								? // X-crfix-sources-b (runner §2.26): 34.39 → 35.9 KB, measured 35.55 kB: SRC-06's pacing and failure wording and WEBFEAT-03's intro, en and zh.
 									// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the scrolling list → 36,280 B, measured 36,268 B.
 									// X-va-settings-b (runner §2.26, 2026-12-25): 36,280 → 36,334 B, measured 36,322 B.
-									'36317 B'
+									// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 36,317 → 36,332 B, measured 36,320 B (+15 B): what to do when a part can't load.
+									'36332 B'
 								: name === 'NotificationsScreen'
 									? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.51 KB → 46,548 B, measured
 										// 46,548 B (+38 B): the form engine's own control for a server-made secret.
 										// runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 										// 46,548 → 46,720 B, measured 46,643 B.
 										// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 47,018 → 47,043 B, measured 47,031 B (+25 B): what to do when a part can't load.
-										'47043 B'
+										// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 47,043 → 47,076 B, measured 47,064 B (+33 B): what to do when a part can't load.
+										'47076 B'
 									: name === 'InsightsScreen'
 										? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 46.24 KB → 46,252 B, measured
 											// 46,252 B (+12 B), the same.
@@ -2047,17 +2056,20 @@ export default [
 											// 46,252 → 46,464 B, measured 46,346 B.
 											// X-va-settings-b (runner §2.26, 2026-12-25): 46,784 → 46,802 B, measured 46,790 B.
 											// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 46,774 → 46,789 B, measured 46,777 B (+15 B): what to do when a part can't load.
-											'46789 B'
+											// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 46,789 → 46,976 B, measured 46,964 B (+187 B): what to do when a part can't load.
+											'46976 B'
 										: name === 'LanguageScreen'
 											? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 												// 45.79 KB → 45,952 B, measured 45,856 B.
 												// X-va-settings-b (runner §2.26, 2026-12-25): 46,272 → 46,289 B, measured 46,277 B.
-												'46277 B'
+												// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 46,277 → 46,303 B, measured 46,291 B (+26 B): what to do when a part can't load.
+												'46303 B'
 											: name === 'LoggingScreen'
 												? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 													// 45.42 KB → 45,568 B, measured 45,480 B.
 													// X-va-settings-b (runner §2.26, 2026-12-25): 45,888 → 45,928 B, measured 45,916 B.
-													'45913 B'
+													// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 45,913 → 46,091 B, measured 46,079 B (+178 B): what to do when a part can't load.
+													'46091 B'
 												: name === 'IntegrationsScreen'
 													? // X-notify-dispatch-b (runner §2.26, 2026-12-19): 45.4 KB → 45,449 B,
 														// measured 45,449 B (+49 B), the same.
@@ -2065,14 +2077,16 @@ export default [
 														// 45,449 → 45,632 B, measured 45,539 B.
 														// X-va-settings-b (runner §2.26, 2026-12-25): 45,952 → 45,973 B, measured 45,961 B.
 														// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 45,945 → 45,971 B, measured 45,959 B (+26 B): what to do when a part can't load.
-														'45971 B'
+														// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 45,971 → 46,004 B, measured 45,992 B (+33 B): what to do when a part can't load.
+														'46004 B'
 													: name === 'UploadScreen'
 														? // runner §2.26, X-dra-companions-nav: the Settings shell hides screens that can't act (DR-a-22), +~100 B:
 															// 27.84 KB → 28,032 B, measured 27,906 B.
 															// X-va-settings (runner §2.26, 2026-12-25), +~232 B: the Settings list scrolls by itself, at the current screen:
 															// 28,288 → 28,447 B, measured 28,435 B.
 															// X-va-settings-b (runner §2.26, 2026-12-25): 28,447 → 28,484 B, measured 28,472 B.
-															'28456 B'
+															// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 28,456 → 28,471 B, measured 28,459 B (+15 B): what to do when a part can't load.
+															'28471 B'
 														: name === 'UpdatesScreen'
 															? // Room for X-sec-SD-06 beside X-sec-SD-01-b and X-sec-SD-23 (runner §2.26, 2026-12-23):
 																// 45 KB → 45,248 B, measured 45,176 B with all three.
@@ -2080,7 +2094,10 @@ export default [
 																// X-update-failure-words (runner §2.26, 2026-12-26): 45,105 → 45,582 B, measured 45,570 B (main 45,082 B): why a
 																// rollback didn't happen, in words (en, zh).
 																// X-va-large-text (runner §2.26, 2026-12-26): 45,582 → 45,741 B, measured 45,729 B on the merged tree.
-																'45741 B'
+																// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 45,741 → 45,966 B, measured 45,954 B (+225 B): what to do when a part can't load.
+																// X-cmp-first-start-b (runner §2.26, 2026-12-26): 45,966 → 46,035 B, measured 46,023 B: the reason for
+																// programs that can't run names the Linux service file (en, zh).
+																'46035 B'
 															: '45 KB'
 		)
 	),
@@ -2105,7 +2122,8 @@ export default [
 	// per-pack condition mark; the pack panels 7.92 → 8.27 KB (measured 8.26 kB) count the same,
 	// since they import the packs list's chunk.
 	// X-va-page-frame (runner grant, 2026-12-25): 1,920 → 1,936 B, measured 1,930 B: the relative time without a space before a full stop.
-	entry('Filters packs list (on demand)', filtersPacksLazy, '1936 B'),
+	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 1,936 → 1,955 B, measured 1,943 B (+13 B): what to do when a part can't load.
+	entry('Filters packs list (on demand)', filtersPacksLazy, '1955 B'),
 	entry('Filters pack panels (on demand)', filtersPackPanelsLazy, '8.27 KB'),
 	entry('Filters pack impact (on demand)', filtersPackImpactLazy, '2.4 KB'),
 	// X-sources-restructure: 41.3 KB; this walk includes the screen's own chunk, so it grows with the
@@ -2669,7 +2687,10 @@ export default [
 	// X-cmp-first-start (runner grant, 2026-12-25): 63.98 KB → 64,494 B, measured 64,482 B: the qBittorrent
 	// step loads why a start failed, and offers to try again.
 	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 64,494 → 64,643 B, measured 64,631 B (+173 B): what to do when a part can't load.
-	entry('Wizard steps (on demand)', wizardLazy, '64643 B'),
+	// X-part-missing-b (runner grant, 2026-12-26: measured + 12 B): 64,643 → 64,703 B, measured 64,691 B (+60 B): what to do when a part can't load.
+	// X-cmp-first-start-b (runner grant, 2026-12-26: measured + 12 B): 64,703 → 64,726 B, measured 64,714 B: the
+	// two codes for programs that can't run.
+	entry('Wizard steps (on demand)', wizardLazy, '64726 B'),
 	// S-blocklists: the wizard's blocklist step, measured separately so the limit above stays.
 	entry('Blocklist wizard step (on demand)', blocklistStepLazy, '8.3 KB')
 	// Placeholders for later slices. Fill `path` from the manifest when the chunk exists:

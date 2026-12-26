@@ -109,7 +109,9 @@ See `packaging/systemd/README.md`. In short: install the binary to
 `systemctl enable --now lodestar`. The unit runs as a dynamic user, keeps
 state in `/var/lib/lodestar`, runs at lower CPU and I/O priority, and allows
 8192 open files (400 metadata sockets at the default intensity, plus
-headroom).
+headroom). In its data folder, only companions and Lodestar's own updates may
+run programs. Install the unit that comes with each release: with an older one,
+newer systemd versions let neither run.
 
 For release tarball packaging, see [the Linux package guide](../packaging/linux/README.md).
 To build from source, install Node.js 22 or newer and the project's Rust toolchain.

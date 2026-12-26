@@ -14226,7 +14226,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here, or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`. */
+            /** @description `confirmation_mismatch`, `unsandboxed_unconfirmed` (sandbox level `none` without `accept_unsandboxed`), `not_wired`, `busy`, why it can't be installed here (`start_noexec`: programs can't run from the companions folder; `start_noexec_unknown`: that couldn't be read), or how far a start that was undone got: `start_not_made`, `start_port_taken`, `start_ended`, `start_no_answer`. */
             409: {
                 headers: {
                     [name: string]: unknown;

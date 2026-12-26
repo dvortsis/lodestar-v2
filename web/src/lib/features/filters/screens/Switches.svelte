@@ -10,6 +10,7 @@
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import { formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
+	import { part } from '$lib/ui/part/part';
 	import { nameOf, textOf } from './names.svelte';
 	import { coreSwitch, floorRemoval } from './ops';
 	import RuleLabel from './RuleLabel.svelte';
@@ -92,6 +93,6 @@
 {/if}
 
 <!-- The packs load on demand, with what each hides behind its own door (runner, #469). -->
-{#await import('./Packs.svelte') then { default: Packs }}
+{#await part(import('./Packs.svelte')) then Packs}
 	<Packs {o} {ask} />
 {/await}

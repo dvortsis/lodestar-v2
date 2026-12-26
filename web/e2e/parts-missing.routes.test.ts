@@ -19,25 +19,8 @@ import {
 } from './search-results.fixtures';
 import { chunk, chunkFile } from './support/chunk';
 import { liveEvents } from './support/events-server';
+import { TEXT, line, toast, without } from './support/missing';
 import { test } from './support/test';
-
-const TEXT = "This part of the page couldn't load. Reload the page and try again.";
-const line = (page: Page) => page.getByTestId('part-missing');
-const toast = (page: Page, text = TEXT) => page.getByTestId('toast').filter({ hasText: text });
-
-/** Fails `modules`' chunks, runs `check`, and expects no uncaught error by the end of it. */
-async function without(page: Page, modules: string[], check: () => Promise<void>) {
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
-	const gates = await Promise.all(modules.map((m) => chunk(page, `src/lib/${m}`)));
-	for (const gate of gates) gate.mode = 'fail';
-	await check();
-	for (const [i, gate] of gates.entries())
-		await expect.poll(() => gate.asked, modules[i]).toBeGreaterThan(0);
-	// What failed has reached the page: a request made after it has been answered.
-	await page.evaluate(() => fetch('/robots.txt').then(() => new Promise((r) => setTimeout(r))));
-	expect(errors).toEqual([]);
-}
 
 const source = {
 	id: 2,
