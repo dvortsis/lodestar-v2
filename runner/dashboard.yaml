@@ -699,6 +699,7 @@ placement:
   - X-workers-say-so
   - X-rollback-guide
   - X-upgrade-smoke-main
+  - X-upgrade-smoke-forms
   - X-release-ready
   - X-release-verify
   - X-release-sheet

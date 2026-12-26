@@ -16,6 +16,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claims  # noqa: E402
@@ -32,10 +33,11 @@ class Released(unittest.TestCase):
         self.assertTrue(ROWS)
         for r in ROWS:
             with self.subTest(r.get("version")):
-                self.assertEqual(sorted(r), ["image", "library", "msi", "version"])
+                self.assertEqual(sorted(r), ["image", "library", "msi", "tarball", "version", "zip"])
                 self.assertRegex(r["version"], r"\A\d+\.\d+\.\d+\Z")
                 self.assertRegex(r["image"], r"\Asha256:[0-9a-f]{64}\Z")
-                self.assertRegex(r["msi"], r"\A[0-9a-f]{64}\Z")
+                for file in ("msi", "tarball", "zip"):
+                    self.assertRegex(r[file], r"\A[0-9a-f]{64}\Z")
                 self.assertRegex(r["library"], r"\Av\d+\Z")
         for e in ENTRIES:
             if e not in ROWS:
@@ -43,7 +45,7 @@ class Released(unittest.TestCase):
                 self.assertGreater(len(e["never_released"]), 10, "say why it was never released")
         versions = [released.number(e["version"]) for e in ENTRIES]
         self.assertEqual(versions, sorted(set(versions)), "one entry per version, oldest first")
-        for key in ("image", "msi", "library"):
+        for key in ("image", "msi", "tarball", "zip", "library"):
             self.assertEqual(len({r[key] for r in ROWS}), len(ROWS), f"two rows share one {key}")
 
     def test_each_library_is_committed_whole(self):
@@ -65,7 +67,7 @@ class Released(unittest.TestCase):
     def test_the_script_makes_each_library(self):
         script = (LIBRARIES / "make-library.sh").read_text(encoding="utf-8")
         for r in ROWS:
-            self.assertRegex(script, rf"(?m)^{r['library']}\) version={re.escape(r['version'])} sum=[0-9a-f]{{64}} ;;$")
+            self.assertRegex(script, rf"(?m)^{r['library']}\) version={re.escape(r['version'])} sum={r['tarball']} ;;$")
 
 
 class Starts(unittest.TestCase):
@@ -206,6 +208,52 @@ class Claims(unittest.TestCase):
         # 0.6.1's update as the real programs did it (format 26 to 27, one index throughout).
         meta = json.loads((ROOT / "docs/releases/v0.6.1.update.json").read_text(encoding="utf-8"))
         self.assertEqual(claims.wrong(meta, [("0.5.1", True, True), ("0.6.0", True, False)]), [])
+
+
+class Forms(unittest.TestCase):
+    """The Linux service and the portable ZIP, updated from the newest released version."""
+
+    def text(self, name):
+        return (ROOT / name).read_text(encoding="utf-8")
+
+    def test_the_release_checks_run_all_four(self):
+        steps = self.text(".github/workflows/release.yml")
+        for call in ('packaging/smoke/upgrade.sh lodestar:smoke "$TAG"', "packaging/smoke/upgrade.ps1 -Msi $msi",
+                     'packaging/smoke/upgrade-service.sh dist/lodestar-$VERSION-${{ matrix.arch }}-linux-musl.tar.gz "$TAG"',
+                     'packaging/smoke/upgrade-portable.ps1 -Zip "$PWD/dist/lodestar-$($env:VERSION)-x86_64-windows-portable.zip" '
+                     "-Tag $env:TAG"):
+            self.assertEqual(steps.count(call), 1, call)
+
+    def test_the_columns_each_script_reads(self):
+        row = dict(ROWS[-1])
+        with redirect_stdout(StringIO()) as out, mock.patch.object(sys, "argv", ["released.py"]):
+            self.assertEqual(released.main(), 0)
+        last = out.getvalue().splitlines()[-1].split(" ")
+        self.assertEqual(last, [row[k] for k in ("version", "library", "image", "msi", "tarball", "zip")])
+        self.assertIn('read -r version library _ _ sum _ <<<"$(tail -n 1 <<<"$rows")"', self.text("packaging/smoke/upgrade-service.sh"))
+        self.assertIn("while read -r version library digest _ <&3", self.text("packaging/smoke/upgrade.sh"))
+        self.assertIn("$version, $library, $image, $msi, $tarball, $zip = $line -split ' '", self.text("packaging/smoke/shared.ps1"))
+
+    def test_the_guides_commands(self):
+        """The service test types what the guide says; a changed guide needs a changed test."""
+        guide = self.text("docs/user/04-install-on-windows-and-linux.md")
+        test = self.text("packaging/smoke/upgrade-service.sh")
+        for command in ("install -m 0755 lodestar /usr/local/bin/lodestar",
+                        "install -m 0644 lodestar.service /etc/systemd/system/lodestar.service",
+                        "systemctl daemon-reload", "systemctl enable --now lodestar"):
+            self.assertIn(f"    sudo {command}\n", guide)
+            self.assertIn(f"  as_root {command}", test)
+        guide = self.text("docs/user/03-keep-lodestar-safe.md")
+        self.assertIn("then run `sudo systemctl restart lodestar`", guide)
+        self.assertIn('install_from "$new"\n  as_root systemctl restart lodestar\n', test)
+        self.assertIn("**Windows portable ZIP:** replace everything in its folder except `data`, then start it.", guide)
+
+    def test_the_portable_copy_is_never_killed(self):
+        for name in ("upgrade-portable.ps1", "shared.ps1"):
+            self.assertNotRegex(self.text(f"packaging/smoke/{name}"), r"(?i)stop-process|taskkill|\.kill\(")
+        helper = self.text("packaging/smoke/portable.py")
+        self.assertEqual(helper.count("TerminateProcess(launcher"), 1)
+        self.assertEqual(len(re.findall(r"TerminateProcess\(", helper)), 1)
 
 
 if __name__ == "__main__":
