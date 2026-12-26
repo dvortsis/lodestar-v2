@@ -11,6 +11,7 @@
 	import { formatCompact, formatCount } from '$lib/format';
 	import { currentLocale } from '$lib/i18n/locale.svelte';
 	import type { Route } from '$lib/shell/nav';
+	import { shellStatus } from '$lib/shell/status.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import StateScene from '$lib/shell/StateScene.svelte';
 	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
@@ -399,15 +400,23 @@
 							</div>
 						{:else if empty}
 							{#if tab === null}
+								{@const waiting = shellStatus.pill.kind === 'waiting'}
 								<EmptyState
 									headingLevel={3}
-									title={m.discover_empty_title()}
-									text={m.discover_empty_text()}
+									title={waiting ? m.discover_waiting_title() : m.discover_empty_title()}
+									text={waiting ? m.discover_waiting_text() : m.discover_empty_text()}
 								>
 									{#snippet illustration()}<StateScene id="empty_state_explore" />{/snippet}
 									{#snippet action()}
-										<a href={resolve('/insights')} class={linkButton}>{m.discover_empty_action()}</a
-										>
+										{#if waiting}
+											<a href="{resolve('/welcome')}?next=/discover" class={linkButton}
+												>{m.discover_waiting_action()}</a
+											>
+										{:else}
+											<a href={resolve('/insights')} class={linkButton}
+												>{m.discover_empty_action()}</a
+											>
+										{/if}
 									{/snippet}
 								</EmptyState>
 							{:else}

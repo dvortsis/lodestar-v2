@@ -376,5 +376,10 @@
 	"insights_overview_open_hour": "最近一小时仍在进行中。",
 	"insights_overview_open_day": "最近一天仍在进行中。",
 	"insights_overview_vs_previous_points": "（百分点）较上一周期",
-	"insights_stage_more_na": "暂无数据：{names}"
+	"insights_stage_more_na": "暂无数据：{names}",
+	"insights_overview_waiting": "爬取尚未开始。Lodestar 在等你回答：你使用 VPN 吗？",
+	"insights_overview_waiting_restart": "爬取尚未开始。Lodestar 重启后才会开始。",
+	"insights_overview_waiting_answer": "回答",
+	"insights_overview_waiting_how": "如何重启",
+	"insights_health_waiting": "爬取尚未开始，所以还没有可统计的内容。"
 }

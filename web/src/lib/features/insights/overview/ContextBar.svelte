@@ -3,6 +3,7 @@
 	// intensity. It stays usable when the overview fails to load. Compare is a parameter, not a
 	// filter; every non-default range is a chip that resets it.
 	import { tick } from 'svelte';
+	import { resolve } from '$app/paths';
 	import IconPause from '~icons/ph/pause-bold';
 	import IconPlay from '~icons/ph/play-bold';
 	import IconError from '~icons/ph/x-circle-bold';
@@ -26,6 +27,8 @@
 		tz: string;
 		updatedAt: number | undefined;
 		crawler: CrawlerStatus | undefined;
+		/** The first crawl waits for a restart, not for the answer (`crawler.state` `waiting`). */
+		restarts?: boolean;
 		busy: CrawlerAction | undefined;
 		crawlerError: { action: CrawlerAction; message: string } | undefined;
 		/** A server `400` for the custom range, shown on its field. */
@@ -48,6 +51,7 @@
 		tz,
 		updatedAt,
 		crawler,
+		restarts = false,
 		busy,
 		crawlerError,
 		fieldError,
@@ -318,7 +322,18 @@
 			<span class="ins-muted ins-sentence" data-testid="insights-intensity-effect"
 				>{intensityEffect}</span
 			>
-			{#if vpnDown}
+			{#if crawler.state === 'waiting'}
+				<span class="ins-note ins-sentence" data-testid="insights-waiting">
+					<IconPause class="ins-icon-s" aria-hidden="true" />{restarts
+						? m.insights_overview_waiting_restart()
+						: m.insights_overview_waiting()}
+					<a class="link ls-focus" href="{resolve('/welcome')}?next=/insights"
+						>{restarts
+							? m.insights_overview_waiting_how()
+							: m.insights_overview_waiting_answer()}</a
+					>
+				</span>
+			{:else if vpnDown}
 				<span class="ins-note ins-sentence" data-testid="insights-vpn-down">
 					<IconPause class="ins-icon-s" aria-hidden="true" />{vpnDown}
 				</span>

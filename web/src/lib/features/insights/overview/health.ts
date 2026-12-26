@@ -30,6 +30,8 @@ export interface HealthInput {
 	rangeText: string;
 	/** The VPN guard holds the crawl (`GET /crawler` `vpn_down`): "paused" says why. */
 	vpnDown?: boolean;
+	/** The first crawl waits for the person's answer (`GET /crawler` `waiting`), so does "paused". */
+	waiting?: boolean;
 	locale: string;
 }
 
@@ -78,7 +80,13 @@ export function healthSentence(input: HealthInput): { kind: HealthKind; text: st
 		case 'paused':
 			return {
 				kind,
-				text: `${input.vpnDown ? m.insights_health_vpn_down() : m.insights_health_paused()} ${attention(count, locale)}`
+				text: `${
+					input.waiting
+						? m.insights_health_waiting()
+						: input.vpnDown
+							? m.insights_health_vpn_down()
+							: m.insights_health_paused()
+				} ${attention(count, locale)}`
 			};
 		case 'unknown':
 			return { kind, text: m.insights_health_unknown({ range: rangeText }) };

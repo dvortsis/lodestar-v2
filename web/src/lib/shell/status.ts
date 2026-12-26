@@ -17,6 +17,7 @@ export type PillKind =
 	| 'idle'
 	| 'paused'
 	| 'vpn_down'
+	| 'waiting'
 	| 'rebuilding'
 	| 'failed'
 	| 'starting'
@@ -76,6 +77,8 @@ export function pillState(input: {
 		return { kind: 'rebuilding', searchable: null, done: rebuild.done, total: rebuild.total };
 	if (rebuild?.phase === 'failed') return { kind: 'failed', ...none };
 	if (!crawler) return { kind: 'unknown', ...none };
+	// The first crawl waits for the person's answer (`/welcome`), before anything else it could say.
+	if (crawler.waiting && !restartNeeded) return { kind: 'waiting', ...none };
 	// The VPN guard's hold (X-vpn-bind-ui) reads paused too: say why, above the user's own pause.
 	if (crawler.vpn_down && !restartNeeded)
 		return { kind: 'vpn_down', searchable: crawler.searchable ?? null, done: null, total: null };

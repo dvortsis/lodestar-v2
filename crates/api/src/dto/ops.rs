@@ -36,9 +36,9 @@ pub enum CrawlerState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[schema(example = json!({
     "container": false,
-    "interfaces": [{ "address": "10.8.0.2", "name": "wg0", "vpn": true }],
+    "interfaces": [],
     "restart_required": false,
-    "waiting": true
+    "waiting": false
 }))]
 pub struct CrawlStart {
     /// The question is open: nothing crawls until `POST /crawler/start`

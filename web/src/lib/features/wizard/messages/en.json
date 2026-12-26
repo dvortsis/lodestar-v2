@@ -172,7 +172,7 @@
 	"wizard_next_import": "Have torrents in bitmagnet or Magnetico? Import them so Lodestar doesn't start empty. The import runs from the command line while Lodestar is stopped.",
 	"wizard_next_import_link": "Read the import guide",
 	"wizard_vpn_title": "Do you use a VPN?",
-	"wizard_vpn_why": "Lodestar finds torrents by talking to other computers on the BitTorrent network. They can see the internet address it uses. With a VPN they see the VPN's address, without one your home's.",
+	"wizard_vpn_why": "Lodestar finds torrents by talking to other computers on the BitTorrent network. They can see the internet address it uses. With a VPN, they see the VPN's address. Without one, they see your home's.",
 	"wizard_vpn_waits": "It hasn't contacted that network yet. Crawling starts when you answer.",
 	"wizard_vpn_yes": "Yes",
 	"wizard_vpn_no": "No, start now",
@@ -188,5 +188,15 @@
 	"wizard_vpn_start": "Start crawling",
 	"wizard_vpn_failed": "Your answer wasn't saved, so crawling hasn't started. Try again.",
 	"wizard_vpn_none": "No VPN connection found. Connect your VPN, then look again.",
-	"wizard_vpn_others": "Show other connections"
+	"wizard_vpn_others": "Show other connections",
+	"wizard_vpn_restart_title": "One restart before crawling starts",
+	"wizard_vpn_restart": "Your choice is saved: Lodestar crawls only through your VPN. It applies when Lodestar restarts, and nothing crawls until then.",
+	"wizard_vpn_restart_by_hand": "Lodestar can't restart itself here, so restart it yourself:",
+	"wizard_vpn_restart_now": "Restart now",
+	"wizard_vpn_go_on": "Continue without crawling",
+	"wizard_hold_waiting": "Crawling hasn't started. Lodestar waits for your answer: do you use a VPN?",
+	"wizard_hold_restart": "Crawling hasn't started. It starts when Lodestar restarts.",
+	"wizard_hold_answer": "Answer",
+	"wizard_hold_how": "How to restart",
+	"wizard_net_waits": "This check runs once crawling starts."
 }

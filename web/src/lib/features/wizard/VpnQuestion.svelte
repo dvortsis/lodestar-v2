@@ -2,38 +2,47 @@
 	// The one question before Lodestar crawls (owner, 2026-12-26): does the person use a VPN? It comes
 	// right after the admin password, before the wizard. Until it's answered the server contacts
 	// nobody (`GET /crawler/start` `waiting`). "Not yet" leaves it so, and goes on to the wizard.
+	// An interface chosen here applies at the next start, so Lodestar restarts once; where it can't
+	// restart itself, the page says how, and nothing crawls meanwhile.
+	import { onMount, tick, type Component } from 'svelte';
+	import { api } from '$lib/api/client';
+	import type { components } from '$lib/api/schema';
 	import { m } from '$lib/paraglide/messages.js';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
 	import Radio from '$lib/ui/fields/Radio.svelte';
+	import { failureOf, usableUrl } from '../restart/flow';
+	import { pendingOf, type Waiting } from '../restart/logic';
 	import { VPN_GUIDE } from './guide';
 
-	interface Found {
-		name: string;
-		address: string | null;
-		/** It looks like a VPN's: a tunnel, not a network card. */
-		vpn: boolean;
-	}
+	type Start = components['schemas']['CrawlStart'];
+	type Found = Start['interfaces'][number];
 	interface Props {
-		start: { container: boolean; interfaces: Found[] };
-		/** Sends the answer; rejects when it wasn't taken. */
-		answer: (vpn: boolean, name?: string) => Promise<void>;
-		/** Reads the connections again. */
-		again: () => Promise<void>;
+		/** What the server said; a new answer from it is written back. */
+		start: Start;
+		/** Crawling starts: go on. */
+		started: () => void;
+		/** "Not yet", or going on before the restart: nothing crawls. */
 		later: () => void;
 	}
-	let { start, answer, again, later }: Props = $props();
+	let { start = $bindable(), started, later }: Props = $props();
 
 	const ANY = '';
 	let yes = $state(false);
 	let picked = $state<string>();
-	let busy = $state<'answer' | 'again'>();
+	let busy = $state<'answer' | 'again' | 'restart'>();
 	let failed = $state(false);
-	let heading = $state<HTMLElement>();
 	const tunnels = $derived(start.interfaces.filter((i) => i.vpn));
 	const others = $derived(start.interfaces.filter((i) => !i.vpn));
 
-	async function run(what: 'answer' | 'again', go: () => Promise<void>) {
+	// The restart that applies the answer: whether Lodestar can do it itself, and what the server says
+	// when it can't, or couldn't.
+	let byHand = $state(false);
+	let reason = $state('');
+	let Restarting = $state.raw<Component<Waiting>>();
+	let restarting = $state.raw<Waiting>();
+
+	async function run(what: 'answer' | 'again' | 'restart', go: () => Promise<void>) {
 		if (busy) return;
 		busy = what;
 		failed = false;
@@ -45,10 +54,66 @@
 			busy = undefined;
 		}
 	}
-	const send = (vpn: boolean) => run('answer', () => answer(vpn, picked || undefined));
-	$effect(() => {
-		if (yes) heading?.focus();
+	const send = (vpn: boolean) =>
+		run('answer', async () => {
+			const chosen = vpn && picked ? { interface: picked } : {};
+			const next = await api.post('/crawler/start', { body: { vpn, ...chosen } });
+			if (next.restart_required) {
+				await toRestart(next);
+				await restart();
+			} else started();
+		});
+	const again = () =>
+		run('again', async () => {
+			const next = await api.get('/crawler/start');
+			// Answered in another tab meanwhile.
+			if (!next.waiting && !next.restart_required) return started();
+			start = next;
+			if (picked && !next.interfaces.some((i) => i.name === picked)) picked = undefined;
+		});
+	async function restart() {
+		reason = '';
+		try {
+			const system = await canRestart();
+			if (byHand) return;
+			// Fetched while the server is up: it shows while the server is away.
+			const Page = (await import('../restart/RestartingPage.svelte')).default;
+			const url = pendingOf(system)?.newUrl;
+			const accepted = await api.post('/system/restart');
+			Restarting = Page;
+			restarting = {
+				target: url ? usableUrl(url, location.hostname) : null,
+				startedAt: system.started_at,
+				estimateSeconds: accepted.estimated_seconds
+			};
+		} catch (e) {
+			reason = failureOf(e).message;
+		}
+	}
+	async function canRestart() {
+		const system = await api.get('/system');
+		byHand = !system.restart.available;
+		reason = system.restart.hint ?? '';
+		return system;
+	}
+	// Here again before the restart: say how, and start none unasked.
+	onMount(() => {
+		if (start.restart_required) void canRestart().catch(() => {});
 	});
+
+	let root = $state<HTMLElement>();
+	async function choose(on: boolean) {
+		yes = on;
+		failed = false;
+		await tick();
+		root?.querySelector<HTMLElement>(on ? 'h2' : '[data-testid="vpn-yes"]')?.focus();
+	}
+	// The page changed under the button that was pressed: its heading says what's next.
+	async function toRestart(next: Start) {
+		start = next;
+		await tick();
+		root?.querySelector('h1')?.focus();
+	}
 </script>
 
 {#snippet option(c: Found)}
@@ -60,23 +125,31 @@
 	/>
 {/snippet}
 
-<div class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-8 text-body" data-testid="vpn-question">
-	<h1 class="w-fit max-w-full text-display font-semibold text-base-content outline-none">
-		{m.wizard_vpn_title()}
+<div
+	bind:this={root}
+	class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-8 text-body"
+	data-testid="vpn-question"
+>
+	<h1
+		tabindex="-1"
+		class="w-fit max-w-full text-display font-semibold text-base-content outline-none"
+	>
+		{start.restart_required ? m.wizard_vpn_restart_title() : m.wizard_vpn_title()}
 	</h1>
-	<div class="flex flex-col gap-3">
-		<p>{m.wizard_vpn_why()}</p>
-		<p class="font-semibold">{m.wizard_vpn_waits()}</p>
-	</div>
+	{#if start.restart_required}
+		<p>{m.wizard_vpn_restart()}</p>
+		{#if byHand}<p class="font-semibold">{m.wizard_vpn_restart_by_hand()}</p>{/if}
+		{#if reason}<Banner kind={byHand ? 'info' : 'error'}>{reason}</Banner>{/if}
+	{:else}
+		<div class="flex flex-col gap-3">
+			<p>{m.wizard_vpn_why()}</p>
+			<p class="font-semibold">{m.wizard_vpn_waits()}</p>
+		</div>
+	{/if}
 
-	{#if yes}
+	{#if yes && !start.restart_required}
 		<section class="flex flex-col gap-4" aria-labelledby="vpn-how">
-			<h2
-				id="vpn-how"
-				tabindex="-1"
-				bind:this={heading}
-				class="w-fit max-w-full text-title font-semibold outline-none"
-			>
+			<h2 id="vpn-how" tabindex="-1" class="w-fit max-w-full text-title font-semibold outline-none">
 				{start.container ? m.wizard_vpn_container_title() : m.wizard_vpn_pick_title()}
 			</h2>
 			{#if start.container}
@@ -107,9 +180,7 @@
 					{/if}
 				</div>
 				<div>
-					<Button dense loading={busy === 'again'} onclick={() => run('again', again)}
-						>{m.wizard_vpn_again()}</Button
-					>
+					<Button dense loading={busy === 'again'} onclick={again}>{m.wizard_vpn_again()}</Button>
 				</div>
 			{/if}
 			<!-- eslint-disable svelte/no-navigation-without-resolve -- an external https link to the user guide -->
@@ -124,8 +195,17 @@
 	{#if failed}<Banner kind="error">{m.wizard_vpn_failed()}</Banner>{/if}
 
 	<div class="flex flex-wrap items-center gap-3">
-		{#if yes}
-			<Button onclick={() => (yes = false)} disabled={!!busy}>{m.wizard_back()}</Button>
+		{#if start.restart_required}
+			{#if !byHand}
+				<Button
+					variant="primary"
+					loading={!!busy}
+					onclick={() => run('restart', restart)}
+					data-testid="vpn-restart">{m.wizard_vpn_restart_now()}</Button
+				>
+			{/if}
+		{:else if yes}
+			<Button onclick={() => choose(false)} disabled={!!busy}>{m.wizard_back()}</Button>
 			<Button
 				variant="primary"
 				loading={busy === 'answer'}
@@ -134,13 +214,15 @@
 				data-testid="vpn-start">{m.wizard_vpn_start()}</Button
 			>
 		{:else}
-			<Button onclick={() => (yes = true)} data-testid="vpn-yes">{m.wizard_vpn_yes()}</Button>
+			<Button onclick={() => choose(true)} data-testid="vpn-yes">{m.wizard_vpn_yes()}</Button>
 			<Button loading={busy === 'answer'} onclick={() => send(false)} data-testid="vpn-no"
 				>{m.wizard_vpn_no()}</Button
 			>
 		{/if}
 		<Button variant="quiet" onclick={later} disabled={!!busy} data-testid="vpn-later"
-			>{m.wizard_vpn_later()}</Button
+			>{start.restart_required ? m.wizard_vpn_go_on() : m.wizard_vpn_later()}</Button
 		>
 	</div>
 </div>
+
+{#if Restarting && restarting}<Restarting {...restarting} />{/if}

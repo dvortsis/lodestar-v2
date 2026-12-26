@@ -78,7 +78,10 @@
 	     the paragraph step and an empty line is no band inside it (DR-a-12); its reserved height
 	     still keeps the recent and saved lists below it from moving. -->
 	<p class="rp-health" data-testid="home-health">
-		{#if health && healthLinks}<a
+		{#if kind === 'waiting'}{m.search_home_health_waiting()}
+			<a class="rp-link" href="{resolve('/welcome')}?next=/search"
+				>{m.search_home_health_answer()}</a
+			>{:else if health && healthLinks}<a
 				class="rp-link"
 				href={resolve(kind === 'restart' ? '/settings' : '/insights')}>{health}</a
 			>{:else}{health}{/if}

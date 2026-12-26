@@ -72,6 +72,8 @@ type Hub = Option<Extension<Arc<EventHub>>>;
     stats,
     crawler,
     patch_crawler,
+    crawl_start,
+    answer_crawl_start,
     pause,
     resume,
     sources,

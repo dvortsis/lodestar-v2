@@ -947,7 +947,7 @@ impl Services {
                     // X-vpn-bind-ui: the reason only, never the name.
                     // An unknown code still reads as down (`down`).
                     vpn_down: st.vpn.and_then(|v| v.down).map(vpn_reason),
-                    waiting: auth.crawl_question_open(),
+                    waiting: auth.crawl_question_open() || auth.crawl_waits_for_restart(),
                 }
             }
         };

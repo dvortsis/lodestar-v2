@@ -10,7 +10,7 @@
 	import { failureMessage } from './errors';
 	import { createAuthForm } from './form.svelte';
 	import FormAlert from './FormAlert.svelte';
-	import { toNext, toSetup } from './nav';
+	import { afterSignIn, toSetup } from './nav';
 	import { checkAuth } from './gate';
 	import { setSession, signedIn, signOutUnsaved } from './session.svelte';
 
@@ -61,7 +61,7 @@
 			signedIn();
 			const status = await checkAuth();
 			if (status?.notice_required && onnotice) onnotice();
-			else await toNext(next);
+			else await afterSignIn(next);
 			return;
 		}
 		const s = form.state;

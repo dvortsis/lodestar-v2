@@ -2980,6 +2980,72 @@
         ]
       }
     },
+    "/crawler/start": {
+      "get": {
+        "tags": [
+          "crawler"
+        ],
+        "summary": "The question before the first crawl: whether it waits for an answer,\nand what the page that asks it shows. A new instance contacts no DHT\nnode, peer or tracker until it's answered.",
+        "operationId": "getCrawlStart",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrawlStart"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "crawler"
+        ],
+        "summary": "Answers the question and starts the first crawl. One call is enough for\na setup without a browser: `{\"vpn\": false}` after `POST /setup`. With\n`interface` the crawl is limited to it, which takes a restart:\n`restart_required` is then true, and nothing crawls before. Answered\nalready, or never asked: it changes nothing. Stopping the crawl later\nis `POST /crawler/pause`.",
+        "operationId": "answerCrawlStart",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrawlAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrawlStart"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/digest/preview": {
       "get": {
         "tags": [
@@ -15899,6 +15965,87 @@
           }
         }
       },
+      "CrawlAnswer": {
+        "type": "object",
+        "description": "`POST /crawler/start`: the answer. It starts the first crawl.",
+        "required": [
+          "vpn"
+        ],
+        "properties": {
+          "interface": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `vpn`: the interface to limit the crawl to, saved as\n`crawler.interface`. Without it the crawl uses the usual route, as\nin a container that goes through a VPN container."
+          },
+          "vpn": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "example": {
+          "vpn": false
+        }
+      },
+      "CrawlStart": {
+        "type": "object",
+        "description": "`GET /crawler/start`: the question before the first crawl, \"Do you use\na VPN?\", and what helps to answer it.",
+        "required": [
+          "waiting",
+          "restart_required",
+          "container",
+          "interfaces"
+        ],
+        "properties": {
+          "container": {
+            "type": "boolean",
+            "description": "Lodestar runs in a container."
+          },
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One interface the crawl could be limited to.",
+              "required": [
+                "name",
+                "address",
+                "vpn"
+              ],
+              "properties": {
+                "address": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "vpn": {
+                  "type": "boolean",
+                  "description": "It looks like a VPN's: a tunnel, not a network card. A guess, to\nsort by."
+                }
+              }
+            },
+            "description": "The network interfaces that are up and have an address, likely\nVPNs first. Empty unless `waiting`."
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "Answered, and the crawl starts when Lodestar restarts: the answer\nchose an interface, which only a start applies."
+          },
+          "waiting": {
+            "type": "boolean",
+            "description": "The question is open: nothing crawls until `POST /crawler/start`\nanswers it. False once answered, and on an instance that was never\nasked."
+          }
+        },
+        "example": {
+          "container": false,
+          "interfaces": [],
+          "restart_required": false,
+          "waiting": false
+        }
+      },
       "CrawlerEvent": {
         "type": "object",
         "description": "`event: crawler`: the same counters as the status page and\n`/metrics`, sent every 5 s while anyone subscribes.",
@@ -16005,7 +16152,7 @@
           },
           "waiting": {
             "type": "boolean",
-            "description": "The first crawl's question is open (`GET /crawler/start`), so\nnothing crawls (`paused` is then true too); absent once it's\nanswered."
+            "description": "The first crawl waits for its question's answer, or for the restart\nthat applies it (`GET /crawler/start`), so nothing crawls (`paused`\nis then true too); absent otherwise."
           }
         },
         "example": {

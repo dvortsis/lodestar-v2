@@ -1903,7 +1903,9 @@ esac""",
 case "$*" in
   *healthz*) [ -z "$NEVER_WELL" ] && [ -e "$S/up" ] && printf 200 || printf 000 ;;
   *legal/notice*) sleep "${SLOW_SETUP:-0}"; printf '{"version":%s}' "${SERVED:-3}" ;;
-  *api/v1/setup*) cat >"$S/setup"; echo setup >>"$S/log"; printf 200 ;;
+  *api/v1/setup*) cat >"$S/setup"; echo setup >>"$S/log"
+    printf 'HTTP/1.1 %s OK\r\nset-cookie: lodestar_session=abc; HttpOnly\r\n\r\n{"page_value":"pv"}' "${SETUP:-200}" ;;
+  *api/v1/crawler/start*) { cat; echo "$*"; } >"$S/crawl-start"; echo "crawl started" >>"$S/log"; printf "${CRAWL_START:-200}" ;;
 esac""",
     "systemctl": 'case "$*" in *cr-qual-backstop*) echo "${BACKSTOP:-active}" ;; *) echo "${TIMERS:-inactive}" ;; esac', "timedatectl": 'echo "${CLOCK:-yes}"',
     "ip": 'echo "1.1.1.1 via 192.0.2.1 dev eth9 src 192.0.2.2 uid 0"',
@@ -2041,7 +2043,7 @@ class ScriptTests(unittest.TestCase):
     def test_a_whole_run_in_order(self):
         code, out = self.run_it()
         self.assertEqual((code, [l for l in out if l.startswith("fail")]), (0, []), (self.report / "errors.log").read_text())
-        self.order("leak test 1", "guard on", "--profile block up", "setup", "collector", "docker stop -t 60 lodestar", "guard off",
+        self.order("leak test 1", "guard on", "--profile block up", "setup", "crawl started", "collector", "docker stop -t 60 lodestar", "guard off",
                    "leak test 2", "verdict")
         self.assertCleanedUp()
         self.assertEqual((self.s / "data-at-start").read_text(), "")
@@ -2055,6 +2057,20 @@ class ScriptTests(unittest.TestCase):
             self.assertIn(flag, up)
         for secret in (self.stack / "secrets/password", self.stack / "secrets/salt", self.report / "errors.log"):
             self.assertEqual(secret.stat().st_mode & 0o077, 0, secret.name)
+
+    def test_the_question_about_a_vpn_is_answered(self):
+        self.run_it()
+        sent = (self.s / "crawl-start").read_text()
+        self.assertIn('header = "Cookie: lodestar_session=abc"\nheader = "X-Lodestar-Page: pv"\n', sent)
+        self.assertNotIn("abc", sent.splitlines()[-1])  # never an argument
+        self.assertIn('{"vpn":false}', sent.splitlines()[-1])
+        for answer, passes in (("404", True), ("401", False), ("000", False)):  # 404: a version that doesn't ask
+            with self.subTest(answer=answer):
+                self.setUp()
+                _, out = self.run_it(CRAWL_START=answer)
+                self.assertEqual("fail crawl_started" not in out, passes, out)
+                self.assertEqual(out[-1] == "PASS", passes, out)
+                self.assertCleanedUp()
 
     def test_lodestar_gets_exactly_the_settings_under_test(self):
         for preset in ("balanced", "aggressive"):

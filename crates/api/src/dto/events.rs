@@ -146,9 +146,9 @@ pub struct CrawlerEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(inline)]
     pub vpn_down: Option<VpnDown>,
-    /// The first crawl's question is open (`GET /crawler/start`), so
-    /// nothing crawls (`paused` is then true too); absent once it's
-    /// answered.
+    /// The first crawl waits for its question's answer, or for the restart
+    /// that applies it (`GET /crawler/start`), so nothing crawls (`paused`
+    /// is then true too); absent otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting: bool,
 }
