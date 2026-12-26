@@ -14,6 +14,10 @@ A large imported library takes months to verify beside a busy crawl (`2026-12-25
 - **Metric:** `verify_feed_queued_total{via="opened"}`.
 - **Size:** the drawer grows by 28 B (gate 29,064 to 29,075 B). `/t` and the first load keep their gates.
 
+## From #1783's review
+
+- **No save of the queue without the pool.** After a panic of the built-in worker's fetch pool the server runs on, and the pool's queue read as empty. A periodic save could then delete that worker's saved keys, if the queue's changes had been dropped before. The pool now says that it's gone, and that save is skipped, as a stop's already is. The rows stay as last saved until the next start.
+
 ## Tests
 
 - `an_opened_row_goes_first_and_once_a_day`, `the_opened_queue_is_bounded_and_never_blocks` (the feeder).
@@ -21,3 +25,4 @@ A large imported library takes months to verify beside a busy crawl (`2026-12-25
 - `only_a_signed_in_person_opens_a_torrent` (the API): with a key, without either, signed in; and in `api.rs`, loading the details isn't opening.
 - `an_opened_torrent_is_asked_for_only_while_scraping` (the server's link to the feeder).
 - `model.svelte.test.ts`: once per opening, at once, and never for a result the pointer only rested on; a failure changes nothing.
+- `no_queue_is_saved_once_its_pool_has_ended`: no save is sent once the pool has ended; one that runs is saved, with an empty queue too.
