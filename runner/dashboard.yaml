@@ -703,6 +703,7 @@ placement:
   - X-release-verify
   - X-release-sheet
   - X-release-level
+  - X-vs-bitmagnet-testerbox
   - X-update-notice-guide
   - X-requeue-size-v10
   - X-release-publish-needs
@@ -725,6 +726,8 @@ placement:
   - X-flake-torrent-cache-promoted
   - X-flake-peer-check-port
   - X-flake-insights-table-toggle
+  - X-flake-axe-fade
+  - X-flake-drawer-slide
   - X-bench-open-vocab
   - X-ci-ok-allowlist
   - X-ci-e2e-shards
@@ -1122,6 +1125,7 @@ placement:
   - X-va-switch-on
   - X-va-wizard-stepper
   - X-va-small-marks
+  - X-va-search-bar-open
   - X-va-settings
   - X-va-settings-b
   - X-about-support
