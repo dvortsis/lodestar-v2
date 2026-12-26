@@ -1126,3 +1126,59 @@ Answering the runner's four questions from the audit, each with its recommendati
 - 2026-12-26T03:23Z: #1790 X-guide-backup-twice read and approved at 2ecdfaba. X-upgrade-smoke-forms written (541d481d), PR after the flake's fix is on main.
 - 2026-12-26T03:30Z: #1785's last changes read (88d1fdcb), waits for CI.
 - 2026-12-26T03:34Z: #1791 X-flake-dht-memory approved (lands first); #1792 X-verify-feed-share read and approved at f89701a8; #1793 X-update-failure-words, same reviewer reads the difference (Updates screen limit 45,582 B; X-update-outcomes up to +300 more). #1786: 57 pictures fine, four at 1920/2560 stay old until all are drawn anew after M8-DR.
+- 2026-12-26T03:46Z: merged #1790 X-guide-backup-twice.
+- 2026-12-26T03:54Z: #1788 X-cmp-first-start: MERGE when green. Watch: only_the_childs_own_listener_counts failed once in 120 runs at load 70 (older code).
+- 2026-12-26T03:54Z: #1785: one browser test red (page errors from three parts that couldn't load); slot 4 looks for the cause.
+- 2026-12-26T03:55Z: #1785: the red test also showed a small fault in the app: on the first interaction the shell loads parts (full header, saved language, progress) whose failure nobody catches. Slot 4 fixes it in #1785, or as X-shell-part-fails (1.0) if it grows.
+- 2026-12-26T03:58Z: #1787 review: MERGE AFTER FIXES (a store with ANALYZE data; one read snapshot per call), I read the difference.
+- 2026-12-26T04:05Z: #1786 review: DON'T MERGE yet (an alert's list asks without end if page 2 always answers 410; the large-text test often measures an empty page; the full top bar scrolls sideways at 200% text at 1024 and 1100 px). Same reviewer reads the difference (aabbacb829b25f384). M8-DR waits for it.
+- 2026-12-26T04:07Z: #1793: merge at f2b16e00 when green; one test line and two older banner faults go into X-update-outcomes.
+- 2026-12-26T04:14Z: #1789 review MERGE. Later: report in cli/worker.rs still uses eprintln (an unjoined worker with stderr closed exits 101).
+- 2026-12-26T04:14Z: merged #1789 X-sampler-table-compact.
+- 2026-12-26T04:15Z: #1785 at 79c4a4f0 read and approved (nine parts of the shell caught when they can't load), waits for CI. New for 1.0, slot 4: X-part-missing (sections outside the shell say when they couldn't load; the phone's menu button reloads). R-v1-cut's deps in r66.
+- 2026-12-26T04:24Z: merged #1793 X-update-failure-words.
+- 2026-12-26T04:24Z: the recovery run's report 5 (12 h): active, no stop, server 1,734 MiB with swap (1,616 at 6 h), queue_full 66,768 lost keys, 158.9 GiB free. Testerbox keeps no bitmagnet image; input B exists as a zip and as a running PostgreSQL restore: slot 3 checks the comparison sheet against that.
+- 2026-12-26T04:27Z: merged #1791 X-flake-dht-memory.
+- 2026-12-26T04:32Z: merged #1785 X-safari-press.
+- 2026-12-26T04:34Z: merged #1792 X-verify-feed-share. Everything G-cr-qual waited for is on main.
+- 2026-12-26T04:34Z: G-cr-qual's commit is named about 15:00Z on 12-26 (the machine is free at 16:21Z): X-verify-opened-first, X-open-means-open, X-worker-prepare-panic and X-insights-speed should be on main by then, as a later change on the crawl's path would mean a fresh run.
+- 2026-12-26T04:34Z: #1787 at 6e895d04 read and approved, waits for CI.
+- 2026-12-26T04:34Z: #1794 X-upgrade-smoke-forms open at 8dbdbe80, fresh review running.
+- 2026-12-26T04:39Z: merged #1788 X-cmp-first-start.
+- 2026-12-26T04:39Z: X-part-missing, step 0 approved: about 60 places in all, in two PRs (X-part-missing: details, Search, Restart, the phone's menu; X-part-missing-b: Filters, Companions, Workers, the source check).
+- 2026-12-26T04:45Z: #1795 X-vs-bitmagnet-inputs open at 208080dc (the comparison starts from input B's zip; bitmagnet v0.10.1 pinned; its extra migration needed a right the read-only login takes away). Same reviewer as for #1781. The two PostgreSQL restores on testerbox stay until the 50M import (1.0.x) is done or dropped.
+- 2026-12-26T04:45Z: #1794: the service's part ran through on CI until systemd's start limit stopped the test's last start; test fix with slot 3.
+- 2026-12-26T04:48Z: #1795 review: MERGE AFTER FIXES (what becomes of the restores; checks that stop a chain; a plain vacuum after the full one, for fairness to bitmagnet), I read the difference.
+- 2026-12-26T04:56Z: #1795 at 41cef538 read and approved, waits for CI.
+- 2026-12-26T04:57Z: #1794 review: two faults in the tests themselves (systemd's start limit; a folder still in use at the clean-up on Windows); the updates themselves passed in both forms. I read the difference.
+- 2026-12-26T04:57Z: #1794 also takes a one-word fix of the portable launcher: the browser it opens no longer keeps Lodestar's folder in use, so the folder can be deleted (1.0 release notes, small).
+- 2026-12-26T04:59Z: #1794 at 39544bc4 read and approved, waits for CI. Release notes for 1.0: the portable version's new launcher comes only by unpacking the new ZIP (Install now replaces lodestar.exe only; to check).
+- 2026-12-26T05:06Z: #1796 X-verify-opened-first open at 3b216dcf, fresh review running.
+- 2026-12-26T05:11Z: X-cmp-real-smoke's fifth run: not passed yet, with slot 6. New for 1.0: X-cmp-first-start-b.
+- 2026-12-26T05:18Z: merged #1795 X-vs-bitmagnet-inputs.
+- 2026-12-26T05:18Z: #1787 conflicts with #1795 in slices.yaml only (main in, then merge without a new review). A browser test failed once on #1796 outside its change (Settings, Sources, by keyboard): X-flake-sources-tab, slot 8.
+- 2026-12-26T05:18Z: #1787 back at 7398da34, unchanged but for the plan's lines.
+- 2026-12-26T05:22Z: the red browser test: the row is exactly the 40th Tab stop; the limit goes to 60 in X-open-means-open. Slot 8 only looks whether the focus jumps while the header loads.
+- 2026-12-26T05:30Z: X-flake-sources-tab closed without a PR: the app itself drops the keyboard focus from the status pill when its state changes. New for 1.0: X-pill-focus (slot 8). R-v1-cut's deps in r66.
+- 2026-12-26T05:34Z: #1796: the Detail drawer 6 B over its limit with main in; granted measured + 12 (about 29,082 B; to name with 1.0).
+- 2026-12-26T05:34Z: #1797 X-cmp-service-folder open at 080b105b, fresh review running. #1796 back at 74132e2e (size limit, the limit of 60 Tab presses); its Rust code is unchanged.
+- 2026-12-26T05:35Z: #1786 back at a55243d5, same reviewer on the difference. Limits: Insights overview 51,908, Alert route 38,308, Companions first view 35,511, Updates 45,741 B. New for 1.0: X-search-box-large-text (slot 7; Search's field cuts its text at 200%).
+- 2026-12-26T05:36Z: #1794: both forms' updates pass on CI. Correction: the portable launcher's fix isn't proven to be needed (the old one's folder could be deleted too); not for the release notes; two texts corrected in slot 3's next PR.
+- 2026-12-26T05:38Z: #1798 X-open-means-open open at 7979c7cd (on #1796), fresh review running.
+- 2026-12-26T05:38Z: #1796 review: no fault in the code; approved at 74132e2e, waits for CI. Two missing tests go into #1798.
+- 2026-12-26T05:40Z: X-update-outcomes: Updates screen up to 45,922 B (Install now hidden while a Windows restart is pending). X-pill-focus built without touching the top bar.
+- 2026-12-26T05:43Z: X-cmp-first-start-b (slot 6, 1.0): newer systemd (259) mounts a service's data folder so that nothing in it can run. Runner's decision, to flag to the owner: the shipped unit allows programs only in the companions folder and in Lodestar's own bin folder and refuses them in the rest of the data folder (stricter than today on older systemd). An install on a noexec mount is refused before the download. Guide: 1.0 needs the new service file. Record in r66.
+- 2026-12-26T05:45Z: owner asked whether we learn from failures. New: notes/ci-lessons.md on runner-state (red runs by cause, the rule for each), kept at each heartbeat; X-ci-steady (slot 2): a second try for a stalled checkout, size limits measured + 100 B instead of + 12. In r66: runner/README.md names the list.
+- 2026-12-26T05:47Z: owner's instruction 2026-12-26 (for owner-decisions in r66): 'Routinely run a similar failure root cause analysis and implement lessons learned if any.' In the heartbeat now; tools/red_runs.py on runner-state. Owner asked whether to scale down: gradually, a freed slot is refilled only for 1.0 work that can't wait; about four or five.
+- 2026-12-26T05:48Z: owner's instruction 2026-12-26 (owner-decisions in r66): 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' phase_total (8) becomes a ceiling, not a target. Slots 1, 2 and 4 are released after their present work. Cancelled checks of #1798 and #1786 that their next push replaces (my own cancels, no re-run spent).
+- 2026-12-26T05:49Z: #1794 merged (9e9cdbe56).
+- 2026-12-26T05:49Z: X-ci-steady step 0 approved: two checkout tries of 2 min; limits at least 100 B above CI's measure on main (77 of 140 rise, by at most 100 B each; to name with 1.0). Last push after #1786, #1797, X-update-outcomes: tell slot 2.
+- 2026-12-26T05:53Z: the print test's cause: 8 to 16 px of room on Letter. Slot 3 fixes it after #1787.
+- 2026-12-26T06:06Z: #1799 X-part-missing open at a4c070ca, fresh review running. Sizes granted: drawer +268 B, Search results +221, /t +154, connection screens +139, wizard steps +109, detail sections +68, first load and Search route +81 (to name with 1.0).
+- 2026-12-26T06:07Z: X-cmp-first-start-b: the unit makes the two folders with ExecStartPre instead of StateDirectory (nested names stop the service on systemd 245 and 249); tried on five versions. Programs in the rest of the data folder refused from 249 on.
+- 2026-12-26T06:08Z: #1787 merged (221a27991).
+- 2026-12-26T06:16Z: #1798 review: merge after fixes (Retry must report the opening; Discover's first ten are asked like a search's first results: stays, named in the guide; a count search asks nobody). Reviewer a4c9a6e0a1860d0bc reads the difference.
+- 2026-12-26T06:17Z: #1800 X-update-outcomes open at 51f83d83, fresh review running. Updates screen 45,921 B.
+- 2026-12-26T06:18Z: #1786 re-review: merge after fixes (the scroll restore on Insights; loop guard with very short pages). Runner reads the last difference.
+- 2026-12-26T06:26Z: X-cmp-first-start-b texts and sizes granted (companions start failure 1,102 B; Updates screen +69 B). New small workflow systemd-unit.yml (ubuntu-22.04 and latest, only when the unit changes, not required).
+- 2026-12-26T06:36Z: #1796 merged (1a28f66a8).

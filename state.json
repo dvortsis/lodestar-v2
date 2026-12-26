@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-26T03:38:39Z",
+  "updated_at": "2026-12-26T06:39:03Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-26T03:38:39Z",
+  "last_heartbeat": "2026-12-26T06:39:03Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9536,9 +9536,9 @@
     ],
     "last_heartbeat_note": "2026-12-26T00:26Z: 1759f488 red on two flakes outside its change (companion pin tool's faked gpg time; companions limits.rs, a start without output), slice X-flake-companion-start; web green at 508c0ac4; newer runs in progress. Last green 8c879f21.",
     "last_green": {
-      "commit": "b392fdb2",
-      "at": "2026-12-26T03:42Z",
-      "note": "full CI and web green"
+      "commit": "29820c2d997a4dda113b64c4f78dbe230bb96676",
+      "at": "2026-12-26T06:39:03Z",
+      "note": "CI and web green; the merges after it are still running"
     }
   },
   "ops": [
@@ -11940,80 +11940,80 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-26T03:38:39Z",
+    "updated": "2026-12-26T06:39:03Z",
     "items": [
       {
         "slot": 1,
-        "slice": "X-verify-feed-share",
+        "slice": "X-open-means-open",
         "role": "build",
         "agent": "claude",
-        "doing": "Imported torrents without file lists are filled in much faster, without slowing the crawl: in its last checks. Asking trackers only for an opened torrent follows",
-        "since": "2026-12-26T00:26:07Z",
+        "doing": "Resting on a result or comparing torrents asks no tracker any more: the review's points. The slot is released afterwards",
+        "since": "2026-12-26T06:39:03Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAFX6CPmqfDsodJPEh"
       },
       {
         "slot": 2,
-        "slice": "X-sampler-table-compact",
+        "slice": "X-worker-prepare-panic",
         "role": "build",
         "agent": "claude",
-        "doing": "The crawler remembers its nodes in much less memory: a last look at the review's points. A repair of an unreliable memory test lands first",
-        "since": "2026-12-26T03:38:39Z",
+        "doing": "A worker that fails on one torrent goes on with the next: last checks. Then steadier CI (a second try for a stalled download, room in the size limits), and the slot is released",
+        "since": "2026-12-26T06:39:03Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn8rS1ftrSjA1hGU236"
       },
       {
         "slot": 3,
-        "slice": "X-insights-speed",
+        "slice": "X-flake-insights-print",
         "role": "build",
         "agent": "claude",
-        "doing": "Insights reads long histories about a third faster: with a reviewer. An update test for the portable Windows version and the Linux service follows",
-        "since": "2026-12-26T03:38:39Z",
+        "doing": "The printed Insights page gets room to spare on Letter paper. The bitmagnet comparison on testerbox follows after the crawls",
+        "since": "2026-12-26T06:39:03Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAAC7unWF5zsptM2Xj"
       },
       {
         "slot": 4,
-        "slice": "X-safari-press",
+        "slice": "X-part-missing",
         "role": "build",
         "agent": "claude",
-        "doing": "Two controls work in Safari, and the last points of the search bar: in its last checks",
+        "doing": "A part of the page that can't load says so: with a reviewer. The other screens follow, and the slot is released",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
-        "since": "2026-12-26T03:38:39Z"
+        "since": "2026-12-26T06:39:03Z"
       },
       {
         "slot": 5,
-        "slice": "X-guide-backup-twice",
+        "slice": "M8-DOC-3b-3",
         "role": "build",
         "agent": "claude",
-        "doing": "Backup steps in the guide that never mix two copies: in its last checks. Chapters 4, 6, 8 and 9 wait for the last screens",
-        "since": "2026-12-26T03:38:39Z",
+        "doing": "The guide's chapters 4, 6, 8 and 9: wait for the last screens",
+        "since": "2026-12-26T06:39:03Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhnAUYRtDGSa1h77KTLN"
       },
       {
         "slot": 6,
-        "slice": "X-cmp-first-start",
+        "slice": "X-cmp-first-start-b",
         "role": "build",
         "agent": "claude",
-        "doing": "Prowlarr and qBittorrent under the Linux service: a last look at the review's points",
+        "doing": "Prowlarr and qBittorrent under the Linux service on the newest systems: last checks. The message about the downloads folder is with a reviewer",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-25T18:38:49Z"
+        "since": "2026-12-26T06:39:03Z"
       },
       {
         "slot": 7,
         "slice": "X-va-large-text",
         "role": "build",
         "agent": "claude",
-        "doing": "Every page works at twice the text size: with a reviewer. The design review waits for it",
+        "doing": "Every page works at twice the text size: the last points. The design review waits for it",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-26T03:38:39Z",
@@ -12021,13 +12021,13 @@
       },
       {
         "slot": 8,
-        "slice": "X-update-failure-words",
+        "slice": "X-update-outcomes",
         "role": "build",
         "agent": "claude",
-        "doing": "The Updates page says why a rollback didn't happen: a last look. The other ends of an update follow",
+        "doing": "The Updates page says how each update ended: with a reviewer. A keyboard fix for the status label follows",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-26T03:38:39Z",
+        "since": "2026-12-26T06:39:03Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-26T03:38:39Z",
+  "heartbeat": "2026-12-26T06:39:03Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13221,7 +13221,7 @@
     ]
   },
   "next_pick": {
-    "note": "Order to the 24-hour qualification: #1791, #1789, #1792, then a dry run. Order to the design review: #1786. Slot 3: X-upgrade-smoke-forms after #1790 and #1791. Slot 1: X-verify-opened-first, X-open-means-open. Slot 8: X-update-outcomes.",
+    "note": "Owner, 2026-12-26: 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' A freed slot is refilled only for work 1.0 needs and that no session with room can take; otherwise it stays idle and its session is released. Checks whose result the next push replaces are cancelled; small changes are read by the runner, not by a new reviewer. Order to the 24-hour qualification: #1796, #1798, X-worker-prepare-panic, #1787, then a dry run. Order to the design review: #1786. Released after their present work: slot 1 (#1798), slot 2 (X-ci-steady), slot 4 (X-part-missing-b).",
     "unheld": true
   },
   "merge_order": [],
@@ -13308,5 +13308,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "Eleven merges since the last note, among them the worker's memory, the search bar, Discover's restart line and the comparison's run sheet. main is red now and then through one test's own fault since #1780; its repair is #1791 and lands first. Older CI runs on main were replaced by newer ones."
+  "last_heartbeat_note": "No new causes among the red runs. Merged since the last one: #1785, #1787 to #1796. Scaling down: slots 1, 2 and 4 are released after their present work."
 }
