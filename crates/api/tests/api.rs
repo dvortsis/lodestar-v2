@@ -523,6 +523,19 @@ async fn swarm_health_in_search_and_detail() {
     assert!(hits[1]["last_seen_at"].is_i64());
     assert_eq!(*f.events.searches.lock().unwrap(), [Some(2)]);
     assert_eq!(f.events.interest.lock().unwrap().len(), 2, "top hits");
+    // One asked for a single hit is a count or a lookup, not a page
+    // somebody looks at (X-open-means-open).
+    for q in ["", "&hidden=true&exact=true"] {
+        let uri = format!("/api/v1/search?limit=1{q}");
+        let (status, _, body) = call(&f.app, get(&uri, c)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            (&body["total"], body["hits"].as_array().unwrap().len()),
+            (&json!(2), 1)
+        );
+    }
+    assert_eq!(f.events.interest.lock().unwrap().len(), 2, "counted");
+    f.events.searches.lock().unwrap().truncate(1);
 
     let (status, _, body) = call(&f.app, get("/api/v1/search?q=seeders:%3E%3D10", c)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
