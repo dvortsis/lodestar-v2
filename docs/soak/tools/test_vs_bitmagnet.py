@@ -187,7 +187,7 @@ class Script(unittest.TestCase):
         uses = [l.strip() for l in SCRIPT.splitlines() if "$ORIGINAL" in l]
         self.assertEqual(len(uses), 8)
         for line in uses:
-            self.assertRegex(line, r"^(\[\[ |C=\$\(realpath|listing\(\) \{ \(cd \"\$ORIGINAL\" && find |links=\$\(find |size=\$\(used_kib|cp -a -- )")
+            self.assertRegex(line, r"^(\[\[ |C=\$\(realpath|listing\(\) \{ \(cd \"\$ORIGINAL\" && find |links=\$\(find |size=\$\(used_kib|cp -a -- |! holds |want=\$\(list )")
 
     def test_the_two_hashes_cover_what_lodestar_imports(self):
         for column in ("name", "size", "private", "files_status", "files_count", "created_at", "path", "piece_length", "pieces"):
@@ -239,6 +239,10 @@ class Guards(unittest.TestCase):
     def tree(self):
         return sorted((str(p), p.lstat().st_mode, p.lstat().st_size, p.lstat().st_mtime_ns) for p in [self.original, *self.original.rglob("*")])
 
+    def clear(self):
+        for name in ("done", "postgres", "private", "lodestar", "secret", "results", "original.list", "original.now"):
+            subprocess.run(["rm", "-rf", str(self.work / name)], check=True)
+
     def after(self, *steps):
         for folder in ("done", "private", "results"):
             (self.work / folder).mkdir(exist_ok=True)
@@ -273,19 +277,22 @@ class Guards(unittest.TestCase):
                     self.work, self.original = outer, self.original.rename(inner)
                 self.config(self.original)
                 self.assertEqual(self.step("copy"), "fail original_apart")
-        for name in ("PG_VERSION", "config"):
-            (self.original / name).write_text("16\n" if name == "PG_VERSION" else f"ORIGINAL={self.original} LI=a BI=b COMMIT=c\n")
         self.work = self.original
+        self.config(self.original)
         self.assertEqual(self.step("copy"), "fail original_apart")
 
     def test_a_link_in_the_original_or_in_the_copys_place_is_refused(self):
         (self.original / "pg_tblspc").symlink_to(self.d)
         self.assertEqual(self.step("copy"), "fail original_links")
         (self.original / "pg_tblspc").unlink()
-        for target in (self.d / "nowhere", self.original):
-            (self.work / "postgres").unlink(missing_ok=True)
-            (self.work / "postgres").symlink_to(target)
-            self.assertEqual(self.step("copy"), "fail fresh")
+        before = self.tree()
+        for name in ("done", "lodestar", "private", "results", "secret", "original.list", "postgres"):
+            for target in (self.d / "nowhere", self.original):
+                (self.work / name).symlink_to(target)
+                self.assertEqual(self.step("copy"), "fail fresh", name)
+                (self.work / name).unlink()
+        self.assertEqual(self.tree(), before)
+        (self.work / "postgres").symlink_to(self.original)
         self.after("copy")
         self.assertEqual(self.step("serve"), "fail copy_folder")
 
@@ -298,12 +305,23 @@ class Guards(unittest.TestCase):
             with self.subTest(du=du):
                 stub(self.tools, du=du)
                 self.assertEqual(self.step("copy"), want)
-                subprocess.run(["rm", "-rf", *(str(self.work / n) for n in ("done", "postgres", "private"))], check=True)
+                self.clear()
         stub(self.tools, cp=f'/usr/bin/cp "$@"; touch {self.original}/PG_VERSION')
         self.assertEqual(self.step("copy"), "fail original_same")
-        subprocess.run(["rm", "-rf", *(str(self.work / n) for n in ("done", "postgres", "private"))], check=True)
+        self.clear()
         stub(self.tools, cp='/usr/bin/cp "$@"; chmod u+w "${!#}base/1"; echo more >>"${!#}base/1"')
         self.assertEqual(self.step("copy"), "fail copy_whole")
+
+    def test_what_cant_be_read_is_a_stop(self):
+        real = '/usr/bin/find "$@"'
+        for tool, body, want in (("find", f"{real}; exit 1", "fail original_apart"), ("du", '/usr/bin/du "$@"; exit 1', "fail original_size"),
+                                 ("find", f"{real}; [[ $* != *-type* ]]", "fail original_links"), ("find", f"{real}; [[ $* != *%T@* ]]", "fail listed"),
+                                 ("cp", '/usr/bin/cp "$@"; exit 1', "fail copied")):
+            with self.subTest(want=want):
+                stub(self.tools, **{tool: body})
+                self.assertEqual(self.step("copy"), want)
+                (self.tools / tool).unlink()
+                self.clear()
 
     def test_the_room_each_step_leaves(self):
         # 1 GiB copied, 1 for its compaction, 25 for Lodestar's library, and 25 always free.
@@ -352,7 +370,7 @@ class Guards(unittest.TestCase):
             change()
             (self.work / "private/candidates.tsv").touch()
             self.assertEqual(self.step("known"), want)
-            subprocess.run(["cp", "-p", self.work / "private/original.now", self.work / "private/original"], check=True)
+            subprocess.run(["cp", "-p", self.work / "original.now", self.work / "original.list"], check=True)
 
     def test_the_clean_up_keeps_the_results_and_removes_nothing_too_early(self):
         self.assertEqual(self.step("copy"), "ok copy")
@@ -366,7 +384,7 @@ class Guards(unittest.TestCase):
         os.utime(self.original / "base/1", (1, 1))
         self.assertEqual(self.step("clean-all"), "fail original_same")
         self.assertTrue((self.work / "postgres/base/1").exists())
-        subprocess.run(["cp", "-p", self.work / "private/original.now", self.work / "private/original"], check=True)
+        subprocess.run(["cp", "-p", self.work / "original.now", self.work / "original.list"], check=True)
         self.assertEqual(self.step("clean-all"), "fail cleaned")
         stub(self.tools, docker="exit 0")
         self.assertEqual(self.step("clean-all"), "ok clean-all")

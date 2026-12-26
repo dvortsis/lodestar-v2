@@ -10,7 +10,7 @@
 
 ## Rules
 
-- **Reports hold only what the script prints and `$C/results`:** counts, times, sizes, versions, and hashes of files. Never a torrent name, an info hash, a query, a path, a raw log, a database or a binary. `$C/private`, `$C/secret` and `$C/errors.log` stay on testerbox.
+- **Reports hold only what the script prints and `$C/results`:** counts, times, sizes, versions, and hashes of files. Never a torrent name, an info hash, a query, a path, a raw log, a database or a binary. `$C/private`, `$C/secret`, `$C/original.*` and `$C/errors.log` stay on testerbox.
 - **No network.** Every container of the comparison runs without one. Nothing crawls. Only the images are fetched, before.
 - **The original stays as it is.** bitmagnet's data folder is only read, for the copy. The script lists every file's size, owner and last change before, and compares it three times: after the copy, after the last search, and before the clean-up (`ok original_same`). `bitmagnet-restore` and its volumes aren't touched.
 - **One system at a time, and nothing else beside them.** While one is measured, the other is stopped, its PostgreSQL included.
@@ -130,7 +130,7 @@ sh "$C/step.sh" copy serve bitmagnet compact
 
 | Step | What it does | What to look at |
 |---|---|---|
-| `copy` | copies the original and compares every file's name and size. Refuses an original that overlaps `$C` or holds links | `count original_gib`, about 36; `ok original_same` |
+| `copy` | copies the original and compares every file's name and size. Refuses an original that overlaps `$C` or holds links, and a `$C` with anything of an earlier try | `count original_gib`, about 36; `ok original_same` |
 | `serve` | starts PostgreSQL on the copy and makes two logins: one that only reads the three tables Lodestar imports, one that owns the tables, for bitmagnet. Counts and hashes the three tables | `count torrents 12403806`, `count files 28617823` |
 | `bitmagnet` | first start, its own migrations if it has any (up to 4 h), one search | its version, `v0.10.1`; `schema_before` and `schema_after` |
 | `compact` | `VACUUM (FULL, ANALYZE)`, then hashes the three tables again | `ok unchanged` |
@@ -215,7 +215,7 @@ docker ps --format '{{.Names}}' | grep '^cmp-' || echo "nothing runs"           
 sh "$C/step.sh" clean-all          # then: ok clean-all
 ```
 
-It first checks the original once more, and removes nothing if that has changed (`fail original_same`): tell the runner, because the copy may be needed. Then it removes both systems, the copy, the query lists and the passwords. `$C/results*`, the logs, `$SRC` and the images stay until a later entry drops them. The original and `bitmagnet-restore` are as they were.
+It first checks the original once more, and removes nothing if that has changed (`fail original_same`): tell the runner, because the copy may be needed. Then it removes both systems, the copy, the query lists and the passwords. If it was cut short, run it again. `$C/results*`, the logs, `$SRC` and the images stay until a later entry drops them. The original and `bitmagnet-restore` are as they were.
 
 ## How the runner reads it
 

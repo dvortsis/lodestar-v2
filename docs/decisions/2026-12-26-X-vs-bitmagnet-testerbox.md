@@ -9,7 +9,7 @@ The release candidate's tests run on testerbox, not on lodestar-host (owner, 202
   - The commands are one script with steps, and the client is a file with tests. The old sheet held both as text that nothing ran.
   - Everything has names of its own (`cmp-…`), because `bitmagnet-restore` is testerbox's standing copy and stays.
   - The three tables are compared before and after by a hash over every row, inside PostgreSQL. The old sheet built a separate checker, which read a sample.
-- **The original can't be written to.** It is copied by its real path into a new folder. An original that overlaps the working folder, or holds a link (as a database with a second tablespace does), is refused. A listing of its files, owners, sizes and times is compared after the copy, after the last search and before the clean-up.
+- **The original can't be written to.** It is copied by its real path into a new folder. An original that overlaps the working folder (also through a bind mount), or holds a link (as a database with a second tablespace does), is refused. A listing of its files, owners, sizes and times, taken before anything is made, is compared after the copy, after the last search and before the clean-up.
 - **bitmagnet's side is done before the candidate exists.** So the candidate's day holds only what needs the candidate.
 - **The disk floor is counted, not taken from the old rule** ("twice the data plus 150 GiB", made for another machine): each step's own peak, and 25 GiB always free (runner). The 93 GiB copy kept there can stay.
 - **The paired crawl isn't part of it.** It comes after the release and gates nothing (runner).

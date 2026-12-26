@@ -62,8 +62,14 @@ none_left() { local all; all=$(names) && ! grep -q '^cmp-' <<<"$all"; }  # false
 # Everything in the original but its reading times: kind, mode, owner, size, last change, name.
 listing() { (cd "$ORIGINAL" && find . -printf '%y %m %U:%G %s %T@ %p\n' | LC_ALL=C sort) >"$1"; }
 original_same() {
-  listing "$C/private/original.now" && cmp -s "$C/private/original" "$C/private/original.now" || die original_same
+  listing "$C/original.now" && cmp -s "$C/original.list" "$C/original.now" || die original_same
   ok original_same
+}
+# Whether folder $1 is $2 or holds it, by device and inode: a bind mount gives a folder a second path.
+holds() {
+  local id all
+  id=$(find "$2" -maxdepth 0 -printf '%D:%i') && all=$(find "$1" -printf '%D:%i\n') || die original_apart
+  grep -qx "$id" <<<"$all"
 }
 stop_all() {
   local n
@@ -96,30 +102,30 @@ fingerprint() {
 case $STEP in
 # ------------------------------------------------------------ before the candidate
 copy)
-  [[ ! -e $C/done && ! -e $C/postgres && ! -L $C/postgres ]] || die fresh
+  for i in done postgres lodestar private results secret original.list; do
+    [[ ! -e $C/$i && ! -L $C/$i ]] || die fresh  # a link here could lead to the original
+  done
   none_left || die names_free
+  [[ $(cat -- "$ORIGINAL/PG_VERSION") == 16 && ! -e $ORIGINAL/postmaster.pid ]] || die original_stopped
   # Neither may lie in the other, and no link may lead out of the original: the copy would hold the
   # link, and PostgreSQL would write to what it points at.
-  [[ $ORIGINAL/ != "$C"/* && $C/ != "$ORIGINAL"/* ]] || die original_apart
-  [[ $(cat -- "$ORIGINAL/PG_VERSION") == 16 && ! -e $ORIGINAL/postmaster.pid ]] || die original_stopped
+  ! holds "$ORIGINAL" "$C" && ! holds "$C" "$ORIGINAL" || die original_apart
   links=$(find "$ORIGINAL" -type l -printf x) && [[ -z $links ]] || die original_links
   for t in docker nsenter flock du cmp; do command -v "$t" >/dev/null || die "tool_$t"; done
   python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die python
   [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]] || die cgroup_v2
   for i in "$LI" "$BI" "$PG"; do docker image inspect "$i" >/dev/null || die images; done
-  size=$(used_kib "$ORIGINAL")
-  [[ $size =~ ^[1-9][0-9]*$ ]] || die original_size
+  size=$(used_kib "$ORIGINAL") && [[ $size =~ ^[1-9][0-9]*$ ]] || die original_size
   gib=$((size / 1048576 + 1))
   count original_gib "$gib"
   room $((gib * 2 + LIBRARY))  # the copy, the compaction of its largest table, and Lodestar's library
+  listing "$C/original.list" || die listed  # before anything is made
   install -d -m 0700 "$C/private" "$C/results" "$C/secret" "$C/secret/bitmagnet" "$C/done" "$C/postgres" &&
     install -d -m 0700 -o 65532 -g 65532 "$C/secret/reader" "$C/lodestar" || die folders
-  listing "$C/private/original" || die listed
   cp -a -- "$ORIGINAL/." "$C/postgres/" || die copied
   list() { (cd "$1" && find . -type f -printf '%s %p\n' | sort -k2); }
-  [[ $(list "$ORIGINAL" | sha256sum) == $(list "$C/postgres" | sha256sum) ]] || die copy_whole
-  copied=$(used_kib "$C/postgres")  # nothing at all counts as 0
-  ((copied * 10 >= size * 9 && copied * 10 <= size * 11)) || die copy_size
+  want=$(list "$ORIGINAL") && got=$(list "$C/postgres") && [[ $want == "$got" ]] || die copy_whole
+  copied=$(used_kib "$C/postgres") && ((copied * 10 >= size * 9 && copied * 10 <= size * 11)) || die copy_size
   chmod -R u+w "$C/postgres" && chown -R 70:70 "$C/postgres" && chmod 700 "$C/postgres" || die copy_owned
   original_same
   finish
@@ -307,6 +313,7 @@ clean-all)  # everything but the results and the logs
   docker rm -f cmp-lodestar cmp-bitmagnet cmp-postgres cmp-import cmp-vacuum >/dev/null
   docker volume rm cmp-socket cmp-secrets >/dev/null
   rm -rf -- "${C:?}/lodestar" "${C:?}/postgres" "${C:?}/private" "${C:?}/secret" "${C:?}/done"
+  rm -f -- "$C/original.list" "$C/original.now"  # last: a clean-up that was cut short can run again
   none_left || die cleaned
   ok clean-all
   ;;
