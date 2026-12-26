@@ -46,7 +46,13 @@
 			!store.step &&
 			!status?.installing &&
 			status?.unavailable === null &&
-			!!status?.capability.can_install
+			!!status?.capability.can_install &&
+			// Installed, and Windows' restart finishes it. The notice can outlive that (another version
+			// installed by hand), the server's reason can't.
+			!(
+				status.notices.includes('install_restart') &&
+				release.blocked_by.some((b) => b.reason === 'helper_busy')
+			)
 	);
 	const rolledBack = $derived(status?.history.findLast((h) => h.result === 'rolled_back'));
 	/** A time as the server gave it, in words that carry their own date. */
@@ -600,9 +606,10 @@
 						data-testid="updates-check">{m.settings_updates_check_now()}</Button
 					>
 					<!-- Install now: hidden whenever the capability says no (trust damaged included), while
-					     an install is under way, or when the engine is unavailable. -->
+					     an install is under way or waits for Windows to restart, or when the engine is
+					     unavailable. -->
 					{#if release && !store.step && status.unavailable === null}
-						{#if status.capability.can_install && !status.installing}
+						{#if canInstall}
 							<Button
 								variant="primary"
 								onclick={() => install(release)}

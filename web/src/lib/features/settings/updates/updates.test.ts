@@ -1012,11 +1012,26 @@ describe('the Updates screen', () => {
 			step('installing');
 			await until(() => expect(screen.getByTestId('updates-progress')).toBeTruthy());
 			status.notices = ['install_restart'];
+			status.releases = [
+				{ ...release, blocked_by: [{ code: 'capability', reason: 'helper_busy' }] }
+			];
 			failed('install_restart', '0.6.0');
 			const notice = await screen.findByTestId('updates-notice-install_restart');
+			expect(screen.queryByTestId('updates-install')).toBeNull();
+			expect(screen.getByTestId('updates-skip')).toBeTruthy();
 			expect(notice.textContent).toBe('Restart Windows to finish it.');
 			expect(screen.queryByTestId('updates-progress')).toBeNull();
 			expect(screen.queryByTestId('updates-error')).toBeNull();
+		});
+
+		it.each([
+			[['install_restart'], []],
+			[[], [{ code: 'capability', reason: 'helper_busy' }]]
+		])('Install now stays with only one of notice and reason (%j, %j)', async (notices, by) => {
+			status.notices = notices;
+			status.releases = [{ ...release, blocked_by: by }];
+			render(UpdatesScreen);
+			expect(await screen.findByTestId('updates-install')).toBeTruthy();
 		});
 
 		it('a new try ends what the last one said', async () => {

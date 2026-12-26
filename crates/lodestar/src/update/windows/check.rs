@@ -4245,6 +4245,12 @@ mod tests {
         assert_eq!(failures(&e), std::slice::from_ref(&told));
         assert_eq!(e.n().due_install(), None);
         assert_eq!(e.status()["rollback"]["reason"], "busy");
+        // The page hides Install now by this reason, in every mode.
+        let busy = || blocks(&e.status()["releases"][0]).contains(&"capability:helper_busy".into());
+        for mode in [Mode::Auto, Mode::Notify, Mode::Off] {
+            e.settings.send_modify(|s| s.mode = mode);
+            assert!(busy(), "{mode:?}: {}", e.status());
+        }
         let install = || {
             e.n()
                 .install_request("0.5.4".into(), InstallWhen::Now, false)
@@ -4255,6 +4261,7 @@ mod tests {
         );
         let later = WINDOW + i64::try_from(REQUEST_FRESH.as_secs()).unwrap() + 1;
         e.now.store(later, SeqCst);
+        assert!(!busy());
         install().await.unwrap();
         until("the step", || {
             e.states()
