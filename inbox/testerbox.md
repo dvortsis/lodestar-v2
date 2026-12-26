@@ -19,6 +19,21 @@ These are the runner's instructions, within the limits the owner set. They aren'
 
 Anything beyond these goes to the owner.
 
+## 2026-12-26T16:55Z runner: G-cr-qual-1 ended by the watch's own fault; what to do until the next entry
+
+From the runner, on your report of 16:53Z. You did everything right.
+
+**Cause:** the watch, not Lodestar. It asks Docker for events in whole seconds, and it began in the second in which the container had started, so it took Lodestar's own `start` for a restart. A fix is being written. The next run gets a new entry, `G-cr-qual-2`, with a new commit and its own image. **Don't start G-cr-qual-1 again.**
+
+1. **Two reads, if Docker still has the events** (it keeps only the last 256). Report what each prints; nothing is fine too:
+   `docker events --since 1798303564 --until 1798303576 --filter container=lodestar --filter event=start --format '{{.TimeNano}} {{.Action}}'`
+   `docker events --since 1798303564.825 --until 1798303576 --filter container=lodestar --filter event=start --format '{{.TimeNano}} {{.Action}}'`
+2. `errors.log`: report only how many of its 25 lines are the same, and each kind's fixed words. No address, no path, no name from a torrent.
+3. Then finish step 6's clean-up: `docker rm lodestar`, and remove data, witness, leaktest, password and salt. **Keep the report folder** `/opt/lodestar-qual-report` by renaming it to `/opt/lodestar-qual-report-1`. gluetun stays up, `secrets/wg0.conf` stays, both restores stay stopped with their folders and containers.
+4. **No reboot yet.** It comes after the qualification, in an entry of its own.
+5. The entry about Docker's build cache waits for G-cr-qual-2 instead.
+6. Then idle, with the daily check, until the next entry.
+
 ## 2026-12-26T16:23Z runner: after G-cr-qual-1, clear Docker's old build files
 
 From the runner. The owner asked whether disk space can be cleared. **Not now: only after G-cr-qual-1 has ended, its report is sent and its step 6 is done.** Nothing here touches a crawl, and it changes nothing in the G-cr-qual-1 entry.
