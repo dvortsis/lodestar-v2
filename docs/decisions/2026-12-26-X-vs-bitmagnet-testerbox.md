@@ -40,3 +40,6 @@ The release candidate's tests run on testerbox, not on lodestar-host (owner, 202
 - **The whole comparison,** on 4 cores and 15 GB, with bitmagnet 0.10.1 built from its source, PostgreSQL 16 and two Lodestar images, on 60,000 made-up torrents: every step, a second image after `clean-lodestar`, `clean-all`, and the sheet's own command blocks with both emergency stops. After the review every step ran again, with the original named by a link: it was the same before and after.
 - **Stand-ins there:** the memory figures were translated from the older cgroup v1, and `systemd-run` and `systemctl` were scripts.
 - **Its speeds say nothing about the real size.**
+
+## The watch, after X-cr-qual-watch-start's review
+- **A clock set back during a run hides nothing that happens after it.** Each look at Docker's events reaches back over the time gone by on the monotonic clock too. Before, the rest of that 10 s interval was skipped, so a signal or a short health failure of the VPN container could go unseen. What X-cr-qual-watch-start names as its limit stays: an event dated before the watch's start isn't counted.

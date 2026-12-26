@@ -1795,9 +1795,11 @@ class RealWatchTests(unittest.TestCase):
         with mock.patch.object(watch, "check_lodestar", side_effect=watch.check_lodestar) as check:
             check.side_effect = lambda now, real=type(watch).check_lodestar: (looks.append(list(watch.events)), real(watch, now))
             machine.at = [(10, lambda m: m.act("lodestar", "health_status: healthy")),  # on the border of two spans
-                          (20, lambda m: m.act("lodestar", "health_status: healthy", -1.5))]  # written down late
-            self.assertIsNone(watch.loop())
-        self.assertEqual([len(x) for x in looks[:4]], [0, 1, 1, 0])
+                          (22, lambda m: m.act("lodestar", "health_status: healthy", -3))]  # of second 19, after the look at 20
+            with mock.patch.object(machine, "events", side_effect=machine.events) as asked:
+                self.assertIsNone(watch.loop())
+        self.assertEqual([round(c.args[2] - c.args[1]) for c in asked.call_args_list], [2] + [12] * 6)
+        self.assertEqual([len(x) for x in looks[:4]], [0, 1, 0, 1])
         self.assertEqual(sum(map(len, looks)), 2)
 
     def test_an_act_seen_by_a_check_that_broke_off_is_judged_by_the_next(self):
@@ -1816,6 +1818,29 @@ class RealWatchTests(unittest.TestCase):
 
     def test_a_time_of_day_set_back_is_no_unread_docker(self):
         self.assertIsNone(self.started(at={11: self.set(corrected=-30)}))
+
+    def test_a_time_of_day_set_back_hides_nothing_that_happens_after_it(self):
+        """Lodestar's event comes 1 s after the clock is set, 7 s before the next look."""
+        for back in (-5, -30):
+            for name, action, want in (("lodestar", "kill", "lodestar_restarted"),
+                                       ("gluetun", "health_status: unhealthy", "gluetun_unhealthy")):
+                with self.subTest(back=back, name=name):
+                    machine = Machine(end=80, at={41: self.set(corrected=back), 43: lambda m: m.act(name, action)})
+                    self.assertEqual(watching.Watch(machine, "G-cr-qual-1").loop(), want)
+                    self.assertEqual(machine.t, 50)
+
+    def test_what_happens_while_the_containers_are_first_read_counts(self):
+        machine = Machine(end=60)
+        real = machine.container
+
+        def container(name):
+            box = real(name)
+            if machine.t == 0:
+                machine.act("lodestar", "kill", 0.001)  # after this reading, and before the next step
+                machine.t = 0.01
+            return box
+        with mock.patch.object(machine, "container", container):
+            self.assertEqual(watching.Watch(machine, "G-cr-qual-1").loop(), "lodestar_restarted")
 
     def test_a_failed_reading_is_a_gap_and_a_silent_lodestar_a_hang(self):
         bad = {"metrics_ok": False, "health": 0}
@@ -2461,6 +2486,8 @@ class ScriptTests(unittest.TestCase):
         self.assertTrue(any(l.endswith(" down") for l in self.log))
         self.assertFalse((self.stack / "data").exists() or (self.report / "qual.json").exists())
         self.assertTrue(any("network create --internal" in l for l in self.log))
+        run = next(i for i, l in enumerate(self.log) if l.startswith("docker run -d --name cr-qual-check-"))
+        self.assertEqual(self.log[run + 1], "probe")  # at once: the watch can begin in the second of the start
         self.assertTrue(any(l.startswith("docker rm -f cr-qual-check-") for l in self.log))
         self.assertTrue(any(l.startswith("docker network rm cr-qual-check-") for l in self.log))
         self.assertFalse((self.report / "check/secrets").exists() or (self.report / "check/data").exists())

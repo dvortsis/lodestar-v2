@@ -264,9 +264,10 @@ class Watch:
     def look(self):
         """Docker's events since the watch began that no whole check has judged yet. Each look reaches
         back over the last: Docker may still have been writing one down. What a check that broke off
-        had fetched comes again in the next."""
-        self.looked = self.sys.now()
-        since = min(self.checked, self.looked) - OVERLAP  # Docker refuses a span that ends before it starts
+        had fetched comes again in the next. The time gone by is read on the monotonic clock too, so
+        a time of day set back hides nothing that happened after it."""
+        self.looked, self.looked_clock = self.sys.now(), self.sys.clock()
+        since = min(self.checked, self.looked - (self.looked_clock - self.checked_clock)) - OVERLAP
         self.fetched = self.sys.events([self.gluetun["id"], self.lodestar["id"]], since, self.looked)
         self.events = [e for e in self.fetched if e[2] >= nanos(self.began) and e not in self.judged]
 
@@ -311,7 +312,7 @@ class Watch:
             raise Stop("lodestar_exited")
         if any(lodestar[k] != self.lodestar[k] for k in FIXED) or acts:
             raise Stop("lodestar_restarted")
-        self.judged, self.checked = set(self.fetched), self.looked
+        self.judged, self.checked, self.checked_clock = set(self.fetched), self.looked, self.looked_clock
 
     # -- the collector
     def check_samples(self, now):
@@ -364,6 +365,7 @@ class Watch:
         # Before the containers are read: what happens to one from here on is seen in one or the
         # other. Their own start is older, and is no act.
         self.began = self.checked = self.sys.now()
+        self.checked_clock = self.sys.clock()
         self.judged, self.events = set(), []
         self.gluetun, self.lodestar = self.sys.container("gluetun"), self.sys.container("lodestar")
         self.last_row = now

@@ -20,8 +20,8 @@
 # the watch. At the end, or the watch's first stop: Lodestar stopped, the guard released, the second
 # leak test, the verdict. Nothing crawls unless the first leak test passed.
 #
-# Output is fixed names only (`ok|fail <name>`, `count <name> <n>`) and the verdict's own text: no
-# address, port, path or torrent name.
+# Output is fixed names only (`ok|fail <name>`, `count <name> <n>`, and `saw <stop>: ...`, what made
+# the watch stop at a container) and the verdict's own text: no address, port, path or torrent name.
 #
 # Exit: the verdict's (0 PASS, 3 FAIL, 4 NO VERDICT, 5 withheld); 1 when there's none.
 set -uo pipefail
