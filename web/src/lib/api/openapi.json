@@ -9616,7 +9616,7 @@
           "torrents"
         ],
         "summary": "Says that somebody opened a torrent",
-        "description": "The detail drawer and the torrent's page send it once when they open. If\nit's an import that isn't verified yet, Lodestar asks the network for its\nmetadata next. Loading the details doesn't say so: the app also does that\nfor a result the pointer rests on.",
+        "description": "The detail drawer and the torrent's page send it once when they open.\nLodestar then asks others about that torrent, as your settings allow: the\ntrackers for its peer counts, the sources you turned on that look a\ntorrent up, and the network for the metadata of an import that isn't\nverified yet. Loading the details asks nobody: the app also does that for\na result the pointer rests on.",
         "operationId": "openTorrent",
         "parameters": [
           {
