@@ -1147,7 +1147,7 @@ pub(crate) async fn stage_response(
     let now = source.now();
     let snap = Snap {
         now,
-        stale: stale_of(now, stats.paused, source.last_flush(), source.started_at()),
+        stale: stale_of(now, stats.paused, &*source),
         searchable: stats.searchable_torrents,
         index_lag_s: stats.index_lag_s,
         data_bytes: stats.data_bytes,
