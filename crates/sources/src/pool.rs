@@ -1566,11 +1566,12 @@ impl PoolHandle {
         rx.await.unwrap_or(false)
     }
 
-    /// Everything queued or in flight, for periodic persistence.
-    pub async fn snapshot(&self) -> Vec<QueuedKey> {
+    /// Everything queued or in flight, for periodic persistence. `None`
+    /// once the pool has ended: that isn't an empty queue.
+    pub async fn snapshot(&self) -> Option<Vec<QueuedKey>> {
         let (tx, rx) = oneshot::channel();
-        let _ = self.cmds.send(Cmd::Snapshot(tx)).await;
-        rx.await.unwrap_or_default()
+        self.cmds.send(Cmd::Snapshot(tx)).await.ok()?;
+        rx.await.ok()
     }
 
     /// Pauses or resumes the pool (the crawler's pause). Paused, it starts
@@ -5374,7 +5375,7 @@ mod pause_cancel {
             held.push(done);
         }
         until("both accepted", async || {
-            handle.snapshot().await.len() == 2
+            handle.snapshot().await.unwrap().len() == 2
                 && handle.stats().lookups.load(Ordering::Relaxed) == 2
         })
         .await;
@@ -5382,13 +5383,20 @@ mod pause_cancel {
         handle.set_paused(true).await;
         // The snapshot is answered after `SetPaused` on the same channel,
         // so the pause has landed before the answers are dropped.
-        handle.snapshot().await;
+        handle.snapshot().await.unwrap();
         drop(held);
         until("both cancelled", async || {
             handle.stats().lookups.load(Ordering::Relaxed) == 0
         })
         .await;
-        assert!(handle.snapshot().await.iter().all(|q| q.attempts == 0));
+        assert!(
+            handle
+                .snapshot()
+                .await
+                .unwrap()
+                .iter()
+                .all(|q| q.attempts == 0)
+        );
         assert_eq!(handle.stats().lookup_unaccepted.load(Ordering::Relaxed), 0);
         assert!(requests.try_recv().is_err(), "a paused pool asks nothing");
 
@@ -5407,7 +5415,14 @@ mod pause_cancel {
         })
         .await;
         // Answered work still counts its attempt.
-        assert!(handle.snapshot().await.iter().all(|q| q.attempts == 1));
+        assert!(
+            handle
+                .snapshot()
+                .await
+                .unwrap()
+                .iter()
+                .all(|q| q.attempts == 1)
+        );
         assert_eq!(handle.stats().retry_unaccepted.load(Ordering::Relaxed), 0);
         stop.send(true).unwrap();
         task.await.unwrap();
@@ -5470,7 +5485,7 @@ mod pause_cancel {
             held.push(done);
         }
         until("both accepted", async || {
-            handle.snapshot().await.len() == 2
+            handle.snapshot().await.unwrap().len() == 2
                 && handle.stats().lookups.load(Ordering::Relaxed) == 2
         })
         .await;
@@ -5518,7 +5533,14 @@ mod pause_cancel {
         })
         .await;
         assert!(requests.try_recv().is_err(), "a paused pool asks nothing");
-        assert!(handle.snapshot().await.iter().all(|q| q.attempts == 0));
+        assert!(
+            handle
+                .snapshot()
+                .await
+                .unwrap()
+                .iter()
+                .all(|q| q.attempts == 0)
+        );
         assert_eq!(handle.stats().lookup_unaccepted.load(Ordering::Relaxed), 0);
         stop.send(true).unwrap();
         task.await.unwrap();
@@ -6015,7 +6037,7 @@ mod pool_ask {
         // The crawler's pause; then key 1's finder drops its accepted work,
         // which requeues key 1 at the front.
         p.handle.set_paused(true).await;
-        p.handle.snapshot().await;
+        p.handle.snapshot().await.unwrap();
         drop(done);
         drop(permit);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -6242,7 +6264,7 @@ mod pool_ask {
         }
         // The crawler's pause drops the accepted work unanswered.
         p.handle.set_paused(true).await;
-        p.handle.snapshot().await;
+        p.handle.snapshot().await.unwrap();
         drop(accepted);
         let deadline = Instant::now() + Duration::from_secs(10);
         while p.handle.stats().admission_waiters.load(Ordering::Relaxed) != 5 {

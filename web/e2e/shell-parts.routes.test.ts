@@ -7,6 +7,7 @@ import { body, expect, grid, hashOf, hits, row, server } from './search-results.
 import { chunk } from './support/chunk';
 import { liveEvents } from './support/events-server';
 import { test } from './support/test';
+import { enlargeRoot } from './support/text-size';
 
 for (const [part, module] of [
 	['the sign-in handler', 'src/lib/shell/later.svelte.ts'],
@@ -91,9 +92,14 @@ test.describe('on a phone, without the full header', () => {
 		await expect(line(page)).toHaveAttribute('role', 'alert');
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 		await expectNoA11yViolations(page);
-		// From 1024 px the static links are there, and nothing is behind the picture.
+		// From 1024 px the static links are there, and nothing is behind the picture...
 		await page.setViewportSize({ width: 1100, height: 800 });
+		await expect(menu(page)).toBeHidden();
 		await expect(line(page)).toBeHidden();
+		// ...but large text needs the menu there too.
+		await enlargeRoot(page, 2);
+		await expect(menu(page)).toBeVisible();
+		await expect(line(page)).toBeVisible();
 	});
 
 	test('a press on the menu reloads the page, once, and the menu opens after it', async ({

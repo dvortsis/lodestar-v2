@@ -82,14 +82,11 @@
 	aria-labelledby={controlProps['aria-labelledby']}
 	aria-describedby={controlProps['aria-describedby']}
 >
+	<label class="flex flex-col gap-1 text-small">
+		{m.settings_logging_events_search()}
+		<Input type="search" dense bind:value={query} />
+	</label>
 	<div class="flex flex-wrap items-center gap-3">
-		<Input
-			type="search"
-			dense
-			aria-label={m.settings_logging_events_search()}
-			placeholder={m.settings_logging_events_search()}
-			bind:value={query}
-		/>
 		<Checkbox label={m.settings_logging_events_changed()} bind:checked={changedOnly} />
 		<Button
 			variant="secondary"

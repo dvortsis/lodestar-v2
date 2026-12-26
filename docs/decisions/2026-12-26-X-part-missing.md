@@ -15,7 +15,7 @@ Most of the app loads on demand. When a part couldn't load (a dropped connection
 
 ## The menu on a phone
 
-- **If the full header can't load, the line shows under the static one,** below 1024 px, where its links are behind a menu that is only a picture. Nobody has to press anything, so the keyboard and screen readers get it too. From 1024 px the links are there, and nothing is said.
+- **If the full header can't load, the line shows under the static one,** where its links are behind a menu that is only a picture (below 1024 px, and above it with large text). Nobody has to press anything, so the keyboard and screen readers get it too. Where the links have room, nothing is said.
 - **A press on that menu also reloads the page, if the server answers.** Only a press does that, so it can't loop. With the server down the page stays, with what it shows: the browser's own "offline" sign can't tell.
 - **Without the header or the toasts no message can show,** so a press that fails shows the line at the top of the screen instead.
 

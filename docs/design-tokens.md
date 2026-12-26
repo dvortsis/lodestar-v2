@@ -95,6 +95,8 @@ Rules from the §10.18 "Derived token" table.
 - **A disabled control is drawn at 60%** (X-va-theme-gates): checkboxes, radios, switches, sliders
   and fields as a whole, as the segmented control and combobox are, and a button's label, on
   daisyUI's own fill. The rules are in `tokens.css`.
+- **A locked field in Settings can still be read and copied** (X-va-large-text), so it isn't at 60%:
+  muted text on the page's own ground, with a hairline border. The rule is in `SettingsShell.svelte`.
 - **A switch that is on has a filled track** (X-va-switch-on): the text colour, with the knob in
   `--color-base-100`. Off, the track is empty. In forced colours the knob is solid when on, hollow
   when off.
@@ -227,7 +229,7 @@ No `rounded-full` on containers or primary buttons. Tailwind's default
 | `--size-selector` | 0.25rem | daisyUI selector base unit (checkbox, radio, toggle). |
 | `--control-height` | 40px | Default control height, for non-daisyUI controls (Bits UI triggers, segmented control). |
 | `--control-height-dense` | 32px | Dense toolbar/facet control height. |
-| `--query-bar-height` | 48px | The query bar (§10.4). |
+| `--query-bar-height` | 48px | The query bar's height at the usual text size (§10.4), for what makes room for it. The bar itself is a line of its text and its padding high, so it grows with larger text (X-search-box-large-text). |
 | `--target-min` | 44px | Minimum hit target under `@media (pointer: coarse)`: every target grows to ≥ 44 × 44. |
 | `--icon-size-row` | 16px | Icons in rows. |
 | `--icon-size-nav` | 20px | Icons in the toolbar and navigation. |
@@ -257,6 +259,7 @@ No `rounded-full` on containers or primary buttons. Tailwind's default
 | `--compbar-gap` | 2px | Surface-coloured gap between composition segments. |
 | `--toast-width` | 384px | Toast region width from `large` up (full width minus gutters below). The toast fade reuses `--duration-banner` (0 under reduced motion). |
 | `.pw` (class in `app.css`, no CSS variable) | 200px from `large` up | Status pill minimum width. The stand-in and the live pill take the same room, so the top bar's right group doesn't move when the live pill replaces the stand-in (layout shift). 200 px is just above the live pill's usual width (about 193 px in en, 194 px in zh). It is a plain rule rather than a `--` token because a token plus its Tailwind utility cost 13 B more of the first-load budget. Off the §10.2 spacing ramp, which stops at 56 px, because it is a content width, not a gap. |
+| `.top-bar` (class in `app.css`, no CSS variable) | 48 em | From `x-large`, the top bar's least width, in its own text size, for the five links to show in place of the menu button. 768 px at the usual size, so it matters only with larger text (1,536 px at 200%). A container query, because `em` in a media query doesn't follow the page's text (X-va-large-text). |
 | `--listbox-max-height` | 5 × `--row-height-comfortable` | Popup listboxes (Combobox, later Select/Menu) scroll beyond this. |
 | `--notice-max-height` | 50svh | The height of the Legal Notice's scrolling box on the setup and sign-in screens (LEGAL-1r), where the full text opens under its summary (X-va-legal-summary). The loading line holds the same height, so the page is about as tall before the summary arrives as after; `svh` so a phone's address bar showing or hiding doesn't resize it mid-read. |
 | `--art-height-large` | 240px | Illustration height at large (art above text). |

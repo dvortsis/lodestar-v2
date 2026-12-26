@@ -9,7 +9,7 @@ import { serverAnswers } from './reach';
 
 export { installAuthHandlers } from '$lib/features/auth/session.svelte';
 
-/** The static bar's menu picture, on screen below 1024 px. */
+/** The static bar's menu picture, on screen where the links have no room (app.css, `top-bar`). */
 const MENU = '#boot-header .x-large\\:hidden';
 
 /** Pressed while the full header was still on its way: it answers once that has failed. */
@@ -19,16 +19,22 @@ addEventListener('click', (e) => {
 	if (e.target instanceof Element && e.target.closest(MENU)) reload();
 });
 
-let line: HTMLElement | undefined;
-/** The line under the header, in place of an earlier one, so that it's read again. */
-function show(className: string, alert: boolean): void {
-	line?.remove();
-	line = document.createElement('p');
+let box: HTMLElement | undefined;
+/**
+ * The line under the header, in place of an earlier one, so that it's read again. In a `top-bar` of
+ * its own, so that a line `x-large:hidden` shows exactly where the menu does.
+ */
+function show(boxClass: string, lineClass: string, alert: boolean): void {
+	box?.remove();
+	box = document.createElement('div');
+	box.className = `top-bar ${boxClass}`;
+	const line = document.createElement('p');
 	if (alert) line.role = 'alert';
-	line.className = `border-b border-base-300 bg-base-100 px-4 py-2 text-small text-muted-text ${className}`;
+	line.className = `border-b border-base-300 bg-base-100 px-4 py-2 text-small text-muted-text ${lineClass}`;
 	line.dataset.testid = 'shell-missing';
 	line.textContent = m.search_query_part_failed();
-	document.getElementById('main')?.prepend(line);
+	box.append(line);
+	document.getElementById('main')?.prepend(box);
 }
 
 let watching = false;
@@ -41,21 +47,21 @@ export function noToaster(): void {
 		$effect(() => {
 			const last = toasts.items.findLast((t) => t.kind === 'error')?.id ?? 0;
 			// On screen wherever the page is scrolled to: it answers a press.
-			if (last > seen) show('sticky top-0 z-10', true);
+			if (last > seen) show('sticky top-0 z-10', '', true);
 			seen = Math.max(seen, last);
 		});
 	});
 }
 
 /**
- * The full header couldn't load. The static bar stays, with its links; below 1024 px they're behind
- * a menu that is only a picture, so the line shows there. A press on that picture reloads the page if
+ * The full header couldn't load. The static bar stays, with its links; where they have no room
+ * they're behind a menu that is only a picture, so the line shows there. A press on that picture reloads the page if
  * the server answers: a reload without one loses the page, and `navigator.onLine` can't tell.
  * `asked`: such a press was what asked for the header.
  */
 export function headerFailed(asked: boolean): void {
 	const menu = document.querySelector<HTMLElement>(MENU);
-	if (menu) show('x-large:hidden', menu.offsetParent !== null && first());
+	if (menu) show('', 'x-large:hidden', menu.offsetParent !== null && first());
 	noToaster();
 	reload = () => void serverAnswers().then((up) => up && location.reload());
 	if (asked || pressed) reload();
