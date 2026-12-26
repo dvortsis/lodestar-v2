@@ -10,8 +10,8 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use axum::extract::{Extension, State};
-use axum::http::StatusCode;
-use axum::routing::get;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use lodestar_metainfo::{FileAttrs, InfoHash, Text};
 use lodestar_search::flag_names;
@@ -32,14 +32,14 @@ use crate::dto::torrents::{
     ProvenanceSource, TorrentDetail,
 };
 use crate::error::{ApiError, ApiResult, internal};
-use crate::extract::{ClientIp, Path, Query};
+use crate::extract::{ClientIp, Path, Query, same_origin_json};
 use crate::ops::OpsApi;
 use crate::swarm::{Detail, Summary};
 use crate::{ApiState, auth, swarm};
 
 /// This module's half of `/openapi.json`.
 #[derive(OpenApi)]
-#[openapi(paths(detail, files))]
+#[openapi(paths(detail, files, opened))]
 pub(crate) struct ApiDoc;
 
 /// Files in the detail response; more via `/files` (§9).
@@ -55,6 +55,10 @@ pub fn routes() -> Router<ApiState> {
             .route("/torrents/{hash}/files", get(files)),
         crate::keys::scope::SEARCH,
     )
+    // A person's alone: an app with a key opens nothing.
+    .merge(auth::protected(
+        Router::new().route("/torrents/{hash}/opened", post(opened)),
+    ))
 }
 
 pub(crate) fn hex(b: &[u8]) -> String {
@@ -840,6 +844,44 @@ fn detail_of(
         trackers_checked: swarm.trackers_checked,
         trackers_reporting: swarm.trackers_reporting,
     }
+}
+
+/// Says that somebody opened a torrent
+///
+/// The detail drawer and the torrent's page send it once when they open. If
+/// it's an import that isn't verified yet, Lodestar asks the network for its
+/// metadata next. Loading the details doesn't say so: the app also does that
+/// for a result the pointer rests on.
+#[utoipa::path(
+    post,
+    path = "/torrents/{hash}/opened",
+    tag = "torrents",
+    params(("hash" = String, Path, description = "A 40-character hex info hash.")),
+    responses(
+        (status = 204, description = "Always, whatever the torrent: one that's unknown, hidden or withheld answers the same and is left alone. It promises nothing."),
+        (status = 400, body = ErrorEnvelope, description = "`bad_hash`."),
+        (status = 401, body = ErrorEnvelope, description = "`login_required`: a session, never an API key."),
+        (status = 415, body = ErrorEnvelope, description = "`unsupported_media_type`: not JSON."),
+    )
+)]
+pub(crate) async fn opened(
+    State(s): State<ApiState>,
+    headers: HeaderMap,
+    Path(hash): Path<String>,
+) -> ApiResult<StatusCode> {
+    same_origin_json(&headers)?;
+    parse_hash(&hash)?;
+    let adult_shown = s.adult.shown();
+    tokio::task::spawn_blocking(move || {
+        // One that can't be shown isn't opened, and the answer doesn't say
+        // which it is.
+        if let (Some(e), Ok((row, _))) = (&s.events, load(&s, &hash, adult_shown, Viewer::Admin)) {
+            e.opened(row.id);
+        }
+    })
+    .await
+    .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// One torrent by any of its swarm hashes.

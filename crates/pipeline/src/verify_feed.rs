@@ -5,7 +5,10 @@
 //! - **What's wanted** is the store's predicate ([`lodestar_store::wanted`]):
 //!   an import not yet verified, whose key may be looked up in public.
 //!   Nothing is kept in memory but the keys in flight.
-//! - **Two ways in.** First the rows the crawler sees again (the writer
+//! - **Three ways in.** First the rows a person has just opened
+//!   ([`Opened::ask`], X-verify-opened-first), so what people look at
+//!   doesn't wait for a pass of months. Then the rows the crawler sees
+//!   again (the writer
 //!   offers every touched id, [`Sightings::offer`]): a swarm that's seen
 //!   is alive. Then a walk over every row by id ([`Store::wanted_between`]),
 //!   [`SPAN`] ids a read, so a dead swarm still gets one try a pass. The
@@ -62,8 +65,13 @@ pub const SIGHTINGS: usize = 100_000;
 /// this many rows for sightings, however many are mostly not wanted.
 pub const SIGHTING_BUDGET: usize = 10_000;
 
-/// How soon a sighted row may be queued again after it was: a day.
+/// How soon a sighted or opened row may be queued again after either: a
+/// day.
 pub const SIGHTING_RETRY_SECS: i64 = 86_400;
+
+/// Opened ids waiting for the feeder, at most: past that one is dropped,
+/// and opening the torrent again asks again.
+pub const OPENED: usize = 256;
 
 /// Ids the walk reads at a time, wanted or not.
 pub const SPAN: i64 = 1_000;
@@ -92,6 +100,8 @@ pub fn window(pool: &PoolConfig) -> usize {
 /// What the feeder did, for the metrics.
 #[derive(Debug, Default)]
 pub struct VerifyStats {
+    /// Keys queued because somebody opened the torrent.
+    pub queued_opened: AtomicU64,
     /// Keys queued from the crawler's sightings.
     pub queued_sighting: AtomicU64,
     /// Keys queued from the walk.
@@ -126,6 +136,25 @@ impl Sightings {
     }
 }
 
+/// The server's side: asks for a torrent somebody has opened.
+#[derive(Debug, Clone)]
+pub struct Opened(mpsc::Sender<i64>);
+
+impl Opened {
+    /// Asks for row `id` next, if it's an import that wants its metadata:
+    /// the feeder checks that, and everything else, as for any row. Never
+    /// waits: with the queue full, the id is dropped.
+    pub fn ask(&self, id: i64) {
+        let _ = self.0.try_send(id);
+    }
+}
+
+/// The opened torrents' queue: the server's end, and the feeder's.
+pub fn opened() -> (Opened, mpsc::Receiver<i64>) {
+    let (tx, rx) = mpsc::channel(OPENED);
+    (Opened(tx), rx)
+}
+
 /// The sightings queue: the writer's end, and the feeder's.
 pub fn sightings(stats: Arc<VerifyStats>) -> (Sightings, mpsc::Receiver<i64>) {
     let (tx, rx) = mpsc::channel(SIGHTINGS);
@@ -143,6 +172,7 @@ pub(crate) struct Feed {
     pub finder: SourceId,
     pub held: Arc<HeldSet>,
     pub filter: Arc<Handle>,
+    pub opened: mpsc::Receiver<i64>,
     pub sightings: mpsc::Receiver<i64>,
     pub stats: Arc<VerifyStats>,
     /// [`window`] in production.
@@ -157,6 +187,7 @@ pub(crate) struct Feed {
 /// How a key was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Via {
+    Opened,
     Sighting,
     Sweep,
 }
@@ -167,12 +198,14 @@ struct State {
     walk: Walk,
     /// [`Feed::window`].
     window: usize,
+    /// Opened ids, oldest first ([`Feed::opened`]).
+    opened: mpsc::Receiver<i64>,
     /// Sighted ids taken off the queue and not examined yet, oldest first:
     /// at most [`SIGHTING_BUDGET`].
     carry: VecDeque<i64>,
     /// Keys in flight: their row, lease and how they were found.
     flight: HashMap<InfoHash, (i64, Token, Via)>,
-    /// Sighted ids queued lately, oldest first, with when: at most
+    /// Sighted and opened ids queued lately, oldest first, with when: at most
     /// [`SIGHTINGS`]. The walk keeps its own place and doesn't read this.
     recent: VecDeque<(i64, i64)>,
     recent_at: HashMap<i64, i64>,
@@ -190,7 +223,7 @@ impl State {
         }
     }
 
-    /// Notes that sighted row `id` was queued at `at`.
+    /// Notes that sighted or opened row `id` was queued at `at`.
     fn remember(&mut self, id: i64, at: i64) {
         self.recent_at.insert(id, at);
         self.recent.push_back((id, at));
@@ -203,7 +236,7 @@ impl State {
         }
     }
 
-    /// Whether sighted row `id` was queued within [`SIGHTING_RETRY_SECS`].
+    /// Whether row `id` was queued as sighted or opened within [`SIGHTING_RETRY_SECS`].
     fn queued_lately(&self, id: i64, now: i64) -> bool {
         self.recent_at
             .get(&id)
@@ -221,6 +254,7 @@ pub(crate) async fn run(feed: Feed) {
         finder,
         held,
         filter,
+        opened,
         mut sightings,
         stats,
         window,
@@ -233,6 +267,7 @@ pub(crate) async fn run(feed: Feed) {
         store,
         walk,
         window,
+        opened,
         carry: VecDeque::new(),
         flight: HashMap::new(),
         recent: VecDeque::new(),
@@ -305,10 +340,11 @@ pub(crate) async fn run(feed: Feed) {
             };
             leases.insert(key, token);
             st.flight.insert(key, (id, token, via));
-            if via == Via::Sighting {
+            if via != Via::Sweep {
                 st.remember(id, at);
             }
             match via {
+                Via::Opened => &stats.queued_opened,
                 Via::Sighting => &stats.queued_sighting,
                 Via::Sweep => &stats.queued_sweep,
             }
@@ -351,8 +387,8 @@ struct Picked {
 
 /// Reads, on the feeder's own connection: how each ended lease's row
 /// stands, then up to `room` wanted keys: the walk's up to its own share
-/// ([`WALK_SHARE`]), the carried sightings (examined until there's no room
-/// left), then the walk's again.
+/// ([`WALK_SHARE`]), the opened ones, the carried sightings, then the walk's
+/// again. Opened and sighted ids are examined until there's no room left.
 /// A store error ends the tick with what it has; the next tick tries again.
 fn pick(
     st: &mut State,
@@ -407,14 +443,18 @@ fn pick(
     };
     sweep(st, &mut out, &mut taken, share.min(room));
     while out.keys.len() < room {
-        let Some(id) = st.carry.pop_front() else {
-            break;
+        let (id, via) = match st.opened.try_recv() {
+            Ok(id) => (id, Via::Opened),
+            Err(_) => match st.carry.pop_front() {
+                Some(id) => (id, Via::Sighting),
+                None => break,
+            },
         };
         if in_flight.contains(&id) || st.queued_lately(id, now) || !taken.insert(id) {
             continue;
         }
         if let Ok(Some(w)) = st.store.is_wanted(id) {
-            out.keys.push((id, w, Via::Sighting));
+            out.keys.push((id, w, via));
         }
     }
     sweep(st, &mut out, &mut taken, room);
@@ -572,6 +612,8 @@ mod tests {
             walk,
             // No share of its own, unless a test gives it one.
             window: 0,
+            // Closed: a test that opens one brings its own.
+            opened: mpsc::channel(1).1,
             carry: VecDeque::new(),
             flight: HashMap::new(),
             recent: VecDeque::new(),
@@ -750,6 +792,55 @@ mod tests {
         let p = pick(&mut st, &[], 8, T, REST_SECS);
         assert!(p.keys.iter().all(|k| k.2 == Via::Sighting));
         assert_eq!(p.keys.len(), 8);
+    }
+
+    /// X-verify-opened-first: an opened row goes before a sighted one and
+    /// the walk's, but for the walk's own share, and once a day however
+    /// often it's opened; one that wants nothing is passed over.
+    #[test]
+    fn an_opened_row_goes_first_and_once_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("t.db"), StoreConfig::default()).unwrap();
+        let all = imports(&mut store, 0, 6);
+        verify(&mut store, 5);
+        let mut st = state(store);
+        let (opened, rx) = opened();
+        st.opened = rx;
+        for id in [all[5], all[4], all[4]] {
+            opened.ask(id);
+        }
+        st.carry.push_back(all[3]);
+        st.window = 4;
+        let p = pick(&mut st, &[], 4, T, REST_SECS);
+        assert_eq!(
+            p.keys.iter().map(|k| (k.0, k.2)).collect::<Vec<_>>(),
+            [
+                (all[0], Via::Sweep),
+                (all[4], Via::Opened),
+                (all[3], Via::Sighting),
+                (all[1], Via::Sweep),
+            ]
+        );
+        st.window = 0;
+        st.remember(all[4], T);
+        opened.ask(all[4]);
+        let p = pick(&mut st, &[], 1, T + 60, REST_SECS);
+        assert_ne!(ids(&p), [all[4]], "asked for a minute ago");
+        // Without room it waits, and a day on it may go again.
+        opened.ask(all[4]);
+        let later = T + SIGHTING_RETRY_SECS;
+        assert!(pick(&mut st, &[], 0, later, REST_SECS).keys.is_empty());
+        assert_eq!(ids(&pick(&mut st, &[], 1, later, REST_SECS)), [all[4]]);
+    }
+
+    /// Opening torrents never waits for the feeder, and [`OPENED`] ids wait
+    /// at most: past that one is dropped.
+    #[test]
+    fn the_opened_queue_is_bounded_and_never_blocks() {
+        let (opened, mut rx) = opened();
+        (0..2 * OPENED as i64).for_each(|id| opened.ask(id));
+        let waiting: Vec<i64> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(waiting.into_iter().eq(0..OPENED as i64));
     }
 
     /// The runner's review: a queue of mostly unwanted sightings is worked
