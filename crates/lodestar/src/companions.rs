@@ -4515,9 +4515,6 @@ mod tests {
         assert_eq!(s.rows.noted(&set).unwrap(), None);
     }
 
-    /// The row says whom the login is asked of, and nothing of what was
-    /// replaced once that isn't everyone. Only a companion with a login of
-    /// its own that Lodestar installed takes a choice.
     #[tokio::test]
     async fn the_row_names_whom_to_sign_in_as() {
         let dir = tempfile::tempdir().unwrap();
@@ -4538,6 +4535,9 @@ mod tests {
         assert_eq!(named("prowlarr").await.as_deref(), Some("lodestar"));
     }
 
+    /// The row says whom the login is asked of, and nothing of what was
+    /// replaced once that isn't everyone. Only a companion with a login of
+    /// its own that Lodestar installed takes a choice.
     #[tokio::test]
     async fn the_row_says_whom_the_login_is_asked_of() {
         use lodestar_companions::login_ask::LoginAsk as Ask;
