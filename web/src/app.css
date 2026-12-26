@@ -111,3 +111,17 @@
 		min-width: 200px;
 	}
 }
+
+/* With larger text the top bar keeps its menu button past `x-large`, until its links and the status
+   fit beside each other: measured in the bar's own text size, so nothing changes at the usual one. */
+.top-bar {
+	container-type: inline-size;
+}
+@container (width < 48em) {
+	.top-bar .x-large\:hidden {
+		display: flex;
+	}
+	.top-bar .x-large\:flex {
+		display: none;
+	}
+}
