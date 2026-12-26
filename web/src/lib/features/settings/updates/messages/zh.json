@@ -242,7 +242,7 @@
 	"settings_updates_failed_trust_damaged": "Lodestar 的更新信任数据已损坏，因此没有安装任何内容。",
 	"settings_updates_failed_not_current": "上次检查已过期。请先检查更新，然后重试。",
 	"settings_updates_rollback_reason_io": "Lodestar 无法读写其更新文件。请检查可用磁盘空间，然后重试。",
-	"settings_updates_rollback_reason_helper_unavailable": "Windows 无法启动任务 Lodestar update helper。请重启 Windows，然后重试。",
+	"settings_updates_rollback_reason_helper_unavailable": "Windows 无法启动任务 Lodestar update helper。请重启 Windows，然后重试。如果无效，请运行安装程序的“修复”。",
 	"settings_updates_rollback_reason_helper_unanswered": "Lodestar update helper 一直没有回应。任务计划程序会显示其上次运行。请重启 Windows，然后重试。如果无效，请运行安装程序的“修复”。",
 	"settings_updates_error_rollback_refused": "回滚没有进行，也没有任何更改。{reason}"
 }

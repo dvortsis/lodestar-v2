@@ -3,7 +3,16 @@
 // "installed" or "up to date" without a response that does.
 import { api, ApiError } from '$lib/api/client';
 import { events } from '$lib/state/events.svelte';
-import { isLevel, isMode, isStep, type Level, type Mode, type Status, type Step } from './logic';
+import {
+	isLevel,
+	isMode,
+	isStep,
+	STEPS,
+	type Level,
+	type Mode,
+	type Status,
+	type Step
+} from './logic';
 
 export interface Settings {
 	mode: Mode;
@@ -55,6 +64,8 @@ const passwordRefusal = (e: unknown): e is ApiError =>
 	e instanceof ApiError &&
 	(e.status === 401 || e.code === 'confirm_required' || e.code === 'rate_limited');
 
+/** The events that end a banner about a rollback. */
+const ENDS: string[] = [...STEPS, 'done', 'rolled_back'];
 /** Why an install of the version that runs is refused: on Linux, a queue can still hold one. */
 const INSTALL_CODES = ['not_candidate', 'unknown_version', 'version_skipped'];
 
@@ -71,6 +82,8 @@ export class UpdatesStore {
 	error = $state<Failure | null>(null);
 	/** A server-worded reason for the last refusal, when it gave one. */
 	reason = $state('');
+	/** The version the last `failed` event names. */
+	private failed: string | null = null;
 	/** `GET /updates` said this process serves no update engine. */
 	unavailable = $state(false);
 	/** The version the live install step concerns. */
@@ -92,15 +105,14 @@ export class UpdatesStore {
 				this.step = isStep(e.state) ? e.state : null;
 				this.stepVersion = this.step ? e.version : null;
 				this.progress = { done: e.bytes_done, total: e.bytes_total };
+				// A new try, or an update or a rollback that worked, ends "The rollback didn't happen".
+				if (this.error === 'rollback_refused' && ENDS.includes(e.state)) this.error = null;
 				if (e.state === 'failed') {
-					this.reason = e.error ?? '';
 					// An install that was accepted and then failed: its stable code, never a URL. Or a
-					// rollback on Windows that didn't happen: it names the version that runs. Decided now,
-					// as that version can change under a banner that stays.
-					this.error =
-						e.version === this.status?.running.version && !INSTALL_CODES.includes(this.reason)
-							? 'rollback_refused'
-							: 'install_failed';
+					// rollback on Windows that didn't happen.
+					this.reason = e.error ?? '';
+					this.failed = e.version;
+					this.error = this.verdict();
 				}
 				if (!isStep(e.state)) void this.refresh();
 			},
@@ -143,8 +155,21 @@ export class UpdatesStore {
 
 	private take(s: Status) {
 		this.seq++;
-		if (this.live) this.status = s;
+		if (!this.live) return;
+		const first = !this.status;
+		this.status = s;
+		// A failure that came before the first status is judged with it. A refused rollback names the
+		// version that ran then: another one runs now, so something did happen since.
+		if (first && this.error === 'install_failed') this.error = this.verdict();
+		if (this.error === 'rollback_refused' && s.running.version !== this.failed) this.error = null;
 	}
+
+	/** A rollback that didn't happen names the version that runs; an install, a newer one. Judged once:
+	 * that version can change under a banner that stays. */
+	private verdict = (): Failure =>
+		this.failed === this.status?.running.version && !INSTALL_CODES.includes(this.reason)
+			? 'rollback_refused'
+			: 'install_failed';
 
 	private async loadSettings() {
 		try {

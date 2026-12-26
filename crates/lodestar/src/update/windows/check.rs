@@ -5407,6 +5407,8 @@ mod tests {
         e.now
             .store(WINDOW + HANDED_FOR + 1, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(n.due_install(), Some(v("0.5.4")), "the helper isn't coming");
+        // Only a Roll back that nobody answers is published.
+        assert!(!failed_with(&e, "0.5.4", HELPER_UNANSWERED));
         e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
         *lock(&n.inner.handed) = Some((id.clone(), WINDOW));
         answered_to(&e, &id, "install_failed", "0.5.4", NOW);
