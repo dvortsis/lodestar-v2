@@ -171,7 +171,7 @@
 							onfocusin={() => (active = r.start + i)}
 						>
 							{#snippet actions(h)}
-								<Actions hit={h} density="comfortable" testid="result-{h.hash}" />
+								<Actions hit={h} testid="result-{h.hash}" />
 							{/snippet}
 						</Card>
 					</div>

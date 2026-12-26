@@ -18,9 +18,9 @@
 	import { copyText } from '$lib/util/clipboard';
 	import { missed } from '$lib/ui/part/part';
 	import { torrentTabHref } from './links';
-	import type { Density, SearchHit } from './ResultRow.svelte';
+	import type { SearchHit } from './ResultRow.svelte';
 
-	let { hit, density, testid }: { hit: SearchHit; density: Density; testid: string } = $props();
+	let { hit, testid }: { hit: SearchHit; testid: string } = $props();
 
 	const name = $derived(hit.title ?? hit.name);
 
@@ -108,7 +108,7 @@
 	onclick={copy}
 >
 	<Copy class="rr-icon" aria-hidden="true" />
-	{#if density === 'comfortable'}<span class="rr-action-label">{m.search_results_copy()}</span>{/if}
+	<span class="rr-action-label">{m.search_results_copy()}</span>
 </button>
 {#snippet moreButton(props: Record<string, unknown>, onclick: (e: MouseEvent) => void)}
 	<button

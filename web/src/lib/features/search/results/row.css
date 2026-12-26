@@ -200,6 +200,9 @@
 	align-items: center;
 	gap: var(--spacing);
 }
+.rr-compact .rr-action-label {
+	display: none;
+}
 /* Row actions: on hover and focus, always under a coarse pointer (§10.4: never hover-only on touch). */
 .rr-action {
 	display: inline-flex;
