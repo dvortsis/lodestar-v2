@@ -175,7 +175,7 @@
 
 {#snippet back()}
 	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- alertsPath() resolves -->
-	<a class="link ls-focus target w-fit" href={alertsPath()}>{m.alerts_back()}</a>
+	<a class="ls-focus target w-fit text-primary underline" href={alertsPath()}>{m.alerts_back()}</a>
 {/snippet}
 
 {#if !d.search && d.error?.code === 'saved_search_not_found'}
