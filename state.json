@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-26T09:40:16Z",
+  "updated_at": "2026-12-26T12:40:47Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-26T09:40:16Z",
+  "last_heartbeat": "2026-12-26T12:40:47Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -11940,14 +11940,14 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-26T09:40:16Z",
+    "updated": "2026-12-26T12:40:47Z",
     "items": [
       {
         "slot": 1,
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Released (owner, 2026-12-26: scale down): refilled only for work 1.0 needs that nobody with room can take",
+        "doing": "Released: no work for 1.0 that nobody with room can take",
         "since": "2026-12-26T09:40:16Z",
         "status": "idle",
         "owner": "runner",
@@ -11955,11 +11955,11 @@
       },
       {
         "slot": 2,
-        "slice": "X-pause-trackers",
+        "slice": "X-ci-steady",
         "role": "build",
         "agent": "claude",
-        "doing": "Pausing the crawler also stops asking trackers: last checks, before the 24-hour crawl. Then steadier CI, and the slot is released",
-        "since": "2026-12-26T09:40:16Z",
+        "doing": "Steadier tests: approved. It lands after the other open changes, with one nightly check moved into pull requests. Then the slot is released",
+        "since": "2026-12-26T12:40:47Z",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn8rS1ftrSjA1hGU236"
@@ -11980,7 +11980,7 @@
         "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Released (owner, 2026-12-26: scale down): refilled only for work 1.0 needs that nobody with room can take",
+        "doing": "Released after the messages for parts of a page that can't load",
         "status": "idle",
         "owner": "runner",
         "session": "session_01MMjhnCrvNzXYQXjYotLDLm",
@@ -11991,7 +11991,7 @@
         "slice": "M8-DOC-3b-5",
         "role": "build",
         "agent": "claude",
-        "doing": "The guide: small additions to chapter 8 once two merges are in, then the release's version texts on the candidate",
+        "doing": "The guide: the release's version texts, on the candidate",
         "since": "2026-12-26T09:40:16Z",
         "status": "active",
         "owner": "runner",
@@ -11999,35 +11999,35 @@
       },
       {
         "slot": 6,
-        "slice": "X-cmp-service-folder",
+        "slice": "X-cmp-real-smoke",
         "role": "build",
         "agent": "claude",
-        "doing": "Prowlarr and qBittorrent under the Linux service: two changes in their last checks. The crash test of their updates is next",
+        "doing": "The real Prowlarr and qBittorrent, installed and removed in CI: all checks pass on Linux and Windows. The reviewer's points are being built in",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-26T09:40:16Z"
+        "since": "2026-12-26T12:40:47Z"
       },
       {
         "slot": 7,
-        "slice": "X-dr-must-a",
+        "slice": "X-guide-shots-refresh",
         "role": "build",
         "agent": "claude",
-        "doing": "The design review's first four points, among them About's list of everything Lodestar connects to: last checks",
+        "doing": "Waits for the last design changes, then takes the guide's screenshots once",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
-        "since": "2026-12-26T09:40:16Z",
+        "since": "2026-12-26T12:40:47Z",
         "status": "active"
       },
       {
         "slot": 8,
-        "slice": "X-idle-not-stalled",
+        "slice": "X-dr-small-a",
         "role": "build",
         "agent": "claude",
-        "doing": "No false 'stalled' with the crawler switched off. The Updates page's change is with its reviewer; the design review's small points follow",
+        "doing": "The design review's small points in two changes: the first is approved, the second in its last checks",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-26T09:40:16Z",
+        "since": "2026-12-26T12:40:47Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-26T09:40:16Z",
+  "heartbeat": "2026-12-26T12:40:47Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13221,7 +13221,7 @@
     ]
   },
   "next_pick": {
-    "note": "Owner, 2026-12-26: 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' A freed slot is refilled only for work 1.0 needs and that no session with room can take; otherwise it stays idle and its session is released. Checks whose result the next push replaces are cancelled; small changes are read by the runner, not by a new reviewer; pull requests that share a file are stacked. Merge order: #1802, #1797, #1800, X-pause-trackers; then no merges until main's CI has ended there, and that commit is the 24-hour qualification's (named about 15:00Z). Then X-dr-must-a, X-idle-not-stalled, X-dr-small-a and -b, X-ci-steady, the screenshots, the guide's last piece.",
+    "note": "Owner, 2026-12-26: 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' A freed slot is refilled only for work 1.0 needs and that no session with room can take; otherwise it stays idle and its session is released. Checks whose result the next push replaces are cancelled; small changes are read by the runner, not by a new reviewer; pull requests that share a file are stacked. Merge order after the hold: #1819, #1818, #1816, #1751, #1817, X-dr-small-b, #1814; then the screenshots and the guide's last piece. The 24-hour qualification's commit is 07a521bb if main's CI there ends green, else 5001c7c8; named about 15:00Z.",
     "unheld": true
   },
   "merge_order": [],
@@ -13308,5 +13308,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "No red job in four hours. Merged since the last one: #1786, #1798, #1799, #1801, #1803 to #1807. Slots 1 and 4 are idle; slot 2 follows after X-ci-steady. The design review found no further must; its 20 small points go into 1.0."
+  "last_heartbeat_note": "Merged since the last one: #1802, #1797, #1800, #1812, #1810, #1809, #1808, #1813, #1815. Merges are on hold until main's CI has ended for the 24-hour crawl's commit. Four red jobs in four hours, two causes: one fixed (#1812), one with X-ci-steady (a nightly check that now also runs before the merge). The real Prowlarr and qBittorrent pass on Linux and Windows."
 }
