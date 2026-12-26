@@ -14760,6 +14760,7 @@
           "runs",
           "sandbox",
           "sandbox_confirmed",
+          "sign_in_as",
           "held",
           "templates"
         ],
@@ -14935,6 +14936,13 @@
               }
             ],
             "description": "The sandbox level its install was confirmed at, or the lower one\nyou last accepted (X-companion-sandbox-start). Null when Lodestar\ndidn't install it, before its first start records one, or when\nthat record can't be read."
+          },
+          "sign_in_as": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user name of the web login Lodestar made for it, to open its web\npage with; its password is the credential `webui_password`. Null\nwhere Lodestar made none."
           },
           "templates": {
             "type": "array",
@@ -20344,6 +20352,7 @@
         "type": "object",
         "description": "What an install or update would fetch, shown before you confirm it.\nThe confirmation echoes `version` and `sha256` exactly.",
         "required": [
+          "disk_read_only",
           "id",
           "licence",
           "name",
@@ -20354,6 +20363,10 @@
           "version"
         ],
         "properties": {
+          "disk_read_only": {
+            "type": "boolean",
+            "description": "The disk is read-only for Lodestar, as its Linux service is set up:\nit can save downloads only in a folder the system opened to it. A\nfolder that passes the install's own check is still taken."
+          },
           "id": {
             "type": "string"
           },

@@ -36,14 +36,33 @@ fn listening_program() {
     }
 }
 
+/// Whether Linux keeps from this process which program is the first one's:
+/// as root in a container that hides it. It can't tell there whose child a
+/// listener is, so the listener reads `Unverified`, as it should. Says so for
+/// a test that needs the answer, which then ends early; never in CI.
+#[cfg(target_os = "linux")]
+fn hidden_first_program() -> bool {
+    let root = rustix::process::geteuid().is_root();
+    let hidden = root && std::fs::read_link("/proc/1/exe").is_err();
+    if hidden {
+        assert!(std::env::var_os("CI").is_none(), "this must run in CI");
+        println!(
+            "skipped: as root, and the first process hides its program. Run it with \
+             `unshare --pid --fork --mount-proc setsid -w cargo test ...`"
+        );
+    }
+    hidden
+}
+
 /// Beside the server, a companion's program isn't the user's own, neither as
 /// the listener nor as the other end of a connection; the user's own program
-/// is. As root in a container whose first process hides its program, it reads
-/// `Unverified`: it needs a namespace and a session of its own there
-/// (`unshare --pid --fork --mount-proc setsid -w`).
+/// is.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn beside_the_server_a_real_companions_program_isnt_your_own() {
+    if hidden_first_program() {
+        return;
+    }
     use lodestar_companions::loopback::PeerGuard;
     use std::io::{BufRead, BufReader};
     let dir = tempfile::tempdir().unwrap();

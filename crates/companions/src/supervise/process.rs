@@ -1,12 +1,14 @@
 //! Starting one companion process (plan §4 CMP-4a, Q3, Q7).
 //!
-//! - **Environment.** Linux and other Unixes: cleared, then only the
-//!   template's variables. Windows: the base a process needs
+//! - **Environment.** Linux and other Unixes: cleared, then `TMPDIR` in the
+//!   companion's folder and the template's variables. Windows: the base a process needs
 //!   (`SystemRoot`, `TEMP`/`TMP` and `USERPROFILE`/`APPDATA` in the
 //!   companion's folder, `PATH` limited to the system directories), then
 //!   the template's variables, which may not replace that base.
 //! - **Working directory:** `<data>/companions/<id>/home/`, 0700 on Unix,
 //!   created without following links.
+//! - **Temporary files:** `temp/` in that folder, on every system: the
+//!   sandbox grants no `/tmp`. It's emptied before each start.
 //! - **Streams:** stdin is null; stdout and stderr are piped to the log
 //!   ring ([`super::logs`]).
 //! - **Executable:** an absolute path to a regular file (not a link), from
@@ -39,6 +41,7 @@ const RESERVED: &[&str] = &[
     "SYSTEMROOT",
     "TEMP",
     "TMP",
+    "TMPDIR",
     "USERPROFILE",
     "APPDATA",
 ];
@@ -198,7 +201,36 @@ pub(crate) fn real_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Creates the companion's folders down to `home` (0700) and returns it.
+/// The folder in `home` a companion's temporary files go to.
+const TEMP: &str = "temp";
+
+/// How deep [`empty`] goes into folders.
+const TEMP_DEPTH: usize = 32;
+
+/// Deletes what an earlier run left in `dir`, as far as it can: a file that
+/// stays only takes room. No link is followed, and nothing below
+/// `TEMP_DEPTH` folders is looked at, whatever a companion made there. It
+/// isn't running now.
+fn empty(dir: &Path, depth: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // Of the entry itself, never of what a link names.
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if depth > 1 {
+                empty(&path, depth - 1);
+            }
+            let _ = fs::remove_dir(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Creates the companion's folders down to `home` and its `temp` (0700),
+/// that one empty, and returns `home`.
 fn work_dir(data_dir: &Path, id: &CompanionId) -> Result<PathBuf, SpawnError> {
     let home = home_dir(data_dir, id);
     let made = || -> Result<(), PidfileError> {
@@ -209,8 +241,10 @@ fn work_dir(data_dir: &Path, id: &CompanionId) -> Result<PathBuf, SpawnError> {
             real_dir(&dir)?;
         }
         pidfile::private_dir(&home)?;
-        #[cfg(windows)]
-        pidfile::private_dir(&home.join("temp"))?;
+        let temp = home.join(TEMP);
+        // Checked as a folder of its own before anything in it is deleted.
+        pidfile::private_dir(&temp)?;
+        empty(&temp, TEMP_DEPTH);
         Ok(())
     };
     made().map_err(|_| SpawnError::WorkDir)?;
@@ -252,7 +286,10 @@ pub fn privileged() -> Result<bool, SpawnError> {
 /// The environment the companion gets.
 fn environment(spec: &SpawnSpec, home: &Path) -> Vec<(OsString, OsString)> {
     let mut env: Vec<(OsString, OsString)> = Vec::new();
-    if cfg!(windows) {
+    let temp = home.join(TEMP).into_os_string();
+    if !cfg!(windows) {
+        env.push(("TMPDIR".into(), temp));
+    } else {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
         let sys = |sub: &str| {
             let mut p = PathBuf::from(&root);
@@ -263,7 +300,6 @@ fn environment(spec: &SpawnSpec, home: &Path) -> Vec<(OsString, OsString)> {
         };
         let path = std::env::join_paths([sys("System32"), sys(""), sys(r"System32\Wbem")])
             .unwrap_or_default();
-        let temp = home.join("temp").into_os_string();
         env.extend([
             ("SystemRoot".into(), root.clone()),
             ("PATH".into(), path),
@@ -415,11 +451,70 @@ mod tests {
             "DYLD_X",
             "Path",
             "TEMP",
+            "TMPDIR",
             "SystemRoot",
         ] {
             assert_eq!(EnvName::parse(bad), Err(SpawnError::BadEnvName), "{bad}");
         }
         assert!(EnvName::parse(&"A".repeat(65)).is_err());
+    }
+
+    /// What a run left in `temp` is gone at the next start, a link in it as a
+    /// link, and the rest of its home stays.
+    #[test]
+    fn the_temp_folder_starts_empty() {
+        let data = tempfile::tempdir().unwrap();
+        let id = CompanionId::parse("prowlarr").unwrap();
+        let home = work_dir(data.path(), &id).unwrap();
+        let temp = home.join(TEMP);
+        assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+        fs::write(home.join("config.xml"), b"kept").unwrap();
+        fs::write(temp.join("tmpA1.tmp"), b"x").unwrap();
+        fs::create_dir_all(temp.join("a/b/c")).unwrap();
+        fs::write(temp.join("a/b/c/d"), b"x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            symlink(&home, temp.join("to-home")).unwrap();
+            symlink(home.join("config.xml"), temp.join("a/to-file")).unwrap();
+            fs::set_permissions(&temp, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(work_dir(data.path(), &id).unwrap(), home);
+        assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+        assert_eq!(fs::read(home.join("config.xml")).unwrap(), b"kept");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&temp).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+    }
+
+    /// Folders in folders without end can't hold up a start.
+    #[test]
+    fn a_very_deep_temp_folder_is_left() {
+        let data = tempfile::tempdir().unwrap();
+        let id = CompanionId::parse("prowlarr").unwrap();
+        let temp = work_dir(data.path(), &id).unwrap().join(TEMP);
+        let deep: PathBuf = std::iter::repeat_n("d", TEMP_DEPTH + 5).collect();
+        fs::create_dir_all(temp.join(deep)).unwrap();
+        fs::write(temp.join("beside"), b"x").unwrap();
+        work_dir(data.path(), &id).unwrap();
+        assert_eq!(fs::read_dir(&temp).unwrap().count(), 1);
+    }
+
+    /// A link in its place is refused, not followed: what it names stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_for_the_temp_folder_is_not_followed() {
+        let data = tempfile::tempdir().unwrap();
+        let id = CompanionId::parse("prowlarr").unwrap();
+        let home = work_dir(data.path(), &id).unwrap();
+        fs::write(data.path().join("lodestar.db"), b"kept").unwrap();
+        fs::remove_dir(home.join(TEMP)).unwrap();
+        std::os::unix::fs::symlink(data.path(), home.join(TEMP)).unwrap();
+        assert_eq!(work_dir(data.path(), &id), Err(SpawnError::WorkDir));
+        assert!(data.path().join("lodestar.db").exists());
     }
 
     #[test]

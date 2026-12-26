@@ -31,6 +31,7 @@ const rows: Companion[] = [
 		interface: 'follows',
 		licence: 'GPL-2.0-or-later',
 		login: null,
+		sign_in_as: null,
 		name: 'qBittorrent',
 		opt_in: false,
 		refusal: null,
@@ -52,6 +53,7 @@ const rows: Companion[] = [
 		interface: null,
 		licence: 'GPL-3.0-only',
 		login: null,
+		sign_in_as: null,
 		name: 'Prowlarr',
 		opt_in: false,
 		refusal: 'native_in_container',
@@ -64,6 +66,7 @@ const rows: Companion[] = [
 ];
 const offer: Offer = {
 	id: 'qbittorrent',
+	disk_read_only: false,
 	licence: 'GPL-2.0-or-later',
 	name: 'qBittorrent',
 	replaces: '5.0.0',
@@ -264,6 +267,7 @@ test.describe('Settings → Companions', () => {
 			health: 'healthy',
 			installed: '1.28.2',
 			login: { ask, changed: null, user: 'lodestar' },
+			sign_in_as: 'lodestar',
 			refusal: null,
 			runs: 'lodestar'
 		});
