@@ -156,7 +156,7 @@ To stop all of this, go to **Settings → Trackers**, turn off **Ask trackers fo
 
 **Insights** starts with one sentence that says whether Lodestar is working well. Below it are the five stages every torrent goes through (**Discover**, **Fetch**, **Understand**, **Index** and **Serve**), the key numbers, charts, and anything that needs attention. In the first hour it shows mostly how the search for torrents is going.
 
-To give your network a rest, select **Pause crawler** on this screen; search keeps working. While paused, Lodestar also asks no trackers **(newer than v0.6.1)**. It still answers other computers on the [DHT](glossary.md#dht). Workers on other computers go on: each has its own **Pause** in **Settings → Workers**.
+To give your network a rest, select **Pause crawler** on this screen; search keeps working. While paused, Lodestar also asks no trackers **(newer than v0.6.1)**. It still answers other computers on the [DHT](glossary.md#dht), and the torrent cache, if you turned it on, still asks its websites. Workers on other computers go on: each has its own **Pause** in **Settings → Workers**.
 
 **Crawler intensity**, beside **Pause crawler**, sets how hard Lodestar works. **Balanced** is recommended.
 

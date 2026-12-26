@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lodestar_metainfo::InfoHash;
+use lodestar_network_policy::iface::State;
 use lodestar_tracker_scrape::{Counts, Error, Tracker};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -259,6 +260,12 @@ impl ClientTask {
         }
     }
 
+    /// The interface the crawl is limited to, as it is now; `None` for any
+    /// route.
+    fn link(&self) -> Option<State> {
+        self.guard.as_ref().map(|g| g.state())
+    }
+
     /// Whether a job must be skipped because the crawl's interface is
     /// down (X-vpn-bind).
     fn vpn_down(&self) -> bool {
@@ -340,6 +347,7 @@ impl ClientTask {
                 };
             }
             let now = self.clock.now();
+            let link = self.link();
             self.pacer.start(now);
             match self.tracker.scrape(chunk).await {
                 Ok(reply) => {
@@ -366,10 +374,11 @@ impl ClientTask {
                         tracker = lodestar_log::Count(u64::from(self.id)),
                         error = lodestar_log::Error::kind(error_kind(&e))
                     );
-                    // Earlier requests' answers stand. A request that went
-                    // down with the interface isn't the tracker's answer:
-                    // the pause that comes with it cut it short.
-                    if self.vpn_down() {
+                    // Earlier requests' answers stand. A request whose
+                    // interface went meanwhile, and maybe came back, isn't
+                    // the tracker's failure to answer: the pause that comes
+                    // with it cut it short.
+                    if self.vpn_down() || self.link() != link {
                         return Scraped {
                             asked: answers.len(),
                             answers,
@@ -573,6 +582,60 @@ mod tests {
             1,
             "the second chunk wasn't requested"
         );
+    }
+
+    /// A request that fails is the tracker's failure, unless the interface
+    /// went while it was out, even if it's back by then: that's the pause,
+    /// and nothing was learned of its torrents.
+    #[tokio::test]
+    async fn a_request_that_went_down_with_the_interface_is_cut_short() {
+        use lodestar_network_policy::iface::{Down, Guard, Interface, Link};
+        for (went, back) in [(false, false), (true, false), (true, true)] {
+            let up = Arc::new(AtomicBool::new(true));
+            let u = up.clone();
+            let guard = Guard::with_probe(Interface::parse("wg0").unwrap(), move |_| {
+                if u.load(Ordering::SeqCst) {
+                    Ok(Link {
+                        index: Some(1),
+                        addrs: vec!["127.0.0.1".parse().unwrap()],
+                    })
+                } else {
+                    Err(Down::Missing)
+                }
+            });
+            guard.poll();
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/announce", server.local_addr().unwrap());
+            let url = lodestar_tracker_scrape::TrackerUrl::parse(&url).unwrap();
+            let client = lodestar_tracker_scrape::http::client(None, None).unwrap();
+            let tracker =
+                Tracker::new(&url, Default::default(), Default::default(), &client).unwrap();
+            let mut t = task_for(guard.clone(), tracker);
+            let job = Job {
+                hashes: Arc::from(vec![InfoHash([1; 20]), InfoHash([2; 20])]),
+                ..job()
+            };
+            // Takes the request, and hangs up on it.
+            let hang_up = async {
+                let (conn, _) = server.accept().await.unwrap();
+                if went {
+                    up.store(false, Ordering::SeqCst);
+                    guard.poll();
+                }
+                if back {
+                    up.store(true, Ordering::SeqCst);
+                    guard.poll();
+                }
+                drop((conn, server));
+            };
+            let (s, ()) = tokio::join!(t.scrape(&job), hang_up);
+            let asked = if went { 0 } else { 2 };
+            assert_eq!(
+                (s.outcome, s.asked, s.cut),
+                (Outcome::Error, asked, 2),
+                "went {went}, back {back}"
+            );
+        }
     }
 
     #[test]

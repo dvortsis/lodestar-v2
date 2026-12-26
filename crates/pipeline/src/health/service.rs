@@ -15,8 +15,9 @@
 //! the hash (§18.7).
 //!
 //! **Paused** ([`Pauses`]), whatever the reason, no round starts and no
-//! request goes out: a tracker's task looks before each one. What's on its
-//! way is still answered. A torrent the pause left partly asked goes back
+//! new request begins: a tracker's task looks before each one. A request
+//! already begun, with its one retry, ends within about 20 seconds. A
+//! torrent the pause left partly asked goes back
 //! to its lane unwritten, so its stored numbers stay and it can't read as
 //! dead for a tracker or node that wasn't asked. Interest during a pause
 //! isn't kept. Afterwards the lanes go on, the first round an interval
@@ -1088,11 +1089,17 @@ mod tests {
     /// A paused node answers every scrape with nothing at once. For a
     /// torrent only the DHT shows alive, that mustn't read as dead: it goes
     /// back to its lane, and its stored numbers stay. The same for a node
-    /// that stopped with its interface, before the pause is counted.
+    /// that stopped with its interface, before the pause is counted, also
+    /// when the interface is back by then.
     #[tokio::test]
     async fn a_dht_scrape_a_pause_refused_isnt_nobody_there() {
         use lodestar_network_policy::iface::{Down, Guard, Interface, Link};
-        for (pause, down) in [(false, false), (true, false), (false, true)] {
+        for (pause, down, back) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, true, true),
+        ] {
             let up = Arc::new(std::sync::atomic::AtomicBool::new(true));
             let u = up.clone();
             let guard = Guard::with_probe(Interface::parse("wg0").unwrap(), move |_| {
@@ -1145,6 +1152,8 @@ mod tests {
             s.rounds.insert(0, r);
             pauses.set(pause);
             up.store(!down, std::sync::atomic::Ordering::SeqCst);
+            guard.poll();
+            up.store(!down || back, std::sync::atomic::Ordering::SeqCst);
             guard.poll();
             s.on_dht(0, 0, None).await;
             assert!(s.rounds.is_empty(), "the round is closed");

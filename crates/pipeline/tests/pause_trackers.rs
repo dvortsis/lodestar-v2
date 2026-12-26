@@ -79,6 +79,16 @@ struct Hold {
     vpn: Option<Arc<Guard>>,
 }
 
+/// A pipeline as it starts, before any control: `Control` takes over what
+/// this set up.
+struct Uncontrolled {
+    pipeline: Pipeline,
+    paused: bool,
+    hot: Arc<HotColumns>,
+    torrents: Vec<(i64, InfoHash)>,
+    dir: tempfile::TempDir,
+}
+
 struct Started {
     pipeline: Pipeline,
     control: Control,
@@ -94,8 +104,7 @@ impl Started {
     }
 }
 
-/// A pipeline with `n` stored torrents and these trackers, and its control.
-/// `before` changes the store first, `with` the scrape settings.
+/// [`start_alone`], and its control.
 async fn start(
     n: usize,
     trackers: &[String],
@@ -103,6 +112,21 @@ async fn start(
     before: impl FnOnce(&mut Store, &[(i64, InfoHash)]),
     with: impl FnOnce(&mut HealthConfig),
 ) -> Started {
+    start_alone(n, trackers, hold, before, with)
+        .await
+        .control()
+        .await
+}
+
+/// A pipeline with `n` stored torrents and these trackers. `before` changes
+/// the store first, `with` the scrape settings.
+async fn start_alone(
+    n: usize,
+    trackers: &[String],
+    hold: Hold,
+    before: impl FnOnce(&mut Store, &[(i64, InfoHash)]),
+    with: impl FnOnce(&mut HealthConfig),
+) -> Uncontrolled {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("t.db");
     let torrents = seed(&db, n);
@@ -138,21 +162,33 @@ async fn start(
     };
     config.pool.paused = hold.paused;
     let pipeline = Pipeline::start(config, store, Vec::new()).await.unwrap();
-    let store = Arc::new(Mutex::new(
-        Store::open(&db, StoreConfig::default()).unwrap(),
-    ));
-    let monitor = pipeline.monitor();
-    let health = monitor.health().unwrap().clone();
-    let control = Control::start(monitor, None, store, hold.paused, Intensity::Balanced)
-        .await
-        .unwrap();
-    Started {
+    Uncontrolled {
         pipeline,
-        control,
-        health,
+        paused: hold.paused,
         hot,
         torrents,
         dir,
+    }
+}
+
+impl Uncontrolled {
+    async fn control(self) -> Started {
+        let store = Arc::new(Mutex::new(
+            Store::open(self.dir.path().join("t.db"), StoreConfig::default()).unwrap(),
+        ));
+        let monitor = self.pipeline.monitor();
+        let health = monitor.health().unwrap().clone();
+        let control = Control::start(monitor, None, store, self.paused, Intensity::Balanced)
+            .await
+            .unwrap();
+        Started {
+            pipeline: self.pipeline,
+            control,
+            health,
+            hot: self.hot,
+            torrents: self.torrents,
+            dir: self.dir,
+        }
     }
 }
 
@@ -184,6 +220,22 @@ fn scraped_once(store: &mut Store, torrents: &[(i64, InfoHash)], next: impl Fn(u
             ..WriteBatch::default()
         })
         .unwrap();
+}
+
+/// The interface the crawl is limited to, and the switch it follows at the
+/// next poll.
+fn interface(up: bool) -> (Arc<Guard>, Arc<AtomicBool>) {
+    let up = Arc::new(AtomicBool::new(up));
+    let u = up.clone();
+    let guard = Guard::with_probe(Interface::parse("wg0").unwrap(), move |_| {
+        if u.load(Ordering::SeqCst) {
+            Ok(Link::default())
+        } else {
+            Err(Down::Missing)
+        }
+    });
+    guard.poll();
+    (guard, up)
 }
 
 /// Rounds another crawler, not paused, gets done with the same settings
@@ -266,15 +318,7 @@ async fn no_tracker_is_asked_while_paused_whatever_the_reason() {
     // The crawl's interface is down. The trackers' own guard isn't set, so
     // only the pause can hold them.
     let tracker = udp_tracker().await;
-    let up = Arc::new(AtomicBool::new(false));
-    let u = up.clone();
-    let guard = Guard::with_probe(Interface::parse("wg0").unwrap(), move |_| {
-        if u.load(Ordering::SeqCst) {
-            Ok(Link::default())
-        } else {
-            Err(Down::Missing)
-        }
-    });
+    let (guard, up) = interface(false);
     let hold = Hold {
         vpn: Some(guard.clone()),
         ..Hold::default()
@@ -287,6 +331,95 @@ async fn no_tracker_is_asked_while_paused_whatever_the_reason() {
         (0..3).all(|i| s.seeders(i) != NEVER)
     })
     .await;
+    s.pipeline.shutdown().await.unwrap();
+}
+
+/// Held from the start, not one packet leaves before a control is there to
+/// hold it, and the control goes by how things are when it starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_pipeline_asks_nobody_before_its_control_starts() {
+    for by_vpn in [false, true] {
+        let tracker = udp_tracker().await;
+        let (setup, rx) = tokio::sync::watch::channel(false);
+        let (guard, up) = interface(false);
+        let hold = if by_vpn {
+            Hold {
+                vpn: Some(guard.clone()),
+                ..Hold::default()
+            }
+        } else {
+            Hold {
+                setup_done: Some(rx),
+                ..Hold::default()
+            }
+        };
+        let s = start_alone(3, &[tracker.url(true)], hold, nothing, |_| {}).await;
+        while_another_scrapes(10).await;
+        let monitor = s.pipeline.monitor();
+        let asked = (
+            load(&tracker.state.connects),
+            load(&tracker.state.scrapes),
+            load(&monitor.health().unwrap().stats().rounds),
+        );
+        assert_eq!(asked, (0, 0, 0), "by the VPN: {by_vpn}");
+        // The hold ends before the control starts, which then lifts it.
+        setup.send_replace(true);
+        up.store(true, Ordering::SeqCst);
+        guard.poll();
+        let s = s.control().await;
+        until("every torrent scraped", || {
+            (0..3).all(|i| s.seeders(i) != NEVER)
+        })
+        .await;
+        s.pipeline.shutdown().await.unwrap();
+    }
+}
+
+/// An interface that went between the pipeline's start and its control's
+/// is a pause from then on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interface_lost_before_the_control_starts_pauses_the_scrapes() {
+    let tracker = udp_tracker().await;
+    let (guard, up) = interface(true);
+    let hold = Hold {
+        vpn: Some(guard.clone()),
+        ..Hold::default()
+    };
+    // Nothing is due, so only what somebody looks at could be asked about.
+    let s = start_alone(
+        3,
+        &[tracker.url(true)],
+        hold,
+        |store, torrents| scraped_once(store, torrents, |_| i64::from(u32::MAX)),
+        |_| {},
+    )
+    .await;
+    up.store(false, Ordering::SeqCst);
+    guard.poll();
+    let s = s.control().await;
+    asks_nobody(&s, &tracker).await;
+    assert_eq!(load(&tracker.state.connects), 0);
+    s.pipeline.shutdown().await.unwrap();
+}
+
+/// After a resume the first round comes a whole interval later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_round_after_a_resume_waits_an_interval() {
+    let tracker = udp_tracker().await;
+    let every = Duration::from_secs(2);
+    let hold = Hold {
+        paused: true,
+        ..Hold::default()
+    };
+    let s = start(1, &[tracker.url(true)], hold, nothing, |h| {
+        h.interval = every;
+    })
+    .await;
+    let resumed = Instant::now();
+    s.control.set_paused(false).await;
+    until("the first request", || load(&tracker.state.connects) > 0).await;
+    let took = resumed.elapsed();
+    assert!(took >= every, "{took:?}");
     s.pipeline.shutdown().await.unwrap();
 }
 
