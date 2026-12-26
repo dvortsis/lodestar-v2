@@ -704,6 +704,7 @@ placement:
   - X-release-sheet
   - X-release-level
   - X-vs-bitmagnet-testerbox
+  - X-vs-bitmagnet-inputs
   - X-update-notice-guide
   - X-update-failure-words
   - X-requeue-size-v10
