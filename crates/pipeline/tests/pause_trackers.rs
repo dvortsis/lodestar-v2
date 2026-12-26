@@ -21,7 +21,7 @@ use lodestar_tracker_scrape::testing::{Fake, http_tracker, udp_tracker};
 use lodestar_tracker_scrape::{Counts, HttpConfig, TrackerUrl};
 
 /// The longest any condition here is waited for.
-const DEADLINE: Duration = Duration::from_secs(30);
+const DEADLINE: Duration = Duration::from_secs(60);
 
 const SWARM: Counts = Counts {
     seeders: 12,
@@ -158,11 +158,12 @@ async fn start(
 
 fn nothing(_: &mut Store, _: &[(i64, InfoHash)]) {}
 
-/// Scraped long ago, and not due again for long.
-fn scraped_once(store: &mut Store, torrents: &[(i64, InfoHash)]) {
+/// Scraped long ago, and due again at `next`.
+fn scraped_once(store: &mut Store, torrents: &[(i64, InfoHash)], next: impl Fn(usize) -> i64) {
     let swarm: Vec<_> = torrents
         .iter()
-        .map(|t| SwarmUpdate {
+        .enumerate()
+        .map(|(i, t)| SwarmUpdate {
             torrent_id: t.0,
             at: 1,
             seeders: 5,
@@ -172,7 +173,7 @@ fn scraped_once(store: &mut Store, torrents: &[(i64, InfoHash)]) {
             trackers_checked: 1,
             dht: None,
             per_tracker: Vec::new(),
-            next_scrape_at: i64::from(u32::MAX),
+            next_scrape_at: next(i),
             flags: 0,
             interest: false,
         })
@@ -297,7 +298,13 @@ async fn a_pause_in_a_round_stores_no_half_answer() {
     let knows_none = udp_tracker().await;
     let knows_both = http_tracker().await;
     let trackers = [knows_none.url(true), knows_both.url(false)];
-    let s = start(2, &trackers, Hold::default(), nothing, |h| {
+    // Paused until everything runs, so only the pause below races the second
+    // request.
+    let hold = Hold {
+        paused: true,
+        ..Hold::default()
+    };
+    let s = start(2, &trackers, hold, nothing, |h| {
         h.round_size = 2;
         // One torrent a request, far enough apart for the pause to land
         // between them on the slowest machine.
@@ -305,14 +312,20 @@ async fn a_pause_in_a_round_stores_no_half_answer() {
             max_hashes: 1,
             ..HttpConfig::default()
         };
-        h.http_interval = Duration::from_secs(5);
+        h.http_interval = Duration::from_secs(12);
     })
     .await;
+    s.control.set_paused(false).await;
     until("the first part asked", || {
-        load(&knows_both.state.scrapes) == 1
+        load(&knows_both.state.scrapes) >= 1
     })
     .await;
     s.control.set_paused(true).await;
+    assert_eq!(
+        load(&knows_both.state.scrapes),
+        1,
+        "the pause came too late to test"
+    );
     until("the round's end", || s.seeders(0) != NEVER).await;
     assert_eq!(s.seeders(0), 0, "asked of both: stored");
     assert_eq!(s.seeders(1), NEVER, "asked of one: not stored");
@@ -334,7 +347,7 @@ async fn interest_during_a_pause_isnt_saved_up() {
         5,
         &[tracker.url(true)],
         Hold::default(),
-        scraped_once,
+        |store, torrents| scraped_once(store, torrents, |_| i64::from(u32::MAX)),
         |_| {},
     )
     .await;
@@ -361,8 +374,8 @@ async fn interest_during_a_pause_isnt_saved_up() {
 /// The hashes the tracker below was asked about, and when.
 static ASKED: Mutex<Vec<(InfoHash, Instant)>> = Mutex::new(Vec::new());
 
-/// Not paused, the scheduler asks what it always did: every torrent once,
-/// in the order stored, a round per interval.
+/// Not paused, the scheduler asks what it always did: new and due torrents
+/// once each, in their lanes' shares and order, a round per interval.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_crawler_scrapes_every_round_in_order_and_paced() {
     let tracker = udp_tracker().await;
@@ -371,23 +384,39 @@ async fn a_running_crawler_scrapes_every_round_in_order_and_paced() {
         SWARM
     });
     let every = Duration::from_millis(400);
-    let s = start(12, &[tracker.url(true)], Hold::default(), nothing, |h| {
-        h.round_size = 4;
-        h.interval = every;
-    })
+    let s = start(
+        24,
+        &[tracker.url(true)],
+        Hold::default(),
+        |store, torrents| scraped_once(store, &torrents[12..], |i| 2 + i as i64),
+        |h| {
+            h.round_size = 8;
+            h.interval = every;
+        },
+    )
     .await;
     until("every torrent scraped", || {
-        (0..12).all(|i| s.seeders(i) == 12)
+        (0..24).all(|i| s.seeders(i) == 12)
     })
     .await;
     let asked = ASKED.lock().unwrap().clone();
     let hashes: Vec<_> = asked.iter().map(|a| a.0).collect();
-    let stored: Vec<_> = s.torrents.iter().map(|t| t.1).collect();
-    assert_eq!(hashes, stored, "each once, in order");
-    assert_eq!(load(&tracker.state.scrapes), 3, "four a round");
+    let order: Vec<_> = hashes
+        .iter()
+        .map(|h| s.torrents.iter().position(|t| t.1 == *h).unwrap())
+        .collect();
+    // 0 to 11 are new, 12 to 23 due: four new ones for every three due,
+    // and a round cut off in a lane's share gives it the rest in the next.
+    let rounds = [
+        [0, 1, 2, 3, 12, 13, 14, 4],
+        [5, 6, 7, 8, 9, 10, 11, 15],
+        [16, 17, 18, 19, 20, 21, 22, 23],
+    ];
+    assert_eq!(order, rounds.concat());
+    assert_eq!(load(&tracker.state.scrapes), 3, "eight a round");
     // The third request starts two intervals after the first; the first's
     // own delay on the way can take at most the slack off.
-    let took = asked[8].1.duration_since(asked[0].1);
+    let took = asked[16].1.duration_since(asked[0].1);
     assert!(took >= every, "{took:?}");
     s.pipeline.shutdown().await.unwrap();
 }

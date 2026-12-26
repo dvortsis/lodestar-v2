@@ -366,7 +366,17 @@ impl ClientTask {
                         tracker = lodestar_log::Count(u64::from(self.id)),
                         error = lodestar_log::Error::kind(error_kind(&e))
                     );
-                    // Earlier requests' answers stand.
+                    // Earlier requests' answers stand. A request that went
+                    // down with the interface isn't the tracker's answer:
+                    // the pause that comes with it cut it short.
+                    if self.vpn_down() {
+                        return Scraped {
+                            asked: answers.len(),
+                            answers,
+                            outcome,
+                            cut: take,
+                        };
+                    }
                     let asked = answers.len() + chunk.len();
                     return Scraped {
                         answers,

@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use lodestar_dht::node::{DhtEstimate, NodeHandle};
 use lodestar_metainfo::InfoHash;
+use lodestar_network_policy::iface::State;
 use lodestar_sources::Shutdown;
 use lodestar_store::{Store, SwarmUpdate, TrackerCounts, flags, swarm_flags};
 use lodestar_tracker_scrape::{
@@ -435,6 +436,8 @@ struct Round {
     /// [`Pauses::count`] when it started: another now, and a pause came
     /// since.
     pauses: u64,
+    /// The crawl's interface when it started ([`Scheduler::link`]).
+    link: Option<State>,
     deadline: Instant,
 }
 
@@ -585,6 +588,12 @@ impl Scheduler {
         }
         let deadline = now + self.cfg.round_deadline.as_millis() as u64;
         self.jobs.iter().any(|j| j.ready(now, deadline))
+    }
+
+    /// The interface the crawl is limited to, as it is now; `None` for any
+    /// route.
+    fn link(&self) -> Option<State> {
+        self.cfg.udp.guard.as_ref().map(|g| g.state())
     }
 
     /// Runs `f` on the blocking pool with the store.
@@ -745,6 +754,7 @@ impl Scheduler {
             asked: vec![false; n],
             cut: vec![false; n],
             pauses,
+            link: self.link(),
             deadline: Instant::now() + self.cfg.round_deadline,
         };
         let now_ms = self.clock.now();
@@ -851,14 +861,18 @@ impl Scheduler {
             i64::from(est.is_none()),
             1,
         );
+        let link = self.link();
         let Some(r) = self.rounds.get_mut(&round) else {
             return;
         };
         r.waiting_dht = r.waiting_dht.saturating_sub(1);
-        // A paused node answers nothing at once, which isn't "nobody has
-        // it".
+        // A paused node answers nothing at once, and one whose interface
+        // went stops, maybe before the pause is counted. Neither is
+        // "nobody has it".
         if est.is_none()
-            && r.pauses != self.pauses.count()
+            && (r.pauses != self.pauses.count()
+                || r.link != link
+                || link.is_some_and(|l| !l.is_up()))
             && let Some(c) = r.cut.get_mut(i)
         {
             *c = true;
@@ -1042,6 +1056,7 @@ mod tests {
             asked: vec![false; n],
             cut: vec![false; n],
             pauses: 0,
+            link: None,
             deadline,
         }
     }
@@ -1072,16 +1087,34 @@ mod tests {
 
     /// A paused node answers every scrape with nothing at once. For a
     /// torrent only the DHT shows alive, that mustn't read as dead: it goes
-    /// back to its lane, and its stored numbers stay.
+    /// back to its lane, and its stored numbers stay. The same for a node
+    /// that stopped with its interface, before the pause is counted.
     #[tokio::test]
     async fn a_dht_scrape_a_pause_refused_isnt_nobody_there() {
-        for pause in [false, true] {
+        use lodestar_network_policy::iface::{Down, Guard, Interface, Link};
+        for (pause, down) in [(false, false), (true, false), (false, true)] {
+            let up = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let u = up.clone();
+            let guard = Guard::with_probe(Interface::parse("wg0").unwrap(), move |_| {
+                if u.load(std::sync::atomic::Ordering::SeqCst) {
+                    Ok(Link::default())
+                } else {
+                    Err(Down::Missing)
+                }
+            });
+            guard.poll();
             let store = Store::open_in_memory(lodestar_store::StoreConfig::default()).unwrap();
             let (out, mut updates) = mpsc::channel(1);
             let (dht_tx, _dht_rx) = mpsc::channel(1);
             let pauses = Arc::new(Pauses::new(false));
             let mut s = Scheduler {
-                cfg: HealthConfig::default(),
+                cfg: HealthConfig {
+                    udp: UdpConfig {
+                        guard: Some(guard.clone()),
+                        ..UdpConfig::default()
+                    },
+                    ..HealthConfig::default()
+                },
                 store: Some(store),
                 lanes: Lanes::new(Weights::default()),
                 rounds: HashMap::new(),
@@ -1107,12 +1140,17 @@ mod tests {
             r.answers = vec![vec![(1, Some(Counts::default()))]];
             r.dht_asked = vec![true];
             r.waiting_dht = 1;
+            r.link = s.link();
+            assert!(r.link.is_some_and(State::is_up));
             s.rounds.insert(0, r);
             pauses.set(pause);
+            up.store(!down, std::sync::atomic::Ordering::SeqCst);
+            guard.poll();
             s.on_dht(0, 0, None).await;
             assert!(s.rounds.is_empty(), "the round is closed");
-            assert_eq!(updates.try_recv().is_err(), pause, "stored: {}", !pause);
-            assert_eq!(s.lanes.len(Lane::Due), usize::from(pause));
+            let cut = pause || down;
+            assert_eq!(updates.try_recv().is_err(), cut, "stored: {}", !cut);
+            assert_eq!(s.lanes.len(Lane::Due), usize::from(cut));
         }
     }
 
