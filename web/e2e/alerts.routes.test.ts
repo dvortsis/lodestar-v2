@@ -127,6 +127,17 @@ async function connected(page: Page) {
 		.toBeGreaterThan(0);
 }
 
+/** Thirty frames: time for a list that asks on and on to do so. */
+const frames = (page: Page) =>
+	page.evaluate(
+		() =>
+			new Promise((done) => {
+				let left = 30;
+				const next = () => (--left ? requestAnimationFrame(next) : done(null));
+				next();
+			})
+	);
+
 test.describe('the list', () => {
 	test.use({ viewport: { width: 1366, height: 800 } });
 
@@ -475,14 +486,7 @@ test.describe('one alert', () => {
 		// The first page, page 2, the first page again; then nothing until the reader asks.
 		const asked = () => mock.calls('listAlerts').length;
 		expect(asked()).toBe(3);
-		await page.evaluate(
-			() =>
-				new Promise((done) => {
-					let frames = 30;
-					const next = () => (--frames ? requestAnimationFrame(next) : done(null));
-					next();
-				})
-		);
+		await frames(page);
 		expect(asked()).toBe(3);
 		await expect(page.getByTestId('alert-row-5')).toBeVisible();
 		failing = false;
@@ -490,6 +494,36 @@ test.describe('one alert', () => {
 		await expect(retry).toHaveCount(0);
 		await expect(page.getByTestId('alert-row-4')).toBeVisible(); // the next page comes again
 		expect(asked()).toBe(5);
+	});
+
+	test('a next page that is always refused: the list starts over once, then asks', async ({
+		page,
+		go,
+		mock
+	}) => {
+		mock.on('getSavedSearch', { ...LANTERN, unread: 0 });
+		mock.on('markAlertsRead', { ok: true });
+		mock.on('listAlerts', (request) =>
+			new URL(request.url()).searchParams.get('cursor')
+				? { status: 410, body: { error: { code: 'cursor_expired', message: 'expired' } } }
+				: { items: [row(6, true), row(5, true)], next_cursor: 'c1' }
+		);
+		await go('/alerts/1');
+		const retry = page.getByRole('button', { name: 'Retry' });
+		const asked = () => mock.calls('listAlerts').length;
+		// Page 1, page 2, page 1 again, page 2 again; then nothing until the reader asks.
+		const steady = async (n: number) => {
+			await expect(retry).toBeVisible();
+			await expect.poll(asked, { intervals: [200, 200, 200, 200, 200] }).toBe(n);
+			await frames(page);
+			expect(asked()).toBe(n);
+		};
+		await steady(4);
+		await expect(page.getByTestId('alert-row-5')).toBeVisible();
+		await retry.click();
+		// Page 2, page 1, page 2: a Retry starts the list over once more.
+		await expect.poll(asked).toBe(7);
+		await steady(7);
 	});
 
 	test('a later page appends; a bad cursor starts over', async ({ page, go, mock }) => {

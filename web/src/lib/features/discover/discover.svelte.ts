@@ -65,12 +65,14 @@ export class Discover {
 	#answeredOnce = false;
 	/** The next first page is a list starting over. */
 	#over = false;
+	/** The list started over, and no later page has come since: the next refusal waits for a Retry. */
+	#again = false;
 	#seq = 0;
 
 	/** Shows `type`: restarts paging, keeps the previous rows up until the answer arrives. */
 	show(type: string | null): void {
 		const changed = type !== this.type || this.loads === 0;
-		if (changed) this.#over = false;
+		if (changed) this.#over = this.#again = false;
 		this.type = type;
 		void this.#first(changed);
 	}
@@ -81,7 +83,7 @@ export class Discover {
 
 	/** Retry after a failed page. */
 	retryMore(): void {
-		this.moreFailed = false;
+		this.moreFailed = this.#again = false;
 		this.more();
 	}
 
@@ -100,11 +102,12 @@ export class Discover {
 				if (mine !== this.#seq) return;
 				this.hits = [...this.hits, ...res.newest.hits];
 				this.newest = res.newest;
+				this.#again = false;
 			})
 			.catch((e: unknown) => {
 				if (isAbort(e) || mine !== this.#seq) return;
-				if (mustRestartPaging(e)) {
-					this.#over = true;
+				if (mustRestartPaging(e) && !this.#again) {
+					this.#over = this.#again = true;
 					void this.#first(false);
 					return;
 				}

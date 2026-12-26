@@ -77,10 +77,13 @@ export function createAlertDetail(id: number) {
 			rows = [...rows, ...page.items.filter((r) => !seen.has(r.id))];
 			cursor = page.next_cursor;
 			moreError = undefined;
+			startedOver = false;
 			place();
 		} catch (e) {
 			if (isAbort(e)) return;
-			if (mustRestartPaging(e)) {
+			// Once: a next page refused again right after would start the list over on and on.
+			if (mustRestartPaging(e) && !startedOver) {
+				startedOver = true;
 				// No page to ask for meanwhile, or the list takes this one as asked for and never asks again.
 				cursor = null;
 				return load();
@@ -94,6 +97,8 @@ export function createAlertDetail(id: number) {
 		}
 	}
 	let retryCursor: string | null = null;
+	/** The list started over, and no later page has come since. */
+	let startedOver = false;
 	let queued = false;
 
 	return {
@@ -131,6 +136,7 @@ export function createAlertDetail(id: number) {
 		loadMore,
 		retryMore() {
 			cursor = retryCursor;
+			startedOver = false;
 			moreError = undefined;
 			return loadMore();
 		},
