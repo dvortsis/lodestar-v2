@@ -145,6 +145,30 @@ fn a_unix_socket_names_the_plaintext_flag_and_why_it_is_safe() {
     assert!(b.check().is_ok());
 }
 
+#[test]
+fn the_private_notice_says_what_each_source_can_tell() {
+    let m = private_notice(SourceKind::Magnetico, Some(1_234));
+    assert!(
+        m.contains("isn't known for any") && m.contains("1,234"),
+        "{m}"
+    );
+    let b = private_notice(SourceKind::Bitmagnet, Some(1_234));
+    // PostgreSQL's estimate covers the marked ones too: no number.
+    assert!(
+        b.contains("never looks up a torrent that Bitmagnet marks private")
+            && b.contains("can still be private")
+            && !b.contains("1,234"),
+        "{b}"
+    );
+    for n in [m, b] {
+        assert!(n.contains("on the public BitTorrent network"), "{n}");
+        assert!(
+            n.contains("private tracker") && n.contains("leave them out first"),
+            "{n}"
+        );
+    }
+}
+
 const NOW: i64 = 1_700_000_000;
 
 /// A Magnetico database with `n` torrents of one file each, in
