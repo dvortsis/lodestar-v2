@@ -187,6 +187,23 @@ jobs:
           target/release/dataset-digest --dataset "$DATASET" --torrents "$TORRENTS" > reports/dataset-digest.txt
           echo "Dataset digest line: $(cat reports/dataset-digest.txt)"
 
+      # A worker's resident memory against its 256 MB: the whole process with
+      # a full pool, and its DHT node with full tables, each family in a
+      # process of its own. No dataset.
+      - name: worker memory
+        if: env.SMOKE_ONLY != 'true'
+        run: |
+          set -euo pipefail
+          # Each measures something of its own, so all run, and one that
+          # fails fails the step at the end.
+          failed=0
+          cargo test --release --locked -p lodestar --test worker_rss -- --ignored --nocapture | tee reports/worker-memory.txt || failed=1
+          for family in ipv4 ipv6; do
+            echo "DHT, $family" | tee -a reports/worker-memory.txt
+            MIMALLOC_PURGE_DELAY=10 cargo test --release --locked -p lodestar-dht --features testing-maps --test dht_memory -- --ignored --nocapture "$family" | tee -a reports/worker-memory.txt || failed=1
+          done
+          exit "$failed"
+
       - name: summary
         if: always()
         run: |
@@ -227,6 +244,11 @@ jobs:
           if digest.exists():
               out += [f"Dataset digest line: `{digest.read_text().strip()}`", ""]
           out += ["| Report | Tool, mode | Verdict | Failing rows |", "|---|---|---|---|", *rows]
+          memory = pathlib.Path("reports/worker-memory.txt")
+          if memory.exists():
+              shown = ("worker RSS", "DHT, ", "a clean stop", "test result")
+              lines = [x for x in memory.read_text().splitlines() if x.startswith(shown) or " h: " in x]
+              out += ["", "### Worker memory", "", "```text", *lines, "```"]
           out += ["", "`incomplete` passes: some rows stay unavailable until their features land. Smoke verdicts are not gated. G-v1-10m reads the full reports."]
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write("\n".join(out) + "\n")
