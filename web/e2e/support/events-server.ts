@@ -243,13 +243,11 @@ export async function liveEvents(
 }
 
 /**
- * Opens the command palette with a key press, retrying until the shell's shortcuts exist (they
- * register a moment after the chrome mounts). Never presses again once the palette is open.
+ * Opens the command palette with one key press. The shell takes that key from the moment it mounts
+ * (`#boot` has gone), and the palette opens once its part is in. A second press would close it again.
  */
 export async function openPaletteWithKey(page: Page, press: () => Promise<void>) {
-	const dialog = page.getByRole('dialog', { name: 'Command palette' });
-	await expect(async () => {
-		if (!(await dialog.isVisible())) await press();
-		await expect(dialog).toBeVisible({ timeout: 800 });
-	}).toPass({ timeout: 10_000 });
+	await expect(page.locator('#boot')).toHaveCount(0);
+	await press();
+	await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
 }

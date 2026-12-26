@@ -163,7 +163,7 @@ test('3,000 files page in and build in the worker; the filter runs there too', a
 		.map((r) => new URL(r.url()).searchParams.get('offset'));
 	expect(pages.sort()).toEqual(['1500', '2500', '500']);
 	// the worker was a same-origin module, never a blob: URL
-	expect(page.workers().length).toBeGreaterThan(0);
+	await expect.poll(() => page.workers().length).toBeGreaterThan(0);
 	for (const w of page.workers()) expect(w.url().startsWith('blob:')).toBe(false);
 	const tree = page.getByRole('tree', { name: 'Files in this torrent' });
 	await page.getByRole('searchbox', { name: 'Filter files' }).fill('recording-02999');
