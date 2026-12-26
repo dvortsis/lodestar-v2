@@ -9535,7 +9535,11 @@
       }
     ],
     "last_heartbeat_note": "2026-12-26T00:26Z: 1759f488 red on two flakes outside its change (companion pin tool's faked gpg time; companions limits.rs, a start without output), slice X-flake-companion-start; web green at 508c0ac4; newer runs in progress. Last green 8c879f21.",
-    "last_green": "b392fdb273896f27d41fb2ee1865cd8dc95c1195"
+    "last_green": {
+      "commit": "b392fdb2",
+      "at": "2026-12-26T03:42Z",
+      "note": "full CI and web green"
+    }
   },
   "ops": [
     "2026-10-30T08:00Z Local disk filled twice from shared runner-target (23 GB, bisect builds). Wiped. Policy: Rust review builds go to cloud review sessions, not local agents.",
