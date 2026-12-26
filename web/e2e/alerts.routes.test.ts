@@ -127,6 +127,17 @@ async function connected(page: Page) {
 		.toBeGreaterThan(0);
 }
 
+/** Thirty frames: time for a list that asks on and on to do so. */
+const frames = (page: Page) =>
+	page.evaluate(
+		() =>
+			new Promise((done) => {
+				let left = 30;
+				const next = () => (--left ? requestAnimationFrame(next) : done(null));
+				next();
+			})
+	);
+
 test.describe('the list', () => {
 	test.use({ viewport: { width: 1366, height: 800 } });
 
@@ -449,6 +460,78 @@ test.describe('one alert', () => {
 		await expect(page.getByRole('heading', { level: 1, name: 'Alerts' })).toBeVisible();
 	});
 
+	test('a list that can’t start over asks once, and Retry starts it', async ({
+		page,
+		go,
+		mock
+	}) => {
+		await page.setViewportSize({ width: 1366, height: 800 });
+		mock.on('getSavedSearch', { ...LANTERN, unread: 0 });
+		mock.on('markAlertsRead', { ok: true });
+		let expired = false;
+		let failing = true;
+		mock.on('listAlerts', (request) => {
+			if (new URL(request.url()).searchParams.get('cursor')) {
+				if (expired) return { items: [row(4, true)], next_cursor: null };
+				expired = true;
+				return { status: 410, body: { error: { code: 'cursor_expired', message: 'expired' } } };
+			}
+			return expired && failing
+				? { status: 502, body: { error: { code: 'bad_gateway', message: 'bad gateway' } } }
+				: { items: [row(6, true), row(5, true)], next_cursor: 'c1' };
+		});
+		await go('/alerts/1');
+		const retry = page.getByRole('button', { name: 'Retry' });
+		await expect(retry).toBeVisible();
+		// The first page, page 2, the first page again; then nothing until the reader asks.
+		const asked = () => mock.calls('listAlerts').length;
+		expect(asked()).toBe(3);
+		await frames(page);
+		expect(asked()).toBe(3);
+		await expect(page.getByTestId('alert-row-5')).toBeVisible();
+		failing = false;
+		await retry.click();
+		await expect(retry).toHaveCount(0);
+		await expect(page.getByTestId('alert-row-4')).toBeVisible(); // the next page comes again
+		expect(asked()).toBe(5);
+	});
+
+	for (const bad of [2, 3])
+		test(`page ${bad} always refused: the list starts over once, then asks`, async ({
+			page,
+			go,
+			mock
+		}) => {
+			mock.on('getSavedSearch', { ...LANTERN, unread: 0 });
+			mock.on('markAlertsRead', { ok: true });
+			mock.on('listAlerts', (request) => {
+				// The cursor is the page it asks for.
+				const asks = Number(new URL(request.url()).searchParams.get('cursor') ?? 1);
+				return asks === bad
+					? { status: 410, body: { error: { code: 'cursor_expired', message: 'expired' } } }
+					: {
+							items: [row(8 - 2 * asks, true), row(7 - 2 * asks, true)],
+							next_cursor: `${asks + 1}`
+						};
+			});
+			await go('/alerts/1');
+			const retry = page.getByRole('button', { name: 'Retry' });
+			const asked = () => mock.calls('listAlerts').length;
+			// Every page up to the refused one, twice; then nothing until the reader asks.
+			const steady = async (n: number) => {
+				await expect(retry).toBeVisible();
+				await expect.poll(asked, { intervals: [200, 200, 200, 200, 200] }).toBe(n);
+				await frames(page);
+				expect(asked()).toBe(n);
+			};
+			await steady(2 * bad);
+			await expect(page.getByTestId('alert-row-5')).toBeVisible();
+			await retry.click();
+			// The refused page, then all of them: a Retry starts the list over once more.
+			await expect.poll(asked).toBe(3 * bad + 1);
+			await steady(3 * bad + 1);
+		});
+
 	test('a later page appends; a bad cursor starts over', async ({ page, go, mock }) => {
 		mock.on('getSavedSearch', { ...LANTERN, unread: 0 });
 		mock.on('markAlertsRead', { ok: true });
@@ -464,7 +547,9 @@ test.describe('one alert', () => {
 		await go('/alerts/1');
 		await expect(page.getByTestId('alert-row-6')).toBeVisible();
 		// The list pages by itself once its end is reached; the bad cursor restarts from page 1.
-		await expect.poll(() => pages).toBeGreaterThanOrEqual(2);
+		// Then the next page comes: it stayed out for good when the new page 1 was as long as the old.
+		await expect(page.getByTestId('alert-row-4')).toBeVisible();
+		expect(pages).toBe(4);
 	});
 
 	test('deleting from the page asks first, then goes to the list', async ({ page, go, mock }) => {
