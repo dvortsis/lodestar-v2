@@ -133,7 +133,8 @@ pub struct CompanionLogin {
 }
 
 /// Why the last start of a companion Lodestar installed failed, where
-/// there's something you can do about it. It's stopped.
+/// there's something you can do about it. It's stopped. One whose first
+/// start failed (`start_…`) isn't installed: the install was undone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CompanionFailure {
     /// `host_settings_refused` (it refused its own settings),
@@ -144,8 +145,12 @@ pub struct CompanionFailure {
     /// time, or something else answered on its port),
     /// `downloads_home` (its downloads folder is a home folder, holds one or
     /// is hidden in one),
-    /// `api_key_missing` (Lodestar has no key for it: make a new one) or
-    /// `settings_damaged` (its settings file can't be read).
+    /// `api_key_missing` (Lodestar has no key for it: make a new one),
+    /// `settings_damaged` (its settings file can't be read),
+    /// `start_not_made` (no process could be started for it),
+    /// `start_port_taken` (another program holds its port),
+    /// `start_ended` (it started and ended by itself) or
+    /// `start_no_answer` (it started and didn't answer on its port).
     pub code: String,
     /// The settings file that holds `setting`, or that's damaged, on this
     /// computer; null when neither is so.

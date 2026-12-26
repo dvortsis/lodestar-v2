@@ -8,7 +8,7 @@ vi.mock('$app/paths', () => ({ resolve: (route: string) => route }));
 const get = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/client', async (original) => ({
 	...(await original<typeof import('$lib/api/client')>()),
-	api: { get }
+	api: { get, post: async () => {} }
 }));
 
 const { default: Page } = await import('../../../routes/t/[hash]/+page.svelte');

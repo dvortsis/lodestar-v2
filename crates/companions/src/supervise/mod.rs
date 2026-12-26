@@ -177,6 +177,12 @@ pub struct Status {
     pub restarts: u32,
     /// How its last run ended: its exit code, or 128 + the signal.
     pub last_exit: Option<i32>,
+    /// The same, if its last run ended by itself. `None` if it was stopped,
+    /// also after its health checks failed.
+    pub ended: Option<i32>,
+    /// Why its last start wasn't made: the [`SpawnError`] code. Cleared
+    /// once a process starts.
+    pub not_started: Option<&'static str>,
     /// Which run of it this is: one more at each start of the process, so
     /// a restart is told apart from the run before (`bind`). Its own
     /// health checks moving it between running and unhealthy don't change
@@ -405,6 +411,8 @@ impl Supervisor {
             state: if held { State::Held } else { State::Starting },
             restarts: 0,
             last_exit: None,
+            ended: None,
+            not_started: None,
             run: 0,
             up: false,
             pid: None,
@@ -618,12 +626,12 @@ async fn supervise(
         }
         let port_busy = match loopback_port(&c) {
             Some(p) if cleared => still_taken(p).await,
-            _ => false,
+            _ => None,
         };
         let spawned = if !cleared {
             Err(SpawnError::Lingering)
-        } else if port_busy {
-            Err(SpawnError::Start(std::io::ErrorKind::AddrInUse))
+        } else if let Some(kind) = port_busy {
+            Err(SpawnError::Start(kind))
         } else {
             let (spec, h, prepare) = (c.spawn.clone(), hook.clone(), c.prepare.clone());
             tokio::task::spawn_blocking(move || {
@@ -635,6 +643,7 @@ async fn supervise(
             .await
             .unwrap_or(Err(SpawnError::Start(std::io::ErrorKind::Other)))
         };
+        status.send_modify(|s| s.not_started = spawned.as_ref().err().map(SpawnError::code));
         let ended = match spawned {
             Ok(started) => {
                 let (ended, left) =
@@ -650,6 +659,7 @@ async fn supervise(
                 | SpawnError::ReservedId),
             ) => {
                 parked = Some(Attention::Refused(e.code()));
+                given_up(&c.spawn.id, &status);
                 continue;
             }
             Err(_) => Ended::Crashed {
@@ -670,7 +680,7 @@ async fn supervise(
                 }
                 in_a_row = in_a_row.saturating_add(1);
                 let now = Instant::now();
-                crashes.push_back((now, port_busy));
+                crashes.push_back((now, port_busy.is_some()));
                 while crashes
                     .front()
                     .is_some_and(|(at, _)| now.duration_since(*at) >= t.crash_window)
@@ -685,6 +695,7 @@ async fn supervise(
                     } else {
                         Attention::CrashLoop
                     });
+                    given_up(&c.spawn.id, &status);
                     continue;
                 }
                 let delay = backoff(in_a_row, &t);
@@ -715,34 +726,29 @@ fn loopback_port(c: &Companion) -> Option<u16> {
     }
 }
 
-/// Whether another program already holds `127.0.0.1:port`: a listener
-/// bound there and dropped at once. Only "in use" (or, on Windows, an
-/// exclusive hold's "access denied") counts; any other failure leaves the
-/// start to the companion.
-fn port_taken(port: u16) -> bool {
-    match std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) {
-        Ok(_) => false,
-        Err(e) => {
-            e.kind() == std::io::ErrorKind::AddrInUse
-                || (cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied)
-        }
-    }
+/// Why `127.0.0.1:port` can't be listened on, if another program holds it:
+/// a listener bound there and dropped at once. Only "in use" (or, on
+/// Windows, "access denied": an exclusive hold, or a port Windows keeps for
+/// itself) counts; any other failure leaves the start to the companion.
+fn port_taken(port: u16) -> Option<std::io::ErrorKind> {
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+    let bound = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port));
+    let kind = bound.err()?.kind();
+    (kind == AddrInUse || (cfg!(windows) && kind == PermissionDenied)).then_some(kind)
 }
 
 /// How long a port found in use may take to come free before the start
 /// counts it: what an earlier run started may still be exiting.
 const PORT_GRACE: Duration = Duration::from_secs(2);
 
-/// Whether `127.0.0.1:port` is still in use after [`PORT_GRACE`], looked
-/// at every 100 ms.
-async fn still_taken(port: u16) -> bool {
+/// [`port_taken`], if it still is after [`PORT_GRACE`], looked at every
+/// 100 ms.
+async fn still_taken(port: u16) -> Option<std::io::ErrorKind> {
     let until = Instant::now() + PORT_GRACE;
     loop {
-        if !port_taken(port) {
-            return false;
-        }
+        let kind = port_taken(port)?;
         if Instant::now() >= until {
-            return true;
+            return Some(kind);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -812,11 +818,11 @@ async fn run(
     collect.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut failures = 0u32;
     let mut check: Option<Check<'_>> = None;
-    let (ended, exit) = loop {
+    let (ended, exit, by_itself) = loop {
         tokio::select! {
             r = child.wait() => {
                 down();
-                break (Ended::Crashed { ran: began.elapsed() }, r.ok().map(exit_code));
+                break (Ended::Crashed { ran: began.elapsed() }, r.ok().map(exit_code), true);
             }
             _ = collect.tick(), if contain::is_on() => {
                 drop(tokio::task::spawn_blocking(contain::reap_exited));
@@ -847,7 +853,7 @@ async fn run(
                 if failures >= t.health_failures {
                     down();
                     let exit = stop_child(&mut child, c.stop.as_deref(), t.stop_deadline).await;
-                    break (Ended::Crashed { ran: began.elapsed() }, exit);
+                    break (Ended::Crashed { ran: began.elapsed() }, exit, false);
                 }
             }
             cmd = control.recv() => {
@@ -860,14 +866,17 @@ async fn run(
                 };
                 down();
                 let exit = stop_child(&mut child, c.stop.as_deref(), t.stop_deadline).await;
-                break (ended, exit);
+                break (ended, exit, false);
             }
         }
     };
     drop(check);
     // At once, right after the leader's wait: what it started goes with it.
     group.kill();
-    status.send_modify(|s| s.last_exit = exit);
+    status.send_modify(|s| {
+        s.last_exit = exit;
+        s.ended = exit.filter(|_| by_itself);
+    });
     // Reaped: its pid isn't ours any more. One that didn't die within the
     // kill wait keeps its record, so the init's hook and the next start
     // find it too, and stays registered, so no sweep reaps it.
@@ -892,11 +901,21 @@ async fn run(
 
 /// Logs that `id` didn't stop cleanly: its catalogue id only.
 fn stop_incomplete(id: &CompanionId) {
-    let label = crate::catalogue::builtin()
+    lodestar_log::log_event!(crate::log_events::STOP_INCOMPLETE, companion = label(id));
+}
+
+/// Logs why `id` isn't started again until you say so.
+fn given_up(id: &CompanionId, status: &watch::Sender<Status>) {
+    let why = crate::manager::Outcome::of(&status.borrow());
+    why.log(label(id));
+}
+
+/// `id`'s catalogue id, for a log.
+fn label(id: &CompanionId) -> &'static str {
+    crate::catalogue::builtin()
         .ok()
         .and_then(|c| c.get(id.as_str()))
-        .map_or("unknown", |e| e.id.as_str());
-    lodestar_log::log_event!(crate::log_events::STOP_INCOMPLETE, companion = label);
+        .map_or("unknown", |e| e.id.as_str())
 }
 
 /// The output readers, aborted when dropped, so none outlives its run
