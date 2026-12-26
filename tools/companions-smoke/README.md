@@ -4,6 +4,7 @@ X-cmp-real-smoke's test of the real, pinned companions under `packaging/systemd/
 
 ## Files
 - `smoke.py`: the stages. It needs root and systemd, installs Lodestar's service and doesn't clean up, so never run it on a computer you use.
+- `windows.py`: Prowlarr under the Windows service, with `smoke.py`'s stages. It needs an administrator and the MSI. Decisions: `docs/decisions/2026-12-26-X-cmp-real-smoke-win.md`.
 - `lib.py`: the API client, the report and the parsers.
 - `test_smoke.py`: tests that run anywhere: `python3 -I -m unittest discover -s tools/companions-smoke -p 'test_*.py' -v`.
 

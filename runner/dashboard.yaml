@@ -1038,6 +1038,7 @@ placement:
   - X-cmp-handover-followups
   - X-cmp-egress-api
   - X-cmp-real-smoke
+  - X-cmp-real-smoke-win
   - X-cmp-first-start
   - X-cmp-first-start-b
   - X-cmp-temp-folder
