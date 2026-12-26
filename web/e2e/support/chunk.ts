@@ -4,8 +4,8 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 
-/** `module`: a path from web/. */
-export async function chunk(page: Page, module: string) {
+/** The file of the one chunk `module` is in, as its URL ends. */
+export function chunkFile(module: string): string {
 	const graph = JSON.parse(
 		readFileSync(new URL('../../.svelte-kit/output/chunk-graph.json', import.meta.url), 'utf8')
 	) as { chunks: Record<string, { modules: string[] }> };
@@ -13,7 +13,12 @@ export async function chunk(page: Page, module: string) {
 		graph.chunks[file]!.modules.some((id) => id.replaceAll('\\', '/').endsWith(`/web/${module}`))
 	);
 	expect(files, `the chunk with ${module}`).toHaveLength(1);
-	const file = files[0]!;
+	return files[0]!;
+}
+
+/** `module`: a path from web/. */
+export async function chunk(page: Page, module: string) {
+	const file = chunkFile(module);
 	const held: (() => void)[] = [];
 	const gate = {
 		mode: 'pass' as 'pass' | 'hold' | 'fail',

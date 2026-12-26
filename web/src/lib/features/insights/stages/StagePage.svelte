@@ -26,6 +26,7 @@
 	import Button from '$lib/ui/controls/Button.svelte';
 	import SegmentedControl from '$lib/ui/controls/SegmentedControl.svelte';
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
+	import { part } from '$lib/ui/part/part';
 	import { lastIsOpen } from '../overview/model';
 	import ChartPanel from '../overview/ChartPanel.svelte';
 	import type { Route } from '../overview/href';
@@ -126,7 +127,7 @@
 	let Workers = $state.raw<typeof import('../workers/WorkerBreakdown.svelte').default>();
 	$effect(() => {
 		if (byWorker?.length && !Workers)
-			void import('../workers/WorkerBreakdown.svelte').then((mod) => (Workers = mod.default));
+			void part(import('../workers/WorkerBreakdown.svelte')).then((c) => (Workers = c));
 	});
 	const key = $derived(JSON.stringify([stage, query, reason]));
 	$effect(() => {
@@ -673,7 +674,7 @@
 					{/if}
 				</section>
 
-				{#if Workers && (stage === 'discover' || stage === 'fetch')}
+				{#if Workers && byWorker?.length && (stage === 'discover' || stage === 'fetch')}
 					<Workers {stage} {byWorker} />
 				{/if}
 

@@ -1784,8 +1784,9 @@ export default [
 	// measured 18,661 B.
 	// X-va-dialogs (runner grant, 2026-12-24): 18,670 → 18,672 B, measured 18,672 B: the shared modal's changes.
 	// + what to do when a mail test is refused, in both languages (X-sec-SD-26, runner grant,
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 19,181 → 19,318 B, measured 19,306 B (+139 B): what to do when a part can't load.
 	// 2026-12-24): 18,672 → 19,181 B, measured 19,181 B.
-	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19181 B'),
+	entry('Settings connection screens (on demand)', settingsConnectionsLazy, '19318 B'),
 	// The listener approval step (X-sec-S6-18b), beyond a section's first view and the connection
 	// screens' parts.
 	entry(
@@ -2275,8 +2276,10 @@ export default [
 	// foot both views share, Table's in its box, and hover actions down to the title's end at large text.
 	// X-search-recheck-line (runner grant, 2026-12-24): 48,347 (main, with Vite 8.4.5) → 48,476 B, measured 48,476 B (+129 B): the line that says
 	// stored torrents are being checked again changes only with a new query's rows or without rows, and is read again with each search.
+	// X-part-missing (2026-12-26, measured + 12 B): 48,488 → 48,714 B, measured 48,702 B (+221 B): what to do when a part can't load.
+	// 127 B of it is one small chunk that several views share, counted in each; the runner asked for under 200 B.
 	// X-va-page-frame-a (runner, 2026-12-25): 48,476 → 48,488 B, measured 48,485 B (+9 B): chunk names.
-	entry('Search results (lazy)', resultsFirst, '48488 B'),
+	entry('Search results (lazy)', resultsFirst, '48714 B'),
 	// RX-2 (runner §2.26): the query bar's lazy part (Live, the editor and the tokenizer, and what only
 	// they load), gated from now on at measured + 32 B: 22,517 B on main, 22,875 B with the pattern token,
 	// the caret-in-a-pattern check autocomplete and the error line share, and the held error (+358 B).
@@ -2450,8 +2453,10 @@ export default [
 	// as Settings companions parts.
 	// X-search-style-retry (runner §2.26): 29,003 → 29,027 B, as measured (+24 B): Vite 8.4.5's chunks.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 29,027 → 29,048 B, measured 29,040 B (+13 B): the words the drawer and the page share.
+	// X-part-missing (2026-12-26, measured + 12 B): 29,064 → 29,321 B, measured 29,309 B (+268 B): what to do when a part can't load.
+	// 127 B of it is one small chunk that several views share, counted in each; the runner asked for under 200 B.
 	// X-va-page-frame-b (runner's under-40 B rule, 2026-12-25): 29,048 → 29,064 B, measured 29,056 B (+16 B): the box around what follows the summary.
-	entry('Detail drawer (own JS + CSS)', drawerView, '29064 B'),
+	entry('Detail drawer (own JS + CSS)', drawerView, '29321 B'),
 	// Raised by the runner (§2.26): +~40 B gzip noise from re-hashed chunk names, no code change in the route (#275).
 	// Raised by the runner (§2.26): +35 B from the chunk re-split when /logs was added (S-logs-1).
 	// runner §2.26, S-send: Send to client, the §10.5 primary action (+~0.16 KB)
@@ -2474,8 +2479,10 @@ export default [
 	// X-detail-attributes-ui (runner §2.26): 15.71 KB → 15,744 B, measured 15,718 B (+13 B, the message barrel); rounded up to 64 B.
 	// X-row-rail (runner §2.26, 2026-11-28): 15,744 → 15,808 B, measured 15,748 B (+4 B), rounded up to 64 B.
 	// X-va-page-frame-a (runner grant, 2026-12-25): 16,192 → 16,344 B, measured 16,336 B (+144 B): the page of a torrent that isn't there loads
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 16,344 → 16,461 B, measured 16,449 B (+154 B): what to do when a part can't load.
 	// on demand, in the page's place.
-	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16344 B'),
+	routeEntry('/t/[hash] route (own JS + CSS)', torrentView, '16461 B'),
+	// X-part-missing (runner grant, 2026-12-26: measured + 12 B): 51,493 → 51,526 B, measured 51,514 B (+68 B): what to do when a part can't load.
 	entry(
 		'Detail sections (on demand)',
 		[
@@ -2494,7 +2501,7 @@ export default [
 		// X-gs-followups: 47.87 → 47.44 KB, measured 47,433 B. Related no longer imports open.ts (the
 		// drawer hands it the open function), and the siblings loader Parsed and Related now share
 		// counts in Related's entry. Earlier, GS-4 (runner §2.26): 47.49 → 47.87 KB for that import.
-		'51493 B' // X-va-dialogs (runner grant, 2026-12-23): 51,370 → 51,493 B, measured 51,493 B: the same modal changes as Settings companions parts. Earlier: X-va-results-list (runner grant, 2026-12-23): 51,137 → 51,370 B, measured 51,370 B (51,117 B on main): the file tree's list takes a page-scroll module (it passes none). Earlier: runner §2.26, X-dra-blockers: measured 51,105 B with the stacked tracker rows and focusable scroller, + 32 B (was 50,720 B). Earlier: X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
+		'51526 B' // X-va-dialogs (runner grant, 2026-12-23): 51,370 → 51,493 B, measured 51,493 B: the same modal changes as Settings companions parts. Earlier: X-va-results-list (runner grant, 2026-12-23): 51,137 → 51,370 B, measured 51,370 B (51,117 B on main): the file tree's list takes a page-scroll module (it passes none). Earlier: runner §2.26, X-dra-blockers: measured 51,105 B with the stacked tracker rows and focusable scroller, + 32 B (was 50,720 B). Earlier: X-crfix-web (runner §2.26, 2026-12-05): +87 B measured, the slow retry of a rejected /events stream (WEBCORE-03) in the shared events chunk; was 50,624 B. Earlier: X-detail-attributes-ui (runner §2.26): 47.52 KB → 50,624 B, measured 50,577 B (+3.0 kB: the Release list with Compare's shared label tables and messages, so both views word a torrent alike; the list's own formatters and 16 service names are about 0.2 kB of it); rounded up to 64 B. Earlier: X-labels (runner §2.26): 38,605 → 38,811 B, Found by in Differences and the composition text. Earlier: runner §2.26, SRC-17: the claim differences load here (37,520 B → 38,608 B; measured 1.04 kB over, rounded up to 64 B). Earlier: runner FX-5 incl. review fixes §2.26: 37.31 → 37.52 (I1 tree height + P4 parsed rows, +~0.2 KB). Earlier: runner 2026-11-01 (§2.26, FX-1): +4 B chunk reshuffle. Owner ruling, 2026-10-30: see the Alerts entries. Runner, 2026-11-01, X-detail-headroom
 		// (§2.26): the event client and SSE (visibility-events.ts) moved here from the drawer and /t
 		// first views (-2.2 KB each). Alone they compress worse (+0.25 KB net here), and the magnet
 		// error toasts add ~0.17 KB. Was 34.5 KB.

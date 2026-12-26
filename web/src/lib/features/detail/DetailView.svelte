@@ -3,10 +3,12 @@
 	// the primary action live in the container's header (the Drawer's, or the page's h1). Everything
 	// below the fold (Contents, Parsed) and the error states load as separate chunks when needed, to
 	// keep the first load inside the 15 KB budget (§10.1).
+	import type { Component } from 'svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import Skeleton from '$lib/ui/feedback/Skeleton.svelte';
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import { showBidi } from '$lib/util/bidi';
+	import { missing, part } from '$lib/ui/part/part';
 	import { whenVisible } from './visible';
 	import Provenance from './provenance/Provenance.svelte';
 	import RelatedMount from './related/RelatedMount.svelte';
@@ -41,26 +43,31 @@
 	let contentsAsked = false;
 	let parsedAsked = false;
 	let swarmAsked = false;
+	// What the section holds until then, or instead.
+	let SwarmBody = $state.raw<Component<{ lines?: number }>>(Skeleton);
 	let technicalAsked = false;
 	function loadContents() {
 		if (contentsAsked) return;
 		contentsAsked = true;
-		void import('./Contents.svelte').then((mod) => (Contents = mod.default));
+		void part(import('./Contents.svelte')).then((c) => (Contents = c));
 	}
 	function loadParsed() {
 		if (parsedAsked) return;
 		parsedAsked = true;
-		void import('./parsed/Parsed.svelte').then((mod) => (Parsed = mod.default));
+		void part(import('./parsed/Parsed.svelte')).then((c) => (Parsed = c));
 	}
 	function loadSwarm() {
 		if (swarmAsked) return;
 		swarmAsked = true;
-		void import('./swarm/Swarm.svelte').then((mod) => (Swarm = mod.default));
+		void import('./swarm/Swarm.svelte').then(
+			(mod) => (Swarm = mod.default),
+			() => missing().then((c) => (SwarmBody = c))
+		);
 	}
 	function loadTechnical() {
 		if (technicalAsked) return;
 		technicalAsked = true;
-		void import('./TechnicalDetails.svelte').then((mod) => (Technical = mod.default));
+		void part(import('./TechnicalDetails.svelte')).then((c) => (Technical = c));
 	}
 	// The full page has no fold to scroll to: its sections load at once, so it settles to one layout.
 	$effect(() => {
@@ -75,12 +82,12 @@
 	// adult content on), so for everyone else its chunk never loads.
 	$effect(() => {
 		if (error && !ErrorState)
-			void import('./ErrorState.svelte').then((mod) => (ErrorState = mod.default));
+			void part(import('./ErrorState.svelte')).then((c) => (ErrorState = c));
 		if (detail?.adult_enrichment)
-			void import('./adult/AdultEnrichment.svelte').then((mod) => (Adult = mod.default));
+			void part(import('./adult/AdultEnrichment.svelte')).then((c) => (Adult = c));
 		// Likewise "Identified as": the API omits the field when it has nothing to show.
 		if (detail?.identified_as && !Identified)
-			void import('./identified/Identified.svelte').then((mod) => (Identified = mod.default));
+			void part(import('./identified/Identified.svelte')).then((c) => (Identified = c));
 	});
 </script>
 
@@ -105,8 +112,11 @@
 		<Summary {detail} {hit} {level} />
 		<div class="ls-detail-main">
 			<Provenance provenance={detail.provenance} {level} />
-			{#if Identified}<Identified {detail} {level} />{/if}
-			{#if Adult}<Adult {detail} {level} />{/if}
+			{#if Identified && detail.identified_as?.alternatives?.length}<Identified
+					{detail}
+					{level}
+				/>{/if}
+			{#if Adult && detail.adult_enrichment}<Adult {detail} {level} />{/if}
 			<section
 				class="ls-detail-section"
 				aria-labelledby="detail-h-contents"
@@ -147,9 +157,9 @@
 				{#if Swarm}
 					<Swarm {detail} {level} />
 				{:else}
-					<div class="ls-detail-section" aria-busy="true">
+					<div class="ls-detail-section" aria-busy={SwarmBody === Skeleton}>
 						<div role="heading" aria-level={level}>{m.detail_section_swarm()}</div>
-						<Skeleton lines={3} />
+						<SwarmBody lines={3} />
 					</div>
 				{/if}
 			</div>

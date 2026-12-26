@@ -17,6 +17,7 @@
 
 	const bare = $derived(isBareRoute(page.url.pathname));
 	let Chrome = $state<typeof import('./Chrome.svelte').default>();
+	let later: typeof import('./later') | undefined;
 	const connection = $derived(bare ? 'ok' : (statusRef.current?.connection ?? 'ok'));
 	const unreachable = $derived(connection === 'unreachable');
 
@@ -101,9 +102,10 @@
 		// hook owns W5's single `onLoginRequired` slot.
 		let gone = false;
 		let uninstall: (() => void) | undefined;
-		void import('$lib/features/auth/session.svelte').then(
-			(auth) => {
-				if (!gone) uninstall = auth.installAuthHandlers();
+		void import('./later').then(
+			(mod) => {
+				later = mod;
+				if (!gone) uninstall = mod.installAuthHandlers();
 			},
 			() => {}
 		);
@@ -112,6 +114,12 @@
 			uninstall?.();
 		};
 	});
+
+	/** A tap on the static bar's menu button. */
+	const onMenu = (e?: Event) =>
+		e?.type !== 'keydown' &&
+		e?.target instanceof Element &&
+		!!e.target.closest('#boot-header .x-large\\:hidden');
 
 	// The chrome (full top bar, palette, toaster, stream) waits for the first interaction, or
 	// CHROME_AFTER_MS, so the bare page's load never fetches it (§10.1: the 102,400-byte budget;
@@ -128,10 +136,7 @@
 			if (e?.type === 'focusin' && e.target === document.body) return;
 			stop();
 			// A tap on the static menu button (inert until now) opens the real one once it exists.
-			const menu =
-				e?.type !== 'keydown' &&
-				e?.target instanceof Element &&
-				!!e.target.closest('#boot-header .x-large\\:hidden');
+			const menu = onMenu(e);
 			void import('./Chrome.svelte').then(
 				async (mod) => {
 					want = focusKey(document.activeElement) ?? want;
@@ -141,8 +146,15 @@
 					const button = document.getElementById('menu-button');
 					if (menu && button?.getAttribute('aria-expanded') === 'false') button.click();
 				},
-				() => {}
-			); // the static bar stays, with its links
+				// The static bar stays, with its links. On a phone they're behind the menu, so a press
+				// on that reloads the page (only a press, so it can't loop); offline, a line says so.
+				() => {
+					const again = () =>
+						navigator.onLine ? location.reload() : slot && later?.headerFailed(slot);
+					addEventListener('click', (e) => onMenu(e) && again());
+					if (menu) again();
+				}
+			);
 		};
 		const timer = setTimeout(go, CHROME_AFTER_MS);
 		for (const e of ENGAGED) addEventListener(e, go, { capture: true, passive: true });
