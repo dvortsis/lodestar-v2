@@ -402,6 +402,13 @@ class Own(unittest.TestCase):
                 self.assertIn("for this session: [hidden]", told)
                 self.assertNotIn("aB3dE", told)
                 self.assertNotIn("xY9", told)
+                logs = Path(d) / "qBittorrent/data/logs"
+                logs.mkdir(parents=True)
+                (logs / "qbittorrent.log").write_text("(N) 1 - qBittorrent started\n")
+                self.assertEqual(mine.sign_ins(), 0)
+                with open(logs / "qbittorrent.log", "a") as log:
+                    log.write("(N) 2 - WebAPI login success. IP: ::ffff:127.0.0.1\n")
+                self.assertEqual(mine.sign_ins(), 1)
             finally:
                 mine.stop()
 

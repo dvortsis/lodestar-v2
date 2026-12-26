@@ -12,7 +12,7 @@ X-cmp-real-smoke's test of the real, pinned companions under `packaging/systemd/
 1. **Set up:** Lodestar runs under the shipped unit. A drop-in sets its address and turns the DHT and updates off; it changes no hardening.
 2. **Prowlarr:** install, health, its login and its listening address, under both choices of **Ask for a login**, each right after the change and after restarts of Prowlarr and Lodestar.
 3. **qBittorrent:** the shipped unit lets it write to no downloads folder, so the install is refused, as the guide says. With one folder opened (`ReadWritePaths=`), it's installed, looked at, restarted and removed.
-4. **A qBittorrent of your own:** the program from stage 3, under another account, goes through the guided steps.
+4. **A qBittorrent of your own:** the program from stage 3, under another account, goes through the guided steps. Its port was Lodestar's own qBittorrent's a moment before, so Lodestar is restarted first, as its dialog says.
 
 **When an install fails,** the report gets Lodestar's own reason, the service's processes meanwhile and what the smoke's firewall refused. The same install is then made once more with the service's system calls recorded (`strace`): what it starts, how that ends and what the system refuses. The check stays failed.
 

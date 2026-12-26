@@ -538,13 +538,23 @@ class Smoke:
             self.report.need("guided: it takes the address", r.status == 200, r.code)
             r = api.call("POST", "/companions/qbittorrent/paste", {"value": temporary})
             self.report.need("guided: it takes the temporary password", r.status == 204, r.code)
+            # The port was Lodestar's own qBittorrent's until a moment ago, and
+            # counts as that until Lodestar restarts, as its dialog says.
+            r = api.call("POST", "/companions/qbittorrent/plan")
+            self.report.check("guided: on a port Lodestar's own just had, it waits for a restart of Lodestar", r.code == "companion_not_ready", r.code)
+            self.service.restart()
+            self.signed_in()
+            self.quiet("after the restart ahead of the guided steps")
             r = api.call("POST", "/companions/qbittorrent/plan")
             listener = r.json().get("listener") or {}
             self.report.need(
                 "guided: another account's program is named before it gets a password",
                 r.code == "listener_untrusted" and listener.get("id") == str(mine.uid), f"{r.code} {json.dumps(listener)}")
+            # Its log is written every other second.
+            self.report.check("guided: it got no password until it was approved", not wait(mine.sign_ins, 5), str(mine.sign_ins()))
             r = api.call("POST", "/companions/qbittorrent/plan", {"listener_id": listener["id"]})
             self.report.need("guided: once approved, it signs in and plans", r.status == 200, r.code)
+            self.report.check("guided: its own log has that sign-in", bool(wait(mine.sign_ins, 10)))
             settings = r.json()["settings"]
             self.report.note("guided: the settings it plans", ", ".join(settings))
             self.report.check("guided: it plans a new password", "webui.password" in settings)
@@ -570,7 +580,7 @@ class OwnQBittorrent:
     what it says to itself until there's enough of it."""
 
     def __init__(self, program: Path, home: Path, **account):
-        self.uid, self._said = account.get("user"), []
+        self.uid, self._home, self._said = account.get("user"), home, []
         ours, its = os.openpty()
         try:
             self._child = subprocess.Popen(
@@ -594,6 +604,11 @@ class OwnQBittorrent:
 
     def temporary(self) -> str | None:
         return temporary_password(self.said())
+
+    def sign_ins(self) -> int:
+        """How many sign-ins its log has, taken or refused."""
+        logs = [x.read_text(errors="replace") for x in self._home.rglob("qbittorrent.log")]
+        return sum("webapi login" in line.lower() for log in logs for line in log.splitlines())
 
     def told(self) -> list[str]:
         """What it said last, without what follows the word password."""
