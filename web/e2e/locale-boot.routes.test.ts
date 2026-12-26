@@ -50,6 +50,29 @@ test('a saved zh language shows zh after a reload', async ({ page, go, mock }) =
 	await expect(page.locator('html')).toHaveAttribute('lang', 'zh');
 });
 
+// The first visit follows the browser; a saved language beats it, both ways.
+for (const [browser, saved, lang, title] of [
+	['zh-CN', null, 'zh', '搜索'],
+	['en-US', null, 'en', 'Search'],
+	['fr-FR', null, 'en', 'Search'],
+	['zh-CN', 'en', 'en', 'Search'],
+	['en-US', 'zh', 'zh', '搜索']
+] as const)
+	test.describe(`a ${browser} browser, saved language: ${saved ?? 'none'}`, () => {
+		test.use({ locale: browser });
+		test(`shows ${lang}`, async ({ page, go }) => {
+			await liveEvents(page);
+			if (saved)
+				await page.addInitScript((language) => {
+					localStorage.setItem('lodestar.region', JSON.stringify({ language }));
+				}, saved);
+			await go('/search');
+			await expect(page.locator('html')).toHaveAttribute('lang', lang);
+			await expect(page.locator('h1')).toHaveText(title);
+			await expect(page).toHaveTitle(`${title} · Lodestar`);
+		});
+	});
+
 // 2026-10-22 23:30 UTC is already the 23rd in Tokyo and still the 22nd in Los Angeles.
 const AT = Date.UTC(2026, 9, 22, 23, 30) / 1000;
 for (const [zone, day] of [

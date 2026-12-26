@@ -677,6 +677,10 @@ impl Work for Probe {
         self.rt.holding()
     }
 
+    fn relist(&mut self) -> bool {
+        self.rt.relist()
+    }
+
     fn listed(&mut self, answer: lodestar_cluster::proto::ReconcileAnswer) {
         self.rt.listed(answer);
     }

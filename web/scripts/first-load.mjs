@@ -150,6 +150,65 @@ export function svelteBarrel() {
 	};
 }
 
+const KIT_CLIENT = '/@sveltejs/kit/src/runtime/client/client.js';
+
+/**
+ * SvelteKit's client takes `svelte` whole: `import * as svelte`, then `const { onMount, tick } = svelte`.
+ * That use of the namespace as a value keeps every export of `svelte` in the first load, the ones
+ * nobody calls included. As `svelte.onMount` and `svelte.tick` the bundler drops the rest. The build
+ * stops if kit's client isn't there or no longer reads as expected, so the saving can't go unseen.
+ * @returns {import('vite').Plugin}
+ */
+export function kitSvelteNames() {
+	let seen = false;
+	return {
+		name: 'lodestar-kit-svelte-names',
+		apply: 'build',
+		enforce: 'pre',
+		applyToEnvironment: (environment) => environment.name === 'client',
+		transform(code, id) {
+			if (!clean(id).endsWith(KIT_CLIENT)) return null;
+			seen = true;
+			const ast = parseAst(code);
+			const ns = ast.body
+				.filter((n) => n.type === 'ImportDeclaration' && n.source.value === 'svelte')
+				.flatMap((/** @type {any} */ n) => n.specifiers)
+				.find((s) => s.type === 'ImportNamespaceSpecifier')?.local;
+			/** @type {[number, number, string][]} */
+			const edits = [];
+			let ok = !!ns;
+			walk(ast, null, (node, parent) => {
+				if (!ns || node.type !== 'Identifier' || node.name !== ns.name || node.start === ns.start)
+					return;
+				if (parent?.type === 'MemberExpression' && parent.object === node && !parent.computed)
+					return;
+				const names = parent?.type === 'VariableDeclarator' && parent.id.type === 'ObjectPattern';
+				if (!names || !parent.id.properties.every(isPlainName)) return void (ok = false);
+				const list = parent.id.properties.map((/** @type {any} */ p) => {
+					return `${p.value.name} = ${ns.name}.${p.key.name}`;
+				});
+				edits.push([parent.start, parent.end, list.join(', ')]);
+			});
+			if (!ok || !edits.length)
+				this.error(`kit-svelte-names: ${KIT_CLIENT} doesn't take \`svelte\` apart as expected`);
+			edits.sort((a, b) => b[0] - a[0]);
+			let out = code;
+			for (const [start, end, text] of edits) out = out.slice(0, start) + text + out.slice(end);
+			return { code: out, map: null };
+		},
+		generateBundle() {
+			if (!seen) this.error(`kit-svelte-names: ${KIT_CLIENT} isn't in the build any more`);
+		}
+	};
+}
+
+/** `{ name }` or `{ name: other }` in a pattern: no default, no computed key, no rest. */
+const isPlainName = (/** @type {any} */ p) =>
+	p.type === 'Property' &&
+	!p.computed &&
+	p.key.type === 'Identifier' &&
+	p.value.type === 'Identifier';
+
 // ---- the search route's first load ------------------------------------------------------------
 
 const GENERATED = '.svelte-kit/generated/client-optimized/';
