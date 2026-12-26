@@ -98,7 +98,9 @@ test.describe('keyboard: Settings → About', () => {
 		await expect(
 			page.getByText('Nothing is sent unless you submit the issue on GitHub.')
 		).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Diagnostics', exact: true })).toBeFocused();
+		const heading = page.getByRole('heading', { name: 'Diagnostics', exact: true });
+		await expect(heading).toBeFocused();
+		await expect(heading).toBeInViewport();
 	});
 
 	test('offers a reload when the server runs another interface build', async ({ page, go }) => {

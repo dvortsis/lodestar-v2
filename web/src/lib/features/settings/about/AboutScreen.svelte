@@ -17,7 +17,7 @@
 	import { copyText } from '$lib/util/clipboard';
 	import Button from '$lib/ui/controls/Button.svelte';
 	import Banner from '$lib/ui/feedback/Banner.svelte';
-	import { FOCUS_RING, TARGET_MIN } from '$lib/ui/classes';
+	import { FOCUS_RING } from '$lib/ui/classes';
 	import Mono from '$lib/ui/labels/Mono.svelte';
 	import RelativeTime from '$lib/ui/labels/RelativeTime.svelte';
 	import { screens } from '../shell/screens';
@@ -122,7 +122,10 @@
 				}[s]();
 
 	async function copyVersion() {
-		if (info) copied = await copyText(versionText(info, uiBuild));
+		if (!info) return;
+		copied = await copyText(versionText(info, uiBuild));
+		// "Select the text": the details it's made of are folded.
+		if (copied === 'manual') unfold('about-build');
 	}
 	async function check() {
 		checking = true;
@@ -171,14 +174,15 @@
 	}
 	const newest = $derived(updates?.releases[0]);
 	// A link to a folded part (the Settings search, a bookmark) opens it, each time it's followed. After
-	// that the part is the reader's: nothing else on the page opens or folds it.
-	const unfold = () => {
-		const fold = document.getElementById(location.hash.slice(1))?.closest('details');
+	// that the part is the reader's; only a failed copy opens one.
+	const unfold = (id: string) => {
+		const fold = document.getElementById(id)?.closest('details');
 		if (fold) fold.open = true;
 	};
-	afterNavigate(unfold);
+	const arrive = () => unfold(location.hash.slice(1));
+	afterNavigate(arrive);
 	$effect(() => {
-		if (info) untrack(unfold);
+		if (info) untrack(arrive);
 	});
 	const SECTION = 'flex flex-col gap-3 border-t border-base-300 pt-6';
 	const FOLD = 'ls-focus cursor-pointer py-3';
@@ -195,6 +199,10 @@
 	<RelativeTime {seconds} timeZone={zone} /><span class="text-muted-text" aria-hidden="true"
 		>{` · ${formatDateTime(seconds, locale, { timeZone: zone })}`}</span
 	>
+{/snippet}
+<!-- A part whose code didn't load says so where it was asked for. -->
+{#snippet failure(part: typeof partFailed, text: string)}
+	{#if partFailed === part}<p role="alert" class="text-small text-error">{text}</p>{/if}
 {/snippet}
 {#snippet row(label: string, value: string | number | null | undefined)}
 	{#if value !== null && value !== undefined && value !== ''}
@@ -287,7 +295,7 @@
 				<p class="text-muted-text">{m.settings_about_support()}</p>
 				<!-- eslint-disable svelte/no-navigation-without-resolve -- an external https link, fixed in logic.ts -->
 				<a
-					class="btn btn-outline btn-sm border-field-border {FOCUS_RING} {TARGET_MIN}"
+					class="btn btn-outline btn-sm border-field-border {FOCUS_RING}"
 					href={SUPPORT}
 					target="_blank"
 					rel="noopener noreferrer"
@@ -383,6 +391,7 @@
 		{:else}
 			<div><Button onclick={openDiagnostics}>{m.settings_about_diagnostics_show()}</Button></div>
 		{/if}
+		{@render failure('diagnostics', m.settings_about_diagnostics_error())}
 	</section>
 
 	<section aria-labelledby="about-legal" class={SECTION}>
@@ -401,6 +410,7 @@
 				)}
 			</p>
 		{/if}
+		{@render failure('legal', m.settings_about_legal_error())}
 	</section>
 
 	<section aria-labelledby="about-licences" class={SECTION}>
@@ -416,6 +426,7 @@
 		{:else}
 			<div><Button onclick={openLicences}>{m.settings_about_licence_load()}</Button></div>
 		{/if}
+		{@render failure('licences', m.settings_about_licence_error())}
 	</section>
 
 	<section aria-labelledby="about-details" class={SECTION}>
@@ -529,13 +540,4 @@
 			</details>
 		</div>
 	</section>
-{/if}
-{#if partFailed}
-	<p role="alert" class="text-small text-error">
-		{partFailed === 'licences'
-			? m.settings_about_licence_error()
-			: partFailed === 'legal'
-				? m.settings_about_legal_error()
-				: m.settings_about_diagnostics_error()}
-	</p>
 {/if}

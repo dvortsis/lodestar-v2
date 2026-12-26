@@ -24,7 +24,7 @@
 </script>
 
 <pre
-	class="rounded-box border border-field-border p-3 font-mono text-small whitespace-pre-wrap"
+	class="rounded-box border border-field-border p-3 font-mono text-small wrap-anywhere whitespace-pre-wrap"
 	data-testid="about-diagnostics">{text}</pre>
 <div class="flex flex-wrap items-center gap-3">
 	<Button onclick={copy}>{m.settings_about_copy_diagnostics()}</Button>

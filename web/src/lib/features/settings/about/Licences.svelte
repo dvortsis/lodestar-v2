@@ -62,7 +62,7 @@
 	</p>
 	<ul>
 		{#each shown.slice(0, 100) as r, i (i)}
-			<li class="font-mono text-small">{r.name} {r.version} · {r.license}</li>
+			<li class="font-mono text-small wrap-anywhere">{r.name} {r.version} · {r.license}</li>
 		{/each}
 	</ul>
 {/if}

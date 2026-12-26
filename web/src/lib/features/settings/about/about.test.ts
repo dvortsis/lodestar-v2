@@ -3,7 +3,9 @@
 import { render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { m } from '$lib/paraglide/messages.js';
+import { applyLocale } from '$lib/i18n/locale.svelte';
 import AboutScreen from './AboutScreen.svelte';
+import { info } from './testing/system';
 import {
 	diagnosticsText,
 	isStale,
@@ -16,51 +18,6 @@ import {
 	versionText,
 	type System
 } from './logic';
-
-const info = (over: Partial<System> = {}): System =>
-	({
-		address_change: null,
-		build: {
-			commit: '0123456789abcdef0123456789abcdef01234567',
-			date: 1_700_000_000,
-			rustc: 'rustc 1.90.0',
-			target: 'x86_64-unknown-linux-musl',
-			ui_build_id: 'ui-1'
-		},
-		channel: 'stable',
-		connections: [],
-		data: {
-			cold_bytes: null,
-			database_bytes: 1024,
-			dir: '/home/someone/lodestar',
-			filesystem_warning: null,
-			free_bytes: null,
-			index_bytes: null,
-			logs_bytes: null
-		},
-		data_formats: { index: 'v3-t2', rebuild: null, store_schema: 12 },
-		deployment: { image_digest: null, image_tag: '0.5.2', kind: 'docker' },
-		diagnostics: {
-			changed: [{ name: 'network.proxy_url', source: 'env' }],
-			logging: 'normal',
-			recent_errors: 0
-		},
-		fixture: false,
-		host: {
-			arch: 'x86_64',
-			cpus: 4,
-			memory_bytes: 2 ** 31,
-			os: 'linux',
-			time_zone: 'Europe/Berlin'
-		},
-		repository: 'https://github.com/example/lodestar',
-		restart: {} as System['restart'],
-		restart_required: [],
-		started_at: 1_700_000_000,
-		uptime_s: 90,
-		version: '0.5.2',
-		...over
-	}) as System;
 
 describe('stale-tab check', () => {
 	it('is stale only when both builds are known and differ', () => {
@@ -144,7 +101,10 @@ describe('the screen', () => {
 	const json = (body: unknown, status = 200) =>
 		new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 	beforeEach(() => vi.stubGlobal('fetch', vi.fn()));
-	afterEach(() => vi.unstubAllGlobals());
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		applyLocale('en');
+	});
 
 	it('offers a reload when the server runs another UI build', async () => {
 		vi.mocked(fetch).mockImplementation(async (input) =>
@@ -170,27 +130,32 @@ describe('the screen', () => {
 		expect(await screen.findByRole('heading', { name: 'Lodestar 0.5.2' })).toBeTruthy();
 		expect(await screen.findByText("Couldn't read the update state.")).toBeTruthy();
 	});
-	it('reads each connection as one line, with its spaces', async () => {
-		const connections = [
-			{
-				kind: 'workers',
-				state: 'on',
-				count: 2,
-				last_checked_at: Date.now() / 1000 - 3600,
-				settings: 'workers'
-			}
-		] as System['connections'];
-		vi.mocked(fetch).mockImplementation(async (input) =>
-			String(input).includes('/system') ? json(info({ connections })) : json({}, 500)
-		);
-		render(AboutScreen);
-		const link = await screen.findByRole('link', { name: 'Workers' });
-		const line = link.closest('li')!.cloneNode(true) as HTMLElement;
-		for (const el of line.querySelectorAll('.sr-only')) el.remove();
-		expect(line.textContent!.trim().replace(/\s+/g, ' ')).toMatch(
-			/^Workers: On · 2 enabled · last contact 1 hour ago · \S.*\d/
-		);
-	});
+	it.each([
+		['en', 'Workers', /^Workers: On · 2 enabled · last contact 1 hour ago · \S.*\d/],
+		['zh', '工作节点', /^工作节点: 开 · 已启用 2 项 · 上次连接 1小时前 · \S.*\d/]
+	] as const)(
+		'reads each connection as one line, with its spaces (%s)',
+		async (lang, name, line) => {
+			applyLocale(lang);
+			const connections = [
+				{
+					kind: 'workers',
+					state: 'on',
+					count: 2,
+					last_checked_at: Date.now() / 1000 - 3600,
+					settings: 'workers'
+				}
+			] as System['connections'];
+			vi.mocked(fetch).mockImplementation(async (input) =>
+				String(input).includes('/system') ? json(info({ connections })) : json({}, 500)
+			);
+			render(AboutScreen);
+			const link = await screen.findByRole('link', { name });
+			const item = link.closest('li')!.cloneNode(true) as HTMLElement;
+			for (const el of item.querySelectorAll('.sr-only')) el.remove();
+			expect(item.textContent!.trim().replace(/\s+/g, ' ')).toMatch(line);
+		}
+	);
 	it('prints the tagline once (the lockup), marks external links with an icon and shows dates as text', async () => {
 		vi.mocked(fetch).mockImplementation(async (input) =>
 			String(input).includes('/system')

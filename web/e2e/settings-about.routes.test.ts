@@ -83,7 +83,15 @@ for (const lang of ['en', 'zh'] as const)
 					expect(await wider()).toBeLessThanOrEqual(0);
 					await expectNoA11yViolations(page);
 
-					// Twice the text, with the folded parts open too.
+					// Twice the text, with every part of the page open.
+					await links.getByRole('button', { name: t.problem }).click();
+					await expect(page.getByTestId('about-diagnostics')).toBeVisible();
+					for (const part of ['legal', 'licences'])
+						await page.locator(`section[aria-labelledby="about-${part}"] button`).click();
+					await expect(page.getByTestId('about-notice-version')).toBeVisible();
+					await expect(
+						page.locator('section[aria-labelledby="about-licences"] li').nth(50)
+					).toBeVisible();
 					for (const part of await page.locator('details > summary').all()) await part.click();
 					await expect(page.locator('details[open]')).toHaveCount(3);
 					await enlargeText(page, 2);
@@ -196,4 +204,17 @@ test('the folded parts stay as the reader left them, and open again for the same
 	await expect(install).not.toHaveAttribute('open');
 	// The address is the same as the first time.
 	await find();
+});
+
+test('a copy that fails opens the details to select', async ({ page, go }) => {
+	await go('/settings/about');
+	await page.evaluate(() => {
+		Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+		document.execCommand = () => false;
+	});
+	const build = page.locator('details', { hasText: 'Build details' });
+	await expect(build).not.toHaveAttribute('open');
+	await page.getByRole('button', { name: 'Copy version info' }).click();
+	await expect(page.getByText(/^Couldn't copy automatically/)).toBeVisible();
+	await expect(build).toHaveAttribute('open', '');
 });
