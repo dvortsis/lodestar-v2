@@ -62,7 +62,6 @@
 					</li>
 				{/each}
 			</ul>
-			{#if chapter.note}<p class="text-muted-text">{chapter.note()}</p>{/if}
 			{#if slug === 'problem'}
 				<h2 class="text-title font-semibold">{m.help_problem_logs_title()}</h2>
 				<ul class="flex list-disc flex-col gap-2 ps-4">

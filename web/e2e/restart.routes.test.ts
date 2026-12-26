@@ -2,10 +2,12 @@
 // confirmation, the full-page Restarting state that polls /healthz, and the two-minute give-up.
 // No fixed sleeps: every wait is a condition with a deadline, and the give-up runs on the test
 // clock.
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { expectNoA11yViolations } from './a11y';
 import { SettingsBackend } from '../src/lib/features/settings/form/testing/e2e-backend';
+import { mockAllSettings } from './support/settings-screens';
 import { expect, test } from './support/test';
+import { enlarge } from './support/text-size';
 import type { OpenApiMock } from './mock/openapi-mock';
 
 const DEADLINE = { timeout: 15_000 };
@@ -28,6 +30,28 @@ const engage = (page: Page) =>
 		await page.keyboard.press('Shift');
 		await expect(page.getByTestId('restart-count')).toBeVisible({ timeout: 1_000 });
 	}).toPass({ timeout: 15_000 });
+
+/** The Settings screens whose form has a save bar; the others save each change at once. */
+const SAVE_BAR = [
+	'crawler',
+	'import',
+	'insights',
+	'integrations',
+	'notifications',
+	'search',
+	'storage',
+	'trackers'
+];
+
+/** A field this screen can change, and a change to it. */
+const EDITABLE =
+	'input[type="checkbox"]:enabled, input[type="radio"]:enabled:not(:checked), [role="switch"]:enabled, input[type="number"]:enabled:not([readonly]), input[type="text"]:enabled:not([readonly]), input:not([type]):enabled:not([readonly])';
+const edit = async (field: Locator) => {
+	const type = await field.getAttribute('type');
+	if (type === 'checkbox' || type === 'radio' || (await field.getAttribute('role')) === 'switch')
+		await field.click({ force: true });
+	else await field.fill('17');
+};
 
 const pending = { restart_required: ['network.dht_port', 'crawler.timeout_secs'] };
 
@@ -288,4 +312,42 @@ test.describe('restart banner', () => {
 			expect(covered).toEqual([]);
 		});
 	}
+
+	// The bar comes to rest at its form's end, so a short screen has it far up the page.
+	for (const id of SAVE_BAR)
+		for (const text of [1, 2])
+			test(`the tray and the save bar of ${id} never cover each other, ${text * 100}% text`, async ({
+				page,
+				go,
+				mock
+			}) => {
+				mockAllSettings(mock);
+				mock.on('getSystem', systemWith(mock, pending) as never);
+				if (text > 1) await enlarge(page, text);
+				await go(`/settings/${id}`);
+				await engage(page);
+				// On Notifications the first fields save with buttons of their own.
+				const kind = id === 'notifications' ? 'input:not([type])' : EDITABLE;
+				await edit(page.locator('main .ls-field').locator(kind).first());
+				await expect(page.getByTestId('save-bar')).toBeVisible(DEADLINE);
+				const over = () =>
+					page.evaluate(() => {
+						const [a, b] = ['restart-tray', 'save-bar'].map((t) =>
+							document.querySelector(`[data-testid="${t}"]`)!.getBoundingClientRect()
+						) as [DOMRect, DOMRect];
+						return a.top < b.bottom && b.top < a.bottom && a.left < b.right && b.left < a.right;
+					});
+				for (const width of [320, 390, 768, 1366]) {
+					await page.setViewportSize({ width, height: 800 });
+					for (const share of [0, 0.25, 0.5, 0.75, 1]) {
+						await page.evaluate(
+							(s) => scrollTo(0, s * (document.documentElement.scrollHeight - innerHeight)),
+							share
+						);
+						await expect
+							.poll(over, { ...DEADLINE, message: `${width} px, scrolled ${share * 100}%` })
+							.toBe(false);
+					}
+				}
+			});
 });

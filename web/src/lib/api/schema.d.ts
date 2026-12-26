@@ -4971,15 +4971,23 @@ export interface components {
         Connection: {
             /**
              * Format: int64
-             * @description How many are enabled (sources, lists, integrations); null for the
-             *     DHT, and for what this build doesn't have yet.
+             * @description The companions you added yourself, beside the `count` Lodestar
+             *     installed. Null for every other kind.
+             */
+            added: number | null;
+            /**
+             * Format: int64
+             * @description How many: trackers asked, sources running that connect out, lists
+             *     enabled, integrations and channels set up, companions installed,
+             *     workers joined. Null for the DHT and updates, and where it couldn't
+             *     be read.
              */
             count: number | null;
             /**
              * @description Something Lodestar connects to (§10.10.13 "No telemetry, ever").
              * @enum {string}
              */
-            kind: "dht" | "sources" | "blocklist_subscriptions" | "integrations" | "updates" | "companions" | "workers";
+            kind: "dht" | "trackers" | "sources" | "blocklist_subscriptions" | "integrations" | "updates" | "companions" | "workers";
             /**
              * Format: int64
              * @description Unix seconds of the last contact, where it's recorded (a list's
@@ -4989,10 +4997,10 @@ export interface components {
             /** @description The Settings screen that changes it (`/settings/<screen>`). */
             settings: string;
             /**
-             * @description Null for what this build doesn't have yet (updates until the
-             *     update engine, companions and workers until v0.6).
+             * @description Null where it couldn't be read, and for updates where Lodestar
+             *     can't check for them.
              */
-            state: null | ("on" | "paused" | "off");
+            state: null | ("on" | "paused" | "waiting" | "off");
         };
         /** @description Each stage ÷ the one before, 0–1; null when the one before is 0. */
         Conversion: {
@@ -11666,6 +11674,7 @@ export interface components {
          *       "channel": "stable",
          *       "connections": [
          *         {
+         *           "added": null,
          *           "count": null,
          *           "kind": "dht",
          *           "last_checked_at": null,

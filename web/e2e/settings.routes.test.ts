@@ -134,7 +134,7 @@ test('desktop navigation, field labels and unknown destinations', async ({ page,
 	await page.getByRole('option', { name: /^Network & VPN/ }).click();
 	await expect(page).toHaveURL(/\/settings\/network$/);
 	await expect(page.getByLabel('Web address', { exact: true })).not.toBeEditable();
-	await expect(page.getByText(/Network settings are read-only/)).toBeVisible();
+	await expect(page.getByText(/Network settings can only be read here/)).toBeVisible();
 	expect(mock.calls('patchSettingsBatch')).toHaveLength(0);
 	await go('/settings/does-not-exist');
 	await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();

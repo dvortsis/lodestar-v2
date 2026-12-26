@@ -18,6 +18,7 @@
 
 	let { form, signal, ondiscard }: Props = $props();
 
+	// Where the restart tray would meet the bar, RestartBanner pins it to the window, under the tray.
 	// The bar never covers the focused field (§10.10.5): a field focused behind it scrolls clear,
 	// with the ramp's 4 (16 px at the default root size) of air.
 	let el = $state<HTMLElement>();
