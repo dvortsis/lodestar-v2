@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-26T13:09:06Z",
+  "updated_at": "2026-12-26T15:40:36Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -4262,7 +4262,7 @@
   },
   "blocked_on_owner": [],
   "launches_today": 39,
-  "last_heartbeat": "2026-12-26T12:40:47Z",
+  "last_heartbeat": "2026-12-26T15:40:36Z",
   "owner_questions": [],
   "last_owner_push": "2026-10-22T14:19Z F1b sign-off reminder (blocks W6, X-email)",
   "runner_prs_open": [
@@ -9536,9 +9536,9 @@
     ],
     "last_heartbeat_note": "2026-12-26T00:26Z: 1759f488 red on two flakes outside its change (companion pin tool's faked gpg time; companions limits.rs, a start without output), slice X-flake-companion-start; web green at 508c0ac4; newer runs in progress. Last green 8c879f21.",
     "last_green": {
-      "commit": "07a521bbc43dd938599c2ad2653e9f2aeff51412",
-      "at": "2026-12-26T13:09:06Z",
-      "note": "CI and Web green in full; the commit of the 24-hour qualification (G-cr-qual-1)."
+      "commit": "c16e3412c6a5efae1a51318fb037c55bc67f18de",
+      "at": "2026-12-26T15:40:36Z",
+      "note": "CI and Web green in full, with the design review's fixes. The 24-hour qualification runs on 07a521bb."
     }
   },
   "ops": [
@@ -11940,7 +11940,7 @@
     }
   ],
   "slots": {
-    "updated": "2026-12-26T12:40:47Z",
+    "updated": "2026-12-26T15:40:36Z",
     "items": [
       {
         "slot": 1,
@@ -11955,12 +11955,12 @@
       },
       {
         "slot": 2,
-        "slice": "X-ci-steady",
+        "slice": "",
         "role": "build",
         "agent": "claude",
-        "doing": "Steadier tests: approved. It lands after the other open changes, with one nightly check moved into pull requests. Then the slot is released",
+        "doing": "Released after the steadier tests",
         "since": "2026-12-26T12:40:47Z",
-        "status": "active",
+        "status": "idle",
         "owner": "runner",
         "session": "session_01MMjhn8rS1ftrSjA1hGU236"
       },
@@ -11999,21 +11999,21 @@
       },
       {
         "slot": 6,
-        "slice": "X-cmp-real-smoke",
+        "slice": "X-cmp-real-smoke-b",
         "role": "build",
         "agent": "claude",
-        "doing": "The real Prowlarr and qBittorrent, installed and removed in CI: all checks pass on Linux and Windows. The reviewer's points are being built in",
+        "doing": "Merged: the real Prowlarr, qBittorrent and gluetun are tested in CI. Rests until the companions' versions are checked again at the candidate",
         "status": "active",
         "owner": "runner",
         "session": "session_01MMjhn9967votNowqnLYsCH",
-        "since": "2026-12-26T12:40:47Z"
+        "since": "2026-12-26T15:40:36Z"
       },
       {
         "slot": 7,
         "slice": "X-guide-shots-refresh",
         "role": "build",
         "agent": "claude",
-        "doing": "Waits for the last design changes, then takes the guide's screenshots once",
+        "doing": "The guide's screenshots, and the command box in Add a worker that cut off its last line",
         "owner": "runner",
         "session": "session_01MMjhnAveJq4BiB9PAh2LYV",
         "since": "2026-12-26T12:40:47Z",
@@ -12021,13 +12021,13 @@
       },
       {
         "slot": 8,
-        "slice": "X-dr-small-a",
+        "slice": "M8-DOC-3a-3",
         "role": "build",
         "agent": "claude",
-        "doing": "The design review's small points in two changes: the first is approved, the second in its last checks",
+        "doing": "Rests: the design review's fixes are merged. The guide's safety chapter comes just before the cut",
         "owner": "runner",
         "session": "session_01MMjhnCTTFYSPvMWKH7a8r5",
-        "since": "2026-12-26T12:40:47Z",
+        "since": "2026-12-26T15:40:36Z",
         "status": "active"
       }
     ]
@@ -12170,7 +12170,7 @@
       "effect": "after the 0.6.1 check; the owner logs in when the runner says so"
     }
   ],
-  "heartbeat": "2026-12-26T12:40:47Z",
+  "heartbeat": "2026-12-26T15:40:36Z",
   "updated": "2026-12-24T05:39:52Z",
   "pause": {
     "since": "2026-12-06T17:45Z",
@@ -13221,7 +13221,7 @@
     ]
   },
   "next_pick": {
-    "note": "Owner, 2026-12-26: 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' A freed slot is refilled only for work 1.0 needs and that no session with room can take; otherwise it stays idle and its session is released. Checks whose result the next push replaces are cancelled; small changes are read by the runner, not by a new reviewer; pull requests that share a file are stacked. Merge order after the hold: #1819, #1818, #1816, #1751, #1817, X-dr-small-b, #1814; then the screenshots and the guide's last piece. The 24-hour qualification's commit is 07a521bb if main's CI there ends green, else 5001c7c8; named about 15:00Z.",
+    "note": "Owner, 2026-12-26: 'Automatically scale down when appropriate. Don't use unnecessary resources or utilize resources inefficiently.' A freed slot is refilled only for work 1.0 needs and that no session with room can take; otherwise it stays idle and its session is released. Checks whose result the next push replaces are cancelled; small changes are read by the runner, not by a new reviewer; pull requests that share a file are stacked. Left before the candidate: the guide's screenshots (#1822), the 24-hour qualification on 07a521bb (starts by itself after 16:21Z), the comparison with bitmagnet, the repeated recovery run, the faster defaults, the guide's last piece.",
     "unheld": true
   },
   "merge_order": [],
@@ -13308,5 +13308,5 @@
     "state": "handed back to the runner at 2026-12-13T04:48:40Z; Duet builds paused on the owner's word (2026-12-13T02:54Z)",
     "at": "2026-12-13T04:32Z"
   },
-  "last_heartbeat_note": "Merged since the last one: #1802, #1797, #1800, #1812, #1810, #1809, #1808, #1813, #1815. Merges are on hold until main's CI has ended for the 24-hour crawl's commit. Four red jobs in four hours, two causes: one fixed (#1812), one with X-ci-steady (a nightly check that now also runs before the merge). The real Prowlarr and qBittorrent pass on Linux and Windows."
+  "last_heartbeat_note": "Nothing under way but the guide's screenshots. The nightly browser run on main was red on two correct words; the fix is merged and the next nightly run shows it. testerbox: the recovery run ends at 16:20:56Z, then G-cr-qual-1 starts by itself."
 }
