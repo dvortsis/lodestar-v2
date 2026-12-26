@@ -1015,27 +1015,67 @@ describe('the Updates screen', () => {
 			await until(() => expect(screen.queryByTestId('updates-error')).toBeNull());
 		});
 
-		it('a failed install stays one, also once that version runs', async () => {
+		it.each(['restarting', 'done', 'rolled_back'])(
+			'a refusal goes when a rollback started elsewhere goes on (%s)',
+			async (state) => {
+				offer();
+				render(UpdatesScreen);
+				await screen.findByTestId('updates-rollback');
+				failed('busy');
+				await until(() => expect(words()).toMatch(/^The rollback didn't happen/));
+				events.on.mock.calls.findLast((c) => c[0] === 'updates')![1]({
+					state,
+					version: '0.5.2',
+					bytes_done: null,
+					bytes_total: null,
+					error: null
+				});
+				await until(() => expect(screen.queryByTestId('updates-error')).toBeNull());
+			}
+		);
+
+		it('a refusal goes when another version runs', async () => {
 			offer();
 			render(UpdatesScreen);
 			await screen.findByTestId('updates-rollback');
-			status.notices = ['install_failed'];
+			status.notices = ['clock_behind'];
+			failed('busy');
+			// The refresh the event asked for has landed: the notice came with it.
+			await screen.findByTestId('updates-notice-clock_behind');
+			await until(() => expect(words()).toMatch(/^The rollback didn't happen/));
+			// The stream was lost over the restart: only the status says so.
+			status.running.version = '0.5.0';
+			events.on.mock.calls.findLast((c) => c[0] === 'updates')![2].onResync();
+			await until(() => expect(screen.queryByTestId('updates-error')).toBeNull());
+		});
+
+		it('a refusal that comes before the first status is no failed install', async () => {
+			offer();
+			let answer = () => {};
+			const real = vi.mocked(fetch).getMockImplementation()!;
+			vi.mocked(fetch).mockImplementation(async (url, init) => {
+				if (String(url).endsWith('/updates') && (init?.method ?? 'GET') === 'GET')
+					await new Promise<void>((go) => (answer = go));
+				return real(url, init);
+			});
+			render(UpdatesScreen);
+			await until(() => expect(events.on).toHaveBeenCalled());
+			failed('snapshot_missing');
+			vi.mocked(fetch).mockImplementation(real);
+			answer();
+			await until(() => expect(words()).toMatch(/^The rollback didn't happen/));
+		});
+
+		it('a failed install goes once that version runs, with no event to say so', async () => {
+			offer();
+			render(UpdatesScreen);
+			await screen.findByTestId('updates-rollback');
 			failed('io', '0.6.0');
 			await until(() => expect(words()).toMatch(/^The install failed\. /));
-			// The refresh the event asked for has landed: the notice below came with it.
-			await until(() => expect(screen.getByTestId('updates-notice-install_failed')).toBeTruthy());
-			// It's tried again and works: the banner still speaks of the first try.
-			status.notices = [];
+			// Tried again elsewhere, it worked; the stream was lost over the restart.
 			status.running.version = '0.6.0';
-			events.on.mock.calls.findLast((c) => c[0] === 'updates')![1]({
-				state: 'done',
-				version: '0.6.0',
-				bytes_done: null,
-				bytes_total: null,
-				error: null
-			});
-			await until(() => expect(screen.getByTestId('updates-state').textContent).toContain('0.6.0'));
-			expect(words()).toMatch(/^The install failed\. /);
+			events.on.mock.calls.findLast((c) => c[0] === 'updates')![2].onResync();
+			await until(() => expect(screen.queryByTestId('updates-error')).toBeNull());
 		});
 
 		it.each(['not_candidate', 'unknown_version', 'version_skipped'])(

@@ -5828,6 +5828,7 @@ mod tests {
         e.now
             .store(WINDOW + HANDED_FOR + 1, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(n.due_install(), Some(v("0.5.4")), "the helper isn't coming");
+        assert!(failed_with(&e, "0.5.4", HELPER_UNANSWERED), "told");
         e.now.store(WINDOW, std::sync::atomic::Ordering::SeqCst);
         *lock(&n.inner.handed) = Some(Handed {
             id: id.clone(),

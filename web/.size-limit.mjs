@@ -2045,9 +2045,9 @@ export default [
 															? // Room for X-sec-SD-06 beside X-sec-SD-01-b and X-sec-SD-23 (runner §2.26, 2026-12-23):
 																// 45 KB → 45,248 B, measured 45,176 B with all three.
 																// X-va-settings-b (runner §2.26, 2026-12-25): 45,248 → 45,283 B, measured 45,271 B.
-																// X-update-failure-words (runner §2.26, 2026-12-26): 45,105 → 45,493 B, measured 45,481 B (main 45,082 B): why a
+																// X-update-failure-words (runner §2.26, 2026-12-26): 45,105 → 45,582 B, measured 45,570 B (main 45,082 B): why a
 																// rollback didn't happen, in words (en, zh).
-																// X-update-outcomes (runner §2.26, 2026-12-26): 45,493 → 45,738 B, measured 45,726 B: a rollback that waits for
+																// X-update-outcomes (runner §2.26, 2026-12-26): 45,582 → 45,738 B, measured 45,726 B: a rollback that waits for
 																// Windows has a notice, one that stopped has words, and the newer of two answers wins.
 																'45738 B'
 															: '45 KB'
