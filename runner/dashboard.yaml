@@ -1142,6 +1142,7 @@ placement:
   - X-search-route-room
   - X-va-page-frame-b
   - X-va-large-text
+  - X-search-box-large-text
   - X-search-recheck-line
   - X-va-table-end
   - X-discover-restart-note

@@ -112,17 +112,15 @@ const past = (page: Page) =>
 			)
 			.map((e) => `box ${e.getAttribute('class')} +${e.scrollWidth - e.clientWidth}`);
 		// Text cut off at the top or bottom: a button's, or in a box that hides what doesn't fit (a title
-		// kept to a number of lines says so, and ends in "…"). Not the row's facts, which drop whole (row.css),
-		// or Search's hint, whose box has a fixed height (`--query-bar-height`): not this slice's.
+		// kept to a number of lines says so, and ends in "…"). Not the row's facts, which drop whole
+		// (row.css).
 		for (const e of document.querySelectorAll('main *')) {
 			const css = getComputedStyle(e);
 			if (
 				e.clientHeight > 1 &&
 				e.scrollHeight > e.clientHeight + 1 &&
 				css.webkitLineClamp === 'none' &&
-				!e.matches(
-					'.sr-only, .rr-facts, [data-testid="query-editor"], [data-testid="query-editor"] ~ span'
-				) &&
+				!e.matches('.sr-only, .rr-facts') &&
 				(e.matches('.btn') || ['hidden', 'clip'].includes(css.overflowY))
 			)
 				boxes.push(
