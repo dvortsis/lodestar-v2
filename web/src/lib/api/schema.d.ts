@@ -11327,6 +11327,7 @@ export interface components {
          *     (`docs/metrics.md` §7.6).
          * @example {
          *       "data_bytes": 9126805504,
+         *       "dht_enabled": true,
          *       "disk_free_bytes": null,
          *       "fetched_per_hour": 1260,
          *       "harvested_per_hour": 184320,
@@ -11346,6 +11347,11 @@ export interface components {
              * @description Bytes the data directory holds (database, index, state).
              */
             data_bytes: number | null;
+            /**
+             * @description The DHT is on in the settings this process started with. Still true
+             *     while the crawler is paused, waits for the VPN or finds no nodes.
+             */
+            dht_enabled: boolean;
             /**
              * Format: int64
              * @description Bytes free on the data directory's volume; null where it can't be
