@@ -3,7 +3,7 @@
 // Name ends in `routes.test.ts` so the `core` project runs it.
 import { body, expect, grid, hits, server } from './search-results.fixtures';
 import { liveEvents } from './support/events-server';
-import type { OpenApiMock } from './support/openapi-mock';
+import type { OpenApiMock } from './mock/openapi-mock';
 import { pressLikeSafari } from './support/safari-press';
 import { test } from './support/test';
 
