@@ -20,7 +20,7 @@
 //! the leases are checked again at its end.
 //!
 //! **The DHT stays off** (no live network in tests), so its memory is
-//! added: 55 MB, what `lodestar-dht`'s `memory` test holds the same node
+//! added: 55 MB, what `lodestar-dht`'s `dht_memory` test holds the same node
 //! to with its tables full, on a scripted network. The gate: peak + 55 MB
 //! ≤ 256 MB, read as 256,000,000 bytes (the architecture says MB; the
 //! decimal reading is the stricter one).
@@ -66,7 +66,7 @@ const STORED: u64 = 50_000_000;
 /// The budget, in the architecture's unit (MB), as bytes.
 const BUDGET: u64 = 256_000_000;
 /// The most a DHT node adds while it runs: `PEAK` in `lodestar-dht`'s
-/// `tests/memory.rs`, which measures it.
+/// `tests/dht_memory.rs`, which measures it.
 const DHT: u64 = 55_000_000;
 
 /// What the worker acknowledged, per snapshot kind and version: the

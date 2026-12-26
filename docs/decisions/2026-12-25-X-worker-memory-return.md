@@ -12,7 +12,7 @@ A worker's resident memory against its 256 MB (`docs/owner-decisions.md` §1.6.5
   - Nothing inherits the variable: a worker starts no process of its own on Linux. `serve` is unchanged.
 - **A batch of results waiting for its answer is held once.** It was held twice: as sealed records and as the encoded batch. Now only the batch is kept. Its records' bytes still count in the outbound queue until it's accepted, so a link that never answers still pauses fetching (WK-10b).
 - **The outbound queue takes 4 MiB, not 8** (`OUTBOUND_BYTES`; the runner's call, `docs/owner-decisions.md` §2.26). That's at least four full batches on the way at once. This and the point above replace the 8 MiB, plus up to 8 more for the encoded copies, of `2026-11-07-WK-10b.md` and `2026-11-08-WK-10c.md`.
-- **What a worker's DHT takes is measured, not allowed for.** `worker_rss` added 60 MiB for it (plan Q5). It now adds 135 MB, the bound `crates/dht/tests/memory.rs` holds the node to:
+- **What a worker's DHT takes is measured, not allowed for.** `worker_rss` added 60 MiB for it (plan Q5). It now adds 135 MB, the bound `crates/dht/tests/dht_memory.rs` holds the node to:
 
 | | IPv4 | IPv6 |
 |---|---:|---:|
@@ -24,6 +24,7 @@ A worker's resident memory against its 256 MB (`docs/owner-decisions.md` §1.6.5
   - **How:** the real node on an in-memory socket and tokio's paused clock, at Balanced with a worker's settings. The network is scripted: about ten million nodes, two in five of them silent, and 100 queries a second from others. Release build, the binary's allocator, the worker's purge delay, one address family per run. The figures are what the node added to the process. Measured 2026-12-25Z.
   - **Nearly all of it is the sampler's table** of 200,000 nodes and its counts per IP and per block. Its hash tables double once, when the first cooldowns end after six hours.
   - **Not covered:** both families in one node (they share the table), Aggressive, and real traffic.
+  - **CI runs two simulated minutes of it** (`the_table_fills`), so the measurement can't stop working unseen between the weekly runs. That run says nothing of memory.
   - **With production's hash maps.** The `testing` feature swaps in ordered ones of another size, so the test needs `testing-maps`, which keeps production's. The simulator never uses it.
 - **A worker at the defaults with 50,000 keys is within the line while it runs:** 113.3 MB, and 248.3 MB with the DHT's 135, against 256 MB (`worker_rss`, 2026-12-25Z). **A clean stop isn't covered:** the node then takes up to 151 MB, so with this slice alone a stop may pass 256 MB for a moment.
 - **Next:** X-sampler-table-compact makes the DHT's part smaller and stops it doubling. X-worker-peak-room then measures a whole worker at its peak.

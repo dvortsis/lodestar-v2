@@ -13,12 +13,12 @@
 //! binary's allocator and a worker's purge delay.
 //!
 //! Linux only (`/proc/self/status`), and a measurement of minutes: ignored
-//! in the workspace run. One node a run, each in its own process, as the
-//! highest resident size is the process's:
+//! unless asked for. CI runs only [`the_table_fills`]. One node a run, each
+//! in its own process, as the highest resident size is the process's:
 //!
 //! ```text
 //! MIMALLOC_PURGE_DELAY=10 cargo test --release -p lodestar-dht \
-//!   --features testing-maps --test memory -- --ignored --nocapture ipv4
+//!   --features testing-maps --test dht_memory -- --ignored --nocapture ipv4
 //! ```
 //!
 //! and the same with `ipv6`, and with `main_node`: the main process's, on
@@ -218,7 +218,9 @@ fn status(key: &str) -> u64 {
     kib * 1024
 }
 
-async fn measure(v6: bool, worker: bool) {
+/// Runs the node for `time` and gives how many nodes the sampler's table
+/// held at the end, and the most the process grew by meanwhile.
+async fn run(v6: bool, worker: bool, time: Duration) -> (usize, u64) {
     let dir = std::env::temp_dir().join(format!("lodestar-dht-memory-{}", std::process::id()));
     let (state, witness) = (dir.join("state"), dir.join("witness"));
     std::fs::create_dir_all(&state).unwrap();
@@ -249,7 +251,7 @@ async fn measure(v6: bool, worker: bool) {
     let start = tokio::time::Instant::now();
     let mut step = tokio::time::interval(STEP);
     let (mut seq, mut sampled, mut hour) = (0u64, 0u64, 0);
-    while hour < HOURS {
+    while start.elapsed() < time {
         step.tick().await;
         // One new hash in four is looked up, as many as the node takes.
         while let Ok(h) = harvests.try_recv() {
@@ -296,8 +298,24 @@ async fn measure(v6: bool, worker: bool) {
         (status("VmHWM:") - before) as f64 / 1e6
     );
     let _ = std::fs::remove_dir_all(&dir);
+    (known, peak)
+}
+
+async fn measure(v6: bool, worker: bool) {
+    let (known, peak) = run(v6, worker, Duration::from_secs(HOURS * 3600)).await;
     assert_eq!(known, 200_000, "the table is full");
     assert!(peak <= PEAK, "{peak} bytes at most while running");
+}
+
+/// The scripted network answers and the table fills, on both families, so
+/// the measurements below still measure something. Two simulated minutes:
+/// CI runs this one, and says nothing of memory.
+#[tokio::test(start_paused = true)]
+async fn the_table_fills() {
+    for v6 in [false, true] {
+        let (known, _) = run(v6, true, Duration::from_secs(120)).await;
+        assert!(known > 1_000, "{known} nodes, IPv6: {v6}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

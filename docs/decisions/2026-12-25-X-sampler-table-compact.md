@@ -14,7 +14,7 @@ The DHT's sampler remembers up to 200,000 nodes it asked, so it doesn't ask one 
   - The one thing it doesn't compare is the order among samples still in flight when a clean stop seals them. The map before had none.
 - **Time per operation in a full table:** taking the next node is 7 µs at the median (3 before), and a tick that ends 1,024 cooldowns about 1.9 ms (1.3 before). The old table's single pauses of 8 to 17 ms are gone. Measured in the review, 2026-12-25Z.
 - **A clean stop copies the table once,** into the restart snapshot, not twice.
-- **What a DHT node adds to the process,** measured as in `2026-12-25-X-worker-memory-return.md` (`crates/dht/tests/memory.rs`, 2026-12-25Z):
+- **What a DHT node adds to the process,** measured as in `2026-12-25-X-worker-memory-return.md` (`crates/dht/tests/dht_memory.rs`, 2026-12-25Z):
 
 | | Before | After |
 |---|---:|---:|
