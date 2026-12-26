@@ -1,6 +1,6 @@
 {
   "runner_session": "session_01EYhgh4JX3AmHzKXPjYCoUg",
-  "updated_at": "2026-12-26T12:40:47Z",
+  "updated_at": "2026-12-26T13:09:06Z",
   "launches": {
     "date": "2026-10-22",
     "count": 45
@@ -9536,9 +9536,9 @@
     ],
     "last_heartbeat_note": "2026-12-26T00:26Z: 1759f488 red on two flakes outside its change (companion pin tool's faked gpg time; companions limits.rs, a start without output), slice X-flake-companion-start; web green at 508c0ac4; newer runs in progress. Last green 8c879f21.",
     "last_green": {
-      "commit": "b58f65ba8dee8b2e4ed5960217d191d03e1af3ba",
-      "at": "2026-12-26T09:40:16Z",
-      "note": "CI and web green; the merge after it is still running"
+      "commit": "07a521bbc43dd938599c2ad2653e9f2aeff51412",
+      "at": "2026-12-26T13:09:06Z",
+      "note": "CI and Web green in full; the commit of the 24-hour qualification (G-cr-qual-1)."
     }
   },
   "ops": [
