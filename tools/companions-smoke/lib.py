@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+SEALED = 40000  # bytes
 LOOPBACK = ("127.0.0.1", "::1")
 TOKEN = re.compile(r"setup token ([0-9A-F]{4}(?:-[0-9A-F]{4}){3})\b")
 TEMPORARY = re.compile(r"temporary password is provided for this session: (\S+)")
@@ -206,32 +207,37 @@ class Report:
         return [f"All {len(held)} checks held:", *(f"- {n}" for n in named), *more]
 
     def finish(self, cert: Path, summary: Path | None = None) -> int:
-        """Prints the public part and the encrypted report. The exit code."""
+        """Prints the encrypted report and the public part. The exit code."""
         lines = self.public()
         sealed = seal(self.text(), cert)
-        for line in lines:
-            self._out(line)
-        if summary:
-            with summary.open("a", encoding="utf-8") as f:
-                f.write("\n".join(["### Companions, for real", "", *lines, ""]))
+        # The report goes first, in case the job is stopped here.
         if sealed:
             self._out("=== companions smoke report: begin ===")
             self._out(sealed)
             self._out("=== companions smoke report: end ===")
         else:
             self._out("::error::The report couldn't be encrypted, so it isn't printed.")
+        for line in lines:
+            self._out(line)
+        if summary:
+            try:
+                with summary.open("a", encoding="utf-8") as f:
+                    f.write("\n".join(["### Companions, for real", "", *lines, ""]))
+            except OSError:
+                pass  # the log has the same lines
         return 0 if sealed and not self.failed() and not self.couldnt_run else 1
 
 
 def seal(text: str, cert: Path) -> str | None:
     """`text`'s first 40 KB encrypted to `cert`, as fuzz/run-shard.sh does.
 
-    None when that fails. What openssl says goes nowhere.
+    A shorter one is filled up with spaces: the length of what's printed
+    would say how far a run got. None when that fails. What openssl says goes nowhere.
     """
     args = ["openssl", "cms", "-encrypt", "-binary", "-aes-256-gcm", "-recip", str(cert),
             "-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256", "-outform", "PEM"]
     try:
-        r = subprocess.run(args, input=text.encode()[:40000], capture_output=True, timeout=60)
+        r = subprocess.run(args, input=text.encode()[:SEALED].ljust(SEALED), capture_output=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
     out = r.stdout.decode("ascii", "replace").strip()

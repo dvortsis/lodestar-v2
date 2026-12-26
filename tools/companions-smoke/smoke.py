@@ -21,7 +21,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import urllib.parse
 from pathlib import Path
@@ -32,7 +31,6 @@ from lib import (  # noqa: E402
     loopback_only, own_address, readable_by, rejected, scrub, seal, setup_token, sign_in_told, start_failed, state_mounts,
     temporary_password, told, wait,
 )
-from calls import Trace, processes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 UNIT = ROOT / "packaging/systemd/lodestar.service"
@@ -96,13 +94,74 @@ class Fence:
         """How many packets it has refused so far."""
         return sum(rejected(run(tool, "-w", "-nvxL", "OUTPUT")) for tool in ("iptables", "ip6tables"))
 
+    def covers(self, accounts: list[str]) -> bool:
+        """Whether its rules are for each of these accounts, and there is one."""
+        ranges = [[int(x) for x in ids.split("-")] for ids in self._ids]
+        return bool(accounts) and all(any(r[0] <= int(a) <= r[-1] for r in ranges) for a in accounts)
+
     def stands(self) -> bool:
         checks = [self._rule(tool, "-C", ids, "-j", "REJECT") for tool in ("iptables", "ip6tables") for ids in self._ids]
         return bool(checks) and all(subprocess.run(c, capture_output=True).returncode == 0 for c in checks)
 
 
+def members(service: str) -> list[int]:
+    """The processes of `service` now, those in groups below its own too."""
+    group = run("systemctl", "show", "-P", "ControlGroup", service).strip()
+    out = []
+    for path in Path("/sys/fs/cgroup", group.lstrip("/")).rglob("cgroup.procs") if group else ():
+        try:
+            out += [int(x) for x in path.read_text().split()]
+        except OSError:
+            continue  # the group ended meanwhile
+    return out
+
+
+def processes(service: str) -> dict[int, str]:
+    """Each process of `service`: its state, its name, its program and the
+    first word of its arguments and of what follows it."""
+    out = {}
+    for pid in members(service):
+        proc = Path("/proc", str(pid))
+        try:
+            stat = (proc / "stat").read_text()
+            words = (proc / "cmdline").read_bytes().split(b"\0")[:3]
+            program = (proc / "exe").readlink()
+        except OSError:
+            continue  # it ended meanwhile
+        name, rest = stat[stat.index("(") + 1 : stat.rindex(")")], stat[stat.rindex(")") + 2 :].split()
+        out[pid] = f"{name}, state {rest[0]}, parent {rest[1]}, {program}: {' '.join(w.decode(errors='replace') for w in words)}"
+    return out
+
+
+def accounts(service: str) -> list[str]:
+    """The numbers of the accounts that `service`'s processes run as."""
+    out = set()
+    for pid in members(service):
+        try:
+            status = Path("/proc", str(pid), "status").read_text()
+        except OSError:
+            continue  # it ended meanwhile
+        out.update(re.search(r"^Uid:(.*)$", status, re.MULTILINE).group(1).split())
+    return sorted(out)
+
+
 class Service:
     """Lodestar's systemd service."""
+
+    def listening(self, port: int) -> list[str]:
+        return listeners(run("ss", "-Hltn"), port)
+
+    def processes(self) -> dict[int, str]:
+        return processes("lodestar.service")
+
+    def runs(self) -> list[str]:
+        """What `Fence.covers` goes by: whom its processes run as, by number."""
+        return accounts("lodestar.service")
+
+    def loaded(self) -> dict[str, str]:
+        """The files systemd has it from, and whether they changed since."""
+        said = run("systemctl", "show", "-p", "FragmentPath,DropInPaths,NeedDaemonReload", "lodestar")
+        return dict(line.split("=", 1) for line in said.splitlines() if "=" in line)
 
     def restart(self) -> None:
         run("systemctl", "daemon-reload")
@@ -135,17 +194,22 @@ class Watching(threading.Thread):
     """Looks on while an install runs: a failed one is undone, and its program
     is gone with it. Lodestar shows no output of one that isn't installed yet."""
 
-    def __init__(self, port: int):
+    def __init__(self, service, port: int):
         super().__init__(daemon=True)
+        self._service = service
         self.listened = False
         self.seen: dict[int, str] = {}
+        self.fault = ""
         self._port = port
         self._over = threading.Event()
 
     def run(self) -> None:
         while not self._over.wait(0.2):
-            self.listened = self.listened or bool(listeners(run("ss", "-Hltn"), self._port))
-            self.seen |= processes("lodestar.service")
+            try:
+                self.listened = self.listened or bool(self._service.listening(self._port))
+                self.seen |= self._service.processes()
+            except Exception as e:  # a thread's own traceback would be public
+                self.fault = self.fault or f"{type(e).__name__}: {e}"
 
     def end(self) -> None:
         self._over.set()
@@ -201,7 +265,7 @@ class Smoke:
         port = self.port(companion)
         r = self.api.when_free("POST", f"/companions/{companion}/restart")
         self.report.need(f"{companion}: it can be restarted, {when}", r.status == 202, r.code)
-        self.report.need(f"{companion}: its old page goes away, {when}", bool(wait(lambda: not listeners(run("ss", "-Hltn"), port), 60, 0.05)))
+        self.report.need(f"{companion}: its old page goes away, {when}", bool(wait(lambda: not self.service.listening(port), 60, 0.05)))
         self.report.need(f"{companion}: its page is back, {when}", bool(wait(lambda: self.ready(companion), START)))
         self.healthy(companion, f"{companion}: it's healthy after its restart, {when}")
 
@@ -225,20 +289,14 @@ class Smoke:
         self.report.note(f"{companion}: {how}, cookies sent after it", ", ".join(web.keeps(path)) or "none")
         self.logs(companion, last=30)
 
-    def traced(self, companion: str, body: dict) -> None:
-        """The same install once more, with the service's own calls recorded:
-        what it starts, how that ends and what the system refuses it."""
-        with tempfile.TemporaryDirectory() as work, Trace("lodestar.service", Path(work)) as trace:
-            r = self.api.when_free("POST", f"/companions/{companion}/install", body, timeout=900)
-        self.report.note(f"{companion}: installed again, traced", r.code)
-        for line in trace.told():
-            self.report.note(f"{companion}, traced", scrub(line))
-
     def quiet(self, when: str) -> None:
-        """Lodestar's crawler is paused, its DHT is off and the fence stands."""
+        """Lodestar's crawler is paused, its DHT is off, and the fence stands
+        and is for what runs now."""
         r = self.api.call("GET", "/crawler")
         said = r.json()
         self.report.need(f"nothing crawls, {when}", said.get("paused") is True and said.get("dht", "") is None and self.fence.stands(), r.code)
+        who = self.service.runs()
+        self.report.need(f"the firewall rules are for all that runs, {when}", self.fence.covers(who), ", ".join(who) or "nothing runs")
 
     def install(self, companion: str, downloads: Path | None = None):
         offer = self.api.call("GET", f"/companions/{companion}/install")
@@ -256,12 +314,14 @@ class Smoke:
         if downloads:
             body["downloads"] = str(downloads)
         before, refused = len(self.service.journal()), self.fence.refused()
-        watching = Watching(self.port(companion))
+        watching = Watching(self.service, self.port(companion))
         watching.start()
         try:
             r = self.api.call("POST", f"/companions/{companion}/install", body, timeout=900)
         finally:
             watching.end()
+        if watching.fault:
+            self.report.note(f"{companion}: looking on didn't work", scrub(watching.fault))
         if r.status != 200:
             journal = self.service.journal()[before:]
             if fetch_refused(journal):
@@ -269,7 +329,6 @@ class Smoke:
             if start_failed(r.status, r.code):
                 self.logs(companion, last=30)
                 self.why(companion, journal, watching, self.fence.refused() - refused)
-                self.traced(companion, body)
         return r
 
     def why(self, companion: str, journal: str, watching: Watching, refused: int) -> None:
@@ -289,11 +348,11 @@ class Smoke:
 
     def here_only(self, companion: str) -> None:
         port = self.port(companion)
-        found = listeners(run("ss", "-Hltn"), port)
+        found = self.service.listening(port)
         self.report.check(f"{companion}: its web page listens on this computer only", loopback_only(found), ", ".join(found) or "nothing listens")
         mine = own_address()
-        if mine and mine != "127.0.0.1":
-            self.report.check(f"{companion}: nothing answers at this computer's network address", not connects(mine, port))
+        self.report.need("this computer has a network address to look from", bool(mine) and not mine.startswith("127."))
+        self.report.check(f"{companion}: nothing answers at this computer's network address", not connects(mine, port))
 
     def credential(self, companion: str, field: str) -> str:
         r = self.api.call("POST", f"/companions/{companion}/credentials/{field}/reveal", {"password": self.api.password})
@@ -306,7 +365,7 @@ class Smoke:
         self.report.check(f"{companion}: Lodestar lists it as not installed", self.api.row(companion).get("installed") is None)
         self.report.check(f"{companion}: its folder is gone", not (COMPANIONS / companion).exists())
         port = self.port(companion)
-        self.report.check(f"{companion}: nothing listens on its port", bool(wait(lambda: not listeners(run("ss", "-Hltn"), port), 20)))
+        self.report.check(f"{companion}: nothing listens on its port", bool(wait(lambda: not self.service.listening(port), 20)))
 
     def service_refusals(self) -> None:
         """What the system refused Lodestar itself and what its own log warns
@@ -323,7 +382,8 @@ class Smoke:
         self.fence.add("61184-65519")
         self.service.install(binary)
         self.report.note("systemd", (run("systemctl", "--version").splitlines() or [""])[0])
-        self.report.check("The unit is the shipped one", INSTALLED_UNIT.read_bytes() == UNIT.read_bytes())
+        loaded, ours = self.service.loaded(), {"FragmentPath": str(INSTALLED_UNIT), "DropInPaths": str(DROP_INS / "smoke.conf"), "NeedDaemonReload": "no"}
+        self.report.check("systemd runs the shipped unit, with the smoke's own settings alone", loaded == ours, json.dumps(loaded))
         self.first_sign_in()
 
     def first_sign_in(self) -> None:
@@ -435,11 +495,12 @@ class Smoke:
         self.report.check(f"website: a name of its own isn't answered, {when}", r.status in (400, 403, 421), str(r.status), private=True)
         for path in ("/", "/initialize.json"):
             r = web.send("GET", path, headers=across)
-            open_to_it = r.status == 200 and readable_by(r.headers, SITE)
-            self.report.check(f"website: it can't read {path}, {when}", not open_to_it, str(r.status), private=True)
-        for kind in ("text/plain", "application/json"):
+            # An answer of its own kind, not any failure.
+            shut = r.status in (302, 400, 401, 403) or (r.status == 200 and not readable_by(r.headers, SITE))
+            self.report.check(f"website: it can't read {path}, {when}", shut, str(r.status), private=True)
+        for kind, refusals in (("text/plain", (400, 401, 403, 415)), ("application/json", (401, 403))):
             r = web.send("POST", "/api/v1/command", b'{"name":"LodestarSmoke"}', across | {"Content-Type": kind})
-            self.report.check(f"website: it can't send a command as {kind}, {when}", r.status in (400, 401, 403, 415), str(r.status), private=True)
+            self.report.check(f"website: it can't send a command as {kind}, {when}", r.status in refusals, str(r.status), private=True)
 
     def qbittorrent(self) -> None:
         DOWNLOADS.mkdir(mode=0o777, exist_ok=True)
@@ -668,6 +729,22 @@ def whole(report: Report, steps, last) -> None:
         report.check("the smoke ran to its end", False, f"{type(e).__name__}: {e}")
 
 
+def silent() -> None:
+    """A cancelled job ends its programs with a signal: the report still
+    comes out. What goes wrong in a thread isn't printed: it could name a
+    check, and the log is public."""
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    threading.excepthook = lambda _: None
+
+
+def finish(report: Report) -> int:
+    """The end, which a second signal doesn't stop."""
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, signal.SIG_IGN)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    return report.finish(CERTIFICATE, Path(summary) if summary else None)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--lodestar", type=Path, required=True, help="the binary to install")
@@ -683,17 +760,15 @@ def main() -> int:
     if not seal("check", CERTIFICATE):
         parser.error("the report couldn't be encrypted, so nothing was run")
     smoke = Smoke(report, Service(), Lodestar("http://127.0.0.1:8090", password), Fence())
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
     whole(report, [
         ("set up", lambda: smoke.set_up(args.lodestar)),
         ("Prowlarr", smoke.prowlarr),
         ("qBittorrent", smoke.qbittorrent),
         ("a qBittorrent of your own", smoke.guided),
     ], smoke.service_refusals)
-    return report.finish(CERTIFICATE, Path(summary) if summary else None)
+    return finish(report)
 
 
 if __name__ == "__main__":
-    # A cancelled job ends its programs this way: the report still comes out.
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    silent()
     sys.exit(main())
